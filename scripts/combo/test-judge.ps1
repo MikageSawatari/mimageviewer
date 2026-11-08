@@ -13,7 +13,7 @@ function Assert-ComboTest {
 }
 function New-TestExitRecord {
     param([string]$Path = 'run-native-return', $Kind = 'Success', [int]$Code = 0)
-    $trigger = if ($Path -ceq 'run-native-return') { $null } else { 'close-request' }
+    $trigger = if ($Path -cin @('run-native-return', 'run-native-error')) { $null } else { 'close-request' }
     return [pscustomobject]@{
         schema = 1; path = $Path; exit_code = $Code; finished_kind = $Kind
         trigger = $trigger; pid = 123; written_at_utc = '2026-11-08T00:01:02.345Z'
@@ -43,6 +43,27 @@ function Assert-TestVerdict {
 $testRoot = $null
 try {
     Assert-TestVerdict 'normal success' 'Success'
+    Assert-TestVerdict 'native error before script outcome' 'Environment' @{
+        ExitCode = [int64]2; ExitRecord = (New-TestExitRecord 'run-native-error' $null 2)
+    } 'run_native returned an error'
+    Assert-TestVerdict 'native error after success cannot succeed' 'Environment' @{
+        ExitRecord = (New-TestExitRecord 'run-native-error')
+    } 'run_native returned an error'
+    Assert-TestVerdict 'native error preserves script failure' 'Failure' @{
+        ExitCode = [int64]1; ExitRecord = (New-TestExitRecord 'run-native-error' 'ScriptFailure' 1)
+    }
+    Assert-TestVerdict 'native error with panic' 'Failure' @{
+        PanicCount = 1; ExitRecord = (New-TestExitRecord 'run-native-error')
+    }
+    Assert-TestVerdict 'native error with hang' 'Failure' @{
+        HangDetected = $true; ExitRecord = (New-TestExitRecord 'run-native-error')
+    }
+    Assert-TestVerdict 'native error with runner kill' 'Failure' @{
+        ExitCode = [int64](-1); KilledByRunner = $true; ExitRecord = (New-TestExitRecord 'run-native-error')
+    }
+    Assert-TestVerdict 'native error with dump' 'Crash' @{
+        HasDump = $true; ExitRecord = (New-TestExitRecord 'run-native-error')
+    }
     Assert-TestVerdict 'dump wins over success' 'Crash' @{ HasDump = $true }
     Assert-TestVerdict 'unsigned native crash without record' 'Crash' @{
         ExitCode = [int64]3221225477; ExitRecord = $null; ExitRecordStatus = 'Missing'
@@ -110,6 +131,16 @@ try {
     $facts = Get-ComboRunFacts @arguments
     Assert-ComboTest ($facts.ExitRecordStatus -ceq 'Valid') 'facts valid JSON'
     Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Success') 'facts normal trial'
+
+    foreach ($kind in @($null, 'Success')) {
+        $code = if ($null -eq $kind) { 2 } else { 0 }
+        [IO.File]::WriteAllText($recordFile, ((New-TestExitRecord 'run-native-error' $kind $code) | ConvertTo-Json))
+        $arguments.ExitCode = [int64]$code
+        $facts = Get-ComboRunFacts @arguments
+        Assert-ComboTest ($facts.ExitRecordStatus -ceq 'Valid') 'facts accept run-native-error'
+        Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Environment') 'native error facts never succeed'
+    }
+    $arguments.ExitCode = [int64]0
 
     foreach ($bad in @('{broken', 'null', '[]', '{}', '{"schema":1}')) {
         [IO.File]::WriteAllText($recordFile, $bad)

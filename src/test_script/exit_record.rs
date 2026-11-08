@@ -190,6 +190,7 @@ mod tests {
     fn exit_record_schema_and_outcomes() {
         for (path, code, outcome, trigger, kind) in [
             ("run-native-return", 0, Some(0), None, Some("Success")),
+            ("run-native-error", 2, None, None, None),
             (
                 "forced-watchdog",
                 1,

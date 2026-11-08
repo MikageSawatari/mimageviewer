@@ -8,13 +8,13 @@ function Test-ComboExitRecord {
         if ($Record.PSObject.Properties.Name -cnotcontains $name) { return $false }
     }
     if (($Record.schema -isnot [int] -and $Record.schema -isnot [long]) -or $Record.schema -ne 1) { return $false }
-    if (@('run-native-return', 'forced-watchdog', 'watchdog-spawn-failed') -cnotcontains $Record.path) { return $false }
+    if (@('run-native-return', 'run-native-error', 'forced-watchdog', 'watchdog-spawn-failed') -cnotcontains $Record.path) { return $false }
     if (($Record.exit_code -isnot [int] -and $Record.exit_code -isnot [long]) -or
         $Record.exit_code -lt [int]::MinValue -or $Record.exit_code -gt [int]::MaxValue) { return $false }
     if ($null -ne $Record.finished_kind -and
         @('Success', 'ScriptFailure', 'EnvironmentFailure') -cnotcontains $Record.finished_kind) { return $false }
     if ($null -ne $Record.trigger -and $Record.trigger -isnot [string]) { return $false }
-    if ($Record.path -ceq 'run-native-return' -and $null -ne $Record.trigger) { return $false }
+    if ($Record.path -cin @('run-native-return', 'run-native-error') -and $null -ne $Record.trigger) { return $false }
     if (($Record.pid -isnot [int] -and $Record.pid -isnot [long]) -or $Record.pid -le 0) { return $false }
     if ($Record.written_at_utc -isnot [string] -or
         $Record.written_at_utc -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|\+00:00)$') { return $false }
@@ -112,9 +112,10 @@ function Get-ComboVerdict {
     } elseif ($recordValid -and $Facts.ExitRecord.path -ceq 'forced-watchdog') {
         $verdict = 'ShutdownHang'
         $reasons += 'forced-watchdog terminated shutdown'
-    } elseif ($Facts.ExitCode -eq 2 -or -not $recordValid) {
+    } elseif ($Facts.ExitCode -eq 2 -or -not $recordValid -or $Facts.ExitRecord.path -ceq 'run-native-error') {
         $verdict = 'Environment'
         if ($Facts.ExitCode -eq 2) { $reasons += 'environment exit 2' }
+        if ($recordValid -and $Facts.ExitRecord.path -ceq 'run-native-error') { $reasons += 'run_native returned an error' }
         if (-not $recordValid) { $reasons += "exit record missing or invalid: $($Facts.ExitRecordStatus); $($Facts.ExitRecordError)" }
     } elseif ($Facts.ExitCode -eq 0 -and $Facts.ExitRecord.finished_kind -ceq 'Success' -and
         $Facts.ExitRecord.path -ceq 'run-native-return' -and $Facts.ExitRecord.exit_code -eq $Facts.ExitCode) {

@@ -35,6 +35,11 @@ mainで `miv_startup::terminal(Error)` → 共通ログ排出 → GUI診断の `
 (共通の合計2秒deadlineを共有) → **test-script の自動実行でないときだけ**メッセージボックス → 元の `Err` を返す。
 §1.482段Aでこの順序に改訂した。利用者が通知を読む時間は終了記録の保存予算を消費しない。
 
+2026-11-08 S1a 追補: Windows の `test-script` ビルドで scripted run の場合だけ、main 境界まで型で終了方法を保持し、
+上記の記録・cleanup・ログ終了・GUI 診断保存の後に既存の終了 owner へ渡す。`run-native-error` の終了記録を保存し、
+確定済みの script outcome code、未確定なら exit 2 で終了する。通常起動の元 Err の返却とダイアログ表示は維持する。
+保存先の検査拒否時は終了記録を作らず exit 2。詳細は [夜間試験計画](nightly-combination-test-plan.md) §2.3・§6.3。
+
 - 表示はログの flush の後に置く。保存失敗への再試行・同期 fallback は足さない。「強制終了されても必ず残る」保証にはしない
   (まれな失敗は既定で割り切る)。
 - watchdog を止めないと、GPU 初期化失敗では main HWND が未捕捉のまま、ボックスを開いている間に偽の `UI THREAD HANG` を
@@ -105,7 +110,8 @@ mainで `miv_startup::terminal(Error)` → 共通ログ排出 → GUI診断の `
 - 絶対パス: 通常・portable・相対 `--data-dir` のそれぞれで、表示用パスが絶対になること。
 - 経路: **テスト専用の結果注入** (cfg(test) か test-script 限定の、`run_native` の結果を `Err` に差し替える入口) で、
   watchdog 休止 → 記録 → cleanup → `terminal(Error)` が 1 回 → `finish_logs` 完了の後に fake 表示へ 1 回入ること、
-  `Ok` では表示されないこと、`scripted_run` では記録・flush を維持して表示だけ抑止されること、元の `Err` (非ゼロ終了) が返ることを検査する。
+  `Ok` では表示されないこと、`scripted_run` では記録・flush を維持して表示が抑止されること、通常起動では元の `Err` が返ることを検査する。
+  scripted Err の main 終端は、S1a の子プロセス回帰で `run-native-error`・exit code・ログ終了と診断保存の順序を検査する。
   `WGPU_BACKEND` 環境変数は mIV が backend を `DX12 | VULKAN` に上書きする (`src/lib.rs:1643`) ので、失敗の起こし方に使えない。
 - ビルド: 通常 / portable / test-script の有無でコンパイルが通ること。
 - 実機: 実際のボックスの見た目は、注入の入口を使って隔離 portable で確かめる。エージェントの画面操作は

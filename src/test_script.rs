@@ -5727,6 +5727,12 @@ pub(crate) fn exit_after_run_native() -> ! {
     std::process::exit(exit_code);
 }
 
+#[cfg(feature = "test-script")]
+pub(crate) fn exit_after_run_native_error() -> ! {
+    let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
+    exit_record::exit("run-native-error", exit_code, None);
+}
+
 pub(crate) fn log_run_native_return() {
     let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
     crate::logger::log(format!(
@@ -7353,6 +7359,146 @@ mod tests {
         assert!(
             matches!(commands.last(), Some(UiCommand::Finished(outcome)) if outcome.kind == ScriptOutcomeKind::Success)
         );
+    }
+
+    #[cfg(feature = "test-script")]
+    #[test]
+    fn run_native_errors_exit_after_main_flush_with_environment_fallback() {
+        use crate::run_native_failure::{self, ExitEffects, FailureReport, NativeExit};
+
+        const CHILD_DIR: &str = "MIV_TEST_NATIVE_ERROR_EXIT_DIR";
+        const CHILD_CASE: &str = "MIV_TEST_NATIVE_ERROR_EXIT_CASE";
+        if let Some(directory) = std::env::var_os(CHILD_DIR) {
+            let directory = PathBuf::from(directory);
+            let case = std::env::var(CHILD_CASE).unwrap();
+            let evidence = if case == "rejected-evidence" {
+                let rejected = directory.join("rejected");
+                std::fs::create_dir(&rejected).unwrap();
+                rejected
+            } else {
+                directory.clone()
+            };
+            configure_exit_evidence_dir(evidence.clone());
+            let logs = directory.join("logs");
+            std::fs::create_dir(&logs).unwrap();
+            let writer = crate::log_writer::test_support::writer(&logs, 32, 65536);
+            crate::log_writer::test_support::install_global(&writer);
+            let error = if matches!(case.as_str(), "runner-start" | "rejected-evidence") {
+                if case == "runner-start" {
+                    // Fail capture setup before input arming or Focus. The
+                    // configured evidence directory itself remains valid.
+                    std::fs::create_dir(evidence.join("screenshots")).unwrap();
+                }
+                let error = start(
+                    directory.join("unused.rhai"),
+                    evidence,
+                    &egui::Context::default(),
+                )
+                .unwrap_err();
+                assert_eq!(process_exit_code(), Some(EXIT_ENVIRONMENT_FAILURE));
+                assert!(
+                    error.contains(if case == "runner-start" {
+                        "cannot create"
+                    } else {
+                        "exactly"
+                    }),
+                    "{error}"
+                );
+                eframe::Error::AppCreation(Box::new(std::io::Error::other(error)))
+            } else {
+                if let Some(code) = case.strip_prefix("outcome-") {
+                    PROCESS_EXIT_CODE.store(code.parse().unwrap(), Ordering::Release);
+                } else {
+                    assert_eq!(case, "native-init");
+                    assert_eq!(process_exit_code(), None);
+                }
+                // Native init Err without creating a device, window, or App.
+                eframe::Error::Wgpu(egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)
+            };
+
+            struct MainEffects<'a>(&'a RefCell<Vec<&'static str>>);
+            impl ExitEffects for MainEffects<'_> {
+                fn suspend_watchdog(&mut self) {
+                    self.0.borrow_mut().push("suspend");
+                }
+                fn record(&mut self, report: &FailureReport) {
+                    NativeExit.record(report);
+                    self.0.borrow_mut().push("record");
+                }
+                fn terminal(&mut self, outcome: miv_startup::Outcome) {
+                    assert!(matches!(outcome, miv_startup::Outcome::Error));
+                    self.0.borrow_mut().push("terminal");
+                }
+                fn finish_logs(&mut self, deadline: Instant) {
+                    NativeExit.finish_logs(deadline);
+                    self.0.borrow_mut().push("flushed");
+                }
+                fn show(&mut self, _: &str) {
+                    panic!("scripted error showed a dialog");
+                }
+            }
+            let events = RefCell::new(Vec::new());
+            let prepared = run_native_failure::finish_run_native(
+                Err(error),
+                true,
+                &directory,
+                || events.borrow_mut().push("cleanup"),
+                MainEffects(&events),
+            );
+            let returned =
+                run_native_failure::finish_at_main(prepared, MainEffects(&events), |ok, _| {
+                    assert!(!ok);
+                    assert_eq!(
+                        *events.borrow(),
+                        ["suspend", "record", "cleanup", "terminal", "flushed"]
+                    );
+                    let log = std::fs::read_to_string(logs.join("mimageviewer.log")).unwrap();
+                    assert!(log.contains("run_native failed: kind="));
+                    assert!(log.contains("logging shutdown requested"));
+                    assert!(!directory.join("exit-record.json").exists());
+                    std::fs::write(directory.join("main-boundary-saved"), b"saved").unwrap();
+                });
+            panic!("scripted native error returned to main: {returned:?}");
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ui-smoke-runs");
+        std::fs::create_dir_all(&root).unwrap();
+        for (case, code, kind) in [
+            ("runner-start", 2, Some("EnvironmentFailure")),
+            ("native-init", 2, None),
+            ("rejected-evidence", 2, None),
+            ("outcome-0", 0, Some("Success")),
+            ("outcome-1", 1, Some("ScriptFailure")),
+            ("outcome-2", 2, Some("EnvironmentFailure")),
+        ] {
+            let run = tempfile::Builder::new()
+                .prefix("native-error-")
+                .tempdir_in(&root)
+                .unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "test_script::tests::run_native_errors_exit_after_main_flush_with_environment_fallback", "--nocapture"])
+                .env(CHILD_DIR, run.path()).env(CHILD_CASE, case).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(code),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(run.path().join("main-boundary-saved").exists(), "{case}");
+            let record_path = run.path().join("exit-record.json");
+            if case == "rejected-evidence" {
+                assert!(!record_path.exists());
+                assert!(!run.path().join("rejected/exit-record.json").exists());
+            } else {
+                let record: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(record_path).unwrap()).unwrap();
+                assert_eq!(record["path"], "run-native-error", "{case}");
+                assert_eq!(record["exit_code"], code, "{case}");
+                assert_eq!(record["finished_kind"], serde_json::json!(kind), "{case}");
+                assert_eq!(record["trigger"], serde_json::Value::Null, "{case}");
+            }
+        }
     }
 
     #[test]
