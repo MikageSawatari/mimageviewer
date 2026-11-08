@@ -32,8 +32,23 @@ function New-ComboTaskArguments {
 }
 
 function Test-ComboHeartbeatShutdown {
-    param([DateTimeOffset]$NowUtc, [DateTimeOffset]$DeadlineUtc, [bool]$Done)
-    return (-not $Done -and $NowUtc -ge $DeadlineUtc.AddSeconds(-60))
+    param([DateTimeOffset]$NowUtc, [DateTimeOffset]$GuestDeadlineUtc, [bool]$Done)
+    return (-not $Done -and $NowUtc -ge $GuestDeadlineUtc)
+}
+
+function Test-ComboTrialBudget {
+    param([DateTimeOffset]$NowUtc, [DateTimeOffset]$GuestDeadlineUtc,
+        [ValidateRange(1, 86400)][int]$CaseTimeoutSeconds = 180)
+    return (($GuestDeadlineUtc - $NowUtc).TotalSeconds -ge ($CaseTimeoutSeconds + 45))
+}
+
+function Get-ComboVmGoneVerdict {
+    param([string]$HeartbeatPath)
+    if ((Test-Path -LiteralPath $HeartbeatPath -PathType Leaf) -and
+        (Select-String -LiteralPath $HeartbeatPath -SimpleMatch 'GUEST DEADLINE SHUTDOWN' -Quiet -Encoding UTF8)) {
+        return [pscustomobject]@{ State = 'batch-timeout'; Reason = 'guest self-shutdown at guest deadline' }
+    }
+    return [pscustomobject]@{ State = 'sandbox-gone'; Reason = 'VM absent without done.txt (or never appeared within 120 seconds).' }
 }
 
 function Assert-ComboNoReparsePath {
@@ -195,17 +210,20 @@ function Get-ComboWindow {
     }
     $inside = $Now -ge $begin -and $Now -lt $finish
     if ($RunNow) { $finish = $Now.AddMinutes($BatchMinutes) }
+    $batchDeadline = $Now.AddMinutes($BatchMinutes)
+    # Five minutes covers the 90-second grace, one wsb stop and collection.
+    if (-not $RunNow -and $finish.AddMinutes(-5) -lt $batchDeadline) { $batchDeadline = $finish.AddMinutes(-5) }
     $reason = 'ready'
     if (-not $RunNow -and -not $inside) { $reason = 'outside-window' }
-    elseif (($finish - $Now).TotalMinutes -lt $BatchMinutes) { $reason = 'insufficient-window' }
-    return [pscustomobject]@{ Allowed = ($reason -eq 'ready'); Reason = $reason; Deadline = $finish; Inside = $inside }
+    elseif (-not $RunNow -and ($finish - $Now).TotalMinutes -lt ($BatchMinutes + 5)) { $reason = 'insufficient-window' }
+    return [pscustomobject]@{ Allowed = ($reason -eq 'ready'); Reason = $reason; Deadline = $finish; BatchDeadline = $batchDeadline; Inside = $inside }
 }
 
 function New-ComboWsb {
-    param([string]$InputDir, [string]$OutputDir, [DateTimeOffset]$DeadlineUtc, [ValidateRange(1, 86400)][int]$CaseTimeoutSeconds = 180)
+    param([string]$InputDir, [string]$OutputDir, [DateTimeOffset]$GuestDeadlineUtc, [ValidateRange(1, 86400)][int]$CaseTimeoutSeconds = 180)
     $inputXml = [Security.SecurityElement]::Escape([IO.Path]::GetFullPath($InputDir))
     $outputXml = [Security.SecurityElement]::Escape([IO.Path]::GetFullPath($OutputDir))
-    $deadline = $DeadlineUtc.UtcDateTime.ToString('o')
+    $deadline = $GuestDeadlineUtc.UtcDateTime.ToString('o')
     return @"
 <Configuration>
   <MappedFolders>
@@ -213,7 +231,7 @@ function New-ComboWsb {
     <MappedFolder><HostFolder>$outputXml</HostFolder><SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\out</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>
   <Networking>Disable</Networking><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><MemoryInMB>8192</MemoryInMB>
-  <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Users\WDAGUtilityAccount\Desktop\in\runner\combo-logon.ps1 -DeadlineUtc $deadline -CaseTimeoutSeconds $CaseTimeoutSeconds</Command></LogonCommand>
+  <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Users\WDAGUtilityAccount\Desktop\in\runner\combo-logon.ps1 -GuestDeadlineUtc $deadline -CaseTimeoutSeconds $CaseTimeoutSeconds</Command></LogonCommand>
 </Configuration>
 "@
 }
@@ -254,24 +272,25 @@ function New-ComboSandboxControl {
         $control.status = 'id-unavailable'; $control.detail = 'wsb list before launch failed; cannot attribute a Sandbox ID.'
     } else {
         $control.before_ids = @(Get-ComboWsbIds $control.before_list.output)
-        $control.status = 'awaiting-vm'; $control.detail = 'VM not yet observed; Sandbox ID not captured.'
+        $control.status = 'awaiting-guest'; $control.detail = 'Guest logon.txt not observed; Sandbox ownership unconfirmed.'
     }
     return $control
 }
 
 function Set-ComboSandboxId {
-    param($Control)
-    # Called once, when this batch first observes vmmemWindowsSandbox.
-    if ($Control.status -ne 'awaiting-vm') { return }
+    param($Control, [string]$GuestMarker)
+    # A new ID alone cannot prove ownership: a manual launch may race ours.
+    # Query once only after this batch's guest has written to its mapped out.
+    if ($Control.status -ne 'awaiting-guest' -or -not (Test-Path -LiteralPath $GuestMarker -PathType Leaf)) { return }
     $Control.after_list = Invoke-ComboNativeCommand -Command $Control.command -Arguments @('list')
     $Control.status = 'id-unavailable'
     if ($Control.after_list.exit_code -ne 0 -or $null -eq $Control.after_list.exit_code) {
-        $Control.detail = 'wsb list after VM appeared failed; Sandbox ID unavailable.'
+        $Control.detail = 'wsb list after guest logon.txt failed; Sandbox ownership unconfirmed.'
         return
     }
     $ids = @(Get-ComboWsbIds $Control.after_list.output | Where-Object { $Control.before_ids -notcontains $_ })
     if ($ids.Count -ne 1) { $Control.detail = "wsb list did not identify exactly one new Sandbox ID (found $($ids.Count)); no VM stop attempted."; return }
-    $Control.sandbox_id = $ids[0]; $Control.status = 'ready'; $Control.detail = 'Captured one new Sandbox ID after VM appeared.'
+    $Control.sandbox_id = $ids[0]; $Control.status = 'ready'; $Control.detail = 'Captured one new Sandbox ID after this guest wrote logon.txt.'
 }
 
 function Stop-ComboSandbox {
@@ -281,6 +300,11 @@ function Stop-ComboSandbox {
     $stop = [pscustomobject]@{
         name = 'Sandbox VM'; pid = $null; method = 'wsb stop --id'; exit_code = $null
         status = $Control.status; output = $Control.detail; control = $Control
+    }
+    if ($Control.status -ne 'ready') {
+        $stop.output += '; ownership unconfirmed: neither wsb stop nor client taskkill attempted.'
+        $stop
+        return
     }
     if ($Control.status -eq 'ready') {
         $stop.method = "wsb stop --id $($Control.sandbox_id)"

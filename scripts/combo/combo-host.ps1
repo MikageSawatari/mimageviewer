@@ -24,7 +24,7 @@ try {
     # A file lock also excludes a manual invocation racing the scheduled task.
     $lock = [IO.File]::Open((Join-Path $Root 'host.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $window = Get-ComboWindow -Now $started -Start $WindowStart -End $WindowEnd -BatchMinutes $BatchMinutes -RunNow:$RunNow
-    if (-not $window.Allowed) { $state = $window.Reason; $reasons += 'No Sandbox started: night window or remaining budget does not permit a batch.' }
+    if (-not $window.Allowed) { $state = $window.Reason; $reasons += 'No Sandbox started: night window must fit a full batch plus five minutes for cleanup.' }
     elseif (@(Get-ComboSandboxVm).Count) { $state = 'sandbox-busy'; $reasons += 'Existing vmmemWindowsSandbox; no Sandbox started or stopped.' }
     else {
         $drop = Join-Path $Root 'drop'
@@ -43,19 +43,20 @@ try {
         Copy-ComboTree $source $inputDir
         $kit = Assert-ComboKit $inputDir
         Copy-Item -LiteralPath (Join-Path $inputDir 'kit.json') -Destination (Join-Path $result 'kit.json')
+        $deadline = $window.BatchDeadline
+        $guestDeadline = $deadline.AddSeconds(-60)
         Write-ComboJson (Join-Path $result 'host-config.json') ([ordered]@{
             source = $source; snapshot = $inputDir; run_now = [bool]$RunNow; window_start = $WindowStart
             window_end = $WindowEnd; batch_minutes = $BatchMinutes; case_timeout_seconds = $CaseTimeoutSeconds
+            batch_deadline_utc = $deadline.ToUniversalTime().ToString('o'); guest_deadline_utc = $guestDeadline.ToUniversalTime().ToString('o'); cleanup_budget_minutes = 5
         })
         $null = New-Item -ItemType Directory -Path $out
-        $deadline = $started.AddMinutes($BatchMinutes)
-        if ($window.Deadline -lt $deadline) { $deadline = $window.Deadline }
-        if ((Get-Date) -ge $deadline) { $state = 'batch-timeout'; throw 'Batch deadline expired during staging; no Sandbox started.' }
+        if ((Get-Date) -ge $guestDeadline) { $state = 'batch-timeout'; throw 'Guest deadline expired during staging; no Sandbox started.' }
         if (@(Get-ComboSandboxVm).Count) { $state = 'sandbox-busy'; throw 'Sandbox became busy during staging; no Sandbox started or stopped.' }
         $sandboxControl = New-ComboSandboxControl
         Write-ComboJson (Join-Path $result 'sandbox-control.json') $sandboxControl
         $wsb = Join-Path $work 'nightly.wsb'
-        [IO.File]::WriteAllText($wsb, (New-ComboWsb -InputDir $inputDir -OutputDir $out -DeadlineUtc ([DateTimeOffset]$deadline) -CaseTimeoutSeconds $CaseTimeoutSeconds), (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($wsb, (New-ComboWsb -InputDir $inputDir -OutputDir $out -GuestDeadlineUtc ([DateTimeOffset]$guestDeadline) -CaseTimeoutSeconds $CaseTimeoutSeconds), (New-Object Text.UTF8Encoding($false)))
         $state = 'host-error'
         $null = Start-Process -FilePath $wsb -PassThru
         $launched = $true
@@ -63,10 +64,18 @@ try {
         $done = Join-Path $out 'done.txt'
         while ($true) {
             $vmPresent = @(Get-ComboSandboxVm).Count -gt 0
-            if ($vmPresent -and -not $seenVm) {
-                $seenVm = $true
-                Set-ComboSandboxId $sandboxControl
+            if ($vmPresent) { $seenVm = $true }
+            if ($sandboxControl.status -eq 'awaiting-guest' -and (Test-Path -LiteralPath (Join-Path $out 'logon.txt') -PathType Leaf)) {
+                Set-ComboSandboxId -Control $sandboxControl -GuestMarker (Join-Path $out 'logon.txt')
                 Write-ComboJson (Join-Path $result 'sandbox-control.json') $sandboxControl
+            }
+            # A guest deadline shutdown is a timeout even if the VM disappears
+            # before the host deadline or the host observes it only afterwards.
+            if (-not $vmPresent -and -not (Test-Path -LiteralPath $done -PathType Leaf)) {
+                $gone = Get-ComboVmGoneVerdict -HeartbeatPath (Join-Path $out 'heartbeat.txt')
+                if ($seenVm -or $gone.State -eq 'batch-timeout' -or ((Get-Date) - $vmStarted).TotalSeconds -ge 120) {
+                    $state = $gone.State; $reasons += $gone.Reason; break
+                }
             }
             # The wall-clock limit wins even if done.txt appears after it.
             if ((Get-Date) -ge $deadline) { $state = 'batch-timeout'; $reasons += 'Batch deadline reached.'; break }
@@ -84,9 +93,6 @@ try {
                     $state = $doneState; $exitCode = 0
                 } else { $state = 'runner-error'; $reasons += "Runner did not finish with judged trials: $doneState" }
                 break
-            }
-            if (-not $vmPresent -and ($seenVm -or ((Get-Date) - $vmStarted).TotalSeconds -ge 120)) {
-                $state = 'sandbox-gone'; $reasons += 'VM absent without done.txt (or never appeared within 120 seconds).'; break
             }
             Start-Sleep -Seconds 2
         }
@@ -108,6 +114,16 @@ try {
             $shutdownLimit = (Get-Date).AddSeconds(10)
             if ($deadline -lt $shutdownLimit) { $shutdownLimit = $deadline }
             while (@(Get-ComboSandboxVm).Count -and (Get-Date) -lt $shutdownLimit) { Start-Sleep -Seconds 1 }
+        }
+        # The guest may have written its marker or stopped during the grace.
+        if ($sandboxControl.status -eq 'awaiting-guest' -and (Test-Path -LiteralPath (Join-Path $out 'logon.txt') -PathType Leaf)) {
+            Set-ComboSandboxId -Control $sandboxControl -GuestMarker (Join-Path $out 'logon.txt')
+            Write-ComboJson (Join-Path $result 'sandbox-control.json') $sandboxControl
+        }
+        if (-not @(Get-ComboSandboxVm).Count -and -not (Test-Path -LiteralPath $done -PathType Leaf)) {
+            $gone = Get-ComboVmGoneVerdict -HeartbeatPath (Join-Path $out 'heartbeat.txt')
+            $state = $gone.State
+            if ($reasons -notcontains $gone.Reason) { $reasons += $gone.Reason }
         }
         try { $cleanup = @(Stop-ComboSandbox -Control $sandboxControl) }
         catch { $reasons += "Sandbox cleanup failed: $($_.Exception.Message)"; $exitCode = 1 }

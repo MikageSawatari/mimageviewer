@@ -27,7 +27,7 @@ try {
     foreach ($value in @($Root, $HostScript)) { if ($value.Contains('"')) { throw 'Quotes are not allowed in task paths.' } }
     $triggerTime = [datetime]'2026-01-01T01:05:00'
     $window = Get-ComboWindow -Now $triggerTime -Start $WindowStart -End $WindowEnd -BatchMinutes $BatchMinutes
-    if (-not $window.Allowed) { throw 'The fixed 01:05 trigger must fit in the selected window with a full batch budget.' }
+    if (-not $window.Allowed) { throw 'The fixed 01:05 trigger must fit a full batch plus five minutes for cleanup in the selected window.' }
     $duration = $window.Deadline - $triggerTime
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $arguments = New-ComboTaskArguments -HostScript $HostScript -Root $Root -WindowStart $WindowStart -WindowEnd $WindowEnd -BatchMinutes $BatchMinutes -CaseTimeoutSeconds $CaseTimeoutSeconds

@@ -1,6 +1,6 @@
 # Live evidence and independent guest deadline guard. No product launch or input.
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][DateTimeOffset]$DeadlineUtc)
+param([Parameter(Mandatory = $true)][DateTimeOffset]$GuestDeadlineUtc)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\combo\Nightly.ps1')
 Assert-ComboGuestBoundary -ScriptPath $PSCommandPath -ScriptName 'combo-heartbeat.ps1'
@@ -8,8 +8,8 @@ $out = 'C:\Users\WDAGUtilityAccount\Desktop\out'
 $ErrorActionPreference = 'SilentlyContinue'
 $tick = 0
 while (-not (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
-    if (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]::UtcNow) -DeadlineUtc $DeadlineUtc -Done (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
-        Add-Content -LiteralPath (Join-Path $out 'heartbeat.txt') -Encoding UTF8 -Value ("{0:o} GUEST DEADLINE SHUTDOWN: no done.txt at DeadlineUtc minus 60 seconds; deadline={1:o}" -f [DateTimeOffset]::UtcNow, $DeadlineUtc)
+    if (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]::UtcNow) -GuestDeadlineUtc $GuestDeadlineUtc -Done (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
+        Add-Content -LiteralPath (Join-Path $out 'heartbeat.txt') -Encoding UTF8 -Value ("{0:o} GUEST DEADLINE SHUTDOWN: no done.txt at GuestDeadlineUtc; guest_deadline={1:o}" -f [DateTimeOffset]::UtcNow, $GuestDeadlineUtc)
         & shutdown.exe /s /t 0 /f | Out-Null
         Add-Content -LiteralPath (Join-Path $out 'heartbeat.txt') -Encoding UTF8 -Value "shutdown request returned exit=$LASTEXITCODE; no retry"
         break

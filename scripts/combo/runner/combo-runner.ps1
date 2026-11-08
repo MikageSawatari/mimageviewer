@@ -1,6 +1,6 @@
 # S1 runner: executes only in the disposable Sandbox, in kit case order.
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][DateTimeOffset]$DeadlineUtc,
+param([Parameter(Mandatory = $true)][DateTimeOffset]$GuestDeadlineUtc,
     [ValidateRange(1, 86400)][int]$CaseTimeoutSeconds = 180)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -18,7 +18,7 @@ try {
     . (Join-Path $in 'scripts\combo\Judge.ps1')
     . (Join-Path $PSScriptRoot 'Desktop.ps1')
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-    Note ("user={0} pid={1} session={2} elevatedAdmin={3}; vGPU=Disable; deadline={4:o}" -f $env:USERNAME, $PID, (Get-Process -Id $PID).SessionId, $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator), $DeadlineUtc)
+    Note ("user={0} pid={1} session={2} elevatedAdmin={3}; vGPU=Disable; guest_deadline={4:o}" -f $env:USERNAME, $PID, (Get-Process -Id $PID).SessionId, $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator), $GuestDeadlineUtc)
     if (Test-Path -LiteralPath $runRoot) { throw 'Disposable run root already exists; refusing reuse.' }
     $null = New-Item -ItemType Directory -Path $runRoot
     Add-Type -AssemblyName System.Windows.Forms
@@ -48,8 +48,8 @@ try {
     $state = 'completed'
     foreach ($case in $kit.cases) {
         # Reserve time for dump delivery, evidence collection and shutdown.
-        if (($DeadlineUtc - [DateTimeOffset]::UtcNow).TotalSeconds -lt ($CaseTimeoutSeconds + 45)) {
-            $state = 'deadline'; $reasons += 'Insufficient remaining budget for a complete trial plus 45 seconds collection reserve.'; break
+        if (-not (Test-ComboTrialBudget -NowUtc ([DateTimeOffset]::UtcNow) -GuestDeadlineUtc $GuestDeadlineUtc -CaseTimeoutSeconds $CaseTimeoutSeconds)) {
+            $state = 'deadline'; $reasons += 'Guest deadline cannot fit a complete trial plus 45 seconds collection reserve.'; break
         }
         $index++
         $name = '{0:D3}-{1}' -f $index, $case.name
@@ -74,6 +74,9 @@ try {
         if (-not $preflight.ok) {
             $verdict = [pscustomobject]@{ Verdict = 'Environment'; Reasons = @('Input desktop preflight mismatch or unavailable; product not started.') + @($preflight.errors) }
         } else {
+            if (-not (Test-ComboTrialBudget -NowUtc ([DateTimeOffset]::UtcNow) -GuestDeadlineUtc $GuestDeadlineUtc -CaseTimeoutSeconds $CaseTimeoutSeconds)) {
+                $state = 'deadline'; $reasons += 'Guest deadline budget exhausted during trial preparation; product not started.'; break
+            }
             $arguments = @('--perf-log', '--data-dir', $data, '--test-script', (Resolve-ComboKitPath $in $case.script),
                 '--test-evidence-dir', $evidence, '--settings-override', (Join-Path $caseDir 'settings-override.json'), (Join-Path $caseDir 'fixture'))
             # Quote each path: a compiled repository path may contain spaces.

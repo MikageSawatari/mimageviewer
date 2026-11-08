@@ -15,7 +15,7 @@ S0 キット、既存 Judge、製品コード、ui-smoke 本体は変更して�
 | `scripts/combo/register-nightly-task.ps1` | 現在の利用者の Interactive タスクを毎日 01:05 に登録、解除、状態表示。自動昇格はしない |
 | `scripts/combo/runner/combo-logon.ps1` | Sandbox の固定 path とキットを検査し、WER LocalDumps を設定。heartbeat を別 process で先に隠し起動し、runner を最小化起動 |
 | `scripts/combo/runner/combo-runner.ps1` | ケース順序・期限・使い捨て領域を所有し、直接起動した process handle から終了値を取得して既存 Judge で判定。異常終了後は batch を打ち切る |
-| `scripts/combo/runner/combo-heartbeat.ps1` | 隠し窓で 2 秒ごとの heartbeat、10 秒ごとのログ・evidence の写しを mapped out に保存。done.txt が無いまま期限の 60 秒前になれば理由を記録し、guest を強制 shutdown |
+| `scripts/combo/runner/combo-heartbeat.ps1` | 隠し窓で 2 秒ごとの heartbeat、10 秒ごとのログ・evidence の写しを mapped out に保存。done.txt が無いまま共通の guest 期限に達すれば理由を記録し、guest を強制 shutdown |
 | `scripts/combo/runner/Desktop.ps1` | ui-smoke の入力 desktop 検査と同じ比較を行い、取得できた値とエラーを保持 |
 | `scripts/combo/test-nightly.ps1` | 偽の executable・結果フォルダによる非対話テスト。staging の Python fixture 生成まで確認 |
 
@@ -91,6 +91,7 @@ CLI が無い OS でも、その事実を結果とともに設計担当へ渡す
 
    `-RunNow` は時間枠の検査だけを省く。batch 上限 30 分、各試行 180 秒、
    hash・reparse・Sandbox busy・guest desktop の検査はそのまま。
+   batch 期限は開始 + BatchMinutes とし、時間枠の終わりから後始末予算を差し引く制限は適用しない。
    既存の Sandbox は先に利用者が閉じる。ホストは busy の Sandbox を止めない。
 3. 一周した結果を確認してから、同じサブ PC の利用者で登録する。
 
@@ -131,21 +132,39 @@ summary に記録する。ホストのイベントは `host-events.txt`、終了
 異常が VM 自体の停止なら `SANDBOX GONE`、WER id 1001 に ContainerCrashDump があれば
 `GUEST KERNEL CRASH` と出し、mIV の process crash とは区別する。
 
-VM の生存に使うのは `vmmemWindowsSandbox` のみ。起動後 120 秒以内に一度も観測されない場合も
-`sandbox-gone` とする。guest の heartbeat は runner より先に別 process で起動し、
-done.txt が無いまま DeadlineUtc の 60 秒前になれば、理由を `heartbeat.txt` に書いて
-`shutdown.exe /s /t 0 /f` を 1 回実行する。runner の停止に巻き込まれず動く期限監視である。
+通常の夜間実行は、時間枠に batch の上限と固定 5 分の後始末予算が両方入る場合だけ始める。
+batch 期限は `min(開始 + BatchMinutes, 時間枠の終わり - 5 分)`。
+5 分には、90 秒の待機、wsb stop、回収を含む。既定の枠では 06:25 が 30 分 batch の最終受付。
+01:05 の起動では BatchMinutes=350 が上限で、354 は予算不足のため開始しない。
+タスクの実行時間上限は時間枠の終わりのままにする。
+
+ホストは guest 期限 `GuestDeadlineUtc = batch 期限 - 60 秒` を .wsb から LogonCommand に渡す。
+LogonCommand は同じ値を runner と heartbeat の両方に渡す。
+runner はこの guest 期限までに case timeout + 45 秒の回収余裕が入る場合だけ試行を受け付け、
+準備後の起動直前にも同じ条件を確認する。heartbeat は runner より先に別 process で起動し、
+done.txt が無いままこの guest 期限に達すれば、理由を `heartbeat.txt` に書いて
+`shutdown.exe /s /t 0 /f` を 1 回実行する。guest 内でさらに 60 秒を差し引くことはない。
+batch と guest の期限は `host-config.json` に記録する。
+
+VM の生存に使うのは `vmmemWindowsSandbox` のみ。done.txt が無いまま VM が消えた場合は、
+heartbeat に `GUEST DEADLINE SHUTDOWN` があれば、batch 期限の前後を問わず `batch-timeout` とし、
+summary と report の理由に `guest self-shutdown at guest deadline` を出す。
+この記録が無ければ `sandbox-gone`。起動後 120 秒以内に VM が一度も観測されなかった場合も、
+自己停止記録が無ければ `sandbox-gone` とする。猶予待機中に消えた場合も同じ分類を使う。
 
 ホストは `Get-Command wsb.exe` で CLI を探し、起動前の `wsb list` を記録する。
-VM を最初に観測した時点で再び `wsb list` を 1 回取得し、起動前には無かった ID が
-ちょうど 1 個ある場合だけ、この batch の ID として保存する。以前の stopped ID は選ばず、
-ゼロ・複数・一覧取得失敗なら ID 不明として記録する。生の出力・終了値・選んだ ID は
+今回の guest が mapped out へ最初に書く `logon.txt` をホストが観測した時点で、
+再び `wsb list` を 1 回取得する。起動前には無かった ID がちょうど 1 個ある場合だけ、
+この batch の所有する ID として保存する。VM が見えるだけでは ID を確定しない。
+以前の stopped ID は選ばず、ゼロ・複数・一覧取得失敗なら ID 不明として記録する。
+印が出ない場合も所有未確認のままにし、他の手動起動を停止対象にしない。生の出力・終了値・選んだ ID は
 `sandbox-control.json` と `summary.json` の cleanup に保存する。
 
 batch-timeout では guest 自己停止のため、期限から最大 90 秒間だけ VM の消失を待つ。
 その後、記録した ID がある場合だけ `wsb stop --id <id>` を 1 回実行する。
 CLI 不在・ID 不明・stop 失敗は cleanup と report に明示し、別の VM 停止手段へ切り替えない。
-最後に現在の Windows session の `WindowsSandbox`・`WindowsSandboxClient`・
+**所有を確認できなかった batch は、wsb stop も窓の taskkill も行わない。**
+所有を確認できた batch に限り、最後に現在の Windows session の `WindowsSandbox`・`WindowsSandboxClient`・
 `WindowsSandboxRemoteSession` の PID を `taskkill /PID <pid> /T /F` で終了要求する。
 これは残った窓・エラーダイアログの後始末であり、VM 停止の代用とはしない。
 各要求の対象・終了値・出力を記録し、VM が残っていれば従来どおり報告する。
@@ -181,6 +200,8 @@ test-nightly は時間枠・日跨ぎ・残り予算、キット作成と全フ�
 偽結果の report/summary、代役を使ったホストの起動拒否・回収・終了コード、PS 5.1 parse と ASCII を検査する。
 レビュー後の回帰として、heartbeat の自己停止境界、wsb による VM 停止と CLI 不在・ID 取得不能・
 stop 失敗時の記録、一度だけの猶予待機、実際の PowerShell 子 process での引数の往復も検査する。
+2 回目のレビュー後は、guest の印が無い手動起動との競合、印の遅延到着、guest 共通期限と受付の関係、
+期限前後の自己停止の分類、後始末予算を含む BatchMinutes=354 の境界も検査する。
 テストで作る text の `mimageviewer.exe` は起動しない。
 
 2026-11-08 の Windows PowerShell 5.1 で `test-nightly.ps1` 178 件、
@@ -190,3 +211,6 @@ stop 失敗時の記録、一度だけの猶予待機、実際の PowerShell 子
 同日の独立レビュー P1/P2 修正後は `test-nightly.ps1` 317 件、`test-judge.ps1` 156 件が PASS。
 VM と wsb・taskkill は代役、heartbeat は純粋な判定関数で検証し、shutdown は実行していない。
 Windows 引数の往復だけは実際の PowerShell 子 process で受信値を確認した。
+
+独立レビュー 2 回目の 4 件を修正後は `test-nightly.ps1` 480 件、`test-judge.ps1` 156 件が PASS。
+製品・Sandbox・タスク登録・shutdown は引き続き実行していない。

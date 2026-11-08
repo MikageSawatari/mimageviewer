@@ -25,7 +25,9 @@ try {
     foreach ($test in @(
         @('2026-11-08T01:00:00', '01:00', '07:00', 'ready'),
         @('2026-11-08T03:00:00', '01:00', '07:00', 'ready'),
-        @('2026-11-08T06:30:00', '01:00', '07:00', 'ready'),
+        @('2026-11-08T06:25:00', '01:00', '07:00', 'ready'),
+        @('2026-11-08T06:25:01', '01:00', '07:00', 'insufficient-window'),
+        @('2026-11-08T06:30:00', '01:00', '07:00', 'insufficient-window'),
         @('2026-11-08T06:30:01', '01:00', '07:00', 'insufficient-window'),
         @('2026-11-08T00:59:59', '01:00', '07:00', 'outside-window'),
         @('2026-11-08T07:00:00', '01:00', '07:00', 'outside-window'),
@@ -48,20 +50,42 @@ try {
     Assert-Nightly (($window.Deadline - [datetime]'2026-11-09T01:05:00').TotalMinutes -eq 355) 'task trigger has 5h55m until hard window end'
     foreach ($now in @('2026-11-08T12:00:00', '2026-11-08T06:59:00')) {
         $window = Get-ComboWindow -Now ([datetime]$now) -RunNow
-        Assert-Nightly ($window.Allowed -and $window.Deadline -eq ([datetime]$now).AddMinutes(30)) 'RunNow bypasses window only; batch cap remains'
+        Assert-Nightly ($window.Allowed -and $window.BatchDeadline -eq ([datetime]$now).AddMinutes(30)) 'RunNow bypasses window only; batch cap remains'
+    }
+    foreach ($test in @(
+        @('2026-11-08T01:00:00', 354, $false, $true, '2026-11-08T06:54:00'),
+        @('2026-11-08T01:01:00', 354, $false, $true, '2026-11-08T06:55:00'),
+        @('2026-11-08T01:01:01', 354, $false, $false, '2026-11-08T06:55:00'),
+        @('2026-11-08T01:05:00', 354, $false, $false, '2026-11-08T06:55:00'),
+        @('2026-11-08T01:05:00', 350, $false, $true, '2026-11-08T06:55:00'),
+        @('2026-11-08T01:05:00', 354, $true, $true, '2026-11-08T06:59:00'),
+        @('2026-11-08T12:00:00', 354, $true, $true, '2026-11-08T17:54:00')
+    )) {
+        $window = Get-ComboWindow -Now ([datetime]$test[0]) -BatchMinutes $test[1] -RunNow:$test[2]
+        Assert-Nightly ($window.Allowed -eq $test[3]) "cleanup-inclusive admission: $($test -join ',')"
+        Assert-Nightly ($window.BatchDeadline -eq [datetime]$test[4]) "cleanup-inclusive batch deadline: $($test -join ',')"
+        if ($window.Allowed -and -not $test[2]) { Assert-Nightly (($window.Deadline - $window.BatchDeadline).TotalMinutes -ge 5) 'accepted batch leaves five minutes for cleanup' }
     }
     Assert-NightlyThrows { Get-ComboWindow -Start '7:00' } 'reject ambiguous time'
     Assert-NightlyThrows { Get-ComboWindow -Start '25:00' } 'reject invalid time'
     Assert-NightlyThrows { Get-ComboWindow -Start '01:00' -End '01:00' } 'reject empty window'
 
     $heartbeatDeadline = [DateTimeOffset]'2026-11-08T06:00:00Z'
-    foreach ($seconds in @(-61, -60, -59, 0, 1)) {
+    foreach ($seconds in @(-61, -60, -1, 0, 1)) {
         foreach ($done in @($false, $true)) {
-            $shutdown = Test-ComboHeartbeatShutdown -NowUtc $heartbeatDeadline.AddSeconds($seconds) -DeadlineUtc $heartbeatDeadline -Done $done
-            Assert-Nightly ($shutdown -eq (-not $done -and $seconds -ge -60)) "heartbeat boundary: delta=$seconds done=$done"
+            $shutdown = Test-ComboHeartbeatShutdown -NowUtc $heartbeatDeadline.AddSeconds($seconds) -GuestDeadlineUtc $heartbeatDeadline -Done $done
+            Assert-Nightly ($shutdown -eq (-not $done -and $seconds -ge 0)) "heartbeat boundary: delta=$seconds done=$done"
         }
     }
-    Assert-Nightly (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]'2026-11-08T15:00:00+09:00') -DeadlineUtc $heartbeatDeadline -Done $false) 'heartbeat compares instants across time zones'
+    Assert-Nightly (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]'2026-11-08T15:00:00+09:00') -GuestDeadlineUtc $heartbeatDeadline -Done $false) 'heartbeat compares instants across time zones'
+    foreach ($remaining in @(226, 225, 224, 180, 45, 0)) {
+        $admit = Test-ComboTrialBudget -NowUtc $heartbeatDeadline.AddSeconds(-$remaining) -GuestDeadlineUtc $heartbeatDeadline -CaseTimeoutSeconds 180
+        Assert-Nightly ($admit -eq ($remaining -ge 225)) "runner uses guest deadline and reserves 45 seconds: remaining=$remaining"
+    }
+    $batchDeadline = $heartbeatDeadline.AddSeconds(60)
+    Assert-Nightly (-not (Test-ComboTrialBudget -NowUtc $batchDeadline.AddSeconds(-225) -GuestDeadlineUtc $heartbeatDeadline -CaseTimeoutSeconds 180)) 'trial fitting host deadline but not guest deadline is refused'
+    $admittedAt = $heartbeatDeadline.AddSeconds(-225)
+    Assert-Nightly ($admittedAt.AddSeconds(180 + 45) -eq $heartbeatDeadline) 'admitted timeout plus collection ends at heartbeat deadline'
 
     # Exercise the exact task argument builder through a real child process.
     # These children only serialize their received parameters; no task is made.
@@ -166,7 +190,7 @@ try {
 
     $inputPath = Join-Path $testRoot 'in & input'
     $outputPath = Join-Path $testRoot 'out & output'
-    [xml]$wsb = New-ComboWsb -InputDir $inputPath -OutputDir $outputPath -DeadlineUtc ([DateTimeOffset]'2026-11-08T06:00:00Z') -CaseTimeoutSeconds 181
+    [xml]$wsb = New-ComboWsb -InputDir $inputPath -OutputDir $outputPath -GuestDeadlineUtc ([DateTimeOffset]'2026-11-08T05:59:00Z') -CaseTimeoutSeconds 181
     $maps = @($wsb.Configuration.MappedFolders.MappedFolder)
     Assert-Nightly ($maps.Count -eq 2) 'exactly two mapped folders'
     Assert-Nightly ($maps[0].HostFolder -ceq $inputPath -and $maps[0].ReadOnly -ceq 'true') 'input snapshot is read-only; XML escaping roundtrip'
@@ -174,7 +198,7 @@ try {
     Assert-Nightly ($maps[0].SandboxFolder -ceq 'C:\Users\WDAGUtilityAccount\Desktop\in' -and $maps[1].SandboxFolder -ceq 'C:\Users\WDAGUtilityAccount\Desktop\out') 'fixed guest mapped paths'
     foreach ($setting in @('Networking', 'ClipboardRedirection', 'vGPU')) { Assert-Nightly ($wsb.Configuration.$setting -ceq 'Disable') "WSB $setting disabled" }
     Assert-Nightly ($wsb.Configuration.MemoryInMB -ceq '8192') 'WSB memory fixed'
-    Assert-Nightly ($wsb.Configuration.LogonCommand.Command -match 'combo-logon.ps1 -DeadlineUtc 2026-11-08T06:00:00.0000000Z -CaseTimeoutSeconds 181') 'WSB passes hard deadline and case limit'
+    Assert-Nightly ($wsb.Configuration.LogonCommand.Command -match 'combo-logon.ps1 -GuestDeadlineUtc 2026-11-08T05:59:00.0000000Z -CaseTimeoutSeconds 181') 'WSB passes explicit guest deadline and case limit'
 
     $desktop = [pscustomobject]@{ session = 1; foreground_session = 1; thread_desktop = 'Default'; input_desktop = 'Default'; foreground_desktop = 'Default'; foreground_pid = 123; errors = @() }
     Assert-Nightly ([bool](Test-ComboDesktopFacts $desktop)) 'desktop match'
@@ -225,41 +249,55 @@ try {
     # Invoke the real host script in a child PS 5.1 process with all OS-facing
     # operations replaced. No real process, event log or scheduler is touched.
     foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy', 'bad-done', 'bad-kit',
-        'timeout-no-wsb', 'timeout-no-id', 'timeout-stop-failed', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed')) {
+        'timeout-no-wsb', 'timeout-no-id', 'timeout-stop-failed', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed',
+        'ownership-race', 'no-marker-gone', 'marker-after-vm', 'guest-deadline-before', 'guest-deadline-after', 'gone-after-deadline', 'budget-insufficient')) {
         $fakeRoot = Join-Path $testRoot "fake-host\$case"
         Copy-ComboTree $kitRoot (Join-Path $fakeRoot 'drop\kit')
         if ($case -eq 'bad-kit') { [IO.File]::WriteAllText((Join-Path $fakeRoot 'drop\kit\extra.txt'), 'unlisted') }
         $hostOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\Invoke-FakeHost.ps1') -Case $case -Root $fakeRoot -HostScript (Join-Path $PSScriptRoot 'combo-host.ps1') 2>&1
-        $expectedExit = [int]($case -cnotin @('Success', 'Failure'))
+        $expectedExit = [int]($case -cnotin @('Success', 'Failure', 'marker-after-vm'))
         Assert-Nightly ($LASTEXITCODE -eq $expectedExit) "$case host exit expected $expectedExit; $($hostOutput | Out-String)"
         $stamp = (Get-Content -LiteralPath (Join-Path $fakeRoot 'results\latest.txt') -Raw -Encoding ASCII).Trim()
         $dir = Join-Path $fakeRoot "results\$stamp"
         $summary = Get-Content -LiteralPath (Join-Path $dir 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $expectedState = $case
-        if ($case -cin @('Success', 'Failure')) { $expectedState = 'completed' }
+        if ($case -cin @('Success', 'Failure', 'marker-after-vm')) { $expectedState = 'completed' }
         if ($case -eq 'bad-done') { $expectedState = 'runner-error' }
-        if ($case -like 'timeout-*') { $expectedState = 'batch-timeout' }
+        if ($case -like 'timeout-*' -or $case -like 'guest-deadline-*' -or $case -eq 'ownership-race') { $expectedState = 'batch-timeout' }
+        if ($case -in @('no-marker-gone', 'gone-after-deadline')) { $expectedState = 'sandbox-gone' }
+        if ($case -eq 'budget-insufficient') { $expectedState = 'insufficient-window' }
         Assert-Nightly ($summary.batch_state -ceq $expectedState) "$case host state: $($summary.batch_state); $($summary.reasons -join '; ')"
         Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'report.txt')) "$case host report exists"
-        if ($case -cin @('outside-window', 'sandbox-busy', 'bad-kit')) {
+        $reportText = Get-Content -LiteralPath (Join-Path $dir 'report.txt') -Raw -Encoding UTF8
+        Assert-Nightly ($reportText.Contains("Batch: $expectedState")) "$case report agrees with summary classification"
+        if ($case -cin @('outside-window', 'sandbox-busy', 'bad-kit', 'budget-insufficient')) {
             Assert-Nightly (-not (Test-Path -LiteralPath (Join-Path $fakeRoot 'fake-calls.txt'))) "$case neither launches nor stops Sandbox"
         } else {
-            Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'guest\heartbeat.txt')) "$case raw output recovered"
+            $hasGuest = $case -notin @('ownership-race', 'no-marker-gone')
+            Assert-Nightly ((Test-Path -LiteralPath (Join-Path $dir 'guest\heartbeat.txt')) -eq $hasGuest) "$case raw output matches guest activity"
             $clients = @($summary.cleanup | Where-Object { $_.name -eq 'WindowsSandboxRemoteSession' })
-            Assert-Nightly ($clients.Count -eq 1 -and $clients[0].pid -eq 900001 -and $clients[0].exit_code -eq 0) "$case records exact fake client cleanup PID and status"
-            Assert-Nightly ($summary.machine.Contains('DPI=96')) "$case machine facts retained even without guest summary"
+            if ($hasGuest) { Assert-Nightly ($summary.machine.Contains('DPI=96')) "$case machine facts retained even without guest summary" }
             $calls = @(Get-Content -LiteralPath (Join-Path $fakeRoot 'fake-calls.txt') -Encoding ASCII)
             $vmStop = @($summary.cleanup | Where-Object { $_.name -eq 'Sandbox VM' })
             Assert-Nightly ($vmStop.Count -eq 1) "$case has one explicit VM cleanup record"
             $stopCalls = @($calls | Where-Object { $_ -like 'wsb stop*' })
-            $reportText = Get-Content -LiteralPath (Join-Path $dir 'report.txt') -Raw -Encoding UTF8
-            if ($case -cin @('timeout-no-wsb', 'timeout-no-id', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed')) {
+            if ($case -cin @('timeout-no-wsb', 'timeout-no-id', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed', 'ownership-race', 'no-marker-gone')) {
                 Assert-Nightly ($stopCalls.Count -eq 0 -and $null -eq $vmStop[0].control.sandbox_id) "$case does not guess an ID or use another VM stop method"
                 Assert-Nightly ($reportText.Contains($vmStop[0].output)) "$case reports why wsb stop was not available"
-                Assert-Nightly (($summary.reasons -join ' ').Contains('Sandbox VM still present')) "$case client kill cannot hide a remaining VM"
+                Assert-Nightly ($clients.Count -eq 0 -and @($calls | Where-Object { $_ -like 'taskkill *' }).Count -eq 0) "$case never kills unowned windows or dialogs"
+                Assert-Nightly ($reportText.Contains('ownership unconfirmed')) "$case explicitly reports missing ownership proof"
+                if ($case -ne 'no-marker-gone') { Assert-Nightly (($summary.reasons -join ' ').Contains('Sandbox VM still present')) "$case reports the remaining VM" }
+                if (-not $hasGuest) {
+                    Assert-Nightly (@($calls | Where-Object { $_ -eq 'wsb list' }).Count -eq 1) "$case does not query or capture a new ID before a guest marker"
+                    Assert-Nightly ($null -eq $vmStop[0].control.after_list -and $vmStop[0].status -ceq 'awaiting-guest') "$case leaves foreign VM ownership unconfirmed"
+                }
             } else {
+                Assert-Nightly ($clients.Count -eq 1 -and $clients[0].pid -eq 900001 -and $clients[0].exit_code -eq 0) "$case records exact owned client cleanup PID and status"
                 Assert-Nightly ($stopCalls.Count -eq 1 -and $stopCalls[0] -ceq 'wsb stop --id aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') "$case wsb stops captured new ID exactly once"
                 Assert-Nightly ($vmStop[0].control.before_list.output.Contains('Stopped') -and $vmStop[0].control.after_list.output.Contains('Running')) "$case retains before/after list evidence"
+                $listIndices = @(for ($i = 0; $i -lt $calls.Count; $i++) { if ($calls[$i] -eq 'wsb list') { $i } })
+                $markerIndex = [array]::IndexOf($calls, 'guest-marker logon.txt')
+                Assert-Nightly ($listIndices.Count -eq 2 -and $listIndices[0] -lt $markerIndex -and $listIndices[1] -gt $markerIndex) "$case confirms new ID only after the guest's marker"
                 if ($case -eq 'timeout-stop-failed') {
                     Assert-Nightly ($vmStop[0].status -ceq 'stop-failed' -and $vmStop[0].exit_code -eq 9 -and $reportText.Contains('FAKE wsb stop failed')) 'failed wsb stop is recorded and reported'
                     Assert-Nightly (($summary.reasons -join ' ').Contains('Sandbox VM still present')) 'client cleanup does not replace failed VM stop'
@@ -273,6 +311,17 @@ try {
             if ($case -eq 'batch-timeout' -or $case -like 'timeout-*') {
                 $slept = ($calls | Where-Object { $_ -like 'fake-sleep *' } | ForEach-Object { [int]($_.Split(' ')[1]) } | Measure-Object -Sum).Sum
                 Assert-Nightly ($slept -eq 92) "$case waits one 90-second deadline grace (plus 2-second polling), with no retry"
+            }
+            $config = Get-Content -LiteralPath (Join-Path $dir 'host-config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $batchEnd = [DateTimeOffset]$config.batch_deadline_utc
+            $guestEnd = [DateTimeOffset]$config.guest_deadline_utc
+            Assert-Nightly (($batchEnd - $guestEnd).TotalSeconds -eq 60 -and $config.cleanup_budget_minutes -eq 5) "$case host sets one guest deadline 60 seconds before batch deadline"
+            if ($case -like 'guest-deadline-*') {
+                Assert-Nightly (($summary.reasons -contains 'guest self-shutdown at guest deadline') -and $reportText.Contains('guest self-shutdown at guest deadline')) "$case self-shutdown reason is present in summary and report"
+                $ended = [DateTimeOffset]$summary.ended_utc
+                Assert-Nightly (($case -eq 'guest-deadline-before' -and $ended -lt $batchEnd) -or ($case -eq 'guest-deadline-after' -and $ended -gt $batchEnd)) "$case disappearance is on the intended side of batch deadline"
+                $slept = ($calls | Where-Object { $_ -like 'fake-sleep *' } | ForEach-Object { [int]($_.Split(' ')[1]) } | Measure-Object -Sum).Sum
+                Assert-Nightly ($slept -eq 2) "$case does not wait again after VM disappearance"
             }
         }
         if ($case -cin @('Success', 'Failure')) {
