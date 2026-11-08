@@ -454,8 +454,7 @@ S0 で直したこと: crash の代役のコンパイルで `/out:` が 2 つの
 #### S1 の結果 (2026-11-08、サブ PC、キット 0007ee6cf + ビルド 423c00109)
 
 観測者はサブ PC 担当 (ホスト出力・report.txt・タスクの状態) と、メイン PC へ戻した結果フォルダ
-`C:\miv-sandbox
-ightly-results61108-182629-796-Disable-38bf1ce4\` を ClaudeCode が読んだもの。
+`C:\miv-sandbox\nightly-results\20261108-182629-796-Disable-38bf1ce4\` を ClaudeCode が読んだもの。
 時間枠の外の昼間に `-RunNow` で 1 回。実行とタスク登録は、サブ PC の利用者がそれぞれ了承した。
 
 - batch `completed`、ホストの exit 0、約 62 秒。試行 `multi-window-stills` は Success
