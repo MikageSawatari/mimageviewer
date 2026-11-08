@@ -69,8 +69,10 @@ viewport テスト (第 1 層)・承認つき実アプリ smoke (第 2 層、[ui
   終了専用の owner は保存から `process::exit` までを覆い、競合する終了経路が先行する保存を中断しない。
   保存先は既存の screenshot evidence と同じ layout・reparse 検査を通した canonical directory だけを保持する。
   scripted run の Err は、既存の失敗記録・cleanup と main 境界の terminal・ログ終了・GUI 診断保存を終えてから
-  同じ終了 owner へ渡す。確定済みの script outcome code があれば維持し、未確定なら exit 2。`run-native-error` の
-  `trigger` は null、未確定の `finished_kind` も null とする。不許可の evidence dir には書かず exit 2 で終わる。
+  同じ終了 owner へ渡す。script outcome code が 1 / 2 なら維持し、成功 (0) または未確定なら exit 2。
+  終了コードだけを見る既存 runner にも失敗を伝えるためで、script の結果は書き換えず、成功後の Err は
+  `finished_kind=Success` を残す。`run-native-error` の `trigger` は null、未確定の `finished_kind` も null とする。
+  不許可の evidence dir には書かず exit 2 で終わる。
   書き込み失敗時は再試行せず元の exit code で終わり、欠落を成功にはしない。通常ビルドには適用しない。
 - 操作語彙: `tap_key` / `hold_key`、`run_action(<KeyAction ini 名>)`、`click_widget` などの widget 操作、
   `select_root` / `select_window`、`root_history_input`、smoke 操作、native 動画の実マウス入力、clipboard 系。

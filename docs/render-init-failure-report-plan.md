@@ -37,7 +37,8 @@ mainで `miv_startup::terminal(Error)` → 共通ログ排出 → GUI診断の `
 
 2026-11-08 S1a 追補: Windows の `test-script` ビルドで scripted run の場合だけ、main 境界まで型で終了方法を保持し、
 上記の記録・cleanup・ログ終了・GUI 診断保存の後に既存の終了 owner へ渡す。`run-native-error` の終了記録を保存し、
-確定済みの script outcome code、未確定なら exit 2 で終了する。通常起動の元 Err の返却とダイアログ表示は維持する。
+script outcome code が 1 / 2 なら維持し、成功 (0) または未確定なら exit 2 で終了する。script の結果は書き換えず、
+成功後の Err は終了記録に `finished_kind=Success` を残す。通常起動の元 Err の返却とダイアログ表示は維持する。
 保存先の検査拒否時は終了記録を作らず exit 2。詳細は [夜間試験計画](nightly-combination-test-plan.md) §2.3・§6.3。
 
 - 表示はログの flush の後に置く。保存失敗への再試行・同期 fallback は足さない。「強制終了されても必ず残る」保証にはしない

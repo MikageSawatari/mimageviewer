@@ -49,6 +49,9 @@ try {
     Assert-TestVerdict 'native error after success cannot succeed' 'Environment' @{
         ExitRecord = (New-TestExitRecord 'run-native-error')
     } 'run_native returned an error'
+    Assert-TestVerdict 'native error after success exits 2 and retains Success' 'Environment' @{
+        ExitCode = [int64]2; ExitRecord = (New-TestExitRecord 'run-native-error' 'Success' 2)
+    } 'run_native returned an error'
     Assert-TestVerdict 'native error preserves script failure' 'Failure' @{
         ExitCode = [int64]1; ExitRecord = (New-TestExitRecord 'run-native-error' 'ScriptFailure' 1)
     }
@@ -133,7 +136,7 @@ try {
     Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Success') 'facts normal trial'
 
     foreach ($kind in @($null, 'Success')) {
-        $code = if ($null -eq $kind) { 2 } else { 0 }
+        $code = 2
         [IO.File]::WriteAllText($recordFile, ((New-TestExitRecord 'run-native-error' $kind $code) | ConvertTo-Json))
         $arguments.ExitCode = [int64]$code
         $facts = Get-ComboRunFacts @arguments

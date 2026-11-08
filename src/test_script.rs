@@ -5729,7 +5729,12 @@ pub(crate) fn exit_after_run_native() -> ! {
 
 #[cfg(feature = "test-script")]
 pub(crate) fn exit_after_run_native_error() -> ! {
-    let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
+    // Exit-code-only consumers must not accept a native error as success.
+    // Keep PROCESS_EXIT_CODE unchanged so the record retains script Success.
+    let exit_code = match process_exit_code() {
+        Some(0) | None => EXIT_ENVIRONMENT_FAILURE,
+        Some(code) => code,
+    };
     exit_record::exit("run-native-error", exit_code, None);
 }
 
@@ -7467,7 +7472,7 @@ mod tests {
             ("runner-start", 2, Some("EnvironmentFailure")),
             ("native-init", 2, None),
             ("rejected-evidence", 2, None),
-            ("outcome-0", 0, Some("Success")),
+            ("outcome-0", 2, Some("Success")),
             ("outcome-1", 1, Some("ScriptFailure")),
             ("outcome-2", 2, Some("EnvironmentFailure")),
         ] {
