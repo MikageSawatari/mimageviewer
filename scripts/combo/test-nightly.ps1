@@ -1,0 +1,243 @@
+# Noninteractive S1 tests. Never launch mIV, Windows Sandbox, or task registration.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'Nightly.ps1')
+. (Join-Path $PSScriptRoot 'runner\Desktop.ps1')
+$script:checks = 0
+function Assert-Nightly {
+    param([bool]$Condition, [string]$Message)
+    $script:checks++
+    if (-not $Condition) { throw "FAILED: $Message" }
+}
+function Assert-NightlyThrows {
+    param([scriptblock]$Action, [string]$Message)
+    $threw = $false
+    try { $null = & $Action } catch { $threw = $true }
+    Assert-Nightly $threw $Message
+}
+$parent = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\combo-nightly-tests'))
+$testRoot = Join-Path $parent ([Guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory -Path $testRoot -Force
+    Assert-Nightly ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) 'running Windows PowerShell 5.1'
+    foreach ($test in @(
+        @('2026-11-08T01:00:00', '01:00', '07:00', 'ready'),
+        @('2026-11-08T03:00:00', '01:00', '07:00', 'ready'),
+        @('2026-11-08T06:30:00', '01:00', '07:00', 'ready'),
+        @('2026-11-08T06:30:01', '01:00', '07:00', 'insufficient-window'),
+        @('2026-11-08T00:59:59', '01:00', '07:00', 'outside-window'),
+        @('2026-11-08T07:00:00', '01:00', '07:00', 'outside-window'),
+        @('2026-11-08T13:00:00', '01:00', '07:00', 'outside-window'),
+        @('2026-11-08T23:30:00', '23:00', '07:00', 'ready'),
+        @('2026-11-09T00:30:00', '23:00', '07:00', 'ready'),
+        @('2026-11-09T06:45:00', '23:00', '07:00', 'insufficient-window'),
+        @('2026-11-09T07:00:00', '23:00', '07:00', 'outside-window'),
+        @('2026-11-09T22:30:00', '23:00', '07:00', 'outside-window')
+    )) {
+        $window = Get-ComboWindow -Now ([datetime]$test[0]) -Start $test[1] -End $test[2]
+        Assert-Nightly ($window.Reason -ceq $test[3]) "window $($test -join ',')"
+        Assert-Nightly ($window.Allowed -eq ($test[3] -eq 'ready')) 'window allowed corresponds to reason'
+    }
+    $window = Get-ComboWindow -Now ([datetime]'2026-11-08T23:30:00') -Start '23:00' -End '07:00'
+    Assert-Nightly ($window.Deadline -eq [datetime]'2026-11-09T07:00:00') 'overnight end uses next day'
+    $window = Get-ComboWindow -Now ([datetime]'2026-11-09T00:30:00') -Start '23:00' -End '07:00'
+    Assert-Nightly ($window.Deadline -eq [datetime]'2026-11-09T07:00:00') 'post-midnight uses current end'
+    $window = Get-ComboWindow -Now ([datetime]'2026-11-09T01:05:00')
+    Assert-Nightly (($window.Deadline - [datetime]'2026-11-09T01:05:00').TotalMinutes -eq 355) 'task trigger has 5h55m until hard window end'
+    foreach ($now in @('2026-11-08T12:00:00', '2026-11-08T06:59:00')) {
+        $window = Get-ComboWindow -Now ([datetime]$now) -RunNow
+        Assert-Nightly ($window.Allowed -and $window.Deadline -eq ([datetime]$now).AddMinutes(30)) 'RunNow bypasses window only; batch cap remains'
+    }
+    Assert-NightlyThrows { Get-ComboWindow -Start '7:00' } 'reject ambiguous time'
+    Assert-NightlyThrows { Get-ComboWindow -Start '25:00' } 'reject invalid time'
+    Assert-NightlyThrows { Get-ComboWindow -Start '01:00' -End '01:00' } 'reject empty window'
+
+    # Stage a genuine S1 layout, but with a text stand-in executable. Only Python runs.
+    $package = Join-Path $testRoot 'fake-package'
+    $kitRoot = Join-Path $testRoot 'kit'
+    $null = New-Item -ItemType Directory -Path $package
+    [IO.File]::WriteAllText((Join-Path $package 'mimageviewer.exe'), 'TEST FILE ONLY - NOT AN EXECUTABLE')
+    Write-ComboJson (Join-Path $package '.test-script-build.json') ([ordered]@{
+        schema_version = 1; artifact_flavor = 'portable-test-script'; features = @('portable', 'test-script')
+        source_head = ('a' * 40); core_sha256 = (Get-FileHash -LiteralPath (Join-Path $package 'mimageviewer.exe')).Hash.ToLowerInvariant()
+    })
+    $buildRepo = 'G:\build path\mimageviewer'
+    $stageOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'stage-nightly-kit.ps1') -Package $package -Destination $kitRoot -BuildRepoRoot $buildRepo 2>&1
+    Assert-Nightly ($LASTEXITCODE -eq 0) "stage fake package: $($stageOutput | Out-String)"
+    $kit = Assert-ComboKit $kitRoot
+    Assert-Nightly ($kit.schema -eq 1 -and $kit.vgpu -ceq 'Disable' -and $kit.build.source_head -ceq ('a' * 40)) 'valid kit and build identity'
+    Assert-Nightly ($kit.source_commit -match '^[0-9a-f]{40}$' -and $kit.created_utc) 'kit source and timestamp'
+    Assert-Nightly ((Get-Content -LiteralPath (Join-Path $kitRoot 'build-repo-root.txt') -Raw -Encoding UTF8) -ceq $buildRepo) 'build repository path preserves spaces'
+    $actual = @(Get-ComboTreeFiles $kitRoot)
+    Assert-Nightly ($actual.Count -eq @($kit.files).Count + 1) 'inventory covers all files except kit.json itself'
+    $settings = Get-Content -LiteralPath (Join-Path $kitRoot 'cases\multi-window-stills\settings-override.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Nightly ($settings.detached_viewer_open_images_in_window -and $settings.auto_fullscreen_image_folders -and
+        $settings.default_spread_mode -ceq 'LtrCover' -and $settings.default_reading_flow -ceq 'Paged' -and
+        $settings.singleton_spread_first_enabled -and $settings.singleton_spread_last_enabled -and $settings.sidecar_backup_enabled) 'all ui-smoke settings overrides'
+    Assert-Nightly (@(Get-ChildItem -LiteralPath (Join-Path $kitRoot 'cases\multi-window-stills\fixture') -Directory).Count -eq 2) 'fixture has exactly two root entries'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $kitRoot 'cases\multi-window-stills\fixture\z-zip\book.zip'))
+    try { Assert-Nightly ($zip.Entries.Count -eq 3) 'generated ZIP has three pages' } finally { $zip.Dispose() }
+    $snapshot = Join-Path $testRoot 'snapshot'
+    Copy-ComboTree $kitRoot $snapshot
+    $null = Assert-ComboKit $snapshot
+    Assert-Nightly $true 'copied kit is independently verified'
+    Assert-NightlyThrows { Copy-ComboTree $kitRoot $snapshot } 'copy refuses overwrite'
+    $changed = Join-Path $kitRoot 'combo-kit.marker'
+    $original = [IO.File]::ReadAllBytes($changed)
+    [IO.File]::WriteAllText($changed, 'changed')
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'detect modified file'
+    [IO.File]::WriteAllBytes($changed, $original)
+    $missing = Join-Path $kitRoot 'build-repo-root.txt'
+    $original = [IO.File]::ReadAllBytes($missing)
+    Remove-Item -LiteralPath $missing
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'detect missing file'
+    [IO.File]::WriteAllBytes($missing, $original)
+    $extra = Join-Path $kitRoot 'unlisted.txt'
+    [IO.File]::WriteAllText($extra, 'extra')
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'detect extra file'
+    Remove-Item -LiteralPath $extra
+    $manifestPath = Join-Path $kitRoot 'kit.json'
+    $original = [IO.File]::ReadAllBytes($manifestPath)
+    $changedKit = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $changedKit.files[0].path = '../escape'
+    Write-ComboJson $manifestPath $changedKit
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'reject inventory traversal'
+    [IO.File]::WriteAllBytes($manifestPath, $original)
+    $changedKit = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $changedKit.files += $changedKit.files[0]
+    Write-ComboJson $manifestPath $changedKit
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'reject duplicate inventory'
+    [IO.File]::WriteAllBytes($manifestPath, $original)
+    $changedKit = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $changedKit.vgpu = 'Enable'
+    Write-ComboJson $manifestPath $changedKit
+    Assert-NightlyThrows { Assert-ComboKit $kitRoot } 'reject vGPU Enable metadata'
+    [IO.File]::WriteAllBytes($manifestPath, $original)
+    foreach ($badPath in @('/absolute', 'C:/absolute', 'a/../b', 'a//b', 'a\\b', 'a/file:stream', 'a/alias.', 'a/space ')) {
+        Assert-NightlyThrows { Resolve-ComboKitPath $kitRoot $badPath } "reject path $badPath"
+    }
+    $null = Assert-ComboKit $kitRoot
+    $manifest = Join-Path $package '.test-script-build.json'
+    $badBuild = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $badBuild.features = @('portable')
+    Write-ComboJson $manifest $badBuild
+    Assert-NightlyThrows { Assert-ComboBuild $package } 'reject build without test-script feature'
+    $badBuild.features = @('portable', 'test-script')
+    $badBuild.core_sha256 = '0' * 64
+    Write-ComboJson $manifest $badBuild
+    Assert-NightlyThrows { Assert-ComboBuild $package } 'reject build whose core hash differs'
+
+    $inputPath = Join-Path $testRoot 'in & input'
+    $outputPath = Join-Path $testRoot 'out & output'
+    [xml]$wsb = New-ComboWsb -InputDir $inputPath -OutputDir $outputPath -DeadlineUtc ([DateTimeOffset]'2026-11-08T06:00:00Z') -CaseTimeoutSeconds 181
+    $maps = @($wsb.Configuration.MappedFolders.MappedFolder)
+    Assert-Nightly ($maps.Count -eq 2) 'exactly two mapped folders'
+    Assert-Nightly ($maps[0].HostFolder -ceq $inputPath -and $maps[0].ReadOnly -ceq 'true') 'input snapshot is read-only; XML escaping roundtrip'
+    Assert-Nightly ($maps[1].HostFolder -ceq $outputPath -and $maps[1].ReadOnly -ceq 'false') 'output is writable'
+    Assert-Nightly ($maps[0].SandboxFolder -ceq 'C:\Users\WDAGUtilityAccount\Desktop\in' -and $maps[1].SandboxFolder -ceq 'C:\Users\WDAGUtilityAccount\Desktop\out') 'fixed guest mapped paths'
+    foreach ($setting in @('Networking', 'ClipboardRedirection', 'vGPU')) { Assert-Nightly ($wsb.Configuration.$setting -ceq 'Disable') "WSB $setting disabled" }
+    Assert-Nightly ($wsb.Configuration.MemoryInMB -ceq '8192') 'WSB memory fixed'
+    Assert-Nightly ($wsb.Configuration.LogonCommand.Command -match 'combo-logon.ps1 -DeadlineUtc 2026-11-08T06:00:00.0000000Z -CaseTimeoutSeconds 181') 'WSB passes hard deadline and case limit'
+
+    $desktop = [pscustomobject]@{ session = 1; foreground_session = 1; thread_desktop = 'Default'; input_desktop = 'Default'; foreground_desktop = 'Default'; foreground_pid = 123; errors = @() }
+    Assert-Nightly ([bool](Test-ComboDesktopFacts $desktop)) 'desktop match'
+    foreach ($field in @('foreground_session', 'thread_desktop', 'input_desktop', 'foreground_desktop', 'foreground_pid', 'errors')) {
+        $bad = $desktop.PSObject.Copy()
+        switch ($field) {
+            'foreground_session' { $bad.$field = 2 }
+            'foreground_pid' { $bad.$field = 0 }
+            'errors' { $bad.$field = @('OpenInputDesktop failed') }
+            default { $bad.$field = 'Other' }
+        }
+        Assert-Nightly (-not (Test-ComboDesktopFacts $bad)) "desktop rejects $field mismatch/unavailable"
+    }
+
+    # Reports are generated from fake result directories, with no host event API.
+    foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy')) {
+        $dir = Join-Path $testRoot "results\$case"
+        $null = New-Item -ItemType Directory -Path $dir -Force
+        $state = $case; $trials = @()
+        if ($case -cin @('Success', 'Failure')) {
+            $state = 'completed'
+            $trials = @([pscustomobject]@{
+                name = '001-multi-window-stills'; verdict = $case; reasons = @("fake $case reason"); exit_code = [int]($case -eq 'Failure')
+                exit_record = @{ path = 'run-native-return'; finished_kind = $case }; exit_record_count = 1; dump_count = 0
+                desktop_preflight = $desktop; artifacts = 'guest/trials/001-multi-window-stills'
+            })
+            $null = Write-ComboSummary -OutputDir $dir -State $state -Trials $trials -Kit $kit -Machine 'OS=fake; Screens=1920x1080; DPI=96; memory_bytes=8192' -StartedUtc 'start' -EndedUtc 'end'
+        }
+        $null = Write-ComboReport -ResultDir $dir -State $state -StartedUtc 'start' -EndedUtc 'end' -Kit $kit -Reasons @("fake $case reason") -GuestKernelCrash ($case -eq 'sandbox-gone')
+        $summary = Get-Content -LiteralPath (Join-Path $dir 'summary.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+        $report = Get-Content -LiteralPath (Join-Path $dir 'report.txt') -Encoding UTF8 -Raw
+        Assert-Nightly ($summary.schema -eq 1 -and $summary.batch_state -ceq $state -and $summary.vgpu -ceq 'Disable') "$case summary metadata"
+        Assert-Nightly (@($summary.trials).Count -eq $trials.Count) "$case trial count"
+        Assert-Nightly ($report.Contains("Batch: $state") -and $report.Contains('Start: start') -and $report.Contains('End: end') -and $report.Contains($dir)) "$case report times, state, artifacts"
+        Assert-Nightly ($report.Contains($kit.build.source_head) -and $report.Contains($kit.build.core_sha256) -and $report.Contains("fake $case reason")) "$case report identity and reason"
+        if ($trials.Count) {
+            Assert-Nightly ($summary.trials[0].verdict -ceq $case -and $summary.trials[0].exit_record_count -eq 1 -and $summary.trials[0].dump_count -eq 0 -and $summary.machine.Contains('DPI=96')) "$case trial evidence and machine retained"
+            Assert-Nightly ($report.Contains("Trial 001-multi-window-stills: $case")) "$case human verdict"
+        }
+        if ($case -eq 'sandbox-gone') { Assert-Nightly ($report.Contains('SANDBOX GONE') -and $report.Contains('GUEST KERNEL CRASH')) 'host VM and guest kernel crash clearly reported' }
+    }
+    $broken = Join-Path $testRoot 'broken-summary'
+    $null = New-Item -ItemType Directory -Path $broken
+    [IO.File]::WriteAllText((Join-Path $broken 'summary.json'), '{broken')
+    $summary = Write-ComboReport -ResultDir $broken -State 'sandbox-gone' -StartedUtc 'start' -EndedUtc 'end'
+    Assert-Nightly ($summary.batch_state -ceq 'sandbox-gone' -and ($summary.reasons -join ' ').Contains('unreadable')) 'broken guest evidence still produces a host report'
+
+    # Invoke the real host script in a child PS 5.1 process with all OS-facing
+    # operations replaced. No real process, event log or scheduler is touched.
+    foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy', 'bad-done', 'bad-kit')) {
+        $fakeRoot = Join-Path $testRoot "fake-host\$case"
+        Copy-ComboTree $kitRoot (Join-Path $fakeRoot 'drop\kit')
+        if ($case -eq 'bad-kit') { [IO.File]::WriteAllText((Join-Path $fakeRoot 'drop\kit\extra.txt'), 'unlisted') }
+        $hostOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\Invoke-FakeHost.ps1') -Case $case -Root $fakeRoot -HostScript (Join-Path $PSScriptRoot 'combo-host.ps1') 2>&1
+        $expectedExit = [int]($case -cnotin @('Success', 'Failure'))
+        Assert-Nightly ($LASTEXITCODE -eq $expectedExit) "$case host exit expected $expectedExit; $($hostOutput | Out-String)"
+        $stamp = (Get-Content -LiteralPath (Join-Path $fakeRoot 'results\latest.txt') -Raw -Encoding ASCII).Trim()
+        $dir = Join-Path $fakeRoot "results\$stamp"
+        $summary = Get-Content -LiteralPath (Join-Path $dir 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $expectedState = $case
+        if ($case -cin @('Success', 'Failure')) { $expectedState = 'completed' }
+        if ($case -eq 'bad-done') { $expectedState = 'runner-error' }
+        Assert-Nightly ($summary.batch_state -ceq $expectedState) "$case host state: $($summary.batch_state); $($summary.reasons -join '; ')"
+        Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'report.txt')) "$case host report exists"
+        if ($case -cin @('outside-window', 'sandbox-busy', 'bad-kit')) {
+            Assert-Nightly (-not (Test-Path -LiteralPath (Join-Path $fakeRoot 'fake-calls.txt'))) "$case neither launches nor stops Sandbox"
+        } else {
+            Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'guest\heartbeat.txt')) "$case raw output recovered"
+            Assert-Nightly (@($summary.cleanup).Count -eq 1 -and $summary.cleanup[0].pid -eq 900001 -and $summary.cleanup[0].exit_code -eq 0) "$case records exact fake cleanup PID and status"
+            Assert-Nightly ($summary.machine.Contains('DPI=96')) "$case machine facts retained even without guest summary"
+        }
+        if ($case -cin @('Success', 'Failure')) {
+            Assert-Nightly ($summary.trials[0].verdict -ceq $case) "$case keeps trial verdict (Failure still host exit 0)"
+            $raw = Get-Content -LiteralPath (Join-Path $dir 'guest\summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert-Nightly ($raw.batch_state -ceq 'completed' -and $raw.PSObject.Properties.Name -notcontains 'cleanup') "$case raw guest summary is preserved"
+        }
+        if ($case -eq 'sandbox-gone') { Assert-Nightly $summary.guest_kernel_crash 'fake WER guest kernel crash detected' }
+    }
+
+    # Parse and ASCII-check scripts, without invoking any operational entry point.
+    foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -Recurse | Where-Object { $_.FullName -notlike '*\s0\*' })) {
+        $tokens = $null; $parseErrors = $null
+        $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+        Assert-Nightly (@($parseErrors).Count -eq 0) "PS 5.1 parse: $($file.Name): $parseErrors"
+        Assert-Nightly (@([IO.File]::ReadAllBytes($file.FullName) | Where-Object { $_ -gt 127 }).Count -eq 0) "ASCII: $($file.Name)"
+    }
+    Write-Host "PASS: $script:checks checks (no mIV, Sandbox or scheduled task launched)"
+} catch {
+    Write-Host $_.Exception.Message
+    Write-Host $_.ScriptStackTrace
+    exit 1
+} finally {
+    if (Test-Path -LiteralPath $testRoot) {
+        $resolved = [IO.Path]::GetFullPath($testRoot)
+        if (-not $resolved.StartsWith($parent + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Refusing cleanup outside test parent.' }
+        $null = @(Get-ComboTreeFiles $resolved)
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}
+exit 0
