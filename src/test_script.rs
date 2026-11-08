@@ -28,6 +28,8 @@ mod capture;
 mod clipboard_capture;
 mod evidence_path;
 #[cfg(feature = "test-script")]
+mod exit_record;
+#[cfg(feature = "test-script")]
 pub(crate) mod grid_observation;
 #[cfg(feature = "test-script")]
 mod history_input;
@@ -4612,6 +4614,11 @@ fn runtime() -> &'static Mutex<Option<UiRuntime>> {
 static PROCESS_EXIT_CODE: AtomicI32 = AtomicI32::new(EXIT_NOT_SET);
 static SHUTDOWN_WATCHDOG_ARMED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "test-script")]
+pub(crate) fn configure_exit_evidence_dir(directory: PathBuf) {
+    exit_record::configure(directory);
+}
+
 fn frame_key(ctx: &egui::Context) -> u64 {
     ctx.input(|input| input.time.to_bits())
 }
@@ -5028,6 +5035,9 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
                 "[test-script] shutdown path=forced-watchdog exit_code={exit_code}"
             ));
             flush_exit_logs();
+            #[cfg(feature = "test-script")]
+            exit_record::exit("forced-watchdog", exit_code, Some(trigger));
+            #[cfg(not(feature = "test-script"))]
             std::process::exit(exit_code);
         });
     if let Err(error) = spawned {
@@ -5036,6 +5046,13 @@ fn arm_shutdown_watchdog(exit_code: i32, trigger: &'static str) {
             EXIT_ENVIRONMENT_FAILURE
         ));
         flush_exit_logs();
+        #[cfg(feature = "test-script")]
+        exit_record::exit(
+            "watchdog-spawn-failed",
+            EXIT_ENVIRONMENT_FAILURE,
+            Some(trigger),
+        );
+        #[cfg(not(feature = "test-script"))]
         std::process::exit(EXIT_ENVIRONMENT_FAILURE);
     }
 }
@@ -5704,11 +5721,17 @@ pub(crate) fn process_exit_code() -> Option<i32> {
 
 pub(crate) fn exit_after_run_native() -> ! {
     let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
+    #[cfg(feature = "test-script")]
+    exit_record::exit("run-native-return", exit_code, None);
+    #[cfg(not(feature = "test-script"))]
+    std::process::exit(exit_code);
+}
+
+pub(crate) fn log_run_native_return() {
+    let exit_code = process_exit_code().unwrap_or(EXIT_ENVIRONMENT_FAILURE);
     crate::logger::log(format!(
         "[test-script] shutdown path=run-native-return exit_code={exit_code}"
     ));
-    flush_exit_logs();
-    std::process::exit(exit_code);
 }
 
 pub(crate) fn cli_script_path_from(args: &[std::ffi::OsString]) -> Result<Option<PathBuf>, String> {
@@ -7337,6 +7360,8 @@ mod tests {
         const CHILD_ENV: &str = "MIV_TEST_FAILURE_CAPTURE_WATCHDOG_RUN";
         const ORIGINAL_MESSAGE: &str = "original failure before screenshot";
         if let Some(run_dir) = std::env::var_os(CHILD_ENV) {
+            #[cfg(feature = "test-script")]
+            configure_exit_evidence_dir(PathBuf::from(&run_dir));
             let (_tx, rx) = mpsc::channel();
             let mut runtime = UiRuntime::new(
                 rx,
@@ -7401,6 +7426,17 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).contains(ORIGINAL_MESSAGE),
             "original failure message missing from child output"
         );
+        #[cfg(feature = "test-script")]
+        {
+            let record: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(run.path().join("exit-record.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(record["path"], "forced-watchdog");
+            assert_eq!(record["exit_code"], EXIT_SCRIPT_FAILURE);
+            assert_eq!(record["finished_kind"], "ScriptFailure");
+            assert_eq!(record["trigger"], "failure-capture-test");
+        }
     }
 
     #[test]

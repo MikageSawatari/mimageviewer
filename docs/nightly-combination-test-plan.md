@@ -56,12 +56,18 @@ viewport テスト (第 1 層)・承認つき実アプリ smoke (第 2 層、[ui
 - 起動: `--test-script <file.rhai> --test-evidence-dir <dir> --data-dir <dir>` と、開く場所の位置引数。
   `--settings-override <json>` で `Settings` の直列化済み項目を深い merge で上書きできる
   (allow-list なし、存在しない項目は exit 2)。単一起動の確認と常駐 listener は script 実行時に省かれる。
-- 結果: exit code (0 成功 / 1 script 失敗・`wait_until` timeout / 2 環境失敗)、`logs/mimageviewer.log` の
+- 結果: exit code (0 成功 / 1 script 失敗・`wait_until` timeout / 2 環境失敗)、終了の正本
+  `<--test-evidence-dir>/exit-record.json`、補助として `logs/mimageviewer.log` の
   `[test-script] finished` 行と `shutdown path=run-native-return` / `shutdown path=forced-watchdog` 行。
   **終了 watchdog は、終了処理が固まって強制終了したときも確定済みの script 結果を exit code にする**
   ([src/test_script.rs:5018](../src/test_script.rs))。exit code だけでは正常終了と区別できない。
-  さらに正常終了の `shutdown path=run-native-return` 行は、`finish_logs()` で logger の受け付けを閉じた**後**に
-  書かれる ([src/lib.rs:2228](../src/lib.rs)) ので、今のコードでは保存されない。終了の証跡は S1a で直す (§12)。
+  S1a では正常終了の補助ログを `finish_logs()` より前へ移し、正常終了・watchdog 強制終了・watchdog の
+  spawn 失敗の各 `process::exit` 直前に、logger を介さず同期で終了記録を書く。schema 1 の記録は
+  `schema`・`path`・`exit_code`・`finished_kind` (未確定なら null)・`trigger`・`pid`・`written_at_utc`
+  (RFC 3339 UTC) を持つ。process 内の atomic と、一時ファイルから上書きしない原子的 rename で先勝ちにする。
+  終了専用の owner は保存から `process::exit` までを覆い、競合する終了経路が先行する保存を中断しない。
+  保存先は既存の screenshot evidence と同じ layout・reparse 検査を通した canonical directory だけを保持する。
+  書き込み失敗時は再試行せず元の exit code で終わり、欠落を成功にはしない。通常ビルドには適用しない。
 - 操作語彙: `tap_key` / `hold_key`、`run_action(<KeyAction ini 名>)`、`click_widget` などの widget 操作、
   `select_root` / `select_window`、`root_history_input`、smoke 操作、native 動画の実マウス入力、clipboard 系。
   観測は `snapshot()` と `wait_until(述語, timeout)`。
@@ -268,6 +274,26 @@ revision の契約は次に限る (S2a の設計レビューの条件):
 この順序は既存の ReleaseChecks の判定 ([Support.ps1](../scripts/ui-smoke/release-checks/Support.ps1)) と同じ考え方
 (診断上の失敗を成功より優先し、証跡の欠落で既知の異常を環境失敗へ書き換えない)。判定器は非対話のテストで、
 各行と行どうしが重なる組み合わせ (例: 成功の 3 条件と新しい panic 記録が同時にある) を確かめる。
+
+S1a の判定器は [scripts/combo/Judge.ps1](../scripts/combo/Judge.ps1)。dot-source 後、試行ごとに新しく作った
+data / evidence / dump の各 directory と、原の exit code・runner による kill の有無を `Get-ComboRunFacts`
+へ渡し、返された facts を `Get-ComboVerdict -Facts` で判定する。結果は `Verdict`・`Reasons` (配列)・`ExitCode`。
+runner の timeout kill の終了コードは native crash の根拠から除く (dump があれば Crash が優先)。
+終了記録の欠落・不正 JSON / schema・想定外の path、成功条件の不一致は、上位の異常が無ければ Environment。
+記録内の `finished_kind=Success`・exit 0・`run-native-return` の組を成功条件に使う。
+panic は [共通 parser](../scripts/panic-log-functions.ps1) で `.bak` と本体を読み、既知も Failure、`fixed` の再発は
+理由に regression と記録する。使い捨て data 前提なので、既存 profile の過去ログを渡してはならない。
+非対話の確認は `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\combo\test-judge.ps1`。
+
+S1a で分かった実行上の制約 (コードから):
+
+- evidence の保存先 (`--test-evidence-dir`) は、**ビルド時のリポジトリの path** (`CARGO_MANIFEST_DIR`) の
+  `target\ui-smoke-runs\<run>` 直下、または release-check の `target\ui-smoke\runs\<run>\<case>` に限られる
+  ([src/test_script/evidence_path.rs](../src/test_script/evidence_path.rs))。外れると screenshot も終了記録も書かれない。
+  Sandbox 内にはそのリポジトリが無いので、runner は Sandbox 内に同じ path (例 `C:\home\mimageviewer\target\ui-smoke-runs\`)
+  を作って使う。Sandbox は使い捨てなので、この path を作ることに害はない。
+- 起動の早い段階の失敗の一部は、環境失敗の exit 2 ではなく `main` の `Err` による exit 1 で終わる可能性がある
+  (実装担当の source 上の所見、未確認)。exit 1 で終了記録が無い試行は、S0 の結果を見て判定器の扱いを見直す。
 
 - `panic.log` の既知のもの (`docs/panic-acknowledged.tsv`) も成功には読み替えない。「既知」として分けて数え、
   修正済み (`fixed`) の記録が再び出たら退行として扱う。

@@ -1271,6 +1271,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     };
     #[cfg(all(feature = "test-script", windows))]
     let scripted_run = test_script_path.is_some();
+    #[cfg(all(feature = "test-script", windows))]
+    if let Some(directory) = test_evidence_dir.as_ref() {
+        test_script::configure_exit_evidence_dir(directory.clone());
+    }
     #[cfg(not(all(feature = "test-script", windows)))]
     let scripted_run = false;
     // run() 入口の Instant を起動時間計測の t=0 とする。
@@ -2225,6 +2229,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 } else {
                     miv_startup::Outcome::Error
                 });
+                test_script::log_run_native_return();
                 finish_logs();
                 test_script::exit_after_run_native();
             }
