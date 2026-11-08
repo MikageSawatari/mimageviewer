@@ -85,6 +85,15 @@ for ($i = 0; $i -lt 4; $i++) {
 
 $dumpRoot = 'C:\combo-dumps'
 $repoRoot = (Get-Content -LiteralPath (Join-Path $in 'build-repo-root.txt') -Encoding ASCII | Select-Object -First 1).Trim()
+$repoDrive = Split-Path -Qualifier $repoRoot
+if (-not (Test-Path -LiteralPath ($repoDrive + '\'))) {
+    # The build was made in a worktree on a drive the Sandbox does not have (e.g. G:).
+    # subst gives the same path inside the disposable Sandbox; it is not a reparse point.
+    $backing = 'C:\combo-drive-' + $repoDrive.TrimEnd(':')
+    New-Item -ItemType Directory -Force -Path $backing | Out-Null
+    & subst.exe $repoDrive $backing
+    Note ("subst {0} -> {1} exit={2}" -f $repoDrive, $backing, $LASTEXITCODE)
+}
 $evidenceRoot = Join-Path $repoRoot 'target\ui-smoke-runs'
 New-Item -ItemType Directory -Force -Path $evidenceRoot | Out-Null
 Note ("evidence root {0}" -f $evidenceRoot)
