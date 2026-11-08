@@ -48,7 +48,13 @@ public static class S0Win {
 }
 '@
 
-function Integrity { (whoami /groups /fo csv | ConvertFrom-Csv | Where-Object { $_.'Group Name' -like 'Mandatory Label*' } | Select-Object -ExpandProperty 'Group Name') -join ',' }
+function Integrity {
+    # The label from whoami can be missing in the filtered token, so also record elevation directly.
+    $label = (whoami /groups /fo csv | ConvertFrom-Csv | Where-Object { $_.'Group Name' -like 'Mandatory Label*' } | Select-Object -ExpandProperty 'Group Name') -join ','
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    return ('label=[{0}] elevatedAdmin={1}' -f $label, $admin)
+}
 function ProcessIntegrity([int]$processId) {
     try {
         $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" | Invoke-CimMethod -MethodName GetOwner
@@ -120,8 +126,11 @@ function RunCase([string]$name, [string]$script, [string]$override, [int]$timeou
     $null = $p.Handle
     Note ("[{0}] started pid={1} {2}" -f $name, $p.Id, (ProcessIntegrity $p.Id))
     if ($name -eq 'ok') {
-        Start-Sleep -Seconds 12
-        if (-not $p.HasExited) { Note ("[{0}] mid-run foreground {1} inputDesktop={2}" -f $name, [S0Win]::Foreground(), [S0Win]::InputDesktop()) }
+        # The ok case can finish in a few seconds, so sample the foreground every second while it runs.
+        for ($i = 0; $i -lt 12 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Seconds 1
+            if (-not $p.HasExited) { Note ("[{0}] t+{1}s foreground {2} inputDesktop={3}" -f $name, ($i + 1), [S0Win]::Foreground(), [S0Win]::InputDesktop()) }
+        }
     }
     $killed = $false
     if (-not $p.WaitForExit($timeoutSec * 1000)) { $killed = $true; try { $p.Kill() } catch {}; $p.WaitForExit(10000) | Out-Null }
@@ -148,7 +157,10 @@ RunCase 'timeout' 'timeout.rhai' '' 45 'Failure'
 $crashDir = Join-Path $runRoot 'crash'
 New-Item -ItemType Directory -Force -Path $crashDir | Out-Null
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /out:(Join-Path $crashDir 'mimageviewer.exe') (Join-Path $in 's0\crasher.cs') | Out-Null
+# One string for /out: - PowerShell would split '/out:(expr)' into two arguments.
+$crashExe = Join-Path $crashDir 'mimageviewer.exe'
+$cscOut = & $csc /nologo "/out:$crashExe" (Join-Path $in 's0\crasher.cs') 2>&1
+if ($LASTEXITCODE -ne 0) { Note ("crash: csc output {0}" -f (($cscOut | Out-String) -replace '\s+', ' ')) }
 Note ("crash: compiled exit={0} exists={1}" -f $LASTEXITCODE, (Test-Path (Join-Path $crashDir 'mimageviewer.exe')))
 $before = @(Get-ChildItem -LiteralPath $dumpRoot -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $cp = Start-Process -FilePath (Join-Path $crashDir 'mimageviewer.exe') -PassThru -WindowStyle Hidden

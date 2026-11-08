@@ -26,6 +26,9 @@ $svc = Get-Service -Name WerSvc -ErrorAction SilentlyContinue
 Note ("wer key set; WER Disabled={0} WerSvc status={1} start={2}" -f $wer.Disabled, $svc.Status, $svc.StartType)
 
 New-Item -ItemType Directory -Force -Path 'C:\combo-run' | Out-Null
+$hbScript = Join-Path $in 's0\s0-heartbeat.ps1'
+Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $hbScript) -WindowStyle Hidden
+Note 'heartbeat started'
 $cmd = Join-Path $in 's0\run-runner.cmd'
 Note ("starting runner through explorer: {0}" -f $cmd)
 Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $cmd + '"')

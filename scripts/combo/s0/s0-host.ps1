@@ -43,8 +43,20 @@ Write-Host ("starting s0.wsb vGPU={0} at {1}" -f $gpu, $started.ToString('HH:mm:
 Start-Process -FilePath $wsb
 $done = Join-Path $out 'done.txt'
 $deadline = $started.AddMinutes($WaitMinutes)
+# Record when the Sandbox processes appear and disappear, so that a Sandbox that
+# closes by itself is told apart from a runner that hangs inside it.
+$seen = $false
+$goneSince = $null
 while (-not (Test-Path -LiteralPath $done)) {
     if ((Get-Date) -gt $deadline) { Write-Host ("TIMEOUT: no done.txt within {0} minutes" -f $WaitMinutes); break }
+    $sb = @(Get-Process -Name 'WindowsSandboxRemoteSession', 'WindowsSandboxClient', 'vmmemWindowsSandbox' -ErrorAction SilentlyContinue)
+    if ($sb.Count -gt 0) {
+        if (-not $seen) { Write-Host ("sandbox processes up at {0}: {1}" -f (Get-Date -Format 'HH:mm:ss'), (($sb | ForEach-Object Name | Sort-Object -Unique) -join ',')) }
+        $seen = $true; $goneSince = $null
+    } elseif ($seen) {
+        if ($null -eq $goneSince) { $goneSince = Get-Date; Write-Host ("SANDBOX GONE without done.txt at {0}" -f $goneSince.ToString('HH:mm:ss')) }
+        elseif (((Get-Date) - $goneSince).TotalSeconds -ge 30) { break }
+    }
     Start-Sleep -Seconds 5
 }
 Start-Sleep -Seconds 15
@@ -53,7 +65,24 @@ $back = Join-Path (Join-Path $Source 'results') $stamp
 New-Item -ItemType Directory -Force -Path $back | Out-Null
 & robocopy.exe $out $back /E /NFL /NDL /NJH /NJS /NP | Out-Null
 Write-Host ("copied results to {0} exists={1} elapsed={2:N0}s" -f $back, (Test-Path $back), ((Get-Date) - $started).TotalSeconds)
-foreach ($f in @('logon.txt', 'runner.txt')) {
+# Host events around the run (read only): errors and warnings from the
+# Application and System logs, and the Hyper-V / container logs Windows Sandbox uses.
+$events = Join-Path $back 'host-events.txt'
+$filters = @(
+    @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = $started },
+    @{ LogName = 'System'; Level = 1, 2, 3; StartTime = $started }
+)
+foreach ($name in @('Microsoft-Windows-Hyper-V-Compute-Admin', 'Microsoft-Windows-Hyper-V-Compute-Operational', 'Microsoft-Windows-Hyper-V-Worker-Admin', 'Microsoft-Windows-Containers-Wcifs/Operational')) {
+    $filters += @{ LogName = $name; StartTime = $started }
+}
+foreach ($f in $filters) {
+    Add-Content -LiteralPath $events -Value ("===== {0}" -f $f.LogName) -Encoding UTF8
+    Get-WinEvent -FilterHashtable $f -ErrorAction SilentlyContinue | Sort-Object TimeCreated |
+        ForEach-Object { "{0:HH:mm:ss} {1} id={2} {3}: {4}" -f $_.TimeCreated, $_.LevelDisplayName, $_.Id, $_.ProviderName, (($_.Message | Out-String) -replace '\s+', ' ').Trim() } |
+        Add-Content -LiteralPath $events -Encoding UTF8
+}
+Write-Host ("host events written: {0} lines" -f @(Get-Content -LiteralPath $events).Count)
+foreach ($f in @('logon.txt', 'runner.txt', 'heartbeat.txt')) {
     Write-Host ("----- {0}" -f $f)
     Get-Content -LiteralPath (Join-Path $out $f) -ErrorAction SilentlyContinue
 }
