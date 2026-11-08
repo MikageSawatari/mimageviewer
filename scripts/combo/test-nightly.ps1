@@ -17,11 +17,41 @@ function Assert-NightlyThrows {
     try { $null = & $Action } catch { $threw = $true }
     Assert-Nightly $threw $Message
 }
+function Invoke-NightlyPowerShellFile {
+    param([string]$Script, [string[]]$Arguments = @(), [string]$WorkingDirectory)
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = Join-Path $PSHOME 'powershell.exe'
+    $values = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Script) + $Arguments
+    $info.Arguments = (@($values | ForEach-Object { ConvertTo-ComboWindowsArgument $_ }) -join ' ')
+    $info.WorkingDirectory = $WorkingDirectory; $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $child = [Diagnostics.Process]::Start($info)
+    try {
+        if (-not $child.WaitForExit(30000)) { $child.Kill(); throw 'Default-input child timed out.' }
+        return [pscustomobject]@{ ExitCode = $child.ExitCode; Output = $child.StandardOutput.ReadToEnd(); Error = $child.StandardError.ReadToEnd() }
+    } finally { $child.Dispose() }
+}
 $parent = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\combo-nightly-tests'))
 $testRoot = Join-Path $parent ([Guid]::NewGuid().ToString('N'))
 try {
     $null = New-Item -ItemType Directory -Path $testRoot -Force
     Assert-Nightly ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) 'running Windows PowerShell 5.1'
+    $defaultRepo = Join-Path $testRoot 'default input repo'
+    $defaultCombo = Join-Path $defaultRepo 'scripts\combo'
+    $null = New-Item -ItemType Directory -Path $defaultCombo -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Nightly.ps1') -Destination $defaultCombo
+    $defaults = Invoke-NightlyPowerShellFile -Script (Join-Path $PSScriptRoot 'tests\Invoke-DefaultInputs.ps1') -Arguments @('-Mode', 'Stage', '-ComboRoot', $defaultCombo) -WorkingDirectory $testRoot
+    Assert-Nightly ($defaults.ExitCode -eq 0) "default stage resolver through -File: $($defaults.Error)"
+    $resolved = $defaults.Output | ConvertFrom-Json
+    Assert-Nightly ($resolved.repo -ceq $defaultRepo -and $resolved.build_repo_root -ceq $defaultRepo) 'omitted BuildRepoRoot resolves relative to script, not working directory'
+    Assert-Nightly ($resolved.package -ceq (Join-Path $defaultRepo 'target\portable-smoke-package')) 'omitted Package resolves to the repository package'
+    # The real -File entry point must bind its omitted parameters successfully.
+    # An existing destination stops it before any build is read or kit is copied.
+    $entry = Invoke-NightlyPowerShellFile -Script (Join-Path $PSScriptRoot 'stage-nightly-kit.ps1') -Arguments @('-Destination', $testRoot) -WorkingDirectory $testRoot
+    Assert-Nightly ($entry.ExitCode -ne 0 -and $entry.Error.Contains('Destination already exists.')) 'stage -File with omitted Package/BuildRepoRoot reaches its body'
+    $status = Invoke-NightlyPowerShellFile -Script (Join-Path $PSScriptRoot 'register-nightly-task.ps1') -Arguments @('-Action', 'Status', '-TaskName', ('mIV-defaults-test-' + [Guid]::NewGuid().ToString('N'))) -WorkingDirectory $testRoot
+    Assert-Nightly ($status.ExitCode -eq 0) "register Status -File without HostScript: $($status.Error)"
+    Assert-Nightly ($status.Output.Contains('Host script: ' + (Join-Path $PSScriptRoot 'combo-host.ps1'))) 'Status resolves omitted HostScript before querying (no registration)'
     foreach ($test in @(
         @('2026-11-08T01:00:00', '01:00', '07:00', 'ready'),
         @('2026-11-08T03:00:00', '01:00', '07:00', 'ready'),
@@ -355,11 +385,26 @@ try {
     }
 
     # Parse and ASCII-check scripts, without invoking any operational entry point.
-    foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -Recurse | Where-Object { $_.FullName -notlike '*\s0\*' })) {
+    foreach ($file in @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -Recurse)) {
         $tokens = $null; $parseErrors = $null
-        $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+        $ast = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
         Assert-Nightly (@($parseErrors).Count -eq 0) "PS 5.1 parse: $($file.Name): $parseErrors"
         Assert-Nightly (@([IO.File]::ReadAllBytes($file.FullName) | Where-Object { $_ -gt 127 }).Count -eq 0) "ASCII: $($file.Name)"
+        $dependent = @($ast.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.ParameterAst] -and $null -ne $node.DefaultValue -and
+                @($node.DefaultValue.FindAll({
+                    param($variable)
+                    $variable -is [Management.Automation.Language.VariableExpressionAst] -and
+                        $variable.VariablePath.UserPath -match '(^|:)(PSScriptRoot|MyInvocation)$'
+                }, $true)).Count -gt 0
+        }, $true))
+        foreach ($parameter in $dependent) {
+            $owner = $parameter.Parent
+            while ($null -ne $owner -and $owner -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $owner = $owner.Parent }
+            Assert-Nightly ($file.Name -ceq 'Judge.ps1' -and $parameter.Name.VariablePath.UserPath -ceq 'AckFile' -and
+                $null -ne $owner -and $owner.Name -ceq 'Get-ComboRunFacts') 'only the separately tested Judge function may use a source-dependent default'
+        }
     }
     Write-Host "PASS: $script:checks checks (no mIV, Sandbox or scheduled task launched)"
 } catch {

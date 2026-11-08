@@ -30,6 +30,7 @@ S0 キット、既存 Judge、製品コード、ui-smoke 本体は変更して�
 
 既存の `target\portable-smoke-package` が必要。通常版の executable は使えない。
 リポジトリルートで以下を実行する。この手順はアプリを起動しない。
+Package・BuildRepoRoot を省いた場合は、PowerShell 5.1 の `-File` 起動でも本体でスクリプトの位置から解決する。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\combo\stage-nightly-kit.ps1 -Destination C:\miv-sandbox\nightly-kit
@@ -208,6 +209,11 @@ stop 失敗時の記録、一度だけの猶予待機、実際の PowerShell 子
 期限前後の自己停止の分類、後始末予算を含む BatchMinutes=354 の境界も検査する。
 3 回目のレビュー後は、A の所有確認後に開かれた B の窓を閉じず A だけを閉じることと、
 PID 再利用による StartTime 不一致を記録して taskkill を省くことも検査する。
+既定引数の回帰では、別の作業ディレクトリからの `-File` 子 process で staging の既定値解決関数を確認し、
+stage 本体も Package / BuildRepoRoot を省いて既存出力先の検査まで到達することを確認する。
+register は HostScript を省いた Status のみを実行し、タスクは登録しない。
+Judge の AckFile は別の配置へコピーして dot-source し、直接・入れ子スコープ・CommandInfo 経由の
+3 通りで既定の acknowledgement 表を読めることを検査する。scripts/combo 全体の param 既定値も AST で監査する。
 テストで作る text の `mimageviewer.exe` は起動しない。
 
 2026-11-08 の Windows PowerShell 5.1 で `test-nightly.ps1` 178 件、
@@ -223,3 +229,8 @@ Windows 引数の往復だけは実際の PowerShell 子 process で受信値を
 
 独立レビュー 3 回目の P2 修正後は `test-nightly.ps1` 547 件、`test-judge.ps1` 156 件が PASS。
 所有確認後の別クライアント追加と PID 再利用は代役で検証し、実際の taskkill は実行していない。
+
+PowerShell 5.1 の script param 既定値修正後は `test-nightly.ps1` 566 件、`test-judge.ps1` 161 件が PASS。
+stage / register の位置依存の既定値は本体で解決する。Judge の関数 param の AckFile は、
+上記 3 通りの呼び出しで定義元を参照すると確認できたため変更していない。
+scripts/combo 全体で、これ以外の PSScriptRoot / MyInvocation を使う param 既定値は無い。

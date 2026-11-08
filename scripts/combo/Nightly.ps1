@@ -4,6 +4,17 @@ function Write-ComboJson {
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding($false)))
 }
 
+function Resolve-ComboStageInputs {
+    param([Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$ScriptRoot,
+        [string]$Package = '', [string]$BuildRepoRoot = '')
+    $repo = [IO.Path]::GetFullPath((Join-Path $ScriptRoot '..\..'))
+    if (-not $Package) { $Package = Join-Path $repo 'target\portable-smoke-package' }
+    if (-not $BuildRepoRoot) { $BuildRepoRoot = $repo }
+    return [pscustomobject]@{
+        repo = $repo; package = [IO.Path]::GetFullPath($Package); build_repo_root = [IO.Path]::GetFullPath($BuildRepoRoot)
+    }
+}
+
 function ConvertTo-ComboWindowsArgument {
     param([AllowEmptyString()][string]$Value)
     # CommandLineToArgvW/CRT rule: double backslashes before a quote and at

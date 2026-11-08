@@ -3,7 +3,7 @@
 param(
     [ValidateSet('Register', 'Unregister', 'Status')][string]$Action = 'Status',
     [string]$TaskName = 'mIV Nightly S1', [string]$Root = 'C:\miv-combo',
-    [string]$HostScript = (Join-Path $PSScriptRoot 'combo-host.ps1'),
+    [string]$HostScript = '',
     [string]$WindowStart = '01:00', [string]$WindowEnd = '07:00',
     [ValidateRange(1, 1440)][int]$BatchMinutes = 30,
     [ValidateRange(1, 86400)][int]$CaseTimeoutSeconds = 180
@@ -11,7 +11,10 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Nightly.ps1')
 try {
+    if (-not $HostScript) { $HostScript = Join-Path $PSScriptRoot 'combo-host.ps1' }
+    $HostScript = [IO.Path]::GetFullPath($HostScript)
     if ($Action -eq 'Status') {
+        Write-Host "Host script: $HostScript"
         $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if ($null -eq $task) { Write-Host "Task not registered: $TaskName"; exit 0 }
         $task | Format-List TaskName, State, Actions, Principal, Settings
@@ -20,7 +23,6 @@ try {
     }
     if ($Action -eq 'Unregister') { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false; exit 0 }
     $Root = [IO.Path]::GetFullPath($Root)
-    $HostScript = [IO.Path]::GetFullPath($HostScript)
     Assert-ComboNoReparsePath $Root
     Assert-ComboNoReparsePath $HostScript
     if (-not (Test-Path -LiteralPath $HostScript -PathType Leaf)) { throw "Host script missing: $HostScript" }

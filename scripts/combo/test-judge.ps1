@@ -180,6 +180,24 @@ try {
     Assert-ComboTest ($facts.HangDetected) 'facts hang marker'
     Assert-ComboTest ((Get-ComboVerdict $facts).Verdict -ceq 'Failure') 'facts panic beats valid success'
 
+    # Default AckFile must follow the defining Judge file, not its caller or CWD.
+    $defaultRepo = Join-Path $testRoot 'default-judge-repo'
+    $defaultCombo = Join-Path $defaultRepo 'scripts\combo'
+    $null = New-Item -ItemType Directory -Path $defaultCombo, (Join-Path $defaultRepo 'docs') -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Judge.ps1') -Destination $defaultCombo
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\panic-log-functions.ps1') -Destination (Join-Path $defaultRepo 'scripts\panic-log-functions.ps1')
+    Copy-Item -LiteralPath $ackFile -Destination (Join-Path $defaultRepo 'docs\panic-acknowledged.tsv')
+    Push-Location -LiteralPath $testRoot
+    try {
+        $defaultOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\Invoke-DefaultInputs.ps1') -Mode Judge -ComboRoot $defaultCombo -DataDir $data -EvidenceDir $evidence -DumpDir $dump
+        Assert-ComboTest ($LASTEXITCODE -eq 0) 'Judge defaults through -File child and foreign dot-source location'
+        $defaultFacts = $defaultOutput | ConvertFrom-Json
+        Assert-ComboTest ($defaultFacts.Count -eq 3) 'direct, nested-scope and CommandInfo invocation results'
+        foreach ($result in $defaultFacts) {
+            Assert-ComboTest ($result.panic_count -eq 3 -and $result.known -eq 2 -and $result.regression -eq 1) 'omitted AckFile uses defining-file acknowledgement table'
+        }
+    } finally { Pop-Location }
+
     [IO.File]::WriteAllText((Join-Path $dump 'crash.dmp'), 'fake dump')
     [IO.File]::WriteAllText((Join-Path $dump 'not-a-dump.txt'), 'ignored')
     $arguments.ExitCode = [int64](-1); $arguments.KilledByRunner = $true

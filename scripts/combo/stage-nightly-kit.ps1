@@ -2,13 +2,14 @@
 [CmdletBinding()]
 param(
     [string]$Destination = 'C:\miv-sandbox\nightly-kit',
-    [string]$Package = (Join-Path $PSScriptRoot '..\..\target\portable-smoke-package'),
-    [string]$BuildRepoRoot = (Join-Path $PSScriptRoot '..\..')
+    [string]$Package = '',
+    [string]$BuildRepoRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'Nightly.ps1')
-$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$inputs = Resolve-ComboStageInputs -ScriptRoot $PSScriptRoot -Package $Package -BuildRepoRoot $BuildRepoRoot
+$repo = $inputs.repo; $Package = $inputs.package; $BuildRepoRoot = $inputs.build_repo_root
 $Destination = [IO.Path]::GetFullPath($Destination)
 Assert-ComboNoReparsePath $Destination
 if (Test-Path -LiteralPath $Destination) { throw 'Destination already exists. Use a new kit directory; existing kits are never removed.' }
