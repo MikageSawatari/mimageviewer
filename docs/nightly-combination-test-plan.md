@@ -506,3 +506,18 @@ R3 に反映した。
 
 判定 **ACCEPT**。2 回目の 4 件はすべて設計上解消、R3 の編集による新たな P1/P2 は無し。進め方は
 「Q1 の了承後に S0、S1a の完了後に S1」で妥当。S2a は別途の独立設計レビューが必要。
+
+### 14.4 S1 の実装レビュー (2026-11-08、実装 GPT-6.1 Sol / high、レビュー 別の GPT-6.1 Sol / xhigh)
+
+指示書は [nightly-s1-first-loop-brief.md](nightly-s1-first-loop-brief.md)、手順は [nightly-s1-runbook.md](nightly-s1-runbook.md)。
+
+| 回 | 対象 | 判定 | 主な指摘と対応 |
+| --- | --- | --- | --- |
+| 1 | cdd85748e | REJECT | P1 timeout で窓だけ止め VM が残り得る → guest の自己停止 + 所有した ID への `wsb stop` 1 回。P2 タスク引数の末尾 `\` → Windows の引数規則で引用 |
+| 2 | 82b020c02 | REJECT | P1 `wsb list` の差分だけでは手で開いた Sandbox を止め得る → 今回の guest が書いた `logon.txt` を見てから ID を確定、所有未確認なら何も止めない。P2 guest の期限を 1 つに・自己停止は常に batch-timeout・後始末 5 分を枠内に確保 |
+| 3 | b1a435f4f | REJECT | P2 後から開いた別 Sandbox の窓を閉じ得る → 所有確認時の PID と StartTime が一致する窓だけ閉じる |
+| 4 | 65ee50d04 | ACCEPT | — |
+| 5 | 0007ee6cf | ACCEPT | ACCEPT 後に ClaudeCode が runbook のキット作成を実行して見つけた、PS 5.1 の param 既定値で `$PSScriptRoot` が空になる件の修正。同型の穴が host・guest の起動経路に無いことも確認 |
+
+所有未確認で Sandbox が残った場合に翌晩が `sandbox-busy` になるのは、利用者が手で開いた Sandbox を壊さないための
+許容した結果として報告だけにする。Sandbox・タスクの実機の動作はサブ PC の 1 周で確かめる (未確認)。
