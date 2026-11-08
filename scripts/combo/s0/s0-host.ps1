@@ -49,7 +49,8 @@ $seen = $false
 $goneSince = $null
 while (-not (Test-Path -LiteralPath $done)) {
     if ((Get-Date) -gt $deadline) { Write-Host ("TIMEOUT: no done.txt within {0} minutes" -f $WaitMinutes); break }
-    $sb = @(Get-Process -Name 'WindowsSandboxRemoteSession', 'WindowsSandboxClient', 'vmmemWindowsSandbox' -ErrorAction SilentlyContinue)
+    # Only the VM's memory process: the window process stays while an error dialog is open.
+    $sb = @(Get-Process -Name 'vmmemWindowsSandbox' -ErrorAction SilentlyContinue)
     if ($sb.Count -gt 0) {
         if (-not $seen) { Write-Host ("sandbox processes up at {0}: {1}" -f (Get-Date -Format 'HH:mm:ss'), (($sb | ForEach-Object Name | Sort-Object -Unique) -join ',')) }
         $seen = $true; $goneSince = $null
@@ -70,7 +71,9 @@ Write-Host ("copied results to {0} exists={1} elapsed={2:N0}s" -f $back, (Test-P
 $events = Join-Path $back 'host-events.txt'
 $filters = @(
     @{ LogName = 'Application'; Level = 1, 2, 3; StartTime = $started },
-    @{ LogName = 'System'; Level = 1, 2, 3; StartTime = $started }
+    @{ LogName = 'System'; Level = 1, 2, 3; StartTime = $started },
+    # WER writes a guest kernel crash (ContainerCrashDump) as Information id 1001.
+    @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $started }
 )
 foreach ($name in @('Microsoft-Windows-Hyper-V-Compute-Admin', 'Microsoft-Windows-Hyper-V-Compute-Operational', 'Microsoft-Windows-Hyper-V-Worker-Admin', 'Microsoft-Windows-Containers-Wcifs/Operational')) {
     $filters += @{ LogName = $name; StartTime = $started }
@@ -82,6 +85,9 @@ foreach ($f in $filters) {
         Add-Content -LiteralPath $events -Encoding UTF8
 }
 Write-Host ("host events written: {0} lines" -f @(Get-Content -LiteralPath $events).Count)
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Windows Error Reporting'; Id = 1001; StartTime = $started } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -like '*ContainerCrashDump*' } |
+    ForEach-Object { Write-Host ("GUEST KERNEL CRASH at {0:HH:mm:ss} (WER ContainerCrashDump)" -f $_.TimeCreated) }
 foreach ($f in @('logon.txt', 'runner.txt', 'heartbeat.txt')) {
     Write-Host ("----- {0}" -f $f)
     Get-Content -LiteralPath (Join-Path $out $f) -ErrorAction SilentlyContinue

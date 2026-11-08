@@ -41,13 +41,16 @@ viewport テスト (第 1 層)・承認つき実アプリ smoke (第 2 層、[ui
 | --- | --- | --- | --- |
 | 2026-11-07 | `C:\miv-sandbox\v500.ps1`: ホストのスクリプトが `.wsb` を起動 → Sandbox 内の LogonCommand がインストール・`explorer.exe` 経由で起動・process 列挙で監視・画面保存・ログ回収 → ホストへ結果を戻す | 人の操作なしで完走 (約 5 分半) | サブ PC 担当 (スクリプト出力) |
 | 2026-11-08 | `C:\miv-sandbox\probe\`: LogonCommand から直接起動した PowerShell が、SendInput で**WinForms のフォーム**へクリックと文字入力。1 回目は Sandbox 窓を表示、2 回目はホストのスクリプトが窓を最小化 | 両方で入力が届いた。最小化中の画面保存も正常 (黒画面ではない)。約 50 秒 | サブ PC 担当 (スクリプト出力)、メイン PC の ClaudeCode が保存 PNG を確認 |
+| 2026-11-08 | S0 キット (`scripts/combo/s0/`、ビルド 423c00109、vGPU Disable): ok / fail / env / timeout / crash の 5 ケース | 5 ケースとも期待どおりの判定 (§12 の S0 結果)。約 2 分半 | サブ PC 担当 (スクリプト出力、結果フォルダ) |
+| 2026-11-08 | 同じキットを vGPU Enable で 2 回 | 2 回とも、mIV の起動の約 6 秒後に Sandbox の VM ごと落ちた (§4.6) | サブ PC 担当 (スクリプト出力・ホストの WER 記録・利用者が共有したエラーダイアログ) |
 
 この 2 件から言えること (範囲はこれだけ):
 
 - Sandbox 内の LogonCommand は**管理者として**動く (11-08 の画面保存で窓の題が `Administrator: Windows PowerShell`)。
 - LogonCommand から直接起動した process では、入力 desktop は `Default`、WinForms の窓が前面になり、
   SendInput のクリックと文字入力が届いた。ホストの Sandbox 窓が最小化されていても続いた。
-- **mIV 自体**の前面取得・targeted action・非昇格での入力成立は、まだ確かめていない (S0)。
+- mIV 自体は、vGPU Disable の Sandbox 内で `--test-script` を完走し、前面を取り、targeted action が通った
+  (S0、サブ PC 担当の結果フォルダから)。runner と mIV は**昇格したまま**動いている (§5.2)。
 
 ### 2.3 mIV 側の自動操作の仕組み (コードから)
 
@@ -184,9 +187,22 @@ ZIP、PDF、RAR/CBR、sidecar つきフォルダ、画像だけのフォルダ�
 
 ### 4.6 GPU の有無
 
-`.wsb` の `vGPU Enable/Disable` を batch 単位の軸にする。Disable は WARP (ソフトウェア描画) になり、
-GPU の弱い環境に近い。描画が遅いので、期限は GPU 無しの batch だけ長くする。解像度・DPI・メモリは
-`.wsb` と Sandbox の既定で固定し、`machine.txt` に記録する。
+**v1 は vGPU Disable だけで回す** (2026-11-08 の S0 の結果による)。Disable は WARP (ソフトウェア描画) になり、
+GPU の弱い環境に近い。解像度・DPI・メモリは `.wsb` と Sandbox の既定で固定し、`machine.txt` に記録する。
+
+vGPU Enable では、サブ PC で 2 回とも、mIV の起動の約 6 秒後に Sandbox の VM ごと落ちた。ホストの WER 記録
+(Application id 1001、ContainerCrashDump) の引数は 2 回とも P1=0x3B (SYSTEM_SERVICE_EXCEPTION)・
+P2=0xC0000005・P3=0xFFFFF80681FD3152 で、Sandbox 内の Windows のカーネルのアクセス違反と読める
+(サブ PC 担当が WER 記録から読んだもの。dump は残っておらず、解析していない)。ホストのダイアログは
+「仮想マシンまたはコンテナーが予期せず終了しました。(0x80370106)」(利用者が共有したスクリーンショット)。
+
+- これは Sandbox 内のカーネル側 (GPU の準仮想化) の停止で、mIV の process の crash ではない。利用者の通常の
+  環境 (実 GPU) の不具合を示すものではないので、mIV 側の不具合としては扱わない。
+- GPU が有る経路の試験は v1 では行わない。必要になったら、GPU を割り当てた Hyper-V VM など別の器を S4 で
+  検討する (Sandbox の vGPU は使わない)。
+- 夜間に誤って Enable で回すと、毎回 batch が VM 停止で終わり痕跡も残らない。結果フォルダ名に vGPU の設定を
+  入れ、ホスト側は VM の停止を `SANDBOX GONE`、WER の guest crash を `GUEST KERNEL CRASH` と報告する
+  (S0 キットで実装済み。夜間の実行器にも引き継ぐ)。
 
 ## 5. 実行器
 
@@ -207,8 +223,11 @@ GPU の弱い環境に近い。描画が遅いので、期限は GPU 無しの b
 - LogonCommand (管理者) が行うのは次の 2 つだけ。
   1. WER LocalDumps を、**実際に起動する basename `mimageviewer.exe`** について設定する。保存先は guest 内の
      固定フォルダとし、非昇格の process が書ける ACL を付ける。DumpType・DumpCount も決める。
-  2. runner を昇格なしで起動する。方法 (`explorer.exe` 経由か、制限 token での起動か) は S0 で実際の
-     token の昇格状態・integrity level を記録して決める。
+  2. runner を起動する。S0 では `explorer.exe` 経由で起動したが、runner は**昇格したまま**だった
+     (`IsInRole(Administrator)=True`。Sandbox の利用者 `WDAGUtilityAccount` は分割 token を持たないと読める)。
+     v1 はこの状態を受け入れ、mIV も昇格した process として試す。実際の利用者 (通常は非昇格) との違いは
+     UIPI・ファイルの権限エラーの経路が試されない点で、昇格に依存しそうな不具合が出たときに、Sandbox 内に
+     標準利用者を作って起動する案を検討する (状態の組み合わせを増やさないため、v1 では作らない)。
 - runner は mIV を**自分で直接起動**し、その process handle から exit code を取る (explorer の終了値は使わない)。
 - 実 PC で誤って動かさないための境界は、固定の使い捨て path・ビルドの manifest と hash の照合・
   reparse point の拒否とする。利用者名 `WDAGUtilityAccount` とキットの印の確認は補助にする。
@@ -411,6 +430,26 @@ S0 の確認項目:
 5. わざと落とす試験用の操作で、WER dump が作られ、ホストまで回収できるか (ネットワーク無効の条件で)
 6. runner が Sandbox の外では起動を拒否するか (固定 path・manifest・reparse の検査)
 7. 共有フォルダでの受け渡し (RDP 無し)
+
+#### S0 の結果 (2026-11-08、サブ PC、ビルド 423c00109 + キット 0b6541e94)
+
+観測者はすべてサブ PC 担当 (スクリプト出力と、メイン PC へ戻した結果フォルダ `C:\miv-sandbox\s0-kit\results\`)。
+時間枠の外だったので、サブ PC 担当が利用者に確認してから実行した。
+
+| 項目 | 結果 |
+| --- | --- |
+| 1 ロック・切断中の起動 | **未確認**。RDP 接続中に手でホストのスクリプトを起動しただけ。タスクスケジューラの登録は S1 で行う |
+| 2 token・desktop・前面 | runner と mIV は `WDAGUtilityAccount`、session 1、入力 desktop `Default`、昇格したまま (§5.2)。ok ケースで mIV の窓が起動 2 秒後に前面になり、targeted action (`select_root` の `target_mode=targeted`) が通った |
+| 3 完走と終了コード | vGPU Disable: ok → exit 0 / Success、fail → exit 1 / Failure、env (未知の設定キー) → exit 2 / Environment、timeout (45 秒で runner が kill) → Failure。いずれも期待どおり。vGPU Enable は VM ごと落ちた (§4.6) |
+| 4 正常終了と強制終了の区別 | 正常終了の `exit-record.json` (`path=run-native-return`・`finished_kind`) は ok と fail で残った。env は exit-record が無く (起動前の環境失敗)、判定器は Environment にした。終了 watchdog の強制終了 (`forced-watchdog`) は Sandbox では起こしておらず、S1a の子 process テストで確かめた範囲だけ |
+| 5 WER dump | 代役の `mimageviewer.exe` (アクセス違反で落ちる .NET の exe) で dump 1 個 (約 880 KB) が作られ、ネットワーク無効のまま mapped folder 経由でホストへ戻った。判定器は Crash |
+| 6 Sandbox の外での拒否 | **未確認** (コードの検査のみ。実 PC で runner を動かす試験はしない方針) |
+| 7 共有フォルダでの受け渡し | **未確認**。S0 は RDP のドライブ共有 (`\\tsclient\C`) で受け渡した。共有の作成 (`scripts/combo/setup-subpc-share.ps1`) は利用者がサブ PC で行う |
+
+S0 で直したこと: crash の代役のコンパイルで `/out:` が 2 つの引数に割れていた。VM ごと落ちた回に痕跡が
+残らなかったので、Sandbox 内の 2 秒おきの生存記録 (`heartbeat.txt`、mIV の応答の有無・ログの写し) と、
+ホスト側の VM 停止 (`vmmemWindowsSandbox` の消失) と WER の guest crash の報告を足した。
+なお ok ケースの終了間際に、runner を起動した `cmd.exe` の窓が前面になった。S1 では runner の窓を最小化で起動する。
 
 ## 13. 設計の簡素化について (CLAUDE.md の方針)
 
