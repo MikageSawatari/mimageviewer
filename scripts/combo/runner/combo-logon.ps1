@@ -23,6 +23,9 @@ try {
     $null = New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $dumps -Force
     $null = New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force
     $null = New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 10 -Force
+    # Start the independent deadline guard BEFORE the runner can block.
+    $heartbeat = Join-Path $PSScriptRoot 'combo-heartbeat.ps1'
+    $null = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $heartbeat, '-DeadlineUtc', $DeadlineUtc.UtcDateTime.ToString('o')) -WindowStyle Hidden -PassThru
     $runner = Join-Path $in 'runner\combo-runner.ps1'
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Minimized', '-File', $runner,
         '-DeadlineUtc', $DeadlineUtc.UtcDateTime.ToString('o'), '-CaseTimeoutSeconds', $CaseTimeoutSeconds)

@@ -21,8 +21,6 @@ try {
     Note ("user={0} pid={1} session={2} elevatedAdmin={3}; vGPU=Disable; deadline={4:o}" -f $env:USERNAME, $PID, (Get-Process -Id $PID).SessionId, $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator), $DeadlineUtc)
     if (Test-Path -LiteralPath $runRoot) { throw 'Disposable run root already exists; refusing reuse.' }
     $null = New-Item -ItemType Directory -Path $runRoot
-    $heartbeat = Join-Path $PSScriptRoot 'combo-heartbeat.ps1'
-    $null = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $heartbeat, '-DeadlineUtc', $DeadlineUtc.UtcDateTime.ToString('o')) -WindowStyle Hidden -PassThru
     Add-Type -AssemblyName System.Windows.Forms
     $os = Get-CimInstance Win32_OperatingSystem
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory

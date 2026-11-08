@@ -30,7 +30,7 @@ try {
     if (-not $window.Allowed) { throw 'The fixed 01:05 trigger must fit in the selected window with a full batch budget.' }
     $duration = $window.Deadline - $triggerTime
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -WindowStart {2} -WindowEnd {3} -BatchMinutes {4} -CaseTimeoutSeconds {5}' -f $HostScript, $Root, $WindowStart, $WindowEnd, $BatchMinutes, $CaseTimeoutSeconds
+    $arguments = New-ComboTaskArguments -HostScript $HostScript -Root $Root -WindowStart $WindowStart -WindowEnd $WindowEnd -BatchMinutes $BatchMinutes -CaseTimeoutSeconds $CaseTimeoutSeconds
     $actionObject = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument $arguments
     $trigger = New-ScheduledTaskTrigger -Daily -At '01:05'
     $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited

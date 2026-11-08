@@ -10,12 +10,12 @@ S0 キット、既存 Judge、製品コード、ui-smoke 本体は変更して�
 | ファイル | 役割 |
 | --- | --- |
 | `scripts/combo/stage-nightly-kit.ps1` | メイン PC で portable-test-script manifest と core hash を照合し、fixture を Python で生成してキットを作る。既存の出力先は上書きしない |
-| `scripts/combo/Nightly.ps1` | キットの全ファイル照合、reparse 拒否、コピー、時間枠、WSB XML、VM 生存、終了要求、イベント回収、summary/report の共通関数。dot-source だけでは何も起動しない |
+| `scripts/combo/Nightly.ps1` | キットの全ファイル照合、reparse 拒否、コピー、時間枠、WSB XML、VM 生存・wsb 停止、Windows 引数引用、heartbeat 期限判定、イベント回収、summary/report の共通関数。dot-source だけでは何も起動しない |
 | `scripts/combo/combo-host.ps1` | サブ PC の 1 batch。キット選択、作業用コピー、Sandbox 起動と待機、結果回収と報告 |
 | `scripts/combo/register-nightly-task.ps1` | 現在の利用者の Interactive タスクを毎日 01:05 に登録、解除、状態表示。自動昇格はしない |
-| `scripts/combo/runner/combo-logon.ps1` | Sandbox の固定 path とキットを検査し、WER LocalDumps を設定して runner を最小化起動 |
+| `scripts/combo/runner/combo-logon.ps1` | Sandbox の固定 path とキットを検査し、WER LocalDumps を設定。heartbeat を別 process で先に隠し起動し、runner を最小化起動 |
 | `scripts/combo/runner/combo-runner.ps1` | ケース順序・期限・使い捨て領域を所有し、直接起動した process handle から終了値を取得して既存 Judge で判定。異常終了後は batch を打ち切る |
-| `scripts/combo/runner/combo-heartbeat.ps1` | 隠し窓で 2 秒ごとの heartbeat、10 秒ごとのログ・evidence の写しを mapped out に保存 |
+| `scripts/combo/runner/combo-heartbeat.ps1` | 隠し窓で 2 秒ごとの heartbeat、10 秒ごとのログ・evidence の写しを mapped out に保存。done.txt が無いまま期限の 60 秒前になれば理由を記録し、guest を強制 shutdown |
 | `scripts/combo/runner/Desktop.ps1` | ui-smoke の入力 desktop 検査と同じ比較を行い、取得できた値とエラーを保持 |
 | `scripts/combo/test-nightly.ps1` | 偽の executable・結果フォルダによる非対話テスト。staging の Python fixture 生成まで確認 |
 
@@ -53,6 +53,22 @@ drop へ渡さない。build を更新していなくても、キットのソー
 以下は **サブ PC 担当が利用者に実行時間を確認してから**行う。
 エージェントはこの実装作業で Sandbox の起動もタスク登録も行わない。
 
+最初にサブ PC の PowerShell で CLI の有無と一覧の結果を記録する。この 2 コマンドは Sandbox を起動しない。
+
+```powershell
+New-Item -ItemType Directory -Path C:\miv-combo -Force | Out-Null
+Get-Command wsb -ErrorAction Continue 2>&1 | Out-String | Set-Content -LiteralPath C:\miv-combo\wsb-preflight.txt -Encoding UTF8
+if (Get-Command wsb -CommandType Application -ErrorAction SilentlyContinue) {
+    wsb list 2>&1 | Out-String | Add-Content -LiteralPath C:\miv-combo\wsb-preflight.txt -Encoding UTF8
+    "wsb list exit=$LASTEXITCODE" | Add-Content -LiteralPath C:\miv-combo\wsb-preflight.txt -Encoding UTF8
+} else {
+    'wsb is unavailable on this OS; host-side VM stop cannot be requested.' | Add-Content -LiteralPath C:\miv-combo\wsb-preflight.txt -Encoding UTF8
+}
+```
+
+`wsb` の `list` / `stop --id` は [Microsoft の CLI リファレンス](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli)を参照。
+CLI が無い OS でも、その事実を結果とともに設計担当へ渡す。別の VM 停止方法へ自動的に切り替えない。
+
 1. 完成した `C:\miv-sandbox\nightly-kit` フォルダを、サブ PC の
    `C:\miv-combo\drop\nightly-kit-20261108` へコピーする。ネットワーク共有は不要で、
    了承済みの手動転送でよい。コピー中にタスクを動かさない。
@@ -85,6 +101,7 @@ drop へ渡さない。build を更新していなくても、キットのソー
 
    毎日 01:05、ログオン中のみ、同時実行 IgnoreNew。既定の時間枠は 01:00〜07:00、
    タスクの上限は起動時刻から枠の終わりまで (既定 5 時間 55 分)。電源プラン・wake・自動ログオン・共有・firewall は変更しない。
+   タスクの引数は Windows の引用規則で 1 引数ずつ引用する。`-Root C:\miv-combo\` のような末尾の `\` も保持する。
    権限不足なら説明して停止するので、必要な場合だけ利用者自身が管理者 PowerShell で再実行する。
    解除は以下。
 
@@ -115,10 +132,24 @@ summary に記録する。ホストのイベントは `host-events.txt`、終了
 `GUEST KERNEL CRASH` と出し、mIV の process crash とは区別する。
 
 VM の生存に使うのは `vmmemWindowsSandbox` のみ。起動後 120 秒以内に一度も観測されない場合も
-`sandbox-gone` とする。VM 消失・batch timeout では、現在の Windows session の
-`WindowsSandbox`・`WindowsSandboxClient`・`WindowsSandboxRemoteSession` の PID を
-`taskkill /PID <pid> /T /F` で終了要求し、対象名・PID・終了値・出力を記録する。
-再起動・再試行はしない。この方法で実 VM とエラーダイアログが片付くかはサブ PC の実機確認対象。
+`sandbox-gone` とする。guest の heartbeat は runner より先に別 process で起動し、
+done.txt が無いまま DeadlineUtc の 60 秒前になれば、理由を `heartbeat.txt` に書いて
+`shutdown.exe /s /t 0 /f` を 1 回実行する。runner の停止に巻き込まれず動く期限監視である。
+
+ホストは `Get-Command wsb.exe` で CLI を探し、起動前の `wsb list` を記録する。
+VM を最初に観測した時点で再び `wsb list` を 1 回取得し、起動前には無かった ID が
+ちょうど 1 個ある場合だけ、この batch の ID として保存する。以前の stopped ID は選ばず、
+ゼロ・複数・一覧取得失敗なら ID 不明として記録する。生の出力・終了値・選んだ ID は
+`sandbox-control.json` と `summary.json` の cleanup に保存する。
+
+batch-timeout では guest 自己停止のため、期限から最大 90 秒間だけ VM の消失を待つ。
+その後、記録した ID がある場合だけ `wsb stop --id <id>` を 1 回実行する。
+CLI 不在・ID 不明・stop 失敗は cleanup と report に明示し、別の VM 停止手段へ切り替えない。
+最後に現在の Windows session の `WindowsSandbox`・`WindowsSandboxClient`・
+`WindowsSandboxRemoteSession` の PID を `taskkill /PID <pid> /T /F` で終了要求する。
+これは残った窓・エラーダイアログの後始末であり、VM 停止の代用とはしない。
+各要求の対象・終了値・出力を記録し、VM が残っていれば従来どおり報告する。
+再起動・再試行・2 回目の待機はしない。実 VM とダイアログが片付くかはサブ PC の実機確認対象。
 
 ホストの終了コード 0 は「判定済みの試行を含む batch が完了、または異常試行後に打ち切って結果を回収」。
 試行が Failure・Crash・Environment でも、この条件なら 0。
@@ -148,8 +179,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\combo\test-jud
 
 test-nightly は時間枠・日跨ぎ・残り予算、キット作成と全ファイル照合、WSB XML、desktop 条件、
 偽結果の report/summary、代役を使ったホストの起動拒否・回収・終了コード、PS 5.1 parse と ASCII を検査する。
+レビュー後の回帰として、heartbeat の自己停止境界、wsb による VM 停止と CLI 不在・ID 取得不能・
+stop 失敗時の記録、一度だけの猶予待機、実際の PowerShell 子 process での引数の往復も検査する。
 テストで作る text の `mimageviewer.exe` は起動しない。
 
 2026-11-08 の Windows PowerShell 5.1 で `test-nightly.ps1` 178 件、
 既存 `test-judge.ps1` 156 件を確認し、いずれも PASS。
 製品起動・Sandbox 起動・タスク登録は行っていない。
+
+同日の独立レビュー P1/P2 修正後は `test-nightly.ps1` 317 件、`test-judge.ps1` 156 件が PASS。
+VM と wsb・taskkill は代役、heartbeat は純粋な判定関数で検証し、shutdown は実行していない。
+Windows 引数の往復だけは実際の PowerShell 子 process で受信値を確認した。

@@ -54,6 +54,40 @@ try {
     Assert-NightlyThrows { Get-ComboWindow -Start '25:00' } 'reject invalid time'
     Assert-NightlyThrows { Get-ComboWindow -Start '01:00' -End '01:00' } 'reject empty window'
 
+    $heartbeatDeadline = [DateTimeOffset]'2026-11-08T06:00:00Z'
+    foreach ($seconds in @(-61, -60, -59, 0, 1)) {
+        foreach ($done in @($false, $true)) {
+            $shutdown = Test-ComboHeartbeatShutdown -NowUtc $heartbeatDeadline.AddSeconds($seconds) -DeadlineUtc $heartbeatDeadline -Done $done
+            Assert-Nightly ($shutdown -eq (-not $done -and $seconds -ge -60)) "heartbeat boundary: delta=$seconds done=$done"
+        }
+    }
+    Assert-Nightly (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]'2026-11-08T15:00:00+09:00') -DeadlineUtc $heartbeatDeadline -Done $false) 'heartbeat compares instants across time zones'
+
+    # Exercise the exact task argument builder through a real child process.
+    # These children only serialize their received parameters; no task is made.
+    $receiver = Join-Path $testRoot 'path with spaces\Receive-TaskArguments.ps1'
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $receiver)
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tests\Receive-TaskArguments.ps1') -Destination $receiver
+    foreach ($rootValue in @('C:\', 'C:\miv-combo\', 'C:\space in path', 'C:\space in path\', 'C:\two trailing slashes\\',
+        'quote"inside', 'slash\"quote', 'slashes\\"quote\', '')) {
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = Join-Path $PSHOME 'powershell.exe'
+        $info.Arguments = New-ComboTaskArguments -HostScript $receiver -Root $rootValue -WindowStart '02:03' -WindowEnd '06:07' -BatchMinutes 31 -CaseTimeoutSeconds 181
+        $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+        $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+        $child = [Diagnostics.Process]::Start($info)
+        try {
+            if (-not $child.WaitForExit(15000)) { $child.Kill(); throw 'Argument receiver child timed out.' }
+            $receivedText = $child.StandardOutput.ReadToEnd()
+            $childError = $child.StandardError.ReadToEnd()
+            Assert-Nightly ($child.ExitCode -eq 0) "argument receiver exited normally: $childError"
+            $received = $receivedText | ConvertFrom-Json
+            Assert-Nightly ($received.root -ceq $rootValue) "Windows argument roundtrip: [$rootValue] -> [$($received.root)]"
+            Assert-Nightly ($received.window_start -ceq '02:03' -and $received.window_end -ceq '06:07' -and
+                $received.batch_minutes -eq 31 -and $received.case_timeout_seconds -eq 181) 'following task arguments stay separate'
+        } finally { $child.Dispose() }
+    }
+
     # Stage a genuine S1 layout, but with a text stand-in executable. Only Python runs.
     $package = Join-Path $testRoot 'fake-package'
     $kitRoot = Join-Path $testRoot 'kit'
@@ -190,7 +224,8 @@ try {
 
     # Invoke the real host script in a child PS 5.1 process with all OS-facing
     # operations replaced. No real process, event log or scheduler is touched.
-    foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy', 'bad-done', 'bad-kit')) {
+    foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy', 'bad-done', 'bad-kit',
+        'timeout-no-wsb', 'timeout-no-id', 'timeout-stop-failed', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed')) {
         $fakeRoot = Join-Path $testRoot "fake-host\$case"
         Copy-ComboTree $kitRoot (Join-Path $fakeRoot 'drop\kit')
         if ($case -eq 'bad-kit') { [IO.File]::WriteAllText((Join-Path $fakeRoot 'drop\kit\extra.txt'), 'unlisted') }
@@ -203,14 +238,42 @@ try {
         $expectedState = $case
         if ($case -cin @('Success', 'Failure')) { $expectedState = 'completed' }
         if ($case -eq 'bad-done') { $expectedState = 'runner-error' }
+        if ($case -like 'timeout-*') { $expectedState = 'batch-timeout' }
         Assert-Nightly ($summary.batch_state -ceq $expectedState) "$case host state: $($summary.batch_state); $($summary.reasons -join '; ')"
         Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'report.txt')) "$case host report exists"
         if ($case -cin @('outside-window', 'sandbox-busy', 'bad-kit')) {
             Assert-Nightly (-not (Test-Path -LiteralPath (Join-Path $fakeRoot 'fake-calls.txt'))) "$case neither launches nor stops Sandbox"
         } else {
             Assert-Nightly (Test-Path -LiteralPath (Join-Path $dir 'guest\heartbeat.txt')) "$case raw output recovered"
-            Assert-Nightly (@($summary.cleanup).Count -eq 1 -and $summary.cleanup[0].pid -eq 900001 -and $summary.cleanup[0].exit_code -eq 0) "$case records exact fake cleanup PID and status"
+            $clients = @($summary.cleanup | Where-Object { $_.name -eq 'WindowsSandboxRemoteSession' })
+            Assert-Nightly ($clients.Count -eq 1 -and $clients[0].pid -eq 900001 -and $clients[0].exit_code -eq 0) "$case records exact fake client cleanup PID and status"
             Assert-Nightly ($summary.machine.Contains('DPI=96')) "$case machine facts retained even without guest summary"
+            $calls = @(Get-Content -LiteralPath (Join-Path $fakeRoot 'fake-calls.txt') -Encoding ASCII)
+            $vmStop = @($summary.cleanup | Where-Object { $_.name -eq 'Sandbox VM' })
+            Assert-Nightly ($vmStop.Count -eq 1) "$case has one explicit VM cleanup record"
+            $stopCalls = @($calls | Where-Object { $_ -like 'wsb stop*' })
+            $reportText = Get-Content -LiteralPath (Join-Path $dir 'report.txt') -Raw -Encoding UTF8
+            if ($case -cin @('timeout-no-wsb', 'timeout-no-id', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed')) {
+                Assert-Nightly ($stopCalls.Count -eq 0 -and $null -eq $vmStop[0].control.sandbox_id) "$case does not guess an ID or use another VM stop method"
+                Assert-Nightly ($reportText.Contains($vmStop[0].output)) "$case reports why wsb stop was not available"
+                Assert-Nightly (($summary.reasons -join ' ').Contains('Sandbox VM still present')) "$case client kill cannot hide a remaining VM"
+            } else {
+                Assert-Nightly ($stopCalls.Count -eq 1 -and $stopCalls[0] -ceq 'wsb stop --id aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') "$case wsb stops captured new ID exactly once"
+                Assert-Nightly ($vmStop[0].control.before_list.output.Contains('Stopped') -and $vmStop[0].control.after_list.output.Contains('Running')) "$case retains before/after list evidence"
+                if ($case -eq 'timeout-stop-failed') {
+                    Assert-Nightly ($vmStop[0].status -ceq 'stop-failed' -and $vmStop[0].exit_code -eq 9 -and $reportText.Contains('FAKE wsb stop failed')) 'failed wsb stop is recorded and reported'
+                    Assert-Nightly (($summary.reasons -join ' ').Contains('Sandbox VM still present')) 'client cleanup does not replace failed VM stop'
+                } else {
+                    Assert-Nightly ($vmStop[0].status -ceq 'stop-requested' -and $vmStop[0].exit_code -eq 0) "$case wsb stop result recorded"
+                    Assert-Nightly (-not ($summary.reasons -join ' ').Contains('Sandbox VM still present')) "$case VM removed by fake wsb stop"
+                }
+            }
+            $clientIndex = [array]::FindIndex([string[]]$calls, [Predicate[string]]{ param($line) $line -like 'taskkill *' })
+            if ($stopCalls.Count) { Assert-Nightly ([array]::IndexOf($calls, $stopCalls[0]) -lt $clientIndex) "$case VM stop precedes client cleanup" }
+            if ($case -eq 'batch-timeout' -or $case -like 'timeout-*') {
+                $slept = ($calls | Where-Object { $_ -like 'fake-sleep *' } | ForEach-Object { [int]($_.Split(' ')[1]) } | Measure-Object -Sum).Sum
+                Assert-Nightly ($slept -eq 92) "$case waits one 90-second deadline grace (plus 2-second polling), with no retry"
+            }
         }
         if ($case -cin @('Success', 'Failure')) {
             Assert-Nightly ($summary.trials[0].verdict -ceq $case) "$case keeps trial verdict (Failure still host exit 0)"

@@ -1,4 +1,4 @@
-# Best-effort live evidence. No product launch, input, registry writes or shutdown.
+# Live evidence and independent guest deadline guard. No product launch or input.
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][DateTimeOffset]$DeadlineUtc)
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,13 @@ Assert-ComboGuestBoundary -ScriptPath $PSCommandPath -ScriptName 'combo-heartbea
 $out = 'C:\Users\WDAGUtilityAccount\Desktop\out'
 $ErrorActionPreference = 'SilentlyContinue'
 $tick = 0
-while ([DateTimeOffset]::UtcNow -lt $DeadlineUtc -and -not (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
+while (-not (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
+    if (Test-ComboHeartbeatShutdown -NowUtc ([DateTimeOffset]::UtcNow) -DeadlineUtc $DeadlineUtc -Done (Test-Path -LiteralPath (Join-Path $out 'done.txt'))) {
+        Add-Content -LiteralPath (Join-Path $out 'heartbeat.txt') -Encoding UTF8 -Value ("{0:o} GUEST DEADLINE SHUTDOWN: no done.txt at DeadlineUtc minus 60 seconds; deadline={1:o}" -f [DateTimeOffset]::UtcNow, $DeadlineUtc)
+        & shutdown.exe /s /t 0 /f | Out-Null
+        Add-Content -LiteralPath (Join-Path $out 'heartbeat.txt') -Encoding UTF8 -Value "shutdown request returned exit=$LASTEXITCODE; no retry"
+        break
+    }
     $processes = @(Get-Process -Name mimageviewer -ErrorAction SilentlyContinue | ForEach-Object {
         "pid={0} responding={1} cpu={2:N1} ws={3}MB" -f $_.Id, $_.Responding, $_.CPU, [int]($_.WorkingSet64 / 1MB)
     })

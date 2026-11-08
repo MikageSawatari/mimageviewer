@@ -15,6 +15,7 @@ $result = Join-Path $Root "results\$stamp"
 $work = Join-Path $Root "work\$stamp"
 $state = 'host-error'; $reasons = @(); $cleanup = @(); $guestCrash = $false
 $kit = $null; $launched = $false; $exitCode = 1; $lock = $null; $out = $null; $resultReady = $false
+$sandboxControl = $null
 try {
     Assert-ComboNoReparsePath $Root
     foreach ($path in @($result, $work, (Join-Path $Root 'host.lock'))) { Assert-ComboNoReparsePath $path }
@@ -51,6 +52,8 @@ try {
         if ($window.Deadline -lt $deadline) { $deadline = $window.Deadline }
         if ((Get-Date) -ge $deadline) { $state = 'batch-timeout'; throw 'Batch deadline expired during staging; no Sandbox started.' }
         if (@(Get-ComboSandboxVm).Count) { $state = 'sandbox-busy'; throw 'Sandbox became busy during staging; no Sandbox started or stopped.' }
+        $sandboxControl = New-ComboSandboxControl
+        Write-ComboJson (Join-Path $result 'sandbox-control.json') $sandboxControl
         $wsb = Join-Path $work 'nightly.wsb'
         [IO.File]::WriteAllText($wsb, (New-ComboWsb -InputDir $inputDir -OutputDir $out -DeadlineUtc ([DateTimeOffset]$deadline) -CaseTimeoutSeconds $CaseTimeoutSeconds), (New-Object Text.UTF8Encoding($false)))
         $state = 'host-error'
@@ -59,6 +62,12 @@ try {
         $vmStarted = Get-Date; $seenVm = $false
         $done = Join-Path $out 'done.txt'
         while ($true) {
+            $vmPresent = @(Get-ComboSandboxVm).Count -gt 0
+            if ($vmPresent -and -not $seenVm) {
+                $seenVm = $true
+                Set-ComboSandboxId $sandboxControl
+                Write-ComboJson (Join-Path $result 'sandbox-control.json') $sandboxControl
+            }
             # The wall-clock limit wins even if done.txt appears after it.
             if ((Get-Date) -ge $deadline) { $state = 'batch-timeout'; $reasons += 'Batch deadline reached.'; break }
             if (Test-Path -LiteralPath $done -PathType Leaf) {
@@ -76,8 +85,7 @@ try {
                 } else { $state = 'runner-error'; $reasons += "Runner did not finish with judged trials: $doneState" }
                 break
             }
-            if (@(Get-ComboSandboxVm).Count) { $seenVm = $true }
-            elseif ($seenVm -or ((Get-Date) - $vmStarted).TotalSeconds -ge 120) {
+            if (-not $vmPresent -and ($seenVm -or ((Get-Date) - $vmStarted).TotalSeconds -ge 120)) {
                 $state = 'sandbox-gone'; $reasons += 'VM absent without done.txt (or never appeared within 120 seconds).'; break
             }
             Start-Sleep -Seconds 2
@@ -90,12 +98,18 @@ try {
     if ($launched) {
         # done.txt is written after all guest output. Allow its requested shutdown,
         # then close any remaining Sandbox clients, including error dialogs.
-        if ($state -cin @('completed', 'aborted', 'runner-error')) {
+        if ($state -eq 'batch-timeout') {
+            # One grace interval after the deadline for the independent guest
+            # heartbeat shutdown. No retry or second grace period after wsb stop.
+            $shutdownLimit = $deadline.AddSeconds(90)
+            while ((Get-Date) -lt $shutdownLimit -and @(Get-ComboSandboxVm).Count) { Start-Sleep -Seconds 2 }
+            $reasons += 'Guest self-shutdown grace ended (at most 90 seconds after batch deadline).'
+        } elseif ($state -cin @('completed', 'aborted', 'runner-error')) {
             $shutdownLimit = (Get-Date).AddSeconds(10)
             if ($deadline -lt $shutdownLimit) { $shutdownLimit = $deadline }
             while (@(Get-ComboSandboxVm).Count -and (Get-Date) -lt $shutdownLimit) { Start-Sleep -Seconds 1 }
         }
-        try { $cleanup = @(Stop-ComboSandbox) }
+        try { $cleanup = @(Stop-ComboSandbox -Control $sandboxControl) }
         catch { $reasons += "Sandbox cleanup failed: $($_.Exception.Message)"; $exitCode = 1 }
         if (@(Get-ComboSandboxVm).Count) {
             $reasons += 'Sandbox VM still present after cleanup request; no retry.'; $exitCode = 1

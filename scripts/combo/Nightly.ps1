@@ -4,6 +4,38 @@ function Write-ComboJson {
     [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding($false)))
 }
 
+function ConvertTo-ComboWindowsArgument {
+    param([AllowEmptyString()][string]$Value)
+    # CommandLineToArgvW/CRT rule: double backslashes before a quote and at
+    # the end of a quoted argument; escape literal quotes with a backslash.
+    $quoted = New-Object Text.StringBuilder
+    $null = $quoted.Append('"')
+    $slashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') { $slashes++; continue }
+        if ($character -eq '"') {
+            $null = $quoted.Append(('\' * ($slashes * 2 + 1)))
+        } else { $null = $quoted.Append(('\' * $slashes)) }
+        $null = $quoted.Append($character)
+        $slashes = 0
+    }
+    $null = $quoted.Append(('\' * ($slashes * 2))).Append('"')
+    return $quoted.ToString()
+}
+
+function New-ComboTaskArguments {
+    param([string]$HostScript, [string]$Root, [string]$WindowStart = '01:00', [string]$WindowEnd = '07:00',
+        [int]$BatchMinutes = 30, [int]$CaseTimeoutSeconds = 180)
+    $values = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HostScript, '-Root', $Root,
+        '-WindowStart', $WindowStart, '-WindowEnd', $WindowEnd, '-BatchMinutes', $BatchMinutes, '-CaseTimeoutSeconds', $CaseTimeoutSeconds)
+    return (@($values | ForEach-Object { ConvertTo-ComboWindowsArgument ([string]$_) }) -join ' ')
+}
+
+function Test-ComboHeartbeatShutdown {
+    param([DateTimeOffset]$NowUtc, [DateTimeOffset]$DeadlineUtc, [bool]$Done)
+    return (-not $Done -and $NowUtc -ge $DeadlineUtc.AddSeconds(-60))
+}
+
 function Assert-ComboNoReparsePath {
     param([string]$Path)
     $current = [IO.Path]::GetFullPath($Path)
@@ -191,14 +223,77 @@ function Get-ComboSandboxVm {
     Get-Process -Name vmmemWindowsSandbox -ErrorAction SilentlyContinue
 }
 
+function Invoke-ComboNativeCommand {
+    param([string]$Command, [string[]]$Arguments)
+    # Preserve stderr and the raw exit code, without PowerShell 5.1 promoting
+    # native stderr to an exception before the cleanup record can be written.
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Command @Arguments 2>&1
+        return [pscustomobject]@{ exit_code = $LASTEXITCODE; output = ($output | Out-String).Trim() }
+    } catch { return [pscustomobject]@{ exit_code = $null; output = $_.Exception.Message } }
+}
+
+function Get-ComboWsbIds {
+    param([string]$Text)
+    # Use GUIDs, not localized column names. Keep the complete list output.
+    [regex]::Matches($Text, '(?i)(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])') |
+        ForEach-Object { $_.Value.ToLowerInvariant() } | Sort-Object -Unique
+}
+
+function New-ComboSandboxControl {
+    $control = [pscustomobject]@{
+        command = $null; sandbox_id = $null; status = 'wsb-unavailable'; detail = 'wsb.exe unavailable (Get-Command).'
+        before_ids = @(); before_list = $null; after_list = $null
+    }
+    $command = Get-Command -Name wsb.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $command) { return $control }
+    $control.command = $command.Path
+    $control.before_list = Invoke-ComboNativeCommand -Command $control.command -Arguments @('list')
+    if ($control.before_list.exit_code -ne 0 -or $null -eq $control.before_list.exit_code) {
+        $control.status = 'id-unavailable'; $control.detail = 'wsb list before launch failed; cannot attribute a Sandbox ID.'
+    } else {
+        $control.before_ids = @(Get-ComboWsbIds $control.before_list.output)
+        $control.status = 'awaiting-vm'; $control.detail = 'VM not yet observed; Sandbox ID not captured.'
+    }
+    return $control
+}
+
+function Set-ComboSandboxId {
+    param($Control)
+    # Called once, when this batch first observes vmmemWindowsSandbox.
+    if ($Control.status -ne 'awaiting-vm') { return }
+    $Control.after_list = Invoke-ComboNativeCommand -Command $Control.command -Arguments @('list')
+    $Control.status = 'id-unavailable'
+    if ($Control.after_list.exit_code -ne 0 -or $null -eq $Control.after_list.exit_code) {
+        $Control.detail = 'wsb list after VM appeared failed; Sandbox ID unavailable.'
+        return
+    }
+    $ids = @(Get-ComboWsbIds $Control.after_list.output | Where-Object { $Control.before_ids -notcontains $_ })
+    if ($ids.Count -ne 1) { $Control.detail = "wsb list did not identify exactly one new Sandbox ID (found $($ids.Count)); no VM stop attempted."; return }
+    $Control.sandbox_id = $ids[0]; $Control.status = 'ready'; $Control.detail = 'Captured one new Sandbox ID after VM appeared.'
+}
+
 function Stop-ComboSandbox {
-    # One cleanup method: taskkill /T /F on Sandbox client PIDs in this session.
-    # Do not terminate unrelated Hyper-V processes or another user's session.
+    param($Control)
+    # VM termination has one method: wsb stop, at most once, for the recorded ID.
+    # Client taskkill below only closes windows/dialogs, never claims to stop a VM.
+    $stop = [pscustomobject]@{
+        name = 'Sandbox VM'; pid = $null; method = 'wsb stop --id'; exit_code = $null
+        status = $Control.status; output = $Control.detail; control = $Control
+    }
+    if ($Control.status -eq 'ready') {
+        $stop.method = "wsb stop --id $($Control.sandbox_id)"
+        $result = Invoke-ComboNativeCommand -Command $Control.command -Arguments @('stop', '--id', $Control.sandbox_id)
+        $stop.exit_code = $result.exit_code; $stop.output = $result.output
+        $stop.status = if ($null -ne $result.exit_code -and $result.exit_code -eq 0) { 'stop-requested' } else { 'stop-failed' }
+    }
+    $stop
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     foreach ($p in @(Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $session } | Sort-Object Id -Descending)) {
-        $output = & taskkill.exe /PID $p.Id /T /F 2>&1
-        [pscustomobject]@{ name = $p.ProcessName; pid = $p.Id; method = 'taskkill /PID /T /F'; exit_code = $LASTEXITCODE; output = ($output | Out-String).Trim() }
+        $result = Invoke-ComboNativeCommand -Command taskkill.exe -Arguments @('/PID', [string]$p.Id, '/T', '/F')
+        [pscustomobject]@{ name = $p.ProcessName; pid = $p.Id; method = 'taskkill /PID /T /F'; exit_code = $result.exit_code; status = 'client-cleanup'; output = $result.output }
     }
 }
 
@@ -266,7 +361,7 @@ function Write-ComboReport {
     if ($GuestKernelCrash) { $lines += 'GUEST KERNEL CRASH (WER ContainerCrashDump); not an mIV process crash' }
     $lines += @($Reasons | ForEach-Object { "Reason: $_" })
     foreach ($trial in $trials) { $lines += "Trial $($trial.name): $($trial.verdict); $(@($trial.reasons) -join '; '); evidence=$($trial.artifacts)" }
-    foreach ($entry in $Cleanup) { $lines += "Cleanup: $($entry.name) pid=$($entry.pid) exit=$($entry.exit_code) method=$($entry.method)" }
+    foreach ($entry in $Cleanup) { $lines += "Cleanup: $($entry.name) pid=$($entry.pid) exit=$($entry.exit_code) status=$($entry.status) method=$($entry.method); $($entry.output -replace '\s+', ' ')" }
     $lines += "Artifacts: $ResultDir (summary.json, host-events.txt; guest/runner.txt, guest/heartbeat.txt, guest/trials/ data/evidence/dumps)"
     [IO.File]::WriteAllLines((Join-Path $ResultDir 'report.txt'), [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
     return $summary
