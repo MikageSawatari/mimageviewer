@@ -451,6 +451,24 @@ S0 で直したこと: crash の代役のコンパイルで `/out:` が 2 つの
 ホスト側の VM 停止 (`vmmemWindowsSandbox` の消失) と WER の guest crash の報告を足した。
 なお ok ケースの終了間際に、runner を起動した `cmd.exe` の窓が前面になった。S1 では runner の窓を最小化で起動する。
 
+#### S1 の結果 (2026-11-08、サブ PC、キット 0007ee6cf + ビルド 423c00109)
+
+観測者はサブ PC 担当 (ホスト出力・report.txt・タスクの状態) と、メイン PC へ戻した結果フォルダ
+`C:\miv-sandbox
+ightly-results61108-182629-796-Disable-38bf1ce4\` を ClaudeCode が読んだもの。
+時間枠の外の昼間に `-RunNow` で 1 回。実行とタスク登録は、サブ PC の利用者がそれぞれ了承した。
+
+- batch `completed`、ホストの exit 0、約 62 秒。試行 `multi-window-stills` は Success
+  (`exit-record.json` は `run-native-return`・`Success`、script のログは開始 0.6 秒から done 6.4 秒まで)。
+- 入力 desktop の preflight は一致 (thread・input・前面窓の desktop がすべて `Default`)。
+- `wsb.exe` はサブ PC にあり、`logon.txt` を見た後の `wsb list` で今回の ID を 1 つに確定し、後始末で
+  `wsb stop --id` を 1 回出した (exit 0)。実行後に `vmmemWindowsSandbox` と窓の process は残っていない。
+- mIV のログの警告は更新確認の DNS 失敗だけ (ネットワーク無効のため、想定どおり)。`native-exception.log` は
+  起動時の見出し行だけで、例外の記録は無い。
+- タスク `mIV Nightly S1` を登録 (毎日 01:05、Interactive、IgnoreNew、上限 5 時間 55 分)。
+
+**未確認**: ロック中・RDP 切断中の 01:05 の実行 (S0 の項目 1)。2026-11-09 朝の結果で確かめる。
+
 ## 13. 設計の簡素化について (CLAUDE.md の方針)
 
 - **組み合わせを減らす**: 環境は batch ごとに必ず捨て、試行ごとに data を作り直す。異常終了の後は batch ごと
