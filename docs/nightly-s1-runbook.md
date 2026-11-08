@@ -159,13 +159,17 @@ summary と report の理由に `guest self-shutdown at guest deadline` を出�
 以前の stopped ID は選ばず、ゼロ・複数・一覧取得失敗なら ID 不明として記録する。
 印が出ない場合も所有未確認のままにし、他の手動起動を停止対象にしない。生の出力・終了値・選んだ ID は
 `sandbox-control.json` と `summary.json` の cleanup に保存する。
+所有を確認した時点で、同じ Windows session の `WindowsSandbox`・`WindowsSandboxClient`・
+`WindowsSandboxRemoteSession` の PID と StartTime (UTC) も記録する。
 
 batch-timeout では guest 自己停止のため、期限から最大 90 秒間だけ VM の消失を待つ。
 その後、記録した ID がある場合だけ `wsb stop --id <id>` を 1 回実行する。
 CLI 不在・ID 不明・stop 失敗は cleanup と report に明示し、別の VM 停止手段へ切り替えない。
 **所有を確認できなかった batch は、wsb stop も窓の taskkill も行わない。**
-所有を確認できた batch に限り、最後に現在の Windows session の `WindowsSandbox`・`WindowsSandboxClient`・
-`WindowsSandboxRemoteSession` の PID を `taskkill /PID <pid> /T /F` で終了要求する。
+所有を確認できた batch に限り、最後に記録した PID と StartTime が両方とも現在の process と
+一致するものへ `taskkill /PID <pid> /F` で終了要求する。子 process へ広げる `/T` は付けない。
+所有確認後に開かれた別の窓、PID 再利用による StartTime 不一致、StartTime 取得不能は終了せず、
+`client-skipped` として理由を cleanup と report に出す。
 これは残った窓・エラーダイアログの後始末であり、VM 停止の代用とはしない。
 各要求の対象・終了値・出力を記録し、VM が残っていれば従来どおり報告する。
 再起動・再試行・2 回目の待機はしない。実 VM とダイアログが片付くかはサブ PC の実機確認対象。
@@ -202,6 +206,8 @@ test-nightly は時間枠・日跨ぎ・残り予算、キット作成と全フ�
 stop 失敗時の記録、一度だけの猶予待機、実際の PowerShell 子 process での引数の往復も検査する。
 2 回目のレビュー後は、guest の印が無い手動起動との競合、印の遅延到着、guest 共通期限と受付の関係、
 期限前後の自己停止の分類、後始末予算を含む BatchMinutes=354 の境界も検査する。
+3 回目のレビュー後は、A の所有確認後に開かれた B の窓を閉じず A だけを閉じることと、
+PID 再利用による StartTime 不一致を記録して taskkill を省くことも検査する。
 テストで作る text の `mimageviewer.exe` は起動しない。
 
 2026-11-08 の Windows PowerShell 5.1 で `test-nightly.ps1` 178 件、
@@ -214,3 +220,6 @@ Windows 引数の往復だけは実際の PowerShell 子 process で受信値を
 
 独立レビュー 2 回目の 4 件を修正後は `test-nightly.ps1` 480 件、`test-judge.ps1` 156 件が PASS。
 製品・Sandbox・タスク登録・shutdown は引き続き実行していない。
+
+独立レビュー 3 回目の P2 修正後は `test-nightly.ps1` 547 件、`test-judge.ps1` 156 件が PASS。
+所有確認後の別クライアント追加と PID 再利用は代役で検証し、実際の taskkill は実行していない。

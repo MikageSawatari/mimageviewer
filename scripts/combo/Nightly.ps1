@@ -259,10 +259,21 @@ function Get-ComboWsbIds {
         ForEach-Object { $_.Value.ToLowerInvariant() } | Sort-Object -Unique
 }
 
+function Get-ComboSandboxClients {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    foreach ($p in @(Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session } | Sort-Object Id -Descending)) {
+        $start = $null; $captureError = ''
+        try { $start = $p.StartTime.ToUniversalTime().ToString('o') }
+        catch { $captureError = $_.Exception.Message }
+        [pscustomobject]@{ name = $p.ProcessName; pid = $p.Id; start_time_utc = $start; capture_error = $captureError }
+    }
+}
+
 function New-ComboSandboxControl {
     $control = [pscustomobject]@{
         command = $null; sandbox_id = $null; status = 'wsb-unavailable'; detail = 'wsb.exe unavailable (Get-Command).'
-        before_ids = @(); before_list = $null; after_list = $null
+        before_ids = @(); before_list = $null; after_list = $null; clients = @()
     }
     $command = Get-Command -Name wsb.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $command) { return $control }
@@ -290,6 +301,7 @@ function Set-ComboSandboxId {
     }
     $ids = @(Get-ComboWsbIds $Control.after_list.output | Where-Object { $Control.before_ids -notcontains $_ })
     if ($ids.Count -ne 1) { $Control.detail = "wsb list did not identify exactly one new Sandbox ID (found $($ids.Count)); no VM stop attempted."; return }
+    $Control.clients = @(Get-ComboSandboxClients)
     $Control.sandbox_id = $ids[0]; $Control.status = 'ready'; $Control.detail = 'Captured one new Sandbox ID after this guest wrote logon.txt.'
 }
 
@@ -313,11 +325,22 @@ function Stop-ComboSandbox {
         $stop.status = if ($null -ne $result.exit_code -and $result.exit_code -eq 0) { 'stop-requested' } else { 'stop-failed' }
     }
     $stop
-    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    foreach ($p in @(Get-Process -Name WindowsSandbox, WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue |
-        Where-Object { $_.SessionId -eq $session } | Sort-Object Id -Descending)) {
-        $result = Invoke-ComboNativeCommand -Command taskkill.exe -Arguments @('/PID', [string]$p.Id, '/T', '/F')
-        [pscustomobject]@{ name = $p.ProcessName; pid = $p.Id; method = 'taskkill /PID /T /F'; exit_code = $result.exit_code; status = 'client-cleanup'; output = $result.output }
+    foreach ($client in @(Get-ComboSandboxClients)) {
+        $captured = @($Control.clients | Where-Object { $_.pid -eq $client.pid })
+        if (-not $client.start_time_utc -or $captured.Count -ne 1 -or
+            -not $captured[0].start_time_utc -or $captured[0].start_time_utc -cne $client.start_time_utc) {
+            $expectedStart = ($captured | ForEach-Object { $_.start_time_utc }) -join ','
+            $why = if (-not $captured.Count) { 'not captured at ownership confirmation' } else { 'StartTime mismatch or unavailable' }
+            [pscustomobject]@{
+                name = $client.name; pid = $client.pid; start_time_utc = $client.start_time_utc
+                method = 'taskkill /PID /F (skipped)'; exit_code = $null; status = 'client-skipped'
+                output = "Client left open: $why; captured StartTime=$expectedStart; current StartTime=$($client.start_time_utc); $($client.capture_error)"
+            }
+            continue
+        }
+        # No /T: descendants may belong to a subsequently opened Sandbox.
+        $result = Invoke-ComboNativeCommand -Command taskkill.exe -Arguments @('/PID', [string]$client.pid, '/F')
+        [pscustomobject]@{ name = $client.name; pid = $client.pid; start_time_utc = $client.start_time_utc; method = 'taskkill /PID /F'; exit_code = $result.exit_code; status = 'client-cleanup'; output = $result.output }
     }
 }
 

@@ -55,7 +55,12 @@ function Get-Process {
         if ($alive) { [pscustomobject]@{ ProcessName = 'vmmemWindowsSandbox'; Id = 900000 } }
     } elseif ($Name -contains 'WindowsSandboxRemoteSession') {
         if ($global:comboFakeStarted) {
-            [pscustomobject]@{ ProcessName = 'WindowsSandboxRemoteSession'; Id = 900001; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId }
+            $start = [datetime]'2026-11-08T02:59:00'
+            if ($Case -eq 'reused-client-pid' -and $global:comboFakeVmStopped) { $start = $start.AddMinutes(2) }
+            [pscustomobject]@{ ProcessName = 'WindowsSandboxRemoteSession'; Id = 900001; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; StartTime = $start }
+            if ($Case -eq 'new-client-after-ownership' -and $global:comboFakeVmStopped) {
+                [pscustomobject]@{ ProcessName = 'WindowsSandboxClient'; Id = 900003; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; StartTime = $start.AddMinutes(2) }
+            }
         }
     } else { throw "Unexpected fake Get-Process: $Name" }
 }
@@ -86,6 +91,7 @@ function Start-Process {
         if ($Case -ne 'marker-after-vm') { Write-FakeGuestMarker }
     }
     if ($Case -cin @('Success', 'Failure', 'bad-done')) { Write-FakeDone $Case }
+    if ($Case -in @('new-client-after-ownership', 'reused-client-pid')) { Write-FakeDone 'Success' }
     [pscustomobject]@{ Id = 900002 }
 }
 function Get-Command {

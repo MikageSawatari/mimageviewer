@@ -250,18 +250,19 @@ try {
     # operations replaced. No real process, event log or scheduler is touched.
     foreach ($case in @('Success', 'Failure', 'sandbox-gone', 'batch-timeout', 'outside-window', 'sandbox-busy', 'bad-done', 'bad-kit',
         'timeout-no-wsb', 'timeout-no-id', 'timeout-stop-failed', 'timeout-list-failed', 'timeout-ambiguous-id', 'timeout-baseline-failed',
-        'ownership-race', 'no-marker-gone', 'marker-after-vm', 'guest-deadline-before', 'guest-deadline-after', 'gone-after-deadline', 'budget-insufficient')) {
+        'ownership-race', 'no-marker-gone', 'marker-after-vm', 'guest-deadline-before', 'guest-deadline-after', 'gone-after-deadline', 'budget-insufficient',
+        'new-client-after-ownership', 'reused-client-pid')) {
         $fakeRoot = Join-Path $testRoot "fake-host\$case"
         Copy-ComboTree $kitRoot (Join-Path $fakeRoot 'drop\kit')
         if ($case -eq 'bad-kit') { [IO.File]::WriteAllText((Join-Path $fakeRoot 'drop\kit\extra.txt'), 'unlisted') }
         $hostOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'tests\Invoke-FakeHost.ps1') -Case $case -Root $fakeRoot -HostScript (Join-Path $PSScriptRoot 'combo-host.ps1') 2>&1
-        $expectedExit = [int]($case -cnotin @('Success', 'Failure', 'marker-after-vm'))
+        $expectedExit = [int]($case -cnotin @('Success', 'Failure', 'marker-after-vm', 'new-client-after-ownership', 'reused-client-pid'))
         Assert-Nightly ($LASTEXITCODE -eq $expectedExit) "$case host exit expected $expectedExit; $($hostOutput | Out-String)"
         $stamp = (Get-Content -LiteralPath (Join-Path $fakeRoot 'results\latest.txt') -Raw -Encoding ASCII).Trim()
         $dir = Join-Path $fakeRoot "results\$stamp"
         $summary = Get-Content -LiteralPath (Join-Path $dir 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $expectedState = $case
-        if ($case -cin @('Success', 'Failure', 'marker-after-vm')) { $expectedState = 'completed' }
+        if ($case -cin @('Success', 'Failure', 'marker-after-vm', 'new-client-after-ownership', 'reused-client-pid')) { $expectedState = 'completed' }
         if ($case -eq 'bad-done') { $expectedState = 'runner-error' }
         if ($case -like 'timeout-*' -or $case -like 'guest-deadline-*' -or $case -eq 'ownership-race') { $expectedState = 'batch-timeout' }
         if ($case -in @('no-marker-gone', 'gone-after-deadline')) { $expectedState = 'sandbox-gone' }
@@ -292,7 +293,12 @@ try {
                     Assert-Nightly ($null -eq $vmStop[0].control.after_list -and $vmStop[0].status -ceq 'awaiting-guest') "$case leaves foreign VM ownership unconfirmed"
                 }
             } else {
-                Assert-Nightly ($clients.Count -eq 1 -and $clients[0].pid -eq 900001 -and $clients[0].exit_code -eq 0) "$case records exact owned client cleanup PID and status"
+                if ($case -ne 'reused-client-pid') {
+                    Assert-Nightly ($clients.Count -eq 1 -and $clients[0].pid -eq 900001 -and $clients[0].exit_code -eq 0) "$case records exact owned client cleanup PID and status"
+                }
+                $capturedClients = @($vmStop[0].control.clients)
+                Assert-Nightly ($capturedClients.Count -eq 1 -and $capturedClients[0].pid -eq 900001 -and
+                    [DateTimeOffset]$capturedClients[0].start_time_utc -eq ([datetime]'2026-11-08T02:59:00').ToUniversalTime()) "$case captures client PID and StartTime at ownership confirmation"
                 Assert-Nightly ($stopCalls.Count -eq 1 -and $stopCalls[0] -ceq 'wsb stop --id aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') "$case wsb stops captured new ID exactly once"
                 Assert-Nightly ($vmStop[0].control.before_list.output.Contains('Stopped') -and $vmStop[0].control.after_list.output.Contains('Running')) "$case retains before/after list evidence"
                 $listIndices = @(for ($i = 0; $i -lt $calls.Count; $i++) { if ($calls[$i] -eq 'wsb list') { $i } })
@@ -306,8 +312,24 @@ try {
                     Assert-Nightly (-not ($summary.reasons -join ' ').Contains('Sandbox VM still present')) "$case VM removed by fake wsb stop"
                 }
             }
+            $killCalls = @($calls | Where-Object { $_ -like 'taskkill *' })
             $clientIndex = [array]::FindIndex([string[]]$calls, [Predicate[string]]{ param($line) $line -like 'taskkill *' })
-            if ($stopCalls.Count) { Assert-Nightly ([array]::IndexOf($calls, $stopCalls[0]) -lt $clientIndex) "$case VM stop precedes client cleanup" }
+            if ($killCalls.Count) {
+                Assert-Nightly ($killCalls.Count -eq 1 -and $killCalls[0] -ceq 'taskkill /PID 900001 /F') "$case only kills the captured matching PID, without /T"
+                Assert-Nightly ($clients[0].start_time_utc -ceq $vmStop[0].control.clients[0].start_time_utc) "$case only kills a matching StartTime"
+                if ($stopCalls.Count) { Assert-Nightly ([array]::IndexOf($calls, $stopCalls[0]) -lt $clientIndex) "$case VM stop precedes client cleanup" }
+            }
+            if ($case -eq 'new-client-after-ownership') {
+                $skipped = @($summary.cleanup | Where-Object { $_.pid -eq 900003 })
+                Assert-Nightly ($skipped.Count -eq 1 -and $skipped[0].status -ceq 'client-skipped' -and $null -eq $skipped[0].exit_code) 'B window appearing after A ownership is left open'
+                Assert-Nightly ($reportText.Contains('pid=900003') -and $reportText.Contains('not captured at ownership confirmation')) 'report explains why the new B window was not closed'
+            }
+            if ($case -eq 'reused-client-pid') {
+                Assert-Nightly ($killCalls.Count -eq 0) 'reused PID never receives taskkill'
+                Assert-Nightly ($clients.Count -eq 1 -and $clients[0].status -ceq 'client-skipped' -and $null -eq $clients[0].exit_code -and
+                    $clients[0].start_time_utc -cne $vmStop[0].control.clients[0].start_time_utc) 'PID reuse detected by StartTime mismatch'
+                Assert-Nightly ($reportText.Contains('pid=900001') -and $reportText.Contains('StartTime mismatch')) 'report explains skipped reused PID'
+            }
             if ($case -eq 'batch-timeout' -or $case -like 'timeout-*') {
                 $slept = ($calls | Where-Object { $_ -like 'fake-sleep *' } | ForEach-Object { [int]($_.Split(' ')[1]) } | Measure-Object -Sum).Sum
                 Assert-Nightly ($slept -eq 92) "$case waits one 90-second deadline grace (plus 2-second polling), with no retry"
