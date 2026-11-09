@@ -3,6 +3,10 @@ use super::tests::{local_runtime, ready_snapshot, runner_bridge, window_snapshot
 use super::*;
 use std::io::{self, Write};
 
+#[cfg(feature = "test-script")]
+#[path = "observation_integration_tests.rs"]
+mod integration;
+
 #[derive(Clone, Default)]
 struct Bytes(Arc<Mutex<Vec<u8>>>);
 impl Write for Bytes {
@@ -419,77 +423,6 @@ fn test_script_tail_preserves_legacy_exact_window_input_without_cross_surface_jo
 }
 
 #[test]
-fn test_script_page_turn_selftest_preconditions_keep_their_meaning_after_tail() {
-    let viewport = egui::ViewportId::from_hash_of("ordinary-fullscreen");
-    let mut active = local_runtime();
-    active.fullscreen_input = Some(FullscreenInputObservation {
-        root_pass: 7,
-        fs_idx: 1,
-        surface: surface(viewport),
-        pages: vec![page(1)],
-        focused: true,
-        target_rendered: true,
-        raw_key_permit: true,
-        ime_active: false,
-        text_input_or_pending_focus: false,
-        popup_open: false,
-        keyboard_owner_blocked: false,
-        discrete_permit: true,
-    });
-    let mut fs = TestScriptSnapshot {
-        root_pass: 7,
-        fs_idx: 1,
-        snapshot_frame: 12,
-        publish_phase: "tail".into(),
-        is_fullscreen: true,
-        current_is_still_image: true,
-        target_registered: true,
-        target_viewport: format!("{viewport:?}"),
-        has_previous_page: true,
-        has_next_page: true,
-        ..Default::default()
-    };
-    fs.observation.surface = Some(surface(viewport));
-    fs.observation.pages = vec![page(1)];
-    active.publish_snapshot(fs).unwrap();
-    let fs = active.snapshot.read().unwrap().clone();
-    assert_eq!(
-        fs.snapshot_frame, 12,
-        "tail cannot satisfy an existing snapshot_frame > 12 barrier"
-    );
-    let grid = TestScriptSnapshot {
-        target_rendered: true,
-        items_len: 6,
-        ..ready_snapshot()
-    };
-    let (bridge, _rx, _) = runner_bridge(grid.clone());
-    let mut engine = build_engine(bridge);
-    let states = [grid, fs];
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = calls.clone();
-    engine.register_fn(
-        "wait_until",
-        move |ctx: NativeCallContext,
-              condition: FnPtr,
-              _: rhai::INT|
-              -> Result<(), Box<EvalAltResult>> {
-            let index = count.fetch_add(1, Ordering::Relaxed);
-            if condition.call_within_context::<bool>(&ctx, (states[index].to_rhai_map(),))? {
-                Ok(())
-            } else {
-                Err(rhai_error("existing selftest precondition changed"))
-            }
-        },
-    );
-    let source = include_str!("../../scripts/page-turn/selftest.rhai")
-        .split("set_repeat(250")
-        .next()
-        .unwrap();
-    let _ = engine.eval::<Dynamic>(source).unwrap();
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-}
-
-#[test]
 fn test_script_trace_io_failure_and_size_limit_are_environment_failure() {
     struct Fail;
     impl Write for Fail {
@@ -719,7 +652,7 @@ fn test_script_click_widget_rejects_ordinary_fullscreen_as_script_failure() {
 
 #[cfg(feature = "test-script")]
 #[test]
-fn test_script_v1_actions_reach_real_handlers_for_both_display_configurations() {
+fn test_script_v1_targeted_root_actions_reach_grid_embedded_and_forwarding_handlers() {
     use crate::app::ViewerPresentation;
     use crate::grid_item::GridItem;
     let _serial = crate::key_input::lock_test_input();

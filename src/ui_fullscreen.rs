@@ -27752,6 +27752,10 @@ impl App {
                     mut spread_pair,
                     mut is_spread_double,
                 ) = self.prepare_paged_viewer_frame(ctx, fs_idx, embedded, &mut fs_render_perf);
+                // Keep the request that produced this composition. The later key handler can
+                // change its mode without rebuilding this pass's selected composition.
+                #[cfg(all(windows, feature = "test-script"))]
+                let mut display_demand_key = self.test_script_demand_key();
                 let FsBookPresentation {
                     composition: mut display_composition,
                     mut continuous,
@@ -27991,6 +27995,8 @@ impl App {
                                     let presentation;
                                     (state, _, presentation, spread_pair, is_spread_double) =
                                         self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                    #[cfg(all(windows, feature = "test-script"))]
+                                    { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
                                     continuous = presentation.continuous;
                                     checking_mode_surface = presentation.checking_mode_surface;
@@ -28239,6 +28245,8 @@ impl App {
                                 let presentation;
                                 (state, _, presentation, spread_pair, is_spread_double) =
                                     self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                #[cfg(all(windows, feature = "test-script"))]
+                                { display_demand_key = self.test_script_demand_key(); }
                                 display_composition = presentation.composition;
                                 continuous = presentation.continuous;
                                 checking_mode_surface = presentation.checking_mode_surface;
@@ -28358,6 +28366,8 @@ impl App {
                                     let presentation;
                                     (state, _, presentation, spread_pair, is_spread_double) =
                                         self.prepare_paged_viewer_frame(ctx, idx, embedded, &mut fs_render_perf);
+                                    #[cfg(all(windows, feature = "test-script"))]
+                                    { display_demand_key = self.test_script_demand_key(); }
                                     display_composition = presentation.composition;
                                     continuous = presentation.continuous;
                                     checking_mode_surface = presentation.checking_mode_surface;
@@ -28468,7 +28478,7 @@ impl App {
                                 crate::test_script::observation::begin_draw(ctx);
                                 crate::test_script::observation::record_demand(
                                     self.test_script_surface_identity(ctx.viewport_id()),
-                                    self.test_script_demand_key(),
+                                    display_demand_key.clone(),
                                     display_composition.pages_in_reading_order().iter()
                                         .filter_map(|p| self.test_script_page_identity(p.idx)).collect(),
                                 );
