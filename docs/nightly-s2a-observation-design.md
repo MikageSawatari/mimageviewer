@@ -1,4 +1,4 @@
-# S2a 設計: 夜間試験のための test-script 観測の追加 (R3)
+# S2a 設計: 夜間試験のための test-script 観測の追加 (R3、ACCEPT WITH CHANGES 反映済み)
 
 2026-11-10、設計担当 ClaudeCode Opus 5.5。正本の計画は
 [nightly-combination-test-plan.md](nightly-combination-test-plan.md) §4.4・§6.1・§6.2・§12 (S2a)。
@@ -85,6 +85,11 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
   付け、別の pass・別の表示面・別のページの観測は結合しない (古い値を無条件に引き継がない)。builder の既定値
   (`target_rendered` は ROOT のときだけ true、`fullscreen_raw_key_permit` は false。ui_fullscreen.rs:34032・34133) で
   producer の観測を上書きしない。
+- 「同じ pass」の識別は、head・child の producer・tail のすべてで **ROOT の pass 番号**
+  (`ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)`、vendor/egui/src/context.rs:2272) を使う。child の中の
+  `cumulative_pass_nr()` は child 自身の番号なので使わない (通常のフルスクリーンは同期の immediate callback なので、
+  その間 ROOT の pass は終わっていない)。結合のキーは「ROOT の pass 番号・表示面 identity・完全なページ identity」。
+  既存の action routing 用の child の pass 識別は変えない。
 - 丸ごとの公開ごとに `publish_seq` を 1 進め、`publish_phase` (`head` / `tail`) を付ける。部分的な書き込みは
   `publish_seq` を進めない。
 - 操作を処理した pass の末尾の公開に、その操作の処理後の状態と `ops_done` が出る。再描画が来なくても、
@@ -133,8 +138,16 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
   mesh の提出の有無ではなく、最終選択を記録する (下に隠れた描画は数えない)。holdover の frame は、同じページの
   source の読み直しでも `unit = holdover` なので現在の表示の証拠にしない。
 - `kind` は `content` と `error` を終端、`loading` を非終端とする。
-- 生成器の判定 (S2b): 表示面の最新の記録が `unit = current`、`ops_done_at_draw >= op`、全ページの identity が
-  現在の表示ページと一致し、全ページが終端。`error` を完了と認めてよいかは step の C2 が決める
+- 採取点と集約点 (R3 レビュー):
+  - **各ページの採取点**: 単ページは実際の content の提出箇所・エラー描画 (ui_fullscreen.rs:44503)・読み込み中の
+    描画 (44530)。見開きは提出した各 prepared page と、欠けたページの描画経路 (50604・50708)。
+  - **集約点**: holdover の重ね描きと最終の source 選択の直後 (ui_fullscreen.rs:28988 付近) で、その frame に
+    採取した各ページを 1 件の記録にまとめる。
+  - 集約時に `FsPageLoadState` から描画結果を逆算しない (例: 見開きの欠けたページは、ロード失敗でも実際に
+    「読込中」を描くので `loading`)。`ops_done_at_draw` は各採取点の値を保持し、集約・公開時の最新値へ付け替えない。
+    記録全体の値は、採用した全ページの値の最小値とする。
+- 生成器の判定 (S2b): 表示面の最新の記録が `unit = current`、`ops_done_at_draw >= op`、**ページの集合が現在の
+  表示ページの集合と完全に一致** (空や片側だけでは成り立たない)、全ページが終端。`error` を完了と認めてよいかは step の C2 が決める
   (エラーを描いたこと自体は C3 を満たす)。
 
 ### 3.5 v1 で比較しないもの
@@ -226,3 +239,9 @@ egui が自然に要求する (観測のための wake は不要) と確認さ�
 | P3-5 | `folder_load_requests` は累積カウンタ | blocker から外し、表で区別 (§3.3) |
 
 幾何を検証しない限界は、親計画 §6.1 にも書く。
+
+## 10. R3 の独立設計レビュー (2026-11-10、同じ Sol セッション、対象 d74e45d01): ACCEPT WITH CHANGES
+
+R2 の 5 件はすべて設計上解消、新しい P1/P2 は無し。§6 の順序で進めてよい。detached の述語・activation・
+lifecycle の変更は不要と確認された。P3 の 2 件 (pass の識別を ROOT の pass 番号に固定、各ページの採取点と
+集約点の区別・最小値・完全一致) は §3.2 と §3.4 に反映した。
