@@ -109,7 +109,7 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
 | `items_error` | 一覧が空の理由 (列挙失敗など)、無ければ空文字 | `empty_items_reason` |
 | `input_idle` | synthetic input (キー・ポインタ) と widget click driver が空 | `synthetic_input_is_idle`、`widget_click_in_progress` |
 | `foreground` | 表示面の HWND が OS の前面で、egui の focus もある | `action_target_is_focused` と同じ判定を読み取りで |
-| `view` | 要求された表示状態: 単/見開き、読み方向、fit の種類と指定倍率、zoom、表示中の各ページの回転 | App の現在の設定・状態 (C2 用。描画の証拠ではない) |
+| `view` | 要求された表示状態: 単/見開き、実効の読み方 (`reading_flow`、本ごとの保存値を反映した値)、読み方向、fit の種類と指定倍率、zoom、表示中の各ページの回転 | App の現在の設定・状態 (C2 用。描画の証拠ではない) |
 
 `blockers` の中身は、**実装の最初の段階で棚卸しして本書に表を足し、独立レビューを通してから**コードを書く。
 棚卸しの対象は、v1 の操作語彙 (S2b で使う `KeyAction` の一覧とフルスクリーンの開閉・一覧の移動) の consumer が
@@ -282,7 +282,7 @@ owner gate を明示している (`src/ui_fullscreen.rs:33668`)。`tap_key` / `c
 | 連結読み reanchor | `continuous_reading_scroll_transition` (`src/app.rs:18111`)、scroll で AwaitingReanchor (`src/ui_fullscreen.rs:44549`)、layout 後に消費/anchor 更新 (:47853) | P、固定矢印/N/flow 切替後の V/F。旧 anchor の snapshot と新しい scroll の描画を混ぜない。slideshow 操作は生成しないがその phase と区別 | 不要。layout/scroll を再実行しない |
 | ページ decode/upload/error | `fs_page_load_state(idx)` (`src/app.rs:88090`): NeedsLoad / LoadPending / UploadPending は非終端、DisplayReady / LoadFailed は終端。upload は `fs_upload_backlog_contains(idx)` (:88116) | P/E、表示する各ページの V/F。一般のキー受付を遮断するわけではないが、step の描画完了には必要。見開きの片側も個別に待つ。LoadFailed はエラー描画の証拠とは別 | 不要。`ensure_fs_page_load` (:88329) / poll_prefetch / upload を呼ばない |
 | PDF raster の admission | 初回 raster は表示面の実 inner rect と ppp 確定後に開始 (`src/ui_fullscreen.rs:28032`)。retained PDF final / final composite でも DisplayReady (`src/app.rs:88103`) | P、open/Z と V/F。enumeration 完了や cache 空だけで NeedsLoad/失敗を逆算しない。snapshot のために raster を開始しない | 不要。page_load と既存要求を読む |
-| final effect / current material | `final_effect_pending` (`src/app.rs:18897`) は ContextAsyncOwner に無い。既存 final key を使い poll/adoption (`src/app.rs:89236`)、nav rendition の target page 集合 (`src/ui_fullscreen.rs:14089`) | P、現表示に必要な S/F/Z/R/open/N 後の V/F。page_load が ready でも加工/旧表示の採用は未完了の場合がある。先読みの final key 全件を待たない | 不要。key/target との対応を読む。`service_final_prepare_before_lookup()` は poll するため不可 (`src/ui_fullscreen.rs:14084`) |
+| final effect / current material | `final_effect_pending` (`src/app.rs:18897`) は ContextAsyncOwner に無い。既存 final key を使い poll/adoption (`src/app.rs:89258`)、nav rendition の target page 集合 (`src/ui_fullscreen.rs:14089`) | P、現表示に必要な S/F/Z/R/open/N 後の V/F。page_load が ready でも加工/旧表示の採用は未完了の場合がある。先読みの final key 全件を待たない | 不要。key/target との対応を読む。`service_final_prepare_before_lookup()` は poll するため不可 (`src/ui_fullscreen.rs:14084`) |
 | egui replay / 入力一回の所有 | OperationTransaction.disposition と observed_frame (`src/ui_fullscreen/page_turn.rs:1157`)、ROOT の immutable frame input の child 委譲 (`src/ui_fullscreen.rs:33591`) | E (同 frame の再消費抑止) と上記 P (flat 採用待ち) を分ける。replay 履歴が非空というだけの blocker は作らない。root/child の二重処理をしない (:33622) | 不要。既存記録/producer 観測だけ。replay を発生させない |
 
 #### blocker にしない診断値・終端値
@@ -332,6 +332,11 @@ owner gate を明示している (`src/ui_fullscreen.rs:33668`)。`tap_key` / `c
    (採用は 23 action)、設定 `default_reading_flow` は `Paged` に固定する。連結読みの可視ページ集合と producer の
    採取点は S4 で定める。`FsReadingDirectionToggle` は残す。状態の組み合わせを減らすための割り切りで、
    連結読みの試験をやめるのではない。
+   本ごとに保存済みの `flow` と旧 `SpreadMode::Vertical` は既定値より優先される (app.rs:29145・49685) ので、
+   既定値だけでは Paged に限れない。v1 は (a) 試行ごとに新しい data dir を使い、fixture の sidecar・seed に読み方の
+   保存値と旧 Vertical を含めない、(b) §3.3 の `view` に**実効の `reading_flow`** を公開する、(c) 生成器は開いた後に
+   `view.reading_flow == Paged` を前提条件として確かめ、成り立たなければ「前提不成立」として試行を止める。
+   連結描画の観測は足さない。
 3. **拒否理由の復元** (gap 3): v1 は各入力の正確な拒否理由を求めない。step の成否は期待結果 (C2) と trace の段階で
    判定する。拒否理由を記録する観測専用の producer は追加しない。
 4. **非破壊の読み元** (gap 4): 同意。§3.3 の読み元は上表の field と副作用の無い accessor、同じ pass の producer 観測に
@@ -340,6 +345,14 @@ owner gate を明示している (`src/ui_fullscreen.rs:33668`)。`tap_key` / `c
 5. **通常 F の action routing** (gap 5): 観測用の表示面 identity と既存の action routing の identity は分けたまま。
    段階 2 で、両面で v1 の action が consumer に届くことを handler-level のテストで確かめる。detached の routing は
    変えない。
+6. **編集の復元確認** (棚卸しレビュー P2): 通常フォルダの採用で編集の復元候補の検出が非同期に始まり
+   (app.rs:44501)、結果が来た後に確認画面が出る (content_identity_detection.rs:296)。候補到着前の期間は既存の
+   `content_restore` modal では拾えない。**v1 は設定 `edit_restore_prompt_enabled = false` に固定する**
+   (settings.rs:5789、既定は true)。有効状態の観測 (検出待ちを P、確認画面を G) は S4 で足す。
+
+棚卸しの独立レビュー 1 回目 (2026-11-10、設計レビューと同じ Sol セッション、対象 583d24882): REJECT。
+P1 無し。P2 の 2 件 (編集の復元候補の非同期検出、既定値だけでは Paged に限れない) は上の 6 と 2 に反映、
+P3 (final effect の参照先) は表を訂正した。主要行の P/G/E/D の区別、非破壊の方針、§3.3.2 の 1〜5 には同意を得た。
 
 設計の簡素化: 今回は語彙を限定し、step 間で完了を待つ親計画の方式を維持する。上記の観測不能箇所のために
 全製品要求をまとめる busy フラグ、復旧/再送 queue、新しい pending owner を作らない。まれな保存失敗は既定の
