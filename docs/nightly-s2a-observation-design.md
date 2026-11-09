@@ -1,4 +1,4 @@
-# S2a 設計: 夜間試験のための test-script 観測の追加 (R2)
+# S2a 設計: 夜間試験のための test-script 観測の追加 (R3)
 
 2026-11-10、設計担当 ClaudeCode Opus 5.5。正本の計画は
 [nightly-combination-test-plan.md](nightly-combination-test-plan.md) §4.4・§6.1・§6.2・§12 (S2a)。
@@ -20,7 +20,17 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
   lifecycle には触れない (触れる必要が出たら止めて設計担当へ返す。CLAUDE.md の detached リワーク凍結)。
 - 製品の処理は変えない。通常ビルド (feature 無し) には何も入らない。
 - 状態の組み合わせを減らすため、操作番号を付ける操作は `run_action`・`tap_key`・`click_widget` の 3 つに限る。
-  ほかの操作 (`hold_key`・ポインタ・clipboard など) は v1 の生成器で使わない。
+  ほかの操作 (`hold_key`・ポインタ・clipboard など) は v1 の生成器で使わない。表示面と入力方式の組は次に限る
+  (`click_widget` の入力は ROOT にしか入らないため。ts:1730・1816。クリックの多窓化はしない):
+
+  | 表示面 | 使える入力 |
+  | --- | --- |
+  | ROOT (一覧・メインウィンドウ内のビューア) | `run_action`・`tap_key`・`click_widget` |
+  | 通常のフルスクリーン viewport | `run_action`・`tap_key` |
+
+- 表示面の identity は観測専用に新しく定義する (root の context・viewport・HWND・backend token)。既存の
+  `Root` identity は viewport を ROOT に固定しているので流用しない。detached の述語・activation・lifecycle は
+  変えない。
 - **描画の配置 (zoom・fit・回転の幾何) が要求どおりかの比較は v1 では行わない** (§3.5)。要求された表示状態は
   snapshot に出して C2 で確かめ、描画については「操作の後に、現在のページの内容 (またはそのエラー表示) を
   描いた」ことまでを確かめる。幾何の比較は S4 で producer の採取点を定めてから足す。
@@ -64,9 +74,17 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
 
 ### 3.2 末尾の公開 (観測のための再描画をしない)
 
-- root の各 pass の**処理の末尾** (`update_frame` の外、`finish_action_pass` の後。app.rs:100711 付近。
+- root の各 pass の**処理の最後** (root の update の最後の文。`update_frame` の外で、`finish_action_pass` に続く
+  `post_render_favorite_writes`・外部ツールの checkpoint・起動時の最大化処理 (app.rs:100713 以降) より**後**。
   `update_frame` 内の早期 return に左右されない位置) で、丸ごとの snapshot をもう一度作って公開する。
-  冒頭の公開はそのまま残す。
+  冒頭の公開はそのまま残す。この位置より後に同じ pass で状態を変える処理が無いことを、実装時に確かめてテストの
+  コメントに書く。
+- 末尾の公開は、現在の App の状態から作る項目に、**同じ pass・同じ表示面で producer が部分的に書いた観測**
+  (`publish_fullscreen_input_state` の `focused`・`target_rendered`・`fullscreen_raw_key_permit`・`ime_active`・
+  `popup_open` など、child viewport の観測) を結合して公開する。部分的な書き込みにはその pass の識別と表示面を
+  付け、別の pass・別の表示面・別のページの観測は結合しない (古い値を無条件に引き継がない)。builder の既定値
+  (`target_rendered` は ROOT のときだけ true、`fullscreen_raw_key_permit` は false。ui_fullscreen.rs:34032・34133) で
+  producer の観測を上書きしない。
 - 丸ごとの公開ごとに `publish_seq` を 1 進め、`publish_phase` (`head` / `tail`) を付ける。部分的な書き込みは
   `publish_seq` を進めない。
 - 操作を処理した pass の末尾の公開に、その操作の処理後の状態と `ops_done` が出る。再描画が来なくても、
@@ -93,7 +111,10 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
 入力を拒む・読み飛ばす・後回しにする条件すべて。少なくとも次を含む:
 `ContextRef::pending_context_async_owners()` の各要求、sidecar 復元中、既存の入力遮断
 (`modal_open`・`context_menu_open`・`popup_open`・`ime_active`・`text_input_or_pending_focus`・
-`overlay_edit_active`・`capture_region_selection`)、`folder_load_requests`・`startup_open_pending`。
+`overlay_edit_active`・`capture_region_selection`)、`startup_open_pending`、表示面の holdover (旧表示の再利用) 中。
+`folder_load_requests` は受付の累積カウンタで減らないので blocker にしない (相関・診断用)。表では「pending の
+状態」と「累積・診断用の値」を区別する。
+描画の後 (同じ pass の後半) に始まった処理は blocker として残し、その描画を新しい状態の証拠にしない。
 製品側に新しい pending の所有者を作らず、既存の状態を観測へ写すだけにする。すべての context の先読みの完了を
 一律に待つことはしない (表示面の context と、表示中のページに関わるものだけ)。
 
@@ -106,10 +127,15 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
   - `content`: 既存の mesh の記録 (`record_drawn_paint`、ts:209-259) で、mesh に付いた proof と一緒に記録する。
   - `error` / `loading`: エラー文字・読み込み中表示を実際に描いた箇所 (ui_fullscreen.rs:44503 など) で記録する。
     単ページ・見開きの両方。
-- 旧表示を重ねる経路 (holdover、ui_fullscreen.rs:28975) で描いた旧ページは、その旧ページ自身の identity で記録する
-  (現在のページと一致しないので、操作後の描画とはみなされない)。新しい identity を付け直さない。
-- 生成器の判定 (S2b): 「表示中の各ページについて、identity が一致し `ops_done_at_draw >= op` の結果がある」で
-  操作後に描いたとする。`error` を完了と認めてよいかは step の C2 が決める (エラーを描いたこと自体は C3 を満たす)。
+- 判定の単位は、表示面の**その frame で最終的に選ばれた表示ユニット** (`FsFrameDisplayUnitSelection`。現在の
+  ページか、旧表示の再利用 (holdover、ui_fullscreen.rs:28975・49838) か)。producer は frame ごとに
+  `{unit: current|holdover, pages: [{identity, kind}], ops_done_at_draw}` を 1 件記録し、表示面の最新の 1 件を公開する。
+  mesh の提出の有無ではなく、最終選択を記録する (下に隠れた描画は数えない)。holdover の frame は、同じページの
+  source の読み直しでも `unit = holdover` なので現在の表示の証拠にしない。
+- `kind` は `content` と `error` を終端、`loading` を非終端とする。
+- 生成器の判定 (S2b): 表示面の最新の記録が `unit = current`、`ops_done_at_draw >= op`、全ページの identity が
+  現在の表示ページと一致し、全ページが終端。`error` を完了と認めてよいかは step の C2 が決める
+  (エラーを描いたこと自体は C3 を満たす)。
 
 ### 3.5 v1 で比較しないもの
 
@@ -157,6 +183,11 @@ zoom・fit・回転の幾何が `view` どおりに描かれたかは比べな�
 2. 実装 (§3.1〜3.6) とテスト → 独立レビュー。
 3. 既存の ui-smoke の該当 script (`snapshot_frame` を使うもの) と S1 の夜間キットで回帰がないことを確かめる。
 
+追加のテスト (R2 レビュー): 末尾の公開の後も、通常のフルスクリーンの入力観測 (`target_rendered`・
+`fullscreen_raw_key_permit` など) が同じ pass の値で読める。別の pass・別の表示面の部分観測は結合されない。
+holdover の frame・loading のままの frame・隠れた描画では「操作後に描いた」が成り立たない。`click_widget` を
+通常のフルスクリーン表示面へ出すと、script の失敗として拒まれる。
+
 ## 7. レビューで確かめてほしい点
 
 1. §3.2 の末尾の公開で、操作の処理後の状態が必ず公開されるか。末尾の位置 (app.rs:100711 付近) より後に
@@ -179,3 +210,19 @@ zoom・fit・回転の幾何が `view` どおりに描かれたかは比べな�
 | P2-6 | 通常のフルスクリーンは専用 viewport で、root の HWND・root の描画では収束しない | 観測の対象を「表示面」とし、`video_in_window_mode` を軸に両方を扱う (§1) |
 | P2-7 | `op_ret` が既存の戻り値より強い意味を持つ | 実際に確かめた段階だけを書き、処理済みは別の行 (§3.6) |
 | P3-8 | §2 の事実の誤り (`wait_until` の send、見開きの proof、worker の同期ファイル) | §2 を訂正 |
+
+## 9. R2 の独立設計レビュー (2026-11-10、同じ Sol セッション、対象 1ee25cc57): REJECT
+
+R1 のうち連続番号・trace・§2 の訂正は解消、幾何比較は範囲の縮小として了承。通常のフルスクリーン viewport は
+`show_viewport_immediate` (ui_fullscreen.rs:30046) で root の pass の中で同期に描かれ、入力による repaint は
+egui が自然に要求する (観測のための wake は不要) と確認された。
+
+| 指摘 | 内容 | R3 での対応 |
+| --- | --- | --- |
+| P1-1 | 末尾で snapshot を作り直すと、通常のフルスクリーンの producer が部分的に書いた入力観測を builder の既定値で上書きする | 同じ pass・同じ表示面の部分観測を結合して公開 (§3.2)、回帰テスト (§5) |
+| P2-2 | `finish_action_pass` の後にも状態を変える処理がある (お気に入りの書き込み・外部ツール・最大化) | 公開位置を root の update の最後の文に (§3.2)。描画後に始まった処理は blocker (§3.3) |
+| P2-3 | 「一致する結果がある」だけでは loading・隠れた描画・holdover も完了扱いになる | 最終選択された表示ユニットを frame ごとに記録、loading は非終端、holdover は blocker (§3.3・§3.4) |
+| P2-4 | `click_widget` の入力は ROOT にしか入らない | 表示面と入力方式の組を限定 (§1) |
+| P3-5 | `folder_load_requests` は累積カウンタ | blocker から外し、表で区別 (§3.3) |
+
+幾何を検証しない限界は、親計画 §6.1 にも書く。

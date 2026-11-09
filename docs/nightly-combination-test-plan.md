@@ -272,6 +272,9 @@ revision の契約は次に限る (S2a の設計レビューの条件):
   (どの resource を、どの状態から作ったか) で判定する。既存の描画証拠の考え方
   ([src/test_script.rs](../src/test_script.rs) の paint provenance) と同じく、出所を現在の状態から逆算しない。
 - 古い合成画像・凍結した描画を再利用したときに、それへ新しい revision を付け直してはならない。
+- v1 (S2a) は描画の幾何 (zoom・fit・回転の配置) が要求どおりかを比べない。確かめるのは「操作の後に、表示面で
+  最終的に選ばれた現在のページの内容 (またはそのエラー表示) を描いた」ことまで
+  ([nightly-s2a-observation-design.md](nightly-s2a-observation-design.md) §3.4・§3.5)。幾何の比較は S4 で足す。
 
 ### 6.2 不変条件 (script 内、各 step の完了の待ちの後)
 
