@@ -123,6 +123,228 @@ S2b の生成器は、ランダムに選んだ操作のたびに「この操作�
 製品側に新しい pending の所有者を作らず、既存の状態を観測へ写すだけにする。すべての context の先読みの完了を
 一律に待つことはしない (表示面の context と、表示中のページに関わるものだけ)。
 
+### §3.3.1 blockers の棚卸し (段階 1)
+
+2026-11-10、`nightly-s1a-exit-evidence` の source inspection。**この節は観測候補の棚卸しであり、
+製品の受付条件の変更ではない。段階 2 は本節の独立レビュー後。** 以下の参照はすべてリポジトリ相対の
+`file:line`。実行時の観測結果ではない。detached の述語・activation・lifecycle は変更しない。
+
+#### 対象操作と正確な ini 名
+
+`src/keymap.rs` の `ALL_ACTIONS` (2248、2256、2326、2329、2337、2393、2415、2424) と
+`ini_name()` (下表) を照合した。採用は **24 action**。表中 G/C/N/S/F/Z/R を後続表の操作群名とする。
+ROOT の一覧を **G面**、ROOT の in-window viewer を **V面**、通常の fullscreen viewport を **F面** と略す。
+V/F は同じ root viewer context の別の表示先であり、2 context ではない。
+
+| 群 | 採用する ini 名 (列挙したものだけ) | 理由・consumer |
+| --- | --- | --- |
+| G 開く・選択移動 | `GridOpenSelected`, `GridMoveFirst`, `GridMoveLast`, `GridPagePrev`, `GridPageNext` | 通常の開く設定も通す最小の一覧操作。ini 名 `src/keymap.rs:4483`, `src/keymap.rs:4491`。consumer `src/app.rs:58698`, `src/app.rs:58708`, `src/app.rs:58847`, `src/app.rs:59054` |
+| C 閉じる | `FsClose`, `FsBackToList` | Esc 相当とページ一覧への帰還を区別。ini 名 `src/keymap.rs:4561`。consumer `src/ui_fullscreen.rs:34303`, `src/ui_fullscreen.rs:34583` |
+| N ページ移動 | `FsPagePrev`, `FsPageNext`, `FsJumpFirst`, `FsJumpLast` | 方向設定から独立した前/次と先頭/末尾。ini 名 `src/keymap.rs:4572`, `src/keymap.rs:4564`。consumer `src/ui_fullscreen.rs:35633`, `src/ui_fullscreen.rs:35772`, `src/ui_fullscreen.rs:37109`, `src/ui_fullscreen.rs:37158` |
+| S 単/見開き | `FsSpreadSingle`, `FsViewSpread`, `FsSpreadLtr`, `FsSpreadLtrCover`, `FsSpreadRtl`, `FsSpreadRtlCover` | 単ページ、構成本でも使える mode-only 見開き、既定 2〜5 の方向/表紙指定。ini 名 `src/keymap.rs:4650`。consumer `src/ui_fullscreen.rs:36184`, `src/ui_fullscreen.rs:36368`, `src/ui_fullscreen.rs:36371` |
+| F 読み方 | `FsReadingFlowCycle`, `FsReadingDirectionToggle` | ページ単位/縦/横連結と方向を変える。ini 名 `src/keymap.rs:4659`。consumer `src/ui_fullscreen.rs:36419` |
+| Z fit/zoom | `FsFitModeCycle`, `FsZoomIn`, `FsZoomOut` | fit と離散倍率変更。hold/ポインタ操作なし。ini 名 `src/keymap.rs:4661`。consumer `src/ui_fullscreen.rs:36206`, `src/ui_fullscreen.rs:36211` |
+| R 回転 | `FsRotateCw`, `FsRotateCcw` | 現在ページの ±90 度。ini 名 `src/keymap.rs:4628`。consumer `src/ui_fullscreen.rs:35848`, `src/ui_fullscreen.rs:36887` |
+
+同等の固定入力も調査対象とする: 一覧の修飾なし矢印 (`src/app.rs:58659`, `src/app.rs:58800`)、
+viewer の Esc (`src/ui_fullscreen.rs:34308`)、矢印 (`src/ui_fullscreen.rs:35693`)。
+一覧の矢印は Ctrl/Alt 付きなら通常移動しない。viewer の矢印は読み方向・連結方向によってページ移動または
+スクロールになる (`src/ui_fullscreen.rs:36912`)。`click_widget` での一覧行の選択/開くと viewer の close ボタンも
+同等操作として含めるが、利用可能なのは ROOT (G/V) のみ (§1)。通常 fullscreen の OS close は
+`src/ui_fullscreen.rs:34487` の別入口。
+
+除外するもっともらしい候補:
+
+- `GridOpenSelectedAsPage` / `GridOpenSelectedAsList`: 個別に開く方式を強制する枝。v1 は
+  `GridOpenSelected` と設定軸で通常入口を通す (`src/app.rs:59036`)。
+- `FsSpreadSplitLtr` / `FsSpreadSplitRtl` / `FsViewLandscapeSplit`: 横長分割まで語彙を広げない
+  (`src/keymap.rs:4652`, `src/keymap.rs:4657`)。`FsSpreadShiftLeft/Right`、固定大ジャンプ、
+  スタックジャンプ、連結の画面単位スクロールも今回の最小語彙から外す。固定矢印による連結スクロールは残る。
+- `FsCtrlNavPrev/Next`, `FsSiblingPrev/Next`, `FsListOrderPrev/Next` と grid の親/履歴/ツリー移動:
+  本の間の移動は今回の前/次「ページ」と区別する (`src/keymap.rs:4487`, `src/keymap.rs:4566`)。
+  ただし開閉から到達する既存のフォルダ scan・帰還要求は下表から除かない。
+- `FsToggleWindowMode`: 今回は設定で表示面を選ぶ。F11 による途中の面切替は生成しない。
+  `ToggleDetachedViewerMode`、overview、編集・比較・slideshow・AI 切替も生成しないが、既存状態が
+  操作を遮断する条件は記載する。
+- `FsZoomMode` / `FsScrubZoomHold` など hold 操作: §1 の入力制限外。
+- `GridRotateCw` / `GridRotateCcw`: 一覧の選択ページからも同じ回転関数へ進むため、最小語彙では viewer の
+  現在ページからの回転を採用する (`src/app.rs:58712`, `src/app.rs:58921`)。
+- `GridCursorRight/Left/Up/Down` や `FsNextImage/PrevImage` は**現行 `ALL_ACTIONS` / `ini_name` に存在しない**。
+  過去の棚卸し名を生成器の action 名に使わない (固定矢印の経路は上記)。
+
+#### 表の読み方と非破壊の観測境界
+
+- **P** = 終了/採用/取消で消える pending。**G** = 入力所有/モードによる遮断。閉じる・focus を戻す等の
+  操作が要り、時間経過だけでは消えない。**E** = 適格性/境界/終端の条件。待ちで解消する blocker にしない。
+  **D** = 累積・履歴・診断値。非ゼロでも blocker にしない。P も対象 context・対象操作/ページとの関係が必要。
+- 各表の「読取」**不要**は mount / drain / poll / ensure / 入力 consume / I/O を一切必要としないこと。
+  既存 private field の読み取り専用 accessor や、同じ pass の producer が採った観測の公開は可能。
+  `ContextRef` の mounted/at-rest 分岐は `src/app/viewer_context_registry.rs:2170`、
+  既存の snapshot は `with_viewer_context_ref` を使う (`src/app/test_script_support.rs:334`)。
+- 名前は観測候補の説明名。全行を無条件の一つの OR にしない。E/D と先読み全体を `blockers` に混ぜない。
+  G が残った場合も自動解除を期待せず、生成器の前提不成立/期待結果と区別する。
+
+#### 入力受付・操作固有の条件
+
+| 条件名 / 対象群 | 現在の状態・拒否/遅延の場所 | 種別と扱い | 面 | 読取 |
+| --- | --- | --- | --- | --- |
+| startup / 全群 | `!initialized \|\| startup_open_path.is_some() \|\| startup_open_path_resolve_pending.is_some()` (`src/ui_fullscreen.rs:34056`)。別途 `indexer_init.overlay_active()` は入力を捨て update を早期 return (`src/app.rs:99466`) | P。後者も必要。`indexer_init.pending()` だけなら準備バーを描いて継続するので一律遮断ではない (`src/app.rs:99474`) | G/V/F | 不要 |
+| keyboard permit 不成立 / 全キー | `keyboard_input_permits(ctx).discrete` が None なら grid/viewer consumer に進まない (`src/app.rs:58423`, `src/ui_fullscreen.rs:34735`)。current-level permit と配送済 edge の permit は別 | G。OS foreground + egui focus は別項目 `foreground`。現在 focus がないだけで既配送 edge を無効扱いしない | G/V/F | 不要。同じ表示面/pass の permit/owner 観測を使う |
+| modal / 全群 | `any_dialog_open()` (ROOT) と `any_modal_dialog_open_for_fullscreen_keys()` (child)、共通 `modal_dialog_block_reason()` (`src/app.rs:23856`, `src/app.rs:24063`, `src/app.rs:24233`, `src/ui_fullscreen.rs:34741`)。クリック open も `grid_open_from_click_allowed()` (`src/app.rs:24229`) | P/G。具体的な理由は次表。ROOT のみ `show_vst3_manager` も停止。viewer navigation の最終入口は `viewer_mutation_modal_active()` でも拒否 (`src/ui_fullscreen.rs:43159`) | G/V/F (V は ROOT の owner も受ける) | 不要 |
+| text / IME / focused UI / キー全群 | `cached_keyboard_owner(ctx)` の TextInput (Focused / FocusRecovery / ImeComposing) と FocusedUi、cache 未設定なら fail-closed (`src/keyboard_input.rs:447`, `src/keyboard_input.rs:647`)。元の tracked focus・IME・helper claim は `src/app.rs:23820` | G。`pending_text_input_focus` は P だが **PendingFocus 自体は現行 legacy gate を止めない** (`src/keyboard_input.rs:418`)。field 非空だけを「全キー遮断」と解釈しない | G/V/F | 不要。`keyboard_owner_for_pass()` / `keyboard_ownership_snapshot()` の呼び直しは禁止 (claim/cache を変更、`src/app.rs:23791`, `src/app.rs:23874`)。cached owner と producer 観測を読む |
+| keymap / 全 action | 実効 chord 無し、不一致、他 consumer が先に consume、native frame が egui fallback を禁止する場合 (`src/keymap.rs:8615`, `src/keymap.rs:9862`)。`consume_page_turn_action` は owner gate、離されたキーの repeat を消費して移動しない (`src/keymap.rs:8484`, `src/keymap.rs:8504`) | E (設定/その入力の事実)。待ち blocker ではない。初回 Down/Up が同 frame でも初回 press は有効 | G/V/F | 不要。snapshot のために consume/peek delivery を呼ばない。過去入力が消費された理由の完全な復元は不可 (後述) |
+| semantic action の待機 / 全 action | `pending_actions` と Targeted phase (AwaitingFocus / AwaitingPass 等)、選択 identity/residence 不一致・終了/cancel・期限超過で拒否 (`src/test_script.rs:4315`, `src/test_script.rs:3648`)。consumer 不到達は queue 待機、ただし eligible な target pass の末尾でも未消費なら拒否・環境失敗 (`src/test_script.rs:4570`) | P。製品 async owner ではなく test driver の配送待ち。§3.1 `ops_done` と混同しない | G/V/F (通常 F は root 転送経路も関与) | 不要。`consume_pending_action` / `peek_pending_action` は Delivered を発行するため観測に使えない (`src/test_script.rs:4842`, `src/test_script.rs:4859`) |
+| synthetic / widget click / 固定キー・click | `synthetic_input_is_idle()` / `widget_click_in_progress()` (`src/key_input.rs:3340`, `src/test_script.rs:1856`)。widget が未登録/非表示、widget 探索または Down/Up 等の入力 phase が未完了 (`src/test_script.rs:1563`) | P。§3.3 `input_idle` に出す。widget 発見は操作の実行成功ではない | G/V、キーは F も | 不要 |
+| grid の表示先/別 owner / G | `shortcuts_blocked_by_text_input` の ApplicationShortcut::Fullscreen、folder pane が visible + has_focus + 有効 (`src/app.rs:62377`, `src/keyboard_input.rs:418`, `src/ui_folder_pane.rs:338`)。search submit/history が先に処理された pass (`src/app.rs:58444`) | G/E。一覧キーが viewer・ツリー・検索へ行く。viewer 不在という前提を G に付ける | G | 不要 |
+| grid item admission / G と open | `!grid_item_input_allowed()` = book_structural_op / image_folder_zip_operation / location_navigation_pending / 現 stack の Refreshing (`src/filename_stack_ui.rs:2256`, `src/filename_stack_ui.rs:2268`)。grid consumer は限定された別 handler へ (`src/app.rs:58507`)、open_fullscreen も return (`src/app.rs:71101`) | P (モーダルとの重複あり)。rating/history/stack の要求を含む | G、開く途中の V/F | 不要 |
+| grid 移動不能・開く対象なし / G | `current_grid_order` が空、selected 無し/無効、Home/End/ページ移動が端で clamp (`src/app.rs:58792`, `src/app.rs:58815`, `src/app.rs:58847`, `src/app.rs:59058`)。矢印は Ctrl/Alt、PagePrev/Next は Ctrl で通常移動しない (`src/app.rs:58800`) | E。空理由は `empty_items_reason`。空/端を pending としない | G | 不要 |
+| 開く対象が利用不可 / G | `guard_reading_history_open()` の Missing/Unavailable はその場の path check (`src/app.rs:24584`)、CollectionPlaceholder/Stack/None は開けない (`src/app.rs:59163`)。bookmark/search/ZIP子/stack は別の既存 open へ dispatch (`src/app.rs:59059`, `src/app.rs:59075`, `src/app.rs:59135`) | E。通常 still/book fixture から外れた row は前提不成立。filesystem check の結果は持続 pending として保存されない | G | row 種類は不要。履歴 path の現況を snapshot で再検査しない (gap) |
+| grid pointer の所有 / click 同等操作 | dialog/menu、badge hit、native D&D が open を止める (`src/ui_main.rs:17698`, `src/ui_main.rs:17739`)。cell press は先行 pass の hit rect/同じ context・世代に所属し、単 click は通常選択だけ (`src/ui_main.rs:17329`, `src/ui_main.rs:17811`) | G/E。`grid_item_input_allowed` は click にも適用 (`src/ui_main.rs:17349`)。widget 座標一致を open 成功に読み替えない | G | 不要。pointer consumer を再実行しない |
+| sidecar restore / 全群、open の後回し | `sidecar_restore_blocks_projected_context()` = retained readoption または target_context 一致 (`src/app/sidecar_restore.rs:779`)、入力を sanitize (`src/app/sidecar_restore.rs:999`)。open は `defer_sidecar_restore_fullscreen_with_notice` へ (`src/app.rs:71123`) | P。`sidecar_restore_active()` は広い共通 modal にも入る。IndexOnly では list adoption だけは止めない (`src/app/sidecar_restore.rs:745`)。deferred reopen の exact item/context は同ファイル:793,806 | G/V/F | 不要。target_context・continuation・既存 phase を読む。restore poll/defer を呼ばない |
+| popup / context menu / 全キー、特に C | `fs_context_menu_idx` は FsClose を抑止 (`src/ui_fullscreen.rs:34336`)。seek strip popup は handler ごと return (`src/ui_fullscreen.rs:34750`)。`spread_popup_open`, `fit_popup_open`, `panorama_projection_popup_open`, `fs_rotation_popup_open(ctx)` も producer 観測 (`src/ui_fullscreen.rs:34713`) | G。ただし **popup 非空が全操作一律遮断ではない**。spread/fit は共通 modal に含まれず (`src/app.rs:24111`)、FocusedUi/実 consumer ごとの判定が必要。root builder は rotation popup を落とす (`src/ui_fullscreen.rs:34122`) | V/F、grid menu は G | 不要。同じ表示面の egui popup/producer 観測を読む |
+| overflow / overview / 全キー | `fs_overflow_panel_state == Slideshow && focused().is_some()` は return、通常 overflow は次のキーで閉じて処理続行 (`src/ui_fullscreen.rs:34763`)。`page_overview.session().is_some()` は専用 handler に委譲し return (`src/ui_fullscreen.rs:34755`, `src/ui_fullscreen.rs:33639`) | G。overview は C も通常 close に落ちない。overflow 全体を自動終了待ちにしない | V/F | 不要 |
+| overlay / capture / 全キー | capture は Esc で capture の取消だけして return (`src/ui_fullscreen.rs:34806`)。erase/text/conceal/local_adjust は専用 handler (`src/ui_fullscreen.rs:34846`)、export_crop / sns_split も専用 handler (`src/ui_fullscreen.rs:35068`)。全6モードを集約する `is_overlay_edit_mode_active()` (`src/ui_conceal.rs:73`) は barrier 側も使う (`src/ui_fullscreen.rs:34510`) | G。編集専用の入力消費を通常 C/N/S/F/Z/R の成功に数えない | V/F | 不要 |
+| C の別動作・持越し | `fs_suppress_enter_close_until_release` は開いた Enter で即 close しないため release まで抑止 (`src/ui_fullscreen.rs:34322`)。Esc/FsClose は比較 overlay / click side panel を先に閉じる (`src/ui_fullscreen.rs:34354`)。close button は panorama を先に終了 (`src/ui_fullscreen.rs:34531`) | P/G/E。`fs_entry_is_animated` は FsClose の媒体除外にも入る (`src/ui_fullscreen.rs:34333`): v1 は非アニメ still。`FsBackToList` は container 判定で帰還先が変わる (`src/ui_fullscreen.rs:34583`) | V/F | 不要 |
+| close continuation / C→G | `pending_return_to_parent.is_pending()`、`pending_auto_fs_open`、`fs_nav_after_pdf_enumerate` (`src/app.rs:18534`, `src/app.rs:18543`, `src/app.rs:18551`)。親一覧への帰還は後段で採用 (`src/app.rs:24834`, `src/app.rs:99747`) | P。`fullscreen_idx == None` だけで close/open の完了にしない。auto-open は受付予約であり累積値ではない | G/V/F の遷移 | 不要。take 系は呼ばない |
+| N の境界・表示モード | `spread_page_nav` は split/spread の表示単位、通常/連結の nav 列と wrap に従う (`src/ui_fullscreen.rs:33123`)。先頭/末尾は `fullscreen_boundary_jump_target` (`src/ui_fullscreen.rs:42411`)。固定矢印は連結方向では scroll、明示 FsPageNext/Prev は page_nav (`src/ui_fullscreen.rs:36912`, `src/ui_fullscreen.rs:37109`) | E。端/no target は pending ではない。RTL の物理矢印と意味的 Next を混同しない | V/F | 不要。`spread_page_nav` 自体を観測で実行せず、採用済列/設定を読む |
+| S/F/Z の適格性 | 旧 spread 指定は構成本の方向×表紙に不一致、または Unreadable binding で拒否 (`src/ui_fullscreen.rs:45283`, `src/ui_fullscreen.rs:45380`)。抽出結果は spread を変換し、direction 変更を拒否 (`src/ui_fullscreen.rs:45311`, `src/ui_fullscreen.rs:45722`)。flow/direction/fit キーは `continuous_reading_supported_idx` が必要 (`src/ui_fullscreen.rs:36419`)、fit は overlay も拒否 (`src/ui_fullscreen.rs:45203`) | E。binding/recipe/媒体は待って消える状態でない。既に同じ mode/flow/fit、fit cycle の除外設定でも変化しない。DB 保存失敗は通知/ログによる終端 (`src/ui_fullscreen.rs:45324`, `src/ui_fullscreen.rs:45671`, `src/ui_fullscreen.rs:45730`) | V/F | 不要。refuse/persist/setter を呼ばない |
+| Z の倍率上限/owner | `fs_zoom_owner()` ごとに Image/Analysis/Panorama/ZoomMode の実状態を更新。倍率 clamp で変化なし (`src/ui_fullscreen.rs:15104`, `src/ui_fullscreen.rs:15198`, `src/ui_fullscreen.rs:15221`) | E。`fs_zoom` だけが常に更新されると仮定しない。v1 生成は通常 Image owner を前提にできる | V/F | 不要 |
+| R の拒否・対象キーなし | double spread は action を消費して回転を適用しない (`src/ui_fullscreen.rs:36887`)。`idx_is_compiled_book_page` は拒否 (`src/app.rs:75956`)。`rotation_key_for_idx` 無し/本追加 Undo 中の mutation admission 失敗 (`src/app.rs:75992`) | E / Undo 中は P (共通 modal にもある)。回転の成功を Delivered から推定しない | V/F | 不要。キー導出/適格性の読み取りだけ。setter は呼ばない |
+
+共通 modal の具体名は `modal_dialog_block_reason_without_omitted_entries()` が**最初の一致**を返す。
+この既存の理由文字列で観測可能であり、同時に真の全条件を得るために別の modal owner を作らない。
+下表の各名は該当行の既存 field/function 条件そのもの (すべて読取は不要、全群 G/V/F の P/G)。
+native dialog の起動済み OS modal loop は App の frame を止めるため、起動前の旗だけでは実行中を時々刻々
+公開できない (`src/app.rs:24120`)。これを新 pending で補わない。
+
+| 条件の参照 | 返る具体名 (その行範囲の条件順) |
+| --- | --- |
+| `src/app.rs:24088`〜24110 | `caption_delete`, `book_order`, `book_structural_op`, `book_append_undo`, `image_folder_zip`, `book_composition_editor`, `everything_search`, `clipboard_capture_selection`, `sidecar_restore`, `remote_session`, `remote_connection`, `stats`, `favorites_editor`, `smart_folder_editor`, `smart_folder_create_name`, `smart_folder_rule_draft`, `tag_editor`, `tag_apply`, `content_restore`, `fullscreen_tag_picker` |
+| `src/app.rs:24117`〜24138 | `fav_add`, `open_folder`, `subfolder_expansion_dialog`, `new_folder`, `rename`, `file_organize`, `book_manager`, `book_reorder`, `agent_registration`, `preferences`, `preferences_discard_confirm`, `external_tool_preparing`, `external_tool_launch_confirmation`, `external_tool_picker`, `external_tool_materialize_progress` |
+| `src/app.rs:24139`〜24160 | `settings_restore`, `rename_migration_recovery`, `collection_operation_modal`, `collection_manager`, `collection_reorder`, `settings_boot_problem_notice`, `operation_customize`, `operation_customize_discard_confirm`, `mouse_nav_migration_prompt`, `whats_new`, `network_data_dir_notice`, `context_shortcuts_help`, `toolbar_reset_confirm`, `cache_manager`, `archive_cache_manager`, `epub_cache_manager`, `metadata_cleanup`, `metadata_cleanup_pending`, `metadata_transfer`, `cache_creator`, `archive_convert`, `epub_convert` |
+| `src/app.rs:24161`〜24180 | `video_upscale`, `thumb_quality`, `first_setup`, `delete_confirm`, `edit_bundle_paste_pending`, `edit_bundle_apply_pending`, `edit_bundle_bulk_pending`, `rotation_reset_confirm`, `pdf_password`, `about`, `update`, `tray_enabled_notice`, `slot_save`, `favorite_default_clear_confirm`, `export_dialog`, `export_batch_dialog`, `export_pending`, `local_adjust_add_layer`, `local_adjust_change_mask`, `local_adjust_effect_picker` |
+| `src/app.rs:24181`〜24197、`src/app.rs:24071` | `grid_context_menu`, `delete_pending`, `batch_convert`, `epub_batch_convert`, `subfolder_expansion_pending`, `subfolder_expansion_confirm_pending`, `smart_folder_transition`, `saved_group_open`, `smart_folder_pending`, `smart_folder_prepare_pending`, `smart_folder_confirm_pending`, `subfolder_expansion_install_pending`, `editing_addon_install`, `vlm_model_setup`, `text_subdialog`、末尾の `omitted_entries` |
+
+動画/Remote 等は生成しない。上表は「その状態が万一あれば現行 consumer が止まる」という監査であり、
+v1 の機能範囲の追加ではない。
+
+入力方式の差にも注意する。`run_action` の queue は `consume_action` / `pressed_action` /
+`consume_page_turn_action` の **physical chord/owner gate より先**に消費される
+(`src/keymap.rs:8611`, :8764, :8497)。modal・overview・編集等の外側 return は通るが、そこまで到達した
+semantic action が、物理キーの focused UI gate と同じ理由で必ず止まるとは限らない。通常 F の ROOT probe は
+owner gate を明示している (`src/ui_fullscreen.rs:33668`)。`tap_key` / `click_widget` / `run_action` の
+成功を相互に代用せず、上表の G は入力方式に対応する consumer に適用する。固定矢印と Esc の
+`FullscreenRawKeyPermit` も一般 keymap gate と別の permit である (`src/ui_fullscreen.rs:34304`, :35693)。
+
+#### ContextAsyncOwner 全 22 件と、対象を絞る条件
+
+正本は `src/app/viewer_context_registry.rs:2094` の `ALL`、判定は同ファイル:2119。
+`pending_context_async_owners()` (:2497) は park 終端用の一覧であり、下表の限定なしに全件待たない。
+**全行 P、累積値ではない。全行 mount/drain 不要** (mounted/at-rest の field を直接読む)。
+「対象外」は owner を捨てる指示ではなく、今回の step の安定を妨げない場合を表す。
+
+| owner | 既存 pending 状態 (`src/app/viewer_context_registry.rs` の参照) | 対象操作/面・blocker とする範囲 |
+| --- | --- | --- |
+| FolderObservation | `external_rescan_pending.is_some()` (:2123) | G および開いた一覧/本の列を再採用する G/V/F。監視 service が生存しているだけでは待たない |
+| BookCompositionRead | `book_composition.is_pending() \|\| book_composition_permission.pending()` (:2124) | open/N/S/F/R 後の projection/提示許可、G/V/F。permission の open 継続と occurrence Checking を区別 (`src/app/book_composition_permission.rs:331`, :342)。表示対象の demand に限定、別 occurrence の Checking 全体は待たない |
+| RetainedSpreadShift | `spread_shift.retained_readoption_pending()` (:2128) | sidecar 同様の入力遮断/再採用、G/V/F |
+| PathClassification | `top_level_grid_view.open_path_classification().is_some()` (:2129) | G の container open とその遷移先 V/F。path 解決/通常 folder の事前 scan を含む (`src/app.rs:29786`) |
+| HistoryTransition | `top_level_grid_view.history_navigation_transition().is_some()` (:2133) | G の item gate、close で既存の帰還を使う場合 G/V/F |
+| CollectionGrid | session.load が Snapshot / Preparing (:2137) | collection 起点の一覧採用、G/V/F。**RequestNeeded も未完了**だがこの owner 判定から漏れる (下記追加表)。Ready/Empty/Failed/Deleted は終端 |
+| CollectionNavigation | `collection_navigation_pending()` (:2147) | G open、collection root の N、帰還、G/V/F。待機/再読取/準備/内部着地/継続を同じ要求が持つ (`src/app/collection_navigation.rs:580`)。連打の steps は診断値でなく消費する queue (`src/app/collection_navigation.rs:1858`) |
+| RatingNavigation | `rating_view_pending.is_some()` (:2150) | rating 起点 open/帰還の G/V/F。navigation 付きは grid_item_input_allowed も止める (`src/filename_stack_ui.rs:2256`) |
+| BookmarkOpen | `bookmark_open_pending.is_some()` (:2151) | bookmark row を開いた場合 G/V/F。enumeration/scan/password の完了まで exact target が待つ (`src/app.rs:54154`) |
+| FolderNavigation | `folder_nav_pending.is_some()` (:2152) | folder 選定を伴う G open/close の遷移先。今回 Ctrl ナビは生成しないが既存要求があれば G/V/F |
+| FolderPaneScan | `folder_pane_open_pending.is_some()` (:2153) | 実 folder の scan/adoption 待ち。G open/close と V/F への初回採用。pane 自身の枝の background scan 全体とは異なる (`src/app.rs:16613`, `src/app.rs:60400`) |
+| PdfEnumeration | `pdf_enumerate_pending.is_some()` (:2154) | PDF の G open/close と V/F。placeholder が既に見えていても page_count/列の確定待ち (`src/app.rs:18553`) |
+| ZipEnumeration | `zip_enumerate_pending.is_some()` (:2155) | ZIP の G open/close と V/F。ZIP子階層の採用も通常の enumeration owner で待つ |
+| EpubConversion | `epub_convert.is_some()` (:2156) | v1 の画像folder/ZIP/PDFでは生成しない。残れば共通 modal (全群) として表示。EPUB を v1 に追加しない |
+| PdfPassword | `pdf_password_request.is_some()` (:2157) | PDF open/N と G/V/F。入力待ちの G と同じく自動完了しない。password dialog の実選択は `pdf_password_dialog_path()` (`src/app.rs:24169`)。別 smart/collection prompt もその述語側で扱われる |
+| FullscreenDecode | `fs_pending.iter().next().is_some()` (:2158) | V/F の**現在表示に必要なページだけ**。decode の先読み全体を待たない。upload 待ちは別 (下表) |
+| RawPages | `raw_pages.has_pending()` (:2159) | RAW を fixture に含める場合のみ V/F。現在ページは `raw_page_load_state` → `fs_page_load_state` (`src/app.rs:88090`)。先読み/preview 後の高品質化全体を待たない |
+| FinalAi | `!final_ai_pending.is_empty()` (:2160) | V/F の現表示に要求された処理だけ。AI 無効 fixture なら通常対象外。future/previous demand の全完了を待たない |
+| LocalAdjustment | `!local_adjust_pending.is_empty()` (:2161) | 同じ V/F の現表示の key/params に必要な処理だけ。保存済み編集が無ければ対象外 |
+| ComicBake | `!comic_bake_pending.is_empty()` (:2162) | 同じ V/F の現表示の必要な加工だけ。先読み全体を待たない |
+| EraseInpaint | `!erase_inpaint_pending.is_empty()` (:2163) | 同じ V/F の現表示の必要な加工だけ。編集モード自体の gate と区別 |
+| SimilarPreview | `similar_panel.preview.has_pending_background_work()` (:2164) | v1 で preview 操作は生成しない。単に隣候補の background preview を作っているだけなら対象外。旧表示が上に載る場合は実描画観測で除外 (`src/ui_fullscreen.rs:28455`) |
+
+#### owner 一覧だけでは足りない遷移・表示待ち
+
+| 条件名 | 既存状態 / consumer | 種別・操作/面・限定 | 読取 |
+| --- | --- | --- | --- |
+| collection request / store phase | `CollectionGridLoadState::RequestNeeded` (`src/app/top_level_grid_view.rs:693`)、navigation の RequestNeeded/read retry/subscribe 待ち (`src/app/collection_navigation.rs:1662`)。runtime phase は `collection_smoke_runtime_status()` (`src/ui_dialogs/collections.rs:2465`) | P、G open/N/close の G/V/F。Starting や read Busy は要求側の既存 phase を待つ。Failed/Unavailable を永久 blocker にしない。runtime の起動中だけを、collection を使わない全 step の blocker にしない | 不要。store へ問い合わせ/再読取を送らない |
+| smart-folder phases | `smart_folder_busy()` = transition/pending/prepare_pending/confirm_pending (`src/app/smart_folder.rs:7933`)。scan の Scanning/Ratings/Tags/Adjustments/Bookmarks/Filtering/Sorting/Building (`src/app/smart_folder.rs:86`) | P/G、G open/close、G/V/F。confirm は入力が必要。session の `Root` / `Child` は場所であり pending ではない (`src/app/smart_folder.rs:607`) | 不要。atomic progress は読むだけ |
+| folder nav queue / stack switch | `pending_folder_nav_steps` (`src/app.rs:16616`) と `stack_script_pending` / StackReturnState::Refreshing (`src/filename_stack_ui.rs:2241`) | P。今回追加 Ctrl/stack 操作はしないが、残った queue/切替で G/V/F の列を後で変える場合に待つ。steps は増減・消費する値であり累積受付数と区別 | 不要 |
+| deferred reopen / nav lock | `fs_nav_deferred_reopen_wait_active()` (`src/ui_fullscreen.rs:14145`)、`fs_nav_is_locked()` (:14128)、`fs_navigation_sequence_blocks_new_target()` (:13423)。`fs_holdover_tex` の navigation sequence target と phase (`src/app.rs:12805`, `src/app.rs:12918`) | P、open/N/close の V/F→G。AwaitingPassword では nav lock を解除しても要求は終端でない (:14128)。未確定 target への次入力は読み飛ばされる。lock generation の数値そのものを待たない | 不要。既存 `&self` の状態だけを読む |
+| page-turn barrier / 継続 | `page_turn_presentation_pending()` の Offered/Turning/Completing、`page_turn_barrier_active()` の Turning/Completing (`src/ui_fullscreen/page_turn/barrier.rs:94`)、Completing.continuation (`src/ui_fullscreen/page_turn.rs:1117`) | P、N と open 後の V/F。nav は一つの既存継続へ保留または budget で drop (`src/ui_fullscreen/page_turn/barrier.rs:206`, `src/ui_fullscreen.rs:43240`)。C は優先。旧 flat/animation を現在ページの完了にしない | 不要。commit/pre_draw/flat adoption を観測で呼ばない |
+| holdover / source reload | `fs_holdover_tex` の NavigationSequence/FolderNavigation/PresentationSwitch/FinalEffectSourceReload (`src/app.rs:12177`) と frame-local `FsFrameDisplayUnitSelection` (`src/ui_fullscreen.rs:2693`, :28460) | P または終端旧表示保持。V/F の open/N/S/F/Z/R 後の表示。field が残るだけでは「今 holdover を描いた」証拠にならない。失敗終端を永久 blocker にせず、最終採用表示と error を別に出す | 不要。ただし **`fs_nav_holdover_for_draw()` は phase/資源を変更するので呼ばない** (:14237)。source-reload 用 helper も clear する (:12953)。§3.4 の producer 観測が必要 |
+| 構成本の mode 切替の旧表示 | `spread_display_units_cache.continuous_admission` の `ContinuousAdmissionEpisode::ModeTransition` (`src/ui_fullscreen.rs:17586`)、`pending_book_mode_surface()` (:45501)、`checking_mode_surface` を別枝で描く (:28479) | P、S 後の V/F。新 demand の permission Checking 中に旧 mode を replay する。`selected_display_unit == Current` だけでは新表示と判定できない (後述) | 不要。state を読むか producer の最終枝を写す。`pending_book_mode_surface()` 自体は demand の retain/retire を行うので不可 |
+| 連結読み reanchor | `continuous_reading_scroll_transition` (`src/app.rs:18111`)、scroll で AwaitingReanchor (`src/ui_fullscreen.rs:44549`)、layout 後に消費/anchor 更新 (:47853) | P、固定矢印/N/flow 切替後の V/F。旧 anchor の snapshot と新しい scroll の描画を混ぜない。slideshow 操作は生成しないがその phase と区別 | 不要。layout/scroll を再実行しない |
+| ページ decode/upload/error | `fs_page_load_state(idx)` (`src/app.rs:88090`): NeedsLoad / LoadPending / UploadPending は非終端、DisplayReady / LoadFailed は終端。upload は `fs_upload_backlog_contains(idx)` (:88116) | P/E、表示する各ページの V/F。一般のキー受付を遮断するわけではないが、step の描画完了には必要。見開きの片側も個別に待つ。LoadFailed はエラー描画の証拠とは別 | 不要。`ensure_fs_page_load` (:88329) / poll_prefetch / upload を呼ばない |
+| PDF raster の admission | 初回 raster は表示面の実 inner rect と ppp 確定後に開始 (`src/ui_fullscreen.rs:28032`)。retained PDF final / final composite でも DisplayReady (`src/app.rs:88103`) | P、open/Z と V/F。enumeration 完了や cache 空だけで NeedsLoad/失敗を逆算しない。snapshot のために raster を開始しない | 不要。page_load と既存要求を読む |
+| final effect / current material | `final_effect_pending` (`src/app.rs:18897`) は ContextAsyncOwner に無い。既存 final key を使い poll/adoption (`src/app.rs:89236`)、nav rendition の target page 集合 (`src/ui_fullscreen.rs:14089`) | P、現表示に必要な S/F/Z/R/open/N 後の V/F。page_load が ready でも加工/旧表示の採用は未完了の場合がある。先読みの final key 全件を待たない | 不要。key/target との対応を読む。`service_final_prepare_before_lookup()` は poll するため不可 (`src/ui_fullscreen.rs:14084`) |
+| egui replay / 入力一回の所有 | OperationTransaction.disposition と observed_frame (`src/ui_fullscreen/page_turn.rs:1157`)、ROOT の immutable frame input の child 委譲 (`src/ui_fullscreen.rs:33591`) | E (同 frame の再消費抑止) と上記 P (flat 採用待ち) を分ける。replay 履歴が非空というだけの blocker は作らない。root/child の二重処理をしない (:33622) | 不要。既存記録/producer 観測だけ。replay を発生させない |
+
+#### blocker にしない診断値・終端値
+
+| 値 | 区別する理由 / 参照 | 面・読取 |
+| --- | --- | --- |
+| `test_script_folder_load_requests` / snapshot `folder_load_requests` | 累積受付数で減らない (`src/ui_fullscreen.rs:34023`)。P は classification/scan/enumeration/adoption の実要求を使う | G/V/F、不要 |
+| `items_generation`, 各 request/intent sequence、paint observation revision、publish/frame 番号 | identity/相関/履歴。数値が非ゼロでも pending ではない (`src/ui_fullscreen.rs:34022`, `src/ui_fullscreen.rs:34034`, `src/app/collection_navigation.rs:1923`) | G/V/F、不要 |
+| `pending_thumbs` | requested legacy + image thumbnail + fs_upload_backlog の合算 (`src/ui_fullscreen.rs:33974`)。減るが現ページ以外も含むため、名前だけで全件待ちにしない | G/V/F、不要 |
+| `upload_deferral_streak`, `passthrough_unavailable`, `fs_nav_dropped_block_count/signature` | streak/理由/診断履歴 (`src/ui_fullscreen.rs:34142`, `src/ui_fullscreen.rs:13446`)。実待ちは current page upload/target phase | V/F、不要 |
+| `empty_items_reason`, Collection Failed/Empty/Deleted、LoadFailed、Smart session Root/Child | エラー/空/場所/終端であり完了後も残る。items_error/page_load/C2 で扱う (`src/app.rs:16892`, `src/app/top_level_grid_view.rs:722`, `src/app/smart_folder.rs:607`) | G/V/F、不要 |
+| cache/retained resource の存在、過去の flat/transaction/permission Blocked | 資源保持や拒否終端は未完了要求ではない。permission の pending は Checking/open 継続だけ (`src/app/book_composition_permission.rs:342`) | V/F、不要 |
+
+#### gap・設計担当への確認事項 (コードは変更しない)
+
+1. **§3.4 の最終表示選択だけでは旧表示を取りこぼす。** `selected_display_unit` を Current とした後でも、
+   `checking_mode_surface` があれば `draw_book_mode_surface` の旧表示を描く
+   (`src/ui_fullscreen.rs:28460`, :28479)。これは `FsFrameDisplayUnitSelection::Holdover` の枝を通らない。
+   既存 ModeTransition と producer の実際の最終枝を観測へ写す必要がある。新しい製品 pending owner は不要。
+   §3.4 の集約対象をこの枝にも広げる判断を設計担当へ返す。
+2. **連結読みのページ集合と採取点が未定義。** F の語彙は縦/横連結へ到達し、固定矢印は scroll/reanchor を行う。
+   描画は `draw_fs_continuous_reading_with_outcome` の枝 (`src/ui_fullscreen.rs:28482`) と可視各ページ
+   (:47845) を通る。§3.4 の単ページ/見開きの採取点だけでは全可視ページの完全一致を示せない。
+   どの可視/要求 occurrence を page_load/描画完了集合とするか、連結 producer の採取点を追記する必要がある。
+   語彙を黙って削らず、設計担当で確定する。
+3. **入力結果の「拒否理由」には残存状態がないものがある。** chord 不一致/先行 consumer による消費、
+   release 済 repeat の drop、click 認識不成立、履歴 path の Missing/Unavailable は、その入力時の判定であり、
+   後の snapshot から完全には復元できない。新しい製品 state を足さず、既存 gate の同 pass 観測と
+   trace/C2 を使う。正確な各入力の拒否理由まで必須なら、観測専用 producer 記録の追加範囲を別に定める。
+   native modal loop 中や frame 自体が停止した間の継続状態も、snapshot だけでは新しく公開できない。
+4. **「既存関数を読む」だけでは非破壊にならない。** keyboard owner の収集は focus claim/cache を更新し、
+   holdover/permission/mode helper の一部は latch/retire/poll を行う。§3.3 の読み元は上表の field/純粋 accessor
+   と producer 観測に限定する。ContextRef に未公開の field があっても読み取り accessor の不足であり、
+   pending owner 不足とは扱わない。現在の `text_input_or_pending_focus` も root builder は pending claim しか
+   読まず (:34129)、child producer は TextInput owner を足す (:34709)。同じ意味の値として無条件に OR/継承しない。
+5. **通常 F の run_action は既存 Root identity と同一ではない。** 現 action owner は ROOT、child は active detached
+   identity しか解決しない (`src/app/test_script_support.rs:473`)。通常 F は ROOT 側の targeted probe/転送も使う
+   (`src/ui_fullscreen.rs:33668`)。§1 の新しい表示面 identity と既存 action routing identity を分離したまま、
+   両面の consumer 到達を段階 2 で確認する。ここで detached routing を変更しない。
+
+#### §3.3.2 gap への設計担当の判断 (2026-11-10)
+
+1. **構成本の mode 切替の旧表示** (gap 1): `checking_mode_surface` の枝 (ui_fullscreen.rs:28479) で旧 mode を描いた
+   frame は、§3.4 の集約で `unit = holdover` と同じ扱い (現在の表示の証拠にしない) にする。producer の実際の最終枝を
+   写し、`pending_book_mode_surface()` は呼ばない。§3.4 の集約点の説明にこの枝を含める。
+2. **連結読み** (gap 2): **v1 はページ単位の読み方 (`Paged`) に限る**。`FsReadingFlowCycle` を語彙から外し
+   (採用は 23 action)、設定 `default_reading_flow` は `Paged` に固定する。連結読みの可視ページ集合と producer の
+   採取点は S4 で定める。`FsReadingDirectionToggle` は残す。状態の組み合わせを減らすための割り切りで、
+   連結読みの試験をやめるのではない。
+3. **拒否理由の復元** (gap 3): v1 は各入力の正確な拒否理由を求めない。step の成否は期待結果 (C2) と trace の段階で
+   判定する。拒否理由を記録する観測専用の producer は追加しない。
+4. **非破壊の読み元** (gap 4): 同意。§3.3 の読み元は上表の field と副作用の無い accessor、同じ pass の producer 観測に
+   限る。状態を変える helper (keyboard owner の収集、holdover・permission・mode の helper、poll・ensure 系) は
+   観測から呼ばない。必要な読み取り accessor の追加は可。
+5. **通常 F の action routing** (gap 5): 観測用の表示面 identity と既存の action routing の identity は分けたまま。
+   段階 2 で、両面で v1 の action が consumer に届くことを handler-level のテストで確かめる。detached の routing は
+   変えない。
+
+設計の簡素化: 今回は語彙を限定し、step 間で完了を待つ親計画の方式を維持する。上記の観測不能箇所のために
+全製品要求をまとめる busy フラグ、復旧/再送 queue、新しい pending owner を作らない。まれな保存失敗は既定の
+ログ/通知で終端とし、失敗中に新しい回復待ちを追加しない。
+
 ### 3.4 描画の結果に「どの操作の後か」を付ける
 
 - worker の操作番号とは別に、UI 側に「処理済みの連続番号」の**その時点の値** (pass の途中でも更新される) を持つ。
