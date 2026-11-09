@@ -2501,6 +2501,66 @@ impl<'a> ContextRef<'a> {
             .collect()
     }
 
+    #[cfg(feature = "test-script")]
+    pub(in crate::app) fn test_script_stability(
+        self,
+    ) -> crate::test_script::observation::SurfaceSnapshot {
+        macro_rules! read {
+            ($owner:ident) => {{
+                let mut result = crate::test_script::observation::SurfaceSnapshot::default();
+                let mut block = |pending: bool, name: &str| {
+                    if pending {
+                        result.blockers.push(name.into());
+                    }
+                };
+                block(
+                    $owner
+                        .top_level_grid_view
+                        .collection_session()
+                        .is_some_and(|s| {
+                            matches!(
+                                s.load,
+                                top_level_grid_view::CollectionGridLoadState::RequestNeeded { .. }
+                            )
+                        }),
+                    "collection_request",
+                );
+                block($owner.pending_folder_nav_steps != 0, "folder_nav_queue");
+                block($owner.stack_script_pending.is_some(), "stack_switch");
+                block($owner.spread_display_units_cache.test_script_mode_transition_pending(), "book_mode_surface");
+                block(
+                    matches!(
+                        $owner.stack_return_state.as_ref(),
+                        Some(crate::filename_stack_ui::StackReturnState::Refreshing { view })
+                            if $owner.stack_view.as_ref().is_some_and(|current| Arc::ptr_eq(current, view))
+                    ),
+                    "stack_refresh",
+                );
+                block(
+                    $owner.pending_return_to_parent.is_pending(),
+                    "return_to_parent",
+                );
+                block($owner.pending_auto_fs_open, "auto_fs_open");
+                block(
+                    $owner.fs_nav_after_pdf_enumerate.is_some(),
+                    "enumeration_reopen",
+                );
+                block(
+                    $owner.continuous_reading_scroll_transition.is_some(),
+                    "continuous_reanchor",
+                );
+                result.view.reading_flow = format!("{:?}", $owner.reading_flow);
+                result.view.reading_direction = format!("{:?}", $owner.reading_direction);
+                result.view.spread_mode = format!("{:?}", $owner.spread_mode);
+                result
+            }};
+        }
+        match self.source {
+            ContextRefSource::Mounted(owner) => read!(owner),
+            ContextRefSource::AtRest(owner) => read!(owner),
+        }
+    }
+
     pub(in crate::app) fn current_folder(self) -> Option<&'a Path> {
         match self.source {
             ContextRefSource::Mounted(app) => app.current_folder.as_deref(),

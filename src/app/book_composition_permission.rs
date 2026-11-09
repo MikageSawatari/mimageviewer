@@ -207,6 +207,14 @@ impl Clone for ViewerPresentationPermission {
     }
 }
 impl ViewerPresentationPermission {
+    #[cfg(feature = "test-script")]
+    pub(super) fn test_script_pending_for_pages(&self, pages: &[usize]) -> bool {
+        self.open_pending()
+            || self.occurrences.iter().any(|(occurrence, state)| {
+                pages.contains(&occurrence.item_index)
+                    && matches!(state, OccurrencePermission::Checking { .. })
+            })
+    }
     pub(super) fn retire_deferred_open(&mut self) {
         if matches!(&self.open, OpenPermission::AwaitingProjection { .. })
             || matches!(&self.open,

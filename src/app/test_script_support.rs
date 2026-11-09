@@ -8,6 +8,8 @@ use super::raw_page_store::RawPageLoadState;
 use super::{App, ContextResidence, DetachedWindowState, FsCacheEntry, GridItem};
 use crate::test_script::TestScriptWindowPresentation;
 
+mod stability;
+
 fn test_script_window_presentation(
     window_id: Option<u64>,
     state: Option<DetachedWindowState>,
@@ -364,6 +366,7 @@ impl App {
                 )
             });
             crate::test_script::TestScriptWindowSnapshot {
+                observation: context.test_script_stability(),
                 host_incarnation: identity
                     .as_ref()
                     .and_then(|identity| identity.host_incarnation()),

@@ -138,6 +138,13 @@ fn request_capture_repaint(ctx: &egui::Context, target: &Target) -> Result<(), S
 }
 
 impl Coordinator {
+    pub(super) fn evidence_directory(&self) -> PathBuf {
+        self.output
+            .dir
+            .parent()
+            .expect("validated screenshot directory")
+            .to_owned()
+    }
     pub(super) fn new(run_dir: &Path) -> Result<Self, String> {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
         let run = super::evidence_path::validate_directory(repository, run_dir)?;

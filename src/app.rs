@@ -100740,6 +100740,8 @@ impl eframe::App for App {
         if let Some(trace) = first_update_trace {
             trace.finish(miv_startup::Outcome::Ok);
         }
+        #[cfg(all(windows, feature = "test-script"))]
+        crate::test_script::publish_tail(ctx, self.test_script_snapshot(ctx));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

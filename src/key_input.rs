@@ -262,6 +262,8 @@ pub struct SyntheticKeyCommand {
     pub at: Instant,
     pub kind: SyntheticKeyCommandKind,
     pub(crate) hold_id: Option<u64>,
+    #[cfg(any(test, feature = "test-script"))]
+    test_script_op: u64,
 }
 
 impl SyntheticKeyCommand {
@@ -274,6 +276,8 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::Down { key, modifiers },
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
     }
 
@@ -282,6 +286,8 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::Up { key },
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
     }
 
@@ -290,7 +296,15 @@ impl SyntheticKeyCommand {
             at,
             kind: SyntheticKeyCommandKind::CancelAll,
             hold_id: None,
+            #[cfg(any(test, feature = "test-script"))]
+            test_script_op: 0,
         }
+    }
+
+    #[cfg(any(test, feature = "test-script"))]
+    pub const fn with_test_script_op(mut self, op: u64) -> Self {
+        self.test_script_op = op;
+        self
     }
 
     #[cfg(any(test, feature = "test-script"))]
@@ -1549,6 +1563,8 @@ enum SyntheticInputFact {
 
 #[derive(Debug)]
 struct SyntheticMaterialization {
+    #[cfg(any(test, feature = "test-script"))]
+    released_ops: Vec<(egui::ViewportId, u64)>,
     armed: bool,
     events: Vec<MaterializedSyntheticEvent>,
     facts: Vec<SyntheticInputFact>,
@@ -1559,6 +1575,8 @@ struct SyntheticMaterialization {
 impl SyntheticMaterialization {
     fn disarmed() -> Self {
         Self {
+            #[cfg(any(test, feature = "test-script"))]
+            released_ops: Vec::new(),
             armed: false,
             events: Vec::new(),
             facts: Vec::new(),
@@ -1924,6 +1942,8 @@ impl SyntheticTimeline {
 
         let mut events = Vec::new();
         let mut facts = Vec::new();
+        #[cfg(any(test, feature = "test-script"))]
+        let mut released_ops = Vec::new();
         if let Some(lost) = self
             .held
             .iter()
@@ -1936,6 +1956,8 @@ impl SyntheticTimeline {
                 self.append_frame_input_facts(&events, &mut facts);
             }
             return SyntheticMaterialization {
+                #[cfg(any(test, feature = "test-script"))]
+                released_ops,
                 armed: true,
                 events,
                 facts,
@@ -2005,6 +2027,15 @@ impl SyntheticTimeline {
                     }
                 }
                 SyntheticKeyCommandKind::Up { key } => {
+                    #[cfg(any(test, feature = "test-script"))]
+                    let op_target = (queued.command.test_script_op != 0)
+                        .then(|| {
+                            self.held
+                                .iter()
+                                .find(|h| h.key == key)
+                                .map(|h| h.target.viewport)
+                        })
+                        .flatten();
                     self.commands.pop_front();
                     self.release_key(
                         key,
@@ -2014,6 +2045,10 @@ impl SyntheticTimeline {
                         &mut facts,
                         collect_facts,
                     );
+                    #[cfg(any(test, feature = "test-script"))]
+                    if let Some(viewport) = op_target {
+                        released_ops.push((viewport, queued.command.test_script_op));
+                    }
                 }
                 SyntheticKeyCommandKind::CancelAll => {
                     self.commands.pop_front();
@@ -2030,6 +2065,8 @@ impl SyntheticTimeline {
         }
 
         SyntheticMaterialization {
+            #[cfg(any(test, feature = "test-script"))]
+            released_ops,
             armed: true,
             events,
             facts,
@@ -2284,6 +2321,8 @@ struct SyntheticViewportBatch {
 
 #[derive(Clone, Debug)]
 struct PreparedSyntheticFrame {
+    #[cfg(any(test, feature = "test-script"))]
+    released_ops: Vec<(egui::ViewportId, u64)>,
     #[cfg_attr(not(feature = "test-script"), allow(dead_code))]
     frame_nr: u64,
     time_key: RawInputTimeKey,
@@ -2457,6 +2496,8 @@ impl SyntheticInputPlugin {
             self.record_issue(issue);
         }
         self.prepared = Some(PreparedSyntheticFrame {
+            #[cfg(any(test, feature = "test-script"))]
+            released_ops: materialized.released_ops,
             frame_nr,
             time_key,
             raw_input_time: input.time,
@@ -2517,6 +2558,12 @@ impl SyntheticInputPlugin {
         }
         append_modifiers(&mut input.events, prepared.final_modifiers);
         if !prepared.delivered_viewports.contains(&input.viewport_id) {
+            #[cfg(all(windows, any(test, feature = "test-script")))]
+            for &(viewport, op) in &prepared.released_ops {
+                if viewport == input.viewport_id {
+                    crate::test_script::observation::input_released(op);
+                }
+            }
             #[cfg(all(windows, feature = "test-script"))]
             if crate::test_script::release_checks::is_active() {
                 let hwnd = eframe::miv_test_script_window_witness::latest(input.viewport_id)
@@ -5205,6 +5252,7 @@ mod tests {
         let received = key(egui::Modifiers::ALT, true);
         let mut plugin = SyntheticInputPlugin {
             prepared: Some(super::PreparedSyntheticFrame {
+                released_ops: Vec::new(),
                 frame_nr: 3,
                 time_key: super::RawInputTimeKey::from(Some(1.0)),
                 raw_input_time: Some(1.0),
@@ -5429,6 +5477,7 @@ mod tests {
 
         let mut plugin = SyntheticInputPlugin {
             prepared: Some(PreparedSyntheticFrame {
+                released_ops: Vec::new(),
                 frame_nr: 3,
                 time_key: super::RawInputTimeKey::from(Some(1.0)),
                 raw_input_time: Some(1.0),

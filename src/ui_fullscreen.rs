@@ -17443,6 +17443,16 @@ pub(crate) struct SpreadDisplayUnitsCache {
     continuous_admission: ContinuousAdmissionEpisode,
 }
 
+#[cfg(feature = "test-script")]
+impl SpreadDisplayUnitsCache {
+    pub(crate) fn test_script_mode_transition_pending(&self) -> bool {
+        matches!(
+            self.continuous_admission,
+            ContinuousAdmissionEpisode::ModeTransition(_)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum FinalDemandCompleteness {
     Complete,
@@ -28452,6 +28462,18 @@ impl App {
                         } else {
                             FsNavigatorTextureSources::default()
                         };
+                        #[cfg(all(windows, feature = "test-script"))]
+                        {
+                            if !continuous {
+                                crate::test_script::observation::begin_draw(ctx);
+                                crate::test_script::observation::record_demand(
+                                    self.test_script_surface_identity(ctx.viewport_id()),
+                                    self.test_script_demand_key(),
+                                    display_composition.pages_in_reading_order().iter()
+                                        .filter_map(|p| self.test_script_page_identity(p.idx)).collect(),
+                                );
+                            }
+                        }
                         let similar_preview_presentation =
                             similar_preview_asset.as_ref().filter(|_| display_permission_allowed).and_then(|asset| {
                                 let bg_style = self.fs_bg_style(ctx);
@@ -28477,6 +28499,8 @@ impl App {
                             );
                         }
                         if let Some(previous) = checking_mode_surface.as_ref() {
+                            #[cfg(all(windows, feature = "test-script"))]
+                            if !continuous { crate::test_script::observation::begin_draw(ctx); }
                             navigator_texture_sources = self.draw_book_mode_surface(ui, ctx, image_rect, previous);
                         } else if similar_preview_presentation.is_none() && display_permission_allowed {
                             if self.continuous_reading_active_for_idx(paint_idx) {
@@ -28978,6 +29002,8 @@ impl App {
                         if display_permission_allowed && primary_draw.draws_ordinary()
                             && let FsFrameDisplayUnitSelection::Holdover(unit, trace_source) = &selected_display_unit
                         {
+                            #[cfg(all(windows, feature = "test-script"))]
+                            crate::test_script::observation::begin_draw(ctx);
                             for page in &unit.pages {
                                 self.trace_fs_texture_choice("fullscreen_overlay", trace_source,
                                     Some(page.idx()), page.texture.source_texture());
@@ -28986,6 +29012,13 @@ impl App {
                                 ui, ctx, image_rect, unit, still_seek_geometry,
                             );
                         }
+
+                        #[cfg(all(windows, feature = "test-script"))]
+                        if !continuous { crate::test_script::observation::finish_draw(
+                            ctx, self.test_script_surface_identity(ctx.viewport_id()),
+                            checking_mode_surface.is_some() || similar_preview_presentation.is_some()
+                                || (display_permission_allowed && primary_draw.draws_ordinary() && !selected_display_unit.is_current()),
+                        ); }
 
                         if presentation_trace_allowed {
                             self.emit_fs_page_turn_ready_for_display_unit(
@@ -33894,6 +33927,45 @@ impl App {
         });
     }
 
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_page_for_test(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        failed: bool,
+    ) {
+        let rect = ui.max_rect();
+        self.draw_fs_image(
+            ui,
+            rect,
+            idx,
+            None,
+            FsPageLayoutSource::CurrentItem,
+            None,
+            None,
+            SingletonSpreadPlacement::Center,
+            None,
+            None,
+            false,
+            false,
+            failed,
+            crate::rotation_db::Rotation::None,
+            None,
+            0.0,
+            &FsBgStyle::Solid(egui::Color32::BLACK),
+            "fixture",
+            false,
+            FullscreenFitMode::Page,
+            FullscreenFitScaleLimits::default(),
+            None,
+        );
+    }
+
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_spread_loading_for_test(&self, ui: &egui::Ui, idx: usize) {
+        self.paint_fs_spread_loading(ui.painter(), ui.max_rect(), idx, "fixture");
+    }
+
     #[cfg(all(windows, feature = "test-script"))]
     pub(crate) fn test_script_snapshot(
         &self,
@@ -33989,6 +34061,11 @@ impl App {
 
         let pdf_warm_adoption = crate::test_script::pdf_warm_adoption_checkpoint();
         crate::test_script::TestScriptSnapshot {
+            root_pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
+            publish_seq: 0,
+            publish_phase: "head".into(),
+            ops_done: 0,
+            observation: self.test_script_surface_observation(ctx),
             clipboard_capture: {
                 let diagnostics = crate::clipboard_capture::diagnostics::snapshot();
                 let selection = self.clipboard_capture_smoke_selection();
@@ -34701,6 +34778,8 @@ impl App {
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::publish_fullscreen_input_state(
             ctx,
+            self.test_script_input_surface(ctx),
+            self.test_script_input_pages(),
             fs_idx,
             has_focus,
             true,
@@ -34715,6 +34794,8 @@ impl App {
                 || self.panorama_projection_popup_open
                 || fs_rotation_popup_open(ctx)
                 || fs_still_seek_strip_popup_open(ctx),
+            self.fs_overflow_panel_state == FsOverflowPanelState::Slideshow
+                && ctx.memory(|memory| memory.focused().is_some()),
         );
         let mut action = FsKeyAction {
             page_transition: FsKeyPageTransition::Unchanged,
@@ -44501,6 +44582,14 @@ impl App {
             );
         }
         if fs_load_failed {
+            #[cfg(all(windows, feature = "test-script"))]
+            if let Some(identity) = self.test_script_page_identity(page_idx) {
+                crate::test_script::observation::record_page(
+                    ui.ctx(),
+                    identity,
+                    crate::test_script::observation::DrawKind::Error,
+                );
+            }
             ui.painter().text(
                 full_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -44533,6 +44622,14 @@ impl App {
                 raw_label.as_deref().unwrap_or(loading_label),
                 location_display,
             );
+            #[cfg(all(windows, feature = "test-script"))]
+            if let Some(identity) = self.test_script_page_identity(page_idx) {
+                crate::test_script::observation::record_page(
+                    ui.ctx(),
+                    identity,
+                    crate::test_script::observation::DrawKind::Loading,
+                );
+            }
         }
         None
     }
@@ -50953,6 +51050,14 @@ impl App {
         idx: usize,
         location_display: &str,
     ) {
+        #[cfg(all(windows, feature = "test-script"))]
+        if let Some(identity) = self.test_script_page_identity(idx) {
+            crate::test_script::observation::record_page(
+                painter.ctx(),
+                identity,
+                crate::test_script::observation::DrawKind::Loading,
+            );
+        }
         let label = self
             .raw_loading_label(idx)
             .unwrap_or_else(|| "読込中...".into());

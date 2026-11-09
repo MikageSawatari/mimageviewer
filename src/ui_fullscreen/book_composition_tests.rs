@@ -1305,6 +1305,14 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                 // pending stub too, preserving the no-worker admission fixture.
                 app.cancel_fs_page_load(0);
                 app.apply_fullscreen_view_mode(&ctx, 0, FullscreenViewMode::Spread);
+                #[cfg(feature = "test-script")]
+                assert!(
+                    app.test_script_snapshot(&ctx)
+                        .observation
+                        .blockers
+                        .iter()
+                        .any(|b| b == "book_mode_surface")
+                );
                 assert!(
                     matches!(
                         app.spread_display_units_cache.continuous_admission,
@@ -1438,6 +1446,14 @@ fn single_to_spread_actual_paint_retains_exact_old_surface_until_atomic_reply() 
                     app.spread_display_units_cache.continuous_admission,
                     ContinuousAdmissionEpisode::ModeTransition(_)
                 ));
+                #[cfg(feature = "test-script")]
+                assert!(
+                    !app.test_script_snapshot(&ctx)
+                        .observation
+                        .blockers
+                        .iter()
+                        .any(|b| b == "book_mode_surface")
+                );
                 assert!(!app.book_presentation_demand_snapshot().contains(&old[0]));
                 let displayed = app
                     .fullscreen_page_layout
