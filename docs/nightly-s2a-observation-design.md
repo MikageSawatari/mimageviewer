@@ -496,3 +496,20 @@ lifecycle の変更は不要と確認された。P3 の 2 件 (pass の識別を
 - テスト: `test(/test_script/)` 198 件成功。本体 lib 全件 (`test-lib-full.ps1 -Features test-script`) は
   84eed5c69 で 16,747 件成功、2 件失敗。失敗した IPC の 2 件は実装担当のサンドボックス内だけのアクセス拒否で、
   サンドボックスの外で流し直すと成功した。
+
+## 12. 段階 3 の回帰確認 (2026-11-10、利用者の了承のうえで実施)
+
+メイン PC で、使い捨てのポータブル版 (`prepare-portable-smoke.ps1 -TestScript`) と隔離データを使って流した。
+
+| 確認 | S2a 版 (9c1c7b1ac) | S2a 前 (3360b0e69) |
+| --- | --- | --- |
+| `page-turn-smoke.ps1 -SelfTest` (fullscreen の入力観測を待つ) | PASS (frames=824) | 未実施 (S2a 版で成功したため) |
+| ui-smoke AlwaysOnTop | 失敗: 202 行目 `native fullscreen HUD exception changed while OFF` (2 回目は 104 行目の実ポインタ hover の時間切れ) | 同じ 202 行目で失敗 |
+| ui-smoke FolderHistory | 失敗: `collection-zip-bs-root` (コレクション内 ZIP から Backspace でルートへ戻る) の時間切れ | 同じ箇所で失敗 |
+| ui-smoke RatingFolderBack | 120 秒の制限超え (ZIP 4 ページ目の往復の後) | 同じ箇所 (ログ 818 行で一致) で制限超え |
+
+`snapshot_frame` を使う 3 本は、S2a の前後で同じ箇所で失敗する。S2a による回帰ではない。最後に成功した記録は
+2026-10-03 で、それ以降の master の変更か script の古さが原因と考えられる (未調査。別作業として扱う)。
+
+S1 の夜間キットは同じビルドで作り直した (`nightly-kit-20261110`、source 9c1c7b1ac)。サブ PC の drop へ配置済み
+(サブ PC 担当が sha256 で 531 件を照合)。2026-11-11 01:05 の定時実行の結果で S1 の回帰を確かめる。
