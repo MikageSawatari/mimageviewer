@@ -3367,6 +3367,28 @@ stripのhideは既存Hidden / Suspendedのpresent契約に従い、worker / deco
   起きると `VideoPlayer.error` に日本語のエラー文言が入り、フルスクリーンに赤字で
   「動画を再生できません: ...」が表示される (= 旧 egui presenter フォールバックは無い)。
 
+## デコーダ送信待ちの診断 (§1.923)
+
+demux の制御送信・seek-aware packet 送信・video overflow を drain する音声 packet 送信と、
+audio decode の `audio_tx` 送信は、共通の `SendWaitPolicy` で logger / perf の出力を決める。
+engine の `Paused` / `Eof` に加えて `AvClock::is_playing() == false` と
+`is_seeking() == false` を確認した場合だけ、消費側が意図して止まっている待ちとして扱う。
+`Buffering` / `Seeking` / `Loading` は停止時計でも復帰のための配送が必要なので診断を抑えない。
+seek override は request 公開前に立つため、停止中の seek も通常の待ち診断を維持する。
+
+意図的な停止が demux は250ms、音声 frame は500ms続いた時点で
+`intentional_send_wait_begin` を1回出し、送信完了・取消・seek・切断・状態変更で
+`intentional_send_wait_end` を1回出す。開始/終了は状態名、送信待ちの総時間、queue 件数/上限を含み、
+終了には停止区間の時間と終了理由も残す。queue 件数は直近の timeout で観測した値。
+短い停止は開始も終了も出さない。停止を抜けた後はその時点から既存の周期診断を再開する
+(demux perf は250ms周期、logger は送信待ち総時間1秒以降。音声 frame は双方500ms周期)。
+`[demux]` / `[audio-decode]` の prefix と通常の待ち診断 payload は維持する。
+
+変更対象は診断の状態機械だけで、channel の容量、逆圧、送信 timeout、seek/cancel の判定、
+PCM の保持/会計、video overflow の drain は変更しない。再生操作をモーダル化して状態を
+減らす案は、診断の変更に利用者操作の制限を加える必要がないため採らない。
+時間注入による純粋な状態遷移テストは `video::decoder::send_wait_diagnostics::tests` に置く。
+
 ## A/V drift 計装 (動画再生中の音声・映像同期デバッグ)
 
 ### 用途
