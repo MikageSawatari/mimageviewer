@@ -10592,6 +10592,33 @@ mod cvd_tests {
             .egui_ctx
             .memory(|memory| memory.areas().visible_layer_ids());
         crate::egui_output::discard_headless_output(output.full_output);
+        let collected_without_owner = Arc::new(std::sync::Mutex::new(None));
+        let captured_without_owner = Arc::clone(&collected_without_owner);
+        let baseline_layers = before.clone();
+        overlay.egui_ctx.on_end_pass(
+            "native CVD floating popup collection regression",
+            Arc::new(move |ui| {
+                let ctx = ui.ctx();
+                let popup_rects = ctx.memory(|memory| {
+                    memory
+                        .areas()
+                        .visible_layer_ids()
+                        .into_iter()
+                        .filter(|layer| {
+                            layer.order == egui::Order::Foreground
+                                && !baseline_layers.contains(layer)
+                        })
+                        .filter_map(|layer| memory.area_rect(layer.id))
+                        .collect::<Vec<_>>()
+                });
+                let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
+                // Strip the real popup's registration, including an earlier collection
+                // of that same rect. Re-run the common rule while this pass is current.
+                layout.obstacles.retain(|rect| !popup_rects.contains(rect));
+                crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
+                *captured_without_owner.lock().unwrap() = Some(layout);
+            }),
+        );
         for pressed in [true, false] {
             overlay.pending_events.extend([
                 egui::Event::PointerMoved(pos),
@@ -10637,6 +10664,15 @@ mod cvd_tests {
             "the completed popup Area is registered"
         );
         assert!(!indicator.intersects(popup));
+        let collected = collected_without_owner.lock().unwrap().clone().unwrap();
+        assert!(
+            collected.obstacles.contains(&popup),
+            "the common floating rule recovers the real popup without its owner registration"
+        );
+        let collected_position =
+            crate::cvd_sim::indicator_rect(collected.free, &collected.obstacles, indicator.size())
+                .expect("the common floating rule leaves room for the real indicator");
+        assert!(!collected_position.intersects(popup));
         crate::egui_output::discard_headless_output(output.full_output);
     }
 
@@ -15917,6 +15953,7 @@ impl NativeEguiOverlayState {
                         .into_iter()
                         .flatten(),
                     );
+                    crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
                     crate::cvd_sim::publish_indicator_layout(ctx, layout.clone());
                     let _ = crate::cvd_sim::paint_indicator_label(
                         ctx,

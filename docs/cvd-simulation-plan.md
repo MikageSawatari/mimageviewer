@@ -878,7 +878,7 @@ egui の一時データは viewport ID ごとに値を持ち、値の pass 番�
 | 画面 | free | obstacles と判断 |
 | --- | --- | --- |
 | 静止画の全画面・別ウィンドウ | 画面全体から、実際に描いた右 metadata panel と左 adjustment panel の幅を除外 | StillSeekGeometry の panel 全体、ページ番号 pill、比較 pin、平面・360度・類似画像の navigator、AI 状態 Area、RAW/読み込み表示。追加で seek hover の予覧 bubble と矢印の8ptも避ける |
-| 音楽 | 画面から表示中の左右の音楽情報・jump panel の幅を除外 | 実描画の下 HUD 全体。休止中の別ウィンドウの音楽表示も同じ描画 owner で登録 |
+| 音楽 | 画面から表示中の左右の音楽情報・jump panel の幅を除外 | 実描画の下 HUD 全体と、再生速度 popup・音声 menu の実矩形。休止中の別ウィンドウの音楽表示も同じ描画 owner で登録 |
 | 一覧 (空・絞込み0件も含む) | 下の詳細状態バー・選択情報バーが確保された後の中央 panel。サムネイルは ScrollArea の実 inner rect から floating scrollbar のレーンを除外、詳細は solid scrollbar 外の実 inner rect | 障害物なし。詳細一覧はヘッダと横 scrollbar も free の外 |
 | native 動画 | overlay 全体から実描画の右 metadata panel・左 jump panel の幅を除外 | 下 HUD (シーク行・操作行・dB・Lock を含む) と seek strip、toast、hover preview、VST3 panel。追加で実描画の上バー・popup・dialog・ring 表示も避ける |
 | native タイル一覧 | ヘッダーの操作ボタン左に確保する専用矩形 | タイルに重ねず、既存の title/subtitle の省略可能幅を狭めて確保する。タイル開始位置・寸法・列数・操作ボタン位置は変更しない。満杯だと成立しない空きセル探索は採用しない。ヘッダーにも入らない極小幅では描かない |
@@ -958,7 +958,7 @@ native の Area / painter の棚卸し:
 | 左補正 panel の ComboBox / タグの右クリック menu | 拡大方法・Anime4K品質・Creative LUT の popup は panel の外へ広がり得るので、今回実際に開いて描いた popup Area の完了後の実矩形を追加。タグ menu も返る実 response rect を追加。閉じた popup の古い矩形は使わない |
 | 既存の上下 HUD / strip / 左右 panel / toast / hover preview / VST3 / popup・dialog / ring | 前回の draw facts・返却実矩形で包含。下 HUD 内の dB・Lock・操作ボタン・目盛りなどを重ねて個別登録する必要は無い |
 | タイル/移動中previewの画像、通常背景、減光、shield | canvas/背景または入力遮断用であり、全面を障害物にすると隅表示が常に消えるため登録しない。タイルは前回の header 専用 free を維持 |
-| scan_file_navigation / 汎用hover tooltip | scan の前後移動2ボタンは登録済み下 HUD 内の同じ部品なので追加不要。共通 HoverTipExt / egui 所有の汎用tooltipは、今回のnative固有Area・painterの変更対象へは広げない |
+| scan_file_navigation / 汎用hover tooltip | scan の前後移動2ボタンは登録済み下 HUD 内の同じ部品なので追加不要。汎用tooltipは下記の浮動Areaの一括規則で扱う (個々の HoverTipExt / egui の owner へは登録を足さない) |
 
 native は `run_ui` の最初に今回の配置を初期化し、実描画 owner が加えた障害物と、既存の draw facts
 から得る矩形を末尾で合流する。過去 pass の値は使わず、別の context や viewport も変更しない。
@@ -987,6 +987,63 @@ native は `run_ui` の最初に今回の配置を初期化し、実描画 owner
 
 今回も cargo (fmt を含む)・テスト実行・製品起動・PNG生成・commit/branch 操作は行っていない。
 新規 fixture の型、native の popup ID と実描画の接続を含む型検査・回帰実行は設計担当へ引き継ぐ。
+
+#### 音楽 popup と浮動 Area を一括で扱う追補
+
+実装担当の内部確認。今回の着手前について設計担当から、cargo check 成功、関連1303件のうち
+ページ一覧1件だけが矢印の文字枠の判定で失敗し、中心判定へ修正・commit後はページ一覧64/64成功、
+UI snapshot 278/278成功、cargo fmt 済みとの報告を受けた。これらは以下の追補後の検証結果ではない。
+
+音楽の速度 popup は返る実矩形を sink に捨て、音声 menu も実矩形を表示配置へ渡していなかった。
+両方の描画 owner で返る矩形を `add_indicator_obstacle` に渡す。下 HUD の外へ出る表示を HUD の矩形で代用しない。
+
+個々の登録だけでは漏れ続けるため、`cvd_sim::collect_floating_indicator_obstacles` に一括の規則を置く。
+egui の end-pass plugin と native の `run_ui` 末尾が、隅表示を描く直前に同じ関数を呼ぶ。
+
+- 現在の viewport の Area 一覧から `Foreground` / `Tooltip` の実矩形を取得する。
+  `miv_cvd_sim_indicator` 自身、viewport との交差面積が viewport 面積の半分以上の Area は除外する。
+  `Background` / `Middle` は対象外で、固定の面・panel は引き続き描画 owner が登録する。
+- `Memory::areas().visible_layer_ids()` は前 pass と今 pass の和集合なので、それだけでは採用しない。
+  同じ viewport の `Context::graphics` の当該 layer に、この pass に描いた可視の shape があることも確認する。
+  `Shape::visual_bounding_rect` に `transform_after_tessellation` を適用して clip と交差し、layer の global 変換も適用する。
+  Area の実矩形にも layer の global 変換を適用する。
+- 根拠: 同梱 egui の `context.rs::end_pass` は毎 pass で `GraphicLayers::drain` を呼び、
+  `layers.rs::drain` は全 PaintList の shape を返却出力へ移して空にする。end-pass plugin と native の末尾はその前に動くため、
+  閉じた popup の前 pass の shape は残っていない。invisible/sizing pass は `Painter::add` が Noop を置き、
+  `extend` は追加しないので、描画の証拠として採用しない。公開 API だけを使い、vendor の公開 API は増やさない。
+
+上の owner 棚卸し表に対する一括規則の被覆注記:
+
+| 既存の owner 登録・部品 | 一括の規則で覆われるか |
+| --- | --- |
+| Foreground の独立編集 panel、3D写真 panel、VST3、popup/menu/combo、toast、dialog、ring の Area | この pass に描かれ、画面半分未満なら覆われる。owner 登録も保持する (二重登録は問題ない) |
+| 音楽の速度 popup・音声 menu、native の補正 ComboBox・タグ menu | 同じ条件で覆われる。音楽の2つも実矩形の owner 登録を持たせる |
+| Tooltip の汎用hover tooltip | 同じ条件で新たに覆われる。表示自身は ID で除外 |
+| 分析/通常panel等の直接 painter 描画、Middle の perf、canvas上の状態pill等 | 浮動 Area ではないため、一括規則では覆われない。既存 owner 登録を使う |
+| 大きな全面 overlay・背景 Area | 半分以上の面積条件で一括対象外。必要な前面 panel・文字は既存 owner が実占有矩形を登録する |
+| タイルの固定ヘッダー | Middle へ分類し、既存のヘッダー内専用 free を使う。Background grid より上、Foreground popup より下を維持 |
+
+タイルのヘッダー全体は従来 Foreground だったため、そのまま一括収集するとヘッダー内の予約済み表示場所も
+障害物に含まれて消えてしまう。固定 chrome の Area を Middle へ分類し直した。grid は従来から Background なので、
+grid のクリックで `move_to_top` されてもヘッダーより上がらず、タイル時は perf を描かない。
+個別 ID の例外追加や、Area の面積を広げて除外条件へ逃がす方式は採らない。
+
+追加・強化した回帰コード (今回未実行):
+
+- `cvd_floating_areas_include_current_popups_and_exclude_surfaces_and_indicator`
+- `cvd_floating_areas_ignore_closed_popup_and_invisible_sizing_pass`
+- `cvd_floating_areas_are_scoped_to_the_current_viewport`
+- `cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap`:
+  実全画面描画から実 HUD ボタンで開く。速度1093pt・音声1093/640ptで owner 登録と plugin の非交差、
+  速度 popup と旧 HUD のみ配置の交差、外側クリック後の退役も検査する。
+- `native_cvd_real_overlay_registers_open_long_lut_popup` を強化:
+  実 popup の owner 登録を配置コピーから除き、その pass の一括規則だけで実矩形を再収集できることを検査。
+- `native_cvd_tile_header_reservation_clears_controls_and_text` を強化:
+  実 grid の背景押下/解放後も固定 header が上にあり、Foreground popup は一括収集されることを検査。
+
+build/test/check/clippy・製品起動・PNG生成・commit/branch 操作は行わず、型検査と回帰実行は設計担当へ引き継ぐ。
+今回の軽量確認は、許可された引数なしの root `cargo fmt` が終了コード0、`git diff --check` が成功。
+範囲外の整形差分は無い。
 
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)
 

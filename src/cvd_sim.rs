@@ -389,6 +389,55 @@ pub fn add_indicator_obstacle(ctx: &egui::Context, rect: egui::Rect) {
     publish_indicator_layout(ctx, layout);
 }
 
+/// Collect floating Areas painted in this viewport's current pass, before painting
+/// the indicator. `visible_layer_ids` alone includes the previous pass as well.
+/// GraphicLayers are viewport-local and drained at end_pass; a visible painted
+/// shape is therefore the current-pass witness, excluding closed popups and the
+/// invisible sizing pass (Painter emits Noop for invisible content).
+pub fn collect_floating_indicator_obstacles(ctx: &egui::Context, layout: &mut IndicatorLayout) {
+    let viewport = ctx.viewport_rect();
+    if !viewport.is_finite() || !viewport.is_positive() {
+        return;
+    }
+    let indicator_id = egui::Id::new("miv_cvd_sim_indicator");
+    let mut candidates: Vec<_> = ctx.memory(|memory| {
+        memory
+            .areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|layer| {
+                matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+                    && layer.id != indicator_id
+            })
+            .filter_map(|layer| memory.area_rect(layer.id).map(|rect| (layer, rect)))
+            .collect()
+    });
+    candidates.sort_by_key(|(layer, _)| (layer.order, layer.id.value()));
+    for (layer, local_rect) in candidates {
+        let to_global = ctx.layer_transform_to_global(layer);
+        let rect = to_global.map_or(local_rect, |transform| transform * local_rect);
+        let coverage = rect.intersect(viewport);
+        if !rect.is_finite() || !coverage.is_positive() || coverage.area() >= viewport.area() * 0.5
+        {
+            continue;
+        }
+        let painted_this_pass = ctx.graphics(|graphics| {
+            graphics.get(layer).is_some_and(|list| {
+                list.all_entries().any(|shape| {
+                    let bounds = (shape.transform_after_tessellation
+                        * shape.shape.visual_bounding_rect())
+                    .intersect(shape.clip_rect);
+                    let bounds = to_global.map_or(bounds, |transform| transform * bounds);
+                    bounds.intersect(viewport).is_positive()
+                })
+            })
+        });
+        if painted_this_pass {
+            layout.obstacles.push(rect);
+        }
+    }
+}
+
 pub fn exclude_indicator_left_panel(ctx: &egui::Context, rect: egui::Rect) {
     let mut layout = current_indicator_layout(ctx);
     layout.free.min.x = layout.free.left().max(rect.right());
@@ -529,6 +578,200 @@ mod tests {
 
     fn bounds() -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))
+    }
+
+    fn floating_test_area(
+        ctx: &egui::Context,
+        id: &str,
+        order: egui::Order,
+        pos: egui::Pos2,
+        size: egui::Vec2,
+    ) -> egui::Rect {
+        egui::Area::new(egui::Id::new(id))
+            .order(order)
+            .fixed_pos(pos)
+            .default_size(size)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::GRAY);
+            })
+            .response
+            .rect
+    }
+
+    #[test]
+    fn cvd_floating_areas_include_current_popups_and_exclude_surfaces_and_indicator() {
+        let ctx = egui::Context::default();
+        let mut collected = Vec::new();
+        let mut foreground = egui::Rect::NOTHING;
+        let mut tooltip = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds()),
+                    ..Default::default()
+                },
+                |_| {
+                    foreground = floating_test_area(
+                        &ctx,
+                        "floating-popup",
+                        egui::Order::Foreground,
+                        egui::pos2(20.0, 200.0),
+                        egui::vec2(90.0, 36.0),
+                    );
+                    tooltip = floating_test_area(
+                        &ctx,
+                        "floating-tooltip",
+                        egui::Order::Tooltip,
+                        egui::pos2(200.0, 200.0),
+                        egui::vec2(80.0, 32.0),
+                    );
+                    for (id, order, size) in [
+                        (
+                            "half-surface",
+                            egui::Order::Foreground,
+                            egui::vec2(400.0, 150.0),
+                        ),
+                        (
+                            "full-overlay",
+                            egui::Order::Tooltip,
+                            egui::vec2(400.0, 300.0),
+                        ),
+                        (
+                            "background",
+                            egui::Order::Background,
+                            egui::vec2(80.0, 30.0),
+                        ),
+                        ("middle", egui::Order::Middle, egui::vec2(80.0, 30.0)),
+                        (
+                            "miv_cvd_sim_indicator",
+                            egui::Order::Tooltip,
+                            egui::vec2(80.0, 30.0),
+                        ),
+                    ] {
+                        floating_test_area(&ctx, id, order, egui::Pos2::ZERO, size);
+                    }
+                    let mut layout = IndicatorLayout {
+                        free: bounds(),
+                        obstacles: Vec::new(),
+                    };
+                    collect_floating_indicator_obstacles(&ctx, &mut layout);
+                    collected = layout.obstacles;
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(collected.len(), 2);
+        assert!(collected.contains(&foreground));
+        assert!(collected.contains(&tooltip));
+    }
+
+    #[test]
+    fn cvd_floating_areas_ignore_closed_popup_and_invisible_sizing_pass() {
+        let ctx = egui::Context::default();
+        let mut popup = egui::Rect::NOTHING;
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds()),
+                    ..Default::default()
+                },
+                |_| {
+                    popup = floating_test_area(
+                        &ctx,
+                        "closing-popup",
+                        egui::Order::Foreground,
+                        egui::pos2(200.0, 200.0),
+                        egui::vec2(80.0, 32.0),
+                    );
+                    let mut layout = IndicatorLayout {
+                        free: bounds(),
+                        obstacles: Vec::new(),
+                    };
+                    collect_floating_indicator_obstacles(&ctx, &mut layout);
+                    assert_eq!(
+                        layout.obstacles.contains(&popup),
+                        frame != 0,
+                        "the first invisible sizing pass must not count as painted"
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds()),
+                ..Default::default()
+            },
+            |_| {
+                let layer =
+                    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("closing-popup"));
+                assert!(
+                    ctx.memory(|memory| memory.areas().visible_layer_ids().contains(&layer)),
+                    "egui still retains the just-closed popup's previous-pass visibility"
+                );
+                assert_eq!(ctx.memory(|memory| memory.area_rect(layer.id)), Some(popup));
+                let mut layout = IndicatorLayout {
+                    free: bounds(),
+                    obstacles: Vec::new(),
+                };
+                collect_floating_indicator_obstacles(&ctx, &mut layout);
+                assert!(
+                    layout.obstacles.is_empty(),
+                    "no stale obstacle after closing the popup"
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn cvd_floating_areas_are_scoped_to_the_current_viewport() {
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("cvd-floating-child");
+        let input = |viewport| egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(bounds()),
+            viewports: [
+                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                (
+                    child,
+                    egui::ViewportInfo {
+                        parent: Some(egui::ViewportId::ROOT),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            ctx.run_ui(input(egui::ViewportId::ROOT), |_| {
+                floating_test_area(
+                    &ctx,
+                    "root-popup",
+                    egui::Order::Foreground,
+                    egui::pos2(200.0, 200.0),
+                    egui::vec2(80.0, 32.0),
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(input(child), |_| {
+            let mut layout = IndicatorLayout {
+                free: bounds(),
+                obstacles: Vec::new(),
+            };
+            collect_floating_indicator_obstacles(&ctx, &mut layout);
+            assert!(
+                layout.obstacles.is_empty(),
+                "the parent's popup does not belong to this viewport"
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

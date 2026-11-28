@@ -449,6 +449,9 @@ pub(crate) fn draw_music_audio_track_selector(
             #[cfg(feature = "test-script")]
             None,
         );
+        if let Some(rect) = menu_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         // A popup above the HUD owns wheel input for the entire frame.
         let before = ui.ctx().input(|input| input.events.len());
         consume_music_popup_wheel(ui.ctx());
@@ -2782,14 +2785,14 @@ fn draw_music_playback_row(
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
     if let Some(spd_r) = layout.rects[MusicHudItem::Speed as usize] {
         // モーダル中 (`!interactive`) は popup 開閉 (自 state) を汚さないようダミーに逃がす
-        // (B1 の音量と同趣旨、多層防御)。popup rect は音楽では使わないので sink に捨てる。
+        // (B1 の音量と同趣旨、多層防御)。描いた popup の実矩形を表示の配置にも渡す。
         let mut dummy_speed_popup = false;
         let speed_popup_open = if interactive {
             &mut *speed_popup_state
         } else {
             &mut dummy_speed_popup
         };
-        let mut speed_popup_rect_sink = None;
+        let mut speed_popup_rect = None;
         let speed_id = ui.scope_id().with(("music_hud_speed", fs_idx));
         let speed_popup_id = ui.scope_id().with(("music_hud_speed_popup", fs_idx));
         set_speed = ui
@@ -2808,10 +2811,13 @@ fn draw_music_playback_row(
                     hud_rect.width(),
                     hud_rect.top(),
                     speed_popup_open,
-                    &mut speed_popup_rect_sink,
+                    &mut speed_popup_rect,
                 )
             })
             .inner;
+        if let Some(rect) = speed_popup_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         if *speed_popup_open {
             consume_music_popup_wheel(ui.ctx());
         }

@@ -106378,6 +106378,9 @@ impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
             ))
         });
         if let Some((true, kind, severity)) = snapshot {
+            let mut layout = crate::cvd_sim::current_indicator_layout(ui.ctx());
+            crate::cvd_sim::collect_floating_indicator_obstacles(ui.ctx(), &mut layout);
+            crate::cvd_sim::publish_indicator_layout(ui.ctx(), layout);
             let _ = crate::cvd_sim::paint_indicator(ui.ctx(), kind, severity);
         }
     }

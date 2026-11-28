@@ -5451,7 +5451,9 @@ pub(super) fn draw_native_top_bar_tile(
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> NativeTopBarLayout {
     egui::Area::new(egui::Id::unique("native_video_tile_top_bar"))
-        .order(egui::Order::Foreground)
+        // Fixed chrome belongs above the Background grid and below floating
+        // Foreground popups. Its owner reserves CVD space inside this header.
+        .order(egui::Order::Middle)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
             let rect = egui::Rect::from_min_size(
@@ -6924,9 +6926,9 @@ pub(super) fn draw_native_tile_overlay(
     tile_texture_ids: &HashMap<usize, egui::TextureId>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) {
-    // タイルグリッドは `Order::Background` で描く。chrome (上バー / toast = Foreground、
-    // perf overlay = Middle) より必ず下に置くため。
-    // grid を Foreground にすると、egui の `Area` は click されたレイヤを `move_to_top`
+    // タイルグリッドは `Order::Background` で描く。固定ヘッダー (Middle) と
+    // 浮動 UI (toast / popup = Foreground) より必ず下に置くため。
+    // grid をヘッダーと同じ Order にすると、egui の `Area` は click されたレイヤを `move_to_top`
     // するので、グリッド背景を 1 回クリックしただけで grid が上バーの上に昇格し、
     // grid 先頭の全画面不透明黒塗りが上バーを丸ごと隠してしまう (= 上バーのボタンも
     // 押せなくなる)。Order を分ければ描画順は固定で `move_to_top` の影響を受けない。
@@ -7967,8 +7969,8 @@ pub(crate) fn draw_overlay_volume_slider(
 /// 返り値: 速度変更を発行すべきなら `Some(speed)` (呼び出し側が `SetPlaybackSpeed` /
 /// `player.set_playback_speed` へ翻訳)。x1 リセットは `Some(1.0)`、選択は clamp 済み速度。
 /// `popup_open` は helper が直接書き換える (frame 跨ぎ state、呼び出し側が所有)。popup を
-/// 描いた frame はその rect を `popup_rect_out` へ書く (native HWND の SetWindowRgn 用。
-/// 使わない呼び出し側 = 音楽は `&mut None` を渡して無視してよい)。
+/// 描いた frame はその rect を `popup_rect_out` へ書く。native HWND の入力領域
+/// (SetWindowRgn) と、動画・音楽の CVD 表示の配置に使う。
 ///
 /// popup の位置は `container_left`/`container_width` (= 描画コンテナの左端 + 幅) と
 /// `hud_top` (= HUD 上端 Y) から算出する。動画は overlay 座標 (left=0, width=overlay 幅)、
@@ -9204,8 +9206,25 @@ pub(crate) mod tests {
                 let mut commands = Vec::new();
                 let mut layout = None;
                 let mut indicator = None;
-                let output = ctx.run_ui(input, |root_ui| {
+                for frame in 0..5 {
+                    let mut input = input.clone();
+                    if matches!(frame, 2 | 3) {
+                        let pos = egui::pos2(300.0, 350.0);
+                        input.events = vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: frame == 2,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ];
+                    }
+                    let output = ctx.run_ui(input, |root_ui| {
                     let ctx = root_ui.ctx();
+                    draw_native_tile_overlay(
+                        ctx, width, 614.0, &tiles, &HashMap::new(), &mut commands,
+                    );
                     let top = draw_native_top_bar_tile(
                         ctx,
                         width,
@@ -9216,17 +9235,44 @@ pub(crate) mod tests {
                         &mut commands,
                     );
                     let free = top.cvd_indicator_free.expect("CVD reserves header space");
+                    let popup = egui::Area::new(egui::Id::unique("native_cvd_tile_test_popup"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::pos2(24.0, 80.0))
+                        .show(ctx, |ui| { ui.label("popup"); });
+                    let mut placement = crate::cvd_sim::IndicatorLayout {
+                        free,
+                        obstacles: Vec::new(),
+                    };
+                    crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut placement);
+                    if frame >= 2 {
+                        assert!(placement.obstacles.contains(&popup.response.rect));
+                        assert!(!placement.obstacles.contains(&top.painted_rect.unwrap()),
+                            "fixed tile chrome is owned by its reserved layout, not floating collection");
+                    }
                     indicator = crate::cvd_sim::paint_indicator_label(
                         ctx,
                         &text,
                         &crate::cvd_sim::short_label(&text),
-                        &crate::cvd_sim::IndicatorLayout {
-                            free,
-                            obstacles: Vec::new(),
-                        },
+                        &placement,
                     );
                     layout = Some(top);
                 });
+                    crate::egui_output::discard_headless_output(output);
+                }
+                let header = ctx
+                    .read_response(egui::Id::unique("native_tile_top_close"))
+                    .expect("the real tile header close control is drawn")
+                    .layer_id;
+                let grid = ctx
+                    .read_response(egui::Id::unique("native_video_tile_overlay_bg"))
+                    .expect("the real tile grid background is drawn")
+                    .layer_id;
+                assert_eq!(header.order, egui::Order::Middle);
+                assert_eq!(grid.order, egui::Order::Background);
+                assert!(
+                    grid.order < header.order && header.order < egui::Order::Foreground,
+                    "clicking the grid keeps header above it and floating popups above the header"
+                );
                 let layout = layout.unwrap();
                 let indicator = indicator.expect("CVD fits the header reservation");
                 assert!(!indicator.intersects(layout.controls_rect.unwrap().expand(5.0)));
@@ -9246,7 +9292,6 @@ pub(crate) mod tests {
                     "the existing tile grid is not moved"
                 );
                 assert!(commands.is_empty());
-                crate::egui_output::discard_headless_output(output);
             }
         }
     }

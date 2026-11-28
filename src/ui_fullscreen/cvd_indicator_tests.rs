@@ -439,3 +439,143 @@ fn cvd_indicator_loading_label_registers_the_actual_painted_rectangle() {
         assert_eq!(crate::cvd_sim::current_indicator_layout(&ctx).obstacles, vec![rect]);
     }).drop_without_applying_deltas();
 }
+
+#[cfg(windows)]
+struct CvdMusicPopupFrame {
+    button: egui::Rect,
+    popup: Option<egui::Rect>,
+    owner_layout: crate::cvd_sim::IndicatorLayout,
+}
+
+#[cfg(windows)]
+fn cvd_music_popup_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    width: f32,
+    speed: bool,
+    events: Vec<egui::Event>,
+) -> CvdMusicPopupFrame {
+    let mut sample = None;
+    ctx.run_ui(egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0))),
+        events,
+        ..Default::default()
+    }, |root_ui| {
+        app.render_fullscreen_viewport(root_ui);
+        let backing: egui::Id = ctx.data(|data| {
+            data.get_temp(egui::Id::unique("music_backing_drawn_ui_id"))
+        }).expect("the actual music screen was drawn");
+        let selector = crate::ui_music_panels::music_audio_track_selector_id(backing, 0, path);
+        let (button_id, popup_id, open) = if speed {
+            (backing.with(("music_hud_speed", 0usize)),
+                backing.with(("music_hud_speed_popup", 0usize)), app.music_speed_popup_open)
+        } else {
+            (selector.with("button"), selector.with("popup"),
+                crate::ui_music_panels::music_audio_track_popup_open(ctx, backing, 0, path))
+        };
+        let button = ctx.read_response(button_id).expect("the real HUD button is visible").rect;
+        let popup = open.then(|| ctx.memory(|memory| memory.area_rect(popup_id))
+            .expect("the opened music popup was actually drawn"));
+        sample = Some(CvdMusicPopupFrame {
+            button,
+            popup,
+            // Capture before the end-pass plugin: the popup owner must register its own rect,
+            // independently of the fallback collection of other floating Areas.
+            owner_layout: crate::cvd_sim::current_indicator_layout(ctx),
+        });
+    }).drop_without_applying_deltas();
+    sample.unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap() {
+    let _input = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    for (width, speed) in [(1093.0, true), (1093.0, false), (640.0, false)] {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("cvd-music-popups.flac");
+        app.items = vec![GridItem::Audio(path.clone())];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.visible_indices = vec![0];
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.fs_info_panel.locked = false;
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+        player.set_position_for_test(30.0);
+        player.set_duration_for_test(120.0);
+        if !speed {
+            player.set_opened_audio_stream_for_test(2, 1);
+            player.set_opened_audio_stream_for_test(1, 1);
+        }
+        app.fs_cache.insert(0, FsCacheEntry::Video { player: Box::new(player), load_seq: 0 });
+        let source = match app.fs_cache.get(&0).unwrap() {
+            FsCacheEntry::Video { player, load_seq } => crate::app::MusicAnalysisSource {
+                owner_context_id: crate::app::ViewerContextId::for_test(0),
+                fs_idx: 0,
+                player_addr: player.as_ref() as *const crate::video::VideoPlayer as usize,
+                load_seq: *load_seq,
+                path: path.clone(),
+                stream_index: player.applied_audio_stream_index().unwrap(),
+            },
+            _ => unreachable!(),
+        };
+        app.music_analysis_source = Some(source);
+        let mut analysis = music_core::TimelineAnalysis::default();
+        analysis.stream.duration_secs = 120.0;
+        app.music_analysis = Some(std::sync::Arc::new(analysis));
+        app.cvd_sim.enabled = true;
+        app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Deutan;
+        app.settings.cvd_sim_severity_percent = 50;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        app.sync_cvd_sim_display(&ctx);
+        let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+        ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&probe)));
+        let draw = |app: &mut App, events| cvd_music_popup_frame(app, &ctx, &path, width, speed, events);
+        let mut frame = draw(&mut app, vec![]);
+        for _ in 0..3 {
+            frame = draw(&mut app, vec![]);
+        }
+        assert!(frame.popup.is_none());
+        let pos = frame.button.center();
+        draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame = draw(&mut app, vec![egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        for _ in 0..3 {
+            frame = draw(&mut app, vec![]);
+        }
+        let popup = frame.popup.expect("a real button click opened the popup");
+        assert!(frame.owner_layout.obstacles.contains(&popup), "the music popup owner registers its actual rect");
+        let indicator = probe.lock().unwrap().indicator.expect("the label fits above the popup");
+        assert!(!indicator.intersects(popup), "speed={speed}, width={width}: {indicator:?} {popup:?}");
+        assert!(indicator.height() < 30.0);
+        assert!(frame.owner_layout.free.contains_rect(indicator));
+        let hud = music_hud_rects(ctx.content_rect())[1];
+        assert!(!indicator.intersects(hud));
+        if speed {
+            // The reported composition: avoiding only the bottom HUD lands on the speed choices.
+            let label = crate::cvd_sim::label(app.settings.cvd_sim_kind, 50);
+            let old = crate::cvd_sim::indicator_rect(frame.owner_layout.free, &[hud],
+                crate::cvd_sim::indicator_label_size(&ctx, &label)).unwrap();
+            assert!(old.intersects(popup), "the old HUD-only layout reproduces the overlap");
+        }
+        // Close through real outside input; the next normal pass must not reuse the popup rect.
+        let outside = egui::pos2(10.0, 100.0);
+        draw(&mut app, vec![egui::Event::PointerMoved(outside)]);
+        for pressed in [true, false] {
+            draw(&mut app, vec![egui::Event::PointerButton {
+                pos: outside, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        frame = draw(&mut app, vec![]);
+        assert!(frame.popup.is_none());
+        assert!(!frame.owner_layout.obstacles.contains(&popup));
+    }
+}
