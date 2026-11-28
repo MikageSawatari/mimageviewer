@@ -1300,3 +1300,18 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   対象は既存filterの `ui_dialogs::mangajanai_addon::tests::`、
   `app::multiwindow_scenario_tests::mangajanai_dialog_owner_surface_and_sibling_remain_independent`、
   integrationの `ui_snapshot::mangajanai_preferences_dark`。
+
+### 段C の検証とレビュー (設計担当の記録、2026-11-29)
+
+- テスト (共有 runner): 段 C の関連 filter 972 件 (最初の失敗 1 件は新しい複数ウィンドウのテストが GPU を作るのに gpu の
+  test-group に入っていなかったもので、`.config/nextest.toml` に足して `multiwindow_scenario_tests` 79 件成功)、
+  統合テストの `ui_snapshot` 273 件、UI 文字の検査、製品ページのカードの文字数の検査が成功。
+  本体 lib の全件 (`995816a6c`、以後は文書だけの変更) は 22,084 件すべて成功。
+- 最初のビルドでテストの 3 か所 (egui 0.37 の API) がコンパイルできず、`3ef488e33` で直した。
+- UI スナップショット 3 枚 (`mangajanai_panel_dark`・`mangajanai_download_small_light`・`mangajanai_preferences_dark`) は設計担当が
+  目で確かめた。環境設定のライセンスの長い行がスクロールバーの幅を空けずに折り返していたので、右の余白を確保させた。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P2 2 件: 複数ウィンドウのテストの fixture の
+  誤り・スナップショットの基準画像が無い、P3 1 件: detached の記録)。すべて対応して 2 回目 ACCEPT-WITH-CHANGES (残件は記録だけ)、
+  記録 (`548caa670`) の確認で ACCEPT。
+- detached: 取得の画面を開いた viewer に描く接続が構造的な変更であることに合意 (記録は detached-rework-plan.md §11、`548caa670`)。
+- Release の資産は手元で作成・検査済み (`target\mangajanai-addon`、18 ファイル、公開はしていない)。
