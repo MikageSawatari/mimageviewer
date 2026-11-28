@@ -13,7 +13,7 @@ struct Constants {
 }
 
 #[cfg(test)]
-mod gpu_tests {
+pub(super) mod gpu_tests {
     use super::*;
     use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
     use windows::Win32::Foundation::HMODULE;
@@ -21,7 +21,7 @@ mod gpu_tests {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::core::Interface;
 
-    fn device() -> (ID3D11Device1, ID3D11DeviceContext) {
+    pub(in super::super) fn device() -> (ID3D11Device1, ID3D11DeviceContext) {
         crate::test_gpu_group::assert_gpu_test_group();
         let mut base: Option<ID3D11Device> = None;
         let mut context = None;

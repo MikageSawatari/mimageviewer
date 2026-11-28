@@ -1244,7 +1244,7 @@ impl Painter {
             );
         }
 
-        let presented = crate::presented_pass::present_if_available(
+        let presented = complete_painter_presentation(
             &self.context,
             viewport_id,
             output_frame,
@@ -1262,14 +1262,16 @@ impl Painter {
                 render_state.queue.present(output_frame);
                 start
             },
+            |_| {
+                if observe {
+                    self.config.startup_end(StartupGpuStage::Present, true);
+                    if let Some(event) = self.startup_present.returned(viewport_id, startup_tag) {
+                        self.config.startup_event(event);
+                    }
+                }
+            },
         );
         if let Some(start) = presented {
-            if observe {
-                self.config.startup_end(StartupGpuStage::Present, true);
-                if let Some(event) = self.startup_present.returned(viewport_id, startup_tag) {
-                    self.config.startup_event(event);
-                }
-            }
             vsync_sec += start.elapsed().as_secs_f32();
         }
         if let Some(clock) = &mut diag_clock {
@@ -1443,6 +1445,21 @@ std::thread_local! {
 #[cfg(test)]
 fn submission_counts() -> SubmissionCounts {
     SUBMISSION_COUNTS.with(std::cell::Cell::get)
+}
+
+/// Final presentation boundary, shared by real surface frames and offscreen painter tests.
+/// The caller has already submitted commands and completed texture frees. Only a returned
+/// present call publishes the pass number; capture-only work invokes neither callback.
+fn complete_painter_presentation<T, R>(
+    context: &Context,
+    viewport: ViewportId,
+    frame: Option<T>,
+    present: impl FnOnce(T) -> R,
+    completed: impl FnOnce(&R),
+) -> Option<R> {
+    let presented = crate::presented_pass::present_if_available(context, viewport, frame, present)?;
+    completed(&presented);
+    Some(presented)
 }
 
 /// The painter encode phase, independent of surface acquisition and presentation.
@@ -1856,8 +1873,18 @@ mod gpu_tests {
     }
 
     /// Draw an actual egui texture quad through the same final encode function used
-    /// by Painter. Returned images are capture first (if requested), then surface.
+    /// by Painter, then traverse its presentation boundary with an offscreen frame.
+    /// Returned images are capture first (if requested), then surface.
     fn draw_frame(painter: &mut Painter, capture: bool, surface: bool) -> Vec<Arc<ColorImage>> {
+        draw_frame_with_present(painter, capture, surface, |_| {})
+    }
+
+    fn draw_frame_with_present(
+        painter: &mut Painter,
+        capture: bool,
+        surface: bool,
+        present: impl FnOnce(wgpu::Texture),
+    ) -> Vec<Arc<ColorImage>> {
         let state = painter.render_state().unwrap();
         let size = wgpu::Extent3d {
             width: 5,
@@ -1938,13 +1965,21 @@ mod gpu_tests {
             },
         );
         let mut buffers: Vec<_> = captured.into_iter().collect();
-        if let Some(target) = target {
+        if let Some(target) = &target {
             buffers.push((
                 CaptureState::copy_texture_to_buffer(&state.device, &target.texture, &mut encoder),
-                target.texture,
+                target.texture.clone(),
             ));
         }
-        read_buffers(&state, encoder, buffers)
+        let images = read_buffers(&state, encoder, buffers);
+        let _ = complete_painter_presentation(
+            &painter.context,
+            ViewportId::ROOT,
+            target.map(|target| target.texture),
+            present,
+            |_| {},
+        );
+        images
     }
 
     fn gray_transform() -> crate::DisplayColorTransform {
@@ -2046,19 +2081,43 @@ mod gpu_tests {
     fn display_color_painter_capture_without_surface_does_not_advance_presented_pass() {
         let mut painter = headless_painter(1, wgpu::TextureFormat::Rgba8Unorm);
         let ctx = painter.context.clone();
-        ctx.run_ui(Default::default(), |_| {})
-            .drop_without_applying_deltas();
-        crate::presented_pass::present_if_available(&ctx, ViewportId::ROOT, Some(()), |_| {});
-        let shown = crate::last_presented_pass(&ctx, ViewportId::ROOT);
-        ctx.run_ui(Default::default(), |_| {})
-            .drop_without_applying_deltas();
+        let present_calls = std::cell::Cell::new(0);
         for transform in [Some(gray_transform()), None] {
             crate::set_display_color_transform(&ctx, transform);
-            let images = draw_frame(&mut painter, true, false);
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            let before = crate::last_presented_pass(&ctx, ViewportId::ROOT);
+            let current = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+            assert_ne!(before, Some(current));
+            // The same painter boundary receives Some(offscreen frame), calls present,
+            // and publishes this pass only after that callback has returned.
+            let shown_images = draw_frame_with_present(&mut painter, true, true, |frame| {
+                assert_eq!(frame.size().width, 5);
+                assert_eq!(crate::last_presented_pass(&ctx, ViewportId::ROOT), before);
+                present_calls.set(present_calls.get() + 1);
+            });
+            assert_original(&shown_images[0]);
+            assert_eq!(
+                crate::last_presented_pass(&ctx, ViewportId::ROOT),
+                Some(current)
+            );
+            let shown = crate::last_presented_pass(&ctx, ViewportId::ROOT);
+            let calls_before_capture = present_calls.get();
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            assert_ne!(shown, Some(ctx.cumulative_pass_nr_for(ViewportId::ROOT)));
+            // None reaches the identical boundary after encoding and submission, but
+            // neither presenting nor publishing a newer pass is permitted.
+            let images = draw_frame_with_present(&mut painter, true, false, |_| {
+                present_calls.set(present_calls.get() + 1);
+                panic!("capture-only work must not call present");
+            });
             assert_eq!(images.len(), 1);
             assert_original(&images[0]);
+            assert_eq!(present_calls.get(), calls_before_capture);
             assert_eq!(crate::last_presented_pass(&ctx, ViewportId::ROOT), shown);
         }
+        assert_eq!(present_calls.get(), 2);
     }
 
     #[test]

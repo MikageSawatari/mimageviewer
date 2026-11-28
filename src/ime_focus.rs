@@ -1369,6 +1369,12 @@ mod tests {
             reason: "アプリ全体の Tab focus policy を直接検証する低レベル test fixture",
         },
         RawTextEditExemption {
+            path: "src/app.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 1,
+            reason: "色覚シミュレーションのキーが文字入力のフォーカス中に抑止されることを検証する test fixture",
+        },
+        RawTextEditExemption {
             path: "src/keymap.rs",
             line_anchor: "singleline(&mut text)",
             expected_occurrences: 4,

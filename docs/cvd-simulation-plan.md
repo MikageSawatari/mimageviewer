@@ -605,7 +605,7 @@ V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビ
 
 ## 10. 実装記録 (2026-11-28)
 
-**実装担当の内部確認の記録。設計担当による後続のコンパイル・テスト結果と再修正は §10.6 を参照。独立レビュー・実機確認は未実施。**
+**実装担当の内部確認の記録。設計担当によるコンパイル・テスト結果と再修正は §10.6、設計担当が受領した独立実装レビューの指摘への対応は §10.7 を参照。実機確認は未実施。**
 利用者の明示指示により cargo の build/test/check/clippy、commit、製品の起動は行っていない。
 確認用バイナリ、GPU の実行、snapshot PNG の生成・目視、性能の実測は設計担当へ引き継ぐ。
 
@@ -731,3 +731,55 @@ fmt が既存の許可範囲外 `frame_diag.rs` / `winit_tests.rs` にも整形�
   実行先は共通の表示状態・設定・通知・再描画だけを更新し、場所を開く・移動する経路を持たないため、分類は維持した。
 
 再実行 filter: `test(cvd_sim) | test(native_cvd) | test(search_nav_inventory_key_and_menu_registries_have_explicit_policies)`。
+
+### 10.7 独立実装レビューの指摘への対応 (開始 HEAD `f8c209461`)
+
+設計担当から、別の Sol / xhigh による read-only の独立実装レビューの指摘を受領した。
+以下はその指摘に対する実装担当の内部確認と修正記録であり、修正後の独立再レビューの成功記録ではない。
+依頼時点の設計担当報告は関連 filter 279/279、vendor 58/58 成功、本体 lib 全件は実行中。
+今回も実装担当は cargo の build/test/check/clippy、製品起動、commit を行わない。
+
+- P2 (native 接続部): swap chain に依存しない実処理として、中間の確保・書き先選択、
+  V1〜V5 の描画、最後の CVD pass を切り出し、本番と WARP の offscreen テストで共用する。
+  CPU upload と texture copy の両入口から、grade、Nearest / Lanczos / NIS / Anime4K、
+  色付きの枠外 zoom、panorama を実行する。OFF の実描画画素に CPU の不透明用参照式を
+  適用した値と、ON の最終画素を比較する。中間は別色で初期化し、V4 の書き先だけが
+  back buffer に戻った場合にも画素比較が失敗する入力にした。GPU 作成は `gpu_tests` 内に置く。
+  本番の中間確保 → source の fence wait / shared open / keyed acquire → 描画 → probe / keyed release →
+  最後の変換 → copy fence signal の順序は維持し、テスト用に source の同期や窓の所有権は切り出さない。
+- 停止中の再提示は `SetDisplayColorTransform` の arm の処理を共用 handler に移し、
+  GPU 操作だけを記録する presenter へ置き換えて、本物の frame / fence / retire 処理を検査する。
+  拡縮の 4 準備状態 × 再生／停止 × 可視／非表示／空で、ON・程度変更・OFF と同一値の再送を通す。
+  準備状態と再生状態は handler の所有範囲外に保ち、それぞれの不変と、可視時だけの再提示回数を検査する。
+  抽出時に、成功時の `mark_current_visible` が `debug_assert!` の引数だけで実行されていたことも修正した。
+  release でも新しい copy fence を記録してから退役を進める必要があるため、通常の文として呼び、
+  結果だけを assert する。修正は CVD の arm に限る。
+- P3 (Painter): 本番と offscreen テストが同じ提示完了 helper を通り、さらに既存の
+  `present_if_available` を呼ぶ形にした。変換 ON／OFF の各々で、Some(frame) は present callback
+  から戻った後だけ pass を更新し、capture-only の None は callback を呼ばず pass も据え置くことを対で検査する。
+  TextureDelivery の submit / free、readback 要求、実 surface の取得と Queue::present の順序は維持する。
+
+設定保存の同期呼出しを非同期化する P2 指摘は、設計担当の判断で不採用とした。
+[UI 応答性文書](ui-responsiveness.md) の「操作時の設定保存は今回の明示的な例外」と同じ扱いで、
+`Settings::save()` の全 writer の順序保証と最初の user save の世代管理を一緒に扱うまで個別の非同期化はしない。
+既存測定は初回 8.319 ms、以後 50 回の中央値 2.111 ms / p95 3.206 ms / 最大 6.176 ms。
+これは既存の隔離環境での測定であり、CVD の今回の実測値や低速ディスクの上限保証ではない。
+CVD の型の確定・キーでの変更は操作時だけ保存し、程度 slider は drag 中の毎フレームではなく
+`drag_stopped` または drag を伴わない値変更で保存する。設定保存の実装は変更しない。
+
+再実行を依頼する nextest filter:
+
+```text
+本体: test(native_cvd) | test(video_scale) | test(frame_presentation)
+vendor: test(/winit::gpu_tests::display_color_painter_/)
+```
+
+新しい実画素テストは `native_cvd_v1_v5_real_copy_routes_match_cpu_after_grade_resample_and_panorama`。
+command の 3 テストは `test(native_cvd_command)`、提示完了の対の検査は
+`display_color_painter_capture_without_surface_does_not_advance_presented_pass` で個別指定できる。
+UI の見た目と snapshot PNG は変更しない。
+
+今回の軽量確認は root と vendor/egui-wgpu の引数なし `cargo fmt` がともに終了コード 0、
+`git diff --check` が成功。fmt が及ぼした範囲外の `frame_diag.rs` / `winit_tests.rs` の整形だけを
+実行直前の内容へ戻し、最終差分は許可範囲内の 6 ファイルに収めた。HEAD は `f8c209461` のまま。
+コンパイル・追加した回帰テストの実行と GPU の画素一致は未確認で、設計担当へ引き継ぐ。

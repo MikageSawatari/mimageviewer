@@ -240,5 +240,12 @@ OFFの元の画素、surface無しcapture、MSAA、safe/unsafe viewport削除・
 診断の枚数／bytesを検査する。ウィンドウ・製品・実設定は起動しない。
 Contextのsnapshot／failureのCPUテストはGPU groupの外に置く。
 
+提示完了は`complete_painter_presentation`を本番とoffscreen回帰で共用する。
+本番のQueue::present返却後にpass番号を記録し、それからstartupの提示完了を通知する順序を維持する。
+surface無しcaptureの回帰もencodeだけで終えず、同じ境界へNoneを渡す。対になるSomeのoffscreen
+frameではfake present callback内で旧passを確認し、返却後だけ最新passが記録されること、
+Noneではcallbackを呼ばず旧passのままであることを、変換ON／OFFそれぞれで検査する。
+TextureDeliveryのsubmit／free、captureのreadback要求、実surface取得・Queue::presentの責務は変えない。
+
 この実装作業では利用者の指示によりcargo build/check/test/clippyを実行していない。
 コンパイル・WGSL検証・テスト結果は未確認で、独立レビュー済みという意味ではない。
