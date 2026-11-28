@@ -1,6 +1,6 @@
 # ★固定の移動の次のフォルダを worker で読む (§1.913)
 
-状態: 設計 r2 (2026-11-29、設計レビュー r1 の指摘を反映、§7.1)。担当: 設計・検収 = ClaudeCode Opus 5.5 (pin-move-913)、実装 = Codex GPT-6.1 Sol / high、
+状態: 設計 r3 (2026-11-29、設計レビュー r1・r2 の指摘を反映、§7.1・§7.2)。担当: 設計・検収 = ClaudeCode Opus 5.5 (pin-move-913)、実装 = Codex GPT-6.1 Sol / high、
 独立レビュー = GPT-6.1 Sol / xhigh。ブランチ `pin-move-913` (master `ea64d5145` から)。
 コードの記述は master `ea64d5145` の読み取り。本担当は実行時の挙動を観測していない (UI の停止は §1.853 と同じ形のコード読み)。
 
@@ -71,8 +71,9 @@ r2 (設計レビュー r1 の提案): 起点と読込の後の扱いは 1 つの
    **受け付けられた要求にだけ** 3 の sequence を作る。拒否されたときは、呼び出し元が先に取った holdover・lock
    (S2 の `capture_fs_nav_holdover`、S1 の今の `accept_snapshot_navigation`) を解き、全画面のまま今のページで入力を戻す
    (今の `snapshot_open_entry_release_lock_if_direct` の「直接 open / 失敗」と同じ解放)。拒否はまれな失敗ではなく
-   通常の受付の結果なので、構造で扱う。S2 のスライドショーは、拒否の間は次の送りの時刻で再び試みる今の振る舞いを変えない
-   (拒否の理由は modal なので、modal が閉じれば進む)。
+   通常の受付の結果なので、構造で扱う。r3 (設計レビュー r2 P2-2): S2 の拒否では、既存の `schedule_next_slideshow_from_now()`
+   で次の送りの時刻を置き直す (置き直さないと期限を過ぎたまま毎フレーム受付と拒否を繰り返す)。スライドショーは止めず、
+   次の時刻に再び試みる (拒否の理由は modal なので、modal が閉じれば進む)。
 3. **全画面の待ち (S1/S2)**: 今の Ctrl+↑↓ の待ちと同じ見え方 (前の表示単位を出したまま、ページ送り・ジャンプは止める、
    読み込み中の表示は出さない) にする。新しい止めは作らず、既存の FolderItems の sequence と `fs_nav_is_locked()` を使う。
    ただし sequence を要求の持ち物にするため、**C5 と同じく鍵付きの目的** (`FsNavigationPurpose::SnapshotEntry { request_id }`)
@@ -86,6 +87,11 @@ r2 (設計レビュー r1 の提案): 起点と読込の後の扱いは 1 つの
    - 移動元の PDF の検証の保留条件 (`app.rs` 44747、今は staged の移動・分類・document modal) に、main の
      SnapshotEntryOpen の待ちを足す。待ちの間に移動元の一覧を作り直さないので、`MainListSourceProof::Row` も失効しない。
      採用で移動元の一覧が替われば検証は既存の扱いで退役し、採用されずに終われば保留が解けて検証が進む。
+     r3 (設計レビュー r2 P2-1): 保留の条件は「main の `folder_pane_open_pending` が、移動元の一覧を出したまま採用を待つ要求」
+     とし、SnapshotEntryOpen と C5 の閉じ戻り (`FolderOpenScanPurpose::closes_main_fullscreen()`) の両方を含める
+     (述語 1 つ。例: `main_pane_scan_holds_source_view()`)。★固定の移動の待ちから全画面を閉じて C5 の閉じ戻りへ替わっても、
+     同じ 1 枠の後続が保留を引き継ぐので、検証が先に一覧を作り直して C5 の `Row` の proof を失効させない。C5 単独でも
+     同じ形の経路がある (既存) ので、一緒に直る。新しい保存状態は作らない。
    - 実装担当は `FsNavigationPurpose` の match を列挙し、CloseReturn・Smart を待ちとして扱っている所 (password の suspend
      `ui_fullscreen.rs` 15245 等) のうち SnapshotEntry にも要る所と要らない所を分けて記録する。
    S2 の呼び出しには ctx を渡す (今の `snapshot_advance_for_slideshow` は ctx なし)。
@@ -162,8 +168,11 @@ r2 (設計レビュー r1 の提案): 起点と読込の後の扱いは 1 つの
 5. 閉じる: 待ちの間の閉じる操作 (Esc・Enter の閉じる・右クリック・ゲームパッド) と main focus guard で要求が退役し、遅い結果が
    来ても全画面が開き直らない。sequence の終端が `ViewerExited` で、固定した情報パネルが次の全画面へ持ち越されない。
 5a. 受付の拒否 (兄弟 context の document modal 中の S1・S2): pending も sequence も残らず、lock が解けて全画面のまま入力が戻る。
+   S2 は modal を残したまま複数フレーム回しても、次の送りの時刻までは受付をやり直さない。
 5b. 移動元の PDF の検証が待ちの間に終わる (warm PDF を全画面で開き、検証の前に次の実フォルダへ移る): 待ちの間は一覧を作り直さず、
-   lock も要求も残り、採用で移動先が開く。採用されずに終わったら検証が進む。
+   lock も要求も残り、採用で移動先が開く。採用されずに終わったら検証が進む。検証の結果が届いた後に★固定の移動の待ちから
+   全画面を閉じて C5 の閉じ戻りへ替わると、C5 の待ちの間も検証は保留のままで、閉じ戻りが採用される。C5 単独
+   (検証の前に「ページを直接開く」の本を閉じる) でも同じ。
 6. ★固定の解除・作り直し、entry の消失、新しい main の移動 (ツリー・アドレス欄・戻る)、document modal で、完了を採用しない。
 7. 一覧の待ち (S3/S4): 項目入力が止まり、押したキーが採用後の一覧に届かない。500 ms 未満は待機表示なし。
 8. Focus: 受付のフレームに ROOT への Focus が出ない。
@@ -195,3 +204,12 @@ P2×2・P3×1。設計担当がコードで照合し、すべて妥当と判断�
 - 簡素化の提案 (起点と読込後を 1 つの enum、request_id は全画面だけ、target は source から導く) を採った (§2)。
 - 入口・走査点・poll 点の列挙、受付で content close・ROOT Focus を出さないこと、guard を広げないこと、true close で
   `Superseded` を先行させないことは妥当と判定。detached の構造的修正に **AGREE**。
+
+### 7.2 設計レビュー r2 (同じ担当の継続、835cc1a07、2026-11-29): REJECT → r3
+
+r1 の 3 件は解消と判定。新たに P2×2。設計担当がコードで照合し、妥当と判断して r3 で直した。
+- P2-1: ★固定の移動の待ちが C5 の閉じ戻りへ替わると、PDF の検証の保留が解けて一覧を作り直し、C5 の `Row` の proof を失効させる。
+  → §2.3 の r3 (保留の述語を「移動元を出したまま待つ main の pane の要求」にし、C5 も含める)。
+- P2-2: S2 の受付の拒否で次の送りの時刻が置き直されず、毎フレーム受付と拒否を繰り返す。→ §2.2 の r3。
+- PDF の検証を `CommittedVerification` に限って保留する範囲、採用でだけ sequence を Ordinary に戻す扱い、enum の簡素化は妥当と判定。
+  detached の構造的修正に **AGREE**。
