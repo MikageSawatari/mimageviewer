@@ -979,13 +979,9 @@ impl Painter {
             PaintOutcome::RenderStateAbsent,
         );
         let mut vsync_sec = 0.0;
-        // One optional clock serves ROOT diagnostics and the viewport paint observer.
-        // It drops after delivery/renderer guards, including on early returns.
-        let mut diag_clock = crate::frame_diag::PaintClock::start_viewport(
-            viewport_id,
-            clipped_primitives,
-            textures_delta,
-        );
+        // mIV §1.827: ROOT paint stage diagnostics (off unless the app's perf log is on).
+        let mut diag_clock = (viewport_id == ViewportId::ROOT && crate::frame_diag::root_pass_active())
+            .then(|| crate::frame_diag::PaintClock::start(clipped_primitives, textures_delta));
 
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
@@ -1406,15 +1402,11 @@ impl<'a> TextureDelivery<'a> {
             for (id, image_deltas) in textures_delta.set.drain() {
                 for image_delta in image_deltas {
                     let before = renderer.texture_size(&id);
-                    let mut timings = observation
-                        .as_ref()
-                        .map(|_| crate::texture_delivery::TextureUpdateTimings::default());
-                    let submission = renderer.update_texture_with_submission_observed(
+                    let submission = renderer.update_texture_with_submission(
                         &render_state.device,
                         &render_state.queue,
                         id,
                         &image_delta,
-                        timings.as_mut(),
                     );
                     match submission {
                         renderer::TextureUpdateSubmission::Unchanged => {}
@@ -1430,7 +1422,6 @@ impl<'a> TextureDelivery<'a> {
                             &image_delta,
                             matches!(submission, renderer::TextureUpdateSubmission::Submitted),
                             site,
-                            timings.expect("enabled texture delivery observation collects timings"),
                         );
                     }
                     let after = renderer.texture_size(&id);

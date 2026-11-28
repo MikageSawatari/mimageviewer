@@ -688,83 +688,29 @@ fn configure_wgpu_presentation(wgpu_options: &mut egui_wgpu::WgpuConfiguration) 
 fn install_texture_delta_ledger() {
     egui_wgpu::atlas_diag::set_sink(|message| logger::log(message));
     egui_wgpu::install_texture_delivery_observer(perf::is_enabled, |delivery| {
+        let site = match delivery.site {
+            egui_wgpu::atlas_diag::Site::ProducedMain => "produced_main",
+            egui_wgpu::atlas_diag::Site::ProducedImmediate => "produced_immediate",
+            egui_wgpu::atlas_diag::Site::ProducedPresenter => "produced_presenter",
+            egui_wgpu::atlas_diag::Site::AppliedPaint => "applied_paint",
+            egui_wgpu::atlas_diag::Site::AppliedNoPaint => "applied_no_paint",
+            egui_wgpu::atlas_diag::Site::AppliedPresenter => "applied_presenter",
+        };
         perf::event(
             "gpu",
             "texture_delivery_submitted",
             None,
             0,
-            &texture_delivery_perf_fields(delivery),
+            &[
+                ("renderer", delivery.renderer.into()),
+                ("texture", format!("{:?}", delivery.texture_id).into()),
+                ("batch", delivery.batch.into()),
+                ("bytes", delivery.bytes.into()),
+                ("mipmap", delivery.mipmap.into()),
+                ("site", site.into()),
+            ],
         );
     });
-    egui_wgpu::install_viewport_paint_observer(perf::is_enabled, |paint| {
-        perf::event(
-            "frame",
-            "viewport_paint",
-            None,
-            0,
-            &viewport_paint_perf_fields(paint),
-        );
-    });
-}
-
-// These field builders run only in enabled observer callbacks (or pure tests).
-fn texture_delivery_perf_fields(
-    delivery: egui_wgpu::TextureDeliverySubmitted,
-) -> [(&'static str, serde_json::Value); 9] {
-    let site = match delivery.site {
-        egui_wgpu::atlas_diag::Site::ProducedMain => "produced_main",
-        egui_wgpu::atlas_diag::Site::ProducedImmediate => "produced_immediate",
-        egui_wgpu::atlas_diag::Site::ProducedPresenter => "produced_presenter",
-        egui_wgpu::atlas_diag::Site::AppliedPaint => "applied_paint",
-        egui_wgpu::atlas_diag::Site::AppliedNoPaint => "applied_no_paint",
-        egui_wgpu::atlas_diag::Site::AppliedPresenter => "applied_presenter",
-    };
-    [
-        ("renderer", delivery.renderer.into()),
-        ("texture", format!("{:?}", delivery.texture_id).into()),
-        ("batch", delivery.batch.into()),
-        ("bytes", delivery.bytes.into()),
-        ("mipmap", delivery.mipmap.into()),
-        ("site", site.into()),
-        (
-            "create_texture_us",
-            serde_json::json!(delivery.create_texture_us),
-        ),
-        (
-            "write_texture_us",
-            serde_json::json!(delivery.write_texture_us),
-        ),
-        (
-            "mipmap_generate_us",
-            serde_json::json!(delivery.mipmap_generate_us),
-        ),
-    ]
-}
-
-fn viewport_paint_perf_fields(
-    paint: egui_wgpu::ViewportPaint,
-) -> [(&'static str, serde_json::Value); 15] {
-    let stages = paint.stages;
-    [
-        (
-            "viewport",
-            format!("{:016X}", paint.viewport_id.0.value()).into(),
-        ),
-        ("textures_ms", stages.textures_ms.into()),
-        ("buffers_ms", stages.buffers_ms.into()),
-        ("acquire_ms", stages.acquire_ms.into()),
-        ("encode_ms", stages.encode_ms.into()),
-        ("submit_ms", stages.submit_ms.into()),
-        ("release_ms", stages.release_ms.into()),
-        ("present_ms", stages.present_ms.into()),
-        ("meshes", stages.meshes.into()),
-        ("vertices", stages.vertices.into()),
-        ("indices", stages.indices.into()),
-        ("delta_set", stages.delta_set.into()),
-        ("delta_free", stages.delta_free.into()),
-        ("delta_bytes", stages.delta_bytes.into()),
-        ("presented", stages.presented.into()),
-    ]
 }
 
 fn install_panic_log_hook() {
@@ -2772,124 +2718,6 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
-
-    #[test]
-    fn upscale_926_texture_delivery_perf_fields_preserve_microseconds() {
-        let mut delivery = egui_wgpu::TextureDeliverySubmitted {
-            renderer: 17,
-            texture_id: egui::TextureId::Managed(31),
-            batch: 42,
-            bytes: 176_947_200,
-            mipmap: true,
-            site: egui_wgpu::atlas_diag::Site::AppliedPaint,
-            create_texture_us: Some(1_234_567),
-            write_texture_us: Some(0),
-            mipmap_generate_us: Some(89),
-        };
-        let fields: serde_json::Value = texture_delivery_perf_fields(delivery)
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-        assert_eq!(fields["create_texture_us"], 1_234_567_u64);
-        assert_eq!(fields["write_texture_us"], 0);
-        assert_eq!(fields["mipmap_generate_us"], 89);
-        assert_eq!(fields["bytes"], 176_947_200);
-        assert_eq!(fields["site"], "applied_paint");
-        delivery.create_texture_us = None;
-        delivery.mipmap_generate_us = None;
-        let fields: serde_json::Value = texture_delivery_perf_fields(delivery)
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-        assert!(fields["create_texture_us"].is_null());
-        assert!(fields["mipmap_generate_us"].is_null());
-        assert_eq!(fields["write_texture_us"], 0);
-    }
-
-    #[test]
-    fn upscale_926_viewport_paint_perf_fields_preserve_id_and_stages() {
-        for viewport_id in [
-            egui::ViewportId::ROOT,
-            egui::ViewportId::from_hash_of("large-texture-viewport"),
-            egui::ViewportId::from_hash_of("another-texture-viewport"),
-        ] {
-            let stages = egui_wgpu::frame_diag::PaintStages {
-                textures_ms: 1.0,
-                buffers_ms: 2.0,
-                acquire_ms: 3.0,
-                encode_ms: 4.0,
-                submit_ms: 5.0,
-                release_ms: 6.0,
-                present_ms: 7.0,
-                meshes: 11,
-                vertices: 12,
-                indices: 13,
-                delta_set: 14,
-                delta_free: 15,
-                delta_bytes: 176_947_200,
-                presented: true,
-            };
-            let fields: serde_json::Value = viewport_paint_perf_fields(egui_wgpu::ViewportPaint {
-                viewport_id,
-                stages,
-            })
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-            assert_eq!(
-                fields["viewport"],
-                format!("{:016X}", viewport_id.0.value())
-            );
-            for (field, expected) in [
-                ("textures_ms", 1.0),
-                ("buffers_ms", 2.0),
-                ("acquire_ms", 3.0),
-                ("encode_ms", 4.0),
-                ("submit_ms", 5.0),
-                ("release_ms", 6.0),
-                ("present_ms", 7.0),
-            ] {
-                assert_eq!(fields[field], expected);
-            }
-            assert_eq!(fields["meshes"], 11);
-            assert_eq!(fields["vertices"], 12);
-            assert_eq!(fields["indices"], 13);
-            assert_eq!(fields["delta_set"], 14);
-            assert_eq!(fields["delta_free"], 15);
-            assert_eq!(fields["delta_bytes"], 176_947_200);
-            assert_eq!(fields["presented"], true);
-        }
-    }
-
-    #[test]
-    fn upscale_926_viewport_paint_perf_fields_distinguish_matching_low_bits() {
-        // SAFETY: Both nonzero values have high entropy and are used only as
-        // diagnostic fixtures, without inserting them into an IdMap or IdSet.
-        let ids = unsafe {
-            [
-                egui::ViewportId(egui::Id::from_high_entropy_bits(0x0123_4567_89AB_CDEF)),
-                egui::ViewportId(egui::Id::from_high_entropy_bits(0xFEDC_BA98_7654_CDEF)),
-            ]
-        };
-        assert_ne!(ids[0], ids[1]);
-        assert_eq!(ids[0].0.value() as u16, ids[1].0.value() as u16);
-        assert_eq!(format!("{:?}", ids[0]), format!("{:?}", ids[1]));
-        let viewports = ids.map(|viewport_id| {
-            let fields: serde_json::Map<_, _> =
-                viewport_paint_perf_fields(egui_wgpu::ViewportPaint {
-                    viewport_id,
-                    stages: egui_wgpu::frame_diag::PaintStages::default(),
-                })
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect();
-            fields["viewport"].as_str().unwrap().to_owned()
-        });
-        assert_eq!(viewports, ["0123456789ABCDEF", "FEDCBA987654CDEF"]);
-    }
 
     #[test]
     fn browser818_cli_core_keeps_browser_intent_and_never_opens_rectangle_as_path() {

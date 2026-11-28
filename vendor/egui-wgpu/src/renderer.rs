@@ -7,8 +7,6 @@ use epaint::{PaintCallbackInfo, Primitive, Vertex, emath::NumExt as _};
 
 use wgpu::util::DeviceExt as _;
 
-use crate::texture_delivery::{TextureUpdateTimings, measure_texture_update};
-
 // Only implements Send + Sync on wasm32 in order to allow storing wgpu resources on the type map.
 #[cfg(not(all(
     target_arch = "wasm32",
@@ -668,19 +666,6 @@ impl Renderer {
         id: epaint::TextureId,
         image_delta: &epaint::ImageDelta,
     ) -> TextureUpdateSubmission {
-        self.update_texture_with_submission_observed(device, queue, id, image_delta, None)
-    }
-
-    /// Optionally collect CPU call times without waiting for GPU completion.
-    /// Pass a fresh default collector for each update; absent stages remain `None`.
-    pub fn update_texture_with_submission_observed(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        id: epaint::TextureId,
-        image_delta: &epaint::ImageDelta,
-        mut timings: Option<&mut TextureUpdateTimings>,
-    ) -> TextureUpdateSubmission {
         profiling::function_scope!();
 
         let width = image_delta.image.width() as u32;
@@ -704,25 +689,24 @@ impl Renderer {
         };
         let data_bytes: &[u8] = bytemuck::cast_slice(data_color32.as_slice());
 
-        let queue_write_data_to_texture =
-            |texture, origin, timings: Option<&mut TextureUpdateTimings>| {
-                profiling::scope!("write_texture");
-                let destination = wgpu::TexelCopyTextureInfo {
+        let queue_write_data_to_texture = |texture, origin| {
+            profiling::scope!("write_texture");
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: 0,
                     origin,
                     aspect: wgpu::TextureAspect::All,
-                };
-                let layout = wgpu::TexelCopyBufferLayout {
+                },
+                data_bytes,
+                wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * width),
                     rows_per_image: Some(height),
-                };
-                measure_texture_update(
-                    timings.map(|timings| &mut timings.write_texture_us),
-                    || queue.write_texture(destination, data_bytes, layout, size),
-                );
-            };
+                },
+                size,
+            );
+        };
 
         // Use same label for all resources associated with this texture id (no point in retyping the type)
         let label_str = format!("egui_texid_{id:?}");
@@ -789,7 +773,7 @@ impl Renderer {
             };
             let texture = {
                 profiling::scope!("create_texture");
-                let descriptor = wgpu::TextureDescriptor {
+                device.create_texture(&wgpu::TextureDescriptor {
                     label,
                     size,
                     mip_level_count,
@@ -804,13 +788,7 @@ impl Renderer {
                             wgpu::TextureUsages::empty()
                         },
                     view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
-                };
-                measure_texture_update(
-                    timings
-                        .as_deref_mut()
-                        .map(|timings| &mut timings.create_texture_us),
-                    || device.create_texture(&descriptor),
-                )
+                })
             };
             let origin = wgpu::Origin3d::ZERO;
             (texture, origin, None)
@@ -857,18 +835,12 @@ impl Renderer {
             })
         });
 
-        queue_write_data_to_texture(&texture, origin, timings.as_deref_mut());
+        queue_write_data_to_texture(&texture, origin);
         let submission = if texture.mip_level_count() > 1 {
             // Partial level-0 writes invalidate the entire lower chain too.
-            let generator = self
-                .mipmap_generator
-                .get_or_insert_with(|| crate::mipmap::MipmapGenerator::new(device));
-            measure_texture_update(
-                timings
-                    .as_deref_mut()
-                    .map(|timings| &mut timings.mipmap_generate_us),
-                || generator.generate(device, queue, &texture),
-            );
+            self.mipmap_generator
+                .get_or_insert_with(|| crate::mipmap::MipmapGenerator::new(device))
+                .generate(device, queue, &texture);
             TextureUpdateSubmission::Submitted
         } else {
             TextureUpdateSubmission::Pending

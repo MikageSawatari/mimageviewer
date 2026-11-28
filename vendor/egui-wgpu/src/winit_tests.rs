@@ -851,99 +851,70 @@ fn texture_delivery_observer_follows_normal_drop_mip_and_no_paint_submission_bef
     let state = painter.render_state().unwrap();
     for mipmapped in [false, true] {
         for route in ["normal", "drop", "no-paint", "no-surface"] {
-            for update in ["full", "same-size", "partial"] {
-                let options = TextureOptions::NEAREST
-                    .with_mipmap_mode(mipmapped.then_some(TextureFilter::Nearest));
-                let id = TextureId::Managed(441);
-                if update != "full" {
-                    let mut seed = TexturesDelta::default();
-                    seed.push(
-                        id,
-                        ImageDelta::full(ColorImage::filled([2, 2], Color32::WHITE), options),
-                    );
-                    drop(
-                        TextureDelivery::begin(
-                            Some(&state),
-                            &mut seed,
-                            crate::atlas_diag::Site::AppliedNoPaint,
-                            None,
-                        )
-                        .unwrap(),
-                    );
-                }
-                install_test_delivery_observer(&state);
-                let mut delta = TexturesDelta::default();
-                delta.push(
-                    id,
-                    if update == "partial" {
-                        ImageDelta::partial(
-                            [1, 1],
-                            ColorImage::filled([1, 1], Color32::BLACK),
-                            options,
-                        )
-                    } else {
-                        ImageDelta::full(ColorImage::filled([2, 2], Color32::WHITE), options)
-                    },
-                );
-                // Direct insertion preserves the update alongside a free of the same entry.
-                delta.free.insert(id);
-                let before = submission_counts();
-                match route {
-                    "no-paint" => painter.apply_textures_delta(&mut delta),
-                    "no-surface" => paint_without_surface(&mut painter, &mut delta),
-                    _ => {
-                        let mut delivery = TextureDelivery::begin(
-                            Some(&state),
-                            &mut delta,
-                            crate::atlas_diag::Site::AppliedPaint,
-                            None,
-                        )
-                        .unwrap();
-                        DELIVERY_OBSERVATION.with(|probe| {
-                            assert!(probe.borrow().as_ref().unwrap().events.is_empty())
-                        });
-                        assert_eq!(delivery.queue_needs_submit, !mipmapped);
-                        if route == "normal" {
-                            delivery.submit([]);
-                        }
+            install_test_delivery_observer(&state);
+            let id = TextureId::Managed(441);
+            let mut delta = TexturesDelta::default();
+            delta.push(
+                id,
+                ImageDelta::full(
+                    ColorImage::filled([2, 2], Color32::WHITE),
+                    TextureOptions::NEAREST
+                        .with_mipmap_mode(mipmapped.then_some(TextureFilter::Nearest)),
+                ),
+            );
+            // Direct insertion preserves the update alongside a free of the same entry.
+            delta.free.insert(id);
+            let before = submission_counts();
+            match route {
+                "no-paint" => painter.apply_textures_delta(&mut delta),
+                "no-surface" => paint_without_surface(&mut painter, &mut delta),
+                _ => {
+                    let mut delivery = TextureDelivery::begin(
+                        Some(&state),
+                        &mut delta,
+                        crate::atlas_diag::Site::AppliedPaint,
+                        None,
+                    )
+                    .unwrap();
+                    DELIVERY_OBSERVATION
+                        .with(|probe| assert!(probe.borrow().as_ref().unwrap().events.is_empty()));
+                    assert_eq!(delivery.queue_needs_submit, !mipmapped);
+                    if route == "normal" {
+                        delivery.submit([]);
                     }
                 }
-                let expected_counts = SubmissionCounts {
-                    normal: before.normal + usize::from(route == "normal"),
-                    empty: before.empty + usize::from(route != "normal" && !mipmapped),
-                };
-                assert_eq!(
-                    submission_counts(),
-                    expected_counts,
-                    "observer adds no submissions"
-                );
-                DELIVERY_OBSERVATION.with(|probe| {
-                    let probe = probe.borrow_mut().take().unwrap();
-                    assert_eq!(probe.events.len(), 1, "each update observed exactly once");
-                    let (event, counts, existed) = probe.events[0];
-                    assert_eq!(counts, expected_counts, "event follows returned submit");
-                    assert!(existed, "free must follow observer");
-                    assert_eq!(event.renderer, state.renderer.read().diag_id());
-                    assert_eq!(event.texture_id, id);
-                    assert_eq!(event.bytes, if update == "partial" { 4 } else { 16 });
-                    assert_eq!(event.mipmap, mipmapped);
-                    // Full deltas replace the allocation even when the size is unchanged.
-                    assert_eq!(event.create_texture_us.is_some(), update != "partial");
-                    assert!(event.write_texture_us.is_some());
-                    assert_eq!(event.mipmap_generate_us.is_some(), mipmapped);
-                    assert!(event.batch > 0);
-                    assert_eq!(
-                        event.site,
-                        if route == "no-paint" {
-                            crate::atlas_diag::Site::AppliedNoPaint
-                        } else {
-                            crate::atlas_diag::Site::AppliedPaint
-                        }
-                    );
-                });
-                assert!(state.renderer.read().texture(&id).is_none());
-                assert!(delta.is_empty());
             }
+            let expected_counts = SubmissionCounts {
+                normal: before.normal + usize::from(route == "normal"),
+                empty: before.empty + usize::from(route != "normal" && !mipmapped),
+            };
+            assert_eq!(
+                submission_counts(),
+                expected_counts,
+                "observer adds no submissions"
+            );
+            DELIVERY_OBSERVATION.with(|probe| {
+                let probe = probe.borrow_mut().take().unwrap();
+                assert_eq!(probe.events.len(), 1, "each update observed exactly once");
+                let (event, counts, existed) = probe.events[0];
+                assert_eq!(counts, expected_counts, "event follows returned submit");
+                assert!(existed, "free must follow observer");
+                assert_eq!(event.renderer, state.renderer.read().diag_id());
+                assert_eq!(event.texture_id, id);
+                assert_eq!(event.bytes, 16);
+                assert_eq!(event.mipmap, mipmapped);
+                assert!(event.batch > 0);
+                assert_eq!(
+                    event.site,
+                    if route == "no-paint" {
+                        crate::atlas_diag::Site::AppliedNoPaint
+                    } else {
+                        crate::atlas_diag::Site::AppliedPaint
+                    }
+                );
+            });
+            assert!(state.renderer.read().texture(&id).is_none());
+            assert!(delta.is_empty());
         }
     }
 }
@@ -991,23 +962,6 @@ fn texture_delivery_observer_skips_disabled_absent_renderer_and_unchanged_update
             TextureOptions::NEAREST,
         ),
     );
-    let before = submission_counts();
-    let mut timings = crate::TextureUpdateTimings::default();
-    assert_eq!(
-        state
-            .renderer
-            .write()
-            .update_texture_with_submission_observed(
-                &state.device,
-                &state.queue,
-                id,
-                &invalid.set.get(&id).unwrap()[0],
-                Some(&mut timings),
-            ),
-        renderer::TextureUpdateSubmission::Unchanged,
-    );
-    assert_eq!(timings, crate::TextureUpdateTimings::default());
-    assert_eq!(submission_counts(), before);
     {
         let _delivery = TextureDelivery::begin(
             Some(&state),
