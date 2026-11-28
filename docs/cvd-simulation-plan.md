@@ -1,6 +1,6 @@
 # 色覚の多様性の見え方シミュレーション (§1.931) — 調査と設計
 
-- 状態: **実装済み (2026-11-29)。設計の独立レビュー R4 ACCEPT、実装の独立レビュー ACCEPT、本体 lib 全件 22,080/22,080 成功。実機は未確認**。収録は v5.10.0 の予定 (統括)。仕様は利用者の委任で決定 (§6.1)。実装の指示書は [docs/briefs/codex-cvd-sim-931-impl-brief.md](briefs/codex-cvd-sim-931-impl-brief.md)、実機確認の手順は §11。
+- 状態: **実装済み (2026-11-29)。設計の独立レビュー R4 ACCEPT、実装の独立レビュー ACCEPT。サブ PC 確認 (§10.10) の隅の表示の重なりと Ctrl+Alt+V の貼り付けを修正し、その独立レビュー ACCEPT (§10.11)。修正後の見え方は実機で未確認**。収録は v5.10.0 の予定 (統括)。仕様は利用者の委任で決定 (§6.1)。実装の指示書は [docs/briefs/codex-cvd-sim-931-impl-brief.md](briefs/codex-cvd-sim-931-impl-brief.md)、実機確認の手順は §11。
 - 担当: 設計 = ClaudeCode Opus 5.5 / high。独立レビュー = GPT-6.1 Sol / xhigh (read-only)、記録は §9。
 - 要望 (利用者): 色弱の方に画像がどう見えるかをシミュレーションしたい。LUT のプリセットでも
   作れそうだが、専用のショートカットで切り替えたい需要もありそうなので、静止画の左パネルの
@@ -1134,6 +1134,36 @@ detached の述語・viewport の振り分け、free の計算、一括収集の
 今回の変更後の型検査・テスト実行は設計担当へ引き継ぐ。
 引数なしの root `cargo fmt` は終了コード0、`git diff --check` は成功。範囲外の整形差分は無い。
 
+### 10.11 サブ PC 指摘の対応のレビューと検証 (設計担当、2026-11-29)
+
+指示書: [docs/briefs/codex-cvd-931-indicator-brief.md](briefs/codex-cvd-931-indicator-brief.md)。作業は master `7bac38335` に揃えた cvd-sim-931 の上。
+独立の実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別のセッション `01a22331`):
+
+| 回 | 対象 | 判定 | 指摘と対応 |
+| --- | --- | --- | --- |
+| 1 | 26e22b331 + 478a6c247 | ACCEPT with changes | P2 ページ一覧のスクロール列、P2 画像分析・表示トリム等のパネル未登録、P2 native の再生区間バナー → 920bcf223 で各 owner から登録 |
+| 2 | 920bcf223 | ACCEPT with changes | P2 音楽表示の再生速度 popup・音声 menu → 3da14f270。popup を見つけるたびに登録する形をやめ、この pass に描かれた浮いた層を一括で障害物にする決まりを置いた |
+| 3 | 3da14f270 | ACCEPT with changes | P2 Order と面積による除外が既定 Order の Window と大きな popup を取りこぼす → c30fb2f34 で除外を「名乗った面」だけにした。設計担当の実行で音楽のテストが落ち (全画面の fallback Window が名乗っていなかった)、b85cc715f で直した |
+| 4 | b85cc715f | **ACCEPT** | 指摘なし |
+
+設計担当の検証 (すべて `run-heavy.ps1` 経由、b85cc715f):
+
+| 対象 | 結果 |
+| --- | --- |
+| `cargo check -p mimageviewer --bin mimageviewer-core` | 成功 (途中で設計担当がテストのコンパイルエラー 1 件を修正: viewports の HashMap の作り方) |
+| egui-ime / vendor egui-winit | 32/32、85/85 成功 (26e22b331) |
+| 本体の関連 filter (CVD・clipboard・表示・各パネル・ページ一覧・音楽・native など) | 1346/1346 成功。途中の失敗 2 件 (ページ一覧の「↓」の文字の枠の判定 → 中心で判定、音楽の fallback Window → 名乗り) は上のとおり直した |
+| UI スナップショット (`--test integration` の ui_snapshot と本の構成エディタ) | 278/278 成功。新しい `fullscreen_cvd_indicator_corner_dark.png` は設計担当が生成して目視 (1 行で、ページ番号の上に出る) |
+| 本体 lib 全件 (`test-lib-full.ps1`、入力の共通部分 egui-ime を変えたため) | 22,130/22,130 成功 (b85cc715f。走行中に本書だけを編集したため、成功の再利用の記録は残っていない) |
+
+サブ PC の追加の観測への判断 (コードの確認から。実機での裏付けは無い):
+
+- 一時停止中に明るさを動かした直後に動画の左パネルが隠れた件: 色覚の差分は、ポインタ位置・端ホバーのラッチ・左パネルの状態に触れていない。
+  ログの `request presenter recover reason=external-return` は、前面が mIV 以外へ移ってから戻ったときの前面の復旧 (`src/app/native_video.rs`)。
+  端ホバーのパネルは、ポインタが外れる (MouseLeave 等) とラッチが落ち、開き直すには画面左端 5% の帯へ寄せる必要がある。
+  観測 (パネルの位置に置いたままでは出ず、左端へ寄せると出た) はこの既存の動きと合う。画面を操作するツールが前面を取ったことが考えられるが、未確認。
+- 一時停止中の `audio packet send still waiting` / `audio_tx send blocked`: §1.923 として別のセッションが扱っているので、ここでは扱わない。
+
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)
 
 確認用の版: `.\scripts\build-dev.ps1` の版 (dev-runtime は release を継ぐので、debug assertions なしの条件になる)。
@@ -1150,6 +1180,7 @@ detached の述語・viewport の振り分け、free の計算、一括収集の
 | 7 | ON のまま窓の寸法を変える・全画面を閉じて開き直す | 表示が崩れない、かかったまま |
 | 8 | mIV を終了して起動し直す | オフで始まる。左パネルの型・程度は前回の値 |
 | 9 | 文字入力の欄 (検索欄など) にフォーカスがあるときに Ctrl+Alt+V | 切り替わらず、貼り付けも起きない。Ctrl+V と Ctrl+Shift+V は貼り付けになる |
+| 10 | ON・2 型 50% で、静止画の全画面 (ページ番号とシークバーを出す、右の情報パネルを開く、比較ピン)、動画の全画面 (下の HUD を出す、タイル一覧、再生速度の選択を開く)、音楽表示、F12 の別ウィンドウ、窓幅を狭めた一覧 | 表示は 1 行のまま、ページ番号・ボタン・dB・音量・popup と重ならない (その上へ避ける)。入る場所が無いときは短い表記「色覚 2型 50%」になるか、表示されない |
 
 - 型の循環・型ごとの操作は、操作カスタマイズでキーを割り当てたときだけ確かめる (既定のキーなし)。
 - 性能 (§5.4.4) は perf ログで ON/OFF の frame の間隔を比べる。許容値は計測を見て利用者と決める。
