@@ -163,7 +163,6 @@ mod tests {
             (egui::Key::ArrowDown, egui::Modifiers::CTRL),
         ] {
             ctx.begin_pass(egui::RawInput {
-                modifiers,
                 events: [true, false]
                     .into_iter()
                     .map(|pressed| egui::Event::Key {
