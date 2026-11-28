@@ -43,6 +43,9 @@ fn ai_cpu_pool() -> Option<&'static rayon::ThreadPool> {
             match rayon::ThreadPoolBuilder::new()
                 .num_threads(ai_cpu_threads(logical_cores))
                 .thread_name(|idx| format!("ai-cpu-{idx}"))
+                .start_handler(|_| {
+                    crate::thread_priority::lower_current_thread_priority("[AI] CPU pool");
+                })
                 .build()
             {
                 Ok(pool) => Some(pool),

@@ -379,6 +379,27 @@ fn upscale_926_ai_cpu_thread_limit() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn upscale_926_ai_cpu_pool_threads_run_below_normal() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    let caller_priority = unsafe { GetThreadPriority(GetCurrentThread()) };
+    // Use the production pool without assuming whether its OnceLock is already
+    // initialized. Broadcast observes every worker, not the calling test thread.
+    let pool = ai_cpu_pool().expect("AI CPU pool must be available in this CPU-only test");
+    let priorities = pool.broadcast(|_| unsafe { GetThreadPriority(GetCurrentThread()) });
+    assert_eq!(priorities.len(), pool.current_num_threads());
+    for priority in priorities {
+        assert_eq!(priority, THREAD_PRIORITY_BELOW_NORMAL.0);
+    }
+    assert_eq!(
+        unsafe { GetThreadPriority(GetCurrentThread()) },
+        caller_priority
+    );
+}
+
 #[test]
 fn upscale_926_cpu_cancel_at_each_tile_boundary() {
     let total = compute_tiles(129, 97, 64, TILE_OVERLAP).len();

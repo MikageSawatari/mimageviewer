@@ -378,6 +378,13 @@ API (`TrtWorkerPool::infer_impl` が新しい `Vec` を返す `trt_worker_pool.r
   blend / finalize は 16 行ずつの排他的な帯で処理し、タイル順序は直列のまま。テストからは pool の有無を指定できる。
   作成の失敗は 1 回だけログと既存の AI 通知 poll → Warning feedback へ渡し、同じ行処理を直列で続ける。
   まれな失敗は割り切り (ログ + 通知)。再試行や回復の仕組みは足さない。
+- **AI 用 CPU pool の優先度**: §12.3 のサブ PC2 担当の実測で結果到着直後の UI フレームの遅れが増えたため、
+  次の画像の CPU 処理との競合という未確認の推定を確かめる再計測用に、pool の各スレッドの開始時だけ
+  `ThreadPoolBuilder::start_handler` で Windows の `THREAD_PRIORITY_BELOW_NORMAL` を設定する。
+  I/O まで絞る `THREAD_MODE_BACKGROUND_BEGIN` は使わない。blender・推論スレッド・TensorRT worker・
+  サムネイル worker の優先度と、本数の式 `max(1, min(4, 論理コア数 / 2))` は変えない。
+  `SetThreadPriority` 失敗はその呼出しで 1 行ログを出して続け、通知・再試行は足さない。
+  API は共通 helper にまとめ、既存の走査側と AI pool 側のログ文言を区別する。効果は再計測前で未確認。
 - **区間**: TRT の推論スレッドの `post_copy_ms` は 0、DML は従来どおり。`pool_wait_ms` は推論スレッドの返却待ち。
   `TileTiming.convert_ms` と `UpscaleTimings.convert_ms_sum` は blender の変換で、壁時計の式には加算しない。
   producer の `upscale_tile` は変換完了より先に出る場合があるため、実際の `convert_ms` は blender の

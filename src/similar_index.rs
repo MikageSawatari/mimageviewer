@@ -4276,15 +4276,7 @@ fn book_scan_pool() -> Option<&'static rayon::ThreadPool> {
 /// `THREAD_MODE_BACKGROUND_BEGIN` は I/O まで大きく絞るので使わない。ここで読むのは
 /// 在メモリの配列で、利用者はパネルの答えを待っている。CPU の順番だけを譲る。
 pub(crate) fn lower_current_thread_priority() {
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-        };
-        if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
-            crate::logger::log("similar book scan: SetThreadPriority(BelowNormal) failed");
-        }
-    }
+    crate::thread_priority::lower_current_thread_priority("similar book scan");
 }
 
 #[cfg(windows)]
