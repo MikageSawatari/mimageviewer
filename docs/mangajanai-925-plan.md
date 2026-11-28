@@ -1,7 +1,8 @@
 # §1.925 漫画向け MangaJaNai モデルを AI アップスケールで使えるようにする — 調査・設計
 
-状態: **設計案 R4 (2026-11-28、独立設計レビュー R1〜R4 完了、最終 ACCEPT-WITH-CHANGES の P3 を反映済み)。利用者の判断待ち (配布方式・作者への問い合わせ・初版の範囲)。実装は未着手、
-重みのダウンロード・実行試験は未実施、作者への連絡はしていない、収録版未定 (v5.9.0 より後)**。
+状態: **設計案 R5 (2026-11-28)。利用者の決定 (§3.0) を受けて、配布を mIV の GitHub Releases に置く方式へ改めた。
+R5 の独立設計レビューは §10。残る判断は §7 (実ファイルの確認・初版の範囲・評価)。実装は未着手、
+重みのダウンロード・実行試験は未実施、作者への連絡はしない (利用者決定)、収録版未定 (v5.9.0 より後)**。
 
 - 起票: [backlog-on-hold.md §1.925](backlog-on-hold.md)。要望は 5ch >>922。
 - 関連: GPU 推論の高速化 §1.926 は別セッションで設計中。本書は**既存の推論経路のまま**モデルを足す形を先にし、
@@ -72,7 +73,7 @@
   ([depth-parallax-research.md](depth-parallax-research.md) の表)。自動検出 (§1.914) の Ultralytics 系は
   利用者が自分で用意するモデル (BYO) として、`ModelKind` を増やさず外部モデル表で扱った
   ([preset-and-adjustment.md](preset-and-adjustment.md) §7)。**MangaJaNai は mIV が非商用条件のモデルを
-  配布する初めての例になる**ので、過去の「使わない」判断と今回の扱いの違いを利用者が決める (§3)。
+  配布する初めての例になる**。利用者は、本体と別の任意の取得物として mIV の GitHub Releases から配ると決めた (§3.0)。
 
 ---
 
@@ -87,8 +88,19 @@ MangaJaNai の LICENSE (調査時の `main`、commit `d2f8f92dc75303c557ca2d7a50
 受け取った人の条件は残り得る。一方、作者が後から同じ素材を BY-NC でも提供している、と読むこともできる。どちらと扱うかで
 変わるのは主に「継承 (SA)」、つまり**翻案物を共有するときに同じライセンスを付ける義務**で、mIV が無変更のファイルを使う・
 取得させるだけなら影響は小さい。出力の画像が翻案物にあたる場合 (未決、下記) には、利用者がそれを共有するときの条件に関わる。
-**作者への問い合わせで、V1 の ONNX に適用するライセンスを確かめる** (§2.6 の 1 問目)。返事が無いまま進める場合は、
-両方の条件を満たす側 (BY-NC-SA) で案内文を書くのが安全、と本書は整理する (判断は利用者)。
+
+**扱い (R5、利用者決定 2026-11-28): 作者には問い合わせず、両方のライセンスを事実として併記する。** 本書は次のように整理する
+(法的な断定ではない):
+
+- **守る条件**は両方を満たす側に合わせる。無変更のファイルの再配布で求められるのは、どちらでも表示 (3(a))・ライセンス本文か
+  URI・非営利・追加の制限を課さないこと (2(a)(5)(B)) で、中身は同じになる。継承 (BY-NC-SA の 3(b)) は**翻案物を共有するとき**の
+  条件なので、mIV がファイルを変えずに配る限り働かない (§2.4 で mIV はファイルを変えないと決めている)。
+- **表示するライセンス名を BY-NC-SA だけに付け替えない**。適用されるのが BY-NC なら、受け手に継承の条件を足すことになり、
+  2(a)(5)(B) (受け手の権利行使を制限する追加の条件を課さない) に触れ得る。逆に BY-NC だけにすると、V1 の公開時の条件を書き落とす。
+  そこで「作者のリポジトリの現在の LICENSE は CC BY-NC 4.0。V1 (タグ 1.0.0) の時点の LICENSE は CC BY-NC-SA 4.0」と
+  **来歴を書き、どちらかに決めない** (§2.5)。
+- 利用者への案内は、どちらの条件でも外れない書き方にする (非営利に限る・出力の扱いはライセンス本文を確かめる)。
+- 経緯: 当初は作者への問い合わせで決める案だった (R1〜R4)。利用者は、問い合わせが作者の負担になることを理由に、送らないと決めた。
 
 mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の条項以外はほぼ同じ構成):
 
@@ -105,9 +117,11 @@ mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の
 **出力 (アップスケール後の画像) の扱いは、ライセンス本文は直接書いていない。** 拡大した画像が翻案物にあたるのか、
 出力の商用利用がどう扱われるかは本文からは決まらず、mIV が断定しない。利用者への案内は「モデルは非営利の目的に限り
 利用できる。生成した画像の扱いはライセンス本文と作者の案内を確認する」の範囲にとどめる (§2.5)。
-作者の意図を知るには問い合わせが要る (§2.6)。
+作者には問い合わせないので (上記)、この点は決めないまま案内する。
 
 ### 2.2 比べる案
+
+**決定 (R5): (a) を採る。(a2)・(b)・(c) は採らない** (§3.0)。下の表は比較の記録として残す。
 
 依頼された 3 案 (a)(b)(c) に、調査中に見つけた **(a2) 作者の公開物を mIV がその場で取得する案** を加える。
 (a2) と (b) は「作者のアーカイブを取り込む」処理を共有するので、実装上は (b) の上に (a2) を載せる形になる。
@@ -132,147 +146,114 @@ mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の
   (`htdocs/mimageviewer/index.html:15`・`:45`)。
 - 配布先は mikage.to、GitHub Releases、Vector、窓の杜、Microsoft Store ([release-checklist.md](release-checklist.md) Phase 5)。
 - **寄付の受付は、リポジトリ内の製品ページ・README・ダイアログの文言では見つからなかった** (`htdocs/`・`README.md`・
-  `src/ui_dialogs/` を寄付・sponsor 等の語で検索、2026-11-28)。依頼文には「寄付がある」とあるため、どこで何を受けているかを
-  利用者に確かめる (§7 Q1-3)。
+  `src/ui_dialogs/` を寄付・sponsor 等の語で検索、2026-11-28)。
+- 利用者の回答 (2026-11-28): 「ｍIV自体は無料で、費用を取る経路はありません。MS Storeも無料で、サイトへの広告掲載もありません。」
+  あわせて、MIT の mIV の派生版を作る人がいれば、その人がモデルの条件に配慮する、という整理。
 
-照合の観点 (判断は利用者):
+照合の観点 (利用者は上の事実で問題ないと判断した。本書の整理は法的な断定ではない):
 
-1. **mIV の配布が「主として商業上の利益に向けられている」か**: 無料・広告なし・MIT で、モデルは本体と別の任意の取得物。
-   寄付は対価ではないが、寄付の受付の場所・文言 (例: 「支援すると〜できる」のような見返りの有無) によって見え方が変わる。
-   どの案でも、寄付の導線とモデルの取得画面を結び付けない (取得画面に寄付の案内を出さない)。
-2. **Microsoft Store**: Store の掲載物にモデルは入らない (§2.2 の最後の項)。(a2)・(b) では mIV はそもそもモデルを共有しない。
-   Store の掲載が無料であることは利用者に確かめる (§7 Q1-3)。
+1. **mIV の配布が「主として商業上の利益に向けられている」か**: 無料・広告なし・費用を取る経路なし・MIT で、モデルは本体と
+   別の任意の取得物。将来、寄付や有料の経路を設ける場合は、この照合をやり直す (モデルの取得画面に寄付・支援の案内を出さない)。
+2. **Microsoft Store**: Store の掲載物にモデルは入らない (§2.2 の最後の項)。Store の掲載は無料 (利用者の回答)。
+   `src/` に Store 版だけの分岐は見当たらない (`msstore`・`store` の語で検索、2026-11-28) ので、Store 版の mIV も、ほかの追加モデルと
+   同じく GitHub Releases から利用者の操作で取得する見込み (実装担当が確かめる)。
 3. **利用者の利用**: mIV の利用者には業務で使う人もいる。モデルの条件は利用者に及ぶので、同意画面で「非営利の目的に
    限り利用できる」ことを示し、商用で使う場合は作者に確認するよう案内する。mIV は利用目的を確かめる仕組み
    (利用者の申告・制限) を持たない。これはライセンスの条項から導いた結論ではなく、**製品の方針** (利用者を疑う手続きを
-   足さず、条件の案内にとどめる) として決める (§7 Q1-1 と一緒に利用者が確認する)。
+   足さず、条件の案内にとどめる) として決める (§7 Q1-5 で利用者が確認する)。
 
 ### 2.4 形式の変換は「変更」にあたるか
 
 | 変換 | 誰がどこで | 扱いの整理 | 本設計での扱い |
 | --- | --- | --- | --- |
 | `.pth` → ONNX、fp32 → fp16 | 作者が実施済み (`MangaJaNai_V1_ONNX_fp16.7z`) | 作者自身の配布物なので mIV の変更ではない | **作者の ONNX をそのまま使う**。mIV で再変換しない |
-| アーカイブからの取り出し・個別ファイル化 | (a) では mIV、(a2)/(b) では利用者の PC | モデルのファイル自体は変えない (sha256 で同一性を確認できる)。梱包の変更は 2(a)(4) の技術的な変更の範囲と考える | NOTICE / 記録に「元のアーカイブから無変更で取り出した」と書く |
+| アーカイブからの取り出し・個別ファイル化 | 公開担当が mikage 機で (a)。Release 用の資産を作る | モデルのファイル自体は変えない (取り出した各ファイルの sha256 を NOTICE と index に載せる)。梱包の変更は 2(a)(4) の技術的な変更の範囲と考える | NOTICE に「元のアーカイブから無変更で取り出した」と、元のアーカイブ名と sha256 を書く |
 | 入力形の固定・グラフの書き換え・I/O 型の変更・量子化を **ファイルとして配る** | (a) で mIV が行う場合 | 2(a)(4) に入るかは議論があり得る (「技術的に必要」かどうか)。入るとしても変更の旨の表示は残すのが安全 | **初版では行わない**。必要になったら、深度モデルと同じく NOTICE に変更内容を書き、利用者に諮る |
 | ONNX Runtime の最適化・TensorRT エンジンの生成 | 利用者の PC 上 (メモリ内・エンジンキャッシュ) | 利用者の手元での実行のための処理で、共有しない | 既定の動作。キャッシュは利用者の PC から出ない |
 | TensorRT エンジンを事前ビルドして配る | mikage 機で作り高速化パックに入れる場合 | 技術的な変更物の共有。高速化パックは MangaJaNai を使わない人も取得するので、非営利の素材を混ぜることになる | **しない** (§5.5) |
 
-### 2.5 表示・案内の文面案 (日本語 UI、案ごとに共通)
+### 2.5 表示・案内の文面案 (日本語 UI)
 
-同意画面 (取得・取り込みの前に必ず出す。ボタンは「同意して追加」/「キャンセル」):
+同意画面 (取得の前に必ず出す。ボタンは「同意して追加」/「キャンセル」):
 
 > 漫画向けの高画質化モデル MangaJaNai (作者: the-database) を追加します。
 > 大きさ: 約 0.42 GB / 保存先: `<data_dir>\addons\mangajanai\`
-> このモデルは mImageViewer とは別のライセンス **クリエイティブ・コモンズ 表示 - 非営利 4.0 国際 (CC BY-NC 4.0)** で
-> 提供されています。**非営利の目的に限り**利用できます。商用で使う場合や、生成した画像の扱いについては、ライセンス本文と
-> 作者の案内を確認してください。モデルは現状のまま提供され、作者と mImageViewer は保証しません。
-> 入手元: <https://github.com/the-database/MangaJaNai> (リリース 1.0.0)
-> [ライセンス本文を開く] [入手元を開く]
+> このモデルは mImageViewer とは別のライセンスで提供されています。作者のリポジトリの現在のライセンスは
+> **クリエイティブ・コモンズ 表示 - 非営利 4.0 国際 (CC BY-NC 4.0)**、このモデル (V1) の公開時のライセンスは
+> **クリエイティブ・コモンズ 表示 - 非営利 - 継承 4.0 国際 (CC BY-NC-SA 4.0)** です。**非営利の目的に限り**利用できます。
+> 商用で使う場合や、生成した画像の扱いについては、ライセンス本文と作者の案内を確認してください。
+> モデルは現状のまま提供され、作者と mImageViewer は保証しません。
+> 入手元: <https://github.com/the-database/MangaJaNai> (リリース 1.0.0)。mImageViewer が元のファイルを変更せずに再配布しています。
+> [CC BY-NC 4.0 の本文を開く] [CC BY-NC-SA 4.0 の本文を開く] [入手元を開く]
 
-- ライセンス名は、作者の回答で V1 の ONNX に適用される条件が分かるまで確定しない (§2.1)。回答が無いまま進める場合は
-  「CC BY-NC 4.0 (V1 の公開時は CC BY-NC-SA 4.0)」と両方を示し、両方の本文へのリンクを置く案を利用者に諮る。
-- (a) では「入手元」の行に「mImageViewer が元のファイルを変更せずに再配布しています」を足す。
-- (b) では「大きさ」の代わりに「取り込むファイル: MangaJaNai_V1_ONNX_fp16.7z (作者のページから入手)」と入手手順のリンク。
+- ライセンスは §2.1 の扱いのとおり、来歴を併記してどちらかに決めない。本文へのリンクは両方置く。
 - 「漫画向けの高画質化モデル」は UI の呼び方の案。公開文書の規則 ([public-wording-policies.md](public-wording-policies.md)) に
   従い、版固有・実装用語を出さない。モデル名「MangaJaNai」はクレジットとして必要なので出す。
 - 環境設定 → AI のアドオン一覧と、ヘルプのライセンス一覧 (`src/ui_dialogs/about.rs`、深度モデルが前例) に、作者・モデル名・
-  ライセンス名と URI・変更の有無を載せる。`README.md`・`installer/readme.txt`・`readme_portable.txt` の第三者ライセンスの
-  案内は、本体に同梱しないので「任意で追加できるモデル」として 1 行足す (深度モデルと同じ扱い)。
-- NOTICE (案 (a) の配布物。(a2)/(b) では展開先に mIV が書く記録):
+  ライセンスの来歴 (2 つの名前と URI)・変更の有無を載せる。`README.md`・`installer/readme.txt`・`readme_portable.txt` の第三者
+  ライセンスの案内は、本体に同梱しないので「任意で追加できるモデル」として 1 行足す (深度モデルと同じ扱い)。
+- Release の資産 (§3.1) に入れる NOTICE:
 
 ```text
 MangaJaNai V1 (black-and-white manga upscaling models)
 Author: the-database — https://github.com/the-database/MangaJaNai
-Source: release 1.0.0, MangaJaNai_V1_ONNX_fp16.7z
-        (sha256 2c3809d712e3e96d107e2a59802186c284fac49d91a211435c8c896432ba27ab)
-License: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
-         https://creativecommons.org/licenses/by-nc/4.0/legalcode
-         [The line above is provisional; finalize after the author answers
-          which license applies to the V1 ONNX files (see 2.1).]
+Source: release 1.0.0, <archive name>  (sha256 <archive sha256>)
+        [archive chosen after the F1 check, see 4.1]
+License history (the author's repository):
+  - At the 1.0.0 tag (commit 5e9db8e5a26ef9336d6bc6baeebbe3b3ac740963):
+    Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+    (CC BY-NC-SA 4.0) — https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+    -> included as LICENSE-1.0.0
+  - Since commit d373dcf7728a355bd5822d190a33162567bb4b41 (2024-06-12):
+    Creative Commons Attribution-NonCommercial 4.0 International
+    (CC BY-NC 4.0) — https://creativecommons.org/licenses/by-nc/4.0/legalcode
+    -> included as LICENSE
 The ONNX files are extracted from the archive above without modification.
+Their SHA-256 values are listed in mangajanai-model-index.json.
 Provided "as is", without warranties. Use is limited to non-commercial purposes.
-mImageViewer itself is MIT-licensed; this license applies to the model files only.
+mImageViewer itself is MIT-licensed; these licenses apply to the model files only.
 ```
 
-### 2.6 作者への問い合わせ文 (下書き。英語。**送信していない**)
+### 2.6 作者への問い合わせ (送らない)
 
-送り先の候補は README が案内する JaNai の Discord か、GitHub の Issues / Discussions。送るかどうか・どこへ送るかは利用者が決める。
-
-```text
-Subject: Using MangaJaNai V1 models in mImageViewer (free, open-source image viewer)
-
-Hello,
-
-I develop mImageViewer, a free, ad-free, MIT-licensed image viewer for Windows
-(https://mikage.to/mimageviewer/). It already offers optional AI upscaling with
-ONNX Runtime (DirectML / TensorRT). Some users who read manga asked for
-MangaJaNai, and I would like to support it while respecting the CC BY-NC 4.0
-license and your intentions. Could you tell me whether the following is
-acceptable to you?
-
-1. License of the V1 ONNX files. The LICENSE file at the 1.0.0 tag is
-   CC BY-NC-SA 4.0, and it was changed to CC BY-NC 4.0 in June 2024. The
-   ONNX archives (MangaJaNai_V1_ONNX_fp16.7z) were attached to the 1.0.0
-   release later. Which license do you intend to apply to them?
-2. Distribution. Which would you prefer?
-   (a) mImageViewer downloads MangaJaNai_V1_ONNX_fp16.7z directly from your
-       GitHub release (1.0.0) when the user chooses to, verifies its SHA-256,
-       and extracts it locally; or
-   (b) we re-host the unmodified ONNX files (split into separate files, with
-       the CC BY-NC 4.0 text and a notice crediting you) on mImageViewer's own
-       GitHub Releases.
-   The models would never be included in the app installer, the portable zip,
-   or the Microsoft Store package (the app is listed there for free).
-3. Local conversion. The first version would run the models with ONNX
-   Runtime (DirectML), which may optimize the graph in memory. Later we may
-   also support NVIDIA TensorRT, which would build engine files that stay
-   on the user's PC. We would not redistribute converted files. Is that
-   fine?
-4. Output images. How do you intend the license terms (non-commercial, and
-   share-alike if it applies) to apply to images upscaled with MangaJaNai?
-   We would like to describe this to users correctly rather than guess.
-5. Credit. Is there a preferred way to credit you and the models (name,
-   link, wording)?
-6. Usage. mImageViewer has no paid features. [If the developer accepts
-   donations, describe exactly where and how here.] Please let me know if
-   anything about this setup conflicts with the license as you intend it.
-
-The app would pick the variant from the source image height (1200p-2048p).
-The models would be described as intended for black-and-white manga, but a
-user who selects them explicitly could also apply them to color pages. We do
-not plan to use IllustrationJaNai at this point.
-
-Thank you for publishing these models.
-Mikage Sawatari (mImageViewer)
-```
-
-- 6. の角括弧は、寄付の実態 (§7 Q1-3) を確かめてから書き換える。事実と違う記述のまま送らない。
-- 2. の (a) は本書の (a2)、(b) は本書の (a) にあたる (作者向けに並べ替えた)。
-- 送ったら、送信日・経路・返事の要点を本書と §1.925 に記録し、返事の原文は利用者の手元に保存する。
+利用者の決定 (2026-11-28): 作者には問い合わせない (相手の負担になるため)。ライセンスは §2.1 のとおり来歴を併記し、出力の扱いは
+決めないまま「ライセンス本文と作者の案内を確認する」と案内する。R1〜R4 で用意した英語の下書きは、本書の commit `85401ee62` の
+§2.6 に残っている (送っていない)。作者が後で mIV での配布について意見を出した場合は、その内容に従って見直す。
 
 ---
 
-## 3. 配布方式の推奨 (利用者が決める)
+## 3. 配布方式
 
-**推奨: (b) の取り込み処理を作り、その上に (a2) の「作者の配布先から取得」を載せる。(c) の問い合わせは並行して送る
-(返事を待たずに設計・評価を進め、返事で方針が変わる部分だけ止める)。(a) の再配布は、作者が希望した場合だけにする。**
+### 3.0 利用者の決定 (2026-11-28)
 
-理由:
+- **配布は mIV の GitHub Releases に置く (案 (a))。ほかの追加モデル (深度・説明文・文字起こし) と同じ形にする。**
+  利用者の理由: 作者の配布先からの取得 (a2) は途中で壊れる可能性がある。ライセンス上問題ない形にできるなら、既存の拡張パックと
+  揃えたい。
+- ライセンスの表記は来歴の併記 (§2.1・§2.5)。作者には問い合わせない (§2.6)。
+- 非営利の照合の事実: mIV は無料で費用を取る経路は無く、Store も無料、サイトに広告は無い (§2.3、利用者の回答)。
+- TensorRT を選んでいる利用者でも、このモデルだけ DirectML で動く仕様でよい (§5.5)。
+- (a2) と (b) は採らない。初版のアプリには、7z の展開・作者の URL からの取得・ファイルからの取り込みを入れない
+  (展開は公開担当の作業の側で行う、§3.1)。
 
-1. mIV が非営利の素材の再配布者にならないので、mIV の配布物・GitHub Releases・Store と非営利条件の照合 (§2.3) を
-   一番小さくできる。過去に CC BY-NC のモデルを「使わない」とした判断 (§1.2) とも、「mIV からは配らない」という点で両立する。
-2. 作者の配布物をそのまま使い、sha256 で同一性を確かめるので、変更の表示の問題 (§2.4) が生じない。
-3. (b) と (a2) は「既知のアーカイブを検証して展開する」部分が同じなので、両方を作っても状態は増えない (取得元が
-   「作者の URL」か「利用者が選んだファイル」かの違いだけ)。作者の配布先が消えた・差し替わった場合も (b) が残る。
-4. 費用: 約 0.42 GB を一括で取得する (2 倍だけを選んで取得できない)。初回の取得時間が (a) より長くなる。
+本書の整理 (法的な断定ではない): 無変更のファイルの再配布で mIV が負うのは、表示 (3(a)) と非営利 (1(i)) と追加の制限を
+課さないこと (2(a)(5)(B)) で、これは BY-NC・BY-NC-SA のどちらでも同じ (§2.1)。mIV は再配布者になるので、§2.5 の表示を
+Release の資産・同意画面・ライセンス一覧のすべてに揃える。
 
-(a) を選ぶ場合の追加作業: 再配布物 (14 個の ONNX と LICENSE・NOTICE) の作成スクリプト、`mangajanai-model-v1` の公開、
-[release-checklist.md](release-checklist.md) への公開手順の追加、`AddonKind` の index 検証 (ライセンス文字列 `CC-BY-NC-4.0`)。
-(a) なら 2 倍だけ・4 倍だけの分割取得ができる。
+### 3.1 Release の資産と公開作業
 
-(c) の問い合わせに返事が無い場合: (a2)/(b) は CC BY-NC 4.0 の条件の範囲で進められる、と本書は整理する
-(断定ではない。利用者の判断)。(a) は返事が無いまま進めることもライセンス上は想定され得るが、mIV が再配布者になるので、
-本書は推奨しない。
+- タグ `mangajanai-model-v1` (名前は仮)。深度の `depth-model-v1` と同じく本体と独立した Release で、**latest にしない**
+  (prerelease)。一度公開した資産は上書き・削除しない (差し替えは新しいタグ)。
+- 資産: 14 個の ONNX (元のアーカイブの中のファイルを無変更で)・`mangajanai-model-index.json`・`LICENSE` (作者の現在の LICENSE、
+  BY-NC 4.0)・`LICENSE-1.0.0` (作者のタグ時点の LICENSE、BY-NC-SA 4.0)・`NOTICE`。2 つの LICENSE は作者のリポジトリの該当
+  commit のファイルをそのまま使い、作成の道具がその sha256 を確かめる。
+- **1 つのパックにまとめる** (2 倍だけ・4 倍だけの分割はしない)。分けると「2 倍だけ導入済み」などの組み合わせが導入状態・削除予約・
+  走査・メニューに増える (§8)。費用は、片方しか使わない人も約 0.42 GB を取得すること。
+- 作成の道具: 深度の `tools/depth_model/build_depth_addon.py` と同じ形で、`tools/mangajanai_model/` に作る (実装担当)。入力は作者の
+  アーカイブ 1 つ (大きさと sha256 を固定値と照合) と 2 つの LICENSE。アーカイブの中の項目名を固定の 14 個と照合し、区切り・`..`・
+  絶対パス・リンクを含む項目や、余分・不足があれば失敗にする。出力は上の資産一式。道具の単体テストは小さな偽のアーカイブで行う。
+- 公開の手順は [release-checklist.md](release-checklist.md) の「3D 写真の追加モデルの公開」と同じ形の節を足す (作成 → 道具のテスト →
+  公開担当が Release を作る → 公開後に取得した各ファイルの bytes / sha256 を index と照合)。公開は利用者の了承を得て公開担当が行う。
+- 公開の前提: §4 の実ファイルの確認と §9 の評価で採用が決まっていること。
 
 ---
 
@@ -282,7 +263,7 @@ Mikage Sawatari (mImageViewer)
 
 | # | 項目 | 設計への影響 |
 | --- | --- | --- |
-| F1 | アーカイブの中身: ファイル名・個数 (14 個の想定)・各ファイルの大きさと sha256・ONNX 以外のファイル (ライセンス・説明)。同じリリースの `MangaJaNai_V1_ONNX.7z` (10 bytes 違い) との違い | 取り込みの照合表 (§5.2)。中に別の条件の文書があれば §2 を見直す。どちらのアーカイブを対象にするか |
+| F1 | アーカイブの中身: ファイル名・個数 (14 個の想定)・各ファイルの大きさと sha256・ONNX 以外のファイル (ライセンス・説明)。同じリリースの `MangaJaNai_V1_ONNX.7z` (10 bytes 違い) との違い | Release の資産と作成の道具の固定の 14 個の名前 (§3.1)、アプリの対応表 (§5.2)。中に別の条件の文書があれば §2 を見直す。どちらのアーカイブを元にするか |
 | F2 | 入力・出力の要素型 (fp16 か fp32 か) | **fp16 の入出力なら推論経路の変更が要る** (§5.3)。今の経路は f32 だけ (`upscale.rs:944`、TRT worker も f32 の byte 数を検査、`trt_worker_runtime.rs:233`) |
 | F3 | 入力・出力のチャンネル数 (3 か 1 か)・色の並び (RGB / BGR)・値の範囲 (0〜1 か) | 1 チャンネルなら入力の作り方と出力の展開を変える (今は 3ch 固定、`upscale.rs:410`・`:833`) |
 | F4 | 形が動的か固定か (高さ・幅の記号的な次元)、バッチ次元 | 固定ならタイルの大きさがそれに縛られる。動的ならタイルの大きさを計測で決める |
@@ -300,6 +281,7 @@ Mikage Sawatari (mImageViewer)
 4. 形の読み取りは、展開先とは別の場所に置いたスクリプトを `python -I <script> <展開先>` で実行し、`onnx` パッケージで
    入出力の名前・型・形・opset・演算の種類だけを書き出す。推論は実行しない (実行試験は §9 の評価で別に了承をもらう)。
 5. 結果を本書 §4.3 に記録し、F2・F3 の結果で §5.3 の分岐を確定する。
+6. 取得したアーカイブは、採用が決まれば §3.1 の Release の資産の元として使う (作業フォルダに残す。リポジトリには入れない)。
 
 ### 4.3 結果
 
@@ -346,35 +328,35 @@ Mikage Sawatari (mImageViewer)
 - 旧版の mIV がこの値を読んだ場合: `from_str` が知らない値は「アップスケールなし」・表示は「不明」になり、値自体は保持される
   (`adjustment.rs:679`、`:404`。Codex R1 で確認)。設定 DB の形は変えないので移行処理は要らない (保存する値の種類が増えるだけ)。
 
-### 5.2 取得・取り込み・検証 (案 (b) + (a2))
+### 5.2 取得・検証 (案 (a)、R5 で改訂)
 
 - 置き場所: `<data_dir>/addons/mangajanai/` (既存のアドオンと同じ規則。ポータブルはその data_dir の下)。
-- 既存の `src/addon.rs` の**配置の部分** (staging → rename → `INSTALL_OK` → `active.json` の差し替え、取り消し、走査) を再利用する。
-  取得元だけが違う:
-  - (a2) 作者の URL (mIV に固定で持つ。debug ビルドでは既存の `MIV_*_MODEL_BASE_URL` と同じく差し替え可能にする)
-    から 1 ファイルを取得し、大きさと sha256 を照合。
-  - (b) 利用者が選んだファイル (ファイル選択ダイアログ) の大きさと sha256 を照合。
-  - その後は共通: staging へ展開 → **mIV に固定で持つ照合表** (F1 で作る。ファイル名・大きさ・sha256 の 14 行) と照合 →
-    NOTICE (§2.5 の記録) を mIV が書く → 配置。
-- **展開の制約** (Codex R1 の P2): アーカイブ内の名前が照合表の名前と一致するものだけを展開し、ディレクトリの区切り・`..`・
-  絶対パス・リンクを含む項目は拒否する。展開量は照合表の合計を上限にし、超えたら止める。照合表に無い項目・足りない項目が
-  あれば失敗にする (余分を黙って捨てて成功にしない)。7z の展開は `sevenz-rust2` (`Cargo.toml:457`、既に依存にある)。
-- **信頼の起点と走査の保証**: 既存の `ModelIndex` は GitHub Releases の index を取得して従う形なので、(a2)/(b) では index を
-  取得せず、照合表をコードに持つ。**公開する (Valid にする) のは、照合表の 14 ファイルすべてと全ハッシュが一致したパックだけ**。
-  走査でも既存アドオンと同じく worker 上で全ファイルを再ハッシュする (`addon.rs:1080` 付近と同じ保証)。保証を弱める
+- **既存の `src/addon.rs` の共通の取得をそのまま使う** (index の取得 → 種類ごとの index の検証 → ファイルごとの取得と `.partial` からの
+  再開 → bytes / sha256 の照合 → staging → rename → `INSTALL_OK` → `active.json`、取り消し、走査)。`AddonKind` に MangaJaNai を足し、
+  `index_name()` / `default_base_url()` / 環境変数での差し替え (`MIV_*_MODEL_BASE_URL`、`addon.rs:558` 付近) を既存の 3 種と揃える。
+  R4 までの (a2)/(b) にあった 7z の展開・作者の URL・ファイルからの取り込みは、アプリから無くなる (展開は §3.1 の作成の道具が行う)。
+- **index の検証** (深度の `depth_addon::validate_index`、`depth_addon.rs:15` と同じ形): schema、model_id、ファイルの個数 (14 + `LICENSE` +
+  `LICENSE-1.0.0` + `NOTICE`)、名前の重複と予約名、bytes の上限、各ファイルの license の文字列 (固定の値と完全一致。値は実装で決める。
+  SPDX の `OR` のような「どちらかを選べる」と読める書き方にしない)。
+- **信頼の起点**: 既存のアドオンと同じく、mIV の Release の index の bytes / sha256 に従う。**どの ONNX ファイルがどの倍率・高さか
+  (ファイル名 → 具体モデル) の対応表はコードに持つ** (F1 で決まる 14 個の名前)。index の ONNX の名前の集合が対応表と一致しなければ
+  index の検証で失敗にする。
+- **走査の保証**: 既存アドオンと同じく worker 上で全ファイルを再ハッシュする (`addon.rs:1080` 付近と同じ保証)。保証を弱める
   (大きさと `INSTALL_OK` だけにする) 場合は、走査の費用を計測してから設計判断として本書に記録する (実装担当の裁量にしない)。
   `AddonStatus::Valid` は 1 つのモデルのパスしか持たず、走査は index の最初の Model を返す (`addon.rs:677`・`:1094`) ので、
-  **照合表の行 → 具体モデル → パス**の対応表を返す形を足す。
+  **対応表の行 → 具体モデル → パス**を返す形を足す (14 個すべてが一致したときだけ Valid)。
+- **削除は既存と違う**: 既存の削除はその場で消す (`addon.rs:1131` の `remove_for_kind`)。MangaJaNai は §5.6 の「次回起動時に削除」の
+  予約にする (削除予約の印と起動時の削除を足す)。
 - UI スレッドは走査の結果を App に持たせたもの (導入状態と対応表) だけを読み、ファイル I/O・ハッシュ・`model_path` の
   存在確認をしない (今の UI スレッドの `model_path` 呼び出し `app.rs:87853`・`:87890`・`:94537`・`:94570` は §5.1 の解決関数が
   置き換える)。
 - 同意画面は §2.5。既存のアドオンは「ダウンロード / 今はしない」だけで明示の同意の段が無い (`ui_dialogs/depth_addon.rs:481`) が、
   非営利の条件を読んだうえで進めるため、**ボタンを「同意して追加」にし、ライセンス本文へのリンクを同じ画面に置く**
   (チェック欄は足さない。ボタン 1 つで同意と開始を兼ねる)。
-- 取得・取り込み中の表示は**既存アドオンと同じく非モーダル**の進捗 (深度アドオンの Running は非モーダル、
+- 取得中の表示は**既存アドオンと同じく非モーダル**の進捗 (深度アドオンの Running は非モーダル、
   `ui_dialogs/depth_addon.rs:105`。R1 の記述「モーダル」は誤りだった)。取得中は導入状態が「未導入」のままなので、その間に
   MangaJaNai を選んでも §5.6 の未導入の扱いになるだけで、新しい組み合わせは生じない。導入状態は配置の完了の 1 点で変わる。
-- 導入済みのとき「追加」は出さない (初版は照合表が 1 つなので更新は無い。壊れていれば走査で Valid にならず未導入に戻る)。
+- 導入済みのとき「追加」は出さない (初版は Release が 1 つなので更新は無い。壊れていれば走査で Valid にならず未導入に戻る)。
 
 ### 5.3 推論経路
 
@@ -537,13 +519,14 @@ Mikage Sawatari (mImageViewer)
 | `src/ai/model_manager.rs` | MangaJaNai のパスを導入状態の対応表から返す (UI スレッドではファイルを見ない) |
 | `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力・1 チャンネルの分岐 (F2・F3 の結果しだい)。入力の型をセッションと一緒に持つ |
 | `src/ai/tensorrt_builder.rs`、`src/ai/trt_worker_runtime.rs` | MangaJaNai の明示の拒否 (§5.5) |
-| `src/addon.rs`、新しい `src/mangajanai_addon.rs`、`src/ui_dialogs/` の新しいダイアログ | 取得・取り込み・展開の制約・照合・削除予約と起動時の削除、同意画面、環境設定の一覧 |
+| `src/addon.rs`、新しい `src/mangajanai_addon.rs`、`src/ui_dialogs/` の新しいダイアログ | `AddonKind` の追加・index の検証・ファイル名の対応表・削除予約と起動時の削除、同意画面、環境設定の一覧 |
+| 新しい `tools/mangajanai_model/`、`docs/release-checklist.md` | Release の資産の作成の道具とそのテスト、公開の手順 (§3.1) |
 | `src/ui_adjustment_panel.rs`、`src/ui_fullscreen.rs`、`src/app/gamepad_input.rs`、`src/keymap.rs` | 選択の受付の共通化・循環・未導入の注記・直接選択の `KeyAction` |
 | `src/remote_ipc/ui.rs`、`src/remote_ipc/mod.rs`、`src/remote_ipc/container.rs` | 一覧の `selectable`・保存の受付の規則・キャッシュの世代 |
 | `src/previous_run_diagnostics/`、`src/app/diagnostic_checkpoint.rs` | 診断の列挙・選択の型 |
 | `src/ui_dialogs/about.rs`、`README.md`、`installer/readme*.txt` | ライセンス一覧・第三者の案内 (§2.5) |
 | `src/bin/bench_ai.rs`、`tests/` | 計測・テスト |
-| `htdocs/mimageviewer/manual/`、`index.html`、`privacy.html` | 機能の説明・**通信の記述** (作者の配布先から取得する通信が増える (a2)。privacy の「ネットワーク通信」と製品ページの「安心して使えます」を必ず見直す) |
+| `htdocs/mimageviewer/manual/`、`index.html`、`privacy.html` | 機能の説明・**通信の記述** (GitHub Releases から追加モデルを取得する通信に MangaJaNai が加わる。privacy の「ネットワーク通信」「端末内に保存されるデータ」と製品ページの「安心して使えます」を必ず見直す) |
 | `docs/preset-and-adjustment.md` §2・§4・§7、`docs/display-pipeline.md` | 設計文書の同時更新 (キャッシュ無効化の早見表に「導入状態の変化」の行を足す) |
 
 ---
@@ -586,11 +569,9 @@ Mikage Sawatari (mImageViewer)
 
 | # | 決めること | 選択肢 (推奨を先頭) | 費用・影響 |
 | --- | --- | --- | --- |
-| Q1-1 | 配布方式 | **(b)+(a2) 作者の配布物を取得・取り込み** / (a) mIV の Releases で再配布 / (b) だけ (取り込みのみ) | (b)+(a2): mIV は再配布しない、一括 0.42 GB。(a): 公開作業が増え mIV が再配布者になる、分割取得できる。(b) だけ: 利用者の手間が多い |
-| Q1-2 | 作者への問い合わせ | **送る (返事を待たずに評価を進める)** / 送らない / 返事が来るまで止める | 送る: 出力の扱い・好みの配布方式が分かる。返事が無いこともある。止める: 時期が読めない |
-| Q1-4 | 作者の返事が無いときのライセンス表記 | **「CC BY-NC 4.0 (V1 の公開時は CC BY-NC-SA 4.0)」と両方を示し、両方の条件を満たす案内にする** / BY-NC 4.0 だけを示す / 返事が来るまで公開しない | V1 のタグの LICENSE は BY-NC-SA 4.0、2024-06 に BY-NC 4.0 へ変更、ONNX は変更後に添付 (§1.1・§2.1)。利用者向けの違いは主に継承 (SA) |
-| Q1-3 | 寄付・Store の事実 | 寄付をどこで何を受けているか (受けていないか)、Store の掲載が無料か | 問い合わせ文 5. と §2.3 の照合を事実に合わせるために必要 |
-| Q2 | 実ファイルの確認 | **了承する (アーカイブ 1 つを G: の作業フォルダに取得し、形だけ読む)** / 今はしない | §4。これをしないと F2・F3 が決まらず、実装の指示を出せない |
+| 決定 | 配布方式・問い合わせ・表記・非営利の事実・TensorRT の扱い (2026-11-28) | (a) mIV の GitHub Releases、問い合わせは送らない、ライセンスは来歴を併記、無料で費用を取る経路なし・Store 無料・広告なし、TensorRT を選んでいてもこのモデルだけ DirectML | §3.0 |
+| Q1-5 | 利用目的を確かめない方針 | **同意画面で非営利の条件を案内するだけにし、申告や制限の仕組みは作らない** / 利用目的の申告を求める | §2.3 の 3.。ライセンスから導いた結論ではなく製品の方針 |
+| Q2 | 実ファイルの確認 | **了承する (アーカイブ 1 つを G: の作業フォルダに取得し、形だけ読む)** / 今はしない | §4。これをしないと F1〜F3 が決まらず、実装の指示も Release の資産の作成もできない |
 | Q3-1 | 初版の選び方 | **S2 (倍率は手動、高さは自動)** / S1 / S4 も初版に入れる | §6 |
 | Q3-2 | 初版の範囲 | **DirectML だけ・白黒の 2 倍と 4 倍・IllustrationJaNai なし** / TensorRT も初版に入れる | TensorRT を入れると、エンジン作成の待ちと worker の通信の変更が加わる (§5.5) |
 | Q3-4 | 削除の扱い | **次回起動時に削除 (ディスクの空きは再起動まで戻らない)** / その場で削除 | その場で削除するには、実行中の推論・別の処理のロードとの順序の設計が要る (§5.6) |
@@ -604,7 +585,7 @@ CLAUDE.md の 2 つの方針で検討した結果。
 
 | 手 | 採否 | 理由 |
 | --- | --- | --- |
-| 取得・取り込みをモーダルにする | **不採用 (R2)** | 既存のアドオンは非モーダル。導入状態は配置の完了の 1 点でしか変わらず、取得中は「未導入」として扱うだけなので、モーダルにしなくても組み合わせは増えない (§5.2) |
+| 取得をモーダルにする | **不採用 (R2)** | 既存のアドオンは非モーダル。導入状態は配置の完了の 1 点でしか変わらず、取得中は「未導入」として扱うだけなので、モーダルにしなくても組み合わせは増えない (§5.2) |
 | 導入後に自動で MangaJaNai を選ばない | **採用** | 「導入完了」と「表示中のページの AI」の組み合わせを作らない。深度の「自動で 3D に入らない」と同じ |
 | 高さの帯を保存せず、入力の高さから毎回導く | **採用** | ページごとの選択状態・移行処理が要らない。解決は 1 か所 |
 | 倍率を自動にしない (S3 不採用) | **採用** | 表示の大きさの変化とモデルの切り替えの組み合わせを作らない |
@@ -615,12 +596,13 @@ CLAUDE.md の 2 つの方針で検討した結果。
 | 確認中の要求は実行しない (保留の待ち行列を作らない) (R2) | **採用** | 鍵に確認中が入るので、走査の完了で自然に計算し直される。保留から再開する状態機械が要らない |
 | 削除予約の後の再追加は予約の解除だけ (R2) | **採用** | 起動中はファイルを消さないので、置き換えの配置と実行中のロードの競合を作らない |
 | 導入後に最初の選択を自動で完了させない (R2) | **採用** | 適用先を覚えておく保留の状態を作らない。もう一度選んでもらう |
+| 既存の拡張パックと同じ取得の経路にする (R5) | **採用** | 7z の展開・作者の URL・ファイルからの取り込みの 3 つの入口をアプリに作らない。取得・再開・検証・走査は既存の 3 種と同じ仕組みに乗る (§5.2) |
+| 2 倍と 4 倍を 1 つのパックにする (R5) | **採用** | 「片方だけ導入済み」の組み合わせを導入状態・削除予約・走査・メニューに作らない。費用は片方しか使わない人も約 0.42 GB を取得すること (§3.1) |
 | リモートからは導入させない | **採用** | 同意画面を PC 側だけに置く。リモート接続中は PC がモーダルで止まっている前提 ([web-remote-ai-plan.md](web-remote-ai-plan.md) §1.1) も崩さない |
 | 未導入のとき別モデルへ自動で切り替える | **不採用** | 選んだものと違うものが動く。注記を出して実行しない方が状態が単純 |
 
-まれな失敗は割り切り (ログ + 通知 [+ やり直しの入口])。取得の失敗・ディスクフル・展開の失敗・sha256 の不一致は、ログと通知を出し、
-staging を捨てて「もう一度追加してください」とする。自動の再試行・途中からの再開の新設・失敗の種類分けは足さない
-(既存の `.partial` の再開は (a) の経路でだけそのまま使う)。起動時の削除 (§5.6) が失敗した場合は、ログと通知を出し、削除予約を残して次の起動で再び試みる (それ以上の回復処理は足さない)。保存済みの設定 (MangaJaNai を選んだプリセット等) は、失敗を理由に消さない。
+まれな失敗は割り切り (ログ + 通知 [+ やり直しの入口])。取得の失敗・ディスクフル・sha256 の不一致は、既存のアドオンと同じくログと通知を出し、
+「もう一度追加してください」とする。自動の再試行・失敗の種類分けは足さない (既存の `.partial` からの再開はそのまま使う)。起動時の削除 (§5.6) が失敗した場合は、ログと通知を出し、削除予約を残して次の起動で再び試みる (それ以上の回復処理は足さない)。保存済みの設定 (MangaJaNai を選んだプリセット等) は、失敗を理由に消さない。
 
 ---
 
@@ -642,9 +624,11 @@ staging を捨てて「もう一度追加してください」とする。自動
 - 解決関数の単体テスト: 高さの帯の境界 (§6.3)、未導入・削除予約、低負荷モード、選択の文字列の往復、`maybe_start_final_ai` と
   `select_final_ai_models` が同じ結果を返すこと、各経路で解決に渡す高さがタイル分割前の入力キャンバスの高さと一致すること (PDF は ±10% の範囲で描き直さない場合を含み、
   厳密な原寸との一致は求めない)。
-- 取り込みのテスト: 正しいアーカイブ・大きさ違い・sha256 違い・中身の不足と余分・パスの区切りや `..`・リンク・展開量の超過・
-  取り消し・削除予約と起動時の削除・削除予約の後の走査。
-  実際のアーカイブはテストに入れない (0.42 GB・ライセンス)。小さな偽のアーカイブと照合表の差し替えで行う。
+- 取得のテスト (既存の `addon.rs` のテストと同じ形): index の検証 (個数・名前の集合が対応表と一致・予約名・license の文字列・bytes の上限)、
+  大きさ違い・sha256 違い・取り消しと再開・削除予約と起動時の削除・削除予約の後の走査。実際のモデルはテストに入れない
+  (0.42 GB・ライセンス)。小さな偽のファイルと対応表の差し替えで行う。
+- 作成の道具のテスト (§3.1): 正しいアーカイブ・大きさ違い・sha256 違い・中身の不足と余分・パスの区切りや `..`・リンク・
+  2 つの LICENSE の sha256 違い。出力の index の bytes / sha256 が資産の実体と一致すること。
 - 推論の分岐 (F2・F3 で必要になった場合): fp16 の入出力の変換と、1 チャンネル出力の展開の単体テスト。
 - 失効: 導入・削除予約の前後で final AI の鍵 (`color_ai_hash`)・保持の LRU の鍵・実体化の指紋・リモートの世代が変わり、
   別の viewer context に残った古い結果が新しい要求に使われないこと (状態遷移のテスト。sibling context の不変も確かめる)。
@@ -659,7 +643,9 @@ staging を捨てて「もう一度追加してください」とする。自動
   ボタンが見える)。
 - 公開文書: マニュアル・製品ページ・privacy の通信とデータの記述・ライセンス一覧の更新、`check_site_cards.py`・
   `check_ui_glyphs.py`。
-- 利用者の実機確認: 導入 (作者の配布先から / ファイルから)、2 倍・4 倍の表示、高さの違うページ、カラーのページ、削除、
+- 利用者の実機確認: 導入、2 倍・4 倍の表示 (公開前は、深度の `scripts/install-local-depth-addon.ps1` と同じ形の道具で、作成の道具の出力を
+  試験用の data_dir に配置して確かめる。`MIV_*_MODEL_BASE_URL` の差し替えは `debug_assertions` のときだけ効き (`addon.rs:562`)、
+  `dev-runtime` は release を継ぐので使えない)、高さの違うページ、カラーのページ、削除、
   未導入の注記、リモートの一覧。
 
 ---
