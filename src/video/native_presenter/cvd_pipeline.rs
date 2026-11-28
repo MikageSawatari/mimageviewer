@@ -15,7 +15,7 @@ struct Constants {
 #[cfg(test)]
 mod gpu_tests {
     use super::*;
-    use crate::cvd_sim::{CvdSimKind, simulate_srgb8, transform};
+    use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -83,11 +83,12 @@ mod gpu_tests {
     }
 
     #[test]
-    fn native_cvd_hlsl_matches_cpu_all_models_severities_and_alpha_forms() {
+    fn native_cvd_hlsl_matches_opaque_cpu_all_models_severities_and_ignored_alpha() {
         let (device, context) = device();
-        // Includes both tritan half-planes, boundary grey, alpha-zero additive
-        // colors and RGB > alpha. Unpremultiplied values must not be clipped.
-        let pixels: [[u8; 4]; 16] = [
+        // Video is opaque (DXGI_ALPHA_MODE_IGNORE), including alpha-zero RGB
+        // and RGB > alpha. Identical RGB with different alpha must match.
+        // Also cover both tritan half-planes and boundary grey.
+        let pixels: [[u8; 4]; 20] = [
             [0, 0, 0, 255],
             [255, 255, 255, 255],
             [91, 91, 91, 255],
@@ -104,6 +105,10 @@ mod gpu_tests {
             [0, 122, 255, 0],
             [0, 0, 0, 0],
             [255, 255, 255, 1],
+            [200, 40, 12, 255],
+            [200, 40, 12, 64],
+            [200, 40, 12, 1],
+            [200, 40, 12, 0],
         ];
         let width = pixels.len() as u32;
         let bgra: Vec<u8> = pixels
@@ -146,8 +151,9 @@ mod gpu_tests {
                     result
                 };
                 for (index, (pixel, actual)) in pixels.iter().zip(actual).enumerate() {
-                    let expected = simulate_srgb8(*pixel, transform);
-                    assert_eq!(actual[3], expected[3]);
+                    let expected =
+                        simulate_background_srgb8([pixel[0], pixel[1], pixel[2]], transform);
+                    assert_eq!(actual[3], 255, "video output alpha is always opaque");
                     for channel in 0..3 {
                         assert!(
                             actual[channel].abs_diff(expected[channel]) <= 1,

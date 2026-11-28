@@ -10445,13 +10445,14 @@ fn draw_cvd_sim_controls(
     ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
     ui.checkbox(cvd_sim_enabled, "有効にする");
     let before_kind = *cvd_sim_kind;
-    egui::ComboBox::from_id_salt("cvd_sim_kind")
+    let kind_response = egui::ComboBox::from_id_salt("cvd_sim_kind")
         .selected_text(cvd_sim_kind.label())
         .show_ui(ui, |ui| {
             for kind in crate::cvd_sim::CvdSimKind::ALL {
                 ui.selectable_value(cvd_sim_kind, kind, kind.label());
             }
         });
+    crate::ui_helpers::set_accessibility_label(&kind_response.response, "色覚シミュレーションの型");
     let mut settings_changed = before_kind != *cvd_sim_kind;
     let severity = ui.add_enabled(
         *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
@@ -18066,26 +18067,23 @@ mod cvd_sim_ui_tests {
         harness.get_by_label("有効にする").click();
         harness.run_steps(3);
         assert!(harness.state().cvd_sim.enabled);
-        // The filter tab also has a Creative LUT combobox. Select the CVD one by its value.
+        // The accessible name distinguishes this control from the Creative LUT selector.
         harness
-            .get_all_by_role(egui::accesskit::Role::ComboBox)
-            .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
-            .expect("CVD type combobox")
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
             .scroll_to_me();
         harness.run_steps(4);
         assert!(
             bounds.contains_rect(
                 harness
-                    .get_all_by_role(egui::accesskit::Role::ComboBox)
-                    .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
-                    .expect("CVD type combobox")
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "色覚シミュレーションの型"
+                    )
                     .rect()
             )
         );
         harness
-            .get_all_by_role(egui::accesskit::Role::ComboBox)
-            .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
-            .expect("CVD type combobox")
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
             .click();
         harness.run_steps(2);
         harness.get_by_label("3 型").click();
@@ -18133,15 +18131,11 @@ mod cvd_sim_ui_tests {
             "slider was not adjusted: {severity}"
         );
         harness
-            .get_all_by_role(egui::accesskit::Role::ComboBox)
-            .find(|node| node.accesskit_node().value().as_deref() == Some("3 型"))
-            .expect("CVD type combobox")
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
             .scroll_to_me();
         harness.run_steps(3);
         harness
-            .get_all_by_role(egui::accesskit::Role::ComboBox)
-            .find(|node| node.accesskit_node().value().as_deref() == Some("3 型"))
-            .expect("CVD type combobox")
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
             .click();
         harness.run_steps(2);
         harness.get_by_label("1 色覚").click();
@@ -18201,6 +18195,17 @@ mod cvd_sim_ui_tests {
                     (true, crate::cvd_sim::CvdSimKind::Deutan, 100u8),
                 );
             harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "色覚シミュレーションの型"
+                    )
+                    .accesskit_node()
+                    .value()
+                    .as_deref(),
+                Some("2 型"),
+            );
             harness.snapshot("cvd_sim_controls_dark");
         }
     }

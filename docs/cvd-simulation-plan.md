@@ -359,6 +359,7 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
 
 - 動画の swap chain はすべて `DXGI_FORMAT_B8G8R8A8_UNORM` (非 sRGB、10 bit・FP16・HDR の swap chain は無い)。
   back buffer の usage は `DXGI_USAGE_RENDER_TARGET_OUTPUT` だけで、読み出せない。
+- 映像の swap chain は `DXGI_ALPHA_MODE_IGNORE` なので、変換は不透明 RGB として扱い、alpha での割り戻し・掛け戻しはせず出力 alpha を 1 にする (egui overlay / Painter の premultiplied 式とは別)。
 - 映像の back buffer へ書く処理は、すべて `copy_frame_into_backbuffer` (`render_core.rs`) に集まっている。
   `present()` の呼び出し (再生・停止中の再提示・寸法変更の後・表示の再開・grade / ズーム / パノラマ / 背景色の変更) も
   すべてここを通る。
@@ -604,7 +605,7 @@ V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビ
 
 ## 10. 実装記録 (2026-11-28)
 
-**実装担当の内部確認。実装の独立レビュー・コンパイル・テスト・実機確認は未実施。**
+**実装担当の内部確認の記録。設計担当による後続のコンパイル・テスト結果と再修正は §10.6 を参照。独立レビュー・実機確認は未実施。**
 利用者の明示指示により cargo の build/test/check/clippy、commit、製品の起動は行っていない。
 確認用バイナリ、GPU の実行、snapshot PNG の生成・目視、性能の実測は設計担当へ引き継ぐ。
 
@@ -654,7 +655,7 @@ V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビ
   背景の元色を保持し、ズームの枠外へは元色を渡す。overlay は vendor の共用 pass を使う。
   停止中の可視フレームも再提示し、拡縮の準備の signature と失効には CVD を入れない。
 - native overlay batch の closure には変換の値を先に取り出して渡し、state の不変借用と可変借用を重ねない。
-  HLSL の復号前 clamp を除き、CPU / WGSL と同じ位置 (行列変換後) でだけ clamp する。
+  HLSL の復号前 clamp を除き、行列変換後にだけ clamp する。映像は不透明、egui は premultiplied として扱う (§10.6)。
 
 失敗時はログを残してそのフレームを従来経路で描き、本体へ通知して共通状態を OFF にする。
 native は output 所有の失敗診断 1 件を小さな mailbox に置き、既存の全プレイヤー polling で消費する。
@@ -678,7 +679,7 @@ callback は Context と renderer のロック外で呼ぶ。OFF の解放を枚
 画像 texture の VRAM 予算・cache key には含めない。
 4K 1 窓 / F12 の 2 窓 / 4K 動画 60 fps の ON/OFF 比較と許容値の判断は §5.4.4 のとおり設計担当・利用者が行う。
 
-### 10.5 追加した回帰の範囲と実行の引継ぎ
+### 10.5 追加した回帰の範囲と初回の実行引継ぎ
 
 CPU の全表・程度・中立色・Brettel の両半平面と境界・補間前 clamp の禁止・alpha 各形・背景変換、
 Settings の既定/serde/sanitize/live 引継ぎ/持ち運び分類を検査する。
@@ -712,3 +713,21 @@ vendor 全件: `cargo test -p egui-wgpu --features winit --lib`。
 fmt が既存の許可範囲外 `frame_diag.rs` / `winit_tests.rs` にも整形を及ぼしたため、その整形だけを元に戻した。
 最終差分は許可範囲内の 17 ファイルで、HEAD は `7322051b5` のまま。
 本記録にあるテストは書いたコードの対象を示すもので、実行成功や独立レビューの記録ではない。
+
+### 10.6 設計担当の検証後の修正 (対象 HEAD `45d79c71b`)
+
+設計担当から、core の cargo check 成功、vendor 58/58 成功、本体関連 filter 276/279 成功の報告を受けた。
+コンパイルエラー 3 件は設計担当が修正し上記 HEAD に反映済み。以下は実装担当の内部確認と修正で、再実行はしていない。
+
+- repeat の失敗は fixture の down/up 同時配送が原因。egui は `keys_down.insert` の結果で repeat を再計算するため、
+  生の `repeat=true` でも毎回解放すれば新規押下になる。テストを down → down(repeat) → up → down の列に直し、
+  handler の前に egui が解決した repeat も確認する。製品の no-repeat 判定は変更しない。
+- CVD 型の ComboBox に既存の accessibility helper で「色覚シミュレーションの型」と命名。
+  小窓テストと snapshot テストでもこの名前で選び、アクセシビリティ検査は維持する。PNG は変更しない。
+- 映像 HLSL は `DXGI_ALPHA_MODE_IGNORE` に従って alpha を無視し、出力 alpha を 1 にする。
+  WARP の比較は `simulate_background_srgb8` を参照し、同じ RGB・異なる alpha でも同じ結果を要求する。
+  Painter / overlay の premultiplied 式は変更しない。
+- `search_nav_entry_inventory_tests::key_entry` の 6 操作は `NoLocationChange` が正しい。
+  実行先は共通の表示状態・設定・通知・再描画だけを更新し、場所を開く・移動する経路を持たないため、分類は維持した。
+
+再実行 filter: `test(cvd_sim) | test(native_cvd) | test(search_nav_inventory_key_and_menu_registries_have_explicit_policies)`。

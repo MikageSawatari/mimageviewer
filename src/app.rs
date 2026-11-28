@@ -106594,17 +106594,18 @@ mod cvd_sim_tests {
         }
     }
 
-    fn key_input(repeat: bool) -> egui::RawInput {
+    fn key_input(pressed: bool) -> egui::RawInput {
         let modifiers = egui::Modifiers {
             ctrl: true,
             alt: true,
             ..Default::default()
         };
-        let edge = |pressed| egui::Event::Key {
+        let edge = egui::Event::Key {
             key: egui::Key::V,
             physical_key: Some(egui::Key::V),
             pressed,
-            repeat,
+            // Egui derives repeat from keys_down, rather than trusting this flag.
+            repeat: false,
             modifiers,
         };
         egui::RawInput {
@@ -106612,11 +106613,7 @@ mod cvd_sim_tests {
                 egui::Pos2::ZERO,
                 egui::vec2(1093.0, 614.0),
             )),
-            events: vec![
-                egui::Event::ModifiersChanged(modifiers),
-                edge(true),
-                edge(false),
-            ],
+            events: vec![egui::Event::ModifiersChanged(modifiers), edge],
             ..Default::default()
         }
     }
@@ -106909,8 +106906,22 @@ mod cvd_sim_tests {
             prepare_surface(&mut app, surface);
             app.keymap = crate::keymap::Keymap::empty();
             let ctx = egui::Context::default();
-            for (repeat, enabled) in [(false, true), (true, true), (false, false)] {
-                ctx.begin_pass(key_input(repeat));
+            // Keep V down across passes to generate actual egui auto-repeat.
+            // A release must precede the next initial press; raw repeat=true on
+            // a down/up pair would instead be normalized into a fresh press.
+            for (pressed, repeat, enabled) in [
+                (true, false, true),
+                (true, true, true),
+                (false, false, true),
+                (true, false, false),
+                (true, true, false),
+                (false, false, false),
+            ] {
+                ctx.begin_pass(key_input(pressed));
+                assert!(ctx.input(|input| input.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { key: egui::Key::V, pressed: actual_pressed, repeat: actual_repeat, .. }
+                        if *actual_pressed == pressed && *actual_repeat == repeat
+                ))), "invalid input fixture: {surface:?}, pressed={pressed}, repeat={repeat}");
                 crate::keyboard_input::cache_keyboard_owner(&ctx, shortcut_owner(&ctx, surface));
                 dispatch(&mut app, &ctx, surface);
                 assert_eq!(app.cvd_sim.enabled, enabled, "{surface:?}, repeat={repeat}");
@@ -106955,7 +106966,7 @@ mod cvd_sim_tests {
                         })
                         .drop_without_applying_deltas();
                 }
-                let mut input = key_input(false);
+                let mut input = key_input(true);
                 if blocked == "ime" {
                     input.events.insert(
                         0,
