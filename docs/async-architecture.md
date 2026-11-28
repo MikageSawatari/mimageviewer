@@ -1710,8 +1710,7 @@ request 内の最大 4 本の受け取りバッファで渡し、変換と blend
 ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の
 待たない送信で、blender の失敗時には返却側も閉じて producer の空き待ちを解除する。
 fallback では raw pool を退役し、DirectML のキューと不要な raw の保持を重ねない。
-blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool (Windows では各スレッドを開始時に
-`THREAD_PRIORITY_BELOW_NORMAL` に設定) で処理する。本数は
+blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool で処理する。本数は
 `max(1, min(4, 論理コア数 / 2))`、タイル間の加算順は直列のまま。UI・サムネイルの pool は使わない。
 作成できないまれな失敗は一度だけログと既存の AI 通知 poll から Warning feedback を出し、直列で続ける。
 詳細な所有・RAM 上限・計測区間は [実装記録](upscale-speed-926-plan.md#stage1-implementation) を参照。
