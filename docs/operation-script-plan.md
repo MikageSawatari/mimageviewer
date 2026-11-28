@@ -2630,12 +2630,23 @@ FIFO の簡素化と、まれな起動・置換・channel失敗を再試行し�
     (`script_feedback`、`29990`)。
   - 右クリックメニュー: `show_fs_context_menu` のスクリプトのサブメニューは、本のしおりの別メニューだけを除き
     (`context_menu.rs:1821`)、F12 の窓でも出る。選んだスロットは所有 pass へ返る (`take_fullscreen_context_script_slot`)。
-  - F12 の窓の右ドラッグ (ジェスチャー・リング): 命令を窓の runtime に積み (`queue_recognized_detached_right_drag_command`、
-    `app.rs:3644`)、所有 context の描画の前に `execute_right_drag_command_before_fullscreen_render` (`app.rs:3923`) で
-    実行する。`ScriptSlot*` は `apply_ring_script_slot` の `BeforeRender` で `run_fullscreen_script_slot_for_action` と
-    `finish_fullscreen_key_action` を通る (`gamepad_input.rs:9446`〜`9457`)。
-- 通知は既存の `show_feedback_toast` / `show_feedback_warning`。トーストは発火した面 (`fs_feedback_toast_surface`) を
-  記録し、一致する面だけが描く (`ui_fullscreen.rs:59046` のコメント、「detached 窓 + グリッド同時表示での二重表示防止」)。
+  - F12 の窓 (前面の active な窓) の右ドラッグ (ジェスチャー・リング): 描画の中で
+    `execute_right_drag_command_for_fullscreen_render` (`ui_fullscreen.rs:45575`) がスロットを描画の所有者へ返す。
+  - 積まれる右ドラッグの命令 (`queue_recognized_detached_right_drag_command`、`app.rs:3644`) は**受動窓**の経路で、
+    復帰した窓は独立の窓か別の context になる (`app.rs:72079`・`72125`)。段 1 では拒否側 (r1 P2-3)。
+  - パッド X リング: 描画の前に `execute_right_drag_command_before_fullscreen_render` (`gamepad_input.rs:8180`) から
+    `apply_ring_script_slot` の `BeforeRender` を通り、`run_fullscreen_script_slot_for_action` と
+    `finish_fullscreen_key_action` で既存の finisher に渡す (`gamepad_input.rs:9446`〜`9457`)。
+  - マウスの戻る/進む・Browser キー: キー処理の中から `script_slot` を返す (repeat の抑止は §3.1)。
+  - 通常のホイール・左クリックにはスロットの割り当てが無い。
+- 通知: スクリプトの通知は `show_feedback_toast` / `show_feedback_warning` (`operation_script_runtime.rs:920`、
+  `ui_fullscreen.rs:35639`) で、面を `None` で渡す (`app.rs:97096`・`97566`)。描画側が面を限定するのは
+  `fs_feedback_toast_surface` が `Some` のときだけ (`ui_fullscreen.rs:59083`) なので、今のままでは F12 の窓とメインの一覧の
+  両方に出る (r1 P2-2)。面を指定する `show_feedback_toast_on` / `show_feedback_warning_on` (`app.rs:97593`・`97602`) がある。
+- 静止画の F12 を戻す (OFF) 処理は、キー処理の中で表示先を同期に変え、窓を終え、メインの結び付きも外す
+  (`app.rs:97270`・`67862`)。その後も同じ pass (旧 F12 の窓の viewport) のポインターの処理は続く (r1 P1)。
+  描画の要求の識別 (`FsScriptDisplayIdentity`、`ui_fullscreen.rs:20760`) は集めた時点の表示先 (`page_turn_destination()`、
+  `viewer_context_registry.rs:12552`、context・window・viewport) を持つので、表示先が変わった後に集めた要求は末尾の比べを通る。
 - イベントの検出は 1 ROOT フレームに 1 回 (`begin_frame(cumulative_frame_nr_for(ROOT))`、`events.rs:259`) で、基準は 1 つ。
   F12 の間は、メインウィンドウの一覧の面 (ROOT の pass、`app.rs:104522`) と F12 の窓の viewer の面
   (`render_fs_body`、`ui_fullscreen.rs:29352`) が同じ ROOT フレームに両方ある。
@@ -2677,6 +2688,18 @@ enum ScriptInvocation { Slot, Event }
   イベントの検出の冒頭と各操作の直前 (`events.rs:254`・`399`) は `Event`。
 - 各操作の直前の確かめ (§5.2) は、F12 の窓が操作の途中で閉じた・切り替わった場合も同じ関数で止める
   (`Active` でなくなれば `OtherDetachedOrSwitching` になる)。
+- **描画の所有 pass の所有の確かめ (r1 P1)**: 描画の所有 pass (`render_fs_body` の所有者) は、pass の始めに今の表示先
+  (`page_turn_destination()`) をローカル変数に取る (保存しない)。末尾でスクリプトを実行する前に、(a) 要求の識別の表示先、
+  (b) pass の始めの表示先、(c) 今の表示先、の 3 つが等しいことを確かめ、違えば既存の破棄 (「表示対象が変わったため
+  実行できませんでした」、`ui_fullscreen.rs:35690` 付近) で終える。F12 を戻した (または F12 に入った) pass では (b) と (c) が
+  違うので、旧 viewport の pass からは実行しない。これは表示先の切り替えに限らず、「スクリプトは、それを集めた pass が今の
+  表示先の pass であるときだけ実行する」という所有の決まりで、メインの全画面にも同じに働く (今は F12 に入ると窓が
+  `Opening` で拒否されるので、メインの全画面の挙動は変わらない見込み。実装担当が確かめる)。描画の前の入口 (パッド X リング・
+  ROOT の予備経路) は pass を持たないので対象外で、実行の時点の利用資格だけで判断する (今までどおり)。
+- **通知の面 (r1 P2-2)**: スクリプト自身の通知 (成功・拒否・破棄・読み込み中・失敗) は、入口の面から
+  `show_feedback_toast_on` / `show_feedback_warning_on` で出す (一覧の面 → `ActionSurface::MainWindow`、viewer の面 →
+  `ActionSurface::Viewer`)。所有 pass の末尾のまとめての通知 (`notify_fs_script_frame`) も同じ面を保つ。スクリプトが実行した
+  操作の中の通知 (例: 背景の切り替えの「[背景: 白]」) は、キーで押したときと同じ (変えない)。
 - 凍結の決まりとの照合は 18.7。
 
 ### 18.4 イベントを F12 の窓で検出しない理由 (CLAUDE.md「設計の簡素化」)
@@ -2691,8 +2714,8 @@ viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じて
 
 - viewer の面で `LinkedDetachedAtRest` のとき、`window.mode = "detached"`。今までの値は `"fullscreen"` / `"window"`。
   F12 の窓は今まで使えなかったので、既存のスクリプトが受け取る値は変わらない。`api` は 1 のまま (値の追加)。
-- `window.fullscreen` は、F12 の窓が仮想の全画面 (ホストの全画面の切り替え、`ui_fullscreen.rs:38941` のコメント) にあるかの
-  既存の事実が読み取り専用で取れればそれを、取れなければ `false` を入れる。実装担当はどちらにしたかを報告する。
+- `window.fullscreen` は、F12 の窓の枠なしの全画面の事実 (`viewer_chrome_surface()` の `Detached` の `borderless_applied`、
+  `ui_fullscreen.rs:23476`) を読み取り専用で入れる (r1)。
 - 一覧の面は今までどおり `"window"`。
 
 ### 18.6 操作の一致: F12 の窓で同じキーを押したときと同じ結果にする
@@ -2712,7 +2735,8 @@ viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じて
 
 ### 18.7 凍結の決まり (detached リワーク) との照合
 
-- 触れるのは §1.363 の利用資格の関数と、そこへ渡す事実の取り出し (18.3) と、状態の写しの `window.mode` (18.5) だけ。
+- 触れるのは §1.363 の利用資格の関数と、そこへ渡す事実の取り出し (18.3)、描画の所有 pass の末尾の所有の確かめ (18.3、
+  pass のローカル変数だけ)、スクリプト自身の通知の面 (18.3)、状態の写しの `window.mode` / `window.fullscreen` (18.5) だけ。
   読む述語はすべて既存のもので、別ウィンドウの述語・viewport の生成と配送・窓の寿命・placement・HWND の捕捉・
   context の取り付けと bundle の入れ替え・表示先の遷移・右ドラッグの命令の積み方は変えない。
 - 憲法 3 (App に detached 用の bool / Option を足さない): 足さない。`ScriptViewerPlacement` は毎回既存の事実から作る値で、保存しない。
@@ -2729,13 +2753,18 @@ viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じて
 - App の事実の取り出し: F12 の窓の fixture (既存の detached テストの手段: 結び付きの runtime・窓の状態・`viewer_presentation`) で、
   `Active`・linked・Normal・画像 → `LinkedDetachedAtRest`。`Opening` / `Closing` / `Parked*` / `Resuming`、独立、`BrowserView`、
   unlinked、動画・音声の項目、native 動画の切り替え中、メインでない context → それぞれ拒否側。
-- 入口 (handler-level): F12 の窓の viewport で、キー・右クリックメニュー・描画の中のリング (ホイール・中ボタンの経路)・
-  積まれた右ドラッグの命令 (`BeforeRender`) から、スロットが 1 回だけ実行され、移動の要求が所有 pass の dispatcher へ 1 回だけ渡ること。
-  通知がスクリプトを起動した面に出ること (トーストの面)。
+- 入口 (handler-level): F12 の窓の viewport で、キー・マウスの戻る/進む (Browser キー、repeat の押下だけなら起動しない)・
+  右クリックメニュー (egui とネイティブ)・描画の中の中ボタンとリング/ジェスチャー (`execute_right_drag_command_for_fullscreen_render`)
+  から、スロットが 1 回だけ実行され、移動の要求が所有 pass の dispatcher へ 1 回だけ渡ること。パッド X リング (`BeforeRender`) は、
+  F12 の窓が前面のときと、メインの一覧が前面のときの両方。積まれた受動窓の右ドラッグの命令は拒否されること。
+- 所有の確かめ (r1 P1): **実際の F12 の切り替えを通す**回帰。F12 の窓で F12 OFF とスロットの中ボタンが同じフレームに来たとき、
+  旧窓の pass からスクリプトが実行されないこと (窓の状態の注入だけの fixture では検出できない)。F12 ON の pass も同じ。
+- 通知の面 (r1 P2-2): F12 の窓で起動したスクリプトの通知が F12 の窓に出て、**メインの一覧には出ない**こと。逆も。
+- 複数ウィンドウモード: 状態の注入ではなく、実際の生成の経路 (新規の open・再開) を通した窓で拒否されること (r1)。
 - 複数 viewport (`multiwindow_scenario` の駆動): F12 の窓とメインの一覧が同じ ROOT フレームにあるとき、F12 の窓のスロットが
   メインの一覧の面のイベントの基準を壊さないこと、一覧の面のスロットは今までどおり動くこと、ほかの context が変わらないこと。
-- イベント: F12 の窓の viewer の面では検出しない (基準が変わらない) こと、一覧の面の `"select"` は続くこと、F12 の窓を閉じた後の
-  最初の検出の挙動。
+- イベント: F12 の窓の viewer の面では検出しない (基準が変わらない) こと、**viewer の面が同じ ROOT フレームで先に呼ばれても、
+  一覧の面の検出の機会 (フレームの番号) を消費しない**こと (r1)、一覧の面の `"select"` は続くこと、F12 の窓を閉じた後の最初の検出の挙動。
 - 状態: `window.mode == "detached"`。18.6 で食い違いを直した・外した操作ごとの回帰。
 - 既存の「F12 の窓では拒否する」テストは、範囲が変わるものだけを、この節を根拠に書き換える (§2 憲法 8)。書き換えた名前を報告する。
 
@@ -2747,3 +2776,12 @@ viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じて
 - MCP tool `operation_script` の説明文・AI 向けの案内 (マニュアル 488 行付近の本文を含む) に「メインウィンドウだけ」とあれば揃える。
 - 本書 §3.2 の判断表と §4.3 の状態の表、`detached-rework-plan.md` §11、CHANGELOG。
 - まれな失敗 (書き込みの失敗など) は既定の割り切り (ログ + 通知)。本段は永続データを変えない。
+
+### 18.10 設計の独立レビュー (GPT-6.1 Sol / xhigh、read-only)
+
+- r1 (2026-11-29、新しいセッション `01a222b3-7d88-75b1-a647-e448c1c8cac5`、対象 8e094ef10): REVISE。
+  P1: F12 を戻した同じ pass の要求を `MainWindow` として実行し得る → 18.3 の所有の確かめ。
+  P2: スクリプトの通知が両方の面に出る → 18.3 の通知の面。P2: 積まれる右ドラッグは受動窓の経路 → 18.2・18.8 を直した。
+  ほか: `window.fullscreen` は `borderless_applied` を使う、パッド X リング・戻る/進む・repeat・一覧の検出の機会のテストを足す。
+  凍結の決まり: 「F12 へメイン context の機能所有範囲を広げる方針は、症状パッチではなく構造的な決定である、という主張には合意します。
+  ただし、現在の事実集合だけで所有境界を正しく判定できるという主張には、P1 のため合意できません。」(レビュー担当の言葉)
