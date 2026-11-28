@@ -984,6 +984,21 @@ reader-ready に保つ。したがって held frame の再提示に `AcquireSync
 時間上限を保証できない acquire を pump thread へ持ち込まず、render thread にも再 arm 用の
 追加 acquire を置かない。
 
+取得は `gpu_renderer::keyed_mutex::acquire_keyed_mutex` に集約し、生の HRESULT が **S_OK (0)**
+のときだけ取得とする (§1.934)。windows 0.61.3 の `AcquireSync` wrapper は正の
+WAIT_TIMEOUT / WAIT_ABANDONED も `Ok(())` にするため使わない。timeout / abandoned / その他の
+正の値 / 負の HRESULT は取得失敗であり、producer はその slot へ書き込まない。key 1 の回収に
+失敗したら `ReleaseSync(0)` と `released_to_reader` の更新も行わない。既存 slot の失敗は
+`shared_output_acquire_timeout.reason` (`timed_out` / `abandoned` / `unexpected` / `error`) に残し、
+既存の次 slot / pool 待ちへ進む。新規 slot は既存の handle close / error 経路へ返す。
+presenter は reader guard を作らず、そのフレームを提示しない。新規フレームは既存の
+`native_reset_unpresented_frame` で返し再試行しない。保持フレームの再提示失敗は既存のログへ残す。
+abandoned 専用の slot 作り直し・追い出し・回復は追加しない。
+
+§1.934 の分類・全 `src/` の wrapper 迂回禁止のソース検査と、実 D3D11 の reader-ready
+texture に対する writer key 0 / 0ms が `TimedOut` となる回帰テストを追加。
+コンパイル・テスト・独立レビュー・実機確認は未実施。
+
 grade command は前回 snapshot と render に影響する adjustment / 選択 LUT を比較し、差分があり
 かつ state が `Visible` のときだけ 1 回再提示する。`Empty` / `Hidden` と同一 grade では要求を
 立てないため、一時停止中に無条件の present / repaint loop は発生しない。通常 fullscreen と
@@ -3523,6 +3538,60 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
   (lock 中は値 copy のみ)
 
 ### perf-log イベント一覧
+
+#### native 動画の初回提示 timeline (§1.916、計装のみ)
+
+`run_native_video_output` の既存 `run_started` (render core 初期化と `render initialized` ログより後)
+から最初のフレーム提示成功までを `native_startup_timeline` が output ごとに集計する。
+通常ログの **`[native-video] startup timeline {JSON}`** と
+`cat="native_presenter", kind="startup_timeline"` を各1回出す。音声のみの shell は対象外。
+`result` は型から得る `first_present` / `timeout` / `stopped`。5秒以上提示できなければ
+次の計測 checkpoint で `timeout`、それ以前の終了・エラーでは `stopped` を出す。
+窓公開待ちは既存の10ms receive Timeout の枝でも、段を変えない期限確認 checkpoint を呼ぶ。
+Published が返らなくても5秒到達後の Timeout の枝で `reason=wait_window_published` の
+ログ / perf を1回出す。待ち・取消・エラー・公開完了の制御フローは変えない。
+placement 切り替え側の公開待ちには timeline を渡さない。他の同期呼び出しは戻った最初の
+checkpoint で、停止していた段を `reason` に残す。別 thread による監視は追加しない。5秒超の成功も `timeout`
+として1回だけ出す。出力後は計測状態を破棄し、新しい時刻取得・集計・出力を行わない。
+
+| 項目 / 段 (`stage_ms` 内、ms) | 計るもの |
+| --- | --- |
+| `elapsed_ms` | `run_started` から出力対象となる成功・期限超過・終了まで。成功時は Present が戻った後 |
+| `vst3_setup`, `video_grade`, `panorama_pose`, `video_zoom` | ループ前の各 setter 呼び出し |
+| `overlay_setup` | audio-only / checked / fallback filename の初期設定 |
+| `initial_overlay` | tile または preparing overlay の最初の描画と HUD region 公開 |
+| `pump_target_ready`, `pump_target_commit`, `wait_window_published`, `pump_target_retire` | pump への各要求送信と、窓が公開されるまでの既存の待ち |
+| `source_setup` | source とループ用ローカル状態の初期化。test-script 時は inventory 公開も含む |
+| `initial_vram_trace`, `adapter_identity` | 初期 VRAM 診断、Anime4K adapter identity 照会と結果送信 |
+| `loop_prelude` | 最初を含む各ループ前半の seek-strip / measurement / lifecycle / probe 処理 |
+| `commands` | render command の drain と実行 (既存の placement / visibility の待ちも含む) |
+| `input_and_overlay` | window event、cursor、overlay の処理 |
+| `receive` | seek serial の検査と `video_rx` からの受信 / queue 採用 |
+| `select_candidate` | 時計に基づく提示候補選択、stale / late frame の処分、既存 resize refresh |
+| `desired_scale_present` | 候補に対する既存 scale 設定の prepare / present。要求なしの判定も含む |
+| `present` | 通常候補の `presenter.present` 呼び出し |
+| `wait_frame`, `wait_clock` | queue が空の場合の frame 待ち、queue 先頭の時刻を待つ pacing |
+| `wait_paused`, `hidden_hold`, `wait_after_present_failure` | 停止中の既存 idle、非表示中の consume-and-hold、提示失敗後の既存 sleep |
+
+段の値はその段に滞在した時間の累計であり、待ちの理由も `StartupStage` で区別する。
+`reason` は出力時の段名。`first_loop_ms` / `first_receive_ms` / `first_candidate_ms` /
+`first_present_call_ms` はそれぞれ最初のループ開始、受信、Display 候補選択、提示呼び出し開始の
+起点からの時刻 (未到達は null)。scale 設定要求時は prepare / present helper 入口を提示呼び出し開始とする。
+hidden drain は最初の取り出し時点を受信として記録する。
+保持フレームの show / scale 適用や placement prime が通常候補より先に提示した場合も、
+その成功を集計の終端にする。helper 経由の `first_present_call_ms` は helper 入口の時刻。
+`present_metrics` は成功した提示の既存 metrics のうち `keyed_mutex_acquire_ms`, `open_shared_ms`,
+`fence_wait_ms`, `copy_call_ms`, `copy_ms`, `present_waitable_ms`, `present_call_ms`, `present_ms`。
+段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。
+
+既存 `startup probe` はその時点の queue / clock、`first present probe` は通常候補の提示開始時刻を
+引き続き記録する。timeline の `elapsed_ms` は完了側なので、両者の差には提示処理時間が含まれる。
+窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
+突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop の挙動は変更しない。
+コンパイル・テスト・独立レビュー・実機確認は未実施。
+
+窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
+一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 

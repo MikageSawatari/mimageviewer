@@ -321,13 +321,14 @@ pub(super) fn handle_native_frame_visibility_command(
     cur_filter: &mut crate::settings::VideoScaleFilter,
     cur_smoothing: &mut u32,
     cur_variant: &mut Option<anime4k_policy::VideoAnime4kVariant>,
-) {
+) -> Option<native_presenter::NativePresentOutcome> {
     let NativeVideoOutputCommand::SetWindowVisible { visible } = command else {
         unreachable!("only visibility commands are routed here");
     };
+    let mut presented = None;
     if *visible {
         if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-            apply_desired_video_scale_to_held_frame(
+            presented = apply_desired_video_scale_to_held_frame(
                 presenter,
                 source,
                 frame_output,
@@ -354,6 +355,7 @@ pub(super) fn handle_native_frame_visibility_command(
                         .store(pts.to_bits(), Ordering::Release);
                     frame_output.did_present_current_frame(outcome.copy_fence_value);
                     frame_output.retire_completed(presenter.copy_fence_completed_value());
+                    presented = Some(outcome);
                 }
                 Err(err) => {
                     crate::logger::log(format!("[native-video] hidden-show present failed: {err}"));
@@ -364,6 +366,7 @@ pub(super) fn handle_native_frame_visibility_command(
     } else {
         frame_output.hide();
     }
+    presented
 }
 
 #[cfg(test)]

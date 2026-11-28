@@ -1,5 +1,11 @@
 # GPU device / session テストの並列数制限
 
+§1.934 の `video::gpu_renderer::d3d11_device::tests::gpu_tests::reader_ready_texture_times_out_for_writer_key`
+は実 D3D11 device と KEYEDMUTEX 付き共有 texture を作る。既存の `gpu_tests` prefix で
+gpu group に所属し、device 作成前に `assert_gpu_test_group()` を呼ぶ。
+分類とソース検査は CPU だけなので別 module の `keyed_mutex::tests` に置く。
+追加したテストのコンパイル・実行と group 所属の nextest 実確認は未実施。
+
 §1.917の新規GPUテストは `plane_view_wgpu::gpu_tests`、`ui_fullscreen::plane_view_tests::gpu_tests`、
 `ui_dialogs::preferences::pages::plane_view_lens_tests::gpu_tests` に置く。
 既存 `.config/nextest.toml` の `test(/(^|::)gpu_tests::/)` がすべてをgpu groupへ登録する。

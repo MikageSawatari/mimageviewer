@@ -15,6 +15,7 @@
 //! D3D11 / VideoDevice の作成は **失敗してもパニックしない**。失敗時は呼び出し側に
 //! `Err` を返し、呼び出し側は SW (CPU readback + swscale) 経路にフォールバックする。
 
+use super::keyed_mutex::{acquire_keyed_mutex, acquire_reason, was_acquired};
 use std::cell::UnsafeCell;
 use std::ptr;
 use std::sync::{
@@ -1364,11 +1365,14 @@ impl GpuVideoDevice {
         released_to_reader: &AtomicBool,
         shared_handle: HANDLE,
         expected_released_to_reader: bool,
+        failure_reason: &mut &'static str,
     ) -> bool {
         let recover_t0 = std::time::Instant::now();
-        let Ok(()) = (unsafe { mutex.AcquireSync(1, 0) }) else {
+        let acquired = acquire_keyed_mutex(mutex, 1, 0);
+        if !was_acquired(&acquired) {
+            *failure_reason = acquire_reason(&acquired);
             return false;
-        };
+        }
         unsafe {
             let _ = mutex.ReleaseSync(0);
         }
@@ -1455,23 +1459,36 @@ impl GpuVideoDevice {
                 };
                 let expected_released_to_reader = released_to_reader.load(Ordering::Acquire);
                 let mut recovered_key_one = false;
+                let mut failure_reason = "timed_out";
                 let acquired_for_write = if expected_released_to_reader {
                     recovered_key_one = Self::recover_shared_output_keyed_mutex(
                         &km,
                         &released_to_reader,
                         slot.shared_handle,
                         expected_released_to_reader,
+                        &mut failure_reason,
                     );
-                    recovered_key_one && (unsafe { km.AcquireSync(0, 0) }).is_ok()
+                    recovered_key_one && {
+                        let acquired = acquire_keyed_mutex(&km, 0, 0);
+                        failure_reason = acquire_reason(&acquired);
+                        was_acquired(&acquired)
+                    }
                 } else {
-                    (unsafe { km.AcquireSync(0, 0) }).is_ok() || {
+                    let acquired = acquire_keyed_mutex(&km, 0, 0);
+                    failure_reason = acquire_reason(&acquired);
+                    was_acquired(&acquired) || {
                         recovered_key_one = Self::recover_shared_output_keyed_mutex(
                             &km,
                             &released_to_reader,
                             slot.shared_handle,
                             expected_released_to_reader,
+                            &mut failure_reason,
                         );
-                        recovered_key_one && (unsafe { km.AcquireSync(0, 0) }).is_ok()
+                        recovered_key_one && {
+                            let acquired = acquire_keyed_mutex(&km, 0, 0);
+                            failure_reason = acquire_reason(&acquired);
+                            was_acquired(&acquired)
+                        }
                     }
                 };
                 if acquired_for_write {
@@ -1494,6 +1511,7 @@ impl GpuVideoDevice {
                     None,
                     0,
                     &[
+                        ("reason", serde_json::Value::from(failure_reason)),
                         (
                             "shared_handle",
                             serde_json::Value::from(slot.shared_handle.0 as usize as u64),
@@ -1580,18 +1598,21 @@ impl GpuVideoDevice {
                 let in_use = Arc::new(AtomicBool::new(true));
                 let released_to_reader = Arc::new(AtomicBool::new(false));
                 let km_acquired = match tex.cast::<IDXGIKeyedMutex>() {
-                    Ok(km) => match unsafe { km.AcquireSync(0, 100) } {
-                        Ok(()) => Some(km),
-                        Err(e) => {
+                    Ok(km) => {
+                        let acquired = acquire_keyed_mutex(&km, 0, 100);
+                        if was_acquired(&acquired) {
+                            Some(km)
+                        } else {
                             in_use.store(false, Ordering::Release);
                             unsafe {
                                 let _ = windows::Win32::Foundation::CloseHandle(shared_handle);
                             }
                             return Err(GpuVideoError::Blt(format!(
-                                "KeyedMutex AcquireSync: {e:?}"
+                                "KeyedMutex AcquireSync: {} ({acquired:?})",
+                                acquire_reason(&acquired)
                             )));
                         }
-                    },
+                    }
                     Err(e) => {
                         crate::logger::log(format!("cast IDXGIKeyedMutex failed: {e:?}"));
                         None
@@ -1797,6 +1818,34 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
+
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn reader_ready_texture_times_out_for_writer_key() {
+            crate::test_gpu_group::assert_gpu_test_group();
+            let device = GpuVideoDevice::new().expect("D3D11 device");
+            let (texture, handle) = device
+                .create_shared_output(16, 16, DXGI_FORMAT_B8G8R8A8_UNORM)
+                .expect("shared keyed-mutex texture");
+            // The COM texture keeps the resource alive; no exported handle is
+            // needed for this test, including when an assertion panics.
+            unsafe { windows::Win32::Foundation::CloseHandle(handle).unwrap() };
+            let mutex = texture.cast::<IDXGIKeyedMutex>().unwrap();
+            let writer = acquire_keyed_mutex(&mutex, 0, 0);
+            assert!(was_acquired(&writer), "{writer:?}");
+            unsafe { mutex.ReleaseSync(1).unwrap() };
+            let blocked_writer = acquire_keyed_mutex(&mutex, 0, 0);
+            assert_eq!(
+                blocked_writer.unwrap(),
+                super::super::super::keyed_mutex::KeyedMutexAcquire::TimedOut
+            );
+            let reader = acquire_keyed_mutex(&mutex, 1, 0);
+            assert!(was_acquired(&reader), "{reader:?}");
+            unsafe { mutex.ReleaseSync(0).unwrap() };
+        }
+    }
 
     /// Guard を armed (= in_use=Some) で drop すると、`in_use=false` に戻し、`notify_one`
     /// を呼ぶ。`?` 早期 return 経路をシミュレートしたもの (Codex P1 2026-05-15 の主因)。

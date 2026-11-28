@@ -67,7 +67,7 @@
 
 ### 1.934 keyed mutex の AcquireSync が WAIT_TIMEOUT / WAIT_ABANDONED でも成功として扱われる — §1.933 の独立レビューから (2026-11-28)
 
-- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-28)**。 以前の状態: **未検証、収録版未定**。windows crate の `AcquireSync` は HRESULT を `.ok()` で Result にするため、正の値の WAIT_TIMEOUT (0x102)・WAIT_ABANDONED (0x80) も Ok になる。`src/video/gpu_renderer/d3d11_device.rs:1369` (`AcquireSync(1, 0)`) と 1465 付近、presenter 側にも同じ形があるとの指摘 (§1.933 の独立レビュー Sol xhigh、コードから。統括は呼び出しの形だけ確認)。keyed mutex を取れていないのに書き込みへ進む可能性があり、§1.933 の古い fence で共有の枠を早く返す件と重なると、コピー中のテクスチャへの上書きを否定できない。実機の症状は未観測。
+- 状態: **修正済み (ブランチ video-gpu-5100、c2d46362f・b5b02308e、独立レビュー Sol xhigh ACCEPT、`video::` の lib テスト 1464/1464)。v5.10.0 に収録予定 (利用者決定 2026-11-28)**。指摘は本当だった (windows 0.61.3 の `AcquireSync` は `HRESULT::ok()`、windows-result 0.3.4 は `0 以上` を Ok にする。実 D3D11 のテストで、reader 側に渡した後の key 0 の 0ms 取得が WAIT_TIMEOUT を返すことも確かめた)。取得を `src/video/gpu_renderer/keyed_mutex.rs` の 1 か所にまとめ、生の HRESULT が S_OK のときだけ取得とした。取れなければ producer はその枠を使わず (既存の timeout 経路、perf の `shared_output_acquire_timeout.reason` に理由)、presenter はそのフレームを提示しない (既存の提示失敗の経路、再試行しない)。abandoned の回復の仕組みは足さない (まれな失敗の割り切り)。全 `src/` で helper 以外の `AcquireSync` 呼び出しを禁じるソース検査を置いた。実機の症状は未観測のまま。 以前の状態: **v5.10.0 に収録予定、未検証**。windows crate の `AcquireSync` は HRESULT を `.ok()` で Result にするため、正の値の WAIT_TIMEOUT (0x102)・WAIT_ABANDONED (0x80) も Ok になる。`src/video/gpu_renderer/d3d11_device.rs:1369` (`AcquireSync(1, 0)`) と 1465 付近、presenter 側にも同じ形があるとの指摘 (§1.933 の独立レビュー Sol xhigh、コードから。統括は呼び出しの形だけ確認)。keyed mutex を取れていないのに書き込みへ進む可能性があり、§1.933 の古い fence で共有の枠を早く返す件と重なると、コピー中のテクスチャへの上書きを否定できない。実機の症状は未観測。
 
 ### 1.933 native 動画の提示後の表示状態の更新が release ビルドで実行されない (debug_assert! の中の副作用) (2026-11-28)
 
@@ -133,7 +133,11 @@
 
 ### 1.916 一覧から 4K の動画を全画面で開いたとき、画面全体が約 0.4 秒真っ黒になる — §1.111 のサブ PC 確認から (2026-11-27)
 
-- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)**。 以前の状態: **未調査、収録版未定**。観測者はサブ PC の Claude (master 6d274aa72、画面録画の 2.5〜2.9 秒)。記録は `C:\home\mimageviewer-subpc\v590b\results\notes.md`。§1.111 の確認の手順外で見えたもので、4K 以外の動画や、キーで入る場合に起きるかは確認していない。
+- 状態: **原因の一部を特定、計装を追加 (ブランチ video-gpu-5100、c2d46362f・b5b02308e)。直し方は未決 (統括の判断待ち)、v5.10.0 で直すかも未決**。 以前の状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)、未調査**。
+- 分かったこと (サブ PC の同じ記録のログとコードから): 黒いのは、全画面の egui viewport の黒い背景 (`ui_fullscreen.rs` の `CentralPanel` を BLACK で塗る所) で、main を cloak してから native の動画の窓が最初のフレームを出すまで画面を覆う。A の 1 回目のログでは、cloak 91.594 → 窓の作成 59ms → render の初期化 91.969 → ShowWindow 154ms (92.127 表示) → 最初の提示 92.500。render の最初の startup probe は 92.445 (run_started から 475ms) で、デコード済みのフレームが 8 枚届いているのに何も提示していなかった。render は loop に入る前に窓の公開 (`wait_for_native_window_published`) を待つので、ShowWindow の待ちがここに入る。残りの約 300ms は未計装だった。
+- 入れた計装: `run_native_video_output` の run_started から最初の提示までを名前付きの段で集計し、`[native-video] startup timeline {...}` のログ 1 行と perf の `native_presenter/startup_timeline` を 1 回だけ出す (挙動は変えない、[video-architecture.md](video-architecture.md) の perf の節)。次のサブ PC の確認で、段の内訳から直し方を決める。
+- 直し方の候補 (未着手): (a) 段の内訳に軽い原因 (1 つの段の待ち) があればそこを直す。(b) 黒い背景をやめ、動画の窓が最初のフレームを出すまで一覧を見せておく (cloak と背景の順序を変える)。(b) は全画面へ入る経路の構造の変更で、§1.111 (動画に入る瞬間に前面を失う) と同じ区間なので、一緒に設計する。
+- 以下は以前の記録。観測者はサブ PC の Claude (master 6d274aa72、画面録画の 2.5〜2.9 秒)。記録は `C:\home\mimageviewer-subpc\v590b\results\notes.md`。§1.111 の確認の手順外で見えたもので、4K 以外の動画や、キーで入る場合に起きるかは確認していない。
 - 見立て (未検証): §1.111 で観測した、動画の窓を作る間のメインの cloak (`main cloak=true` から `window shown` まで) と同じ区間の可能性がある。ただし、真っ黒になったのが画面全体だったことと、cloak の区間との突き合わせはしていない。
 - 次にすること: 録画に対応するログ (`[native-video]` の window created-hidden / shown、`main cloak` の時刻) と突き合わせ、黒い区間が何の区間かを決める。detached viewer リワーク中の領域なので、症状パッチ (待ち・追加の repaint) を入れない ([detached-rework-plan.md](detached-rework-plan.md) §2)。着手は §1.111 (キー入力所有権の整理待ち) と同じ判断になる見込み。
 
