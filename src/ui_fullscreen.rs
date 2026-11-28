@@ -62275,9 +62275,11 @@ impl App {
                 Ok(crate::export_dialog::ExportEvent::Skipped { label, path }) => {
                     pending.done = pending.done.saturating_add(1);
                     pending.last_message = format!("スキップしました: {label}");
-                    pending
-                        .skipped
-                        .push(crate::export_dialog::ExportSuccess { label, path });
+                    pending.skipped.push(crate::export_dialog::ExportSuccess {
+                        ai_results: Vec::new(),
+                        label,
+                        path,
+                    });
                 }
                 Ok(crate::export_dialog::ExportEvent::ThumbnailNotice { label, path, kinds }) => {
                     pending
@@ -62309,6 +62311,14 @@ impl App {
                             toast = Some(export_done_message(
                                 pending.successes.len(),
                                 pending.skipped.len(),
+                            ));
+                        }
+                        let notes = export_ai_note_suffix(pending);
+                        if !notes.is_empty() {
+                            toast = Some(format!(
+                                "{}{}",
+                                export_done_message(pending.successes.len(), pending.skipped.len()),
+                                notes
                             ));
                         }
                         clear_pending = true;
@@ -98316,6 +98326,7 @@ mod tests {
                     width: 28672,
                     height: 36864,
                     stages: crate::app::FinalAiStages {
+                        info: Default::default(),
                         denoise: false,
                         upscale: true,
                     },
@@ -98351,6 +98362,7 @@ mod tests {
                     width: 4800,
                     height: 6400,
                     stages: crate::app::FinalAiStages {
+                        info: Default::default(),
                         denoise: false,
                         upscale: true,
                     },
@@ -98401,6 +98413,7 @@ mod tests {
                         width: 2560,
                         height: 1920,
                         stages: crate::app::FinalAiStages {
+                            info: Default::default(),
                             denoise: false,
                             upscale: true,
                         },
@@ -98536,6 +98549,7 @@ mod tests {
             app.final_ai_cache.insert(
                 key,
                 crate::app::FinalAiEntry {
+                    info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
                     source_size: [2, 2],
@@ -98721,6 +98735,7 @@ mod tests {
         app.final_ai_cache.insert(
             ai_key,
             crate::app::FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1200, 1600],
@@ -98760,6 +98775,7 @@ mod tests {
             true,
         );
         final_entry.ai_applied = Some(FinalAiStages {
+            info: Default::default(),
             denoise: true,
             upscale: false,
         });
@@ -98774,6 +98790,7 @@ mod tests {
                 width: 8,
                 height: 12,
                 stages: FinalAiStages {
+                    info: Default::default(),
                     denoise: true,
                     upscale: false
                 }
@@ -98859,6 +98876,7 @@ mod tests {
                 width: 8,
                 height: 12,
                 stages: FinalAiStages {
+                    info: Default::default(),
                     denoise: false,
                     upscale: true,
                 },
@@ -98937,6 +98955,7 @@ mod tests {
         app.final_ai_cache.insert(
             key,
             crate::app::FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [4, 6],
@@ -99919,6 +99938,7 @@ mod specified_scale_consumer_tests {
             },
         );
         app.final_ai_result_backlog.push(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 77,
@@ -106935,6 +106955,16 @@ mod operation_script_fullscreen_tests {
 #[cfg(all(test, windows))]
 mod conceal_preview_tests;
 
+fn export_ai_note_suffix(pending: &crate::export_dialog::ExportPending) -> String {
+    let mut notes = crate::ai::upscale_selection::AiNoteCounts::default();
+    for output in &pending.successes {
+        for info in &output.ai_results {
+            notes.add(*info);
+        }
+    }
+    notes.suffix()
+}
+
 fn export_end_summary(pending: &crate::export_dialog::ExportPending) -> String {
     let heading = if pending.end == Some(crate::export_dialog::ExportEnd::Cancelled) {
         "キャンセルしました"
@@ -106942,10 +106972,11 @@ fn export_end_summary(pending: &crate::export_dialog::ExportPending) -> String {
         "完了"
     };
     format!(
-        "{heading}: 成功 {} / スキップ {} / 失敗 {}",
+        "{heading}: 成功 {} / スキップ {} / 失敗 {}{}",
         pending.successes.len(),
         pending.skipped.len(),
-        pending.errors.len()
+        pending.errors.len(),
+        export_ai_note_suffix(pending),
     )
 }
 

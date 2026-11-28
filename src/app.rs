@@ -8298,6 +8298,7 @@ fn runtime_hash_with(f: impl FnOnce(&mut std::collections::hash_map::DefaultHash
 fn hash_adjust_color_ai_params(
     params: &crate::adjustment::AdjustParams,
     ai_feature_mode: crate::settings::AiFeatureMode,
+    manga_snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
@@ -8313,6 +8314,11 @@ fn hash_adjust_color_ai_params(
         params.upscale_model.hash(h);
         params.denoise_model.hash(h);
         ai_feature_mode.hash(h);
+        // Preserve the released hash stream when the overlay is absent/unknown.
+        if params.manga_overlay().is_some() {
+            params.manga_upscale.hash(h);
+            crate::ai::upscale_selection::availability(manga_snapshot).hash(h);
+        }
     })
 }
 
@@ -8320,10 +8326,11 @@ fn hash_adjust_final_params(
     params: &crate::adjustment::AdjustParams,
     ai_feature_mode: crate::settings::AiFeatureMode,
     post_filter_bypassed: bool,
+    manga_snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> u64 {
     use std::hash::Hash;
     runtime_hash_with(|h| {
-        hash_adjust_color_ai_params(params, ai_feature_mode).hash(h);
+        hash_adjust_color_ai_params(params, ai_feature_mode, manga_snapshot).hash(h);
         post_filter_bypassed.hash(h);
         if !post_filter_bypassed {
             format!("{:?}", params.colorize).hash(h);
@@ -11134,6 +11141,7 @@ pub(crate) struct FinalAiEntry {
     pub(crate) source_size: [usize; 2],
     pub(crate) pixels: Arc<egui::ColorImage>,
     pub(crate) used_upscale: bool,
+    pub(crate) info: crate::ai::upscale_selection::AiResultInfo,
 }
 
 pub(crate) struct RetainedFinalAiEntry {
@@ -11142,6 +11150,7 @@ pub(crate) struct RetainedFinalAiEntry {
     pub(crate) used_upscale: bool,
     pub(crate) bytes: u64,
     pub(crate) last_used: u64,
+    pub(crate) info: crate::ai::upscale_selection::AiResultInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -11160,6 +11169,7 @@ pub(crate) enum RetainedPdfPageCacheKind {
     FinalAi {
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
         edit_size: [usize; 2],
         color_ai_hash: u64,
         bg: u8,
@@ -11428,6 +11438,7 @@ pub(crate) enum FinalAiResult {
         source_size: [usize; 2],
         image: egui::ColorImage,
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
     },
     Cancelled {
         diagnostic: Option<JobLease>,
@@ -11474,14 +11485,13 @@ pub(crate) struct AiJob {
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
     pub(crate) retained_epoch: u64,
-    pub(crate) runtime: Arc<crate::ai::runtime::AiRuntime>,
+    pub(crate) runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub(crate) manager: Arc<crate::ai::model_manager::ModelManager>,
     pub(crate) source: Arc<egui::ColorImage>,
     /// 先読み経路は UI スレッドで色調補正を焼かず、AI worker 上で適用する。
     /// 表示経路の source は既に補正済みなので None。
     pub(crate) adjust_before_ai: Option<crate::adjustment::AdjustParams>,
-    pub(crate) denoise_kind: Option<crate::ai::ModelKind>,
-    pub(crate) upscale_kind: Option<crate::ai::ModelKind>,
+    pub(crate) selection: crate::ai::upscale_selection::FinalAiSelection,
     /// viewer bundle から pending が外れた後も worker 終端まで acquire barrier に残す。
     _local_activity: LocalAiActivityLease,
 }
@@ -87568,6 +87578,9 @@ impl App {
     pub(crate) fn book_ai_materials(&self) -> crate::books::BookAiMaterials {
         crate::books::BookAiMaterials {
             manager: Arc::clone(&self.ai_model_manager),
+            manga: crate::mangajanai_addon::AdmissionSnapshot::capture(
+                self.mangajanai_addon.snapshot_source(),
+            ),
             policy: crate::books::BookAiPolicy {
                 feature_mode: self.settings.ai_feature_mode,
                 upscale_limit: self.settings.ai_upscale_limit(),
@@ -88448,7 +88461,12 @@ impl App {
                 plan,
                 true,
                 true,
-                Some(self.final_ai_result_stages(&params, edit_size, entry.used_upscale)),
+                Some(self.final_ai_result_stages(
+                    &params,
+                    edit_size,
+                    entry.used_upscale,
+                    entry.info,
+                )),
             ) {
                 return;
             }
@@ -88568,6 +88586,7 @@ impl App {
                                 &params,
                                 entry.source_size,
                                 entry.used_upscale,
+                                entry.info,
                             )),
                         ) {
                             return;
@@ -88612,6 +88631,7 @@ impl App {
                                 &params,
                                 entry.source_size,
                                 entry.used_upscale,
+                                entry.info,
                             )),
                         )
                     } else if self.final_ai_failed.contains(&key) {
@@ -92688,7 +92708,11 @@ impl App {
         };
         Some(FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(params, self.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                params,
+                self.settings.ai_feature_mode,
+                &self.mangajanai_addon.snapshot(),
+            ),
             bg,
         })
     }
@@ -93049,12 +93073,13 @@ impl App {
         let page_key = self.retained_pdf_page_key_for(idx)?;
         let (final_key, _) = self.retained_pdf_final_ai_matches_current(idx)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, edit_size, bytes, output_size) = {
+        let (pixels, used_upscale, info, edit_size, bytes, output_size) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
+                info,
                 edit_size,
                 ..
             } = &entry.kind
@@ -93064,6 +93089,7 @@ impl App {
             (
                 Arc::clone(pixels),
                 *used_upscale,
+                *info,
                 *edit_size,
                 entry.bytes,
                 pixels.size,
@@ -93086,6 +93112,7 @@ impl App {
         Some((
             final_key,
             FinalAiEntry {
+                info,
                 diagnostic_metadata: None,
                 canonical_dims: self.canonical_source_dimensions(idx),
                 source_size: edit_size,
@@ -93138,18 +93165,19 @@ impl App {
             return None;
         }
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, bytes) = {
+        let (pixels, used_upscale, info, bytes) = {
             let entry = self.retained_pdf_page_cache.get_mut(&page_key)?;
             entry.last_used = self.retained_final_ai_clock;
             let RetainedPdfPageCacheKind::FinalAi {
                 pixels,
                 used_upscale,
+                info,
                 ..
             } = &entry.kind
             else {
                 return None;
             };
-            (Arc::clone(pixels), *used_upscale, entry.bytes)
+            (Arc::clone(pixels), *used_upscale, *info, entry.bytes)
         };
         crate::logger::log(format!(
             "[PDF] Retained page hit idx={idx} item={} kind=final_ai source={}x{} \
@@ -93165,6 +93193,7 @@ impl App {
             self.retained_pdf_page_cache_bytes(),
         ));
         Some(FinalAiEntry {
+            info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
             source_size: edit_size,
@@ -93200,6 +93229,7 @@ impl App {
             pixels,
             used_upscale,
             canonical_dims,
+            Default::default(),
         )
     }
 
@@ -93210,6 +93240,7 @@ impl App {
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
         // Filed under the page it was computed for, which travels with the job, rather than under
         // whatever `idx` means by the time it lands. An upscale outlives the document it started
@@ -93277,6 +93308,7 @@ impl App {
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
+                        info,
                         pixels,
                         used_upscale,
                         edit_size: retained_key.edit_size,
@@ -94048,6 +94080,7 @@ impl App {
             pixels,
             used_upscale,
             canonical_dims,
+            Default::default(),
         )
     }
 
@@ -94059,6 +94092,7 @@ impl App {
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
+        info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
         let edit_size = retained_key.edit_size;
         if let Some((source, brightness)) = &retained_key.raw_source {
@@ -94093,6 +94127,7 @@ impl App {
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
+                info,
             );
             if stored {
                 self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
@@ -94136,6 +94171,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    info,
                     canonical_dims,
                     pixels,
                     used_upscale,
@@ -94187,12 +94223,13 @@ impl App {
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
-        let (pixels, used_upscale, bytes, output_size) = {
+        let (pixels, used_upscale, info, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
             entry.last_used = self.retained_final_ai_clock;
             (
                 Arc::clone(&entry.pixels),
                 entry.used_upscale,
+                entry.info,
                 entry.bytes,
                 entry.pixels.size,
             )
@@ -94210,6 +94247,7 @@ impl App {
         ));
         self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
         Some(FinalAiEntry {
+            info,
             diagnostic_metadata: None,
             canonical_dims: self.canonical_source_dimensions(idx),
             source_size: edit_size,
@@ -94421,6 +94459,7 @@ impl App {
                 params,
                 self.settings.ai_feature_mode,
                 self.post_filter_bypassed,
+                &self.mangajanai_addon.snapshot(),
             ),
             bg: self
                 .final_ai_key_for_pixels(edit_key, size, params)
@@ -94447,9 +94486,11 @@ impl App {
         params: &crate::adjustment::AdjustParams,
         source_size: [usize; 2],
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
     ) -> FinalAiStages {
         let mut stages = self.final_ai_stages_in_range(params, source_size);
         stages.upscale = used_upscale;
+        stages.info = info;
         stages
     }
 
@@ -94530,82 +94571,32 @@ impl App {
             return true;
         }
 
-        let upscale_request = self.effective_upscale_request(&params);
-        let denoise_request = self.effective_denoise_request(&params);
+        let snapshot = self.mangajanai_addon.snapshot();
+        let selection = crate::ai::upscale_selection::FinalAiSelection {
+            params: params.clone(),
+            mode: self.settings.ai_feature_mode,
+            upscale_limit: self.settings.ai_upscale_limit(),
+            denoise_limit: self.settings.ai_denoise_limit(),
+            snapshot,
+        };
+        if selection.preparing() {
+            if let Err(message) = self.mangajanai_addon.request_scan() {
+                crate::logger::log(format!("[MangaJaNai addon] {message}"));
+                self.show_feedback_toast(message);
+            }
+            return true;
+        }
         let stages = self.final_ai_stages_in_range(&params, source_image.size);
-        let upscale_in_range = stages.upscale;
-        let denoise_in_range = stages.denoise;
-        if !upscale_in_range && !denoise_in_range {
+        if !stages.upscale && !stages.denoise {
             return false;
         }
-
         self.ensure_ai_runtime();
-        let runtime = match self.ai_runtime_init.snapshot() {
-            crate::ai::runtime::AiRuntimeInitSnapshot::Ready(runtime) => runtime,
-            // The owner completion requests a repaint. Keep this composite provisional so that
-            // the next frame can enqueue the exact same request from the Ready snapshot.
-            crate::ai::runtime::AiRuntimeInitSnapshot::Initializing => return true,
-            crate::ai::runtime::AiRuntimeInitSnapshot::Dormant
-            | crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_) => return false,
-        };
+        let runtime = Arc::clone(&self.ai_runtime_init);
         let manager = self.ai_model_manager.clone();
 
-        let denoise_model = if denoise_in_range {
-            let Some(kind) = denoise_request else {
-                return false;
-            };
-            // モデルパス存在のみ確認。実ロード (sessions Mutex) は worker に委ねる。
-            if manager.model_path(kind).is_none() {
-                return false;
-            }
-            Some(kind)
-        } else {
-            None
-        };
-
-        let upscale_model = if upscale_in_range {
-            let Some(upscale_request) = upscale_request else {
-                return false;
-            };
-            let kind = match upscale_request {
-                Some(kind) => kind,
-                None => {
-                    let category = self
-                        .ai_classify_cache
-                        .get(&idx)
-                        .copied()
-                        .unwrap_or_else(|| {
-                            let dynimg = color_image_to_dynamic(&source_image);
-                            let cat = crate::ai::classify::classify_heuristic(&dynimg);
-                            self.ai_classify_cache.insert(idx, cat);
-                            cat
-                        });
-                    let Some(kind) = self.settings.ai_feature_mode.auto_upscale_model(category)
-                    else {
-                        return false;
-                    };
-                    kind
-                }
-            };
-            // モデルパス存在のみ確認。実ロード (sessions Mutex) は worker に委ねる。
-            if manager.model_path(kind).is_none() {
-                crate::logger::log(format!(
-                    "[AI] Final upscale model {:?} not available for idx={idx}",
-                    kind
-                ));
-                None
-            } else {
-                Some(kind)
-            }
-        } else {
-            None
-        };
-
-        if denoise_model.is_none() && upscale_model.is_none() {
-            self.final_ai_failed.insert(key);
-            return false;
-        }
-
+        let denoise_model = self.effective_denoise_request(&params);
+        // Concrete upscale model and paths are resolved only by the worker.
+        let upscale_model = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let priority = if self.fullscreen_idx == Some(idx) {
             AiJobPriority::Display
@@ -94668,8 +94659,7 @@ impl App {
                 manager,
                 source: source_image,
                 adjust_before_ai,
-                denoise_kind: denoise_model,
-                upscale_kind: upscale_model,
+                selection,
                 _local_activity: self.local_ai_activity_lease(),
             });
         }
@@ -95449,6 +95439,7 @@ impl App {
         edit_size: [usize; 2],
         complete: bool,
         base_used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
         reason: &str,
     ) -> Option<egui::TextureHandle> {
         let perf_on = crate::perf::is_enabled();
@@ -95474,7 +95465,7 @@ impl App {
                 sharpened,
                 edit_size,
                 complete,
-                Some(self.final_ai_result_stages(params, edit_size, base_used_upscale)),
+                Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info)),
             );
         }
 
@@ -95507,7 +95498,8 @@ impl App {
         let canonical_dims = self.canonical_source_dimensions(idx);
         let display_basis =
             self.accept_current_producer_display_basis(idx, texture.size(), edit_size, true);
-        let ai_applied = Some(self.final_ai_result_stages(params, edit_size, base_used_upscale));
+        let ai_applied =
+            Some(self.final_ai_result_stages(params, edit_size, base_used_upscale, info));
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
@@ -95591,6 +95583,7 @@ impl App {
             edit_size,
             true,
             entry.used_upscale,
+            entry.info,
             "retained_pdf_final_ai",
         )
     }
@@ -95700,7 +95693,12 @@ impl App {
                 entry.pixels,
                 true,
                 entry.used_upscale,
-                Some(self.final_ai_result_stages(&params, entry.source_size, entry.used_upscale)),
+                Some(self.final_ai_result_stages(
+                    &params,
+                    entry.source_size,
+                    entry.used_upscale,
+                    entry.info,
+                )),
             ),
             (Some(key), None) if self.final_ai_failed.contains(&key) => {
                 (Arc::clone(&adjusted), true, false, None)
@@ -96733,11 +96731,17 @@ impl App {
                     source_size,
                     image,
                     used_upscale,
+                    info,
                 } => {
                     diagnostic_stage(&diagnostic, JobStage::Adopting);
                     let pixels = Arc::new(image);
                     let entry = FinalAiEntry {
-                        diagnostic_metadata: diagnostic.as_ref().map(JobLease::metadata),
+                        info,
+                        diagnostic_metadata: diagnostic.as_ref().map(|lease| {
+                            let mut metadata = lease.metadata();
+                            metadata.upscale_model = info.upscale_model.map(Into::into);
+                            metadata
+                        }),
                         canonical_dims,
                         source_size,
                         pixels: Arc::clone(&pixels),
@@ -96751,6 +96755,7 @@ impl App {
                             Arc::clone(&pixels),
                             used_upscale,
                             canonical_dims,
+                            info,
                         )
                     } else if live_pending {
                         let idx = key.edit_key.idx;
@@ -96766,6 +96771,7 @@ impl App {
                                 Arc::clone(&pixels),
                                 used_upscale,
                                 canonical_dims,
+                                info,
                             )
                         } else {
                             false
@@ -106458,6 +106464,7 @@ impl eframe::App for App {
         self.poll_browser_integration(ctx);
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
+        self.mangajanai_addon.set_repaint_context(ctx);
         if let Some(crate::addon::AddonEvent::Error { message }) = self.mangajanai_addon.poll() {
             self.show_feedback_result(
                 format!("MangaJaNai モデルの処理に失敗しました: {message}"),
@@ -109084,33 +109091,65 @@ fn save_video_resume_position(
 /// AI worker スレッド上で 1 ジョブ (denoise / upscale) を実行する。
 ///
 /// **モデルのロード (= `AiRuntime` の sessions Mutex を握る重い処理) はここで初めて
-/// 行う**。UI スレッドは種別決定 (`model_path` 存在チェック) までしかやらないので、
-/// 推論 backlog がロックを握っていても UI が固まらない。
+/// 行う**。UI は論理的な選択と snapshot だけを渡す。色調補正後の具体モデルの決定と
+/// パスの取得も worker で行い、推論 backlog のロックを UI に持ち込まない。
 fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let _diagnostic_scope = crate::ai::diagnostic_observation::enter(job.diagnostic.clone());
     diagnostic_stage(&job.diagnostic, JobStage::ModelLoad);
     let job_id = job.job_id;
     let key = job.key;
-    let runtime = &job.runtime;
     let manager = &job.manager;
     let cancel = &job.cancel;
     let retained_key = job.retained_key.clone();
     let retained_epoch = job.retained_epoch;
 
+    let (source, models) = crate::ai::final_pipeline::prepare_final_ai(
+        Arc::clone(&job.source),
+        job.adjust_before_ai.is_some(),
+        &job.selection,
+    );
     let request = crate::ai::final_pipeline::FinalAiExecutionRequest {
-        source: Arc::clone(&job.source),
-        adjust_before_ai: job.adjust_before_ai.clone(),
-        denoise_kind: job.denoise_kind,
-        upscale_kind: job.upscale_kind,
+        source,
+        denoise_kind: models.denoise,
+        upscale_kind: models.upscale,
+        snapshot: job.selection.snapshot.clone(),
+        info: models.info,
         background_mode: key.bg,
     };
-    let execution = crate::ai::final_pipeline::execute_selected_final_ai(
-        runtime,
-        manager,
-        request,
-        cancel,
-        &DiagnosticFinalAiProgress,
-    );
+    let execution = if models.denoise.is_none() && models.upscale.is_none() {
+        Ok(crate::ai::final_pipeline::FinalAiExecutionOutput {
+            source_size: request.source.size,
+            image: (*request.source).clone(),
+            used_upscale: false,
+            info: models.info,
+        })
+    } else {
+        match job
+            .runtime
+            .wait_terminal_while(|| !cancel.load(Ordering::Acquire))
+        {
+            crate::ai::runtime::AiRuntimeInitWait::Ready(runtime) => {
+                crate::ai::final_pipeline::execute_selected_final_ai(
+                    &runtime,
+                    manager,
+                    request,
+                    cancel,
+                    &DiagnosticFinalAiProgress,
+                )
+            }
+            crate::ai::runtime::AiRuntimeInitWait::Cancelled => {
+                Err(crate::ai::final_pipeline::FinalAiExecutionError::Cancelled)
+            }
+            crate::ai::runtime::AiRuntimeInitWait::Failed(error) => {
+                crate::logger::log(format!("[AI] Final runtime initialization failed: {error}"));
+                Err(crate::ai::final_pipeline::FinalAiExecutionError::Failed(
+                    crate::ai::failure::FinalAiFailure::model_unavailable(
+                        "AI runtime initialization failed",
+                    ),
+                ))
+            }
+        }
+    };
     diagnostic_stage(&job.diagnostic, JobStage::ResultWaiting);
     match execution {
         Ok(output) => FinalAiResult::Ready {
@@ -109123,6 +109162,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             source_size: output.source_size,
             image: output.image,
             used_upscale: output.used_upscale,
+            info: output.info,
         },
         Err(crate::ai::final_pipeline::FinalAiExecutionError::Cancelled) => {
             FinalAiResult::Cancelled {

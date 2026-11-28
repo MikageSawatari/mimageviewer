@@ -440,6 +440,9 @@ pub struct AdjustParams {
     pub auto_mode: Option<AutoMode>,
     /// AI アップスケールモデル。None = off, Some("auto") = 自動判別
     pub upscale_model: Option<String>,
+    /// MangaJaNai overlay. Unknown values are retained but do not enable it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manga_upscale: Option<String>,
     /// AI デノイズモデル。None = off
     #[serde(default)]
     pub denoise_model: Option<String>,
@@ -484,6 +487,7 @@ impl Default for AdjustParams {
             midtone: 1.0,
             auto_mode: None,
             upscale_model: None,
+            manga_upscale: None,
             denoise_model: None,
             post_filter: PostFilter::None,
             creative_lut: crate::creative_lut::CreativeLutSelection::default(),
@@ -510,6 +514,7 @@ struct AdjustParamsWire {
     midtone: f32,
     auto_mode: Option<AutoMode>,
     upscale_model: Option<String>,
+    manga_upscale: Option<String>,
     denoise_model: Option<String>,
     post_filter: PostFilter,
     creative_lut: crate::creative_lut::CreativeLutSelection,
@@ -531,6 +536,7 @@ impl Default for AdjustParamsWire {
             midtone: params.midtone,
             auto_mode: params.auto_mode,
             upscale_model: params.upscale_model,
+            manga_upscale: params.manga_upscale,
             denoise_model: params.denoise_model,
             post_filter: params.post_filter,
             creative_lut: params.creative_lut,
@@ -576,6 +582,7 @@ impl From<AdjustParamsWire> for AdjustParams {
             midtone: wire.midtone,
             auto_mode: wire.auto_mode,
             upscale_model: wire.upscale_model,
+            manga_upscale: wire.manga_upscale,
             denoise_model: wire.denoise_model,
             post_filter,
             creative_lut,
@@ -610,7 +617,13 @@ impl AdjustParams {
     }
 
     pub fn needs_upscale(&self) -> bool {
-        self.upscale_model.is_some()
+        self.upscale_model.is_some() || self.manga_overlay().is_some()
+    }
+
+    pub fn manga_overlay(&self) -> Option<crate::ai::upscale_selection::MangaOverlay> {
+        self.manga_upscale
+            .as_deref()
+            .and_then(crate::ai::upscale_selection::MangaOverlay::parse)
     }
     pub fn needs_denoise(&self) -> bool {
         self.denoise_model.is_some()
@@ -619,13 +632,18 @@ impl AdjustParams {
     /// ページ個別設定として保存する価値がないか (= identity かつ AI も使わない)。
     /// true のときは DB から該当行を削除する / 個別設定を作らないで済む。
     pub fn is_removable(&self) -> bool {
-        self.is_identity() && !self.needs_upscale() && !self.needs_denoise()
+        self.is_identity()
+            && !self.needs_upscale()
+            && !self.needs_denoise()
+            && self.manga_upscale.is_none()
     }
 
     /// AI 設定 (upscale/denoise) が other と同じか。
     /// 色調パラメータのみ変わった場合に AI キャッシュを保持するための比較。
     pub fn ai_settings_eq(&self, other: &Self) -> bool {
-        self.upscale_model == other.upscale_model && self.denoise_model == other.denoise_model
+        self.upscale_model == other.upscale_model
+            && self.manga_upscale == other.manga_upscale
+            && self.denoise_model == other.denoise_model
     }
 
     /// 色調設定 (サムネ補正に乗る brightness..midtone + auto_mode) が other と同じか。
@@ -1116,6 +1134,55 @@ fn apply_temperature(buf: &mut [[f32; 3]], temperature: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_saved_json_without_overlay_is_unchanged_and_unknown_values_roundtrip() {
+        let saved = r#"{"brightness":12.5,"contrast":-4.0,"gamma":1.2,"saturation":0.0,"temperature":0.0,"black_point":0,"white_point":255,"midtone":1.0,"auto_mode":null,"upscale_model":"auto","denoise_model":null}"#;
+        let old: AdjustParams = serde_json::from_str(saved).unwrap();
+        assert_eq!(
+            old,
+            AdjustParams {
+                brightness: 12.5,
+                contrast: -4.0,
+                gamma: 1.2,
+                upscale_model: Some("auto".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(old.manga_upscale, None);
+        let serialized = serde_json::to_value(&old).unwrap();
+        assert!(serialized.get("manga_upscale").is_none());
+        assert_eq!(
+            serde_json::from_value::<AdjustParams>(serialized).unwrap(),
+            old
+        );
+        for value in [
+            "mono:auto",
+            "mono:2x",
+            "mono:4x",
+            "all:auto",
+            "all:2x",
+            "all:4x",
+            "future:8x",
+        ] {
+            let params = AdjustParams {
+                manga_upscale: Some(value.into()),
+                ..Default::default()
+            };
+            let loaded: AdjustParams =
+                serde_json::from_str(&serde_json::to_string(&params).unwrap()).unwrap();
+            assert_eq!(loaded, params);
+            assert!(!loaded.is_removable());
+            if value.starts_with("future") {
+                assert!(loaded.manga_overlay().is_none());
+                assert!(!loaded.needs_upscale());
+            } else {
+                assert_eq!(loaded.manga_overlay().unwrap().as_str(), value);
+                assert!(loaded.needs_upscale());
+            }
+            assert!(!loaded.ai_settings_eq(&AdjustParams::default()));
+        }
+    }
+
     use super::*;
 
     #[test]

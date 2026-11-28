@@ -1163,7 +1163,12 @@ impl App {
         } else if let Some((_, entry)) = ai {
             PreparedFinalInput::AfterAi(
                 entry.pixels.clone(),
-                self.final_ai_result_stages(params, entry.source_size, entry.used_upscale),
+                self.final_ai_result_stages(
+                    params,
+                    entry.source_size,
+                    entry.used_upscale,
+                    entry.info,
+                ),
             )
         } else {
             PreparedFinalInput::Edit

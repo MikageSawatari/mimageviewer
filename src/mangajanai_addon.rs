@@ -170,10 +170,124 @@ pub struct Snapshot {
     pub state: InstallationState,
 }
 impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn installed_for_test(generation: u64) -> Self {
+        Self {
+            generation,
+            state: InstallationState::Installed(InstalledModels {
+                model_id: MODEL_ID.into(),
+                bytes: 14,
+                paths: MODELS
+                    .iter()
+                    .map(|entry| {
+                        (
+                            entry.kind,
+                            PathBuf::from("verified-test-pack").join(entry.filename),
+                        )
+                    })
+                    .collect(),
+            }),
+        }
+    }
     pub fn path(&self, kind: ModelKind) -> Option<&Path> {
         match &self.state {
             InstallationState::Installed(models) => models.path(kind),
             _ => None,
+        }
+    }
+}
+
+/// A scan demand is not an AI job queue. Consumers await readiness before
+/// admitting a request, then keep exactly one immutable snapshot throughout it.
+#[derive(Clone)]
+pub struct SnapshotSource {
+    shared: Arc<(std::sync::Mutex<Arc<Snapshot>>, std::sync::Condvar)>,
+    demand: mpsc::SyncSender<()>,
+    repaint: Arc<std::sync::Mutex<Option<egui::Context>>>,
+}
+#[derive(Clone)]
+pub enum AdmissionSnapshot {
+    Ready(Arc<Snapshot>),
+    Preparing(SnapshotSource),
+}
+impl AdmissionSnapshot {
+    pub fn capture(source: SnapshotSource) -> Self {
+        let snapshot = source.snapshot();
+        if matches!(snapshot.state, InstallationState::Checking) {
+            Self::Preparing(source)
+        } else {
+            Self::Ready(snapshot)
+        }
+    }
+    pub fn admit(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+        mode: crate::settings::AiFeatureMode,
+        cancel: &AtomicBool,
+    ) -> Option<Arc<Snapshot>> {
+        match self {
+            Self::Ready(snapshot) => Some(snapshot.clone()),
+            Self::Preparing(source) => source.admit(params, mode, cancel),
+        }
+    }
+}
+impl SnapshotSource {
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub fn request_scan(&self) {
+        let _ = self.demand.try_send(());
+        let ctx = self
+            .repaint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
+    /// Worker only. Cancellation bounds the condvar wait, without lock polling.
+    pub fn admit(
+        &self,
+        params: &crate::adjustment::AdjustParams,
+        mode: crate::settings::AiFeatureMode,
+        cancel: &AtomicBool,
+    ) -> Option<Arc<Snapshot>> {
+        let snapshot = self.snapshot();
+        if params.manga_overlay().is_none()
+            || mode == crate::settings::AiFeatureMode::Disabled
+            || !matches!(snapshot.state, InstallationState::Checking)
+        {
+            return Some(snapshot);
+        }
+        self.request_scan();
+        let (lock, changed) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while matches!(state.state, InstallationState::Checking) {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            state = changed
+                .wait_timeout(state, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        (!cancel.load(Ordering::Acquire)).then(|| state.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn fixed(snapshot: Snapshot) -> Self {
+        let (demand, _) = mpsc::sync_channel(1);
+        Self {
+            shared: Arc::new((
+                std::sync::Mutex::new(Arc::new(snapshot)),
+                std::sync::Condvar::new(),
+            )),
+            demand,
+            repaint: Default::default(),
         }
     }
 }
@@ -272,7 +386,8 @@ enum Worker {
 /// runs on its exclusive addon worker. UI methods only publish/capture values.
 pub struct MangaJaNaiAddon {
     root: PathBuf,
-    snapshot: Arc<Snapshot>,
+    source: SnapshotSource,
+    demand_rx: mpsc::Receiver<()>,
     worker: Worker,
     progress: InstallProgress,
     #[cfg(test)]
@@ -295,13 +410,29 @@ impl Default for MangaJaNaiAddon {
     }
 }
 impl MangaJaNaiAddon {
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, state: InstallationState) {
+        self.worker = Worker::Idle;
+        self.publish(state);
+    }
     pub fn new(root: PathBuf) -> Self {
+        let snapshot = Arc::new(Snapshot {
+            generation: 0,
+            state: InstallationState::Checking,
+        });
+        let (demand, demand_rx) = mpsc::sync_channel(1);
+        let source = SnapshotSource {
+            shared: Arc::new((
+                std::sync::Mutex::new(snapshot.clone()),
+                std::sync::Condvar::new(),
+            )),
+            demand,
+            repaint: Default::default(),
+        };
         Self {
             root,
-            snapshot: Arc::new(Snapshot {
-                generation: 0,
-                state: InstallationState::Checking,
-            }),
+            source,
+            demand_rx,
             worker: Worker::Unstarted,
             progress: InstallProgress::Idle,
             #[cfg(test)]
@@ -312,7 +443,17 @@ impl MangaJaNaiAddon {
         &self.root
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.snapshot.clone()
+        self.source.snapshot()
+    }
+    pub fn snapshot_source(&self) -> SnapshotSource {
+        self.source.clone()
+    }
+    pub fn set_repaint_context(&self, ctx: &egui::Context) {
+        *self
+            .source
+            .repaint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
     }
     pub fn progress(&self) -> &InstallProgress {
         &self.progress
@@ -334,21 +475,28 @@ impl MangaJaNaiAddon {
         }
     }
     fn publish(&mut self, state: InstallationState) {
-        if self.snapshot.state != state {
-            self.snapshot = Arc::new(Snapshot {
-                generation: self.snapshot.generation + 1,
+        let mut current = self
+            .source
+            .shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if current.state != state {
+            *current = Arc::new(Snapshot {
+                generation: current.generation + 1,
                 state,
             });
+            self.source.shared.1.notify_all();
         }
     }
 
     /// Lazy full verification, requested by first use or the AI settings page.
     /// Repeated draws do not repeat a completed scan. Explicit rescan uses rescan().
     pub fn request_scan(&mut self) -> Result<(), String> {
-        if !matches!(self.snapshot.state, InstallationState::Checking) {
+        if !matches!(self.snapshot().state, InstallationState::Checking) {
             return Ok(());
         }
-        match &mut self.worker {
+        let result = match &mut self.worker {
             Worker::Unstarted => self.start(Task::StartupAndScan),
             Worker::Idle => self.start(Task::Scan),
             Worker::Running(running) => {
@@ -359,11 +507,15 @@ impl MangaJaNaiAddon {
                 }
                 Ok(())
             }
+        };
+        if result.is_err() {
+            self.publish(InstallationState::Missing);
         }
+        result
     }
     pub fn rescan(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
-        if matches!(self.snapshot.state, InstallationState::RemovalPending) {
+        if matches!(self.snapshot().state, InstallationState::RemovalPending) {
             return Ok(());
         }
         self.start(Task::Scan)?;
@@ -372,7 +524,7 @@ impl MangaJaNaiAddon {
     }
     pub fn start_install(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
-        let task = match self.snapshot.state {
+        let task = match self.snapshot().state {
             InstallationState::RemovalPending => Task::Readd,
             InstallationState::Missing => Task::Install,
             InstallationState::Installed(_) => return Ok(()),
@@ -441,6 +593,12 @@ impl MangaJaNaiAddon {
     }
     /// Nonblocking GUI poll; starting up checks only the removal marker.
     pub fn poll(&mut self) -> Option<AddonEvent> {
+        if self.demand_rx.try_recv().is_ok() {
+            if let Err(message) = self.request_scan() {
+                self.publish(InstallationState::Missing);
+                return Some(log_error(message));
+            }
+        }
         if matches!(self.worker, Worker::Unstarted) {
             if let Err(message) = self.start(Task::Startup) {
                 self.worker = Worker::Idle;

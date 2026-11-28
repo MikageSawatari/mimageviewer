@@ -1228,6 +1228,7 @@ fn initial_placement_r4_incomplete_final_retains_until_actual_completed_ai_mater
     app.final_ai_cache.insert(
         ai_key,
         crate::app::FinalAiEntry {
+            info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: canonical,
             source_size: [400, 600],

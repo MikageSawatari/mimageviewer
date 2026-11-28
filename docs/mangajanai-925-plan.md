@@ -1066,3 +1066,80 @@ cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::test
 - 最初のビルドで診断表示の match の網羅漏れ (E0004) が 1 件出て、`56b1c86b4` で直した。
 - 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P2 2 件: 起動確認中の走査要求が失われる、
   fp16 のテストが実際の経路を通らない)。2 件とも正しいと確認して `b6be2decd` で直し、2 回目で ACCEPT。
+
+### 段B の着手と停止した境界 (2026-11-29)
+
+- 段Bは未完了。途中の実装を `docs/briefs/mangajanai-925-stage-b-draft.patch` に退避し、製品ソースとテストは着手前へ戻した。
+  このpatchは未完成の作業資料であり、そのまま適用するための成果物ではない。型の配線・既存テストの追従・新しい回帰テスト・最終整形は未完了。
+- 作業資料には `AdjustParams.manga_upscale` と解析型、workerでの高さ・モノクロ判定、snapshotの受付、鍵、結果情報、
+  本・実体化・リモートの配線の途中経過を保存した。モデルの具体化は色調補正後・背景合成とデノイズの前に置く方針で作った。
+  既存の重ね方無しのJSONとハッシュを維持する方針だが、互換性を固定するテストはまだ作成していない。
+- **停止した理由**: 現在の表示には本節§5.8の一覧外にも、`src/app/final_prepare.rs` と `src/app/prepared_edit.rs` の準備経路がある。
+  `ResidentFinalPrepareInput::AfterAi` はpixels・source_size・used_upscaleだけを渡し、`final_prepare_plan_from_resident` が
+  `FinalAiStages` を作り直す。`PreparedFinalInput::AfterAi` も同じヘルパーを通る。このままでは、live/LRUから結果を戻しても
+  実際のモデルと注記がここで失われる。結果情報を運ぶにはこの入力と受け渡しを変更する必要がある。
+  同じ `final_prepare.rs` はviewportを持つ準備要求とcontextごとの採用・回収を扱い、`with_viewer_context_state` を通る。
+  利用者の今回の指示「detached-viewerの述語・bundle・viewport経路に触れる場合は停止」に従い、メタデータの配線を含めた
+  この範囲の変更を設計担当へ返した。共通ハッシュへの項目追加だけでは、この結果情報の欠落は解決しない。
+- 再開時に必要な判断: 上記2ファイルについて、既存の受付・viewport選択・context所有・採用条件を変えずに、
+  `AiResultInfo` を既存の準備結果へ運ぶ変更を段Bの範囲に含めるか。含めるならlive・保持LRU・PDF保持・準備済み結果を
+  通した同一のモデルと注記、およびsibling contextの不変を回帰テストで固定する。注記を捨てる代替実装は採らない。
+- 項目8の到達性の調査: `maybe_start_ai_upscale` の本番コードからの呼出しは `prefetch_ai_upscale` の中だけで、
+  `prefetch_ai_upscale` の呼出しは見つからなかった。直接呼ぶのは `src/app/tests.rs` の既存テスト2か所。
+  `poll_ai_upscale` は現在も本番から呼ばれるが、新しい要求のproducerではない。MangaJaNaiを旧3mapへ流さない方針を維持する。
+- 項目9のIPC判断案: 表示用だけに `RemoteAdjustmentReadOnlyState.manga_overlay_label` と
+  `RemoteAiPageOutcome` の実モデル名・注記を追加し、strict IPCを74から75へ上げ、本体とremote-webを同時更新する。
+  `RemoteAdjustmentValues` の編集項目には重ね方を加えず、値の編集ではbaseの保存値を保持する。
+  「標準」の選択は既存どおり個別設定全体の解除とする。この案の途中差分もpatchだけに退避したため、稼働ソースのIPCは74のまま。
+- ビルド・テスト・製品起動・コミットは行っていない。`cargo fmt` (引数なし) を途中で1回実行したが、その後の編集を含む
+  最終整形と型検証の証拠にはならない。新規テストは未作成なので、この停止時点で新規・変更テストのnextest filterはない。
+  段Cのpanel/fullscreen widget・KeyAction・取得画面・公開文書は追加していない。
+
+
+### 段B の再開と実装 (2026-11-29)
+
+- 設計担当の追加指示に従い、上記の途中patchを再適用し、段Bの項目1〜9を実装した。
+  中断時点の記録は履歴として残す。再適用後の製品ソースとテストを成果物とし、途中patchは削除した。
+  段Cのpanel/fullscreen widget、KeyAction、取得画面、公開文書は追加していない。
+- `AdjustParams.manga_upscale` は省略可能な文字列で、NoneをJSONへ書かない。Wireの既定値もNone。
+  6種類の解析、未知の文字列の保持と無効扱い、変更項目の列挙、AI設定比較に接続した。
+  既存のJSONを読むテストと、重ね方無しのハッシュが既存の入力列と一致するテストを追加した。
+- `ai/upscale_selection` に画素なしの受付とworkerでの具体化を集約した。表示・先読みのジョブは論理的な選択、
+  params、snapshotを持つ。workerは色調補正後、デノイズと背景合成の前のColorImage全体で、固定許容値12の
+  モノクロ判定、最も近い高さ (同距離は低い方)、1080px境界の自動倍率を決める。判定費用をperfへ記録する。
+  通常モデルと重ね方の対象外・サイズ上限の規則を保ち、実行時の背景合成→デノイズ→拡大の順は維持した。
+  MangaJaNaiのパスは受付snapshotからworkerで取得し、UIではパス照会・ファイルI/O・ハッシュ・画素走査をしない。
+- 導入状態は追加モデルownerの共有snapshotを唯一の正本とし、workerへ読み取り口を渡す。
+  確認中の表示は暫定結果とAI待ちを維持し、1回で終わる操作・本・実体化・リモートはworkerで走査の完了を待って
+  受付を確定する。キャンセル可能なcondvar待機と既存ownerへの走査要求を使い、AI専用の保留キューは作らない。
+  確定したsnapshotとモデルのパスは要求の間保持し、後の削除予約で書き換えない。
+- 共通ハッシュと実体化指紋には、既知の重ね方が選ばれているときだけ導入状態の種別を追加した。
+  未導入と削除予約は同じ利用不可の種別とする。リモートのnative鍵と完了identityにはsnapshotを持たせ、
+  完了時に相違すれば既存のSupersededへ渡す。保存されたbaseモデルは書き換えない。
+- `AiResultInfo` に実際に動いた拡大モデルと利用不可の理由を載せ、live、通常LRU、PDF保持、準備済みの画素、
+  本、単枚・一括書き出し、コピー、画像結合、実体化の再利用cache、リモートnative結果へ運ぶ。
+  通常モデルでの拡大と拡大なしの注記は結果から作り、モデルが不要な注記付き結果はruntimeを待たずに返す。
+  本の完了・既存出力の完了・外部ツールの完了通知には件数を加え、合成時にはログにも残す。
+  確認済みMangaJaNaiモデルのロード失敗は失敗として返し、別モデルへ黙って切り替えない。
+- 準備経路で触れた製品コードは、`final_prepare.rs` の `ResidentFinalPrepareInput::AfterAi` のinfoフィールド、
+  resident結果からのinfo取得、`final_prepare_plan_from_resident` での同フィールドの受け渡しと、
+  `prepared_edit.rs` の `PreparedFinalInput::AfterAi` に載せる既存 `FinalAiStages` へのentry.infoの受け渡しだけ。
+  `FinalAiStages.info` は画素を作った結果からコピーし、現在の設定から求め直さない。
+  受付、viewport選択、`final_prepare_route_is_current`、`with_viewer_context_state` の使い方、context所有、
+  採用・回収の条件、detached述語とbundleは変えていない。Appの状態フラグ、待ち時間、再試行、guardは追加していない。
+  live→保持LRU→両方のAfterAi入力で同じモデル・注記と画素Arcを保持するテスト、PDF保持の実ラスタ寸法と情報のテスト、
+  一方のcontextで準備してもsiblingの準備状態・結果画素・cancel・情報が変わらないWindows用テストを追加した。
+  orphan終端も既存の保持挿入へinfoを渡すだけ。detached計画への記録は設計担当が別途行う。
+- 項目8の到達性を再確認した。旧 `(idx, bg)` の3mapについて、`maybe_start_ai_upscale` の本番の呼出元は
+  `prefetch_ai_upscale` のみで、その関数を呼ぶ本番producerはない。直接の呼出しは既存テストの2か所。
+  `poll_ai_upscale` の本番呼出しはdrainでありproducerではない。旧経路にはMangaJaNaiを流していない。
+- 項目9は設計担当が了承した表示専用の追加を実装した。`RemoteAdjustmentReadOnlyState.manga_overlay_label` と
+  `RemoteAiPageOutcome.model_label` / `note` を追加し、strict IPCを74から75へ変更した。
+  本体・remote-web・Web定数・HTTP版照合・IPC版数テストを同時に更新し、web-remote-plan §13.5にも記録した。
+  `RemoteAdjustmentValues` に編集項目は加えず、値の編集・プレビュー・保存・再読込でbaseの重ね方を保持する。
+  「標準」は従来どおり個別設定全体を解除する。これらを実際の保存ハンドラと共通プレビュー解決関数のテストで固定した。
+- 解決行列、高さ・倍率の境界、色調補正前後、透過、固定許容値、サイズ上限、走査待ちとsnapshot保持、注記付き実体化と
+  再利用、出力への情報伝達のテストを追加した。`src/`・`tests/`・`crates/`・`tools/` で拡張したstructの初期化と
+  共有関数の呼出しを検索し、既存のテストfixtureも追従させた。画面の選択部品は段Cに残す。
+- 検証は `cargo fmt` (引数なし)、UI文字の検査、差分の空白検査のみ。指示によりRustのビルド・テスト、
+  製品起動、コミットは実施していない。型検証・実行結果は共有runnerでの確認待ち。段Bの本体lib全件も設計担当へ引き継ぐ。

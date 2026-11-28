@@ -1831,8 +1831,22 @@ impl RemoteSourceSingleFlight {
     }
 }
 
+fn validate_remote_ai_result_identity(
+    current: Option<&RemoteAiResultIdentity>,
+    expected: &RemoteAiResultIdentity,
+) -> Result<(), RemoteAiRunError> {
+    if current == Some(expected) {
+        Ok(())
+    } else {
+        Err(RemoteAiRunError::Superseded(
+            "source, edits, or AI settings changed while the job was running".to_owned(),
+        ))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct RemoteAiNativeCacheKey {
+    manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     page_key: String,
     mtime: i64,
     file_size: i64,
@@ -1851,6 +1865,7 @@ struct RemoteAiNativeCacheKey {
 
 #[derive(Clone, PartialEq)]
 struct RemoteAiResultIdentity {
+    manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     composite: RemoteCompositeCacheKey,
     ai_feature_mode: crate::settings::AiFeatureMode,
     ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
@@ -1862,8 +1877,13 @@ struct RemoteAiResultIdentity {
 }
 
 impl RemoteAiResultIdentity {
-    fn from_prepared(prepared: &RemotePreparedComposite, background_mode: u8) -> Self {
+    fn from_prepared(
+        prepared: &RemotePreparedComposite,
+        background_mode: u8,
+        manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
+    ) -> Self {
         Self {
+            manga_snapshot,
             composite: prepared.key.clone(),
             ai_feature_mode: prepared.settings.ai_feature_mode,
             ai_upscale_limit: prepared.settings.ai_upscale_limit,
@@ -1877,6 +1897,7 @@ impl RemoteAiResultIdentity {
 }
 
 struct RemoteAiNativeCacheEntry {
+    info: crate::ai::upscale_selection::AiResultInfo,
     key: RemoteAiNativeCacheKey,
     pixels: Arc<egui::ColorImage>,
     used_upscale: bool,
@@ -1904,10 +1925,17 @@ impl RemoteAiNativeCache {
         }
     }
 
-    fn get(&mut self, key: &RemoteAiNativeCacheKey) -> Option<(Arc<egui::ColorImage>, bool)> {
+    fn get(
+        &mut self,
+        key: &RemoteAiNativeCacheKey,
+    ) -> Option<(
+        Arc<egui::ColorImage>,
+        bool,
+        crate::ai::upscale_selection::AiResultInfo,
+    )> {
         let position = self.entries.iter().position(|entry| entry.key == *key)?;
         let entry = self.entries.remove(position)?;
-        let result = (Arc::clone(&entry.pixels), entry.used_upscale);
+        let result = (Arc::clone(&entry.pixels), entry.used_upscale, entry.info);
         self.entries.push_back(entry);
         Some(result)
     }
@@ -1917,6 +1945,7 @@ impl RemoteAiNativeCache {
         key: RemoteAiNativeCacheKey,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
         max_entries: usize,
         max_bytes: u64,
     ) {
@@ -1934,6 +1963,7 @@ impl RemoteAiNativeCache {
             self.bytes = self.bytes.saturating_sub(previous.bytes);
         }
         self.entries.push_back(RemoteAiNativeCacheEntry {
+            info,
             key,
             pixels,
             used_upscale,
@@ -3152,24 +3182,14 @@ impl ContainerEngine {
         } else {
             HashMap::new()
         };
-        let selected_page = if preview.is_some_and(|preview| {
-            preview.scope == mimageviewer_ipc::RemoteAdjustmentScope::Standard
-        }) {
-            None
-        } else {
-            page.as_ref()
-        };
-        let mut params = resolve_remote_effective_params(
+        let params = resolve_remote_params_with_preview(
             &identity,
-            selected_page,
+            page.as_ref(),
             &settings.favorites,
             &favorite_params,
             &settings.global_preset,
-        );
-        if let Some(preview) = preview {
-            params = super::apply_remote_adjustment_values(params, &preview.values)
-                .map_err(|message| media_error(MediaErrorCode::BadRequest, message))?;
-        }
+            preview,
+        )?;
         let lut_entry = params.creative_lut.id.and_then(|id| {
             settings
                 .creative_luts
@@ -5598,7 +5618,7 @@ impl ContainerEngine {
 
         for (page_index, page) in request.pages.iter().enumerate() {
             let page_result = (|| -> Result<
-                (PagePayload, (RemoteAddress, u32, RemoteAiResultIdentity, Option<crate::zip_loader::RemoteImageCandidate>)),
+                ((PagePayload, crate::ai::upscale_selection::AiResultInfo), (RemoteAddress, u32, RemoteAiResultIdentity, Option<crate::zip_loader::RemoteImageCandidate>)),
                 RemoteAiRunError,
             > {
             check_remote_ai_cancel(cancel)?;
@@ -5659,6 +5679,18 @@ impl ContainerEngine {
             .ok_or_else(|| {
                 RemoteAiRunError::Failed("address does not identify an image page".to_owned())
             })?;
+            let manga_snapshot = if prepared.params.manga_overlay().is_some()
+                && prepared.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled {
+                let source = self.session.as_ref().and_then(|session| session.ai_bridge())
+                    .map(|bridge| bridge.manga_source)
+                    .ok_or_else(|| RemoteAiRunError::Failed("MangaJaNai owner is unavailable".to_owned()))?;
+                progress.update(mimageviewer_ipc::RemoteAiJobState::LoadingModel, None);
+                Some(source.admit(&prepared.params, prepared.settings.ai_feature_mode, cancel)
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI job was cancelled".to_owned()))?)
+            } else { None };
+            let selection_snapshot = manga_snapshot.clone().unwrap_or_else(|| Arc::new(
+                crate::mangajanai_addon::Snapshot { generation: 0, state: crate::mangajanai_addon::InstallationState::Missing }
+            ));
             let (source, decoded_source_dims) = if let Some(spec) = raw_spec {
                 let developed = raw_pins.get(&spec.identity).expect("admitted RAW is pinned");
                 let dims = [developed.image.width() as usize, developed.image.height() as usize];
@@ -5702,27 +5734,33 @@ impl ContainerEngine {
             let materialized = self
                 .execute_remote_edits(source, prepared.edits.clone(), cancel)
                 .map_err(remote_ai_media_error)?;
-            let selected = crate::ai::final_pipeline::select_final_ai_models(
-                &materialized.pixels,
-                &prepared.params,
-                prepared.settings.ai_feature_mode,
-                prepared.settings.ai_upscale_limit,
-                prepared.settings.ai_denoise_limit,
-                None,
-            )
-            .ok_or_else(|| RemoteAiRunError::NotApplicable {
-                code: RemoteAiTerminalCode::SizeGate,
-                message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です"
-                    .to_owned(),
-                page_index,
-            })?;
+            let selection = crate::ai::upscale_selection::FinalAiSelection {
+                params: prepared.params.clone(), mode: prepared.settings.ai_feature_mode,
+                upscale_limit: prepared.settings.ai_upscale_limit,
+                denoise_limit: prepared.settings.ai_denoise_limit,
+                snapshot: selection_snapshot.clone(),
+            };
+            let (adjusted, selected) = crate::ai::final_pipeline::prepare_final_ai(
+                Arc::clone(&materialized.pixels), true, &selection,
+            );
+            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() {
+                return Err(RemoteAiRunError::NotApplicable {
+                    code: RemoteAiTerminalCode::SizeGate,
+                    message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です".to_owned(), page_index,
+                });
+            }
             // Animated/vector/size-gated pages become page-local NotApplicable outcomes above
             // without initializing or loading the shared runtime. Remaining pages continue, and
             // only an applicable final-AI request claims the bridge.
-            let resources = resources_for_remote(self, cancel)
-                .ok_or_else(|| RemoteAiRunError::Failed("AI runtime is unavailable".to_owned()))?;
-
+            let resources = if selected.denoise.is_some() || selected.upscale.is_some() {
+                Some(resources_for_remote(self, cancel)
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI runtime is unavailable".to_owned()))?)
+            } else { None };
+            let background_mode = resources.as_ref().map(|resources| resources.background_mode)
+                .or_else(|| self.session.as_ref().and_then(|session| session.ai_bridge()).map(|bridge| bridge.background_mode()))
+                .ok_or_else(|| RemoteAiRunError::Failed("AI owner is unavailable".to_owned()))?;
             let native_key = RemoteAiNativeCacheKey {
+                manga_snapshot: manga_snapshot.clone(),
                 page_key: prepared.key.page_key.clone(),
                 mtime,
                 file_size,
@@ -5734,13 +5772,9 @@ impl ContainerEngine {
                 ai_upscale_limit: prepared.settings.ai_upscale_limit,
                 ai_denoise_limit: prepared.settings.ai_denoise_limit,
                 ai_backend: prepared.settings.ai_backend.clone(),
-                background_mode: resources.background_mode,
+                background_mode,
                 pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-                model_epoch: remote_ai_model_epoch(
-                    &resources.runtime,
-                    &resources.manager,
-                    selected,
-                ),
+                model_epoch: resources.as_ref().map_or([0; 32], |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot)),
             };
             let (max_entries, max_bytes) =
                 remote_ai_native_budget(&prepared.settings).unwrap_or((0, 0));
@@ -5754,7 +5788,7 @@ impl ContainerEngine {
                 cache.enforce_budget(max_entries, max_bytes);
                 cache.get(&native_key)
             };
-            let (native_pixels, used_upscale) = match cached {
+            let (native_pixels, used_upscale, info) = match cached {
                 Some(hit) => hit,
                 None => {
                     let progress_adapter = ContainerFinalAiProgress {
@@ -5762,16 +5796,16 @@ impl ContainerEngine {
                         page_index,
                         page_count,
                     };
-                    let output = crate::ai::final_pipeline::execute_selected_final_ai(
+                    let output = if let Some(resources) = &resources { crate::ai::final_pipeline::execute_selected_final_ai(
                         &resources.runtime,
                         &resources.manager,
                         crate::ai::final_pipeline::FinalAiExecutionRequest {
-                            source: Arc::clone(&materialized.pixels),
-                            adjust_before_ai: (!prepared.params.is_color_identity())
-                                .then(|| prepared.params.clone()),
+                            source: adjusted,
+                                                snapshot: selection_snapshot,
+                            info: selected.info,
                             denoise_kind: selected.denoise,
                             upscale_kind: selected.upscale,
-                            background_mode: resources.background_mode,
+                            background_mode,
                         },
                         cancel,
                         &progress_adapter,
@@ -5783,7 +5817,9 @@ impl ContainerEngine {
                         crate::ai::final_pipeline::FinalAiExecutionError::Failed(error) => {
                             RemoteAiRunError::Failed(error.to_string())
                         }
-                    })?;
+                    })? } else {
+                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info }
+                    };
                     let pixels = Arc::new(output.image);
                     self.remote_ai_native_cache
                         .lock()
@@ -5792,10 +5828,11 @@ impl ContainerEngine {
                             native_key,
                             Arc::clone(&pixels),
                             output.used_upscale,
+                            output.info,
                             max_entries,
                             max_bytes,
                         );
-                    (pixels, output.used_upscale)
+                    (pixels, output.used_upscale, output.info)
                 }
             };
 
@@ -5918,24 +5955,26 @@ impl ContainerEngine {
                 encode_remote_page_jpeg(&image.pixels, page.target_px, view_trim_bbox)
                     .ok_or_else(|| RemoteAiRunError::Failed("JPEG encoding failed".to_owned()))?;
             Ok((
-                PagePayload {
+                (PagePayload {
                     bytes,
                     content_type: "image/jpeg".to_owned(),
                     width,
                     height,
                     identity: image.identity.clone(),
-                },
+                }, info),
                 (
                     image.identity,
                     page.target_px,
-                    RemoteAiResultIdentity::from_prepared(&prepared, resources.background_mode),
+                    RemoteAiResultIdentity::from_prepared(&prepared, background_mode, manga_snapshot),
                     selection,
                 ),
             ))
             })();
             match page_result {
-                Ok((payload, identity)) => {
-                    results.push(super::ai_job::RemoteAiPageExecutionOutcome::Ready(payload));
+                Ok(((payload, info), identity)) => {
+                    results.push(super::ai_job::RemoteAiPageExecutionOutcome::Ready(
+                        payload, info,
+                    ));
                     identities.push(identity);
                 }
                 Err(RemoteAiRunError::NotApplicable { code, message, .. }) => {
@@ -5957,8 +5996,8 @@ impl ContainerEngine {
         let current_background = self
             .session
             .as_ref()
-            .and_then(|session| session.remote_ai_resources(cancel))
-            .map(|resources| resources.background_mode)
+            .and_then(|session| session.ai_bridge())
+            .map(|bridge| bridge.background_mode())
             .ok_or_else(|| RemoteAiRunError::Superseded("AI runtime was detached".to_owned()))?;
         let current_settings = self
             .adjustment_render_settings()
@@ -6006,13 +6045,20 @@ impl ContainerEngine {
                     ),
                 })?
                 .map(|prepared| {
-                    RemoteAiResultIdentity::from_prepared(&prepared, current_background)
+                    RemoteAiResultIdentity::from_prepared(
+                        &prepared,
+                        current_background,
+                        if expected.manga_snapshot.is_some() {
+                            self.session
+                                .as_ref()
+                                .and_then(|session| session.ai_bridge())
+                                .map(|bridge| bridge.manga_source.snapshot())
+                        } else {
+                            None
+                        },
+                    )
                 });
-            if current.as_ref() != Some(&expected) {
-                return Err(RemoteAiRunError::Superseded(
-                    "source, edits, or AI settings changed while the job was running".to_owned(),
-                ));
-            }
+            validate_remote_ai_result_identity(current.as_ref(), &expected)?;
         }
         Ok(results)
     }
@@ -9135,6 +9181,51 @@ fn remote_adjustment_identity(
     }
 }
 
+fn resolve_remote_params_with_preview(
+    identity: &RemoteAdjustmentIdentity,
+    page: Option<&crate::adjustment::AdjustParams>,
+    favorites: &[crate::settings::FavoriteEntry],
+    favorite_params: &HashMap<uuid::Uuid, crate::adjustment::AdjustParams>,
+    global: &crate::adjustment::AdjustParams,
+    preview: Option<&mimageviewer_ipc::RemoteAdjustmentPreview>,
+) -> Result<crate::adjustment::AdjustParams, MediaError> {
+    let selected_page = if preview
+        .is_some_and(|value| value.scope == mimageviewer_ipc::RemoteAdjustmentScope::Standard)
+    {
+        None
+    } else {
+        page
+    };
+    let params = resolve_remote_effective_params(
+        identity,
+        selected_page,
+        favorites,
+        favorite_params,
+        global,
+    );
+    if let Some(preview) = preview {
+        super::apply_remote_adjustment_values(params, &preview.values)
+            .map_err(|message| media_error(MediaErrorCode::BadRequest, message))
+    } else {
+        Ok(params)
+    }
+}
+#[cfg(test)]
+pub(crate) fn remote_preview_params_for_test(
+    path: &Path,
+    page: Option<&crate::adjustment::AdjustParams>,
+    global: &crate::adjustment::AdjustParams,
+    preview: &mimageviewer_ipc::RemoteAdjustmentPreview,
+) -> crate::adjustment::AdjustParams {
+    let identity = RemoteAdjustmentIdentity {
+        page_key: path.to_string_lossy().into_owned(),
+        location_path: path.parent().unwrap().to_owned(),
+        compiled_book: false,
+    };
+    resolve_remote_params_with_preview(&identity, page, &[], &HashMap::new(), global, Some(preview))
+        .unwrap_or_else(|_| panic!("valid preview"))
+}
+
 fn resolve_remote_effective_params(
     identity: &RemoteAdjustmentIdentity,
     page: Option<&crate::adjustment::AdjustParams>,
@@ -9262,6 +9353,7 @@ fn remote_ai_model_epoch(
     runtime: &crate::ai::runtime::AiRuntime,
     manager: &crate::ai::model_manager::ModelManager,
     selected: crate::ai::final_pipeline::SelectedFinalAiModels,
+    snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> [u8; 32] {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
@@ -9272,7 +9364,9 @@ fn remote_ai_model_epoch(
     for kind in [selected.denoise, selected.upscale].into_iter().flatten() {
         digest.update(format!("{kind:?}").as_bytes());
         digest.update(runtime.trt_route_generation(kind).digest_bytes());
-        if let Some(path) = manager.model_path(kind) {
+        if let Some(path) =
+            crate::ai::final_pipeline::model_path_for_request(manager, kind, snapshot)
+        {
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
             if let Ok(metadata) = std::fs::metadata(path) {
                 digest.update(metadata.len().to_le_bytes());
@@ -17613,8 +17707,77 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn mangajanai_remote_native_key_result_info_and_completion_supersession() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        use crate::mangajanai_addon::{InstallationState, Snapshot};
+        let installed = Arc::new(Snapshot::installed_for_test(1));
+        let missing = Arc::new(Snapshot {
+            generation: 2,
+            state: InstallationState::Missing,
+        });
+        let mut native = remote_ai_cache_key("manga");
+        native.manga_snapshot = Some(installed.clone());
+        let mut changed = native.clone();
+        changed.manga_snapshot = Some(missing.clone());
+        assert!(native != changed);
+        let info = AiResultInfo {
+            upscale_model: Some(crate::ai::ModelKind::UpscaleRealCugan4x),
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        };
+        let pixels = Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE));
+        let mut cache = RemoteAiNativeCache::default();
+        cache.insert(native.clone(), pixels.clone(), true, info, 2, 1024);
+        assert_eq!(cache.get(&native).unwrap().2, info);
+        assert!(cache.get(&changed).is_none());
+        let expected = RemoteAiResultIdentity {
+            manga_snapshot: Some(installed),
+            composite: RemoteCompositeCacheKey {
+                page_key: "manga".into(),
+                mtime: 1,
+                file_size: 1,
+                raw_brightness: None,
+                target_px: 1024,
+                rotation: crate::rotation_db::Rotation::None,
+                params: crate::adjustment::AdjustParams {
+                    manga_upscale: Some("all:auto".into()),
+                    ..Default::default()
+                },
+                lut_entry: None,
+                edit_fingerprint: [0; 32],
+            },
+            ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+            ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_backend: None,
+            retained_max_entries: 2,
+            retained_max_mib: 8,
+            background_mode: 0,
+        };
+        assert!(validate_remote_ai_result_identity(Some(&expected), &expected).is_ok());
+        let mut current = expected.clone();
+        current.manga_snapshot = Some(missing);
+        assert!(matches!(
+            validate_remote_ai_result_identity(Some(&current), &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+        current.manga_snapshot = Some(Arc::new(Snapshot {
+            generation: 3,
+            state: InstallationState::Checking,
+        }));
+        assert!(matches!(
+            validate_remote_ai_result_identity(Some(&current), &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+        assert!(matches!(
+            validate_remote_ai_result_identity(None, &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+    }
+
     fn remote_ai_cache_key(page_key: &str) -> RemoteAiNativeCacheKey {
         RemoteAiNativeCacheKey {
+            manga_snapshot: None,
             page_key: page_key.to_owned(),
             mtime: 1,
             file_size: 2,
@@ -17837,6 +18000,7 @@ pub(super) mod tests {
             remote_ai_cache_key("one"),
             Arc::clone(&pixels),
             false,
+            Default::default(),
             1,
             bytes * 2,
         );
@@ -17844,6 +18008,7 @@ pub(super) mod tests {
             remote_ai_cache_key("two"),
             Arc::clone(&pixels),
             true,
+            Default::default(),
             1,
             bytes * 2,
         );
@@ -17857,13 +18022,21 @@ pub(super) mod tests {
             remote_ai_cache_key("three"),
             Arc::clone(&pixels),
             false,
+            Default::default(),
             3,
             bytes,
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.entries[0].key.page_key, "three");
 
-        cache.insert(remote_ai_cache_key("disabled"), pixels, false, 0, bytes);
+        cache.insert(
+            remote_ai_cache_key("disabled"),
+            pixels,
+            false,
+            Default::default(),
+            0,
+            bytes,
+        );
         assert!(cache.entries.is_empty());
     }
 
@@ -17877,6 +18050,7 @@ pub(super) mod tests {
                 remote_ai_cache_key(page_key),
                 Arc::clone(&pixels),
                 false,
+                Default::default(),
                 2,
                 bytes * 2,
             );
@@ -18174,6 +18348,7 @@ pub(super) mod tests {
             edit_fingerprint: [0; 32],
         };
         let result = RemoteAiResultIdentity {
+            manga_snapshot: None,
             composite,
             ai_feature_mode: crate::settings::AiFeatureMode::Light,
             ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),

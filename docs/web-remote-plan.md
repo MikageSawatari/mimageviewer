@@ -2151,7 +2151,12 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe `
 
 ### 13.5 プロトコル版数
 
-2026-11-08 §1.675 S2 レビュー R1 の現行 strict IPC は **v74**。
+2026-11-29 §1.925 段Bの現行 strict IPC は **v75**。
+表示専用の `RemoteAdjustmentReadOnlyState.manga_overlay_label` と
+`RemoteAiPageOutcome.model_label` / `note` を追加し、本体・remote-web・Web定数を同時更新する。
+重ね方の編集項目は追加しない。値の編集は保存値を保持し、「標準」は個別設定全体を解除する。
+
+2026-11-08 §1.675 S2 レビュー R1 の strict IPC は v74。
 `RecordReadingProgress.context_address` は表示上のcollapse後の階層ではなく、要求時のraw本scopeを表す。
 JSONのshapeが同じでも意味が異なるためv73を拒否する。Webは同じ版を `X-mIV-Remote-Protocol` で送信し、
 HTTP ownerはprogress POSTだけその一致を必須にする。定数更新時はWebの定数も更新し、一致テストを通す。

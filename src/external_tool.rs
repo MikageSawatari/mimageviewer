@@ -889,6 +889,7 @@ impl ExternalMaterializePending {
                     let _ = worker.join();
                 }
                 Some(ExternalLaunchCompletion {
+                    ai_notes: Default::default(),
                     tool_name: "外部ツール".to_string(),
                     target_count: self.progress.total,
                     succeeded_target_count: 0,
@@ -970,6 +971,7 @@ pub(crate) struct ExternalLaunchPending {
 
 #[derive(Debug)]
 struct ExternalLaunchCompletion {
+    ai_notes: crate::ai::upscale_selection::AiNoteCounts,
     tool_name: String,
     target_count: usize,
     succeeded_target_count: usize,
@@ -1019,6 +1021,7 @@ impl ExternalLaunchPending {
                 .push("外部ツールの起動結果を受け取れませんでした".to_string());
         }
         Some(ExternalLaunchCompletion {
+            ai_notes: Default::default(),
             tool_name: self.tool_name.clone(),
             target_count: self.target_count,
             succeeded_target_count: self.succeeded_target_count,
@@ -2020,6 +2023,7 @@ fn run_materialize_launch_operation_with_launcher(
     let tool_name = tool.display_name();
     let target_count = targets.len();
     let mut prepared = Vec::with_capacity(target_count);
+    let mut ai_notes = crate::ai::upscale_selection::AiNoteCounts::default();
     let mut failures = Vec::new();
     for (index, target) in targets.iter().enumerate() {
         progress.update(
@@ -2028,7 +2032,12 @@ fn run_materialize_launch_operation_with_launcher(
         );
         let label = target.source.display_label();
         match session.materialize(target, cancel, generation) {
-            Ok(file) => prepared.push(Some(file)),
+            Ok(file) => {
+                for info in &file.ai_results {
+                    ai_notes.add(*info);
+                }
+                prepared.push(Some(file));
+            }
             Err(error) => {
                 failures.push(format!("{label}: {error}"));
                 prepared.push(None);
@@ -2167,6 +2176,7 @@ fn run_materialize_launch_operation_with_launcher(
     }
     progress.update(target_count, "完了しました");
     ExternalLaunchCompletion {
+        ai_notes,
         tool_name,
         target_count,
         succeeded_target_count,
@@ -2339,7 +2349,7 @@ fn external_launch_completion_message(completion: &ExternalLaunchCompletion) -> 
     let failed = completion
         .target_count
         .saturating_sub(completion.succeeded_target_count);
-    match (completion.succeeded_target_count, failed) {
+    let message = match (completion.succeeded_target_count, failed) {
         (1, 0) => format!("{} を起動しました", completion.tool_name),
         (succeeded, 0) => format!("{}: {succeeded} 件を起動しました", completion.tool_name),
         (0, 1) => external_launch_error_message(
@@ -2361,7 +2371,8 @@ fn external_launch_completion_message(completion: &ExternalLaunchCompletion) -> 
                 completion.tool_name
             )
         }
-    }
+    };
+    format!("{message}{}", completion.ai_notes.suffix())
 }
 
 fn external_launch_completion_summary(completions: &[ExternalLaunchCompletion]) -> String {
@@ -3799,6 +3810,25 @@ impl crate::app::App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_external_tool_completion_keeps_success_and_reports_note_counts() {
+        let completion = ExternalLaunchCompletion {
+            tool_name: "tool".into(),
+            target_count: 1,
+            succeeded_target_count: 1,
+            failures: Vec::new(),
+            refreshes: Vec::new(),
+            ai_notes: crate::ai::upscale_selection::AiNoteCounts {
+                base_upscale: 2,
+                no_upscale: 1,
+            },
+        };
+        let message = external_launch_completion_message(&completion);
+        assert!(message.contains("起動しました"));
+        assert!(message.contains("通常のモデルで拡大 2 件 / 拡大なし 1 件"));
+        assert!(completion.failures.is_empty());
+    }
+
     use super::*;
 
     fn install_external_test_display_order(app: &mut crate::app::App, order: Vec<usize>) {
@@ -7030,6 +7060,7 @@ mod tests {
     #[test]
     fn partial_completion_message_reports_success_failure_count_and_os_error() {
         let completion = ExternalLaunchCompletion {
+            ai_notes: Default::default(),
             tool_name: "Viewer".to_string(),
             target_count: 3,
             succeeded_target_count: 2,
@@ -7046,6 +7077,7 @@ mod tests {
     fn simultaneous_operation_completions_are_combined_without_dropping_the_first() {
         let completions = vec![
             ExternalLaunchCompletion {
+                ai_notes: Default::default(),
                 tool_name: "first".to_string(),
                 target_count: 1,
                 succeeded_target_count: 0,
@@ -7053,6 +7085,7 @@ mod tests {
                 refreshes: Vec::new(),
             },
             ExternalLaunchCompletion {
+                ai_notes: Default::default(),
                 tool_name: "second".to_string(),
                 target_count: 2,
                 succeeded_target_count: 2,

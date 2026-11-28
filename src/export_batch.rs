@@ -238,6 +238,7 @@ struct ItemTimings {
 enum ItemResult {
     Skipped(PathBuf),
     Written {
+        info: crate::ai::upscale_selection::AiResultInfo,
         path: PathBuf,
         kinds: ThumbnailNoticeKinds,
         replaced: bool,
@@ -377,6 +378,8 @@ fn run_batch_export_with_decoder(
                 &item.edits,
                 Arc::clone(&cancel),
             )?;
+            let info = pixels.info;
+            let pixels = pixels.image;
             timings.compose = start.elapsed().as_secs_f64() * 1000.0;
             let target_size = options.resize.scaled_size(pixels.size);
             timings.dimensions = target_size;
@@ -461,6 +464,7 @@ fn run_batch_export_with_decoder(
             }
             timings.write = start.elapsed().as_secs_f64() * 1000.0;
             Ok(ItemResult::Written {
+                info,
                 path,
                 kinds: encoded.thumbnail_notice,
                 replaced: replace,
@@ -472,11 +476,13 @@ fn run_batch_export_with_decoder(
                 "skipped"
             }
             Ok(ItemResult::Written {
+                info,
                 path,
                 kinds,
                 replaced,
             }) => {
                 let _ = tx.send(ExportEvent::Completed(ExportSuccess {
+                    ai_results: vec![info],
                     label: label.clone(),
                     path: path.clone(),
                 }));

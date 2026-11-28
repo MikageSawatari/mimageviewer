@@ -1250,6 +1250,7 @@ pub(crate) enum UiReadError {
 /// App が所有し、remote worker へ許可した AI 資源だけを公開する bridge。
 #[derive(Clone)]
 pub(crate) struct RemoteAiExecutionBridge {
+    pub(crate) manga_source: crate::mangajanai_addon::SnapshotSource,
     runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     manager: Arc<crate::ai::model_manager::ModelManager>,
     background_mode: Arc<AtomicU8>,
@@ -1269,12 +1270,18 @@ impl RemoteAiExecutionBridge {
         runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
         manager: Arc<crate::ai::model_manager::ModelManager>,
         background_mode: u8,
+        manga_source: crate::mangajanai_addon::SnapshotSource,
     ) -> Self {
         Self {
+            manga_source,
             runtime,
             manager,
             background_mode: Arc::new(AtomicU8::new(background_mode.min(2))),
         }
+    }
+
+    pub(crate) fn background_mode(&self) -> u8 {
+        self.background_mode.load(Ordering::Acquire)
     }
 
     pub(crate) fn set_background_mode(&self, mode: u8) {
@@ -3755,6 +3762,10 @@ mod tests {
             Arc::clone(&runtime),
             Arc::new(crate::ai::model_manager::ModelManager::new()),
             0,
+            crate::mangajanai_addon::SnapshotSource::fixed(crate::mangajanai_addon::Snapshot {
+                generation: 0,
+                state: crate::mangajanai_addon::InstallationState::Missing,
+            }),
         );
         assert!(Arc::ptr_eq(&bridge.runtime, &runtime));
         assert!(bridge.ready_runtime().is_none());
@@ -3767,6 +3778,10 @@ mod tests {
             Arc::clone(&runtime),
             Arc::new(crate::ai::model_manager::ModelManager::new()),
             0,
+            crate::mangajanai_addon::SnapshotSource::fixed(crate::mangajanai_addon::Snapshot {
+                generation: 0,
+                state: crate::mangajanai_addon::InstallationState::Missing,
+            }),
         );
         let cancel = AtomicBool::new(true);
         assert!(bridge.resources_for_remote(&cancel).is_none());

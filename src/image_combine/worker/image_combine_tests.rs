@@ -66,6 +66,7 @@ fn worker(load: Materializer) -> Worker {
 
 fn pixels() -> LoadedPixels {
     LoadedPixels {
+        info: Default::default(),
         image: RgbaImage::from_pixel(8, 6, image::Rgba([30, 60, 90, 255])),
         decode_ms: 0.0,
         compose_ms: 0.0,
@@ -159,7 +160,7 @@ fn image_combine_worker_reuses_snapshots_and_holds_one_full_image() {
         data_dir: directory.path().join("data"),
         progress,
     };
-    let path = worker.write(&write).unwrap().unwrap();
+    let (path, _) = worker.write(&write).unwrap().unwrap();
     assert_eq!(image::image_dimensions(path).unwrap(), (24, 6));
     assert_eq!(live.load(Ordering::SeqCst), 0);
     let identities = identities.lock().unwrap();
@@ -403,7 +404,10 @@ fn image_combine_worker_replace_protects_sources_and_advances_previous_second() 
         progress,
     };
     let start = SystemTime::now();
-    assert_eq!(worker.write(&write).unwrap(), Some(output.clone()));
+    assert_eq!(
+        worker.write(&write).unwrap().map(|(path, _)| path),
+        Some(output.clone())
+    );
     assert_eq!(image::image_dimensions(&output).unwrap(), (8, 6));
     let modified = std::fs::metadata(&output).unwrap().modified().unwrap();
     assert!(modified >= start);
@@ -755,4 +759,34 @@ fn image_combine_worker_vector_with_recorded_space_or_without_annotations_needs_
         Some([1600, 2400])
     );
     assert_eq!(worker.items[&1].item.edits.comic_source_dims, None);
+}
+
+#[test]
+fn mangajanai_image_combine_write_keeps_actual_result_notes_for_each_source() {
+    use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+    let info = AiResultInfo {
+        upscale_model: None,
+        manga_unavailable: Some(MangaUnavailable::NotInstalled),
+    };
+    let mut worker = worker(Box::new(move |_, _| {
+        let mut loaded = pixels();
+        loaded.info = info;
+        Ok(loaded)
+    }));
+    load_into(&mut worker, 2);
+    let directory = tempfile::tempdir().unwrap();
+    let (progress, _) = mpsc::channel();
+    let (_, results) = worker
+        .write(&WriteSpec {
+            render: spec(2),
+            directory: directory.path().into(),
+            name: "joined".into(),
+            replace: None,
+            data_dir: directory.path().join("data"),
+            progress,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(results, vec![info, info]);
+    assert!(results.iter().all(|result| result.note().is_some()));
 }

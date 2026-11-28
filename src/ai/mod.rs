@@ -36,6 +36,7 @@ pub mod trt_worker_runtime;
 #[cfg(windows)]
 pub mod trt_worker_shm;
 pub mod upscale;
+pub mod upscale_selection;
 #[cfg(windows)]
 pub mod vlm_worker;
 #[cfg(windows)]

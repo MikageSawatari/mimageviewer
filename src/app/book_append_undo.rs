@@ -358,6 +358,7 @@ mod tests {
         let destination = receipt.files.created[0].path.clone();
         let key = crate::adjustment_db::normalize_path(&destination);
         crate::books::BookAppendSummary {
+            ai_notes: Default::default(),
             shelf: None,
             book_name: receipt.files.book_name.clone(),
             folder: receipt.files.folder.clone(),

@@ -1293,6 +1293,10 @@ mod tests {
             owner.clone(),
             Arc::new(crate::ai::model_manager::ModelManager::new()),
             0,
+            crate::mangajanai_addon::SnapshotSource::fixed(crate::mangajanai_addon::Snapshot {
+                generation: 0,
+                state: crate::mangajanai_addon::InstallationState::Missing,
+            }),
         );
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = cancel.clone();

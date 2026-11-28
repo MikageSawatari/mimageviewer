@@ -107,6 +107,7 @@ fn section1839_make_display_ai_ready(app: &mut App) {
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size: [4, 6],
@@ -566,6 +567,7 @@ fn material_demand_revision_existing_ai_outcomes_do_not_hydrate_input() {
                 app.final_ai_cache.insert(
                     key,
                     FinalAiEntry {
+                        info: Default::default(),
                         diagnostic_metadata: None,
                         canonical_dims: Some(CanonicalPageDimensions::new(1200, 1800)),
                         source_size: [4, 6],
@@ -880,6 +882,7 @@ fn material_demand_revision_cached_ai_supplies_effect_without_edit_hydration() {
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: Some(CanonicalPageDimensions::new(1200, 1800)),
                 source_size: [4, 6],

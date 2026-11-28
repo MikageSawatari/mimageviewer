@@ -468,6 +468,7 @@ fn caption_book_append_undo_completion_clears_shared_display() {
 fn caption_book_append_metadata_completion_only_clears_for_deleted_captions() {
     let mut app = setup_app_for_test();
     let mut summary = crate::books::BookAppendSummary {
+        ai_notes: Default::default(),
         shelf: None,
         book_name: "book".into(),
         folder: app.tmp.path().join("book"),

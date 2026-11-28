@@ -772,6 +772,7 @@ mod adjustment_value_tests {
     #[test]
     fn remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields() {
         let base = crate::adjustment::AdjustParams {
+            manga_upscale: Some("future:8x".to_owned()),
             upscale_model: Some("auto".to_owned()),
             denoise_model: Some("denoise_realplksr".to_owned()),
             post_filter: crate::adjustment::PostFilter::CrtFull,
@@ -803,6 +804,7 @@ mod adjustment_value_tests {
         ];
 
         let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+        assert_eq!(applied.manga_upscale.as_deref(), Some("future:8x"));
 
         assert_eq!(
             applied.upscale_model,

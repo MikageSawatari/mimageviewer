@@ -417,6 +417,7 @@ impl App {
         if skipped_containers > 0 {
             message.push_str(&format!(" (フォルダ・本 {skipped_containers} 件は対象外)"));
         }
+        message.push_str(&summary.ai_notes.suffix());
         if summary.erase_fallback_pages > 0 {
             message.push_str(&format!(
                 "\n{} ページの消しゴム補完は簡易処理で再作成しました",
@@ -660,6 +661,7 @@ mod tests {
         };
         app.current_folder = Some(folder.clone());
         let summary = BookAppendSummary {
+            ai_notes: Default::default(),
             shelf: None,
             book_name: "book".into(),
             folder,

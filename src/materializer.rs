@@ -326,6 +326,7 @@ struct CacheRecord {
     path: PathBuf,
     source_stamp: FileStamp,
     output_stamp: FileStamp,
+    ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
 }
 
 #[derive(Default)]
@@ -668,6 +669,7 @@ impl MaterializeSession {
             return Ok(PreparedMaterializedFile::reused(
                 record.path,
                 Arc::clone(&self.inner),
+                record.ai_results,
             ));
         }
 
@@ -675,6 +677,7 @@ impl MaterializeSession {
         let desired_name = materialized_name(&request.source, decision);
         let mut lease = reserve_collision_path(&self.inner, &desired_name)?;
         let output_path = lease.path().to_path_buf();
+        let mut ai_results = Vec::new();
         let write_result = (|| -> Result<(), String> {
             match decision {
                 MaterializeDecision::CopyOriginalFile => copy_original_file(
@@ -699,7 +702,10 @@ impl MaterializeSession {
                         target_millis,
                     } = &request.source
                     {
-                        decode_video_frame(path, *target_millis)?
+                        MaterializedPixels {
+                            image: decode_video_frame(path, *target_millis)?,
+                            ai_results: Vec::new(),
+                        }
                     } else {
                         let raw = self.raw.as_ref().map(|raw| {
                             crate::raw::RawDecodeContext::new(
@@ -717,6 +723,8 @@ impl MaterializeSession {
                         )?
                     };
                     check_current(&self.inner, cancel, generation)?;
+                    ai_results = image.ai_results;
+                    let image = image.image;
                     let rgba = crate::capture::color_image_to_rgba(&image);
                     crate::capture::write_rgba_with_matte(
                         lease.file_mut()?,
@@ -735,7 +743,9 @@ impl MaterializeSession {
         write_result?;
         lease.flush()?;
         check_current(&self.inner, cancel, generation)?;
-        lease.finish(key, source_stamp)
+        let mut prepared = lease.finish(key, source_stamp)?;
+        prepared.ai_results = ai_results;
+        Ok(prepared)
     }
 
     fn load_page_edits(
@@ -810,9 +820,19 @@ impl MaterializeSession {
         );
         // AI を通す気があるかは 1 か所で決め、**出力の同一性と実行の両方**がその答えを使う。
         // 別々に綴ると、設定を変えたのに前の出力が再利用される (v3.5.0 レビュー R05)。
-        let ai_materials = context.ai_materials.clone().filter(|materials| {
+        let mut ai_materials = context.ai_materials.clone().filter(|materials| {
             crate::books::stage_requests_ai(context.stage, &params, materials.policy.feature_mode)
         });
+        let manga_snapshot = if let Some(materials) = &mut ai_materials {
+            let snapshot = materials
+                .manga
+                .admit(&params, materials.policy.feature_mode, cancel)
+                .ok_or_else(|| "実体化をキャンセルしました".to_owned())?;
+            materials.manga = crate::mangajanai_addon::AdmissionSnapshot::Ready(snapshot.clone());
+            Some(snapshot)
+        } else {
+            None
+        };
         let fingerprint = edit_fingerprint(
             &params,
             rotation,
@@ -826,6 +846,7 @@ impl MaterializeSession {
             context.comic_source_dims,
             context.stage,
             ai_materials.as_ref().map(|materials| materials.policy),
+            manga_snapshot.as_deref(),
         )?;
 
         let conceal = conceal_raw.map(|(bitmap, shapes, size)| crate::books::BookConcealSnapshot {
@@ -998,6 +1019,18 @@ fn copy_original_file(
     }
 }
 
+#[derive(Debug)]
+struct MaterializedPixels {
+    image: egui::ColorImage,
+    ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+}
+impl std::ops::Deref for MaterializedPixels {
+    type Target = egui::ColorImage;
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+
 fn render_materialize_source(
     source: &MaterializeSource,
     edits: Option<&LoadedMaterializePageEdits>,
@@ -1005,7 +1038,7 @@ fn render_materialize_source(
     cancel: &Arc<AtomicBool>,
     raw: Option<&crate::raw::RawDecodeContext>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
-) -> Result<egui::ColorImage, String> {
+) -> Result<MaterializedPixels, String> {
     match source {
         MaterializeSource::MergedSpread { left, right, .. } => {
             let (left_edits, right_edits) = match edits {
@@ -1027,7 +1060,10 @@ fn render_materialize_source(
                 raw,
                 None,
             )?;
-            crate::capture::combine_spread_color_images(&left, &right)
+            let image = crate::capture::combine_spread_color_images(&left, &right)?;
+            let mut ai_results = left.ai_results;
+            ai_results.extend(right.ai_results);
+            Ok(MaterializedPixels { image, ai_results })
         }
         _ => {
             let edits = match edits {
@@ -1049,7 +1085,7 @@ fn render_materialize_page(
     cancel: &Arc<AtomicBool>,
     raw: Option<&crate::raw::RawDecodeContext>,
     epub_read: Option<&crate::pdf_loader::ReadTarget>,
-) -> Result<egui::ColorImage, String> {
+) -> Result<MaterializedPixels, String> {
     let source = composite_source(source)?;
     let image = crate::books::decode_composite_source_for_materialization_with_target(
         &source,
@@ -1065,8 +1101,15 @@ fn render_materialize_page(
                 &edits.snapshot,
                 Arc::clone(cancel),
             )
+            .map(|result| MaterializedPixels {
+                image: result.image,
+                ai_results: vec![result.info],
+            })
         }
-        _ => Ok(image),
+        _ => Ok(MaterializedPixels {
+            image,
+            ai_results: Vec::new(),
+        }),
     }
 }
 
@@ -1379,6 +1422,7 @@ impl PendingTempLease {
         self.active = false;
         Ok(PreparedFileList {
             file: PreparedMaterializedFile {
+                ai_results: Vec::new(),
                 path: self.path.clone(),
                 original: false,
                 ownership: PreparedOwnership::RequestOwnedArtifact {
@@ -1424,6 +1468,7 @@ fn lookup_reusable(
 }
 
 pub struct PreparedMaterializedFile {
+    pub ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
     path: PathBuf,
     original: bool,
     ownership: PreparedOwnership,
@@ -1518,14 +1563,20 @@ impl PreparedMaterializedFile {
             path,
             original: true,
             ownership: PreparedOwnership::Direct,
+            ai_results: Vec::new(),
         }
     }
 
-    fn reused(path: PathBuf, inner: Arc<MaterializerInner>) -> Self {
+    fn reused(
+        path: PathBuf,
+        inner: Arc<MaterializerInner>,
+        ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+    ) -> Self {
         Self {
             path,
             original: false,
             ownership: PreparedOwnership::ProcessOwnedReuse { inner },
+            ai_results,
         }
     }
 
@@ -1539,6 +1590,7 @@ impl PreparedMaterializedFile {
         Self {
             path,
             original: false,
+            ai_results: Vec::new(),
             ownership: PreparedOwnership::RequestOwned {
                 inner,
                 cache_key: key,
@@ -1590,6 +1642,7 @@ impl PreparedMaterializedFile {
                         cache_key,
                         CacheRecord {
                             path: self.path.clone(),
+                            ai_results: self.ai_results.clone(),
                             source_stamp,
                             output_stamp,
                         },
@@ -1659,6 +1712,7 @@ fn edit_fingerprint(
     // 出力を変える値がここに入っていないと、設定を変えた後も同じ key に当たって前の
     // 出力を渡してしまう (v3.5.0 レビュー R05)。
     ai_policy: Option<crate::books::BookAiPolicy>,
+    manga_snapshot: Option<&crate::mangajanai_addon::Snapshot>,
 ) -> Result<[u8; 32], String> {
     let mut digest = sha2::Sha256::new();
     for (domain, value) in [
@@ -1683,6 +1737,15 @@ fn edit_fingerprint(
         digest.update(domain.as_bytes());
         digest.update((value.len() as u64).to_le_bytes());
         digest.update(value);
+    }
+    if params.manga_overlay().is_some()
+        && let Some(snapshot) = manga_snapshot
+    {
+        digest.update(b"mangajanai_availability");
+        digest.update(
+            serde_json::to_vec(&crate::ai::upscale_selection::availability(snapshot))
+                .map_err(|e| e.to_string())?,
+        );
     }
     Ok(digest.finalize().into())
 }
@@ -1899,6 +1962,76 @@ fn baked_params_and_lut(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_materialization_keeps_notes_on_cache_reuse_and_fingerprints_availability() {
+        use crate::mangajanai_addon::{AdmissionSnapshot, InstallationState, Snapshot};
+        let app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("manga-materialize.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([255u8, 255, 255, 255]))
+            .save(&source)
+            .unwrap();
+        let missing = Arc::new(Snapshot {
+            generation: 1,
+            state: InstallationState::Missing,
+        });
+        let params = crate::adjustment::AdjustParams {
+            manga_upscale: Some("all:auto".into()),
+            ..Default::default()
+        };
+        let mut context = page_edit_context(
+            params.clone(),
+            crate::creative_lut::CreativeLutSnapshot::default(),
+            false,
+        );
+        context.stage = crate::bake_stage::BakeStage::Ai;
+        context.ai_materials = Some(crate::books::BookAiMaterials {
+            manga: AdmissionSnapshot::Ready(missing.clone()),
+            manager: context.ai_model_manager.clone(),
+            policy: crate::books::BookAiPolicy {
+                feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                transparent_bg_mode: 1,
+            },
+        });
+        let materializer = Materializer::new_at(app.tmp.path().join("manga-outputs"), 925, false);
+        let generation = materializer.begin_generation();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut session = materializer.session();
+        let old = session
+            .load_page_edits(&context, &cancel, generation)
+            .unwrap();
+        let installed = Arc::new(Snapshot::installed_for_test(2));
+        let mut next = context.clone();
+        next.ai_materials.as_mut().unwrap().manga = AdmissionSnapshot::Ready(installed);
+        let new = session.load_page_edits(&next, &cancel, generation).unwrap();
+        assert_ne!(old.fingerprint, new.fingerprint);
+        let info = (old.snapshot.ai.as_ref().unwrap().run)(
+            &egui::ColorImage::filled([2, 3], egui::Color32::WHITE),
+            &cancel,
+        )
+        .unwrap()
+        .info;
+        assert!(info.note().unwrap().contains("拡大していません"));
+        let request = MaterializeRequest {
+            source: MaterializeSource::File {
+                path: source,
+                image_page: true,
+            },
+            policy: MaterializePolicy::TempEdited,
+            page_edits: Some(MaterializePageEdits::Single(context)),
+            pdf_render_long_edge: 4096,
+            raw_brightness: crate::raw::RawBrightness::None,
+        };
+        let mut file = session.materialize(&request, &cancel, generation).unwrap();
+        assert_eq!(file.ai_results, vec![info]);
+        let path = file.path().to_owned();
+        file.transfer_to_process_directory(false);
+        let reused = session.materialize(&request, &cancel, generation).unwrap();
+        assert_eq!(reused.path(), path);
+        assert_eq!(reused.ai_results, vec![info]);
+    }
+
     use super::*;
 
     #[cfg(windows)]
@@ -2910,6 +3043,7 @@ mod tests {
         manager.inner.state.lock().unwrap().cache.insert(
             key,
             CacheRecord {
+                ai_results: Vec::new(),
                 path: output.clone(),
                 source_stamp: generation_file_stamp(&read).unwrap(),
                 output_stamp: file_stamp(&output).unwrap(),
@@ -3062,6 +3196,7 @@ mod tests {
                 None,
                 stage,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -3100,6 +3235,7 @@ mod tests {
                 None,
                 crate::bake_stage::BakeStage::Ai,
                 ai_policy,
+                None,
             )
             .unwrap()
         };
@@ -3138,6 +3274,7 @@ mod tests {
                 tolerance,
                 dimensions,
                 crate::bake_stage::BakeStage::default(),
+                None,
                 None,
             )
             .unwrap()

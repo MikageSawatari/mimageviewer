@@ -485,3 +485,44 @@ fn mangajanai_generic_owner_cannot_replace_or_remove_an_admitted_pack() {
     ));
     assert!(!temp.path().join(REMOVE_PENDING).exists());
 }
+
+#[test]
+fn mangajanai_worker_admission_waits_for_the_owners_scan_and_freezes_its_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_fixture(dir.path());
+    let mut owner = MangaJaNaiAddon::new(dir.path().to_owned());
+    let source = owner.snapshot_source();
+    let (tx, rx) = mpsc::channel();
+    let join = std::thread::spawn(move || {
+        let params = crate::adjustment::AdjustParams {
+            manga_upscale: Some("all:auto".into()),
+            ..Default::default()
+        };
+        tx.send(source.admit(
+            &params,
+            crate::settings::AiFeatureMode::HighQuality,
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let accepted = loop {
+        owner.poll();
+        if let Ok(value) = rx.try_recv() {
+            break value.unwrap();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    join.join().unwrap();
+    assert!(matches!(accepted.state, InstallationState::Installed(_)));
+    let path = accepted.path(MODELS[0].kind).unwrap().to_owned();
+    owner.start_remove().unwrap();
+    wait(&mut owner);
+    assert!(matches!(
+        owner.snapshot().state,
+        InstallationState::RemovalPending
+    ));
+    assert_eq!(accepted.path(MODELS[0].kind), Some(path.as_path()));
+    assert!(path.exists());
+}

@@ -71,6 +71,7 @@ fn complete_combine(app: &mut App, output: &Path, ctx: &egui::Context) {
     });
     app.image_combine.session = Some(CombineSession::Writing { request: 1 });
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "combine".into(),
         path: output.to_path_buf(),
     }))

@@ -604,6 +604,7 @@ fn image_combine_poll_step_finish_refresh_selection_and_toast_exactly_once() {
     })
     .unwrap();
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "combined".into(),
         path: path.clone(),
     }))
@@ -649,6 +650,7 @@ fn image_combine_recipe_only_failure_adopts_output_and_requests_index_reload() {
     let (pending, tx) = pending();
     app.export_pending = Some(pending);
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "joined.png".into(),
         path: output.clone(),
     }))
@@ -693,6 +695,7 @@ fn image_combine_completion_in_other_folder_does_not_refresh_or_select() {
     app.export_pending = Some(p);
     app.image_combine.session = Some(CombineSession::Writing { request: 1 });
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "combined".into(),
         path: app.tmp.path().join("other/combined.png"),
     }))
@@ -741,6 +744,7 @@ fn image_combine_poll_completion_refreshes_and_selects_output_under_book_root() 
         app.export_pending = Some(p);
         app.image_combine.session = Some(CombineSession::Writing { request: 1 });
         tx.send(ExportEvent::Completed(ExportSuccess {
+            ai_results: Vec::new(),
             label: "combined".into(),
             path: output.clone(),
         }))
@@ -920,6 +924,7 @@ fn image_combine_disconnect_after_completed_without_terminal_is_interruption() {
     app.export_pending = Some(p);
     app.image_combine.session = Some(CombineSession::Writing { request: 1 });
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "combined".into(),
         path: app.tmp.path().join("combined.png"),
     }))

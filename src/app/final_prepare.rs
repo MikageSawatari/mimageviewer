@@ -87,6 +87,7 @@ enum ResidentFinalPrepareInput {
         pixels: Arc<egui::ColorImage>,
         source_size: [usize; 2],
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
     },
     ResidentEdited {
         key: EditResultKey,
@@ -326,6 +327,7 @@ impl App {
                 pixels: ai.pixels.clone(),
                 source_size: ai.source_size,
                 used_upscale: ai.used_upscale,
+                info: ai.info,
             });
         }
         // Presence-only metadata cannot distinguish inactive layers from a
@@ -389,13 +391,14 @@ impl App {
                 pixels,
                 source_size,
                 used_upscale,
+                info,
             } => {
                 return Some((
                     self.final_composite_key_for_pixels(key, source_size, params),
                     pixels,
                     source_size,
                     build_final_composite_plan_after_ai(params, lut, used_upscale),
-                    Some(self.final_ai_result_stages(params, source_size, used_upscale)),
+                    Some(self.final_ai_result_stages(params, source_size, used_upscale, info)),
                 ));
             }
             ResidentFinalPrepareInput::ResidentEdited { key, pixels }

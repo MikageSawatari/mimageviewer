@@ -94,13 +94,8 @@ impl App {
             .get(&ai_key)
             .and_then(|entry| entry.diagnostic_metadata)
             .unwrap_or_else(|| {
-                let upscale_request = self.effective_upscale_request(params);
-                let upscale = upscale_request.flatten().or_else(|| {
-                    upscale_request?;
-                    self.ai_classify_cache.get(&idx).and_then(|category| {
-                        self.settings.ai_feature_mode.auto_upscale_model(*category)
-                    })
-                });
+                let entry = self.final_ai_cache.get(&ai_key);
+                let upscale = entry.and_then(|entry| entry.info.upscale_model);
                 let mut metadata = self.diagnostic_job_metadata(
                     0,
                     ai_key,
@@ -108,7 +103,10 @@ impl App {
                     upscale,
                     self.effective_denoise_request(params),
                 );
-                if upscale_request.is_some() && metadata.upscale_model.is_none() {
+                if entry.is_none()
+                    && self.effective_upscale_request(params).is_some()
+                    && metadata.upscale_model.is_none()
+                {
                     metadata.upscale_model = Some(DiagnosticModel::Unknown);
                 }
                 metadata
@@ -231,12 +229,17 @@ mod tests {
             cancel: cancel.clone(),
             retained_key: None,
             retained_epoch: 0,
-            runtime: Arc::new(crate::ai::runtime::AiRuntime::empty_for_test()),
+            runtime: app.ai_runtime_init.clone(),
             manager: app.ai_model_manager.clone(),
             source: Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE)),
             adjust_before_ai: None,
-            denoise_kind: None,
-            upscale_kind: None,
+            selection: crate::ai::upscale_selection::FinalAiSelection {
+                params: Default::default(),
+                mode: app.settings.ai_feature_mode,
+                upscale_limit: app.settings.ai_upscale_limit(),
+                denoise_limit: app.settings.ai_denoise_limit(),
+                snapshot: app.mangajanai_addon.snapshot(),
+            },
             _local_activity: LocalAiActivityLease::new(worker_activity.clone()),
         };
         assert_eq!(publisher.queue_counts_for_test(), (1, Some(24), 0));
@@ -307,6 +310,7 @@ mod tests {
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: Some(metadata),
                 canonical_dims: None,
                 source_size: source,
