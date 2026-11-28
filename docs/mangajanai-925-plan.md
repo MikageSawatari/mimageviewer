@@ -1057,3 +1057,12 @@ cargo nextest run -p mimageviewer --lib -E 'test(/^mangajanai_addon::tests::/) |
 cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::tests::diagnostic_model_labels_cover_mangajanai_and_existing_models) | test(=ai::trt_worker_lifecycle::tests::models_outside_the_pack_never_start_the_worker)'
 ```
 
+
+### 段A の検証とレビュー (設計担当の記録、2026-11-29)
+
+- テスト (共有 runner、`56b1c86b4`): 本体 lib の段 A の filter (`mangajanai`・`addon`・`vlm_addon`・`depth_addon`・`asr_addon`・
+  `ai::runtime`・`ai::upscale`・`ai::model_manager`・`ai::tensorrt_builder`・`checkpoint`・`previous_run_diagnostics`・`trt_worker`) で
+  196 件成功、`bench_ai` の 1 件成功。Python の資産作成の道具のテスト 8 件成功。
+- 最初のビルドで診断表示の match の網羅漏れ (E0004) が 1 件出て、`56b1c86b4` で直した。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P2 2 件: 起動確認中の走査要求が失われる、
+  fp16 のテストが実際の経路を通らない)。2 件とも正しいと確認して `b6be2decd` で直し、2 回目で ACCEPT。
