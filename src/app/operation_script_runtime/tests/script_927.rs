@@ -254,9 +254,13 @@ fn script_927_detached_snapshot_reads_borderless_applied_and_keeps_grid_window_m
         assert_eq!(grid.window.mode.as_deref(), Some("window"));
         assert_eq!(grid.window.fullscreen, Some(false));
     }
-    app.viewer_presentation = ViewerPresentation::Fullscreen;
-    app.set_detached_window_binding_for_test(None);
-    app.active_detached_session = None;
+    // Leave F12 through its owner: an active session must retire before its
+    // window binding is released. Do not assemble an impossible main fixture.
+    app.settings.video_in_window_mode = false;
+    app.toggle_detached_viewer_mode();
+    assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+    assert!(app.active_detached_session.is_none());
+    assert!(app.detached_viewer_window_id().is_none());
     assert_eq!(
         app.script_viewer_placement(),
         ScriptViewerPlacement::MainWindow

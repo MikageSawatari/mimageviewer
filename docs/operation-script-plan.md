@@ -3008,3 +3008,32 @@ cargo nextest run -p mimageviewer --lib -E 'test(operation_script) | test(script
 実行済みは引数なしの `cargo fmt` (exit 0)、UI glyph checker (危険字形0件)、site card checker (56件・超過0件)、`git diff --check`。
 cargo の build/test/check/clippy、検証バイナリの作成、製品起動、実機確認、git の commit/reset/stash/checkout/branch 操作は実行していない。
 CHANGELOG は変更していない。
+
+#### 設計担当の42件の実行結果と4件の fixture 修正 (2026-11-29、実装担当)
+
+設計担当の報告: `ab8028730` (設計担当による借用修正1件を含む) に対し、上記の追加分 filter で
+42件中38件成功・4件失敗。nextest run ID は `a9b5e996-2690-4d04-8f43-d32472b244af`。
+以下はその失敗出力とソースからの調査であり、本修正後の実行結果ではない。4件とも §18 の製品仕様の変更は不要と判断した。
+
+| 失敗テスト | 原因と修正対象 |
+| --- | --- |
+| `script_927_detached_snapshot_reads_borderless_applied_and_keeps_grid_window_mode` | fixture が Active session を残したまま窓の binding を直接外し、`unbind_window` の所有不変条件に違反した。テストを修正し、実際の F12 OFF を通して session/binding の終了も検査する。detached の枠なし適用・一覧の状態・メインの全画面/ウィンドウ表示の既存期待は維持 |
+| `script_927_multiwindow_linked_slot_grid_events_and_notifications_keep_their_owners` | viewer の overlay 描画より後の所有 pass 末尾でスクリプトを実行するのに、発行前に描いた同じ出力へ新しい通知の label を要求した。テストの検査時点を修正。実行フレームでは通知の本文と面、次のフレームでは viewer の label を検査し、ROOT に出ないことは両フレームで維持 |
+| `script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible` | BeforeRender の runtime 発行と finisher 後の再発行を、命令2回の実行と取り違えた件数の期待。テストを修正し、拒否 Warning の存在、1回目の命令消費、2回目は消費なし・追加通知なしを検査する。対象・zoom・兄弟・メインが変わらない検査と成功 notice 不在は維持 |
+| `operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_once` | 新規 egui Context の最初の KeyDown は incoming `repeat=true` でも `keys_down` から false に再分類される。テストを修正し、同じ子 viewport の入力だけの pass でキー保持を作ってから繰り返しを渡す。共通描画 helper は egui の正規化後・keymap 消費前で repeat 分類を検査し、repeat の移動なし・slot notice なしも検査。Browser キーの initial/repeat の既存ケースは維持 |
+
+根拠は `src/app/viewer_context_registry.rs` の `unbind_window`、`src/ui_fullscreen.rs` の
+`draw_viewer_shared_overlays` 呼び出し → `finish_fs_script_frame` の順序、
+`src/app/gamepad_input.rs` の `apply_ring_script_slot` と通知の呼び出し、
+`vendor/egui/src/input_state/mod.rs` の `keys_down.insert` による repeat の上書き。
+製品コード・detached の述語や寿命・表示/入力順・repaint は変更していない。
+
+修正した4件だけの指定:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_detached_snapshot_) | test(script_927_multiwindow_) | test(operation_script_owner_linked_real_key_)'
+```
+
+共通描画 helper の追加検査の影響も含めた回帰は、上の42件の filter を再使用する。
+本修正では cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。実行結果の追記は設計担当に委ねる。
+引数なしの `cargo fmt` は exit 0。修正後のテストは未実行であり、上記38件成功は修正前に設計担当が得た結果。

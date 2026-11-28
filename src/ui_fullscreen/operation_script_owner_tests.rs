@@ -95,8 +95,34 @@ fn render_owner(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
                 ..Default::default()
             },
         );
-        ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui))
-            .drop_without_applying_deltas();
+        ctx.run_ui(raw, |ui| {
+            // Check after egui normalizes RawInput and before keymap consumes
+            // the event (including repeat events that do not fire an action).
+            for event in &child_events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                {
+                    let actual = ui.input(|input| {
+                        input.events.iter().find_map(|event| match event {
+                            egui::Event::Key {
+                                key: actual_key,
+                                pressed: true,
+                                repeat,
+                                ..
+                            } if actual_key == key => Some(*repeat),
+                            _ => None,
+                        })
+                    });
+                    assert_eq!(actual, Some(*repeat), "normalized {key:?} repeat");
+                }
+            }
+            (viewport.viewport_ui_cb)(ui);
+        })
+        .drop_without_applying_deltas();
     });
     let root_events = if app.fullscreen_embedded_still_active() {
         events
@@ -178,6 +204,30 @@ fn operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_on
         app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ScriptSlot1;
         app.settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ScriptSlot1;
         app.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ScriptSlot1;
+        if entry == 1 {
+            app.fs_feedback_toast = None; // Exclude F12's own mode-change notice.
+            // egui derives repeat from keys_down and overwrites the incoming
+            // flag. Seed the held key in this same child viewport without
+            // invoking App input, so the tested press really is repeat-only.
+            let viewport = app.fullscreen_viewport_id();
+            let mut raw = input(vec![key(false)]);
+            raw.viewport_id = viewport;
+            raw.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    focused: Some(true),
+                    ..Default::default()
+                },
+            );
+            ctx.run_pass(raw, |ctx| {
+                assert!(ctx.input(|input| input.key_down(egui::Key::F16)));
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(toast(&app).is_empty());
+        }
         let events = match entry {
             0 => vec![key(false)],
             1 => vec![key(true)],
@@ -205,6 +255,9 @@ fn operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_on
             _ => unreachable!(),
         };
         render_owner(&mut app, &ctx, events);
+        if entry == 1 {
+            assert!(toast(&app).is_empty(), "repeat must not evaluate the slot");
+        }
         let runs = !matches!(entry, 1 | 6 | 8);
         assert_eq!(
             app.fullscreen_idx,

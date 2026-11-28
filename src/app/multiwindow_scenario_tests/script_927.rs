@@ -138,6 +138,16 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
             ),
             Some(true)
         );
+        // Runtime feedback is also republished after the pre-render finisher.
+        // Publication count is not invocation count: observe command consumption
+        // and verify that a second attempt produces neither execution nor feedback.
+        let publications_after_command = app.feedback_toasts_for_test.len();
+        assert!(
+            app.feedback_toasts_for_test
+                .iter()
+                .any(|(text, kind)| text.contains(MAIN_WINDOW_ONLY_NOTICE)
+                    && *kind == crate::feedback::FeedbackKind::Warning)
+        );
         assert_eq!(
             app.with_active_viewer_context(
                 |viewer| viewer.execute_pending_right_drag_command_in_mounted_context(&driver.ctx)
@@ -146,11 +156,9 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
             "queued command consumed once"
         );
         assert_eq!(
-            app.feedback_toasts_for_test
-                .iter()
-                .filter(|(text, _)| text.contains(MAIN_WINDOW_ONLY_NOTICE))
-                .count(),
-            1
+            app.feedback_toasts_for_test.len(),
+            publications_after_command,
+            "a consumed command cannot publish another rejection"
         );
         assert!(
             app.feedback_toasts_for_test
@@ -252,7 +260,9 @@ fn script_927_multiwindow_linked_slot_grid_events_and_notifications_keep_their_o
         assert!(app.fs_pixel_grid_enabled, "one slot invocation toggles the pixel grid on; two would turn it off");
         assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "linked viewer slot");
         assert_eq!(app.fs_feedback_toast_surface, Some(ActionSurface::Viewer));
-        assert!(output.labels.get(&viewport).unwrap().iter().any(|text| text.contains("linked viewer slot")));
+        // The owning pass draws overlays before its script tail executes.
+        // Check the published state now, and the visible viewer label on the
+        // following frame; ROOT must exclude it in both frames.
         assert!(output.labels.get(&egui::ViewportId::ROOT).unwrap().iter().all(|text| !text.contains("linked viewer slot")));
         assert!(app.feedback_toasts_for_test.iter().any(|(text, _)| text == "linked viewer slot"));
         let output = driver.root(&mut app);
