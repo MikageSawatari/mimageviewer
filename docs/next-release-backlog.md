@@ -40,6 +40,10 @@
 
 ## 1. 優先候補
 
+### 1.934 keyed mutex の AcquireSync が WAIT_TIMEOUT / WAIT_ABANDONED でも成功として扱われる — §1.933 の独立レビューから (2026-11-28)
+
+- 状態: **未検証、収録版未定**。windows crate の `AcquireSync` は HRESULT を `.ok()` で Result にするため、正の値の WAIT_TIMEOUT (0x102)・WAIT_ABANDONED (0x80) も Ok になる。`src/video/gpu_renderer/d3d11_device.rs:1369` (`AcquireSync(1, 0)`) と 1465 付近、presenter 側にも同じ形があるとの指摘 (§1.933 の独立レビュー Sol xhigh、コードから。統括は呼び出しの形だけ確認)。keyed mutex を取れていないのに書き込みへ進む可能性があり、§1.933 の古い fence で共有の枠を早く返す件と重なると、コピー中のテクスチャへの上書きを否定できない。実機の症状は未観測。
+
 ### 1.933 native 動画の提示後の表示状態の更新が release ビルドで実行されない (debug_assert! の中の副作用) (2026-11-28)
 
 - 状態: **調査・修正中 (cvd-sim-931 の中の別コミット)、収録版未定 (v5.9.1 か v5.10.0)**。`src/video/mod.rs` の 10 か所で、提示成功後の `frame_output.mark_current_visible(fence)` が `debug_assert!(...)` の中にあり、release ビルドでは実行されない (bb258d95d から、v3.10.0 以降の出荷版すべて)。表示状態が Hidden のまま・fence が更新されないままになる。§1.931 の実装レビュー (Sol xhigh) が見つけ、統括がコードで確認。停止中の動画を隠して再表示した後に背景色・補正の変更が描き直されない可能性 (コードから。実機は未確認)。利用者からの報告は無い。
