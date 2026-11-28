@@ -1190,10 +1190,7 @@ pub(crate) fn install_with_progress_for_kind(
     progress: &dyn Fn(InstallProgress),
 ) -> Result<String, String> {
     let label = kind.label();
-    let raw = http::fetch_index_for_kind(kind, &format!("{base}/{}", kind.index_name()), cancel)?;
-    let index: ModelIndex =
-        serde_json::from_slice(&raw).map_err(|e| format!("Invalid {label} index: {e}"))?;
-    index.validate_for(kind)?;
+    let (index, raw) = fetch_validated_index_for_kind(kind, base, cancel)?;
     reject_links_for_kind(kind, root)?;
     let downloads = root.join("downloads").join(&index.model_id);
     reject_links_for_kind(kind, &downloads)?;
@@ -1338,6 +1335,19 @@ pub(crate) fn install_with_progress_for_kind(
     fs::rename(temporary, root.join("active.json"))
         .map_err(|e| format!("Publish {label} pointer: {e}"))?;
     Ok(index.model_id)
+}
+
+/// Worker-only metadata request, also used by the download confirmation screen.
+pub(crate) fn fetch_validated_index_for_kind(
+    kind: AddonKind,
+    base: &str,
+    cancel: &AtomicBool,
+) -> Result<(ModelIndex, Vec<u8>), String> {
+    let raw = http::fetch_index_for_kind(kind, &format!("{base}/{}", kind.index_name()), cancel)?;
+    let index: ModelIndex =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid {} index: {e}", kind.label()))?;
+    index.validate_for(kind)?;
+    Ok((index, raw))
 }
 
 fn concatenate_for_kind(

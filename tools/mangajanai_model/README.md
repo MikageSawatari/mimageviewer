@@ -36,7 +36,7 @@ python -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai
 ```
 
 このセッションでは製品・計測バイナリの起動とRustのビルド・テストは行わず、共有runnerへ引き継ぐ。
-Releaseの作成・公開手順の追加は段Cで行う。
+Releaseの作成・公開手順は [公開チェックリスト](../../docs/release-checklist.md#白黒漫画モデルの公開初回モデル更新時) を参照する。
 
 推論分岐の回帰テスト用の合成モデルは `src/ai/upscale/fixtures/resize_{fp16,f32}_{2x,4x}.onnx` の4個。
 学習済み重みや実画像は含まず、fp16は各412 bytes、f32は各319 bytesである。

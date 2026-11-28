@@ -160,6 +160,13 @@ HEIC / JPEG XL 表示は Windows Imaging Component（WIC）を
 ----------------------------------------------------------------
 
 本体: MIT ライセンス
+任意で追加できる白黒漫画モデル MangaJaNai (作者: the-database) は
+元のファイルを変更せずに再配布します。作者の現在のライセンスは
+CC BY-NC 4.0、モデル公開時は CC BY-NC-SA 4.0 です。利用の条件は
+モデルと一緒に取得する両方のライセンス本文をご確認ください。
+https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
+
 同梱ライブラリのライセンスは以下のとおりです:
 
   - PDFium (BSD-3-Clause): Google Chrome の PDF エンジン

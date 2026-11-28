@@ -19687,6 +19687,7 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: crate::ui_dialogs::vlm_addon::VlmSetup,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) mangajanai_setup: crate::ui_dialogs::mangajanai_addon::MangaSetup,
     pub(crate) mangajanai_addon: crate::mangajanai_addon::MangaJaNaiAddon,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
@@ -22537,6 +22538,7 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Default::default(),
             depth_setup: Default::default(),
+            mangajanai_setup: Default::default(),
             mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
@@ -24902,6 +24904,7 @@ impl App {
             self.editing_addon_install_state.is_some() => "editing_addon_install",
             self.vlm_setup.modal_open() => "vlm_model_setup",
             self.depth_setup.modal_open() => "depth_model_setup",
+            self.mangajanai_setup.modal_open() => "mangajanai_model_setup",
             self.text_subdialog_open() => "text_subdialog",
         ];
         None
@@ -45127,6 +45130,7 @@ impl App {
             || self.book_structural_op.is_some()
             || self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner().is_some()
+            || self.mangajanai_independent_modal_owner().is_some()
             || self.book_append_undo_in_progress()
             || self.image_folder_zip_operation.is_some()
             || self.composition_editor_modal_active()
@@ -105787,6 +105791,12 @@ impl App {
         {
             self.show_depth_addon_dialog(ctx);
         }
+        if !main_viewer_blocked
+            && self.fullscreen_idx.is_none()
+            && self.mangajanai_addon_dialog_on_main()
+        {
+            self.show_mangajanai_addon_dialog(ctx);
+        }
         // 編集用追加パック (フォント + 被写体分離モデル) のオンライン取得ダイアログ。
         // ⚠️ フルスクリーン中はフルスクリーンビューポート側 (ui_fullscreen.rs) で描画する
         //    (VST3 マネージャと同様。両ビューポートで描くと egui::Window の位置が二重管理に
@@ -106475,16 +106485,7 @@ impl eframe::App for App {
         self.poll_browser_integration(ctx);
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
-        self.mangajanai_addon.set_repaint_context(ctx);
-        if let Some(crate::addon::AddonEvent::Error { message }) = self.mangajanai_addon.poll() {
-            self.show_feedback_result(
-                format!("MangaJaNai モデルの処理に失敗しました: {message}"),
-                crate::feedback::FeedbackKind::Error,
-            );
-        }
-        if self.mangajanai_addon.is_busy() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
+        self.poll_manga_setup(ctx);
         #[cfg(windows)]
         self.poll_caption_job();
         #[cfg(windows)]

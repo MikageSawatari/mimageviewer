@@ -270,6 +270,15 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 
 ## 2. AdjustParams の中身
 
+`manga_upscale: Option<String>` は白黒漫画モデルの重ね方。`None` は使わないで倍率も持たず、
+`mono:auto` / `mono:2x` / `mono:4x` / `all:auto` / `all:2x` / `all:4x` の6通り。
+省略された既存JSONはNone、未知値は保持して使わない扱い。通常の `upscale_model` の値と一覧は変えない。
+スロット・お気に入り・標準・個別設定と変更項目の伝播では他の補正値と同じ扱い。
+パネルと全画面のキーは共通受付を通し、未導入なら取得画面を出すだけで値を変更しない。
+導入完了後も自動適用せず、再選択する。倍率は有効なときだけ表示し、高画質モードで選べる。
+使えないページの注記と実モデル名はworkerの `AiResultInfo` を表示し、保存設定から求め直さない。
+詳細は [MangaJaNai設計](mangajanai-925-plan.md) §5〜§6。
+
 `adjustment.rs::AdjustParams`:
 
 - `brightness`, `contrast`, `gamma`, `saturation` (色情報の定番)
@@ -1019,6 +1028,10 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 
 ## 4. キャッシュ無効化ルール (早見表)
 
+白黒漫画モデルの重ね方が有効な場合、導入状態の種別を共通color/AIハッシュと実体化指紋に含める。
+導入・削除予約で鍵が変わり、別contextを直接リセットしない。「使わない」の場合は導入状態を含めない。
+結果の実モデル名・注記はlive/LRU/PDF保持とともに保持し、再表示時も同じ情報を使う。
+
 **これを間違えると高確率でバグる**。変更する前に必ず以下を確認:
 
 | 変更された内容 | `edit_result_cache` | `final_ai_cache` / `final_composite_cache` | `thumb_adjust_tex` | pending |
@@ -1468,6 +1481,11 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 ---
 
 ## 7. AI モジュールの構成
+
+`ai::upscale_selection` がMangaJaNaiの論理選択・受付・具体モデルの解決を一元化する。
+`mangajanai_addon` のGUI所有workerから受付時Snapshotを取得し、画素が必要な判定は色調補正後のworkerで行う。
+`ui_mangajanai` の選択部品は要求だけを返し、Appの共通受付が未導入なら取得画面へ渡す。
+`MangaSetup` は取得画面のownerだけを保持し、選択を保留・再実行しない。リモートは表示専用で、値の編集では保存値を保持する。
 
 `src/ai/` 以下:
 

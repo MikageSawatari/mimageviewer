@@ -8097,6 +8097,16 @@ pub(super) fn page_depth_addon(ui: &mut egui::Ui, state: &mut PreferencesState) 
     });
 }
 
+pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "manga-addon/manage", |ui, state| {
+        let (download, remove, folder) =
+            super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view);
+        state.manga_download_requested |= download;
+        state.manga_remove_requested |= remove;
+        state.manga_folder_requested |= folder;
+    });
+}
+
 /// 編集用追加パック (オノマトペ向けフォント + 被写体分離モデル) の管理ページ。
 /// `from_settings` の snapshot を表示し、実際の処理は App に要求する。
 pub(super) fn page_editing_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {

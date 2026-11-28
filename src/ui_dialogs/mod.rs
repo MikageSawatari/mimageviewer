@@ -11,6 +11,7 @@ mod about;
 pub(crate) mod agent_integration;
 mod clear_history;
 pub(crate) mod depth_addon;
+pub(crate) mod mangajanai_addon;
 mod model_addon;
 #[doc(hidden)]
 pub use about::{draw_avif_license_snapshot_fixture, draw_raw_license_snapshot_fixture};

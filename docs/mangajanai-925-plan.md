@@ -1208,3 +1208,79 @@ cargo nextest run -p mimageviewer --lib -E 'test(=app::material_demand_revision_
   (`71cf73a78`)。全件の後の退行の修正も同じレビュー担当が確認して ACCEPT。worker でモデルの有無を確かめることで、通常のモデルが
   無いときの失敗の表示が一呼吸遅れる点は「UI スレッドでパスを確かめない設計に沿った意図した変化」と判断された。
 - detached: `final_prepare.rs`・`prepared_edit.rs` の変更が構造的な変更であることに合意 (記録は detached-rework-plan.md §11、`f8190e178`・`f1e92765f`)。
+
+### 段C の着手調査と停止した境界 (2026-11-29)
+
+- 段Cは未実装。製品コード・テスト・公開文書は変更していない。開始時の作業ツリーは変更なし、
+  ブランチは `claude/mangajanai-925-636000`。この記録だけを未コミットで残す。
+- §5.7の「未導入なら取得画面を出す」をフルスクリーンのパネル・キーから満たすには、
+  新しい取得ダイアログを、操作したviewerのegui viewportで毎フレーム描画する接続が必要になる。
+  現在、`src/ui_fullscreen.rs` の `show_editing_addon_dialog` / `show_depth_addon_dialog` の呼出箇所と、
+  `src/app.rs` のメイン側の対になる呼出箇所が、その描画を分担している。
+  メイン側だけへ追加すると専用フルスクリーンの背後へ隠れることは、既存コードの同箇所のコメントにも記録されている。
+- 深度モデルの前例では、`src/app/depth_dialog.rs` の `DepthDialogSurface` とowner contextの判定で、
+  メインとmounted viewerの描画先を分けている。MangaJaNaiのアドオンownerは取得処理とSnapshotを持つが、
+  この取得画面の描画先の経路はまだない。深度モデルの述語の流用・変更や、他機能の描画関数への便乗は行っていない。
+- **停止理由**: 今回の明示指示「detached-viewerの述語・viewport経路に触れる場合は停止」に従い、
+  viewer viewport内の新しいダイアログ描画の接続を編集前に設計担当へ返す。
+  再開に必要な判断は、取得画面の描画とそのowner/surfaceの選択を段Cの範囲に含めるか、含める場合の境界である。
+  モデル選択の保留・導入後の自動適用は作らず、既存のviewport生成・切替・context mount・採用条件を変えない方針を提案する。
+- ビルド・Rustテスト・製品起動・コミットは行っていない。コード変更と新規テストはないため、
+  この停止時点で追加のnextest filter・ui_snapshot名はない。段Cのhandler-levelテスト・snapshotコード・公開文書はすべて未着手。
+
+### 段C の再開と実装 (2026-11-29)
+
+- 設計担当の追加指示により、取得画面のownerと既存surface導出への接続を段Cに含めて再開した。
+  上の停止記録は履歴であり、以下の実装が現在の成果物。差分は未コミットで残す。
+- `ui_mangajanai` に通常モデルの共通radioと白黒漫画モデルの選択部品、実モデル名・注記、作者とライセンスの来歴を置いた。
+  補正パネル（全画面上の同パネルを含む）の適用範囲と倍率、全画面の2つのキー操作は共通 `admit_manga_overlay` を通る。
+  UIはparams・公開Snapshot・完成結果の情報だけを読み、ファイルI/O・ハッシュ・パス確認・画素走査を加えていない。
+  通常モデルの一覧・循環とゲームパッドの選択リングは維持した。
+- `FsMangaScopeCycle` / `FsMangaScaleCycle` をFsImage / Press / 既定なしで追加し、ini名・説明・context・trigger・default・
+  ALL_ACTIONS・生成参照・キー仕様・検索の非ナビゲーションinventoryを揃えた。src/tests/crates/tools/scriptsのKeyAction参照、
+  FsAiModelResetを含む完全列挙とアクション件数・生成参照の検査を検索した。リセットは実効KeyActionから2項目をモード別に戻す。
+  通常モデルが既にNoneでも高画質では重ね方を解除する。低負荷では変更可能な通常モデルだけ戻し、重ね方は保持して通知する。
+- `ui_dialogs::mangajanai_addon::MangaSetup` が画面のphaseと開いたowner contextを一度だけ保持し、閉じると消す。
+  未導入の選択は値を変更せず、導入完了も再選択を案内するだけ。適用先・モデル選択の保留は持たない。
+  確認画面の容量は別workerで共通取得関数から検証したindexの合計を受け取る。共通installerは同じ関数から元のraw indexも受け取り、
+  既存の保存・検証・取得の挙動を保つ。削除予約後の再追加確認はHTTPを使わず、既存ownerの印の解除・再走査だけを開始する。
+  取得中は非モーダル。失敗はログと通知で終え、独自の再試行・回復は作らない。フォルダを開くI/Oもworkerへ渡す。
+- 取得画面、環境設定「拡張と診断 → 白黒漫画モデル」、ヘルプのライセンス一覧に作者・無変更の再配布・両ライセンスの来歴と本文リンクを載せた。
+  非営利の範囲を断定しない。環境設定は導入済みならダウンロードを出さず、削除予約には「次回起動時に削除します」を表示する。
+  上部と左下の完成モデル名、補正パネルの注記、全画面のトーストは完成結果のAiResultInfoを使う。表示の通知履歴はcontext別eguiデータで持つ。
+- **指定3ファイルの変更箇所（製品コード）**:
+  - `src/app.rs`: AppへのMangaSetupフィールドと `new_from_settings_with_load_meta_book_query_repaint_and_similar_capability` の初期化、
+    `modal_dialog_block_reason_filtered` の共通modal登録、`document_open_modal_admission_blocked` の独立owner確認、
+    `update_frame` の深度モデルと対になるメイン側描画呼出し、eframe::Appの `ui` のアドオンpollをsetupへ委譲。
+  - `src/ui_fullscreen.rs`: `render_fullscreen_viewport_with_root_input` の既存深度ダイアログ直後のmounted viewer描画呼出し、
+    `handle_fs_navigation_with_operation` の既存独立modal確認へのMangaJaNai追加、`handle_fs_key_input_with_operation` の2キーとリセット、
+    `top_bar_ai_upscale_info` と `draw_fs_ai_status` の完成モデル名・注記表示。
+  - `src/app/depth_dialog.rs`: 薄い `mangajanai_addon_dialog_on_main` / `mangajanai_addon_dialog_in_mounted_viewer` /
+    `mangajanai_independent_modal_owner` の追加と、`depth_independent_modal_owned_by` の所有判定へのMangaJaNai追加だけ。
+    `depth_dialog_owner_surface` / `viewer_context_live` / `depth_dialog_in_mounted_viewer` と深度モデル固有の描画述語の本体は変更していない。
+  viewportの生成・切替・close処理、contextのmount/swap、採用・退役の条件、detached述語は変更していない。
+  既存独立modalの保護へ同じ条件で参加させ、入口の遷移中拒否も深度の既存helperを呼ぶ。Appレベルのbool/Option、時間窓、再試行は追加していない。
+  detached計画の記録は設計担当が別途行う。
+- handler-level回帰を追加した。F13/F14/F15へ再割り当てした実キーhandler、モード別リセット、U/Shift+Uの維持、
+  実radioの操作と未導入の受付、導入後に最初の操作が適用されないこと、閉じるhandlerのowner解放、
+  独立viewerだけの描画・メインだけの描画・独立ownerのclose拒否とsiblingのparams/世代の不変、完成結果のモデル名・注記を対象にする。
+  1093×614と546.5×307の固定ボタン・タイトル×はgeometryと実クリックで検査するコードを追加した。
+- PNGは生成していない。`tests/ui_snapshot.rs` の3枚は `mangajanai_panel_dark` / `mangajanai_download_small_light` /
+  `mangajanai_preferences_dark`。純描画fixtureを使い、生成・目視・通常比較は設計担当へ引き継ぐ。
+- マニュアル・製品ページ（機能カードと安心の通信案内）・privacyの通信と保存データ（日英）・README・同梱readme2種を更新した。
+  補正・表示・非同期・キー・構成・仕様の文書と、latestにしない独立モデルReleaseの公開手順も追加した。仕様の逸脱はない。
+- 指示によりRustビルド・テスト、製品起動、コミットは実施していない。`cargo fmt`、UIグリフ検査、製品ページのカード長検査、
+  差分の空白検査を実施した。UIグリフ違反0件、製品ページ56カードの文字数超過0件。
+  型検証・Rustテスト・PNGの生成と目視・実機確認は未実施。
+
+共有runner向け（未実行）:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/^ui_dialogs::mangajanai_addon::tests::/) | test(=ui_fullscreen::tests::mangajanai_top_bar_names_the_completed_model_instead_of_saved_base) | test(=app::multiwindow_scenario_tests::mangajanai_dialog_owner_surface_and_sibling_remain_independent)'
+cargo nextest run -p mimageviewer --lib -E 'test(/^keymap::tests::/) | test(/^app::search_nav_entry_inventory_tests::/) | test(/^ui_dialogs::preferences::search_index::tests::/) | test(/^addon::/) | test(/^ui_fullscreen::tests::top_bar_/) | test(/^app::final_ai_status_tests::/) | test(=ui_fullscreen::tests::egui_context_closures_do_not_hand_ctx_to_helpers)'
+cargo nextest run -p mimageviewer --lib -E 'test(/^app::multiwindow_scenario_tests::multiwindow_depth_/) | test(/^app::depth_export_main_window_tests::depth_/) | test(/^app::depth_setup_entry_tests::/) | test(/^app::depth_view_tests::/)'
+cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::mangajanai_/)'
+```
+
+最後のfilterはPNG3枚と小画面のgeometry/クリック検査を含む。設計担当がUPDATE_SNAPSHOTS=1で3枚を生成して目視した後、
+同じfilterを更新指定なしで比較する。共通アドオン取得と独立modalに触れるため、関連する既存深度・multiwindow回帰も設計担当のgateへ含める。

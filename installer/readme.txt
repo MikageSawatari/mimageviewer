@@ -289,6 +289,14 @@ https://mikage.to/mimageviewer/privacy.html
     各ライセンス全文は追加ファイル内に同梱され、アプリの
     「ソフトウェア情報」にも一覧表示されます。
 
+白黒漫画モデル（任意ダウンロード）:
+  MangaJaNai (作者: the-database) を任意で追加できます。
+  元のファイルを変更せずに再配布します。作者の現在のライセンスは
+  CC BY-NC 4.0、モデル公開時は CC BY-NC-SA 4.0 です。
+  利用の条件はモデルと一緒に取得する両方のライセンス本文をご確認ください。
+  https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja
+  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
+
 3D 写真の追加モデル（任意ダウンロード）:
 
   - Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物

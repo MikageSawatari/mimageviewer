@@ -446,6 +446,8 @@ fn key_entry(action: KeyAction) -> Entry {
         | FsAiModelNext
         | FsAiModelPrev
         | FsAiModelReset
+        | FsMangaScopeCycle
+        | FsMangaScaleCycle
         | FsAiModelAuto
         | FsAiModelRealEsrganX4Plus
         | FsAiModelRealEsrganAnime6B

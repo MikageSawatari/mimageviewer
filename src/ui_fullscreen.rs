@@ -31734,6 +31734,9 @@ impl App {
                 if self.depth_addon_dialog_in_mounted_viewer() {
                     self.show_depth_addon_dialog(ctx);
                 }
+                if self.mangajanai_addon_dialog_in_mounted_viewer() {
+                    self.show_mangajanai_addon_dialog(ctx);
+                }
 
                 // 編集内容貼り付けの全置換確認は、操作した fullscreen viewport 上に出す。
                 self.show_edit_bundle_paste_confirm_dialog(ctx);
@@ -34190,9 +34193,14 @@ impl App {
         let denoise = self
             .effective_denoise_request(params)
             .filter(|_| stages.is_none_or(|stages| stages.denoise));
-        let upscale = self
-            .effective_upscale_request(params)
-            .filter(|_| stages.is_none_or(|stages| stages.upscale));
+        let upscale = match state {
+            crate::app::DisplayedFinalAiState::Applied { stages, .. } => {
+                stages.info.upscale_model.map(Some)
+            }
+            _ => self
+                .effective_upscale_request(params)
+                .filter(|_| stages.is_none_or(|stages| stages.upscale)),
+        };
         Some((self.ai_request_label(idx, denoise, upscale, false), state))
     }
 
@@ -39041,6 +39049,13 @@ impl App {
         let key_u = !current_item_is_video
             && !fs_music_view_active
             && self.keymap.consume_action(ctx, KeyAction::FsAiModelNext);
+        let manga_action = (!current_item_is_video && !fs_music_view_active)
+            .then(|| {
+                [KeyAction::FsMangaScopeCycle, KeyAction::FsMangaScaleCycle]
+                    .into_iter()
+                    .find(|action| self.keymap.consume_action(ctx, *action))
+            })
+            .flatten();
         // N キー: AI デノイズサイクル
         let key_n = !current_item_is_video
             && !fs_music_view_active
@@ -39237,7 +39252,9 @@ impl App {
         // 現在効いているスコープ (個別 > お気に入り標準 > 標準) を書き換える。
         if let Some((model_key, label)) = ai_direct_model {
             self.apply_fullscreen_ai_model_selection(fs_idx, model_key, label, "AI");
-        } else if key_u || key_u_shift || key_u_alt {
+        } else if key_u_alt {
+            self.reset_fullscreen_ai_models(fs_idx);
+        } else if key_u || key_u_shift {
             let items =
                 crate::adjustment::upscale_menu_items_for_mode(self.settings.ai_feature_mode);
             let cur = items.iter().position(|(_, k)| {
@@ -39259,9 +39276,7 @@ impl App {
                 ));
             } else {
                 let cur = cur.unwrap_or(0);
-                let next = if key_u_alt {
-                    0
-                } else if key_u_shift {
+                let next = if key_u_shift {
                     (cur + items.len() - 1) % items.len()
                 } else {
                     (cur + 1) % items.len()
@@ -39269,6 +39284,10 @@ impl App {
                 let (label, key) = items[next];
                 self.apply_fullscreen_ai_model_selection(fs_idx, key, label, "U");
             }
+        }
+
+        if let Some(action) = manga_action {
+            self.apply_manga_key_action(ctx, fs_idx, action);
         }
 
         // N キー: AI デノイズをトグル
@@ -47467,7 +47486,8 @@ impl App {
         // protected earlier by accept_active_detached_window_close.
         if (self.depth_export_dialog_open()
             || self.depth_independent_addon_modal_owner()
-                == Some(self.edit_request_owner_context()))
+                == Some(self.edit_request_owner_context())
+            || self.mangajanai_independent_modal_owner() == Some(self.edit_request_owner_context()))
             && !close_fs
         {
             return;
@@ -58675,6 +58695,7 @@ impl App {
     ) {
         let has_ai_pending = !self.final_ai_pending.is_empty();
         let displayed = self.displayed_final_ai_state(fs_idx, display_stage);
+        self.notify_displayed_manga_note(ui.ctx(), fs_idx, displayed);
         let job = self.final_ai_job_state(fs_idx);
         let is_loading = self.fs_pending.contains_key(&fs_idx);
         let raw_indicator = self
@@ -58723,7 +58744,9 @@ impl App {
                 egui::Color32::from_rgb(180, 210, 255),
             ));
         } else if content.lines.contains(&FsAiStatusLine::Complete) {
-            let label = self.ai_model_label(fs_idx, false);
+            let label = self
+                .top_bar_ai_upscale_info(fs_idx, display_stage)
+                .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
                 format!("AI 処理完了 ({})", label),
                 egui::Color32::from_rgb(80, 220, 80),
@@ -98812,6 +98835,77 @@ mod tests {
                 .0,
             denoise
         );
+    }
+
+    #[test]
+    fn mangajanai_top_bar_names_the_completed_model_instead_of_saved_base() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        let ctx = egui::Context::default();
+        let mut app = setup_navigation_readiness_app(1);
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("auto".into());
+        app.settings.global_preset.denoise_model = None;
+        app.settings.global_preset.manga_upscale = Some("all:2x".into());
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        insert_navigation_original_page(&mut app, &ctx, 0);
+        let key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [2, 2],
+            app.effective_params(0),
+        );
+        let model = ModelKind::UpscaleMangaJaNai2x1500p;
+        let info = AiResultInfo {
+            upscale_model: Some(model),
+            manga_unavailable: None,
+        };
+        let pixels = Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE));
+        let texture = ctx.load_texture(
+            "manga-completed",
+            pixels.clone(),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+        let mut entry = crate::app::FinalCompositeEntry::raster(
+            None,
+            [2, 2],
+            pixels,
+            texture,
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        entry.ai_applied = Some(crate::app::FinalAiStages {
+            info,
+            denoise: false,
+            upscale: true,
+        });
+        app.final_composite_cache.insert(key, entry);
+        let (label, _) = app
+            .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+            .unwrap();
+        assert_eq!(label, model.display_label());
+        let mut entry = app.final_composite_cache.remove(&key).unwrap();
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+        let missing_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [2, 2],
+            app.effective_params(0),
+        );
+        let base = ModelKind::UpscaleRealEsrGeneralV3;
+        entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            upscale_model: Some(base),
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        };
+        app.final_composite_cache.insert(missing_key, entry);
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+            .unwrap();
+        assert_eq!(label, base.display_label());
+        let crate::app::DisplayedFinalAiState::Applied { stages, .. } = state else {
+            panic!("completed result");
+        };
+        assert!(stages.info.note().unwrap().contains(base.display_label()));
     }
 
     #[test]
