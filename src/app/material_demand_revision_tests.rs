@@ -367,6 +367,22 @@ fn section1839_display_ensure_resolves_waiting_before_neighbor_prefetch() {
         .final_ai_key_for_pixels(app.current_edit_result_key(1), [4, 6], &params)
         .unwrap();
     let _ = app.ensure_final_composite_texture(&ctx, 1);
+    // Model paths are checked on the worker. Admission must keep the current
+    // display ahead of its neighbor until that exact request's terminal is adopted.
+    assert!(app.final_ai_pending.contains_key(&key));
+    app.prefetch_final_ai(&ctx, 1);
+    assert_no_source_demand(&app);
+    let terminal = app
+        .final_ai_rx
+        .as_ref()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("model-unavailable worker terminal");
+    assert!(
+        matches!(&terminal, FinalAiResult::Failed { key: failed_key, .. } if *failed_key == key)
+    );
+    app.final_ai_result_backlog.push(terminal);
+    app.poll_final_ai(&ctx);
     assert!(app.final_ai_failed.contains(&key));
     assert!(app.final_ai_pending.is_empty());
     assert_ne!(

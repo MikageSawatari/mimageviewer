@@ -94591,6 +94591,17 @@ impl App {
             return false;
         }
         self.ensure_ai_runtime();
+        // Preserve terminal admission for ordinary AI after runtime initialization failed.
+        // Overlay requests still need worker resolution: an unavailable overlay with no
+        // base model can complete with a note and without using the runtime at all.
+        if params.manga_overlay().is_none()
+            && matches!(
+                self.ai_runtime_init.snapshot(),
+                crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
+            )
+        {
+            return false;
+        }
         let runtime = Arc::clone(&self.ai_runtime_init);
         let manager = self.ai_model_manager.clone();
 

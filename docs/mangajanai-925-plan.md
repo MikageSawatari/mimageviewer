@@ -1164,3 +1164,32 @@ cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::test
   同じNode runnerを `--experimental-test-isolation=none` 付きで実行し、新規分を含む182件すべて成功した。
   Rustのビルド・テスト・製品起動・コミットは行わず、最終の `cargo fmt` (引数なし) と文字・空白検査のみ行った。
   detached計画の記録は設計担当の担当とし、同文書には触れていない。
+
+
+### 段B の非同期終端と失敗済みruntimeの受付 (2026-11-29)
+
+- `section1839_display_ensure_resolves_waiting_before_neighbor_prefetch` の失敗は、モデルのパス照会を
+  段Bでworkerへ移したのに、テストがensure直後の同期終端を期待していたことによる。
+  重ね方無しのキーは既存のハッシュ列のままで、workerの失敗は要求のkey/job_idでpollに採用される。
+  UIへパス照会を戻さず、実workerの失敗終端を共有receiverから受け取り、既存backlog→pollへ渡してから
+  元のfailed集合・pending消滅・隣接先読みのアサーションを検査する形に直した。
+  終端採用前は表示中ページがpendingで、隣接の入力取得が始まらないことも固定した。
+- depthの背景切替テストの経路では、runtimeは既にFailedだった。段BでReady runtimeの代わりにownerを
+  無条件にqueueへ渡すようにしたことで、この既知の終端まで到着予定の結果として扱われ、背景切替後の
+  代替合成が暫定になっていた。通常AIの要求には従来の受付時のFailed終端を戻し、queueを開始せず
+  completeな代替合成を使う。depthの選択・描画・viewport・context・採用条件は変更していない。
+- 重ね方の要求は画素を解決するまでruntimeが必要か決まらないため、引き続きworkerへ渡す。
+  未導入のoverlayのみなら、失敗済みruntimeを待たず注記付きの正常結果になる。
+  既知のruntime失敗で通常の代替合成がcompleteかつ安定するテスト (未知の重ね方を含む) と、
+  overlayのみの要求が同じ失敗済みruntimeでも注記を持って完了・採用されるテストを追加した。
+- live・通常LRU・PDF保持・orphan・AfterAiのproducer/consumerを検索した。結果の適用段は
+  `used_upscale` から求め、`info` は受け渡すだけ。`info.upscale_model` を使う診断情報は
+  materialの準備完了・sourceの採用を決めないため、今回の原因ではない。モデルの種類を検査しない既存の
+  合成fixtureは `used_upscale: true` と既定のinfoのまま維持した。本番workerは実際のモデル情報を返し、
+  保持への挿入・復元はその情報とused_upscaleの両方を運ぶ。既定infoを補う短い保持挿入helperはテスト用だけ。
+- 指示によりビルド・Rustテスト・製品起動・コミットは未実施。引数なしの `cargo fmt` と差分の空白検査のみ行う。
+  設計担当へ渡すfilter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(=app::material_demand_revision_tests::section1839_display_ensure_resolves_waiting_before_neighbor_prefetch) | test(=app::depth_view_tests::depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_material) | test(=app::final_ai_status_tests::final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable) | test(=app::final_ai_status_tests::mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note)'
+```

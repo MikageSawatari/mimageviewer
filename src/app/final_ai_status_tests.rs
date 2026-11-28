@@ -713,3 +713,78 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(outputs[0].0, *adjusted);
 }
+
+#[test]
+fn final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable() {
+    for overlay in [None, Some("future:8x")] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("known initialization failure");
+        for _ in 0..2 {
+            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let (_, entry) = app.exact_complete_final_composite_entry(0).unwrap();
+            assert!(entry.ai_applied.is_none());
+            assert!(app.final_ai_pending.is_empty());
+            assert!(app.ai_job_queue.is_none());
+        }
+        let first = app
+            .exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .texture
+            .id();
+        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        assert_eq!(
+            app.exact_complete_final_composite_entry(0)
+                .unwrap()
+                .1
+                .texture
+                .id(),
+            first
+        );
+    }
+}
+
+#[test]
+fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.upscale_model = None;
+    app.settings.global_preset.manga_upscale = Some("all:auto".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+        "no runtime is needed for the unavailable overlay note",
+    );
+    let key = ai_key(&app);
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(app.final_ai_pending.contains_key(&key));
+    let terminal = app
+        .final_ai_rx
+        .as_ref()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("overlay-only worker terminal");
+    assert!(
+        matches!(&terminal, FinalAiResult::Ready { key: ready_key, used_upscale: false, info, .. }
+        if *ready_key == key && info.upscale_model.is_none() && info.note().is_some())
+    );
+    app.final_ai_result_backlog.push(terminal);
+    app.poll_final_ai(&ctx);
+    assert!(app.final_ai_pending.is_empty());
+    assert!(!app.final_ai_failed.contains(&key));
+    assert!(app.final_ai_cache[&key].info.note().is_some());
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(
+        app.exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .ai_applied
+            .unwrap()
+            .info
+            .note()
+            .is_some()
+    );
+}
