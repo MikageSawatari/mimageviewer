@@ -1713,7 +1713,7 @@ fn mangajanai_ai_result(
     app.adjustment_page_params.insert(idx, params.clone());
     app.mangajanai_addon
         .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
-    let source_size = match &app.fs_cache[&idx] {
+    let source_size = match app.fs_cache.get(&idx).unwrap() {
         FsCacheEntry::Static { pixels, .. } => pixels.size,
         _ => panic!("still"),
     };
