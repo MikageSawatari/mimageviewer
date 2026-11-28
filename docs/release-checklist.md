@@ -781,6 +781,9 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
       同じサイレント引数で入れ、初回・2 回目の起動で窓が出て応答し続けることを見る (v3.6.0 / v4.1.0 は「起動中のまま」で却下された。
       サブ PC の手順は `C:\miv-sandbox\`、経緯はバックログ §1.241)。Sandbox では WebView2 が動かないので、音響調整と EPUB 変換の失敗は対象外
       ([EffeTune 計画 §10](effetune-integration-plan.md#10-決定済みの配布方針と残る対象外事項))。
+      **確認が終わったら Sandbox を必ず閉じる** (`vmmemWindowsSandbox` が残っていないことを確かめる)。サブ PC の夜間試験は
+      既存の Sandbox があると `sandbox-busy` で何もせずに終わる (v5.9.0 の確認で開いたままになり、2026-11-29 の回が走らなかった)。
+      Sandbox の窓はサブ PC の Claude の画面操作では押せないので、閉じられないときは利用者に頼む。
     - **認定の注意事項**: EXE/MSI アプリは「プロパティ」ページの「認定の注意事項」(2,000 字) に書く (MSIX の「提出オプション」ではない)。
     - **② Partner Center で更新**: [partner.microsoft.com](https://partner.microsoft.com/) →
       mImageViewer → 「アプリを更新」→ **パッケージ**のパッケージ URL を新 URL に差し替え →
