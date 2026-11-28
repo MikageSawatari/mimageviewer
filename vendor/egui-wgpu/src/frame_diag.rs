@@ -109,7 +109,6 @@ pub fn record_root_paint(stages: PaintStages) {
     }
 }
 
-
 /// The previous completed ROOT pass (taken once).
 pub fn take_root_pass() -> Option<RootPass> {
     ROOT.lock().unwrap().take()
@@ -141,15 +140,17 @@ impl PaintClock {
                 stages.indices += mesh.indices.len();
             }
         }
-        stages.delta_set = textures_delta.set.iter().map(|(_, deltas)| deltas.len()).sum();
+        stages.delta_set = textures_delta
+            .set
+            .iter()
+            .map(|(_, deltas)| deltas.len())
+            .sum();
         stages.delta_free = textures_delta.free.len();
         stages.delta_bytes = textures_delta
             .set
             .iter()
             .flat_map(|(_, deltas)| deltas.iter())
-            .map(|delta| {
-                delta.image.bytes_per_pixel() * delta.image.width() * delta.image.height()
-            })
+            .map(|delta| delta.image.bytes_per_pixel() * delta.image.width() * delta.image.height())
             .sum();
         Self {
             last: Instant::now(),
@@ -170,4 +171,3 @@ impl Drop for PaintClock {
         record_root_paint(self.stages);
     }
 }
-
