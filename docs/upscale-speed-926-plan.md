@@ -702,6 +702,18 @@ P1 は無し。指摘は 2 件で、どちらも該当コードを読んで妥�
 | P2 | `bench_ai` のモデル準備時間にモデル全体の SHA-256 計算が混ざる | ハッシュを準備時間の計測の外へ移した |
 | P3 | worker の起動ごとに data dir のログを無条件に出す | 明示の `--data-dir` があるとき、または親子の食い違い・未報告のときだけ出す |
 
+### v5.10.0 取り込み前の最終確認 (2026-11-29、別セッションの Codex `gpt-6.1-sol` / xhigh / read-only、対象 `aca65b0ab`)
+
+v5.10.0 に入れるのは段 0 と段 1 だけ (利用者決定 2026-11-28)。優先度の変更は `dfe62c8ca`、§13 の計装と試作は `83fc0a555` で
+外し、master `ea64d5145` を取り込んだ (`aca65b0ab`)。この全体の差分 (`master...HEAD`) を見てもらった。
+
+- 指摘なし。revert に残りが無く、`src/similar_index.rs`・`vendor/egui-wgpu`・`Cargo.toml`・`docs/ui-responsiveness.md` は
+  master と同じ。master と両側で変更したファイルは無い。raw buffer の所有・fallback・キャンセル・blender 失敗の終了経路、
+  出力の決定性、UI スレッドに待ちを足さないこと、worker が同じ exe で IPC の追加が省略可能な起動時の項目だけであることを
+  確認した、という結論。実機でのキャンセル時間と少ないコア数での応答性は未確認のまま。
+- テスト (ClaudeCode が run-heavy で実行): `cargo check -p mimageviewer --features dev-tools --bin bench_ai --bin mimageviewer-core`
+  成功。`.\scripts\test-lib-full.ps1` (`aca65b0ab`) で 22049 件成功・113 件 skip。
+
 ## 12. 計測の記録
 
 ### 12.1 サブ PC2 (2026-11-28、観測者: サブ PC2 担当、集計: ClaudeCode)
