@@ -1,0 +1,157 @@
+# ★固定の移動の次のフォルダを worker で読む (§1.913)
+
+状態: 設計 r1 (2026-11-29)。担当: 設計・検収 = ClaudeCode Opus 5.5 (pin-move-913)、実装 = Codex GPT-6.1 Sol / high、
+独立レビュー = GPT-6.1 Sol / xhigh。ブランチ `pin-move-913` (master `ea64d5145` から)。
+コードの記述は master `ea64d5145` の読み取り。本担当は実行時の挙動を観測していない (UI の停止は §1.853 と同じ形のコード読み)。
+
+まれな失敗 (走査の I/O エラー・worker の異常終了) は既定の割り切り (ログ + 通知)。再試行・回復の仕組みは足さない。
+
+## 1. 今の作り (同期の経路)
+
+★固定 (snapshot) の移動は、次の entry の物理フォルダを UI スレッドで走査する。走査点は 3 か所
+(どれも `DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen)`、§1.853 §6.3 の 4 の理由付きの例外):
+
+| 区分 | 入口 | 走査する場所 | 読込の後 |
+| --- | --- | --- | --- |
+| S1 | 全画面の Ctrl+↑↓・Ctrl+PageUp/Down (`ui_fullscreen.rs` 47015・47168 → `snapshot_navigate`) | `snapshot_load_and_open` (`snapshot_ops.rs` 2230) | 対象の葉 (無ければ最初の playable) で全画面を開き直す |
+| S2 | 全画面のスライドショーの自動送り (`try_start_slideshow_next_folder` 45935 → `snapshot_advance_for_slideshow`) | 同上 | 同上 + スライドショーを再開 |
+| S3 | 一覧の Ctrl+↑↓・Ctrl+PageUp/Down・ゲームパッド (`app.rs` 62457〜62565、`ui_main.rs` 18439、`gamepad_input.rs` 8668・8723・10434 → `snapshot_navigate_grid_inner`) で次が葉 | 同上 (`snapshot_open_entry` 経由、ctx なし) | 対象の葉で全画面を開く |
+| S4 | 同上で次が Folder entry | `snapshot_navigate_grid_inner` (2985) | 一覧のまま (全画面は開かない) |
+
+`snapshot_load_and_open` は、全画面なら先に `close_fullscreen_content` し、`snapshot_internal_nav = true` で
+`load_folder_with_scan_route` を呼び、同じフレームで `self.items` から対象を探して `open_fullscreen` する。
+ZIP/PDF の entry は既に非同期 (列挙の待ち → `fs_nav_after_pdf_enumerate` の `DeferredFsReopen`、`DeferredFsTarget::Preferred`)。
+同期を前提にしている点: `snapshot_open_entry_release_lock_if_direct` (2782) は「`items_generation` が進まず
+`fs_nav_after_pdf_enumerate` も無い = 直接開いた」とみなして全画面の nav lock を解く。
+
+対象外 (走査が UI に無い): ZIP/PDF/ZipImage/PdfPage の entry、変換キャッシュの ZIP (`finish_snapshot_archive_cache_open`、
+実装担当は `try_archive_cache_lookup` が実フォルダを返さないことを確かめる。返すなら S1〜S4 と同じ扱いにする)、
+現在の items に対象がある直接 open。main 以外の context (detached・投影中の別 context) は凍結の決まりにより同期のまま。
+
+## 2. 設計: snapshot の続きを 1 つの型で運ぶ
+
+§1.853 の「同期走査点で同じ呼び出しを遅らせる」(DirectNavigation) には乗せない。理由: (a) 受付の後始末
+(§6.3 の 5: 全画面の DFS holdover の `Superseded` 終了など) が snapshot の待ちの holdover を終えてしまう、
+(b) 読込の後の続き (対象の葉・最初の playable・スライドショー) は呼び出しの外にある、(c) `snapshot_internal_nav` は
+App の flag で、遅らせた呼び出しには残らない。類似画像の `RequiredFullscreenTarget` は §1.853 §6.2 の 4 点で違う。
+
+そこで **走査の手前 (`snapshot_load_and_open` と S4) で worker に出し、完了で今と同じ本体を `pre_scan = Some(scan)` で
+走らせる**。続きの持ち主は既存の 1 枠 `folder_pane_open_pending` の新しい目的 1 つ:
+
+```rust
+FolderOpenScanPurpose::SnapshotEntryOpen(Box<SnapshotEntryOpenContinuation>)
+
+struct SnapshotEntryOpenContinuation {
+    request_id: u64,                       // 全画面の待ちの sequence の鍵 (3)
+    source: SnapshotArchiveSourceProof,    // 既存: generation_id + entry の key/kind/target
+    target: Option<SnapshotTarget>,        // S1〜S3 の葉 (container の S1/S2 は None = 最初の playable)
+    after_load: SnapshotAfterLoad,         // OpenFullscreen { resume_slideshow, history_trigger } | GridOnly (S4)
+    origin: SnapshotMoveOrigin,            // Fullscreen (S1/S2) | Grid (S3/S4)
+}
+```
+
+1. **判定の位置と述語**: 走査に出すのは、main の context (`main_folder_history_available()` かつ
+   `!navigation_scope.is_detached_physical()`) で、行き先が物理フォルダの entry (Image/Video/Audio の葉の親、Folder entry)
+   のときだけ。判定は entry の kind で行い、UI で `is_dir` 等の I/O をしない。それ以外 (ZIP/PDF・main 以外) は今のまま。
+2. **受付**: `start_folder_open_scan…` に新しい目的で出す。既存の `RequiredFullscreenTarget` と同じく、main の受付の後始末
+   (`retire_replaced_main_list_requests_with_startup_intent(Some(Pane), …)`、bookmark の取消) と `MainListNavigation` の
+   捕捉の対象にする (後勝ちの照合に使う)。全画面の持ち物 (全画面は閉じない・items は変えない) は採用まで触らない。
+   受付で `close_fullscreen_content` を呼ばない。
+3. **全画面の待ち (S1/S2)**: 今の Ctrl+↑↓ の待ちと同じ見え方 (前の表示単位を出したまま、ページ送り・ジャンプは止める、
+   読み込み中の表示は出さない) にする。新しい止めは作らず、既存の FolderItems の sequence と `fs_nav_is_locked()` を使う。
+   ただし sequence を要求の持ち物にするため、**C5 と同じく鍵付きの目的** (`FsNavigationPurpose::SnapshotEntry { request_id }`)
+   で、**worker を出した後に**始める (受付の後始末で自分の holdover を終えないため。S2 で呼び出し元が先に取った
+   `capture_fs_nav_holdover` の表示単位は previous として引き継ぐ)。描画・入力の止め・lock は Ordinary と同じに扱う
+   (`FsNavigationPurpose` の match を実装担当が列挙し、Ordinary と違う扱いになる所が無いことを確かめる)。
+   S2 の呼び出しには ctx を渡す (今の `snapshot_advance_for_slideshow` は ctx なし)。
+   `snapshot_open_entry_release_lock_if_direct` は、この要求を出したときは lock を解かない。
+4. **完了の回収**: 既存の poll 点を使う。main の通常の末尾 (`post_render_main_navigation` → `resolve_main_folder_open_ready`)、
+   全画面の early-return の seam (`poll_main_embedded_required_fullscreen_folder_open` の条件に足す)、native の背景
+   (`update_phases.rs` の同じ seam)。実装担当は、main の全画面の各描画面 (専用 still の viewport・embedded・native) で
+   この要求が毎フレーム回収されることを確かめる。detached の poll (`poll_detached_physical_folder_open`) へは来ない
+   (main だけで出すため。来たら拒否してログ)。
+5. **採用**: 次をすべて満たすとき、今の `snapshot_load_and_open` の本体 (全画面なら `close_fullscreen_content` →
+   `snapshot_internal_nav = true` で読込 → `rebuild_visible_indices` → 対象の葉・最初の playable で `open_fullscreen`) を
+   `pre_scan = Some(scan)` で同じ順に走らせる。S4 は読込と `rebuild_visible_indices` まで。
+   - `document_open_modal_admission_blocked()` が偽 (§1.853 §6.3 の 3 と同じ)
+   - `MainListNavigation` が current (新しい main の移動があれば負ける)
+   - `source.is_current(app)` (★固定の解除・作り直し・entry の消失で捨てる)
+   - origin が Fullscreen なら main の全画面が今も開いていて、鍵付きの sequence が自分のもの
+   - 走査の `FolderScanPolicy` が今の設定と一致 (違えば DirectNavigation と同じく同じ要求のまま走査し直す、`rescans` を数える)
+   採用の直前に、鍵付きの sequence を Ordinary の FolderItems に戻す (accepted_generation は今の値)。以降の lock の解除は
+   今の同期の経路と同じ (`poll_fs_nav_lock` の gen-check)。本体は今の関数を `pre_scan` を受け取る形に分けて共有し、
+   同期の経路 (main 以外) と完了の経路で同じものを使う (同じ意味を 2 か所に書かない)。
+   - スライドショーの再開は `resume_slideshow` かつ**採用の時点でもスライドショーが再生中**のときだけ (待ちの間に利用者が
+     止めたら再開しない)。待ちの間の自動送りは今の `try_start_slideshow_next_folder` の lock 判定で二重に出ない。
+6. **採用以外の終端** (走査の失敗・`Disconnected`・他の要求による置き換え・`cancel_folder_pane_open`・5 の照合で捨てる):
+   全画面なら鍵付きの sequence を `Superseded` で終え、全画面のまま今のページで入力が戻る。sequence の終わりは
+   `finish_folder_open_scan_purpose` の 1 か所 (C5 と同じ)。走査の失敗は今の同期の失敗と同じ通知
+   (「フォルダを読み取れませんでした」) とログ。スライドショー中の失敗はスライドショーを止める (次の送りで同じ失敗を繰り返さない。
+   まれな失敗の割り切り)。一覧 (S3/S4) の終端は何も変えない。
+7. **全画面を閉じたとき**: 利用者の閉じる操作の受付 (`finish_fullscreen_navigation_for_true_close`) で、この要求も退役させる
+   (`cancel_required_fullscreen_folder_open` と同じ所)。このときの sequence の終わりは、続く `ViewerExited` の終了に任せ、
+   退役の側で `Superseded` を先に出さない (先に出すと `ViewerExited` が持ち主なしになり、情報パネルの終了処理
+   `fs_info_panel.on_fullscreen_exit` が飛ぶ。`finish_fs_navigation_sequence` の `had_navigation_owner`)。
+   実装担当は C5 の同じ経路 (`cancel_main_fullscreen_close_return_scan` → `Superseded` → `ViewerExited`) がこの点でどうなって
+   いるかも確かめ、同じ問題があれば直さずに報告する。main focus guard (Alt+Tab 等で全画面が閉じる) も同じ受付を通るので
+   同じ扱い。guard の keep の条件は広げない (§6.19 の決定どおり、Ctrl+↑↓ の待ちには広げない)。
+8. **一覧の待ち (S3/S4)**: `direct_navigation_scan_pending()` を、origin が Grid のこの要求でも真にする。一覧の項目入力は
+   §1.805 / §1.853 §6.1 の「場所の移動待ち」と同じに止まり (待ちの間に押したキーは新しい一覧へ渡らない)、500 ms を超えたら
+   「移動先を読み込み中…」。移動の入力 (ツリー・お気に入り・アドレス欄・戻る) は後勝ち。新しい止め・述語は作らない。
+   origin が Fullscreen の要求では偽のまま (全画面の待ちは 3 の lock で止まる)。
+9. **Focus**: この変更では ROOT への `ViewportCommand::Focus` を新しく出さない。今の同期の経路が同じフレームで出していた
+   Focus (全画面の close → open の中にあれば) は、採用のフレームで同じ順に出る。実装担当は `close_fullscreen_content` から
+   `open_fullscreen` までの間に ROOT への Focus・`activate_main_window` が出るかを確かめ、待ちの間 (受付のフレーム) に
+   出るものが無いことをテストで押さえる (§1.853 B5: 全画面のまま待つ間に ROOT へ Focus が出ると main focus guard が全画面を閉じる)。
+10. **`UiThreadScanReason::SnapshotLeafOpen` を撤去する**。main では snapshot の読込は必ず `pre_scan` を持つか ZIP/PDF なので
+    走査点に届かない。main 以外は経路の型にかかわらず同期。走査点に main の snapshot の読込が `pre_scan` 無しで届いたら
+    (判定 1 の漏れ) debug_assert で止める。
+
+## 3. 状態の組み合わせを減らす検討
+
+- 採用: 持ち主は既存の 1 枠 `folder_pane_open_pending` の目的 1 つ。新しい App の flag・保留を作らない。別の pane の走査・
+  類似画像・C5 と同じ枠なので、互いに後勝ちで置き換わる (同時に 2 つの待ちを持たない)。
+- 採用: 全画面の待ちは既存の Ctrl+↑↓ の待ち (FolderItems の sequence と lock) に乗せる。止めの面ごとの新しい判定を作らない。
+- 採用: 一覧の待ちは既存の「場所の移動待ち」に乗せる (利用者決定 §1.853 §6.1 と同じ規則)。
+- 採用: 採用の時点の本体は今の同期の本体と共有し、完了の経路を新しく書かない。
+- 不採用: モーダル化。全画面の閉じる・一覧の移動の入力まで止める理由がない。
+- 不採用: DirectNavigation (§1.853) へ寄せる。2 の冒頭の理由。
+- 不採用: `RequiredFullscreenTarget` を一般化する。★固定の解除・スライドショー・最初の画像への代替・フォルダ entry・
+  sequence を受付で始めるか採用で始めるか、の 5 点で分岐し、1 つの目的に 2 つの意味が混ざる。
+
+## 4. 計測
+
+- worker の既存 `nav/folder_open_scan` に purpose `snapshot-entry` と extras `origin` (`fullscreen|grid`)・`after` (`open|grid`)・
+  `slideshow`・`rescan`。採用時の `nav/lf_scan` は `pre_scanned=true`。`scripts/analyze_perf.py` の nav の内訳に足す。
+
+## 5. テスト (状態遷移・handler-level。既定と `--features test-script` の両方)
+
+1. S1〜S4 の各入口で、押したフレームと採用のフレームの UI 同期走査が 0 回 (§1.805 の cfg(test) 計数)。worker 完了 + poll で、
+   今の同期と同じ items・`fullscreen_idx` (対象の葉 / 最初の playable)・スライドショーの状態・選択・履歴になる。
+2. 全画面の待ちの間: `fullscreen_idx` が残り、表示は前の表示単位、→・PageDown・Ctrl+↑↓ が何も起こさず採用後にも届かない。
+   採用で鍵付きの sequence が Ordinary に戻り、新しい表示の準備で lock が解ける。
+3. スライドショー (S2): 採用で再開する。待ちの間に止めたら再開しない。待ちの間の自動送りが二重に出ない。失敗で止まる。
+4. 終端: 走査の失敗・`Disconnected`・別の pane の走査による置き換えで全画面のまま、sequence が `Superseded` で終わり、
+   ページ送りが戻る。通知は今の同期の失敗と同じ。
+5. 閉じる: 待ちの間の閉じる操作 (Esc・Enter の閉じる・右クリック・ゲームパッド) と main focus guard で要求が退役し、遅い結果が
+   来ても全画面が開き直らない。`ViewerExited` で情報パネルの終了処理が 1 回走る。
+6. ★固定の解除・作り直し、entry の消失、新しい main の移動 (ツリー・アドレス欄・戻る)、document modal で、完了を採用しない。
+7. 一覧の待ち (S3/S4): 項目入力が止まり、押したキーが採用後の一覧に届かない。500 ms 未満は待機表示なし。
+8. Focus: 受付のフレームに ROOT への Focus が出ない。
+9. 設定の不一致: 走査の後に隠しファイル等を変えると、同じ要求のまま走査し直して採用する。
+10. main 以外の context の snapshot の移動は同期のまま (計数 1 回)。
+11. 既存の snapshot のテスト (`snapshot_ops.rs` の tests、`sort_hold_838/worker_849.rs` 等) は worker 完了 + poll の helper を
+    通す形に直す。items・選択・全画面・スライドショーの期待値は変えない。変えないと通らないものは理由を添えて設計担当へ返す。
+
+## 6. 文書の更新 (実装時)
+
+- [ui-responsiveness.md](ui-responsiveness.md): §1.853 の節の「対象外: ★固定の移動」を本項目で解消と改める。
+- [ui-sync-853-plan.md](ui-sync-853-plan.md) §6.2・§6.3 の 4: `SnapshotLeafOpen` を本書で撤去したと追記する。
+- [async-architecture.md](async-architecture.md): 物理フォルダの事前走査の行に `SnapshotEntryOpen`。
+- [star-lock-snapshot-design.md](star-lock-snapshot-design.md) §4.6: 物理フォルダの entry の読込が worker になったこと。
+- [detached-rework-plan.md](detached-rework-plan.md) §11: main の述語だけで分け、main 以外の経路は変えないこと。
+- next-release-backlog の状態行は統括が更新する (本担当は変えない)。
+
+## 7. 記録
+
+(設計レビュー・実装・独立レビューの記録をここに足す。受けていないレビューの結果は書かない。)
