@@ -1,4 +1,4 @@
-//! Investigation of 1.748. All root frames use the real EpiIntegration/App path.
+//! Investigations of 1.748 / 1.921. Root frames use the real EpiIntegration/App path.
 //! The immediate viewport renderer below is windowless, like close_return_tests.
 //! It does not reproduce HWND activation, SendInput, or USER32 event batching.
 
@@ -90,6 +90,17 @@ struct RootSample {
     gates: Vec<probe::ChromeGate>,
 }
 
+#[derive(Debug)]
+struct FullscreenSample {
+    viewport: egui::ViewportId,
+    pass: u64,
+    repaint: Duration,
+    requested: bool,
+    prev_frame_causes: Vec<egui::RepaintCause>,
+    commands: Vec<String>,
+    visible_panels: Vec<egui::Id>,
+}
+
 struct Frames {
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
@@ -99,6 +110,7 @@ struct Frames {
     root_focused: Rc<Cell<bool>>,
     child_passes: Rc<Cell<usize>>,
     child_outputs: Rc<RefCell<Vec<egui::FullOutput>>>,
+    child_samples: Rc<RefCell<Vec<FullscreenSample>>>,
     samples: Vec<RootSample>,
     _probe: probe::Session,
 }
@@ -124,12 +136,16 @@ impl Frames {
         let root_focused = Rc::new(Cell::new(true));
         let child_passes = Rc::new(Cell::new(0));
         let child_outputs = Rc::new(RefCell::new(Vec::new()));
+        let child_samples = Rc::new(RefCell::new(Vec::new()));
         let events = Rc::clone(&child_events);
         let focus = Rc::clone(&root_focused);
         let calls = Rc::clone(&child_passes);
         let outputs = Rc::clone(&child_outputs);
+        let samples = Rc::clone(&child_samples);
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
             calls.set(calls.get() + 1);
+            let id = viewport.ids.this;
+            let pass = ctx.cumulative_pass_nr_for(id);
             let input = raw_input(
                 viewport.ids.this,
                 viewport.ids.this,
@@ -137,7 +153,43 @@ impl Frames {
                 ctx.input_for(viewport.ids.this, |input| input.modifiers),
                 std::mem::take(&mut *events.borrow_mut()),
             );
-            let output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+            let mut prev_frame_causes = Vec::new();
+            let mut visible_panels = Vec::new();
+            let output = ctx.run_ui(input, |ui| {
+                // Match fs_viewport_breakdown: read causes with the child current.
+                prev_frame_causes = ui.ctx().repaint_causes();
+                (viewport.viewport_ui_cb)(ui);
+                visible_panels = ui.ctx().memory(|memory| {
+                    [
+                        "conceal_panel",
+                        "erase_tool_panel",
+                        "local_adjust_panel",
+                        "local_adjust_tool_panel",
+                    ]
+                    .into_iter()
+                    .map(egui::Id::unique)
+                    .filter(|panel| {
+                        memory
+                            .areas()
+                            .is_visible(&egui::LayerId::new(egui::Order::Foreground, *panel))
+                    })
+                    .collect()
+                });
+            });
+            let child_output = output.viewport_output.get(&id).expect("child output");
+            samples.borrow_mut().push(FullscreenSample {
+                viewport: id,
+                pass,
+                repaint: child_output.repaint_delay,
+                requested: ctx.has_requested_repaint_for(&id),
+                prev_frame_causes,
+                commands: child_output
+                    .commands
+                    .iter()
+                    .map(|command| format!("{command:?}"))
+                    .collect(),
+                visible_panels,
+            });
             outputs.borrow_mut().push(output);
         });
         let mut frames = Self {
@@ -149,6 +201,7 @@ impl Frames {
             root_focused,
             child_passes,
             child_outputs,
+            child_samples,
             samples: Vec::new(),
             _probe: probe::Session::new(),
         };
@@ -206,7 +259,24 @@ impl Frames {
             events,
         );
         let input_events = input.events.clone();
+        let child_passes_before = self.child_passes.get();
         let output = self.backend.update(&mut self.env.app, input);
+        if self.child_passes.get() > child_passes_before {
+            // Nested run_ui defers viewport commands to the outer output. Use
+            // that delivered delay/command boundary, retaining causes sampled
+            // while the fullscreen viewport itself was current.
+            if let Some(child_output) = output.viewport_output.get(&self.child) {
+                if let Some(sample) = self.child_samples.borrow_mut().last_mut() {
+                    sample.repaint = child_output.repaint_delay;
+                    sample.requested = self.ctx.has_requested_repaint_for(&self.child);
+                    sample.commands = child_output
+                        .commands
+                        .iter()
+                        .map(|command| format!("{command:?}"))
+                        .collect();
+                }
+            }
+        }
         let repaint = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -561,4 +631,136 @@ fn addr_click_after_fs_close_d_press_then_release_preserve_address_focus() {
         h.assert_ctrl_a_goes_to_address();
         h.assert_enter_does_not_open_grid_image();
     });
+}
+
+// §1.921: Keep ROOT and a genuine immediate fullscreen viewport in the real
+// EpiIntegration/App driver. A single Context::run of the panel cannot expose
+// repaint interaction between the two viewports. No native window is created.
+fn fullscreen_idle_case(panel: Option<&'static str>, pointer: Option<egui::Pos2>) {
+    case(move |h| {
+        h.env.open_fullscreen(0, HistoryTrigger::UserChosen);
+        h.child = h.env.fullscreen_viewport_id();
+        h.root_focused.set(false);
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            h.root(Vec::new());
+            if matches!(h.env.fs_cache.get(&0), Some(FsCacheEntry::Static { .. })) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "static fullscreen load: {:?}",
+                h.samples
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        match panel {
+            None => {}
+            Some("conceal_panel") => h.env.enter_conceal_mode(&h.ctx, 0),
+            Some("erase_tool_panel") => h.env.enter_erase_mode(0),
+            Some("local_adjust_panel") => h.env.enter_local_adjust_mode(&h.ctx),
+            _ => unreachable!(),
+        }
+        // Entry may materialize pixels on a worker. Readiness is the actual
+        // production mode plus the Area drawn in the fullscreen callback.
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            h.root(Vec::new());
+            let entered = match panel {
+                None => true,
+                Some("conceal_panel") => h.env.conceal_mode,
+                Some("erase_tool_panel") => h.env.erase_mode,
+                Some("local_adjust_panel") => h.env.local_adjust_mode,
+                _ => unreachable!(),
+            };
+            let samples = h.child_samples.borrow();
+            let drawn = samples.last().is_some_and(|sample| {
+                sample.viewport == h.child
+                    && panel
+                        .is_none_or(|name| sample.visible_panels.contains(&egui::Id::unique(name)))
+            });
+            if entered && drawn {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "panel entry {panel:?}: {samples:?}"
+            );
+            drop(samples);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if let Some(pos) = pointer {
+            *h.child_events.borrow_mut() = vec![egui::Event::PointerMoved(pos)];
+            h.root(Vec::new());
+        }
+        // EpiIntegration uses its real clock. Give finite Area fades / tooltip
+        // delays / chrome animations time to finish; no fake clock or disabled
+        // animation can conceal a sustained repaint request. The measured passes
+        // below contain no new input and remain separate from this warm-up.
+        for _ in 0..120 {
+            std::thread::sleep(Duration::from_millis(10));
+            h.root(Vec::new());
+        }
+        let start = h.child_samples.borrow().len();
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(20));
+            h.root(Vec::new());
+        }
+        let samples = h.child_samples.borrow();
+        let measured = &samples[start..];
+        assert_eq!(
+            measured.len(),
+            4,
+            "fullscreen must actually draw: {measured:?}"
+        );
+        for sample in measured {
+            let causes: Vec<_> = sample
+                .prev_frame_causes
+                .iter()
+                .map(|cause| format!("{}:{} {}", cause.file, cause.line, cause.reason))
+                .collect();
+            assert_eq!(sample.viewport, h.child, "{sample:?}");
+            if let Some(name) = panel {
+                assert!(
+                    sample.visible_panels.contains(&egui::Id::unique(name)),
+                    "panel disappeared: {sample:?}"
+                );
+            }
+            assert!(
+                sample.repaint >= Duration::from_secs(1),
+                "§1.921 panel={panel:?} pointer={pointer:?} fullscreen viewport={:?} pass={} delay={:?} requested={} prev_frame_causes(file:line)={causes:?} commands={:?}; root={:?}",
+                sample.viewport,
+                sample.pass,
+                sample.repaint,
+                sample.requested,
+                sample.commands,
+                h.last()
+            );
+        }
+    });
+}
+
+#[test]
+fn fullscreen_static_without_edit_panel_settles_repaint() {
+    fullscreen_idle_case(None, None);
+}
+
+#[test]
+fn fullscreen_static_conceal_panel_settles_repaint() {
+    fullscreen_idle_case(Some("conceal_panel"), None);
+}
+
+#[test]
+fn fullscreen_static_conceal_panel_stationary_pointer_settles_repaint() {
+    fullscreen_idle_case(Some("conceal_panel"), Some(egui::pos2(80.0, 110.0)));
+}
+
+#[test]
+fn fullscreen_static_erase_panel_settles_repaint() {
+    fullscreen_idle_case(Some("erase_tool_panel"), None);
+}
+
+#[test]
+fn fullscreen_static_local_adjust_panel_settles_repaint() {
+    fullscreen_idle_case(Some("local_adjust_panel"), None);
 }

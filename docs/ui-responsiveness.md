@@ -999,6 +999,24 @@ OS が諦めるまで UI をブロックし得る。この制約は利用者が�
 - 画像補正のように常時長いパネルは、ヘッダを固定し、本文 `ScrollArea` の親領域を明示確保する。
   さらに左余白とスクロールバー分の右余白を別に取り、ボタンやスライダーがバーに重ならない幅で配置する。
 
+隠蔽加工・消しゴムの静止画編集では、通常のキャンバス描画を理由に毎 pass の repaint を要求しない
+（§1.921）。`render_fullscreen_viewport` の両モードの通常描画分岐と `draw_erase_panel` 末尾にあった
+無条件要求が、入力なしでも次の pass を作っていた。入力イベントがブラシ位置・ドラッグ・パネル操作を、
+既存の pending の poll・結果採用（local／conceal は待機中 50 ms）と消しゴム worker の完了通知が
+素材準備・合成を、`draw_bucket_region_flash` が有限の点滅をそれぞれ起こす。新しい poll や timer は足さない。
+見開きから単ページへの移行など、overlay を描かない既存の遷移分岐は維持する。
+補正レイヤーの通常描画分岐には同型の無条件要求がない。空の各編集パネルとパネルなし、隠蔽の静止ポインタを
+ROOT＋immediate fullscreen の非対話 backend テストで比較する。新規テストの実行と実機の idle 計測は未実施。
+
+`ui/fs_viewport_breakdown` は従来どおり全画面描画が 8 ms を超えた場合に出し、描画した `viewport`、
+編集モード、当該 viewport の `prev_frame_causes`（`file:line reason`）を含む。
+原因は fullscreen closure 内で採取する。`Context` の clone は viewport stack を共有するため、
+`show_viewport_immediate` の後では ROOT の原因を読むことになる。採取・JSON 構築は perf 有効時だけ行う。
+ROOT の `tail_repaint` が空でも、子 viewport の要求がない証明にはならない。
+Area の可視履歴は egui の `Memory::areas` が viewport ごとに持つため、ROOT と全画面を交互に描くことだけでは
+初回可視判定を繰り返さない。Area の有限 fade、tooltip の待ち、ScrollArea の慣性・バー変化、
+viewport command による明示要求、egui-winit の OS 入力起床は、無条件要求と区別してログを読む。
+
 ### 4.2 意図的な例外: native ファイル D&D のモーダルブロック
 
 ドラッグ操作の OLE モーダル区間は残る。非同期を選択して Drop から早期復帰する target では、

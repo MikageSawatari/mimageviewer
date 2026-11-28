@@ -1458,6 +1458,13 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-11-29: 編集キャンバスの静止時の再描画と全画面の原因計装 (§1.921)
+
+- `ui_fullscreen.rs` の隠蔽・消しゴムの通常描画分岐と `ui_erase.rs` のパネル末尾から、無条件の再描画要求を除去する。入力、worker 完了、bucket flash の既存の起床経路を使う。
+- immediate viewport の描画 closure 内で、その viewport の前の pass の repaint causes を性能ログへ採取する。ROOT の原因と混同しないため、viewport ID も同時に残す。
+- viewer context の所有、mount、配置、viewport の作成・閉鎖は変更しない。既存の headless EpiIntegration backend で ROOT と全画面を駆動する回帰テストを追加する。詳細は [ui-responsiveness.md](ui-responsiveness.md) を参照。
+- あわせて公開後の後始末として `ViewerContextBundle::empty()` を private に戻し、対応する A4 許可リスト行を除去する。registry 外のテストは既存の App helper を使う。
+
 ### 2026-11-28: v5.9.0 の公開前の viewer_context_audit (A3・A4) の登録
 
 - master (`b34e61c0a`) で `viewer_context_audit` が 9 件の違反を出した。CI でしか流れない監査で、v5.9.0 の各ブランチの検証に入っていなかった (v5.6.0 と同じ経緯)。

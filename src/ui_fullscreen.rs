@@ -29255,6 +29255,9 @@ impl App {
         let mut fs_vp_galleys = 0usize;
         let mut fs_vp_size = [0.0_f32; 2];
         let mut fs_vp_max_tex = 0usize;
+        // Read while the fullscreen viewport is current: Context clones share
+        // the viewport stack, so querying after show returns would read ROOT.
+        let mut fs_vp_prev_frame_causes = Vec::new();
         // 動画は native presenter が独立 HWND に描画するので、egui 側 viewport は
         // 黒 backdrop のみ。ここで GPU 経路かどうかを区別する必要は無い。
         let fs_state_gpu_video = false;
@@ -29292,6 +29295,9 @@ impl App {
         {
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
                 let ctx = &root_ui.ctx().clone();
+                if crate::perf::is_enabled() {
+                    fs_vp_prev_frame_causes = ctx.repaint_causes();
+                }
                 slideshow_timer_pass = SlideshowTimerPass::ViewerRender {
                     viewport: ctx.viewport_id(),
                     visible: self.window_visible
@@ -30530,7 +30536,8 @@ impl App {
                                 self.handle_erase_paint(ctx, transform, overflow_pointer_input.clone());
                                 self.draw_erase_overlay(ui, ctx, transform);
                             }
-                            ctx.request_repaint();
+                            // Input, materialization polling/completion and the
+                            // bucket flash own repaints. An idle canvas is static.
                         } else if self.erase_mode {
                             // 遷移フレームでも次フレームを必ず描画させる (request_repaint)
                             ctx.request_repaint();
@@ -30546,7 +30553,6 @@ impl App {
                                 self.handle_conceal_paint(ctx, transform, overflow_pointer_input.clone());
                                 self.draw_conceal_overlay(ui, ctx, transform);
                             }
-                            ctx.request_repaint();
                         } else if self.conceal_mode {
                             ctx.request_repaint();
                         }
@@ -31946,6 +31952,37 @@ impl App {
                 self.input_seq,
                 &[
                     ("idx", serde_json::Value::from(fs_idx as i64)),
+                    (
+                        "viewport",
+                        serde_json::Value::from(format!(
+                            "{:?}",
+                            if embedded {
+                                main_ctx.viewport_id()
+                            } else {
+                                fs_id
+                            }
+                        )),
+                    ),
+                    (
+                        "prev_frame_causes",
+                        serde_json::Value::Array(
+                            fs_vp_prev_frame_causes
+                                .iter()
+                                .map(|cause| {
+                                    serde_json::Value::from(format!(
+                                        "{}:{} {}",
+                                        cause.file, cause.line, cause.reason
+                                    ))
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("conceal_mode", serde_json::Value::from(self.conceal_mode)),
+                    ("erase_mode", serde_json::Value::from(self.erase_mode)),
+                    (
+                        "local_adjust_mode",
+                        serde_json::Value::from(self.local_adjust_mode),
+                    ),
                     ("total_ms", serde_json::Value::from(fs_viewport_ms)),
                     ("outer_ms", serde_json::Value::from(fs_outer_ms)),
                     ("closure_ms", serde_json::Value::from(fs_closure_ms)),
