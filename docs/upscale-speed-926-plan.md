@@ -863,7 +863,7 @@ A では最短でも 0.7 秒後で窓の外に出ていたため。CPU の取り
 
 ## 13. 別件の調査: 大きいテクスチャの転送で 1 フレーム止まる件 (2026-11-28、ClaudeCode)
 
-§12.5 で見つけた「AI の結果ごとに約 80 ms 止まる」の原因の特定と、直し方の候補。段 1 とは別件で、実装はしていない。
+§12.5 で見つけた「AI の結果ごとに約 80 ms 止まる」の原因の特定と、直し方の候補。段 1 とは別件で、実装は下記「0 の計装」のみ。
 新しい計測はしておらず、§12.3・§12.4 の perf ログの再集計とコードの読み取りに基づく。
 
 ### 13.1 経路 (コードの参照)
@@ -918,3 +918,15 @@ A では最短でも 0.7 秒後で窓の外に出ていたため。CPU の取り
 
 勧め: 0 → (結果を見て) 1 の順。1 は `vendor/egui-wgpu` の中で閉じ、アプリ側の所有の構造を変えない。2 は効果が最も確実だが
 規模が大きいので、0 で複写が主と分かり、1 で足りないときに検討する。AI の結果だけでなく、大きい写真の先読みにも効く。
+
+**0 の計装の実装記録**: `gpu.texture_delivery_submitted` に `create_texture_us` / `write_texture_us` /
+`mipmap_generate_us` を追加した。整数の µs で、それぞれ texture の作成、`queue.write_texture`、
+`MipmapGenerator::generate` の呼び出しにかかった CPU の壁時計時間を表す (GPU 完了の時間ではない)。
+実行しなかった区間は null、計測して 1 µs 未満なら 0 とし、mip generator の初回作成は mip の値に含めない。
+process 全体の observer は viewport の役割を分けず、描画の終了時 (途中で戻った場合も含む) に
+`frame.viewport_paint` を出す。`viewport` は `ViewportId` の文字列で、`textures_ms` / `buffers_ms` /
+`acquire_ms` / `encode_ms` / `submit_ms` / `release_ms` / `present_ms` と、`meshes` / `vertices` / `indices` /
+`delta_set` / `delta_free` / `delta_bytes` / `presented` を記録する。途中で戻って完了していない段の値は 0 のまま。
+ROOT の既存の `root_outside` は同じ時計の値を使って残す。texture の 3 区間は paint の段の内訳であり、再加算しない。
+perf 無効時は有効判定のみで、新しい時計の読み取り、メタデータの収集・確保、event の出力を行わない。
+描画の結果・順序・提出・解放と、detached を含む viewport の経路・所有は変更していない。

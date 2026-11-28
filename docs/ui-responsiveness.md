@@ -379,6 +379,17 @@ perf ログ有効時のみ動作し、無効時は時計を読まない:
   既存の終端Instantと経過msを使い、時計読取を増やさない。frame.beginはupdateの途中なので
   そのtを開始時刻とみなさない。旧ログの開始推定は近似として表示する。
 - `frame.begin` の `prev_outside_ms` — eframe の描画と present (= 自分のコードの外)
+- `frame.viewport_paint` — ROOT 以外も含め、viewport の描画ごとに `viewport` (`ViewportId` の文字列) と
+  `textures_ms` / `buffers_ms` / `acquire_ms` / `encode_ms` / `submit_ms` / `release_ms` / `present_ms` を記録する。
+  `meshes` / `vertices` / `indices`、`delta_set` / `delta_free` / `delta_bytes`、`presented` も付ける。
+  途中で戻った描画も出力し、完了していない段は 0 のまま、`presented=false` となる。
+  既存の ROOT の `root_outside` 内訳と同じ時計を共有するので、両 event の値を重複して加算しない。
+- `gpu.texture_delivery_submitted` — 既存の `renderer` / `texture` / `batch` / `bytes` / `mipmap` / `site` に、
+  `create_texture_us` / `write_texture_us` / `mipmap_generate_us` を追加する。texture の作成、`queue.write_texture`、
+  `MipmapGenerator::generate` の呼び出しの CPU 壁時計時間 (整数 µs) で、GPU 完了の時間ではない。
+  未実行は null、1 µs 未満の計測値は 0。mip generator の初回作成は mip の値に含めない。
+  paint の段の内訳なので段の時間へ再加算しない。通知は従来どおり提出後・解放前、renderer lock の外で行う。
+  上の viewport observer とともに、perf 無効時は有効判定のみで新しい時計・メタデータ収集・確保を行わない。
 - `ui.update_breakdown` (23 段) / `ui.fs_render_breakdown` (56 段) — 各段の `_ms` と `_cycles`
 - `ui.other_worker_polls_breakdown` — OtherWorkerPolls が **50 ms 以上**のときだけ、
   `n` / `start_t` / `end_t` / total と details_meta、search_debounce、global_search_events、

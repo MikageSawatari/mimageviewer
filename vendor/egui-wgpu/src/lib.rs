@@ -26,6 +26,8 @@ mod adapter_candidates;
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 pub mod atlas_diag;
 pub mod frame_diag;
+#[cfg(feature = "winit")]
+pub use frame_diag::{ViewportPaint, install_viewport_paint_observer};
 mod mipmap;
 #[cfg(feature = "winit")]
 mod presented_pass;
@@ -48,7 +50,9 @@ pub use startup_diagnostics::{
 };
 #[cfg(feature = "capture")]
 pub use startup_diagnostics::{set_root_startup_frame_tag, take_root_startup_frame_tag};
-pub use texture_delivery::{TextureDeliverySubmitted, install_texture_delivery_observer};
+pub use texture_delivery::{
+    TextureDeliverySubmitted, TextureUpdateTimings, install_texture_delivery_observer,
+};
 
 /// Helpers for capturing screenshots of the UI.
 #[cfg(feature = "capture")]
