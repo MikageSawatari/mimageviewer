@@ -8501,3 +8501,31 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   合意は構造についてのもので、テストの修正と検証の完了は段 B の再レビューで確かめる。
   再レビュー (同じレビュー担当、対象 `71cf73a78`) で 2 件とも解消を確認して ACCEPT、合意は変わらない。レビュー担当の言葉:
   「Detached claim: AGREE — 症状パッチではなく、結果情報を画素とともに運ぶ構造変更です。」
+
+### 2026-11-29: 白黒漫画モデルの取得の画面を、操作した viewer に出す（§1.925 段 C）
+
+- 正本は [白黒漫画モデル](mangajanai-925-plan.md) §5.7・§11 と実装の指示書の段 C。
+  フルスクリーンの補正パネルやキーで白黒漫画モデルを選び、モデルが未導入なら取得の画面を出す。メイン側だけに描くと
+  専用フルスクリーンの裏に隠れるので、深度モデル (3D 写真) の取得の画面と同じ作りで、開いた viewer の viewport に描く。
+- 触れた範囲 (製品コード):
+  - `src/app/depth_dialog.rs`: 薄い `mangajanai_addon_dialog_on_main` / `mangajanai_addon_dialog_in_mounted_viewer` /
+    `mangajanai_independent_modal_owner` を追加し、`depth_independent_modal_owned_by` の所有の判定に MangaJaNai の取得の画面を加えた。
+    `depth_dialog_owner_surface` / `viewer_context_live` / `depth_dialog_in_mounted_viewer` と深度モデル固有の描画の判定の本体は変えていない。
+  - `src/app.rs`: 取得の画面の owner (`MangaSetup`) の初期化、共通の modal の登録 (`modal_dialog_block_reason_filtered`)、
+    `document_open_modal_admission_blocked` の独立 owner の確認、`update_frame` の深度モデルと対になるメイン側の描画呼び出し。
+  - `src/ui_fullscreen.rs`: `render_fullscreen_viewport_with_root_input` の既存の深度モデルの取得の画面の直後の描画呼び出しと、
+    `handle_fs_navigation_with_operation` の既存の独立 modal の確認への追加 (ほかはキー操作と表示で、detached に関係しない)。
+- 判断の理由: 取得の画面の状態は専用の owner (`MangaSetup`) が持ち、開いたときの owner context を 1 回だけ記録して閉じると消す。
+  描画先の判定は深度モデルの既存の導き方をそのまま使い、新しい仕組みを作らない。`depth_independent_modal_owned_by` に加えたのは、
+  独立 viewer が自分の modal の下で閉じたり開き直したりしないための既存の所有の保護へ、同じ条件で参加させるため
+  (所有の判定の述語が広がる変更であり、「判定が一切変わらない」わけではない)。viewport の生成・切替・close、context の mount / swap、
+  採用・退役の条件、detached の述語は変えていない。App の bool / Option のフラグ、時間窓、retry、guard は足していない。
+  導入が終わっても最初の操作は適用しない (選択の保留を作らない)。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、段 C の 1 回目、対象 `ea95c855c`) は、
+  これが症状パッチではなく構造的な変更であることに合意。レビュー担当の言葉:
+  「AGREE — 製品コードの変更は、症状パッチではなくダイアログ所有と描画先の構造的な接続です。」
+  「`depth_independent_modal_owned_by` は拡張され、既存のclose受付にもMangaJaNaiのmodal所有が効きます。これは既存の所有境界への
+  正当な参加であり、構造判断を覆すものではありません。」 同じレビューは回帰テストの fixture の誤り (P2) を指摘した。
+  修正 (`3ef488e33`・`995816a6c`) の後の再レビュー (同じレビュー担当) で P2 の解消を確認し、合意は変わらない。レビュー担当の言葉:
+  「Detached claim: AGREE — 症状パッチではなく、既存の所有境界への構造的な接続です。今回の修正でも製品のviewport・context経路は
+  変わっていません。前回述べた「modal所有判定は意図的に拡張されている」という留保も維持します。」 残件は本項の記録だけと指摘された (本項で完了)。
