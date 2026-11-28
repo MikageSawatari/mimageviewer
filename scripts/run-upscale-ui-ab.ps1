@@ -13,7 +13,8 @@
 # ASCII only (Windows PowerShell 5.1).
 [CmdletBinding()]
 param(
-    [string]$KitPath = $PSScriptRoot,
+    # Empty means the folder of this script ($PSScriptRoot is empty in a param default under powershell -File).
+    [string]$KitPath,
     [string]$ResultsPath,
     # The bench kit already on the machine holds models, the TensorRT pack and engines.
     [string]$TemplatePath,
@@ -32,6 +33,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $utf8 = New-Object Text.UTF8Encoding($false)
 
+if (-not $KitPath) { $KitPath = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $KitPath = [IO.Path]::GetFullPath($KitPath)
 if (-not $ResultsPath) {
     $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
