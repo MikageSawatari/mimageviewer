@@ -1,8 +1,8 @@
 # §1.925 漫画向け MangaJaNai モデルを AI アップスケールで使えるようにする — 調査・設計
 
 状態: **設計案 R5 (2026-11-28)。利用者の決定 (§3.0) を受けて、配布を mIV の GitHub Releases に置く方式へ改めた。
-R5 の独立設計レビューは R6 で ACCEPT (§10)。残る判断は §7 (実ファイルの確認・初版の範囲・評価)。実装は未着手、
-重みのダウンロード・実行試験は未実施、作者への連絡はしない (利用者決定)、収録版未定 (v5.9.0 より後)**。
+R5 の独立設計レビューは R6 で ACCEPT (§10)。実ファイルの形は確認済み (§4.3)。残る判断は §7 (初版の範囲・評価・利用目的の方針)。実装は未着手、
+重みは取得して形だけ読んだ (§4.3、推論の実行は未実施)、作者への連絡はしない (利用者決定)、収録版未定 (v5.9.0 より後)**。
 
 - 起票: [backlog-on-hold.md §1.925](backlog-on-hold.md)。要望は 5ch >>922。
 - 関連: GPU 推論の高速化 §1.926 は別セッションで設計中。本書は**既存の推論経路のまま**モデルを足す形を先にし、
@@ -43,7 +43,7 @@ R5 の独立設計レビューは R6 で ACCEPT (§10)。残る判断は §7 (�
 - 後続のリリース `2.0.0` / `3.0.0` (pre-release) は IllustrationJaNai (カラー用、DAT2 / FDAT / HAT / SPAN 等) で、
   リリースノートは FDAT が chaiNNer で読めないと書いている。**本書の対象は V1 の白黒漫画用だけ**で、
   IllustrationJaNai は採用しない (§6.4)。
-- 作者の GUI (<https://github.com/the-database/MangaJaNaiGUI>、GPL-3.0) と CLI (GPL-3.0) は DirectML / TensorRT /
+- 作者の GUI (<https://github.com/the-database/MangaJaNaiGUI>、GPL-3.0。README の旧名 MangaJaNaiConverterGui は転送される) と CLI (GPL-3.0) は DirectML / TensorRT /
   TensorRT-RTX で ONNX を動かす。CLI の `src/chain.rs` (commit 未表示) の既定の選び方は「元の画像の高さの帯で
   モデルの高さを選び (≤1250 → 1200p、1251–1350 → 1300p、1351–1450 → 1400p、1451–1550 → 1500p、
   1551–1760 → 1600p、1761–1984 → 1920p、≥1985 → 2048p)、求める倍率が 2 以下なら 2 倍、超えれば 4 倍、
@@ -178,7 +178,7 @@ mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の
 同意画面 (取得の前に必ず出す。ボタンは「同意して追加」/「キャンセル」):
 
 > 漫画向けの高画質化モデル MangaJaNai (作者: the-database) を追加します。
-> 大きさ: 約 <index の合計> GB / 保存先: `<data_dir>\addons\mangajanai\`
+> 大きさ: 約 0.48 GB (index の合計から表示) / 保存先: `<data_dir>\addons\mangajanai\`
 > このモデルは mImageViewer とは別のライセンスで提供されています。作者のリポジトリの現在のライセンスは
 > **クリエイティブ・コモンズ 表示 - 非営利 4.0 国際 (CC BY-NC 4.0)**、このモデル (V1) の公開時のライセンスは
 > **クリエイティブ・コモンズ 表示 - 非営利 - 継承 4.0 国際 (CC BY-NC-SA 4.0)** です。**非営利の目的に限り**利用できます。
@@ -199,8 +199,8 @@ mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の
 ```text
 MangaJaNai V1 (black-and-white manga upscaling models)
 Author: the-database — https://github.com/the-database/MangaJaNai
-Source: release 1.0.0, <archive name>  (sha256 <archive sha256>)
-        [archive chosen after the F1 check, see 4.1]
+Source: release 1.0.0, MangaJaNai_V1_ONNX_fp16.7z
+        (sha256 2c3809d712e3e96d107e2a59802186c284fac49d91a211435c8c896432ba27ab)
 License history (the author's repository):
   - At the 1.0.0 tag (commit 5e9db8e5a26ef9336d6bc6baeebbe3b3ac740963):
     Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
@@ -212,6 +212,8 @@ License history (the author's repository):
     -> included as LICENSE
 The ONNX files are extracted from the archive above without modification.
 Their SHA-256 values are listed in mangajanai-model-index.json.
+Author's README (credits and acknowledgements):
+  https://github.com/the-database/MangaJaNai/blob/d2f8f92dc75303c557ca2d7a507913eff512ff32/README.md
 Provided "as is", without warranties. Use is limited to non-commercial purposes.
 mImageViewer itself is MIT-licensed; these licenses apply to the model files only.
 ```
@@ -252,8 +254,8 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
   変更の表示・謝辞を確かめ、3(a)(1) に当たるものは NOTICE に写すか、合理的な URI で示す。同梱する LICENSE と NOTICE だけで
   3(a)(1) を満たすと決め打ちしない。
 - **1 つのパックにまとめる** (2 倍だけ・4 倍だけの分割はしない)。分けると「2 倍だけ導入済み」などの組み合わせが導入状態・削除予約・
-  走査・メニューに増える (§8)。費用は、片方しか使わない人も 14 個すべてを取得すること (合計の大きさは F1 で確定する。元の 7z は
-  421,712,283 bytes だが、取得するのは展開後のファイルなので同じとは限らない)。
+  走査・メニューに増える (§8)。費用は、片方しか使わない人も 14 個すべて (展開後の合計 475,226,647 bytes、約 0.48 GB、§4.3) を
+  取得すること。片方だけなら約 0.24 GB で済む。
 - 作成の道具: 深度の `tools/depth_model/build_depth_addon.py` と同じ形で、`tools/mangajanai_model/` に作る (実装担当)。入力は作者の
   アーカイブ 1 つ (大きさと sha256 を固定値と照合) と 2 つの LICENSE。アーカイブの中の項目名を固定の 14 個と照合し、区切り・`..`・
   絶対パス・リンクを含む項目や、余分・不足があれば失敗にする。出力は上の資産一式。道具の単体テストは小さな偽のアーカイブで行う。
@@ -271,7 +273,7 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 | --- | --- | --- |
 | F1 | アーカイブの中身: ファイル名・個数 (14 個の想定)・各ファイルの大きさと sha256・ONNX 以外のファイル (ライセンス・説明)。同じリリースの `MangaJaNai_V1_ONNX.7z` (10 bytes 違い) との違い | Release の資産と作成の道具の固定の 14 個の名前 (§3.1)、アプリの対応表 (§5.2)。中に別の条件の文書があれば §2 を見直す。どちらのアーカイブを元にするか |
 | F2 | 入力・出力の要素型 (fp16 か fp32 か) | **fp16 の入出力なら推論経路の変更が要る** (§5.3)。今の経路は f32 だけ (`upscale.rs:944`、TRT worker も f32 の byte 数を検査、`trt_worker_runtime.rs:233`) |
-| F3 | 入力・出力のチャンネル数 (3 か 1 か)・色の並び (RGB / BGR)・値の範囲 (0〜1 か) | 1 チャンネルなら入力の作り方と出力の展開を変える (今は 3ch 固定、`upscale.rs:410`・`:833`) |
+| F3 | 入力・出力のチャンネル数 (3 か 1 か)・色の並び (RGB / BGR)・値の範囲 (0〜1 か) | 1 チャンネルなら入力の作り方と出力の展開を変える (今は 3ch 固定、`upscale.rs:410`・`:833`)。**結果は 3 チャンネル (§4.3)** |
 | F4 | 形が動的か固定か (高さ・幅の記号的な次元)、バッチ次元 | 固定ならタイルの大きさがそれに縛られる。動的ならタイルの大きさを計測で決める |
 | F5 | 2 倍モデルの入力の制約 (pixel-unshuffle による 2 / 4 の倍数の要求など) | タイル 192 / 256 が満たすか。端のゼロ詰めは今の経路で既にしている |
 | F6 | opset・使っている演算 (DirectML / TensorRT で動かない演算が無いか) | DirectML で読めなければ初版は成り立たない |
@@ -289,9 +291,52 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 5. 結果を本書 §4.3 に記録し、F2・F3 の結果で §5.3 の分岐を確定する。
 6. 取得したアーカイブは、採用が決まれば §3.1 の Release の資産の元として使う (作業フォルダに残す。リポジトリには入れない)。
 
-### 4.3 結果
+### 4.3 結果 (2026-11-28、利用者の了承を得て実施)
 
-未実施 (2026-11-28 時点。重みはまだ取得していない)。
+作業フォルダ `G:\home\mimageviewer-mangajanai-assets\v1\` (`download\`・`extracted\`・`author-docs\` に分けた。リポジトリの外)。
+取得は `MangaJaNai_V1_ONNX_fp16.7z` の 1 つだけで、大きさ 421,712,283 bytes・sha256 `2c3809d7…ba27ab` は固定値と一致した。
+展開は 7-Zip、形の読み取りは `onnx` 1.21.0 (ユーザーの site-packages にあるため `python -E -P` で、スクリプトは scratchpad に置いて
+実行)。**推論は実行していない。** 以下は読み取った値で、実行時の挙動の観測ではない。
+
+| # | 結果 | 設計への影響 |
+| --- | --- | --- |
+| F1 | 中身は ONNX **14 個だけ** (フォルダ無し・ライセンス文書や説明は無し)。2 倍は各 33,838,648 bytes、4 倍は各 34,050,873 bytes、**展開後の合計 475,226,647 bytes (約 0.48 GB)**。ファイル名と sha256 は下の表。`MangaJaNai_V1_ONNX.7z` (10 bytes 違い) は取得していない (未確認) | Release の資産はこの fp16 のアーカイブから作る (作者の CLI が取得するのもこれ)。名前の対応表 (§5.2) はこの 14 個。アーカイブの中に別の条件の文書は無いので §2 は変えない |
+| F2 | **入力・出力とも FLOAT16** (`input` / `output`)。重みも FLOAT16 (2 倍は FLOAT の初期値が 1 つ、4 倍は 2 つ。Cast が 4 つ) | **§5.3 の fp16 の変換が必須になった** |
+| F3 | **3 チャンネル** (`[1, 3, height, width]`)。色の並び (RGB / BGR) と値の範囲 (0〜1 か) はグラフからは決まらない (未確認。メタデータは空) | 1 チャンネルの分岐は要らない。色の並びと値の範囲は評価の最初に、既存の ESRGAN 系 (Real-ESRGAN) と同じ前提 (RGB・0〜1) で動かして確かめる |
+| F4 | 高さ・幅は**動的** (`height` / `width` の記号)、バッチは 1 で固定 | タイルの大きさは固定されない。計測で決める (§5.3) |
+| F5 | 2 倍は先頭に Shape・Gather・Reshape 3・Transpose 1 があり、入力を折りたたむ (pixel-unshuffle 相当) 構造。末尾に Slice 2。奇数の大きさの扱いは未確認 | mIV のタイルは偶数の固定の大きさでゼロ詰めして渡すので、条件は満たす見込み。評価で 2 倍の端の継ぎ目を見る |
+| F6 | opset は `ai.onnx` 17。宣言だけの独自 domain (`com.microsoft` 等) はあるが、**全ノードが標準 domain**。演算は Conv 351・LeakyRelu 279・Concat 276・Add 93・Mul・Resize (nearest)・Cast・Slice・Shape・Gather・Unsqueeze・Reshape・Transpose・Squeeze。producer は pytorch 2.15.0、IR 8 | 特殊な演算は無い。DirectML で読めるかは未確認 (評価の最初の手順) |
+| F7 | 出力の高さ・幅の記号は入力と同じ名前で書かれている (書き出しの都合で、実際の倍率は形からは読めない) | 倍率は今の `detect_scale_factor` (実際に流して出力の大きさを見る) で決まる見込み。評価で 2 / 4 が出ることを確かめる |
+| F8 | パラメータ数は約 16.7M (2 倍・4 倍とも)。Conv 351 は RRDB 23 ブロック程度の ESRGAN 系にあたる (構造からの推定) | 重みは 1 つ約 34 MB、14 個で約 0.48 GB。ESRGAN 系は計算が重く、Real-CUGAN より遅い見込み (未計測)。§5.4・§9 の計測で確かめる |
+
+| ファイル | bytes | sha256 |
+| --- | --- | --- |
+| `2x_MangaJaNai_1200p_V1_ESRGAN_70k_fp16.onnx` | 33,838,648 | `4dd1d4a17a7c91414b3c9ac3b1dc724c5d7fbaf413b457ca6fcdf3aa18a3241e` |
+| `2x_MangaJaNai_1300p_V1_ESRGAN_75k_fp16.onnx` | 33,838,648 | `fcb1e5a0b85796f412f55f17b2168f0217e6f8d2e62534b418fab8fdf31c240a` |
+| `2x_MangaJaNai_1400p_V1_ESRGAN_70k_fp16.onnx` | 33,838,648 | `22a72d1afde7005cafa36bbc7e337075ec4182385b1b51ffb0ddabcd51b2354a` |
+| `2x_MangaJaNai_1500p_V1_ESRGAN_90k_fp16.onnx` | 33,838,648 | `f9e153c5d485174870d6190a346bf8cfa2a3130d4fb2e71214879097f737d9df` |
+| `2x_MangaJaNai_1600p_V1_ESRGAN_90k_fp16.onnx` | 33,838,648 | `f06bb093a7c69517baf0b60c90a5fa7fbf2c93183e56d3829716e82534ccd78b` |
+| `2x_MangaJaNai_1920p_V1_ESRGAN_70k_fp16.onnx` | 33,838,648 | `3f9ef3c21c9bf0c44e6521a1f911d8b7ff7b47a72af0ab1012ef3ccc3042bcff` |
+| `2x_MangaJaNai_2048p_V1_ESRGAN_95k_fp16.onnx` | 33,838,648 | `fe45cce48c2d5d9538a5801ed4566b75cc8eaf9f6ce7fdfd10f9ba2cc5388a49` |
+| `4x_MangaJaNai_1200p_V1_ESRGAN_70k_fp16.onnx` | 34,050,873 | `e2f4bf91be6555104377c9c5b7996b85a0037a763ebe2878394f349ae723c0fb` |
+| `4x_MangaJaNai_1300p_V1_ESRGAN_75k_fp16.onnx` | 34,050,873 | `5c8b5f4f65ac27acbfbef19a72b11b4a7e07d3d6d636d2aed15f312971edfb2e` |
+| `4x_MangaJaNai_1400p_V1_ESRGAN_105k_fp16.onnx` | 34,050,873 | `afcaa9d2f8bd0fdb1bc7420bc9a14c69a38066874b20546f2c5507ab3d7e2d62` |
+| `4x_MangaJaNai_1500p_V1_ESRGAN_105k_fp16.onnx` | 34,050,873 | `e971db885c0ffbde1ba577c4f46e3df239981f55488377e0ee45f4ee88f4aaa1` |
+| `4x_MangaJaNai_1600p_V1_ESRGAN_70k_fp16.onnx` | 34,050,873 | `e3c1e31818d0b928779170fa7a15615b0e22e86d89e1fff5f576e04f0a50dc36` |
+| `4x_MangaJaNai_1920p_V1_ESRGAN_105k_fp16.onnx` | 34,050,873 | `738cdf38bb8a3c5f68967b1f4858712e95a14e42475756f5ad1ccd5979eb6e59` |
+| `4x_MangaJaNai_2048p_V1_ESRGAN_70k_fp16.onnx` | 34,050,873 | `83cb47eafc689c7591e248b575b3af47f4396936296014934256898f81e483a7` |
+
+**表示の保持の確認 (§3.1)**: 作者の README と LICENSE を、調査時の `main` (`d2f8f92d…`) とタグ (`5e9db8e5…`) の 2 つの commit で取得した。
+
+- LICENSE: `main` は CC BY-NC 4.0 の本文 (19,347 bytes、sha256 `41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0`)、
+  タグは CC BY-NC-SA 4.0 の本文 (20,844 bytes、sha256 `58032a8173195237068ab02d429948bc3233d8e6858d1b9ddfdc47e3bbc3d847`)。
+  どちらも著作権者の行は無い。§3.1 の `LICENSE` / `LICENSE-1.0.0` はこの 2 つで、作成の道具がこの sha256 を照合する。
+- README には著作権表示も、作者が指定するクレジットの書き方も無い。作者は GitHub の利用者 `the-database` としてだけ示されている。
+  末尾に Acknowledgements (データセットの準備や試用に協力した人と、学習に使った道具) がある。これはライセンスの表示の指定では
+  ないので NOTICE には写さず、NOTICE から固定の commit の README への URI を示す (§2.5)。
+- README は、元の画像で見えなくなった網点をモデルが復元するため、元に無い網点を作ったように見えることがある、と説明している
+  (報告者が欠点として挙げた点と同じ現象への作者の説明。評価 §9 の観点に入れる)。
+- 作者の GUI のリポジトリは `MangaJaNaiGUI` (README の旧名 `MangaJaNaiConverterGui` は転送される)、GPL-3.0。
 
 ---
 
@@ -370,13 +415,12 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 ### 5.3 推論経路
 
 - タイル処理・端のゼロ詰め・重なりの合成・倍率の自動検出 (`upscale.rs`) はそのまま使う。
-- **F2 が fp16 の入出力だった場合**: ファイルを変換しない (§2.4)。推論の直前に f32 → f16、直後に f16 → f32 を行う
+- **fp16 の入出力 (F2 で確定)**: ファイルを変換しない (§2.4)。推論の直前に f32 → f16、直後に f16 → f32 を行う
   (`half` は既に依存にある、`Cargo.toml:474`)。入力の要素型は**セッションと一緒に持つ** (セッション作成時に読み、別の
   型情報のキャッシュを足さない。Codex R1 の P1-4 の推奨)。倍率の検出 (`detect_scale_factor`、`upscale.rs:222`) も同じ変換を通す。
   初版は DirectML (メインプロセス内) だけなので、TensorRT worker の通信 (f32 の byte 数を検査) は変えない (§5.5)。
-- **F3 が 1 チャンネルだった場合**: 入力は輝度 1 チャンネルで作り、出力は 3 チャンネルへ複製する。今の `build_tile_output` は
-  `min(out_ch, 3)` だけを写し残りを 0 にする (`upscale.rs:833`) ので、1 チャンネル出力では赤だけの画像になる。ここを直す。
-- 3 チャンネルだった場合: 今の経路 (`to_rgb8`) のまま。白黒の入力で出力にわずかな色が乗るかは評価で見る (§9)。
+- **3 チャンネル (F3 で確定)**: 今の経路 (`to_rgb8`) のまま。1 チャンネルの分岐は作らない。色の並びと値の範囲は既存の ESRGAN 系と
+  同じ前提 (RGB・0〜1) で始め、評価の最初に確かめる (§9)。白黒の入力で出力にわずかな色が乗るかも評価で見る。
   乗る場合に出力を輝度へ戻すかは、評価の結果を見て決める (初版の必須にしない)。
 - タイルの大きさ: 既定の 192 (DirectML) のまま始め、`bench_ai --tile-size` で 2 倍・4 倍それぞれを計測して決める
   (`upscale.rs:57`)。計測するまで数値を約束しない。
@@ -390,8 +434,8 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 - R1 の「同時に 1 つだけ持ち、別の高さを読むときは前を drop」は採らない。セッションの mutex はタイル単位で取られる
   (`runtime.rs:1004`、`upscale.rs:559`) ので、別の consumer (本・旧経路など) が退去させると実行中の画像の次のタイルが
   `ModelNotFound` になる (Codex R1 の P1-4)。これを防ぐ「画像 1 枚の間の所有」を作るより、退去しない方が状態が少ない。
-- 費用: 高さの違うページが混ざる本では、最大 14 種のセッションが同時に残り得る。重みは fp16 の ESRGAN 系で 1 つ数十 MB の
-  見込み (アーカイブ 0.42 GB / 14、推定) で、加えて DirectML の作業領域が要る。**評価 (§9) で、1 冊の中の高さの種類と VRAM を
+- 費用: 高さの違うページが混ざる本では、最大 14 種のセッションが同時に残り得る。重みは fp16 の ESRGAN 系で 1 つ約 34 MB、
+  14 個で約 0.48 GB (§4.3 F8) で、加えて DirectML の作業領域が要る。**評価 (§9) で、1 冊の中の高さの種類と VRAM を
   測り、問題があれば利用者に諮る** (例: 本ごとに高さの帯を 1 つに固定する案)。
 - `bench_ai` は先に全モデルを読み込む作り (`bin/bench_ai.rs:323`) で、退去しないなら今の作りのまま測れる。
 
@@ -526,7 +570,7 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 | `src/adjustment.rs`、`src/ai/final_pipeline.rs`、`src/settings.rs` | 選択の型の解析、解決関数、モード判定、メニューの項目・ラベル |
 | `src/app.rs` (`maybe_start_final_ai`・旧経路・先読み・`hash_adjust_color_ai_params`)、`src/books.rs`、`src/materializer.rs` | 解決関数への寄せ (§5.1)、鍵と指紋への解決の種別 (§5.6)、未導入時の失敗の契約 |
 | `src/ai/model_manager.rs` | MangaJaNai のパスを導入状態の対応表から返す (UI スレッドではファイルを見ない) |
-| `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力・1 チャンネルの分岐 (F2・F3 の結果しだい)。入力の型をセッションと一緒に持つ |
+| `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力の変換 (F2 で必須と確定)。入力の型をセッションと一緒に持つ |
 | `src/ai/tensorrt_builder.rs`、`src/ai/trt_worker_runtime.rs` | MangaJaNai の明示の拒否 (§5.5) |
 | `src/addon.rs`、新しい `src/mangajanai_addon.rs`、`src/ui_dialogs/` の新しいダイアログ | `AddonKind` の追加・index の検証・ファイル名の対応表・削除予約と起動時の削除、同意画面、環境設定の一覧 |
 | 新しい `tools/mangajanai_model/`、`docs/release-checklist.md` | Release の資産の作成の道具とそのテスト、公開の手順 (§3.1) |
@@ -580,7 +624,7 @@ Release の資産・同意画面・ライセンス一覧のすべてに揃える
 | --- | --- | --- | --- |
 | 決定 | 配布方式・問い合わせ・表記・非営利の事実・TensorRT の扱い (2026-11-28) | (a) mIV の GitHub Releases、問い合わせは送らない、ライセンスは来歴を併記、無料で費用を取る経路なし・Store 無料・広告なし、TensorRT を選んでいてもこのモデルだけ DirectML | §3.0 |
 | Q1-5 | 利用目的を確かめない方針 | **同意画面で非営利の条件を案内するだけにし、申告や制限の仕組みは作らない** / 利用目的の申告を求める | §2.3 の 3.。ライセンスから導いた結論ではなく製品の方針 |
-| Q2 | 実ファイルの確認 | **了承する (アーカイブ 1 つを G: の作業フォルダに取得し、形だけ読む)** / 今はしない | §4。これをしないと F1〜F3 が決まらず、実装の指示も Release の資産の作成もできない |
+| 済 | 実ファイルの確認 (2026-11-28 了承・実施) | fp16 の入出力・3 チャンネル・動的な形・14 個だけ・展開後 約 0.48 GB | §4.3 |
 | Q3-1 | 初版の選び方 | **S2 (倍率は手動、高さは自動)** / S1 / S4 も初版に入れる | §6 |
 | Q3-2 | 初版の範囲 | **DirectML だけ・白黒の 2 倍と 4 倍・IllustrationJaNai なし** / TensorRT も初版に入れる | TensorRT を入れると、エンジン作成の待ちと worker の通信の変更が加わる (§5.5) |
 | Q3-4 | 削除の扱い | **次回起動時に削除 (ディスクの空きは再起動まで戻らない)** / その場で削除 | その場で削除するには、実行中の推論・別の処理のロードとの順序の設計が要る (§5.6) |
@@ -619,9 +663,10 @@ CLAUDE.md の 2 つの方針で検討した結果。
 
 実装の前 (Q2・Q3-3 の了承後):
 
-1. §4 の形の確認。
+1. §4 の形の確認 (**済**、§4.3)。続けて、推論を動かす最初の手順で、DirectML で読めること (F6)・色の並びと値の範囲 (F3)・倍率の
+   検出 (F7)・2 倍の端の継ぎ目 (F5) を確かめる。
 2. 評価: 利用者が手元の白黒漫画 (元の高さの違う数冊) で、Real-CUGAN 4x と MangaJaNai 2 倍 / 4 倍を見比べる。比べるのは
-   トーンの再現・生成される模様・線のにじみ・タイルの継ぎ目 (重なり 32px で目立たないか)・カラーのページでの結果。
+   トーンの再現・生成される模様 (作者の README は、見えなくなった網点の復元が元に無い網点に見えることがあると説明している、§4.3)・線のにじみ・タイルの継ぎ目 (重なり 32px で目立たないか)・カラーのページでの結果。
    画質の判断は利用者が行い、エージェントは「改善した」と書かない。
 3. 計測: `bench_ai` (重いジョブは `run-heavy.ps1` 経由) で、同じ入力画像・同じ GPU・DirectML で、2 倍 / 4 倍それぞれの
    全体時間・VRAM・タイルの大きさ別の時間を測る。加えて、**2 倍率 × 7 高さの 14 種をすべて読み込んで実行した後の常駐 / ピークの
@@ -639,7 +684,7 @@ CLAUDE.md の 2 つの方針で検討した結果。
   (0.42 GB・ライセンス)。小さな偽のファイルと対応表の差し替えで行う。
 - 作成の道具のテスト (§3.1): 正しいアーカイブ・大きさ違い・sha256 違い・中身の不足と余分・パスの区切りや `..`・リンク・
   2 つの LICENSE の sha256 違い。出力の index の bytes / sha256 が資産の実体と一致すること。
-- 推論の分岐 (F2・F3 で必要になった場合): fp16 の入出力の変換と、1 チャンネル出力の展開の単体テスト。
+- 推論の分岐: fp16 の入出力の変換 (f32 → f16 → f32 の往復・倍率の検出) の単体テスト。
 - 失効: 導入・削除予約の前後で final AI の鍵 (`color_ai_hash`)・保持の LRU の鍵・実体化の指紋・リモートの世代が変わり、
   別の viewer context に残った古い結果が新しい要求に使われないこと (状態遷移のテスト。sibling context の不変も確かめる)。
 - TensorRT: `--tensorrt-build` と worker の `LoadModel` が MangaJaNai を拒否し、既存 5 種の対象が変わらないこと。
