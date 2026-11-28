@@ -960,3 +960,61 @@ perf 無効時は有効判定のみで、新しい時計の読み取り、メタ
 - 2 (UI スレッドの外で作成と書き込み) は、作成と書き込みの両方 (177 MB で約 66 ms) を UI スレッドから外せる唯一の案。
   規模は §13.4 のとおり大きい。
 - 3 (mip を作らない) は効果が小さいので外す。
+
+### 13.6 転送用の領域の使い回しを確かめる試作
+
+`texture_upload_spike` は本体を初期化しない、窓・surface のないコンソール用バイナリ。
+製品コード・vendor の変更前に、§13.5 の `write_texture` の費用と、領域の再利用による変化を調べる。
+DX12 の高性能 adapter を要求し、実際の adapter 名・backend・driver / driver_info・device limits を記録する。
+ネットワーク・data dir・設定は使わない。乱数画像は固定 seed の xorshift32 で大きさごとに 1 回だけ、計測の外で作る。
+6000×4500 (108,000,000 byte) と 7680×5760 (176,947,200 byte) に、次の 8 方式を各 12 回適用し、最初の 2 回を集計から除く。
+
+- `create_texture_only`: texture の作成だけ。mip 数・RGBA8 の形式・usage・view_formats は本体の renderer に合わせる。
+- `write_texture_full`: 毎回新しい texture の level 0 に、全体を 1 回の `queue.write_texture` で渡して submit。
+- `write_texture_4_bands` / `write_texture_16_bands`: 行の帯に分けて `queue.write_texture` を呼び、最後に 1 回 submit。
+- `belt_16_MiB` / `belt_64_MiB`: case 内で同じ `StagingBelt` と転送先 GPU buffer を使い回す。
+  1 chunk に入る最大の行数を 1 帯とし、`StagingBelt::write_buffer` の mapped view に複写、
+  `copy_buffer_to_texture` を積み、`finish` / submit する。API の `write_buffer` は別 buffer へのコピーを積むため、
+  経路は staging → 再利用する GPU buffer → texture の 2 コピーとなる。再利用する GPU buffer は chunk と同じ大きさで、
+  case の開始前に 1 本だけ確保する。各帯の texture へのコピーを、その buffer の次の上書きより前に積む。
+  `bytes_per_row` は 256 byte に揃える。6000 幅の 24000 → 24064 byte の行の詰め直しと padding の 0 埋めも計測内。
+- `cpu_copy_reused_pages`: 全ページへ事前に書き込んだ CPU 領域への `copy_from_slice` だけ。
+- `cpu_copy_fresh_vec`: 毎回、新しい Vec の確保と初期化の複写 (余分な 0 埋めはしない)。allocator / OS がページを
+  再利用する可能性はあるので、「毎回新しい物理ページを割り当てる」試験とは区別する。
+
+mip chain の領域は確保するが、mip の生成は行わず、level 0 の転送だけを比較する。
+`cpu_ms` は texture の作成開始から転送・encoder の作成/finish・submit の終了まで (作成だけの方式は作成まで)。
+`create_ms` / `transfer_ms` / `submit_ms` も分けるので、§13.5 の作成・`write_texture` と照合できる。
+`device.poll(wait_indefinitely)` は各回の CPU 計測の外で実行し、`poll_wait_ms` に分ける。
+belt は submit 後に `recall`、poll で GPU 完了と map callback を待ち、もう一度 `recall` して返った chunk を回収する。
+`recall_ms` も CPU 計測の外に分け、poll の値には map callback の処理が含まれる。
+texture・Vec の破棄と計測用メタデータの構築も計測外。CPU 複写の値に GPU 待ちはない (null)。
+
+コンソールは CPU 全体・GPU 待ちの中央値/最小/最大と、作成・転送・submit の中央値を表で出す。
+`--out` 指定時だけ、そのパスへ JSON を書く (親フォルダがなければ作る)。JSON は条件・adapter・各 case の layout / 帯、
+全 12 回の値と warmup 印、集計区間の中央値/最小/最大を含む。
+belt の各回の前・submit 後・回収後には、公開 Debug が示す active / closed / free chunk 数と元の文字列を計測外で記録する。
+`peak_belt_chunks`、初回の後の増加数 `new_belt_chunks_after_first`、全 chunk が回収されて増加がないことを示す
+`belt_reuse_verified` を出す。公開の counter API はないため Debug の形式から数を取り出すが、取れなければ 1 行のログと
+null で済ませ、再試行しない。再利用の判定が false / null なら、速度だけから再利用の効果と判断しない。
+
+メイン PC でのビルド (ClaudeCode が実行):
+
+```powershell
+cargo build --release --features dev-tools --bin texture_upload_spike
+```
+
+生成した単独の exe をサブ PC2 のローカルフォルダ (例 `C:\miv-bench-926\spike`) へコピーし、ほかの GPU 作業を止めて実行する。
+このバイナリは本体の runtime・モデルの DLL やデータを初期化しない。
+
+```powershell
+& C:\miv-bench-926\spike\texture_upload_spike.exe --out C:\miv-bench-926\spike-results\upload-01.json
+```
+
+`--out` を省くとコンソール出力だけで、実行ファイルの横などへ既定のファイルを作らない。
+方式は同じ順で逐次実行する。ほかの試験や機械の値を混ぜず、まず同じ実行内の `transfer_ms` と CPU 全体を比較し、
+GPU 待ち・再利用判定も併記する。
+
+#### 試作の計測結果
+
+ClaudeCode がサブ PC2 の実測後に記入する。
