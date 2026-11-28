@@ -22,6 +22,8 @@ param(
     [ValidateSet('tensorrt', 'directml')][string[]]$Backends = @('tensorrt', 'directml'),
     [ValidateRange(0, 5)][int]$WarmupRuns = 1,
     [switch]$Smoke,
+    # Builds compared in each round, in this order (folders under artifacts\).
+    [ValidateSet('A', 'B', 'C')][string[]]$Labels = @('A', 'B'),
     [ValidateRange(30, 900)][int]$RunTimeoutSeconds = 150,
     [ValidateRange(50, 5000)][int]$ThumbImages = 320,
     # Must equal the CARGO_MANIFEST_DIR the cores were built from (evidence dir contract).
@@ -47,13 +49,11 @@ if ([IO.Path]::GetPathRoot($template) -ine [IO.Path]::GetPathRoot($ResultsPath))
 # while the first upscales run (fixture v1 finished its 47 visible cells in a few seconds).
 $fixture = Join-Path $KitPath 'fixture2'
 $scriptPath = Join-Path $KitPath 'upscale-926-responsiveness.rhai'
-$exeByLabel = @{
-    A = Join-Path $KitPath 'artifacts\A\mimageviewer-core.exe'
-    B = Join-Path $KitPath 'artifacts\B\mimageviewer-core.exe'
-}
+$exeByLabel = @{}
+foreach ($label in $Labels) { $exeByLabel[$label] = Join-Path $KitPath ('artifacts\' + $label + '\mimageviewer-core.exe') }
 $models = @{ tensorrt = 'realcugan_4x'; directml = 'realesr_general_v3' }
 
-foreach ($path in @($template, $scriptPath, $exeByLabel.A, $exeByLabel.B)) {
+foreach ($path in (@($template, $scriptPath) + @($exeByLabel.Values))) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing kit item: $path" }
 }
 foreach ($dir in @('models', 'tensorrt')) {
@@ -358,12 +358,12 @@ New-Item -ItemType Directory -Path $ResultsPath -Force | Out-Null
 Write-Json (Join-Path $ResultsPath 'environment.json') (Get-EnvironmentRecord)
 $plan = @()
 if ($Smoke) {
-    $plan += , @('smoke', 'B', 'directml')
+    $plan += , @('smoke', $Labels[-1], 'directml')
 } else {
-    for ($w = 1; $w -le $WarmupRuns; $w++) { $plan += , @(('warm{0}' -f $w), 'B', $Backends[0]) }
+    for ($w = 1; $w -le $WarmupRuns; $w++) { $plan += , @(('warm{0}' -f $w), $Labels[-1], $Backends[0]) }
     for ($r = 1; $r -le $Rounds; $r++) {
         foreach ($backend in $Backends) {
-            foreach ($label in @('A', 'B')) { $plan += , @(('r{0}' -f $r), $label, $backend) }
+            foreach ($label in $Labels) { $plan += , @(('r{0}' -f $r), $label, $backend) }
         }
     }
 }
