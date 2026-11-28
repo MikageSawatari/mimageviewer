@@ -388,6 +388,42 @@ fn mangajanai_owner_snapshot_reservation_readd_and_next_startup() {
 }
 
 #[test]
+fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
+    for installed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        if installed {
+            installed_fixture(temp.path());
+        }
+        let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+        owner.start(Task::Startup).unwrap();
+        // Do not poll before admission: the owner still has Startup running,
+        // even if its marker-only completion has already reached the channel.
+        assert!(
+            matches!(&owner.worker, Worker::Running(running) if matches!(running.task, Task::Startup))
+        );
+        owner.request_scan().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while owner.is_busy() {
+            if let Some(AddonEvent::Error { message }) = owner.poll() {
+                panic!("startup/scan failed: {message}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "one scan request was lost at startup"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        match &owner.snapshot().state {
+            InstallationState::Installed(models) if installed => {
+                assert_eq!(models.paths.len(), 14);
+            }
+            InstallationState::Missing if !installed => {}
+            state => panic!("unexpected settled state: {state:?}"),
+        }
+    }
+}
+
+#[test]
 fn mangajanai_startup_does_not_hash_unrequested_models_or_touch_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai");

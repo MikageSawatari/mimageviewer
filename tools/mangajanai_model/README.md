@@ -37,3 +37,21 @@ python -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai
 
 このセッションでは製品・計測バイナリの起動とRustのビルド・テストは行わず、共有runnerへ引き継ぐ。
 Releaseの作成・公開手順の追加は段Cで行う。
+
+推論分岐の回帰テスト用の合成モデルは `src/ai/upscale/fixtures/resize_{fp16,f32}_{2x,4x}.onnx` の4個。
+学習済み重みや実画像は含まず、fp16は各412 bytes、f32は各319 bytesである。
+RGB 3チャンネル・動的な高さと幅の入力をnearestで2倍または4倍にするだけのグラフで、opsetは17、IRは8。
+fp16モデルの入出力はFLOAT16のまま、CPUで確実に扱えるようResizeの前後にFLOAT32へのCastとFLOAT16へのCastを置く。
+以下の道具で作成した。生成時にONNXの構造検査を行い、推論は行わない。
+
+```powershell
+python -m pip install onnx==1.21.0
+python .\tools\mangajanai_model\generate_inference_fixtures.py
+```
+
+libの `ai::upscale::mangajanai_cpu_tests` は既存runtimeテストと同じくテスト子プロセスへORTのグローバル状態を隔離し、
+`vendor/ort/onnxruntime.dll` を `ort::init_from` で直接ロードしてCPU EPだけを登録する。
+製品のdata_dir・DLL展開・GPU EPは使わず、既存のGPUテストグループの対象外とする。
+セッションの入力型は製品と共通のキャッシュ項目の生成処理でONNXから読み取る。
+入力変換・出力抽出・実タイル推論でfp16の丸めとf32の値・借用を検査し、実際の倍率検出と `SCALE_CACHE` も検査する。
+セッションを解放した後の再取得が成功することと、4モデルの倍率が別々に残ることを確かめる。

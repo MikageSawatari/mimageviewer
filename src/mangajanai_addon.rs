@@ -348,10 +348,17 @@ impl MangaJaNaiAddon {
         if !matches!(self.snapshot.state, InstallationState::Checking) {
             return Ok(());
         }
-        match self.worker {
+        match &mut self.worker {
             Worker::Unstarted => self.start(Task::StartupAndScan),
             Worker::Idle => self.start(Task::Scan),
-            Worker::Running(_) => Ok(()),
+            Worker::Running(running) => {
+                if matches!(running.task, Task::Startup) {
+                    // The running startup only checks the removal marker. Keep
+                    // this demand until its completion can start full verification.
+                    running.task = Task::StartupAndScan;
+                }
+                Ok(())
+            }
         }
     }
     pub fn rescan(&mut self) -> Result<(), String> {
@@ -448,9 +455,17 @@ impl MangaJaNaiAddon {
             match running.rx.try_recv() {
                 Ok(Message::Progress(progress)) => self.progress = progress,
                 Ok(Message::Complete { state, event }) => {
+                    let scan_after_startup = matches!(running.task, Task::StartupAndScan)
+                        && matches!(state, InstallationState::Checking);
                     self.publish(state);
                     self.worker = Worker::Idle;
                     self.progress = InstallProgress::Idle;
+                    if scan_after_startup {
+                        if let Err(message) = self.start(Task::Scan) {
+                            self.publish(InstallationState::Missing);
+                            return Some(log_error(message));
+                        }
+                    }
                     return Some(event);
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,

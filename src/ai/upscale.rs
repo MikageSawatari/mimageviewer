@@ -1128,60 +1128,18 @@ fn sample_tile_channel(tile_out: &TileOutput, channel: usize, x: f32, y: f32) ->
     top + (bottom - top) * fy
 }
 
+#[cfg(all(test, windows))]
+mod mangajanai_cpu_tests;
+
 #[cfg(test)]
 mod tests {
     #[test]
-    fn mangajanai_fp16_roundtrip_preserves_nchw_channels_and_detects_both_scales() {
-        let input = ndarray::Array4::from_shape_vec(
-            (1, 3, 2, 2),
-            vec![
-                0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, -0.25, 0.01, 0.125, 0.3333, 1.25,
-            ],
-        )
-        .unwrap();
-        let half = super::to_fp16(&input);
-        assert_eq!(half.shape(), input.shape());
-        let restored = super::from_fp16(half.as_slice().unwrap());
-        for (actual, expected) in restored.iter().zip(input.iter()) {
-            assert!((actual - expected).abs() < 0.0005);
-        }
-        for scale in [2, 4] {
-            let dims = [1, 3, 192 * scale, 192 * scale];
-            assert_eq!(super::scale_from_shape(&dims, 192), scale as u32);
-            let samples = vec![half::f16::from_f32(0.5); 3 * 4 * scale as usize * scale as usize];
-            let float = super::from_fp16(&samples);
-            let small_dims = [1, 3, 2 * scale, 2 * scale];
-            let (tile, _) = super::build_tile_output(
-                &float,
-                &small_dims,
-                2 * scale as usize,
-                2 * scale as usize,
-            )
-            .unwrap();
-            assert_eq!(tile.width, 2 * scale as u32);
-            assert_eq!(tile.height, 2 * scale as u32);
-            assert!(tile.data.iter().all(|value| *value == 127.5));
-        }
-    }
-
-    #[test]
-    fn mangajanai_concrete_models_use_directml_tile_size_and_separate_scale_keys() {
-        let mut cache = std::collections::HashMap::new();
+    fn mangajanai_concrete_models_use_directml_tile_size() {
         for entry in crate::mangajanai_addon::MODELS {
-            let scale = if entry.filename.starts_with("2x_") {
-                2
-            } else {
-                4
-            };
-            cache.insert(entry.kind, scale);
             assert_eq!(
                 super::model_tile_size(entry.kind, crate::ai::AiBackend::DirectMl),
                 192
             );
-        }
-        assert_eq!(cache.len(), 14);
-        for (kind, scale) in cache {
-            assert_eq!(scale, if kind.as_str().contains("_2x_") { 2 } else { 4 });
         }
     }
     use super::*;

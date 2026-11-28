@@ -1003,10 +1003,8 @@ R8 の #1〜#3 は解消と判定された (判定を背景合成・デノイズ
   Python単体テスト8件は、通常実行がPython 3.13のtempfile ACLで停止したため、テスト実行プロセス内だけで
   `os.mkdir(mode=0o700)` を親ACL継承の `0o777` に置き換えた条件で成功した。製品コード・テストコードにはこの差し替えを入れていない。
   実モデルの資産作成・実推論・速度・VRAMはこの段では未実施。
-- この実行環境ではworktreeのGit管理領域への書き込みが許可されず、`index.lock` 作成が拒否されたため、コミットは未作成。
-  作業ファイルは保持し、同じ対象パスをコミットする手順を `target/mangajanai-stage-a-commit.ps1` に用意した。
-  通常権限の端末で実行する。pre-commitの `cargo fmt --check` は今回の「引数なしfmtだけ可」の指示と合わないため、
-  この手順だけ空のhooksディレクトリを指定し、引数なし `cargo fmt` を先に実行する。恒久的なGit設定は変更しない。
+- 段Aは設計担当が `ea630513e` としてコミットした。以後、実装担当はGit管理領域へ書き込まず、
+  コミットとその補助スクリプト作成・フックの迂回を行わない。差分を未コミットで残し、変更パスを報告する (利用者指示)。
 
 共有runnerへ渡す対象 (未実行):
 
@@ -1018,4 +1016,23 @@ python -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai
 
 最初のfilterは取得の共通処理を使う既存3種と、f32/fp16テンソル・倍率検出・builderの実入口の子テストも含む。
 workerのLoadModelと対象5種の表の維持は `/mangajanai/` に含まれる新しいテストで扱う。
+
+### 段AのP2対応 (2026-11-29)
+
+- 起動確認中に受けた走査要求を、同じowner内の実行中タスクを `StartupAndScan` へ更新して保持する。
+  予約印のない起動確認の完了が `Checking` を返した場合、pollが後続の走査を開始する。
+  専用の保留フィールドや再試行は追加しない。要求を1回だけ出し、その後pollだけで導入済み／未導入に確定する回帰テストを追加した。
+- fp16/f32・2倍/4倍の合成ONNXを4個追加した (合計1,462 bytes、学習済み重みなし)。生成スクリプトは
+  `tools/mangajanai_model/generate_inference_fixtures.py`、生成手順は同じディレクトリのREADMEに記載した。
+  入力型は製品と共通の `ModelSession::new` で実セッションのメタデータから取得する。
+  テスト専用のCPU runtimeへセッションを入れ、実際の入力型分岐・出力抽出・タイル推論・倍率検出を通す。
+  f32の値と出力スライスの借用を維持すること、実 `SCALE_CACHE` がモデルごとの倍率を保持し、セッション解放後も倍率を返すことを検査する。
+- ORTは既存のvendor DLL直接ロード・テスト子プロセス隔離の方式に合わせた。CPU EPのみで、GPU EP・製品のdata_dir・DLL展開は使わない。
+  `.config/nextest.toml` のgpuグループの範囲には該当しないため、その設定は変更しない。
+- 合成モデルの生成とONNX構造検査を実施した。Rustのビルド・テストとバイナリ起動は指示により未実施。
+  実装担当は差分を未コミットで残す。共有runnerへ渡すfilter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/^mangajanai_addon::tests::/) | test(/^ai::upscale::mangajanai_cpu_tests::/) | test(/^ai::upscale::tests::/) | test(/^ai::runtime::tests::/)'
+```
 

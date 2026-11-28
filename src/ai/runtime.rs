@@ -624,6 +624,22 @@ struct ModelSession {
     input_element_type: Option<ort::value::TensorElementType>,
 }
 
+impl ModelSession {
+    fn new(session: Session) -> Self {
+        let input_element_type = session
+            .inputs()
+            .first()
+            .and_then(|input| match input.dtype() {
+                ort::value::ValueType::Tensor { ty, .. } => Some(*ty),
+                _ => None,
+            });
+        Self {
+            session,
+            input_element_type,
+        }
+    }
+}
+
 /// ONNX Runtime ラッパー。
 /// アプリ全体で 1 つだけ作成し、`Arc<AiRuntime>` で共有する。
 ///
@@ -663,6 +679,22 @@ impl AiRuntime {
             },
             trt_worker_lifecycle: super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
         }
+    }
+
+    /// CPU session supplied by an isolated test's directly loaded vendor ORT.
+    /// Reuse the production cache entry construction without touching data_dir,
+    /// DLL extraction, ORT_INIT, or any GPU provider.
+    #[cfg(test)]
+    pub(crate) fn cpu_with_session_for_test(kind: ModelKind, session: Session) -> Self {
+        let mut runtime = Self::empty_for_test();
+        runtime.backend.requested = AiBackend::Cpu;
+        runtime.backend.effective = AiBackend::Cpu;
+        runtime
+            .sessions
+            .get_mut()
+            .unwrap()
+            .insert(kind, ModelSession::new(session));
+        runtime
     }
 
     /// 新しい AiRuntime を作成する (DirectML バックエンド、互換 API)。
@@ -803,20 +835,7 @@ impl AiRuntime {
         let session = self.create_session(model_path, force_cpu, Some(kind))?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        let input_element_type = session
-            .inputs()
-            .first()
-            .and_then(|input| match input.dtype() {
-                ort::value::ValueType::Tensor { ty, .. } => Some(*ty),
-                _ => None,
-            });
-        sessions.insert(
-            kind,
-            ModelSession {
-                session,
-                input_element_type,
-            },
-        );
+        sessions.insert(kind, ModelSession::new(session));
         Ok(())
     }
 
