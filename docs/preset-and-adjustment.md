@@ -875,6 +875,12 @@ SNS 分割、タッチ / ペン、リモートデスクトップ、ウィンド�
 
 ### 3.2 final pipeline の適用タイミング
 
+AI のタイル合成は request 内の blender が順に行う。TensorRT は最大 4 本の request 専用 raw buffer を
+推論スレッドと blender の間で循環させ、blender の 1 本の変換先を使い回す。DirectML の変換は従来どおり
+推論スレッドで行う。blend と最後の Color32 化だけは専用の共通 Rayon pool で行の帯を並列化する。
+本数は `max(1, min(4, 論理コア数 / 2))`、タイルの加算順・透過の再結合・後段の適用順は維持する。
+専用 pool の作成失敗はログと一度の通知で知らせ、同じ式を直列で続ける。UI に同期処理・待ちを追加しない。
+
 `App::ensure_final_composite_texture(ctx, idx)` が `edit_result_cache` を入力にして:
 
 1. 色調補正 (`apply_adjustments_fast`)

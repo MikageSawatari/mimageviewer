@@ -2502,9 +2502,15 @@ fn run_trt_smoke_test() -> ! {
     // 妥当性を確認する。
     println!("[smoke] Infer (anime6b, 256x256 zero tile) ...");
     let dummy_input = ndarray::Array4::<f32>::zeros((1, 3, 256, 256));
+    let mut out = Vec::new();
     let t_infer = std::time::Instant::now();
-    match pool.infer(ai::ModelKind::UpscaleRealEsrganAnime6B, &dummy_input, true) {
-        Ok((shape, out, _timings)) => {
+    match pool.infer(
+        ai::ModelKind::UpscaleRealEsrganAnime6B,
+        &dummy_input,
+        &mut out,
+        true,
+    ) {
+        Ok((shape, _timings)) => {
             let elapsed = t_infer.elapsed().as_millis();
             let expected_total = shape.iter().product::<i64>() as usize;
             println!(

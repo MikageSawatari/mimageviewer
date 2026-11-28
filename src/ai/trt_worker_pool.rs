@@ -66,8 +66,7 @@ pub struct TrtInferenceTimings {
     pub worker: Option<WorkerInferBreakdown>,
 }
 
-pub type TrtInferenceResult<E> =
-    Result<(Vec<i64>, Vec<f32>, TrtInferenceTimings), (E, TrtInferenceTimings)>;
+pub type TrtInferenceResult<E> = Result<(Vec<i64>, TrtInferenceTimings), (E, TrtInferenceTimings)>;
 
 /// An explicit override must be propagated; omitting it preserves default/portable startup.
 fn worker_args(explicit_data_dir: Option<&std::path::Path>) -> Vec<std::ffi::OsString> {
@@ -659,7 +658,8 @@ impl TrtWorkerPool {
     /// 指定モデルで推論を実行する。入力 NCHW Array4<f32> を永続共有メモリに書き、
     /// ワーカーが推論し、結果を別の永続共有メモリから読み取って返す。
     ///
-    /// 戻り値: `(出力 shape NCHW, 出力テンソル平坦化 Vec<f32>, timings)`。
+    /// 出力テンソルは呼出し側の `output` に書き、既存の容量を再利用する。
+    /// 戻り値: `(出力 shape NCHW, timings)`。エラー時の `output` は使用しないこと。
     /// 出力サイズ計算: NCHW 形状なので
     ///   output.len() == output_shape.iter().product::<i64>() as usize
     ///
@@ -671,11 +671,12 @@ impl TrtWorkerPool {
         &self,
         kind: super::ModelKind,
         input: &ndarray::Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
         let mut timings = TrtInferenceTimings::default();
-        match self.infer_impl(kind, input, measure_timings, &mut timings) {
-            Ok((shape, output)) => Ok((shape, output, timings)),
+        match self.infer_impl(kind, input, output, measure_timings, &mut timings) {
+            Ok(shape) => Ok((shape, timings)),
             Err(error) => Err((error, timings)),
         }
     }
@@ -687,6 +688,7 @@ impl TrtWorkerPool {
         &self,
         _kind: super::ModelKind,
         _input: &ndarray::Array4<f32>,
+        _output: &mut Vec<f32>,
         _measure_timings: bool,
     ) -> TrtInferenceResult<String> {
         Err((
@@ -700,9 +702,10 @@ impl TrtWorkerPool {
         &self,
         kind: super::ModelKind,
         input: &ndarray::Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
         timings: &mut TrtInferenceTimings,
-    ) -> Result<(Vec<i64>, Vec<f32>), String> {
+    ) -> Result<Vec<i64>, String> {
         if self.is_dead() {
             return Err("worker is dead (前段で死亡判定済み)".to_string());
         }
@@ -818,17 +821,20 @@ impl TrtWorkerPool {
             .as_ref()
             .ok_or_else(|| "out_shm が shutdown 済み".to_string())?;
         // SAFETY: out_shm は永続 mapped view、ページ整列。中身は worker が書いた
-        // f32 little-endian。as_slice の slice lifetime は unsafe ブロック内に
-        // 閉じて to_vec で即 owned 化、その後 guard を drop しても output は安全。
+        // f32 little-endian。借用した slice は guard の存続中に呼出し側のバッファへ
+        // コピーし、SHM の参照を外へ返さない。容量があれば再確保しない。
         let start = measure_timings.then(std::time::Instant::now);
-        let output: Vec<f32> = unsafe {
+        unsafe {
             let bytes = out_shm.as_slice(out_bytes_len);
-            std::slice::from_raw_parts(bytes.as_ptr() as *const f32, out_count).to_vec()
-        };
+            let source = std::slice::from_raw_parts(bytes.as_ptr() as *const f32, out_count);
+            // Reuse capacity without a zero-fill pass, including the first tile.
+            output.clear();
+            output.extend_from_slice(source);
+        }
         timings.shm_read_ms = start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
         drop(out_shm_guard);
 
-        Ok((output_shape, output))
+        Ok(output_shape)
     }
 
     /// プールをシャットダウン。drop でも呼ばれる。

@@ -627,6 +627,7 @@ fn tile_exclusive(t: &UpscaleTimings) -> Value {
     json!({
         "extract_ms": sum(|t| t.extract_ms), "model_load_ms": sum(|t| t.model_load_ms), "shm_write_ms": sum(|t| t.shm_write_ms),
         "ipc_roundtrip_ms": sum(|t| t.ipc_roundtrip_ms), "shm_read_ms": sum(|t| t.shm_read_ms),
+        "pool_wait_ms": sum(|t| t.pool_wait_ms),
         "tensor_build_ms": sum(|t| if t.route == "trt" { 0.0 } else { t.tensor_build_ms }),
         "session_run_ms": sum(|t| if t.route == "trt" { 0.0 } else { t.session_run_ms }),
         "tensor_extract_ms": sum(|t| if t.route == "trt" { 0.0 } else { t.tensor_extract_ms }),
@@ -673,14 +674,19 @@ fn run_record(
         t.cleanup_ms
     );
     println!(
-        "    prep detail: rgb={:.3} alloc={:.3} scale_detect={:.3} hit={}; parallel blend={:.3} (excluded from wall sum)",
-        t.prep_rgb_ms, t.alloc_ms, t.scale_detect_ms, t.scale_detect_hit, t.blend_ms_sum
+        "    prep detail: rgb={:.3} alloc={:.3} scale_detect={:.3} hit={}; parallel convert={:.3} blend={:.3} (excluded from wall sum)",
+        t.prep_rgb_ms,
+        t.alloc_ms,
+        t.scale_detect_ms,
+        t.scale_detect_hit,
+        t.convert_ms_sum,
+        t.blend_ms_sum
     );
     println!("    tile exclusive intervals: {exclusive}");
     let timing_json = serde_json::to_value(t).expect("serialize timings");
     let routes: Vec<_> = t.tiles.iter().enumerate().map(|(index, tile)| json!({"tile": index, "route": tile.route, "fallback": tile.route.contains("fallback")})).collect();
     let worker: Vec<_> = t.tiles.iter().enumerate().map(|(index, tile)| json!({"tile": index, "read_input_ms": tile.read_input_ms, "tensor_build_ms": tile.worker_tensor_build_ms, "session_run_ms": tile.worker_session_run_ms, "extract_and_write_ms": tile.extract_and_write_ms})).collect();
-    json!({"phase": phase, "run": run, "output_w": output.size[0], "output_h": output.size[1], "output_sha256_premultiplied_rgba": hash, "matches_first_run": same, "caller_wall_ms": caller_ms, "caller_minus_internal_ms": caller_ms-t.total_ms, "accounting_incomplete": incomplete, "tile_routes": routes, "tile_exclusive": exclusive, "worker_within_ipc": worker, "parallel_blender": {"blend_ms_sum": t.blend_ms_sum}, "timings": timing_json})
+    json!({"phase": phase, "run": run, "output_w": output.size[0], "output_h": output.size[1], "output_sha256_premultiplied_rgba": hash, "matches_first_run": same, "caller_wall_ms": caller_ms, "caller_minus_internal_ms": caller_ms-t.total_ms, "accounting_incomplete": incomplete, "tile_routes": routes, "tile_exclusive": exclusive, "worker_within_ipc": worker, "parallel_blender": {"convert_ms_sum": t.convert_ms_sum, "blend_ms_sum": t.blend_ms_sum}, "timings": timing_json})
 }
 fn interval_distributions(runs: &[Value]) -> Value {
     fn map_fields(runs: &[Value], category: &str, fields: &[&str]) -> Value {
@@ -724,6 +730,7 @@ fn interval_distributions(runs: &[Value]) -> Value {
             "shm_write_ms",
             "ipc_roundtrip_ms",
             "shm_read_ms",
+            "pool_wait_ms",
             "tensor_build_ms",
             "session_run_ms",
             "tensor_extract_ms",
@@ -732,7 +739,11 @@ fn interval_distributions(runs: &[Value]) -> Value {
             "progress_ms",
         ],
     );
-    let blender = map_fields(runs, "parallel_blender", &["blend_ms_sum"]);
+    let blender = map_fields(
+        runs,
+        "parallel_blender",
+        &["convert_ms_sum", "blend_ms_sum"],
+    );
     let mut worker = serde_json::Map::new();
     for field in [
         "read_input_ms",
@@ -813,19 +824,26 @@ mod tests {
     #[test]
     fn upscale_926_interval_distributions_keep_nested_clocks_separate() {
         let runs = vec![
-            json!({"timings": {"total_ms": 20.0, "prep_ms": 1.0, "alpha_ms": 2.0, "unaccounted_ms": -0.5}, "tile_exclusive": {"accounted_ms": 10.0, "ipc_roundtrip_ms": 9.0}, "worker_within_ipc": [{"session_run_ms": 6.0}, {"session_run_ms": 2.0}], "parallel_blender": {"blend_ms_sum": 30.0}}),
-            json!({"timings": {"total_ms": 30.0, "prep_ms": 2.0, "alpha_ms": 4.0, "unaccounted_ms": 0.5}, "tile_exclusive": {"accounted_ms": 15.0, "ipc_roundtrip_ms": 14.0}, "worker_within_ipc": [{"session_run_ms": 10.0}], "parallel_blender": {"blend_ms_sum": 50.0}}),
+            json!({"timings": {"total_ms": 20.0, "prep_ms": 1.0, "alpha_ms": 2.0, "unaccounted_ms": -0.5}, "tile_exclusive": {"accounted_ms": 12.0, "pool_wait_ms": 2.0, "ipc_roundtrip_ms": 9.0}, "worker_within_ipc": [{"session_run_ms": 6.0}, {"session_run_ms": 2.0}], "parallel_blender": {"convert_ms_sum": 10.0, "blend_ms_sum": 30.0}}),
+            json!({"timings": {"total_ms": 30.0, "prep_ms": 2.0, "alpha_ms": 4.0, "unaccounted_ms": 0.5}, "tile_exclusive": {"accounted_ms": 18.0, "pool_wait_ms": 3.0, "ipc_roundtrip_ms": 14.0}, "worker_within_ipc": [{"session_run_ms": 10.0}], "parallel_blender": {"convert_ms_sum": 20.0, "blend_ms_sum": 50.0}}),
         ];
         let stats = interval_distributions(&runs);
         assert_eq!(stats["wall"]["total_ms"]["median_ms"], 25.0);
         assert_eq!(stats["wall"]["unaccounted_ms"]["min_ms"], -0.5);
-        assert_eq!(stats["tile_exclusive"]["accounted_ms"]["median_ms"], 12.5);
+        assert_eq!(stats["tile_exclusive"]["accounted_ms"]["median_ms"], 15.0);
+        assert_eq!(stats["tile_exclusive"]["pool_wait_ms"]["median_ms"], 2.5);
         assert_eq!(
             stats["worker_within_ipc"]["session_run_ms"]["median_ms"],
             9.0
         );
         assert_eq!(stats["parallel_blender"]["blend_ms_sum"]["median_ms"], 40.0);
+        assert_eq!(
+            stats["parallel_blender"]["convert_ms_sum"]["median_ms"],
+            15.0
+        );
         assert!(stats["wall"].get("blend_ms_sum").is_none());
+        assert!(stats["wall"].get("convert_ms_sum").is_none());
+        assert!(stats["tile_exclusive"].get("convert_ms").is_none());
         assert!(stats["worker_within_ipc"].get("read_input_ms").is_none());
     }
 }

@@ -897,6 +897,12 @@ synthetic keyもlogical registration／key単位で終端権限を持ち、physi
 | `exif_reader.rs` | EXIF 読み取り (rexif)。構造タグの抑止と Exif 2.3x 拡張タグの日本語名マップを持つ |
 | `xmp_reader.rs` | XMP 読み取り (quick-xml)。`xtw:*` 名前空間のツイート情報を抽出し「XMP ツイート情報」パネルに表示 |
 
+アップスケールの CPU 側は、request ごとの blender が TRT 出力の変換とタイル合成を順に行う。
+raw buffer は request 内で最大 4 本を循環させ、DML fallback では未使用分を退役する。DirectML は借用した
+ORT 出力から推論スレッドで変換する既存経路を維持する。blend / finalize の排他的な行の帯だけを
+遅延作成する共通 AI 用 Rayon pool (`max(1, min(4, 論理コア数 / 2))` 本) へ渡し、タイルの加算順は保つ。
+詳細は [§1.926 の実装記録](upscale-speed-926-plan.md#stage1-implementation)。
+
 #### ローカル AI 説明文の作成ジョブ (V1-3c / V1-4b)
 
 本の表紙への拡張（V1-4b）は実装・検証中で、検収・実機確認は未完了。

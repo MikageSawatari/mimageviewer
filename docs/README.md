@@ -276,7 +276,7 @@
 | [tensorrt-worker-lifecycle-plan.md](tensorrt-worker-lifecycle-plan.md) | **§1.243 実装・自動 gate・独立 completion review・unsigned release build完了、隔離 TensorRT 実機再検証待ち**。決定的起動失敗、全 AI producer、retry、pool identity、backend / pack / exit を単一 typed lifecycle owner へ統合 |
 | [tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) | TensorRT pack の作成・検証・配布 runbook |
 | [tensorrt-pack-release-notes.md](tensorrt-pack-release-notes.md) | TensorRT pack 配布時のリリース本文の正本 |
-| [upscale-speed-926-plan.md](upscale-speed-926-plan.md) | **§1.926 段 0 (縮小版) + 段 1 を進める利用者決定。段 0 実装、ビルド・テスト・計測は未確認**。AI アップスケールの時間の内訳、perf の区間と符号付き残差、CPU 完全一致テスト、段 1 の設計、同一機械での速度比較の条件。段 2〜4・作者への問い合わせは行わない |
+| [upscale-speed-926-plan.md](upscale-speed-926-plan.md) | **§1.926 段 0 (縮小版) + 段 1 を実装。段 1 のビルド・テスト・計測は未確認**。AI アップスケールの時間の内訳、perf の区間と符号付き残差、request の raw buffer と blender、AI 用 CPU pool、CPU 完全一致テスト、同一機械での速度比較の条件。段 2〜4・作者への問い合わせは行わない |
 | [upscale-speed-926-bench.md](upscale-speed-926-bench.md) | §1.926 の隔離計測キット作成、サブ PC / サブ PC2 への受け渡し、使い捨て data dir による A/B/A/B、JSON・ログ・出力ハッシュの比較手順 |
 | [ffmpeg-lgpl-current-report.txt](ffmpeg-lgpl-current-report.txt) | 現在の同梱 FFmpeg DLL から抽出した版、ライセンス、configure flags、GPL 混入検査の監査記録。依存更新時に `collect-ffmpeg-lgpl-info.ps1` で再生成する |
 | [video-engine-redesign.md](video-engine-redesign.md) | エンジンの現行仕様 + 初期設計案 / 採否履歴。現行は `Arc<Mutex<EngineActor>>` + UI tick drain。未採用の `TransportController` / 専用 actor thread は将来候補として隔離 |

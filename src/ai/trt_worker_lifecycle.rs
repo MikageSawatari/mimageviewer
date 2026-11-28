@@ -198,6 +198,7 @@ trait TrtWorkerEndpoint: Send + Sync {
         &self,
         kind: ModelKind,
         input: &Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String>;
     fn diagnostic_data_dir(&self) -> Result<PathBuf, String>;
@@ -213,9 +214,10 @@ impl TrtWorkerEndpoint for TrtWorkerPool {
         &self,
         kind: ModelKind,
         input: &Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
-        TrtWorkerPool::infer(self, kind, input, measure_timings)
+        TrtWorkerPool::infer(self, kind, input, output, measure_timings)
     }
 
     fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
@@ -422,9 +424,10 @@ impl TrtWorkerEndpoint for TrtAttachedPool {
         &self,
         kind: ModelKind,
         input: &Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
-        self.with_endpoint(|endpoint| endpoint.infer(kind, input, measure_timings))
+        self.with_endpoint(|endpoint| endpoint.infer(kind, input, output, measure_timings))
     }
 
     fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
@@ -1449,10 +1452,13 @@ impl TrtInferenceRoute {
         self.worker = None;
     }
 
+    /// Write the worker tensor into a request-owned buffer, preserving its capacity for reuse.
+    /// Only a successful result makes the contents of `output` an inference result.
     pub fn infer(
         &self,
         kind: ModelKind,
         input: &Array4<f32>,
+        output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<AiError> {
         let lease = self.worker.as_ref().ok_or_else(|| {
@@ -1475,13 +1481,13 @@ impl TrtInferenceRoute {
                 },
             ));
         }
-        match lease.pool.infer(kind, input, measure_timings) {
-            Ok((shape, output, mut timings)) => {
+        match lease.pool.infer(kind, input, output, measure_timings) {
+            Ok((shape, mut timings)) => {
                 timings.model_load_ms += model_load_ms;
                 if let Some(owner) = lease.owner.upgrade() {
                     owner.report_infer_success(lease.pool_id);
                 }
-                Ok((shape, output, timings))
+                Ok((shape, timings))
             }
             Err((error, mut timings)) => {
                 timings.model_load_ms += model_load_ms;
@@ -1545,10 +1551,19 @@ mod tests {
         owner.route_or_begin(anime_kind());
         let route = owner.route_or_begin(anime_kind());
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
-        let (plain_shape, plain_output, plain_timings) =
-            route.infer(anime_kind(), &input, false).unwrap();
-        let (timed_shape, timed_output, timed_timings) =
-            route.infer(anime_kind(), &input, true).unwrap();
+        let mut plain_output = vec![9.0; 12];
+        let mut timed_output = vec![7.0; 12];
+        let original_pointer = timed_output.as_ptr();
+        let original_capacity = timed_output.capacity();
+        let (plain_shape, plain_timings) = route
+            .infer(anime_kind(), &input, &mut plain_output, false)
+            .unwrap();
+        let (timed_shape, timed_timings) = route
+            .infer(anime_kind(), &input, &mut timed_output, true)
+            .unwrap();
+        assert_eq!(timed_output.as_ptr(), original_pointer);
+        assert_eq!(timed_output.capacity(), original_capacity);
+        assert_eq!(timed_output, vec![0.0; 3]);
         assert_eq!(plain_shape, timed_shape);
         assert_eq!(plain_output, timed_output);
         assert_eq!(plain_timings.ipc_roundtrip_ms, 0.0);
@@ -1558,9 +1573,22 @@ mod tests {
         assert_eq!(timed_timings.shm_read_ms, 2.0);
         assert_eq!(timed_timings.worker.unwrap().session_run_ms, 3.0);
 
+        timed_output.fill(6.0);
+        let (reused_shape, _) = route
+            .infer(anime_kind(), &input, &mut timed_output, true)
+            .unwrap();
+        assert_eq!(reused_shape, timed_shape);
+        assert_eq!(timed_output, plain_output);
+        assert_eq!(timed_output.as_ptr(), original_pointer);
+        assert_eq!(timed_output.capacity(), original_capacity);
+
         // A command-level inference failure retains IPC time without retiring a live endpoint.
         endpoint.fail.store(true, Ordering::Release);
-        let (error, timings) = route.infer(anime_kind(), &input, true).unwrap_err();
+        let (error, timings) = route
+            .infer(anime_kind(), &input, &mut timed_output, true)
+            .unwrap_err();
+        assert_eq!(timed_output, plain_output);
+        assert_eq!(timed_output.as_ptr(), original_pointer);
         assert!(error.to_string().contains("fake infer failure"));
         assert_eq!(timings.ipc_roundtrip_ms, 7.0);
         assert_eq!(timings.worker.unwrap().session_run_ms, 3.0);
@@ -1591,7 +1619,11 @@ mod tests {
         endpoint.load_error.store(true, Ordering::Release);
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
         for measured in [false, true] {
-            let (error, timings) = route.infer(anime_kind(), &input, measured).unwrap_err();
+            let mut output = vec![9.0; 12];
+            let (error, timings) = route
+                .infer(anime_kind(), &input, &mut output, measured)
+                .unwrap_err();
+            assert_eq!(output, vec![9.0; 12]);
             assert!(error.to_string().contains("worker.load_model"));
             assert!(timings.model_load_ms.is_finite());
             if !measured {
@@ -1639,6 +1671,7 @@ mod tests {
             &self,
             _kind: ModelKind,
             _input: &Array4<f32>,
+            output: &mut Vec<f32>,
             measure_timings: bool,
         ) -> TrtInferenceResult<String> {
             let timings = if measure_timings {
@@ -1660,7 +1693,9 @@ mod tests {
             if self.fail.load(Ordering::Acquire) {
                 Err(("fake infer failure".to_owned(), timings))
             } else {
-                Ok((vec![1, 3, 1, 1], vec![0.0; 3], timings))
+                output.resize(3, 0.0);
+                output.fill(0.0);
+                Ok((vec![1, 3, 1, 1], timings))
             }
         }
 
@@ -1929,14 +1964,22 @@ mod tests {
             assert!(route.uses_worker());
             endpoint.kill();
             let input = Array4::<f32>::zeros((1, 3, 1, 1));
-            assert!(route.infer(anime_kind(), &input, false).is_err());
+            assert!(
+                route
+                    .infer(anime_kind(), &input, &mut Vec::new(), false)
+                    .is_err()
+            );
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
 
         let fourth = owner.route_or_begin(anime_kind());
         endpoints[3].kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
-        assert!(fourth.infer(anime_kind(), &input, false).is_err());
+        assert!(
+            fourth
+                .infer(anime_kind(), &input, &mut Vec::new(), false)
+                .is_err()
+        );
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
         assert!(matches!(
             owner.take_notice().map(|notice| notice.kind),
@@ -1963,7 +2006,11 @@ mod tests {
         assert_ne!(new_route.pool_id(), Some(old_id));
         old.kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
-        assert!(old_route.infer(anime_kind(), &input, false).is_err());
+        assert!(
+            old_route
+                .infer(anime_kind(), &input, &mut Vec::new(), false)
+                .is_err()
+        );
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         assert_eq!(
             owner.route_or_begin(anime_kind()).pool_id(),
@@ -2057,21 +2104,33 @@ mod tests {
 
         let first = owner.route_or_begin(anime_kind());
         endpoints[0].kill();
-        assert!(first.infer(anime_kind(), &input, false).is_err());
+        assert!(
+            first
+                .infer(anime_kind(), &input, &mut Vec::new(), false)
+                .is_err()
+        );
         let recovered = owner.route_or_begin(anime_kind());
-        assert!(recovered.infer(anime_kind(), &input, false).is_ok());
+        assert!(
+            recovered
+                .infer(anime_kind(), &input, &mut Vec::new(), false)
+                .is_ok()
+        );
 
         for endpoint in endpoints.iter().skip(1).take(3) {
             let route = owner.route_or_begin(anime_kind());
             endpoint.kill();
-            assert!(route.infer(anime_kind(), &input, false).is_err());
+            assert!(
+                route
+                    .infer(anime_kind(), &input, &mut Vec::new(), false)
+                    .is_err()
+            );
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
         let fourth_after_success = owner.route_or_begin(anime_kind());
         endpoints[4].kill();
         assert!(
             fourth_after_success
-                .infer(anime_kind(), &input, false)
+                .infer(anime_kind(), &input, &mut Vec::new(), false)
                 .is_err()
         );
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);

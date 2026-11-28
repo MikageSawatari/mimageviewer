@@ -1,7 +1,8 @@
 # §1.926 AI アップスケールの GPU 処理と転送の高速化 — 内容確認と設計
 
 - 状態: **2026-11-28 利用者決定: 段 0 (縮小版) + 段 1 だけを進める。段 2〜4 と作者への問い合わせは行わない (§10)。**
-  段 0 (縮小版) の計装と比較用コードを実装、収録版未定。ビルド・テスト・実機計測は未確認。
+  段 0 (縮小版) の計装と比較用コード、段 1 の本体 CPU 側の変更を実装、収録版未定。
+  段 1 のビルド・テスト・実機計測は未確認。
   作者への問い合わせはしていない (§7 の下書きは未送信のまま記録として残す)。
   速度の計測はサブ PC・サブ PC2 で行う (§9 の 12)。§1.925 (MangaJaNai モデル) は別セッションで設計中で、本書はモデルの追加を扱わない。
 - 正本の項目: [backlog-on-hold.md §1.926](backlog-on-hold.md)。関連する既存設計:
@@ -337,6 +338,56 @@ API (`TrtWorkerPool::infer_impl` が新しい `Vec` を返す `trt_worker_pool.r
    同じ少数のコアに affinity で制限した近似と明記する。メイン PC では行わない。rayon の並列数だけを絞るのは「低並列での確認」で少コアの代用にはならない
    (余ったコアを UI と ORT の 4 スレッド、`runtime.rs:819` が使えるため)。どちらも行えない場合は、少コアでの
    応答性は未確認と記録する。上限付きのプールにするだけでは保証にならないので、計測で確かめる。
+
+<a id="stage1-implementation"></a>
+
+#### 段 1 の実装記録 (2026-11-28、ビルド・テスト・実測は未確認)
+
+- **DirectML の変換は移動しない (利用者の今回の決定)**。速度の計測は段 1 の後にサブ PC で行うため、
+  上の 1 の「段 0 の計測で比べてから決める」に代えて、借用した ORT 出力から推論スレッドで直接変換する
+  既存経路を維持した。新しい raw buffer のプールと返却チャネルは、TRT で始まる request だけに作る。
+- `TileMessage::Converted` と `Raw` で所有する出力を型で分ける。TRT は推論スレッドで shape / crop を検査し、
+  raw `Vec<f32>`・shape・crop 寸法を blender へ渡す。blender は変換先を 1 本だけ持ち、最初の raw タイルで
+  当該 request の最大 crop 分を確保して再利用する。DirectML は従来と同じ変換済み出力を送る。
+- pool / endpoint / route の `infer` は呼出し側の `&mut Vec<f32>` へ書き、shape と計測値を返す。
+  受け取り用の Vec は request の推論スレッドが所有し、最大 4 本。長さと容量を保って戻すため、同じ形状なら
+  共有メモリの読み出しで毎回確保・ゼロ初期化を行わない。worker の IPC・エンジン・通知する成功 / 失敗は変えない。
+- 送信は既存の `sync_channel(2)`。返却は容量 4 の `sync_channel` に blender だけが送信側を持ち、`try_send` で
+  待たずに返す。最大 4 本なので、blender が 1 本持つ間は返却先に空きがある。空きの raw がなくなった推論スレッドは
+  返却の `recv` を待つ。blender のエラー終了は送信側を閉じ、この待ちも解除する。producer は送信を閉じて join し、
+  元の blender エラーの内容を返す。キャンセルも同じ終了経路で queued タイルを drain / join して `Cancelled` を返す。
+- TRT から DirectML への一方向の fallback 時は raw pool を `Retired` にし、空きと返却待ちの raw を破棄する。
+  既に blender へ送った raw は処理後の返却失敗で破棄する。これにより不要になった raw の cache を DML の出力キューと
+  重ねて保持しない。request の終了時には残った raw と返却チャネルも明示的に破棄する。
+- **RAM の上限**: 最大タイル出力 1 本を B byte とすると、従来は raw 1 本 + 変換済み最大 4 本で約 5B、
+  新経路は raw 最大 4 本 + blender の変換先 1 本で約 5B。端の crop 分は小さくできる。累積の 4 面と入力テンソルは従来どおり。
+  fallback 時も上の退役で 4 本の raw を保持し続けない。request 間でバッファは共有しない。
+- blend は幅・高さの**両方**が全面サイズと一致するときだけ整数座標から直接読む。縮小時は従来の双線形の式。
+  重みと各画素へのタイルの加算順は維持する。**隣接画素に NaN がある場合の混入の差だけは利用者の決定で許容する。**
+- `OnceLock<Option<rayon::ThreadPool>>` に AI 用の CPU pool を 1 つ遅延作成する。本数は
+  `max(1, min(4, 論理コア数 / 2))`。負荷による増減や request ごとの作成はしない。
+  blend / finalize は 16 行ずつの排他的な帯で処理し、タイル順序は直列のまま。テストからは pool の有無を指定できる。
+  作成の失敗は 1 回だけログと既存の AI 通知 poll → Warning feedback へ渡し、同じ行処理を直列で続ける。
+  まれな失敗は割り切り (ログ + 通知)。再試行や回復の仕組みは足さない。
+- **区間**: TRT の推論スレッドの `post_copy_ms` は 0、DML は従来どおり。`pool_wait_ms` は推論スレッドの返却待ち。
+  `TileTiming.convert_ms` と `UpscaleTimings.convert_ms_sum` は blender の変換で、壁時計の式には加算しない。
+  producer の `upscale_tile` は変換完了より先に出る場合があるため、実際の `convert_ms` は blender の
+  `upscale_tile_convert` (同じ `tile` 番号) に出す。`upscale_finalize` は `convert_ms_sum` を追加する。
+  bench の JSON は join 後の全タイルの `convert_ms` と別集計・分布を保持する。
+
+  ```text
+  common_tile = extract + model_load + shm_write + ipc_roundtrip + shm_read
+                + pool_wait + post_copy + send_wait + progress
+  TRT_tile = common_tile                         # post_copy = 0
+  DML_tile = common_tile + tensor_build + session_run + tensor_extract
+  fallback_tile = common_tile + DML_tensor_build + DML_session_run + DML_tensor_extract
+  unaccounted = total - (prep + alpha + sum(tile) + blend_wait + finalize + cleanup)
+  ```
+
+  worker の内訳・`convert_ms_sum`・`blend_ms_sum` は別の時計であり、重ねて足さない。
+- CPU テストは段 0 の直列参照を凍結したまま、raw / converted / 途中 fallback、1:1 / 縮小・透過・端タイル・
+  2x / 4x・4 本より多いタイル・直列 / 並列の完全一致と、時間上限付きのキャンセル・blender エラー・返却待ちを扱う。
+  速度や UI の応答性の改善は未計測。公開文書はサブ PC の計測後に判断する。
 
 ### 段 2: worker の I/O binding (b の一部、段 1 の結果を見て判断)
 
