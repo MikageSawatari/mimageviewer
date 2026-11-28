@@ -13,9 +13,9 @@
 
 - **推奨は案 B3**: 静止画の左パネルのフィルタ欄に「色覚シミュレーション」の設定 (型と程度) を置き、
   専用の `KeyAction` で ON/OFF する。**表示だけの校正**とし、画像の補正 (`AdjustParams`) には入れない。
-  かける場所は、補正パイプラインではなく**窓の描画の最後** (egui の描画を一度別のテクスチャへ描き、
-  画面へ写すときに色を変える 1 pass)。動画の native presenter だけは別の描画なので、
-  既存の動画の色の段 (`video_grade.hlsl`) の最後に同じ行列を足す。
+  かける場所は、補正パイプラインではなく**画面へ出す直前の最後の pass**。描画器は 3 つあり
+  (eframe の窓の描画、native 動画の overlay の egui、native 動画の映像)、それぞれの最後で 1 回だけかける
+  (§5.4)。動画の映像はリサンプルの後にかける。
 - 理由: 校正は「最終的に見えるもの」に対してかけるもので、補正のあとに来る。窓の最後でかければ、
   一覧・サムネイル・全画面・見開き・連結・ZIP/PDF・比較・360°・3D 写真のどの表示でも同じ 1 か所で効き、
   キャッシュ・世代・先読み・保存とまったく関わらない。状態は「アプリ全体で 1 つ」だけになる。
@@ -122,17 +122,21 @@ P・D の異常 3 色覚は Machado 2009。Brettel・Viénot の程度は線形 
   Chrome・Firefox も 1.0 に Machado を使っているので、程度の連続性を優先して Machado に統一する。
 - シェーダは「2 つの行列と 1 つの法線」を uniform で受け、`dot(rgb, n) >= 0` で行列を選ぶ。P・D・1 色覚は
   2 つの行列を同じにし、法線をゼロにする。型による分岐はシェーダに持たない。
+- 3 型の途中の程度 (原色との線形補間) と 1 色覚 (輝度だけ) は、生理モデルではなく近似。UI とマニュアルでは
+  「目安」と書く (§8)。
 - 青錐体 1 色覚は定まった生理モデルが無いので入れない。
 - 判断 6 は、3 型を Brettel にするこの案でよいか (Machado の 3 型の表は DaltonLens が不正確と注記している)。
 
 ### 3.4 数値の出所とライセンス
 
-- Machado 2009 の表: 論文の公開ページ (https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
-  の Table 1。ページにライセンスの記載は無い。論文が公開した数値データで、Chromium (BSD 系)・Firefox (MPL)・
-  DaltonLens (MIT) が論文を引用して使っている。mIV でもソースのコメントと第三者表記に論文の引用を残す
-  (法的な判断ではない。気になる場合は判断を利用者に仰ぐ)。
+- Machado 2009 の表: **DaltonLens-Python の `daltonlens/simulate.py` (MIT) の固定した commit から採取**し、
+  MIT の表記と論文の引用 (Machado, Oliveira, Fernandes 2009, IEEE TVCG) を第三者表記とソースのコメントに残す
+  (R1 レビュー: 「他製品も使っている」は採取元の利用条件の代わりにならない)。元は論文の公開ページ
+  (https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html) の Table 1 で、
+  ページ自体にはライセンスの記載が無い。採取した commit の hash は実装時に本書へ書く。
 - Brettel 1997 の 3 型の前計算値: libDaltonLens (https://github.com/DaltonLens/libDaltonLens、Public domain / Unlicense)。
-  導出は DaltonLens-Python (MIT) でも確かめられる。実装時はテストで論文の手順から再計算し、値の一致を確かめる。
+  導出は DaltonLens-Python (MIT) でも確かめられる。採取した commit の hash を本書へ書き、Unlicense の旨を
+  第三者表記に残す。
 - **GPL のコード (GIMP・Fiji) と HCIRN のコードは写さない**。数値と方式は上の 2 つから取る。
 - 程度 1.0 の値 (確認用。全表は上の出典):
 
@@ -193,8 +197,12 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
   (`preferred_framebuffer_format`)。egui は sRGB で符号化した値をそのまま書くので、
   写すときに sRGB → 線形 → 行列 → sRGB と戻せば線形 RGB で計算できる。
 - 動画の全画面は D3D11 の native presenter が別の surface (DirectComposition) に描くので、
-  egui の窓の描画には含まれない。色の段 `VideoGradePipeline` は、補正が 1 つでも有効なときだけ
-  作られる全画面 pass で、色調と Creative LUT をかける。
+  egui の窓の描画には含まれない。色の段 `VideoGradePipeline` は初期化時に作られ、補正が有効なときに
+  通る全画面 pass で、色調と Creative LUT をかける。その後にパノラマ / リサンプルが続く。
+- 動画の HUD・タイル一覧・移動中のプレビューは、presenter が自分の egui の `Renderer::render` を直接呼んで
+  描く (`render_core.rs`)。eframe の `Painter` は通らない。
+- (R1 レビューで訂正: 初版は「mIV の egui の窓はすべて `Painter` を通る」「grade は補正時だけ作られる」と
+  書いていたが、どちらも誤りだった。)
 
 ### 4.4 キー操作
 
@@ -224,21 +232,21 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
 | 観点 | A: LUT プリセット | B1: final の最後 (CPU) | B2: 最終 paint (GPU) | **B3: 窓の最後 (GPU)** |
 | --- | --- | --- | --- | --- |
 | 一時的か保存か | ページの補正として保存 (`adjustment.db`・サイドカー・補バッジ)。全ページに効かせるには「標準」を書き換える | 表示だけ (設定は全体で 1 つ) | 表示だけ | 表示だけ |
-| 書き出し・コピー・Ctrl+E・キャプチャ | 入る (補正と同じ合成順) | 表示 cache を使うキャプチャには入り得る。Ctrl+E には入らない。経路ごとに外す判断が要る | 入らない | 入らない (窓の描画にしか無い) |
+| 書き出し・コピー・Ctrl+E・キャプチャ | 静止画は入る (補正と同じ合成順)。動画のキャプチャはファイルからフレームを取って保存するので、動画の LUT は入らない | 表示 cache を使うキャプチャには入り得る。Ctrl+E には入らない。経路ごとに外す判断が要る | 入らない | 入らない (窓の描画にしか無い) |
 | サムネイル・一覧 | 入らない (LUT はサムネイル対象外) | 入らない | 入らない | **入る** (窓全体) |
 | 全画面の静止画・見開き・連結 | 入る | 入る | paint の入口ごとに対応 (単頁・見開き・連結・遷移・holdover・detached snapshot・backstop) | 入る (1 か所) |
 | 比較 (ピン・ワイプ・差分)・360°・3D 写真・魚眼 | 比較の両側は各ページの補正次第。360° settle 等は既存の規則 | final を使う経路だけ | callback 所有の経路 (比較・パノラマ) は別対応 | 入る |
 | ZIP/PDF | 通常のページと同じ | 同じ | 同じ | 区別なし |
-| 動画 | 動画の補正にも LUT がある (`video_adjustments`) ので選べる。ただし静止画とは別の設定 | 別途 | 別途 | native presenter の色の段に同じ行列を足す (§5.4) |
+| 動画 | 動画の補正にも LUT がある (`video_adjustments`) ので選べる。ただし静止画とは別の設定 | 別途 | 別途 | native presenter の最後の pass と、presenter の overlay (タイル・プレビュー) に同じ変換 (§5.4) |
 | 補正パイプラインの位置 | カラー化の後・ポストフィルタの前 (LUT の位置)。**ポストフィルタより前**になる | 最後 | 最後 | 最後 (UI も含めて最後) |
 | GPU シェーダか | 静止画は CPU (17³ 表)、動画は GPU | CPU。切り替えのたびに final composite を作り直し、カラー化等の重い段も走る | GPU | GPU (全画面 1 pass、ON の間だけ) |
-| cache・世代・先読み | LUT の既存の扱いに乗る | `FinalCompositeKey` に入れる。切り替えで先読み済みの完成画像がすべて外れ、holdover・nav lock と組み合わさる | resampler cache の key に入れる | **関わらない** |
+| cache・世代・先読み | LUT の既存の扱いに乗る | `FinalCompositeKey` に入れる。切り替えで先読み済みの完成画像がすべて外れ、holdover・nav lock と組み合わさる | 既存の shader に組み込むなら resampler cache の key に入れる。出力の後に別 pass でかけるなら不要 | **関わらない** |
 | 消しゴム・隠蔽・分析中 | `post_filter_bypassed` で外れる | バイパスとの組み合わせを決める必要 | 同左 | 編集中も効く (編集の見やすさより「見え方の確認」を優先。必要なら OFF にする) |
 | 複数ウィンドウ・F12 | ページごと | context ごとの cache | context ごと | 全窓で同じ 1 つの状態 (窓ごとの状態は持たない) |
 | Remote | Remote も Creative LUT を適用するので、そのページは Remote でも変わる | 入らない | 入らない | 入らない (PC の窓だけ) |
 | MCP | 補正の一部として扱われる | 設定を足すなら持ち運び表に分類 | 同左 | 同左 (対象外に分類、§5.6) |
 | 精度 | 17³ の表の補間。適用量は sRGB 上の線形混合で、程度の近似になる | 正確 | 正確 | 正確 |
-| 規模 | 小 (組み込み LUT の追加 + テスト) | 中〜大 (cache 規則の追加) | 大 (paint 入口の数) | 中 (vendor の描画 1 か所 + 動画シェーダ + UI + KeyAction)。vendor を変えるので全件テストの対象 |
+| 規模 | 小 (組み込み LUT の追加 + テスト) | 中〜大 (cache 規則の追加) | 大 (paint 入口の数。等倍表示は元テクスチャを直接描くので新しい pass が要る) | 中 (描画器 3 つの最後の pass + UI + KeyAction)。vendor を変えるので全件テストの対象 |
 
 ### 5.3 推奨: 案 B3
 
@@ -249,15 +257,17 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
    - 型と程度は `Settings` に保存する (次に ON にしたときに同じ設定で始まる)。
    - **ON/OFF は保存しない**。起動時は必ずオフ。色がおかしいと思ったら実は ON だった、を避ける。
    - ON の間は窓の隅に小さな表示 (例: 「色覚シミュレーション: 2 型 100%」) を常に出す。
-     利用者が補正の結果と取り違えないため。この表示自体もシミュレーションの対象になるが問題ない。
+     利用者が補正の結果と取り違えないため。本体の egui の窓は App が描き、native 動画の全画面は
+     presenter の overlay が描く。動画の HUD を隠しているとき・タイル表示のときも出す。
+     この表示自体もシミュレーションの対象になるが問題ない。
 2. **操作**:
    - 静止画の左パネル (画像補正パネル) のフィルタ欄に「色覚シミュレーション (表示のみ)」の欄を置く。
      「縮小時のなめらかさ」と同じ全体設定の扱いで、ページの補正ではないことを欄の中に書く
      (「保存・書き出し・コピーには含まれません」)。
    - `KeyAction` を足す: `ViewCvdSimToggle` (ON/OFF、最後に選んだ型で)、`ViewCvdSimCycle`
-     (オフ → 1 型 → 2 型 → 3 型 → 1 色覚 → オフ)、型ごとの直接指定 (既定キーなし)。文脈は `Global`
-     (一覧でも全画面でも使う)。既定キーは実装時に既存の既定と競合しないものを検査して決め、
-     利用者に確認する。native 動画の全画面でも presenter から転送する。
+     (オフ → 1 型 → 2 型 → 3 型 → 1 色覚 → オフ)、型ごとの直接指定 (既定キーなし)。受け付ける画面と
+     native 動画からの転送は §5.4.6。既定キーは実装時に既存の既定と競合しないものを検査して決め、
+     利用者に確認する。
    - 動画の左パネルにも同じ欄を出すかは判断 3。
 3. **比較**: 第 1 段はトグルキーで切り替えて見比べる (Chrome・Photoshop と同じく、並べて表示はしない)。
    並べて表示 (窓の左右で切り替える等) は需要が出てから。既存の比較 (ピン・ワイプ・差分) とは独立で、
@@ -266,26 +276,93 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
 5. **保存・書き出し**: 入らない。キャプチャ・Ctrl+E・コピー・製本・Remote・サムネイルの保存物は
    変わらない (窓の描画にしか無いため、外す処理も不要)。
 
-### 5.4 描画の変更 (案 B3 の中身)
+### 5.4 描画の変更 (案 B3 の中身、R2 でレビュー指摘を反映)
 
-- `vendor/egui-wgpu` の `paint_and_update_textures_impl` で、シミュレーションが ON の viewport は
-  egui を surface ではなく**同じ寸法・形式の中間テクスチャ**へ描き、全画面三角形の pass で surface へ
-  写しながら色を変える。OFF のときは今と同じく surface へ直接描く (追加の費用なし)。
-- 色の変換は fragment shader で、`sRGB → 線形 → 行列 (§3.3 の 2 行列 + 法線で選ぶ) → 0〜1 に切り詰め → sRGB`。
-  1 色覚は線形の BT.709 輝度 (Y = 0.2126R + 0.7152G + 0.0722B) を 3 チャンネルへ入れる行列にする。
-  行列は App 側で型と程度から作り、uniform で渡す (型による分岐をシェーダに持たない)。
-  alpha は変えずにそのまま写す (透過の窓があるかは実装時にコードで確かめる)。
-- 中間テクスチャは viewport ごとに持ち、寸法変更で作り直し、OFF にしたら解放する。4K で約 33 MB。
-- 既存のスクリーンショットの経路 (`CaptureState`) との関係: スクリーンショットは**シミュレーション前**の
-  画像を返す (テストのスクリプト用。製品の機能では使っていない)。実装時に両方が同じフレームで
-  要求された場合の順序を 1 か所で決める。
-- MSAA の resolve 先を中間テクスチャにする (mIV が MSAA を使う場合)。
-- `presented_pass` (提示した pass 番号の記録) と frame 診断は、surface への提示の後に従来どおり進める。
-- 動画: `VideoGradePipeline` の pixel shader の最後に同じ行列の段を足す。シミュレーションが ON なら
-  他の補正が無くても色の段を作る (今の「補正が 1 つでも有効なとき」の条件に加える)。
-  動画の HUD (presenter が別の egui context で描く) にはかからなくてよい。
-- 窓ごとの状態は持たないので、detached viewer の述語・viewport の振り分けには触れない
-  (CLAUDE.md の detached リワーク中のルールの対象外。描画器がすべての viewport に同じ uniform を使う)。
+**適用の規則は 1 つ: 「mIV が画面に出す画素は、出す直前に 1 回だけ変換する」**。描画器は次の 3 つで、
+どれも最後の pass にだけ変換を入れる (§4.3 の描画器の棚卸しは R1 レビューで訂正した)。
+
+| 描画器 | 何を描くか | 変換を入れる場所 |
+| --- | --- | --- |
+| (1) eframe の `Painter` (`vendor/egui-wgpu/src/winit.rs` の `paint_and_update_textures_impl`) | 本体の窓、F12 の別ウィンドウ、全画面の静止画・音楽・ページ一覧などの egui の viewport すべて | 中間テクスチャへ描いてから surface へ写す pass |
+| (2) native 動画の overlay の egui (`render_core.rs` が `Renderer::render` を直接呼ぶ) | 動画の HUD、**動画のタイル一覧、移動中の画像のプレビュー、シークの画像** | (1) と同じ変換 pass を、overlay の描画先へ写すときに使う |
+| (3) native 動画の映像 (D3D11) | 動画のフレーム | **表示解像度の映像が確定した後** (grade → パノラマ / リサンプルの後) の最後の pass |
+
+- (1) と (2) の変換 pass は `vendor/egui-wgpu` に 1 つの関数として置き、両方から呼ぶ (同じ WGSL)。
+  (3) は同じ式の HLSL。CPU の参照関数 (§7 段 1) と 3 つの結果を一致させる。
+- HUD の部品 (ボタン・文字) も含めて全部変換する。画像だけを選んで除外する規則は作らない
+  (除外を作ると、タイルやプレビューのような画像まで漏れる)。
+
+#### 5.4.1 状態の受け渡し
+
+- **持ち主は App の 1 か所** (`CvdSimState`: 型・程度・ON/OFF)。毎フレーム、変換の snapshot
+  (2 行列 + 法線、OFF なら無し) を作る。
+- (1) へは `egui::Context` の data (`presented_pass` が使っているのと同じ仕組み) に snapshot を置き、
+  `Painter` が paint のたびに読む。eframe の公開 API は増やさない。
+- 状態が変わったら、**全 viewport に再描画を要求**する (休止中の別ウィンドウも含む)。
+- (2)(3) へは、既存の `NativeVideoOutputCommand::SetVideoGrade` と同じ命令経路で渡す
+  (`src/video/mod.rs` の該当箇所。停止中の再提示と、準備済みの拡縮状態の扱いが既にある)。
+  新しく作る output は、作成時に現在の snapshot を受け取る。
+- 画像の cache・世代・保存には何も渡さない (変換は描画器の中だけ)。
+
+#### 5.4.2 (1)(2) の変換 pass
+
+- ON の viewport は、egui を surface ではなく**同じ寸法・同じ形式の中間テクスチャ**へ描き、
+  全画面三角形の pass で surface へ写しながら変換する。OFF なら今と同じく surface へ直接描く。
+- **形式**: framebuffer の形式は非 sRGB (`Rgba8Unorm` / `Bgra8Unorm`) が優先だが、候補が無ければ
+  先頭の形式 (sRGB 形式もあり得る) になる (`vendor/egui-wgpu/src/lib.rs` の `preferred_framebuffer_format`)。
+  メモリ上の値はどちらでも sRGB で符号化された値なので、
+  - 中間テクスチャは**非 sRGB の view** で読み (sRGB 形式なら `view_formats` で非 sRGB の view を許可する)、
+    復号は shader で行う。
+  - 書き出し先が sRGB 形式なら線形のまま書いて符号化は GPU に任せ、非 sRGB 形式なら shader で符号化する。
+  - 受け入れ条件: 両方の形式で、同じ入力色が同じ出力の値になる。
+- **alpha**: 透過の窓が実在する (`src/ui_fullscreen.rs` の `with_transparent(true)` の viewport)。
+  egui の framebuffer は premultiplied alpha (符号化された値での premultiply) なので、
+  `a > 0` なら `rgb / a` → 復号 → 変換 → 符号化 → `× a`、`a = 0` なら (0, 0, 0, 0) を書く。
+  不透明・半透明・完全透明 (RGB に値が残っている画素を含む) を両形式で検証する。
+- **capture との順序**: スクリーンショット (`CaptureState`、製品では使わずテストのスクリプト用) は
+  中間テクスチャを使う形にそろえ、「egui を 1 回描く → **変換前**を readback → surface へ変換付き
+  (OFF なら通常の) blit」とする。capture だけのフレームでは `presented_pass` を進めない (今と同じ)。
+- MSAA を使う場合は、resolve 先を中間テクスチャにする。
+- **中間テクスチャの寿命**: viewport ごとに持つ。寸法の変更で作り直す。OFF にした時、viewport を
+  削除した時、surface を作り直した時、既存の GC で viewport が消えた時に解放する。
+- 作れなかったときは、既定の割り切り (ログ + 通知) でシミュレーションをオフに戻す。
+
+#### 5.4.3 (3) 動画の映像
+
+- 今の順序は `grade (色調・Creative LUT) → パノラマ / リサンプル (Lanczos・Anime4K など) → 表示`
+  (`render_core.rs`)。変換は非線形 (復号・半平面の選択・切り詰め) なので、補間の前後で入れ替えられない。
+  したがって**リサンプルの後、表示へ出す最後の pass** に入れる。色調・Creative LUT の位置は変えない。
+- 映像を表示解像度にしないで出す経路 (直接コピー、DComp に拡縮を任せる経路、パノラマ) が残っている場合、
+  ON の間は表示解像度で mIV が最後の pass を描く経路に寄せる。経路の棚卸しと「1 回だけかける条件」は
+  実装の前に `render_core.rs` から表にして本書へ足す (§7 段 4)。
+- grade の pipeline は初期化時に作られている (`render_core.rs` の `VideoGradePipeline::new`)。
+  §4.3 の「補正が有効なときだけ作られる」は誤りで、R1 で訂正した。
+
+#### 5.4.4 費用
+
+- 中間テクスチャは 4K の窓 1 つで約 33 MB。読み書きは 1 フレームで約 66 MB、60 fps で約 4 GB/s に
+  復号・符号化の演算が加わる。窓の数と動画の overlay の分だけ増える。ON の間だけで、OFF では 0。
+- 計測: 4K の窓 1 つ、窓 2 つ (F12)、4K 動画 60 fps の 3 条件で、ON と OFF の frame の間隔と
+  `perf::event` (変換 pass の encode の CPU 時間) を比べて本書に記録する。許容値は計測を見て利用者と決める。
+- VRAM の会計: 中間テクスチャは画像の texture の予算 (fs の VRAM 上限) の外にある描画器の固定費として扱い、
+  寸法と枚数を perf ログに出す。
+
+#### 5.4.5 detached viewer の凍結ルール
+
+- 窓ごとの状態は持たず、すべての viewport に同じ snapshot を使うので、detached viewer の述語や
+  viewport の振り分けには触れない設計。ただし凍結ルールの適用は実際の変更範囲で判断する。
+  実装で viewport の経路 (作成・破棄・再描画の要求) に変更が及んだら、
+  [detached-rework-plan.md](detached-rework-plan.md) に記録し、ClaudeCode と Codex の双方で
+  「症状パッチではない」ことに合意する。
+
+#### 5.4.6 キー操作
+
+- `ViewCvdSimToggle` などは `Global` / Press / キーの繰り返しなし。
+- 受け付ける画面: 一覧、静止画の全画面、音楽、native 動画の全画面、ページ一覧。native 動画は
+  転送する操作の許可一覧 (`src/keymap.rs` の `native_video_shortcut_action`。今は `FsCommon` /
+  `FsVideo` / `Rating` だけ) に足し、App 側の dispatch (`src/app/native_video.rs`) につなぐ。
+- IME の変換中、文字入力の欄にフォーカスがあるとき、モーダルのダイアログ中は、他の `Global` 操作と
+  同じ規則で受け付けない。
 
 ### 5.5 他の案を採らない理由
 
@@ -318,26 +395,30 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
    B2 になり、規模と表示ごとの漏れの危険が大きく増える。
 2. **シミュレーション結果を画像として保存・書き出ししたい需要はあるか**。あるなら案 A
    (組み込み LUT の追加) を別に小さく足す。無ければ作らない。
-3. **動画にもかけるか**。かけるなら native presenter の色の段に足す (規模は小さい)。動画の左パネルにも
-   同じ欄を出すかも合わせて決める。キーでの切り替えは動画でも効くようにする。
+3. **動画にもかけるか**。かける場合、native 動画は overlay (タイル一覧・移動中のプレビューを含む) と
+   映像の最後の pass の 2 か所に入れる必要があり、映像は出力経路の棚卸しが要る (§5.4.3)。かけない場合でも、
+   動画のタイル一覧とプレビューは画像なので、overlay の分はかけるのが一貫する。動画の左パネルにも同じ欄を
+   出すかも合わせて決める。
 4. **起動時は必ずオフ、ON の間は隅に表示**、でよいか (型と程度は保存する)。
 5. **既定のショートカット**: 実装時に空いているキーを検査して候補を出す。トグル 1 つに既定キーを付け、
    型の循環と直接指定は既定キーなし、でよいか。
 6. **3 型 (T) を Machado のままにするか、Brettel 1997 にするか** (§3 の比較を受けて)。
 
-## 7. 実装の段と検証 (案 B3 の場合)
+## 7. 実装の段と検証 (案 B3 の場合、R2 で検証を足した)
 
 | 段 | 内容 | 検証 |
 | --- | --- | --- |
-| 1 | 行列の生成 (`cvd_sim` モジュール): 型・程度 → 3×3。Machado の表の補間、1 色覚の輝度 | 程度 0% で単位行列、100% で論文の表と一致、10% 刻みの中間の補間、白・黒・灰色が変わらないこと |
-| 2 | vendor egui-wgpu の中間テクスチャと変換 pass | WGSL の結果と CPU の参照関数の一致 (GPU テストの group)。OFF で今と同じ画素 (既存のスナップショット) |
-| 3 | 設定・UI (フィルタ欄)・`KeyAction` (`ini_name` / `context` / `trigger` / `default_chords` / `ALL_ACTIONS` / `docs/keymap.ini.default`)・隅の表示 | keymap の既存の検査 (競合・一覧)、設定の持ち運び表の分類テスト、UI のスナップショット (フィルタ欄の見た目が変わるので更新)、1093×614 で欄が収まること |
-| 4 | 動画 (判断 3 が「かける」の場合) | grade シェーダの参照一致、ON で色の段が作られること |
-| 5 | 文書: マニュアル・製品ページ・keymap-spec・display-pipeline・preset-and-adjustment | `python scripts/check_ui_glyphs.py`、`python scripts/check_site_cards.py` |
+| 1 | 変換の生成 (`cvd_sim` モジュール): 型・程度 → 2 行列 + 法線。Machado の表の補間、Brettel の 3 型、1 色覚の輝度。CPU の参照関数も置く | 程度 0% で単位行列、100% で採取元の表と一致、10% 刻みの中間の補間、白・黒・灰色が変わらない。Brettel の両方の半平面・境界の上の色・途中の程度。補間は切り詰めの前に行うこと |
+| 2 | 描画器 (1): `Painter` の中間テクスチャと変換 pass、context の data からの受け取り、capture との順序 | `Painter` の層で検証する (既存の UI スナップショットは Harness を通り `Painter` を通らないので代わりにならない)。CPU の参照関数との一致 (GPU テストの group)、非 sRGB / sRGB の両形式、不透明・半透明・完全透明、ON × capture (readback は変換前)、surface が無いフレーム、MSAA、viewport の作成・削除と中間テクスチャの解放、OFF で今と同じ画素 |
+| 3 | 設定・UI (フィルタ欄)・`KeyAction` (`ini_name` / `context` / `trigger` / `default_chords` / `ALL_ACTIONS` / `docs/keymap.ini.default`)・native 動画の転送の許可一覧・隅の表示 | keymap の既存の検査 (競合・一覧)、受け付ける画面と IME・文字入力・モーダルでの抑止の handler の検査、設定の持ち運び表の分類テスト、UI のスナップショット (フィルタ欄が変わるので更新)、1093×614 で欄が収まること、状態の変更で全 viewport へ再描画が要求されること |
+| 4 | 描画器 (2)(3): native 動画の overlay と映像。実装の前に映像の出力経路の表を本書へ足す | HLSL と CPU の参照関数の一致、各経路で 1 回だけかかること、停止中の動画が状態の変更で描き直されること、新しい output が現在の状態で始まること |
+| 5 | 費用の計測 (§5.4.4) と文書: マニュアル・製品ページ・keymap-spec・display-pipeline・video-architecture・preset-and-adjustment・第三者表記 | 計測値を本書へ記録、`python scripts/check_ui_glyphs.py`、`python scripts/check_site_cards.py` |
 
 - vendor の egui-wgpu を変えるので、ブランチでも本体 lib 全件を流す (CLAUDE.md「テストの段階分け」の例外)。
-- 実機の確認 (利用者): 一覧・全画面・見開き・動画で ON/OFF、窓の寸法変更、F12 の別ウィンドウ、
-  ON のまま全画面を閉じる・開く、起動し直すとオフであること。
+  vendor の crate のテストも流す。実行は実装担当 (Codex) が重いジョブの runner 経由で行い、確認用のビルド
+  (`build-dev.ps1`) は設計担当が作って利用者へ渡す。
+- 実機の確認 (利用者): 一覧・全画面・見開き・動画 (タイル・HUD を隠した状態を含む) で ON/OFF、窓の寸法変更、
+  F12 の別ウィンドウ、透過の窓、ON のまま全画面を閉じる・開く、起動し直すとオフであること。
 - まれな失敗は既定の割り切り (ログ + 通知)。中間テクスチャを作れないときは、シミュレーションを
   オフにして通知する。
 
@@ -350,4 +431,22 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
 
 ## 9. 独立レビューの記録
 
-<!-- REVIEW_LOG -->
+### R1 (2026-11-28、GPT-6.1 Sol / xhigh、read-only、対象 6701c9d1a)
+
+判定: **ACCEPT with changes**。B3 の推薦には条件付きで賛成。Machado (P・D) と Brettel (T) の併用、線形 RGB、
+2 行列 + 法線の方式は妥当で、3 型の数値と符号による選択は libDaltonLens と一致する、との所見。
+Creative LUT のサムネイル非適用・Remote での適用・MCP の設定の除外もコードと整合する、との所見。
+
+| # | 重さ | 指摘 | 対応 (ClaudeCode がコードを読んで真偽を確かめた) |
+| --- | --- | --- | --- |
+| 1 | P2 | 動画の grade の末尾は最終表示の末尾ではない (grade → パノラマ / リサンプル → 表示)。非線形の変換は補間と入れ替えられない。grade は初期化時に作られる | 正しい (`render_core.rs` の grade → 拡縮の順、`VideoGradePipeline::new` は初期化時)。§5.4.3 で最後の pass に移し、経路の棚卸しを段 4 の前提にした。§4.3 を訂正 |
+| 2 | P2 | native 動画の overlay は `Painter` を通らず、HUD だけでなくタイル一覧・プレビューの画像を描く | 正しい (`render_core.rs` が `Renderer::render` を直接呼ぶ)。描画器を 3 つに分けて表にし (§5.4)、overlay にも同じ変換を入れる。隅の表示の置き場所も足した |
+| 3 | P2 | framebuffer は sRGB 形式になり得て、手動の復号・符号化が二重になる | 正しい (`preferred_framebuffer_format` は候補が無ければ先頭を返す)。§5.4.2 で形式ごとの責任を決め、両形式の一致を受け入れ条件にした |
+| 4 | P2 | 透過の窓が実在し、premultiplied alpha に非線形の変換を直接かけると色が変わる | 正しい (`ui_fullscreen.rs` の `with_transparent(true)`)。§5.4.2 に unpremultiply → 変換 → premultiply と alpha = 0 の扱いを書いた |
+| 5 | P2 | 全描画器への状態の受け渡し、休止中の窓・停止中の動画の再描画、native の転送の許可一覧が未設計 | 正しい (`native_video_shortcut_action` は `FsCommon` / `FsVideo` / `Rating` だけ)。§5.4.1 と §5.4.6 を足した |
+| 6 | P2 | UI スナップショットは `Painter` を通らず退行を検出できない。capture の readback と blit の順序が未決定 | 正しい。§5.4.2 で「変換前を readback → 変換付き blit」と決め、§7 段 2 で `Painter` の層の検証と色モデルの境界の検証を足した |
+| 7 | P3 | 費用・VRAM の見積もりと解放条件が不足 | §5.4.4 と §5.4.2 の寿命の項を足した (許容値は計測後に利用者と決める) |
+| 8 | P3 | 比較表の A のキャプチャは静止画だけの話。B2 は出力後に別 pass なら cache key は不要 | 正しい。§5.2 の該当行を直した |
+| 9 | P3 | 数値の採取元と第三者表記を確定する | §3.4 で、Machado は DaltonLens-Python (MIT) の固定 commit、Brettel は libDaltonLens (Unlicense) から採り、論文の引用を残すと決めた |
+
+R1 の指摘は、構造の前提 (描画器の数・順序・形式) の誤りが中心で、案の選択 (B3) は変わらない。
