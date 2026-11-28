@@ -49,6 +49,113 @@ function Copy-RealTree {
         else{Copy-Item -LiteralPath $item.FullName -Destination $dest}
     }
 }
+function Get-NtfsVolumeIdentity {
+    param([string]$Path)
+    $existing=[IO.Path]::GetFullPath($Path)
+    while(-not (Test-Path -LiteralPath $existing)){
+        $parent=Split-Path -Parent $existing
+        if(-not $parent -or $parent -eq $existing){throw "No existing ancestor: $Path"}
+        $existing=$parent
+    }
+    Assert-NoReparse $existing
+    if(-not ('UpscaleBench926.Volume' -as [type])){
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+namespace UpscaleBench926 {
+    public static class Volume {
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        public static extern bool GetVolumePathName(string path, StringBuilder root, uint length);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        public static extern bool GetVolumeNameForVolumeMountPoint(string root, StringBuilder name, uint length);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        public static extern bool GetVolumeInformation(string root, StringBuilder label, uint labelLength,
+            out uint serial, out uint maxComponent, out uint flags, StringBuilder format, uint formatLength);
+    }
+}
+'@
+    }
+    $root=New-Object Text.StringBuilder 1024
+    $name=New-Object Text.StringBuilder 1024
+    $label=New-Object Text.StringBuilder 1024
+    $format=New-Object Text.StringBuilder 64
+    [uint32]$serial=0;[uint32]$maxComponent=0;[uint32]$flags=0
+    if(-not [UpscaleBench926.Volume]::GetVolumePathName($existing,$root,1024)){
+        throw "Cannot resolve volume for $Path (Win32 $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    if(-not [UpscaleBench926.Volume]::GetVolumeNameForVolumeMountPoint($root.ToString(),$name,1024)){
+        throw "Cannot identify volume for $Path (Win32 $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    if(-not [UpscaleBench926.Volume]::GetVolumeInformation($root.ToString(),$label,1024,
+        [ref]$serial,[ref]$maxComponent,[ref]$flags,$format,64)){
+        throw "Cannot query filesystem for $Path (Win32 $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    if($format.ToString() -ine 'NTFS'){throw "NTFS is required: $Path uses $format"}
+    return $name.ToString()
+}
+function Assert-SameNtfsVolume {
+    param([string]$Kit,[string]$Results)
+    $kitVolume=Get-NtfsVolumeIdentity $Kit
+    $resultsVolume=Get-NtfsVolumeIdentity $Results
+    if($kitVolume -ine $resultsVolume){throw 'KitPath and ResultsPath must be on the same NTFS volume; no copy fallback is allowed.'}
+    return $kitVolume
+}
+function Link-SharedTree {
+    param([string]$Source,[string]$Destination,$ManifestByPath,[Collections.ArrayList]$LinkedFiles)
+    Assert-NoReparse $Source
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    foreach($item in (Get-ChildItem -LiteralPath $Source -Force)){
+        Assert-NoReparse $item.FullName
+        $dest=Join-Path $Destination $item.Name
+        if($item.PSIsContainer){Link-SharedTree $item.FullName $dest $ManifestByPath $LinkedFiles}
+        else{
+            if(-not $ManifestByPath.ContainsKey($item.FullName)){throw "Shared file absent from manifest: $($item.FullName)"}
+            New-Item -ItemType HardLink -Path $dest -Target $item.FullName | Out-Null
+            $record=$ManifestByPath[$item.FullName]
+            [void]$LinkedFiles.Add([ordered]@{source=$item.FullName;path=$dest;bytes=$record.bytes;sha256=$record.sha256})
+        }
+    }
+}
+function Initialize-RunData {
+    param([string]$Template,[string]$Destination,$ManifestByPath)
+    Assert-NoReparse $Template
+    New-Item -ItemType Directory -Path $Destination | Out-Null
+    $linked=New-Object Collections.ArrayList
+    foreach($item in (Get-ChildItem -LiteralPath $Template -Force)){
+        Assert-NoReparse $item.FullName
+        $dest=Join-Path $Destination $item.Name
+        # Only these two verified asset trees are shared. Writable caches,
+        # runtime DLLs, logs and every other template entry remain real copies.
+        if($item.PSIsContainer -and $item.Name -in @('models','tensorrt')){
+            Link-SharedTree $item.FullName $dest $ManifestByPath $linked
+        }elseif($item.PSIsContainer){Copy-RealTree $item.FullName $dest}
+        else{Copy-Item -LiteralPath $item.FullName -Destination $dest}
+    }
+    return ,$linked
+}
+function Test-SharedAssets {
+    param([Collections.ArrayList]$LinkedFiles)
+    $failures=New-Object Collections.ArrayList
+    foreach($record in $LinkedFiles){
+        # Check both names: an in-place write affects the kit, while replacing
+        # a disposable name can break the link without changing the kit name.
+        foreach($path in @($record.source,$record.path)){
+            try{
+                Assert-NoReparse $path
+                $file=Get-Item -LiteralPath $path -Force
+                $actual=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                if($file.PSIsContainer -or $file.Length -ne $record.bytes -or $actual -ine $record.sha256){
+                    [void]$failures.Add([ordered]@{path=$path;expected_sha256=$record.sha256;actual_sha256=$actual;error='size or hash mismatch'})
+                }
+            }catch{
+                [void]$failures.Add([ordered]@{path=$path;expected_sha256=$record.sha256;actual_sha256=$null;error=$_.Exception.Message})
+            }
+        }
+    }
+    return [ordered]@{checked_utc=[DateTime]::UtcNow.ToString('o');unchanged=($failures.Count -eq 0);
+        linked_files=$LinkedFiles.Count;checked_paths=2*$LinkedFiles.Count;failures=@($failures.ToArray())}
+}
 function Write-Json {
     param([string]$Path,$Value)
     [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 20),$utf8)
@@ -117,7 +224,7 @@ foreach($record in $manifest.files){
     $file=Get-Item -LiteralPath $path -Force
     if($file.PSIsContainer -or $file.Length -ne $record.bytes -or
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $record.sha256){throw "Kit file mismatch: $($record.path)"}
-    $listed[$path]=$true
+    $listed[$path]=$record
 }
 # Reject unmanifested files in input trees, including DLLs and engine caches.
 foreach($tree in @('artifacts','template-data','images')){
@@ -168,6 +275,12 @@ if((Test-Within $ResultsPath $env:APPDATA) -or (Test-Within $ResultsPath $KitPat
 }
 if(Test-Path -LiteralPath $ResultsPath){throw "ResultsPath already exists: $ResultsPath"}
 foreach($image in $inputImages){if(Test-Within $image $ResultsPath){throw 'ResultsPath overlaps an input image.'}}
+$sharedVolume=Assert-SameNtfsVolume $KitPath $ResultsPath
+foreach($tree in @('models','tensorrt')){
+    if(-not (Test-Path -LiteralPath (Join-Path $KitPath ('template-data\'+$tree)) -PathType Container)){
+        throw "Required shared asset tree missing: $tree"
+    }
+}
 New-Item -ItemType Directory -Path $ResultsPath | Out-Null
 Copy-Item -LiteralPath $manifestPath -Destination $ResultsPath
 Copy-Item -LiteralPath $hashPath -Destination $ResultsPath
@@ -177,7 +290,8 @@ if($MachineRole -eq 'sub-pc2' -and $environment.ac_line -ne 'online'){throw 'Sub
 $inputs=@()
 foreach($image in $inputImages){$inputs+= [ordered]@{path=$image;sha256=(Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvariant()}}
 $configuration=[ordered]@{rounds=$Rounds;order='A,B repeated for each case';models=$Models;backends=$Backends;routes=$Routes;
-    target_max_dim=$TargetMaxDim;images=$inputs;synthetic=$Synthetic;warmup=$Warmup;runs=$Runs;kit_manifest_sha256=$expected}
+    target_max_dim=$TargetMaxDim;images=$inputs;synthetic=$Synthetic;warmup=$Warmup;runs=$Runs;kit_manifest_sha256=$expected;
+    shared_assets='NTFS hard links: models,tensorrt';shared_volume=$sharedVolume}
 Write-Json (Join-Path $ResultsPath 'configuration.json') $configuration
 $records=New-Object Collections.ArrayList
 $sequence=0
@@ -188,7 +302,7 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
         $runPath=Join-Path $ResultsPath $runName
         New-Item -ItemType Directory -Path $runPath | Out-Null
         $dataPath=Join-Path $runPath 'data'
-        Copy-RealTree (Join-Path $KitPath 'template-data') $dataPath
+        $linkedFiles=Initialize-RunData (Join-Path $KitPath 'template-data') $dataPath $listed
         $jsonPath=Join-Path $runPath 'bench.json'
         $arguments=@('--data-dir',$dataPath,'--json',$jsonPath,'--models',$model,'--backend',$backend,
             '--warmup',[string]$Warmup,'--runs',[string]$Runs)
@@ -198,7 +312,7 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
         $exe=Join-Path $KitPath ('artifacts\'+$label+'\bench_ai.exe')
         $record=[ordered]@{sequence=$sequence;artifact=$label;source_commit=$manifest.artifacts.$label.source_commit;
             backend=$backend;model=$model;route=$route;round=$round;exe=$exe;arguments=$arguments;data_dir=$dataPath;
-            started_utc=[DateTime]::UtcNow.ToString('o');exit_code=$null}
+            started_utc=[DateTime]::UtcNow.ToString('o');exit_code=$null;process_error=$null;shared_assets_unchanged=$null}
         Write-Json (Join-Path $runPath 'invocation.json') $record
         Write-Host "Running $runName"
         $start=New-Object Diagnostics.ProcessStartInfo
@@ -218,12 +332,19 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
             [IO.File]::WriteAllText((Join-Path $runPath 'stdout.log'),$stdout.Result,$utf8)
             [IO.File]::WriteAllText((Join-Path $runPath 'stderr.log'),$stderr.Result,$utf8)
             $record.exit_code=$process.ExitCode
-        }finally{$process.Dispose()}
+        }catch{$record.process_error=$_.Exception.Message}finally{$process.Dispose()}
         $record['finished_utc']=[DateTime]::UtcNow.ToString('o')
+        $integrity=Test-SharedAssets $linkedFiles
+        Write-Json (Join-Path $runPath 'shared-assets-check.json') $integrity
+        $record.shared_assets_unchanged=$integrity.unchanged
         Write-Json (Join-Path $runPath 'invocation.json') $record
         [void]$records.Add($record)
         Write-Json (Join-Path $ResultsPath 'runs.json') @($records.ToArray())
-        if($record.exit_code -ne 0 -or -not (Test-Path -LiteralPath $jsonPath -PathType Leaf)){
+        if(-not $integrity.unchanged){
+            Write-Json (Join-Path $ResultsPath 'integrity-failure.json') ([ordered]@{run=$runName;status='shared_assets_changed';check=$integrity})
+            throw "Shared asset integrity failed: $runPath. Stop using this kit and preserve the result."
+        }
+        if($record.process_error -or $record.exit_code -ne 0 -or -not (Test-Path -LiteralPath $jsonPath -PathType Leaf)){
             throw "Benchmark failed or JSON missing: $runPath. Logs and disposable data are retained."
         }
         # Reject malformed JSON immediately. Route/fallback/hash analysis belongs to the observer.
@@ -232,4 +353,4 @@ foreach($backend in $Backends){foreach($model in $Models){foreach($route in $Rou
 }}}
 Write-Json (Join-Path $ResultsPath 'environment-after.json') (Get-EnvironmentRecord)
 Write-Host "Results: $ResultsPath"
-Write-Host 'Return the whole results folder. Keep the kit unchanged for repeat measurements.'
+Write-Host 'Return the JSON/log handoff described in the guide. Keep the kit unchanged for repeat measurements.'

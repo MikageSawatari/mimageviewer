@@ -19,6 +19,10 @@
 - コピー元のモデル・TensorRT pack・任意のエンジンキャッシュは読み取りだけに使う。
   通常の設定 DB やログはコピーしない。キットにも結果にも `%APPDATA%` 配下を指定できない。
   再解析ポイント (junction / symlink) を経由するコピーは拒否する。
+- サブ PC 上のキットと結果は**同じ NTFS ボリューム**へ置く。runner はボリュームの識別子とファイルシステムを
+  実行前に照合し、別ボリューム・NTFS 以外・取得失敗なら停止する。実体コピーへの切り替えはしない。
+  models / TensorRT pack のファイルだけに NTFS ハードリンクを使い、ディレクトリ自体は各実行の実体を作る。
+  junction や symbolic link は使わない。
 - スクリプトは PowerShell 5.1 用の ASCII。この文書はリポジトリ内の UTF-8 BOM なし。
   PowerShell で読むときは `Get-Content -Encoding UTF8` を使う。
 
@@ -114,30 +118,68 @@ runner は GPU 名・ドライバ、CPU・論理コア数、AC 状態、電源�
 - `-Warmup 2 -Runs 5` が既定。準備・初回の時間と warmup 後の測定を分けて読む。
   この runner は denoise + upscale や動画・UI 応答性の試験を代用しない。それらは別途の確認として残る。
 
-各 A/B のプロセスごとに共有テンプレートを結果フォルダ内の新しい `data` へ実ファイルでコピーし、
-`--data-dir <絶対パス>` と `--json <絶対パス>` を付ける。A のキャッシュやログを次の B に引き継がない。
-runner は `%APPDATA%` へ書かず、通常の製品 exe も起動しない。失敗時は止まり、ログと使い捨てデータをそのまま残す。
-大量のモデルと pack を毎回コピーするため、結果領域の空き容量を確保する。コピーの時間は bench 内の計測値に含まない。
-全結果を保持するので、時間とディスク使用量はケース数・Rounds に比例する。
+各 A/B のプロセスごとに結果フォルダ内へ新しい `data` を作り、`--data-dir <絶対パス>` と
+`--json <絶対パス>` を付ける。テンプレートの扱いは次のとおり。
+
+| 場所 | 各実行への配置 | コードで確認した読み書き |
+| --- | --- | --- |
+| `models` の既存ファイル | キットのファイルへのハードリンク | `model_manager::ensure_models_extracted` は既存サイズが埋め込みモデルと一致すれば書かず、`model_path` と ORT のモデルロードは読む。A/B とキットのモデルを揃える |
+| `tensorrt` の pack ファイル | キットのファイルへのハードリンク | `tensorrt_pack` は `INSTALL_OK` を読み、`runtime::ensure_ort_initialized` は pack の DLL をロードする。bench は installer / builder を起動しない |
+| `tensorrt-engines` | 実体コピー | `runtime::register_tensorrt_eps` は `<data_dir>/tensorrt-engines/<model>` を作り、TensorRT の engine cache を有効にする。実行時に生成・更新され得る |
+| その他のテンプレートの場所 | 実体コピー | `runtime::ensure_ort_initialized` は data 直下に DirectML の ORT DLL を展開し得る。ログは `data_dir::logs_dir()` の `logs` へ書く。未知の場所も共有しない |
+
+ハードリンクは内容を書き換えるとキットにも反映する。モデルのサイズ不一致では再展開の書き込みがあり得るため、
+「既存モデルは常に不変」という保証にはしない。各プロセス終了後 (実行エラー時も)、リンク元と各 data 内の名前の
+両方を manifest のサイズ・SHA-256 と照合する。ファイルの上書き・削除・置き換え・読み取り失敗があれば
+`shared-assets-check.json` と実行記録の `shared_assets_unchanged=false`、結果直下の `integrity-failure.json` に残して停止する。
+そのキットと後続の計測は使わず、結果を返してキットを作り直す。自動修復やコピーでの再実行はしない。
+新しいモデルなどが生成される場合は、ディレクトリは共有していないためその実行の data 内だけに作られる。
+
+A のエンジンキャッシュやログを次の B に引き継がない。runner は `%APPDATA%` へ書かず、通常の製品 GUI も起動しない。
+失敗時は止まり、ログと使い捨てデータを残す。利用者提示の内訳では、モデル約270 MB + pack約2.2 GB をキット内の一組で共有し、
+各実行にこの約2.5 GB の実体コピーを増やさない。エンジン約225 MB と runtime DLL・ログ・生成ファイルは
+各実行で別に必要になるため、その分の空き容量は確保する。実行数は `Models × Backends × Routes × Rounds × 2`。
+配置と実行後のハッシュ照合の時間は bench 内の速度計測に含まない。
+
+スクリプトの配置・照合だけを確かめるには `scripts/test-upscale-bench-data.ps1` を使う。
+workspace 内の小さい使い捨てファイルでハードリンク・実体コピー・不一致検出を検査し、bench や製品は起動しない。
 
 ## 結果を戻して読む
 
 結果は既定でキットの隣の `results-<UTC日時>`。`-ResultsPath` で新しいローカルフォルダを指定できる。
 既存フォルダ、キットと重なる場所、`%APPDATA%` 配下は拒否する。
 各実行に `bench.json`、`invocation.json`、`stdout.log`、`stderr.log`、親子のログを含む `data` を残し、
-全体に `configuration.json`、`runs.json`、前後の `environment-*.json`、元の manifest を置く。
+各実行の `shared-assets-check.json`、全体の `configuration.json`、`runs.json`、前後の `environment-*.json`、
+元の manifest も保存する。共有ファイルの不一致時は `integrity-failure.json` を残す。
 JSON には入力画像の SHA-256 と実際のコマンド引数も残す。
+
+**結果フォルダ全体を `\\tsclient` へ再帰コピーすると、ハードリンクが実体へ展開されて容量が再び増える。**
+受け渡しでは JSON・ログ・manifest を集めた軽いフォルダを作り、models / pack / engine / runtime DLL は送らない。
+元の結果と使い捨て data はサブ PC に残す。必要なエンジンなどは、その実行を指定して別途戻す。
 
 ```powershell
 $resultName = 'results-20261128-130000' # Replace with the actual result name.
-Copy-Item -LiteralPath (Join-Path C:\miv-bench-926 $resultName) `
+$resultRoot = Join-Path C:\miv-bench-926 $resultName
+$returnRoot = Join-Path C:\miv-bench-926 ($resultName + '-return')
+New-Item -ItemType Directory -Path $returnRoot -ErrorAction Stop | Out-Null
+Get-ChildItem -LiteralPath $resultRoot -File -Recurse | Where-Object {
+    $relative = $_.FullName.Substring($resultRoot.Length + 1)
+    $relative -notmatch '\\data\\(models|tensorrt|tensorrt-engines)\\' -and
+        ($_.Extension -in @('.json', '.jsonl', '.log', '.sha256') -or $relative -match '\\data\\logs\\')
+} | ForEach-Object {
+    $dest = Join-Path $returnRoot $_.FullName.Substring($resultRoot.Length + 1)
+    New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
+    Copy-Item -LiteralPath $_.FullName -Destination $dest
+}
+Copy-Item -LiteralPath $returnRoot `
     -Destination '\\tsclient\C\miv-bench-926' -Recurse
 ```
 
-結果フォルダ全体を返し、観測者を「サブ PC 担当」「サブ PC2 担当」と明記する。
+この受け渡し用フォルダを返し、観測者を「サブ PC 担当」「サブ PC2 担当」と明記する。
 比較担当は次を確認する。
 
 1. 親と worker の実データパスが当該実行の `data` と一致し、TensorRT の場合は worker の隔離確認が成功していること。
+   `shared_assets_unchanged=true` で、`integrity-failure.json` がないことも確認する。
 2. 寸法とアルファを含む出力ハッシュが A/B で一致すること。各回のハッシュの揺れも確認する。
    段 1 の正当性の判定は CPU の完全一致テストを正とし、GPU ハッシュは実機の補助証拠とする。
 3. 実際の route とフォールバックの有無、準備・warmup の扱い、`MIV_TRT_BENCH_LOOP`、スレッド数が揃っていること。

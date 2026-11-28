@@ -356,6 +356,9 @@ API (`TrtWorkerPool::infer_impl` が新しい `Vec` を返す `trt_worker_pool.r
   待たずに返す。最大 4 本なので、blender が 1 本持つ間は返却先に空きがある。空きの raw がなくなった推論スレッドは
   返却の `recv` を待つ。blender のエラー終了は送信側を閉じ、この待ちも解除する。producer は送信を閉じて join し、
   元の blender エラーの内容を返す。キャンセルも同じ終了経路で queued タイルを drain / join して `Cancelled` を返す。
+- **完了直前のキャンセル境界の変更**: 段 0 のタイル先頭での確認に加え、最終タイルの progress 通知後と
+  blender の join 後にも確認する。最後の progress 通知時や blender の終了待ち中に cancel が立った場合も、
+  完成画像を返さず `Cancelled` を返す。呼び出し側が取り消した request の完成結果を採用しない扱いに揃える。
 - TRT から DirectML への一方向の fallback 時は raw pool を `Retired` にし、空きと返却待ちの raw を破棄する。
   既に blender へ送った raw は処理後の返却失敗で破棄する。これにより不要になった raw の cache を DML の出力キューと
   重ねて保持しない。request の終了時には残った raw と返却チャネルも明示的に破棄する。
@@ -484,8 +487,11 @@ yosh のファイル一覧だけを読み、CUDA / C++ の実装は開いてい�
 
 ### 6.1 状態の組み合わせを減らす
 
-- **段 1 は request をまたぐ状態を作らない**。経路の決定 (1 枚に 1 つの route lease)、キャンセルの確認位置、
-  worker 失敗時の DirectML への一方向のフォールバックは今のまま。増えるのは request の中だけで生きる受け取り
+- **段 1 は request をまたぐ状態を作らない**。経路の決定 (1 枚に 1 つの route lease) と、
+  worker 失敗時の DirectML への一方向のフォールバックは今のまま。キャンセルの確認はタイル先頭に加え、
+  最終 progress 通知後と blender の join 後にも行う。最終タイル後や終了待ち中の取り消しでも、完成画像ではなく
+  `Cancelled` を返す境界に変更した。呼び出し側の取り消しと整合させ、queued タイルの drain / join は維持する。
+  増えるのは request の中だけで生きる受け取り
   バッファのプールと、blender から推論スレッドへの戻り用のチャネル (§4 段 1 の 2 の所有の決まり)。
   持ち主は推論スレッド 1 つ、本数は 4 本の固定、終了時は送信側を閉じて blender を待つだけで、
   戻りの送信の失敗は捨てる、と決めて組み合わせを増やさない。
