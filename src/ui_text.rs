@@ -3146,6 +3146,7 @@ impl App {
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if append_undo_pending {
                     ui.disable();
                 }

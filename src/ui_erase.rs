@@ -2599,6 +2599,7 @@ impl App {
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.erase_input_blocked() { ui.disable(); }
                 #[cfg(test)]
                 ctx.data_mut(|data| data.insert_temp(egui::Id::new("mask_detect_erase_panel_enabled"), ui.is_enabled()));

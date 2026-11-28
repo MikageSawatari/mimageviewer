@@ -64,6 +64,7 @@ impl App {
                 .order(egui::Order::Foreground)
                 .fixed_pos(screen.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     let (rect, response) =
                         ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
                     let painter = ui.painter();
@@ -133,6 +134,22 @@ impl App {
                     // ドラッグハンドル（円 + 左右矢印）
                     let handle_center = egui::pos2(divider_x, img_rect.center().y);
                     let handle_r = 16.0;
+                    crate::cvd_sim::add_indicator_surface_obstacle(
+                        ctx,
+                        ui.layer_id(),
+                        egui::Rect::from_center_size(
+                            handle_center,
+                            egui::Vec2::splat(handle_r * 2.0 + 2.0),
+                        ),
+                    );
+                    crate::cvd_sim::add_indicator_surface_obstacle(
+                        ctx,
+                        ui.layer_id(),
+                        egui::Rect::from_min_max(
+                            egui::pos2(divider_x - 1.0, img_rect.top()),
+                            egui::pos2(divider_x + 1.0, img_rect.bottom()),
+                        ),
+                    );
                     painter.circle_filled(
                         handle_center,
                         handle_r,
@@ -209,27 +226,30 @@ impl App {
                         format_bytes_small(self.tq.b_bytes as u64),
                     );
                     let info_font = egui::FontId::proportional(14.0);
-                    painter.text(
+                    let info_rect = painter.text(
                         egui::pos2(rect.center().x - 24.0, info_base_y),
                         egui::Align2::RIGHT_CENTER,
                         a_info,
                         info_font.clone(),
                         egui::Color32::from_rgb(150, 200, 255),
                     );
-                    painter.text(
+                    crate::cvd_sim::add_indicator_surface_obstacle(ctx, ui.layer_id(), info_rect);
+                    let info_rect = painter.text(
                         egui::pos2(rect.center().x + 24.0, info_base_y),
                         egui::Align2::LEFT_CENTER,
                         b_info,
                         info_font.clone(),
                         egui::Color32::from_rgb(255, 220, 150),
                     );
-                    painter.text(
+                    crate::cvd_sim::add_indicator_surface_obstacle(ctx, ui.layer_id(), info_rect);
+                    let info_rect = painter.text(
                         egui::pos2(rect.center().x, info_base_y + 24.0),
                         egui::Align2::CENTER_CENTER,
                         "ドラッグで境界線を移動  /  クリック または ESC で戻る",
                         egui::FontId::proportional(12.0),
                         egui::Color32::from_gray(180),
                     );
+                    crate::cvd_sim::add_indicator_surface_obstacle(ctx, ui.layer_id(), info_rect);
 
                     response
                 });
@@ -261,6 +281,107 @@ impl App {
             if clicked || self.dialog_escape_pressed(ctx) {
                 self.tq.fullscreen = false;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cvd_surface_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Probe {
+        layout: Option<crate::cvd_sim::IndicatorLayout>,
+        indicator: Option<egui::Rect>,
+        label_rows: Vec<usize>,
+    }
+    struct ProbePlugin(Arc<Mutex<Probe>>);
+    impl egui::plugin::Plugin for ProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_thumb_quality_surface_probe"
+        }
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let mut layout = crate::cvd_sim::current_indicator_layout(ui.ctx());
+            crate::cvd_sim::collect_floating_indicator_obstacles(ui.ctx(), &mut layout);
+            let mut probe = self.0.lock().unwrap();
+            probe.layout = Some(layout);
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+            let layer =
+                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+            probe.label_rows = ui.ctx().graphics(|graphics| {
+                graphics
+                    .get(layer)
+                    .map(|list| {
+                        list.all_entries()
+                            .filter_map(|shape| {
+                                if let egui::Shape::Text(text) = &shape.shape {
+                                    Some(text.galley.rows.len())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    #[test]
+    fn cvd_thumb_quality_surface_keeps_controls_across_the_later_real_grid_publication() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut app = crate::app::setup_app_for_test();
+        app.tq.fullscreen = true;
+        app.tq.a_texture = Some(ctx.load_texture(
+            "cvd-tq-surface",
+            egui::ColorImage::filled([4, 2], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        ));
+        app.cvd_sim.enabled = true;
+        app.sync_cvd_sim_display(&ctx);
+        let sample = Arc::new(Mutex::new(Probe::default()));
+        ctx.add_plugin(ProbePlugin(Arc::clone(&sample)));
+        let mut control_rects = Vec::new();
+        for _ in 0..4 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    ..Default::default()
+                },
+                |root_ui| {
+                    // Preserve the product order: settings overlays precede render_grid.
+                    app.show_thumb_quality_fullscreen_overlay(&ctx);
+                    let mut after_owner = crate::cvd_sim::current_indicator_layout(&ctx);
+                    crate::cvd_sim::collect_floating_indicator_obstacles(&ctx, &mut after_owner);
+                    control_rects = after_owner.obstacles;
+                    let _ = app.render_grid(root_ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(
+            control_rects.len(),
+            5,
+            "handle, divider and the three actual information lines"
+        );
+        let sample = sample.lock().unwrap();
+        let layout = sample.layout.as_ref().unwrap();
+        for rect in &control_rects {
+            assert!(
+                layout.obstacles.contains(rect),
+                "the grid must preserve the surface owner's control geometry: {rect:?}"
+            );
+        }
+        let indicator = sample
+            .indicator
+            .expect("the full preview surface must keep a visible label");
+        assert_eq!(sample.label_rows, vec![1]);
+        for rect in control_rects {
+            assert!(!indicator.intersects(rect));
         }
     }
 }

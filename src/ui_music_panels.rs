@@ -1681,12 +1681,12 @@ impl App {
 
         // ── 左端ホバー一覧パネル本体 ──
         if show_panel {
-            crate::cvd_sim::exclude_indicator_left_panel(ctx, panel_rect);
             let opts = music_jump_panel_options(has_chapters);
-            egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
+            let left_panel = egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(panel_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.set_min_size(panel_rect.size());
                     // ScrollArea スクロールバー等の ambient テーマ依存要素を、動画 overlay
                     // (既定ダーク ctx) と揃えてダーク描画する。メイン ctx が Light テーマでも
@@ -1757,6 +1757,7 @@ impl App {
                         close_left_requested = close_response.clicked();
                     }
                 });
+            crate::cvd_sim::exclude_indicator_left_panel(ctx, left_panel.response.rect);
         }
         if close_left_requested {
             self.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
@@ -1774,6 +1775,7 @@ impl App {
                 .order(egui::Order::Middle)
                 .fixed_pos(full_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.painter().rect_filled(
                         full_rect,
                         0.0,

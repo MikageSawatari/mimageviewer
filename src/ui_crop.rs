@@ -493,6 +493,7 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(panel_pos)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.book_structural_op.is_some() {
                     ui.disable();
                 }

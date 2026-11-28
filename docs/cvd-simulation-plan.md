@@ -941,10 +941,10 @@ cargo check 成功、関連602/602・egui-ime 32/32・egui-winit 85/85・UI snap
 | 360度パノラマ | 下中央の高画質状態 pill (切替ボタン・編集の注意を含む) と、上中央の確認 banner の描画矩形を障害物に追加。banner も低い画面では退避先と交差し得る |
 | 平面ビュー / 比較 / 連結読み / 見開き | 画像の変換・比較線・ページ枠は観察対象の canvas 内容なので、その全面を障害物にはしない。操作用の既存 panel・navigator・比較pinは各描画 owner の登録を使う |
 | 音楽 / navigator / AI状態 / 読み込み | 前回の左右 panel 幅除外、下 HUD・各 navigator・状態表示の実矩形登録で包含。canvas の波形・画像自体への追加登録は不要 |
-| 上バー・右上toast | 元の指示書の上側 chrome 除外方針を維持。左右 panel や下側の操作用枠には転用しない |
+| 上バー・右上toast | 上側 chrome の個別 owner 登録は省略する。Area として描く部品は後述の一括規則で扱う |
 
-一般の移動可能な dialog は、モード専用の固定左右 panel と区別する。この表の「登録不要」は
-任意の dialog が隅表示と重ならないという保証を意味しない。detached の述語・viewport の振り分けは変更しない。
+一般の移動可能な dialog はモード専用の固定左右 panel と区別し、既定の Middle も含め後述の一括規則で避ける。
+この表の「登録不要」は個別 owner 登録の省略を意味する。detached の述語・viewport の振り分けは変更しない。
 
 native の Area / painter の棚卸し:
 
@@ -1000,9 +1000,11 @@ UI snapshot 278/278成功、cargo fmt 済みとの報告を受けた。これら
 個々の登録だけでは漏れ続けるため、`cvd_sim::collect_floating_indicator_obstacles` に一括の規則を置く。
 egui の end-pass plugin と native の `run_ui` 末尾が、隅表示を描く直前に同じ関数を呼ぶ。
 
-- 現在の viewport の Area 一覧から `Foreground` / `Tooltip` の実矩形を取得する。
-  `miv_cvd_sim_indicator` 自身、viewport との交差面積が viewport 面積の半分以上の Area は除外する。
-  `Background` / `Middle` は対象外で、固定の面・panel は引き続き描画 owner が登録する。
+- 現在の viewport の Area 一覧から `Middle` / `Foreground` / `Tooltip` の実矩形を取得する。
+  除外は `Background`、`miv_cvd_sim_indicator` 自身、その pass に owner が `mark_indicator_surface(ctx, layer_id)`
+  で明示した固定面だけ。面積の閾値は使わない。大きな操作 Window / popup も障害物とし、上に避けられなければ描かない。
+  名乗りは viewport ID ごとの一時データに pass 番号と layer の集合を持ち、現在の pass と一致する場合だけ使う。
+  配置の publish とは独立しているため、同 pass の別の描画 owner が free を更新しても名乗りは失われない。
 - `Memory::areas().visible_layer_ids()` は前 pass と今 pass の和集合なので、それだけでは採用しない。
   同じ viewport の `Context::graphics` の当該 layer に、この pass に描いた可視の shape があることも確認する。
   `Shape::visual_bounding_rect` に `transform_after_tessellation` を適用して clip と交差し、layer の global 変換も適用する。
@@ -1016,21 +1018,21 @@ egui の end-pass plugin と native の `run_ui` 末尾が、隅表示を描く�
 
 | 既存の owner 登録・部品 | 一括の規則で覆われるか |
 | --- | --- |
-| Foreground の独立編集 panel、3D写真 panel、VST3、popup/menu/combo、toast、dialog、ring の Area | この pass に描かれ、画面半分未満なら覆われる。owner 登録も保持する (二重登録は問題ない) |
+| Middle / Foreground / Tooltip の操作 Window、3D写真 panel、VST3、popup/menu/combo、toast、dialog、ring の Area | この pass に描かれ、固定面として名乗っていなければ大きさによらず覆われる。owner 登録も保持する (二重登録は問題ない) |
 | 音楽の速度 popup・音声 menu、native の補正 ComboBox・タグ menu | 同じ条件で覆われる。音楽の2つも実矩形の owner 登録を持たせる |
 | Tooltip の汎用hover tooltip | 同じ条件で新たに覆われる。表示自身は ID で除外 |
-| 分析/通常panel等の直接 painter 描画、Middle の perf、canvas上の状態pill等 | 浮動 Area ではないため、一括規則では覆われない。既存 owner 登録を使う |
-| 大きな全面 overlay・背景 Area | 半分以上の面積条件で一括対象外。必要な前面 panel・文字は既存 owner が実占有矩形を登録する |
-| タイルの固定ヘッダー | Middle へ分類し、既存のヘッダー内専用 free を使う。Background grid より上、Foreground popup より下を維持 |
+| 分析/通常panel等の直接 painter 描画、canvas上の状態pill等 | Area ではないため、一括規則では覆われない。既存 owner 登録を使う。Middle の perf Area 自体は一括対象 |
+| 全面 overlay・背景 Area | 面積では分類せず、owner が固定面と名乗る場合だけ一括対象外。前面の操作 panel・文字は除外せず扱う |
+| タイルの固定ヘッダー | Middle かつ明示の固定面。既存のヘッダー内専用 free を使い、Background grid より上、Foreground popup より下を維持 |
 
 タイルのヘッダー全体は従来 Foreground だったため、そのまま一括収集するとヘッダー内の予約済み表示場所も
-障害物に含まれて消えてしまう。固定 chrome の Area を Middle へ分類し直した。grid は従来から Background なので、
+障害物に含まれて消えてしまう。固定 chrome の Area を Middle へ分類し直し、現在は固定面の名乗りで除外する。grid は従来から Background なので、
 grid のクリックで `move_to_top` されてもヘッダーより上がらず、タイル時は perf を描かない。
 個別 ID の例外追加や、Area の面積を広げて除外条件へ逃がす方式は採らない。
 
 追加・強化した回帰コード (今回未実行):
 
-- `cvd_floating_areas_include_current_popups_and_exclude_surfaces_and_indicator`
+- `cvd_floating_areas_include_all_ui_orders_and_exclude_named_surfaces_and_indicator`
 - `cvd_floating_areas_ignore_closed_popup_and_invisible_sizing_pass`
 - `cvd_floating_areas_are_scoped_to_the_current_viewport`
 - `cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap`:
@@ -1043,6 +1045,57 @@ grid のクリックで `move_to_top` されてもヘッダーより上がらず
 
 build/test/check/clippy・製品起動・PNG生成・commit/branch 操作は行わず、型検査と回帰実行は設計担当へ引き継ぐ。
 今回の軽量確認は、許可された引数なしの root `cargo fmt` が終了コード0、`git diff --check` が成功。
+範囲外の整形差分は無い。
+
+#### 固定面を明示する規則への変更
+
+実装担当の内部確認。今回の変更前について、設計担当から `3da14f270` の cargo check 成功、
+関連1307/1307・UI snapshot 278/278成功との報告を受けた。以下の変更後の検証結果とは区別する。
+旧規則は Middle の通常 Window と画面半分以上の操作 popup を見落とすため、上記の一括規則を
+明示の固定面登録へ変更した。既定 Order の Window も大きな ComboBox も、面積によらず回避する。
+
+`mark_indicator_surface` の名乗りは viewport ID と pass 番号に閉じる。次 pass に同じ layer が
+描かれても、再び名乗らなければ通常の障害物に戻る。名乗りは画像や設定の永続データには保存しない。
+固定面に直接描く操作部品は `add_indicator_surface_obstacle(ctx, layer_id, rect)` で同じ宣言 owner に束ねる。
+これも同 pass だけ有効で、背後の画面が後から配置を publish しても、その固定面の実操作矩形は収集時に合流する。
+一般の `add_indicator_obstacle` や画面の置換規則は変更しない。
+
+| 画面・Area / layer | 名乗りと理由 |
+| --- | --- |
+| 一覧 CentralPanel、selection_info | Background のため名乗り不要。保存中の管理再開・チェック解除・進捗・列挙・エラー・移動待ちの前面 Area は操作/状態 UI なので名乗らない |
+| 通常の全画面・別ウィンドウの canvas、音楽の背面、ページ一覧 | 通常の描画 owner が Background を使うため追加の名乗り不要。共通の既存 free / seek / navigator 等を維持 |
+| 表示トリム・crop・分割投稿・ローカル調整一覧・消しゴム・隠蔽加工・注釈一覧の固定左 Area、音楽 jump Area | 実矩形で free の左端を除外する固定面として名乗る。幅ぎりぎりでは候補が panel 右端に接し、一括 obstacle の6pt拡張だけが空き側に侵入して表示を上へ押すため。操作 popup は別 Area のまま収集する |
+| 右側の tool/detail/depth Area | free の右端からさらに右余白10ptがあるため、障害物の6pt拡張と交わらない。名乗らず操作 panel として収集してよい |
+| 音楽 music_modal_backdrop | 暗幕の固定面として名乗る。手前の章/ブックマーク編集・一括登録 dialog は名乗らず収集する |
+| content_restore_backdrop | 暗幕の固定面として名乗る。手前の編集内容復元 Window は操作 UI として収集する |
+| tq_fs_overlay | A/B比較の全面 canvas として名乗る。境界線・drag handle・情報の実矩形は同 surface の障害物に束ねる。実描画順は overlay → render_grid → plugin のため、grid の publish を跨いで保持する必要がある |
+| native tile header / grid、navigation preview 背景 | 表示場所の owner が持つ固定面として名乗る。header 内の予約済み free と grid Background < header Middle < popup Foreground の順序を維持 |
+| native 左 panel (Jump / Transcript / Adjustment 共通) | free の左端を供給する固定面として名乗る。短縮表示幅+10ptの境界で6pt拡張が侵入する点は静止画の左 Area と同じ。右 metadata panel は10ptの右余白で離れるため名乗らない |
+| native normalize shield / touch-help 背景 layer | 入力遮蔽面・暗幕として名乗る。touch-help は現在は直接 painter layer であり Area の候補ではないが、固定面の owner に分類を明記する。中央の progress Area と案内文字は既存の操作/状態障害物を維持 |
+| Window、popup/menu/combo、VST3、ring、perf、status、checkmark、callout、touch handle、上下 HUD・strip | 名乗らない。大きさや Middle/Foreground/Tooltip の違いで除外しない。canvas 上の直接 painter 描画は引き続き owner が実矩形を渡す |
+
+境界幅の名乗りは、左右の操作内容を省略するためではなく、free から既に除外済みの固定面を二重に拡張しないためのもの。
+別 Area に出る menu / ComboBox を一緒に除外する ID 規則は作らない。
+
+今回の追加・更新回帰 (実装担当では未実行):
+
+- `cvd_indicator_default_order_window_at_bottom_right_is_avoided_by_plugin`: 右下の実 `egui::Window` の既定 Middle と旧隅位置の交差を確認し、plugin が上へ避けて表示することを検査。
+- `cvd_indicator_surface_declaration_expires_at_the_next_pass`: 同じ実 Area を次 pass に名乗らず描くと障害物に戻ることを検査。
+- `cvd_floating_areas_include_all_ui_orders_and_exclude_named_surfaces_and_indicator`: 旧半分以上除外の検査を更新し、Middle と半画面の Foreground は収集、明示固定面・Background・表示自身だけ除外する。
+- `cvd_floating_areas_are_scoped_to_the_current_viewport`: 同じ layer ID・同じ pass 番号でも、親の名乗りが子 viewport に漏れない場合を追加。
+- `cvd_actual_render_grid_keeps_indicator_visible_over_background_panels`: 空/80件・Thumbnail/Details・倍率1.0/1.5で、実 `render_grid` から plugin まで通して表示ありと実文字1行を検査。
+- `cvd_indicator_avoids_real_creative_lut_popup_larger_than_half_the_viewport`: 製品と同じ Creative LUT ComboBox owner を60件の長名で実際に開き、半 viewport 以上の実 popup・旧隅位置の交差・現在の非交差または非描画を検査。
+- `cvd_indicator_real_left_panels_keep_the_compact_width_boundary_at_the_bottom`: 実全画面入口の trim/erase/conceal で短縮幅ぎりぎりの左境界でも表示が下端に残ることを検査。
+- `cvd_thumb_quality_surface_keeps_controls_across_the_later_real_grid_publication`: 実 TQ 比較 → 実 grid → plugin の順で、5つの操作/情報矩形が残り表示も描かれることを検査。
+- `native_cvd_short_indicator_remains_visible_at_left_panel_width_boundary`: native の実左 panel の右に短縮幅+10ptを確保した実 overlay で、短縮1行と表示ありを検査。浮動 Area として戻すと配置不能になる境界も固定する。
+- 既存の全画面/別窓・音楽の回帰は、十分な1093pt・1.0倍の通常状態で表示ありを明示。音楽の暗幕と手前editorの分類も検査する。
+  ページ一覧は既存の640pt回帰が表示ありと実文字1行を検査している。
+- `native_cvd_real_overlay_registers_auxiliary_painted_obstacles` は navigation preview の背景除外・normalize shield 除外と表示ありを追加。
+  `native_cvd_tile_header_reservation_clears_controls_and_text` は同じ Middle の未宣言 Area が収集され、実 header だけ名乗りで除外されることを検査する。
+
+build/test/check/clippy・製品起動・PNG生成・commit/branch 操作は行っていない。
+今回の型検査と追加回帰の実行、実寸・実文字の確認は設計担当へ引き継ぐ。
+軽量確認は引数なしの root `cargo fmt` が終了コード0、`git diff --check` が成功。
 範囲外の整形差分は無い。
 
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)

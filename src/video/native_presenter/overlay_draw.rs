@@ -531,6 +531,9 @@ pub(super) fn draw_native_video_left_panel(
         .order(egui::Order::Foreground)
         .fixed_pos(panel_rect.min)
         .show(ctx, |ui| {
+            // This fixed panel supplies free.min.x to the overlay's layout. Do
+            // not expand it back into that free region as a floating obstacle.
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             ui.set_min_size(panel_rect.size());
             if let Some(out) = painted_rect_out {
                 *out = Some(panel_rect);
@@ -1736,6 +1739,9 @@ fn paint_native_video_touch_first_run_help(
     full_rect: egui::Rect,
     show_scaling_hint: bool,
 ) {
+    // The dim and tap-zone diagram are the surface; its text registers precise
+    // obstacles below, rather than excluding the entire viewport.
+    crate::cvd_sim::mark_indicator_surface(painter.ctx(), painter.layer_id());
     let layout = native_video_touch_first_run_help_layout(full_rect);
     painter.rect_filled(
         layout.full_rect,
@@ -4386,6 +4392,7 @@ pub(super) fn draw_native_normalize_progress(
             .fixed_pos(shield.min)
             .movable(false)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 ui.set_min_size(shield.size());
                 ui.interact(
                     shield,
@@ -5456,6 +5463,7 @@ pub(super) fn draw_native_top_bar_tile(
         .order(egui::Order::Middle)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(
@@ -5654,6 +5662,7 @@ pub(super) fn draw_native_navigation_preview(
         .order(egui::Order::Background)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let full_rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(overlay_width_points, overlay_height_points),
@@ -6936,6 +6945,7 @@ pub(super) fn draw_native_tile_overlay(
         .order(egui::Order::Background)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let full_rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(overlay_width_points, overlay_height_points),
@@ -9239,6 +9249,10 @@ pub(crate) mod tests {
                         .order(egui::Order::Foreground)
                         .fixed_pos(egui::pos2(24.0, 80.0))
                         .show(ctx, |ui| { ui.label("popup"); });
+                    let window = egui::Area::new(egui::Id::unique("native_cvd_tile_test_window"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(egui::pos2(24.0, 130.0))
+                        .show(ctx, |ui| { ui.label("window"); });
                     let mut placement = crate::cvd_sim::IndicatorLayout {
                         free,
                         obstacles: Vec::new(),
@@ -9246,8 +9260,10 @@ pub(crate) mod tests {
                     crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut placement);
                     if frame >= 2 {
                         assert!(placement.obstacles.contains(&popup.response.rect));
+                        assert!(placement.obstacles.contains(&window.response.rect),
+                            "Middle UI without a surface declaration remains an obstacle");
                         assert!(!placement.obstacles.contains(&top.painted_rect.unwrap()),
-                            "fixed tile chrome is owned by its reserved layout, not floating collection");
+                            "the real header owner declares its surface instead of excluding all Middle UI");
                     }
                     indicator = crate::cvd_sim::paint_indicator_label(
                         ctx,

@@ -10298,6 +10298,63 @@ mod cvd_tests {
     }
 
     #[test]
+    fn native_cvd_short_indicator_remains_visible_at_left_panel_width_boundary() {
+        let mut overlay = overlay();
+        overlay.resize_dimensions(640, 614);
+        overlay.video_duration_secs = 100.0;
+        overlay.bottom_lock = BottomBarLock::BarOnly;
+        overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
+        overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+        overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        let snapshot = snapshot();
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        let output = settled_native_cvd_frame(&mut overlay);
+        crate::egui_output::discard_headless_output(output.full_output);
+        let short = crate::cvd_sim::short_label(&snapshot.label);
+        let short_size = crate::cvd_sim::indicator_label_size(&overlay.egui_ctx, &short);
+        // Integer native pixels leave less than one point between the label's
+        // candidate left edge and the panel edge, inside the floating six-point gap.
+        let width = (native_jump_panel_width() + short_size.x + 10.0).ceil() as u32;
+        overlay.resize_dimensions(width, 614);
+        let observed = observe_native_cvd_layout(&overlay);
+        let output = settled_native_cvd_frame(&mut overlay);
+        let indicator = assert_single_line_indicator(&overlay, &output.full_output, &snapshot);
+        assert!(
+            output
+                .full_output
+                .shapes
+                .iter()
+                .any(|shape| contains_label(&shape.shape, &short)),
+            "the narrow real overlay paints the short label instead of hiding it"
+        );
+        let panel = output
+            .draw_facts
+            .left_rect
+            .expect("the real left jump panel is drawn");
+        let (layout, painted) = observed.lock().unwrap().clone().unwrap();
+        assert_eq!(painted, Some(indicator));
+        assert_eq!(layout.free.left(), panel.right());
+        assert!(
+            !layout.obstacles.contains(&panel),
+            "the free-space owner is a fixed surface"
+        );
+        let candidate = crate::cvd_sim::indicator_rect(layout.free, &layout.obstacles, short_size)
+            .expect("the fixed left surface leaves room for the short indicator");
+        assert!(candidate.left() >= panel.right());
+        assert!(candidate.left() - panel.right() < 1.01);
+        assert!(indicator.left() + 0.01 >= panel.right());
+        assert!(!indicator.intersect(panel).is_positive());
+        let mut incorrectly_floating = layout.obstacles.clone();
+        incorrectly_floating.push(panel);
+        assert!(
+            crate::cvd_sim::indicator_rect(layout.free, &incorrectly_floating, short_size)
+                .is_none(),
+            "classifying the fixed panel as floating would wrongly hide this label"
+        );
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+
+    #[test]
     fn native_cvd_indicator_clears_long_now_playing_banner_in_real_overlay() {
         for scale in [1.0, 1.5] {
             for kind in [
@@ -10397,6 +10454,7 @@ mod cvd_tests {
             "touch_handles",
             "normalize",
             "touch_help",
+            "navigation_preview",
         ] {
             let mut overlay = overlay();
             overlay.resize_dimensions(640, if route == "status" { 260 } else { 614 });
@@ -10419,6 +10477,13 @@ mod cvd_tests {
                     ));
                 }
                 "touch_handles" => overlay.native_touch.toggle_chrome(),
+                "navigation_preview" => {
+                    overlay.set_navigation_preview(Some(NativeOverlayNavigationPreview {
+                        file_name: "preparing-video.mp4".to_owned(),
+                        subtitle: "次の動画を準備中".to_owned(),
+                        thumbnail: None,
+                    }))
+                }
                 "normalize" => {
                     overlay.bottom_lock = BottomBarLock::BarOnly;
                     overlay.set_normalize_state(
@@ -10468,6 +10533,7 @@ mod cvd_tests {
                     "native_right_touch_panel_handle",
                 ],
                 "normalize" => &["native_video_normalize_progress"],
+                "navigation_preview" => &["native_video_navigation_preview_top_bar"],
                 _ => &[],
             };
             let mut obstacles: Vec<_> = area_names
@@ -10481,6 +10547,33 @@ mod cvd_tests {
                 .collect();
             if route == "checkmark" {
                 obstacles.push(native_checkmark_rect(640.0, 28.0));
+            }
+            if route == "navigation_preview" {
+                assert!(output.draw_facts.preview);
+                let background = overlay
+                    .egui_ctx
+                    .memory(|memory| {
+                        memory.area_rect(egui::Id::unique("native_video_navigation_preview"))
+                    })
+                    .expect("the real navigation image surface is drawn");
+                assert!(!layout.obstacles.contains(&background));
+            }
+            if route == "normalize" {
+                let mut shields = 0;
+                for index in 0usize.. {
+                    let rect = overlay.egui_ctx.memory(|memory| {
+                        memory.area_rect(egui::Id::unique(("native_video_normalize_shield", index)))
+                    });
+                    let Some(rect) = rect else {
+                        break;
+                    };
+                    shields += 1;
+                    assert!(
+                        !layout.obstacles.contains(&rect),
+                        "modal input shields are surfaces, while the progress panel remains an obstacle"
+                    );
+                }
+                assert!(shields > 0, "the real scan draws modal input shields");
             }
             if route == "touch_help" {
                 fn find_text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {

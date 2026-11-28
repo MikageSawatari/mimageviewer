@@ -140,6 +140,7 @@ pub fn render_content_restore_modal(
         .sense(egui::Sense::CLICK | egui::Sense::DRAG)
         .interactable(true)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             ui.set_min_size(screen.size());
             ui.painter()
                 .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(100));

@@ -4,6 +4,7 @@ struct CvdIndicatorFrameProbe {
     layout: Option<crate::cvd_sim::IndicatorLayout>,
     indicator: Option<egui::Rect>,
     mode_panels: Vec<(&'static str, egui::Rect)>,
+    painted_label_rows: Vec<usize>,
 }
 
 struct CvdIndicatorProbePlugin(std::sync::Arc<std::sync::Mutex<CvdIndicatorFrameProbe>>);
@@ -17,6 +18,12 @@ impl egui::plugin::Plugin for CvdIndicatorProbePlugin {
         let mut probe = self.0.lock().unwrap();
         probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
         probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+        let indicator_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+        probe.painted_label_rows = ui.ctx().graphics(|graphics| {
+            graphics.get(indicator_layer).map(|list| list.all_entries().filter_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape { Some(text.galley.rows.len()) } else { None }
+            }).collect()).unwrap_or_default()
+        });
         probe.mode_panels = [
             "view_trim_panel", "export_crop_panel", "sns_split_panel",
             "local_adjust_panel", "local_adjust_tool_panel", "erase_tool_panel",
@@ -35,7 +42,7 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
     crate::key_input::clear_test_frame();
     for width in [640.0, 1093.0] {
         for scale in [1.0, 1.5] {
-            for mode in ["analysis", "trim", "crop", "sns", "local", "erase", "conceal", "text", "overflow"] {
+            for mode in ["normal", "analysis", "trim", "crop", "sns", "local", "erase", "conceal", "text", "overflow"] {
                 let ctx = egui::Context::default();
                 ctx.set_pixels_per_point(scale);
                 crate::ui_fonts::configure_fonts(&ctx);
@@ -56,6 +63,7 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
                 app.comic_presets_loaded = true;
                 app.comic_fonts.seed_for_test(None, Default::default());
                 let (left, right): (&[&str], &[&str]) = match mode {
+                    "normal" => (&[], &[]),
                     "analysis" => { app.analysis_mode = true; (&[], &[]) }
                     "trim" => { app.view_trim_mode = true; (&["view_trim_panel"], &[]) }
                     "crop" => { app.export_crop_mode = true; (&["export_crop_panel"], &[]) }
@@ -97,6 +105,12 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
                 }
                 let sample = sample.lock().unwrap();
                 let layout = sample.layout.as_ref().expect("screen entry published its layout");
+                if mode == "normal" {
+                    assert!(sample.indicator.is_some(), "a normal fullscreen surface keeps its label");
+                }
+                if width == 1093.0 && scale == 1.0 {
+                    assert!(sample.indicator.is_some(), "{mode}: the ordinary wide mode has room for a label");
+                }
                 if mode == "analysis" {
                     assert!(analysis_painted, "analysis screen must actually be drawn");
                     assert_eq!(layout.free.right(), analysis_image_rect(viewport).right());
@@ -127,6 +141,7 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
                 });
                 assert_eq!(sample.indicator.is_some(), fits, "mode={mode}, width={width}, scale={scale}");
                 if let Some(indicator) = sample.indicator {
+                    assert_eq!(sample.painted_label_rows, vec![1], "mode={mode}: the label is painted");
                     assert!(layout.free.contains_rect(indicator));
                     assert!(indicator.height() < 30.0, "single line: {indicator:?}");
                     for obstacle in &layout.obstacles {
@@ -135,6 +150,62 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cvd_indicator_real_left_panels_keep_the_compact_width_boundary_at_the_bottom() {
+    let _input = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    for mode in ["trim", "erase", "conceal"] {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.thumbnails = (0..app.items.len()).map(|_| ThumbnailState::Pending).collect();
+        app.image_metas = vec![Some((80, 120)); app.items.len()];
+        app.native_video_in_window_active = true;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.fs_info_panel.locked = false;
+        app.settings.fullscreen_page_number_overlay = false;
+        app.settings.fullscreen_top_bar_locked = false;
+        app.settings.still_seek_strip_visible = false;
+        app.settings.set_still_bottom_lock(crate::settings::BottomBarLock::None);
+        app.cvd_sim.enabled = true;
+        app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Deutan;
+        app.settings.cvd_sim_severity_percent = 50;
+        match mode {
+            "trim" => app.view_trim_mode = true,
+            "erase" => app.erase_mode = true,
+            "conceal" => app.conceal_mode = true,
+            _ => unreachable!(),
+        }
+        app.sync_cvd_sim_display(&ctx);
+        let sample = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+        ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&sample)));
+        let draw = |app: &mut App, width| {
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0))),
+                ..Default::default()
+            }, |root_ui| app.render_fullscreen_viewport(root_ui)).drop_without_applying_deltas();
+        };
+        for _ in 0..5 { draw(&mut app, 640.0); }
+        let panel_right = sample.lock().unwrap().layout.as_ref().unwrap().free.left();
+        let label = crate::cvd_sim::label(app.settings.cvd_sim_kind, 50);
+        let compact_size = crate::cvd_sim::indicator_label_size(&ctx, &crate::cvd_sim::short_label(&label));
+        // With only half a point to spare, an extra six-point expansion of the already
+        // excluded left surface would incorrectly lift the label above that panel.
+        let width = panel_right + compact_size.x + 10.5;
+        for _ in 0..5 { draw(&mut app, width); }
+        let sample = sample.lock().unwrap();
+        let free = sample.layout.as_ref().unwrap().free;
+        let indicator = sample.indicator.expect("the compact label fits beside the fixed left surface");
+        assert!((free.width() - compact_size.x - 10.5).abs() < 1.0, "{mode}: {free:?}");
+        assert!(indicator.left() >= free.left() && indicator.left() < free.left() + 6.0);
+        assert!((indicator.bottom() - (free.bottom() - 10.0)).abs() < 1.0,
+            "the excluded {mode} surface must not push the label upwards: {indicator:?} {free:?}");
+        assert_eq!(sample.painted_label_rows, vec![1]);
     }
 }
 
@@ -332,6 +403,9 @@ fn cvd_indicator_fullscreen_plugin_avoids_pill_seek_pin_and_visible_info_panel()
                     }
                     let probe = probe.lock().unwrap();
                     let layout = probe.layout.as_ref().unwrap();
+                    if width == 1093.0 && scale == 1.0 {
+                        assert!(probe.indicator.is_some(), "the ordinary fullscreen/detached composition has room");
+                    }
                     assert!(layout.obstacles.contains(&expected_seek), "the entire seek panel is registered");
                     assert_eq!(has_pill, !right_panel);
                     assert!(layout.obstacles.len() >= if right_panel { 2 } else { 3 });
@@ -405,6 +479,9 @@ fn cvd_indicator_music_plugin_avoids_bottom_hud_and_visible_info_panel() {
                 }
                 let probe = probe.lock().unwrap();
                 let layout = probe.layout.as_ref().unwrap();
+                if width == 1093.0 && scale == 1.0 {
+                    assert!(probe.indicator.is_some(), "the ordinary music surface has room for a label");
+                }
                 assert!(layout.obstacles.contains(&hud));
                 if right_panel {
                     assert!(layout.free.right() < full.right());
@@ -412,6 +489,7 @@ fn cvd_indicator_music_plugin_avoids_bottom_hud_and_visible_info_panel() {
                     assert_eq!(layout.free, full);
                 }
                 if let Some(indicator) = probe.indicator {
+                    assert_eq!(probe.painted_label_rows, vec![1], "the music surface paints its label");
                     assert!(layout.free.contains_rect(indicator));
                     assert!(!indicator.intersects(hud));
                     assert!(indicator.height() < 30.0);
@@ -445,6 +523,7 @@ struct CvdMusicPopupFrame {
     button: egui::Rect,
     popup: Option<egui::Rect>,
     owner_layout: crate::cvd_sim::IndicatorLayout,
+    effective_layout: crate::cvd_sim::IndicatorLayout,
 }
 
 #[cfg(windows)]
@@ -477,12 +556,16 @@ fn cvd_music_popup_frame(
         let button = ctx.read_response(button_id).expect("the real HUD button is visible").rect;
         let popup = open.then(|| ctx.memory(|memory| memory.area_rect(popup_id))
             .expect("the opened music popup was actually drawn"));
+        let owner_layout = crate::cvd_sim::current_indicator_layout(ctx);
+        let mut effective_layout = owner_layout.clone();
+        crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut effective_layout);
         sample = Some(CvdMusicPopupFrame {
             button,
             popup,
             // Capture before the end-pass plugin: the popup owner must register its own rect,
             // independently of the fallback collection of other floating Areas.
-            owner_layout: crate::cvd_sim::current_indicator_layout(ctx),
+            owner_layout,
+            effective_layout,
         });
     }).drop_without_applying_deltas();
     sample.unwrap()
@@ -577,5 +660,21 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
         frame = draw(&mut app, vec![]);
         assert!(frame.popup.is_none());
         assert!(!frame.owner_layout.obstacles.contains(&popup));
+        if speed {
+            app.music_bookmark_title_edit = Some(crate::video::native_presenter::NativeBookmarkTitleEdit {
+                id: 1,
+                title: "Music bookmark title ".repeat(8),
+                request_focus: false,
+            });
+            for _ in 0..3 { frame = draw(&mut app, vec![]); }
+            let editor = ctx.memory(|memory| memory.area_rect(
+                egui::Id::unique("native_video_bookmark_title_editor"),
+            )).expect("the actual bookmark editor is drawn above the music backdrop");
+            assert!(frame.effective_layout.obstacles.contains(&editor), "the operating editor is collected");
+            let sample = probe.lock().unwrap();
+            let indicator = sample.indicator.expect("the music modal backdrop must not hide the label");
+            assert!(!indicator.intersects(editor));
+            assert_eq!(sample.painted_label_rows, vec![1]);
+        }
     }
 }

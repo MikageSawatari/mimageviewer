@@ -358,6 +358,73 @@ struct IndicatorPassLayout {
     layout: IndicatorLayout,
 }
 
+#[derive(Clone)]
+struct IndicatorPassSurfaces {
+    pass: u64,
+    surfaces: Vec<IndicatorSurface>,
+}
+
+#[derive(Clone)]
+struct IndicatorSurface {
+    layer: egui::LayerId,
+    obstacles: Vec<egui::Rect>,
+}
+
+fn indicator_surfaces_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("miv_cvd_sim_surfaces", ctx.viewport_id()))
+}
+
+/// A fixed surface/background owner opts out of floating-UI avoidance for this
+/// pass only. Never use this for an operating Window, popup, or menu.
+pub fn mark_indicator_surface(ctx: &egui::Context, layer: egui::LayerId) {
+    update_indicator_surface(ctx, layer, |_| {});
+}
+
+/// Real controls painted on a declared surface remain obstacles even if the
+/// underlying screen publishes a different layout later in this same pass.
+pub fn add_indicator_surface_obstacle(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) {
+    update_indicator_surface(ctx, layer, |surface| surface.obstacles.push(rect));
+}
+
+fn update_indicator_surface(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    write: impl FnOnce(&mut IndicatorSurface),
+) {
+    let id = indicator_surfaces_id(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let mut surfaces = data
+            .get_temp::<IndicatorPassSurfaces>(id)
+            .filter(|value| value.pass == pass)
+            .unwrap_or(IndicatorPassSurfaces {
+                pass,
+                surfaces: Vec::new(),
+            });
+        let index = surfaces
+            .surfaces
+            .iter()
+            .position(|surface| surface.layer == layer)
+            .unwrap_or_else(|| {
+                surfaces.surfaces.push(IndicatorSurface {
+                    layer,
+                    obstacles: Vec::new(),
+                });
+                surfaces.surfaces.len() - 1
+            });
+        write(&mut surfaces.surfaces[index]);
+        data.insert_temp(id, surfaces);
+    });
+}
+
+fn indicator_surfaces(ctx: &egui::Context) -> Vec<IndicatorSurface> {
+    let id = indicator_surfaces_id(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<IndicatorPassSurfaces>(id))
+        .filter(|value| value.pass == pass)
+        .map_or_else(Vec::new, |value| value.surfaces)
+}
+
 fn indicator_layout_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::new(("miv_cvd_sim_layout", ctx.viewport_id()))
 }
@@ -394,20 +461,31 @@ pub fn add_indicator_obstacle(ctx: &egui::Context, rect: egui::Rect) {
 /// GraphicLayers are viewport-local and drained at end_pass; a visible painted
 /// shape is therefore the current-pass witness, excluding closed popups and the
 /// invisible sizing pass (Painter emits Noop for invisible content).
+/// Only Background, the indicator itself, and explicitly marked surfaces are
+/// excluded; operating Windows and popups are obstacles regardless of size.
 pub fn collect_floating_indicator_obstacles(ctx: &egui::Context, layout: &mut IndicatorLayout) {
     let viewport = ctx.viewport_rect();
     if !viewport.is_finite() || !viewport.is_positive() {
         return;
     }
     let indicator_id = egui::Id::new("miv_cvd_sim_indicator");
+    let surfaces = indicator_surfaces(ctx);
+    layout.obstacles.extend(
+        surfaces
+            .iter()
+            .flat_map(|surface| surface.obstacles.iter().copied()),
+    );
     let mut candidates: Vec<_> = ctx.memory(|memory| {
         memory
             .areas()
             .visible_layer_ids()
             .into_iter()
             .filter(|layer| {
-                matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
-                    && layer.id != indicator_id
+                matches!(
+                    layer.order,
+                    egui::Order::Middle | egui::Order::Foreground | egui::Order::Tooltip
+                ) && layer.id != indicator_id
+                    && !surfaces.iter().any(|surface| surface.layer == *layer)
             })
             .filter_map(|layer| memory.area_rect(layer.id).map(|rect| (layer, rect)))
             .collect()
@@ -417,8 +495,7 @@ pub fn collect_floating_indicator_obstacles(ctx: &egui::Context, layout: &mut In
         let to_global = ctx.layer_transform_to_global(layer);
         let rect = to_global.map_or(local_rect, |transform| transform * local_rect);
         let coverage = rect.intersect(viewport);
-        if !rect.is_finite() || !coverage.is_positive() || coverage.area() >= viewport.area() * 0.5
-        {
+        if !rect.is_finite() || !coverage.is_positive() {
             continue;
         }
         let painted_this_pass = ctx.graphics(|graphics| {
@@ -602,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn cvd_floating_areas_include_current_popups_and_exclude_surfaces_and_indicator() {
+    fn cvd_floating_areas_include_all_ui_orders_and_exclude_named_surfaces_and_indicator() {
         let ctx = egui::Context::default();
         let mut collected = Vec::new();
         let mut foreground = egui::Rect::NOTHING;
@@ -652,6 +729,12 @@ mod tests {
                         ),
                     ] {
                         floating_test_area(&ctx, id, order, egui::Pos2::ZERO, size);
+                        if id == "full-overlay" {
+                            mark_indicator_surface(
+                                &ctx,
+                                egui::LayerId::new(order, egui::Id::new(id)),
+                            );
+                        }
                     }
                     let mut layout = IndicatorLayout {
                         free: bounds(),
@@ -663,9 +746,136 @@ mod tests {
             )
             .drop_without_applying_deltas();
         }
-        assert_eq!(collected.len(), 2);
+        // The half-screen Foreground popup and ordinary Middle Area now count;
+        // only the explicitly named full surface, Background and our own Area do not.
+        assert_eq!(collected.len(), 4);
         assert!(collected.contains(&foreground));
         assert!(collected.contains(&tooltip));
+    }
+
+    #[test]
+    fn cvd_indicator_default_order_window_at_bottom_right_is_avoided_by_plugin() {
+        #[derive(Clone)]
+        struct Probe(std::sync::Arc<std::sync::Mutex<Option<egui::Rect>>>);
+        impl egui::plugin::Plugin for Probe {
+            fn debug_name(&self) -> &'static str {
+                "cvd-default-window-probe"
+            }
+            fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+                *self.0.lock().unwrap() = painted_indicator_rect(ui.ctx());
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("miv_cvd_sim_state"),
+                (true, CvdSimKind::Deutan, 50_u8),
+            )
+        });
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+        ctx.add_plugin(Probe(std::sync::Arc::clone(&observed)));
+        let mut window = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds()),
+                    ..Default::default()
+                },
+                |_| {
+                    let response = egui::Window::new("operating window")
+                        .fixed_pos(egui::pos2(240.0, 190.0))
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(&ctx, |ui| {
+                            ui.set_min_size(egui::vec2(140.0, 70.0));
+                            let _ = ui.button("apply");
+                        })
+                        .unwrap()
+                        .response;
+                    assert_eq!(response.layer_id.order, egui::Order::Middle);
+                    window = response.rect;
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let old = indicator_rect(
+            bounds(),
+            &[],
+            indicator_label_size(&ctx, &label(CvdSimKind::Deutan, 50)),
+        )
+        .unwrap();
+        assert!(
+            old.intersects(window),
+            "the real default-order Window covers the former corner position"
+        );
+        let indicator = observed
+            .lock()
+            .unwrap()
+            .expect("the label fits above the real Window");
+        assert!(!indicator.intersects(window));
+    }
+
+    #[test]
+    fn cvd_indicator_surface_declaration_expires_at_the_next_pass() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("declared-surface"));
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds()),
+                    ..Default::default()
+                },
+                |_| {
+                    floating_test_area(
+                        &ctx,
+                        "declared-surface",
+                        layer.order,
+                        egui::Pos2::ZERO,
+                        bounds().size(),
+                    );
+                    mark_indicator_surface(&ctx, layer);
+                    let mut layout = IndicatorLayout {
+                        free: bounds(),
+                        obstacles: Vec::new(),
+                    };
+                    collect_floating_indicator_obstacles(&ctx, &mut layout);
+                    assert!(layout.obstacles.is_empty());
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds()),
+                ..Default::default()
+            },
+            |_| {
+                let rect = floating_test_area(
+                    &ctx,
+                    "declared-surface",
+                    layer.order,
+                    egui::Pos2::ZERO,
+                    bounds().size(),
+                );
+                let mut layout = IndicatorLayout {
+                    free: bounds(),
+                    obstacles: Vec::new(),
+                };
+                collect_floating_indicator_obstacles(&ctx, &mut layout);
+                assert_eq!(
+                    layout.obstacles,
+                    vec![rect],
+                    "last pass's declaration must not exempt this pass"
+                );
+                assert!(
+                    indicator_rect(layout.free, &layout.obstacles, egui::vec2(120.0, 24.0))
+                        .is_none()
+                );
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -757,6 +967,10 @@ mod tests {
                     egui::pos2(200.0, 200.0),
                     egui::vec2(80.0, 32.0),
                 );
+                mark_indicator_surface(
+                    &ctx,
+                    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("root-popup")),
+                );
             })
             .drop_without_applying_deltas();
         }
@@ -772,6 +986,29 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+        for frame in 0..2 {
+            ctx.run_ui(input(child), |_| {
+                let rect = floating_test_area(
+                    &ctx,
+                    "root-popup",
+                    egui::Order::Foreground,
+                    egui::pos2(200.0, 200.0),
+                    egui::vec2(80.0, 32.0),
+                );
+                let mut layout = IndicatorLayout {
+                    free: bounds(),
+                    obstacles: Vec::new(),
+                };
+                collect_floating_indicator_obstacles(&ctx, &mut layout);
+                if frame == 1 {
+                    assert!(
+                        layout.obstacles.contains(&rect),
+                        "the parent's same-id surface declaration does not exempt this viewport"
+                    );
+                }
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]
