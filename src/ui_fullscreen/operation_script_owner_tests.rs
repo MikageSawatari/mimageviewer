@@ -712,9 +712,10 @@ fn operation_script_owner_discard_conditions_do_not_run_or_retain_requests() {
                 _ => {}
             }
             let zoom = app.fs_zoom;
+            let destination = app.page_turn_destination();
             app.finish_fs_script_frame(
                 ctx,
-                app.page_turn_destination(),
+                destination,
                 &mut frame,
                 &mut FsKeyAction::default(),
                 &mut None,
@@ -942,9 +943,10 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
                     ordinal: 1,
                 });
                 let mut operation = original;
+                let destination = app.page_turn_destination();
                 app.finish_fs_script_frame(
                     ctx,
-                    app.page_turn_destination(),
+                    destination,
                     &mut frame,
                     &mut action,
                     &mut operation,
