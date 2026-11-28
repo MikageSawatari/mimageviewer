@@ -268,6 +268,16 @@ impl App {
                         ui.label("MIT — bloc97");
                         ui.end_row();
 
+                        // §1.931: Machado 2009 matrices taken from DaltonLens-Python,
+                        // Brettel 1997 tritan values from libDaltonLens.
+                        ui.label("DaltonLens-Python");
+                        ui.label("MIT — DaltonLens");
+                        ui.end_row();
+
+                        ui.label("libDaltonLens");
+                        ui.label("Unlicense (public domain)");
+                        ui.end_row();
+
                         ui.label("4x-NMKD-Siax-200k");
                         ui.label("WTFPL — Nmkd");
                         ui.end_row();
