@@ -155,6 +155,70 @@ fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
 
 #[cfg(windows)]
 #[test]
+fn cvd_indicator_real_viewer_fallback_window_is_a_surface_across_modes() {
+    let _input = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    for mode in ["normal", "analysis", "trim", "crop", "sns", "local", "erase", "conceal", "text", "overflow"] {
+        let ctx = egui::Context::default();
+        // Exercise egui's actual Window::from_viewport fallback rather than
+        // drawing the canvas directly on the Background root UI.
+        ctx.set_embed_viewports(true);
+        crate::ui_fonts::configure_fonts(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.thumbnails = (0..app.items.len()).map(|_| ThumbnailState::Pending).collect();
+        app.image_metas = vec![Some((80, 120)); app.items.len()];
+        app.native_video_in_window_active = false;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.fs_info_panel.locked = false;
+        app.settings.fullscreen_top_bar_locked = false;
+        app.settings.still_seek_strip_visible = false;
+        app.settings.set_still_bottom_lock(crate::settings::BottomBarLock::None);
+        app.comic_font_registry_loaded = true;
+        app.comic_presets_loaded = true;
+        app.comic_fonts.seed_for_test(None, Default::default());
+        match mode {
+            "normal" => {}
+            "analysis" => app.analysis_mode = true,
+            "trim" => app.view_trim_mode = true,
+            "crop" => app.export_crop_mode = true,
+            "sns" => app.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
+                crate::sns_split::SnsTarget::X, 2, [80, 120],
+            )),
+            "local" => app.local_adjust_mode = true,
+            "erase" => app.erase_mode = true,
+            "conceal" => app.conceal_mode = true,
+            "text" => app.text_mode = true,
+            "overflow" => app.fs_overflow_panel_state = FsOverflowPanelState::Root,
+            _ => unreachable!(),
+        }
+        app.cvd_sim.enabled = true;
+        app.sync_cvd_sim_display(&ctx);
+        let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+        ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&probe)));
+        for _ in 0..5 {
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0))),
+                ..Default::default()
+            }, |ui| app.render_fullscreen_viewport(ui)).drop_without_applying_deltas();
+        }
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(app.fullscreen_viewport_id()));
+        let surface = ctx.memory(|memory| memory.area_rect(layer.id)).expect("the actual viewport fallback Window was drawn");
+        assert!(ctx.memory(|memory| memory.areas().visible_layer_ids().contains(&layer)));
+        let probe = probe.lock().unwrap();
+        let layout = probe.layout.as_ref().unwrap();
+        assert!(!layout.obstacles.contains(&surface), "{mode}: the fixed canvas must not become a floating obstacle: {layout:?}");
+        let indicator = probe.indicator.unwrap_or_else(|| panic!("{mode}: the fallback canvas has room: {layout:?}"));
+        assert_eq!(probe.painted_label_rows, vec![1], "{mode}");
+        assert!(layout.free.contains_rect(indicator));
+        for obstacle in &layout.obstacles {
+            assert!(!indicator.intersects(*obstacle), "{mode}: {indicator:?} {obstacle:?}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn cvd_indicator_real_left_panels_keep_the_compact_width_boundary_at_the_bottom() {
     let _input = crate::key_input::lock_test_input();
     crate::key_input::clear_test_frame();
@@ -522,6 +586,7 @@ fn cvd_indicator_loading_label_registers_the_actual_painted_rectangle() {
 struct CvdMusicPopupFrame {
     button: egui::Rect,
     popup: Option<egui::Rect>,
+    viewport_surface: egui::Rect,
     owner_layout: crate::cvd_sim::IndicatorLayout,
     effective_layout: crate::cvd_sim::IndicatorLayout,
 }
@@ -542,6 +607,11 @@ fn cvd_music_popup_frame(
         ..Default::default()
     }, |root_ui| {
         app.render_fullscreen_viewport(root_ui);
+        let viewport_layer = egui::LayerId::new(egui::Order::Middle,
+            egui::Id::unique(app.fullscreen_viewport_id()));
+        let viewport_surface = ctx.memory(|memory| memory.area_rect(viewport_layer.id))
+            .expect("the actual music viewport fallback Window was drawn");
+        assert!(ctx.memory(|memory| memory.areas().visible_layer_ids().contains(&viewport_layer)));
         let backing: egui::Id = ctx.data(|data| {
             data.get_temp(egui::Id::unique("music_backing_drawn_ui_id"))
         }).expect("the actual music screen was drawn");
@@ -562,6 +632,7 @@ fn cvd_music_popup_frame(
         sample = Some(CvdMusicPopupFrame {
             button,
             popup,
+            viewport_surface,
             // Capture before the end-pass plugin: the popup owner must register its own rect,
             // independently of the fallback collection of other floating Areas.
             owner_layout,
@@ -624,6 +695,9 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
             frame = draw(&mut app, vec![]);
         }
         assert!(frame.popup.is_none());
+        assert!(!frame.effective_layout.obstacles.contains(&frame.viewport_surface),
+            "the closed-popup music canvas is a fixed surface");
+        assert!(probe.lock().unwrap().indicator.is_some(), "the ordinary music screen paints the label");
         let pos = frame.button.center();
         draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -636,7 +710,23 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
         }
         let popup = frame.popup.expect("a real button click opened the popup");
         assert!(frame.owner_layout.obstacles.contains(&popup), "the music popup owner registers its actual rect");
-        let indicator = probe.lock().unwrap().indicator.expect("the label fits above the popup");
+        assert!(!frame.effective_layout.obstacles.contains(&frame.viewport_surface),
+            "the opened-popup music canvas is a fixed surface");
+        let indicator = {
+            let probe = probe.lock().unwrap();
+            let plugin_layout = probe.layout.as_ref().unwrap();
+            assert_eq!(plugin_layout.free, frame.effective_layout.free);
+            // Owner registration plus bulk collection matches the plugin's result.
+            // Compare membership rather than length: the same popup may be registered twice.
+            assert!(frame.effective_layout.obstacles.iter().all(|rect| plugin_layout.obstacles.contains(rect)));
+            assert!(plugin_layout.obstacles.iter().all(|rect| frame.effective_layout.obstacles.contains(rect)));
+            probe.indicator.unwrap_or_else(|| {
+                panic!(
+                    "the label fits above the popup: speed={speed} width={width} popup={popup:?} owner={:?} plugin={:?}",
+                    frame.owner_layout, probe.layout
+                )
+            })
+        };
         assert!(!indicator.intersects(popup), "speed={speed}, width={width}: {indicator:?} {popup:?}");
         assert!(indicator.height() < 30.0);
         assert!(frame.owner_layout.free.contains_rect(indicator));
@@ -660,6 +750,9 @@ fn cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap(
         frame = draw(&mut app, vec![]);
         assert!(frame.popup.is_none());
         assert!(!frame.owner_layout.obstacles.contains(&popup));
+        assert!(!frame.effective_layout.obstacles.contains(&popup), "the closed popup is not bulk-collected");
+        assert!(!frame.effective_layout.obstacles.contains(&frame.viewport_surface));
+        assert!(probe.lock().unwrap().indicator.is_some(), "the music label remains after closing the popup");
         if speed {
             app.music_bookmark_title_edit = Some(crate::video::native_presenter::NativeBookmarkTitleEdit {
                 id: 1,

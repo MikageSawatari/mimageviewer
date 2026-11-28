@@ -25963,6 +25963,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(view.margin_color))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
                         activation_surface = full_rect;
                         if first_callback {
@@ -26347,6 +26348,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
                         if let Some(info) = parked_live_music_info.as_ref() {
                             self.draw_parked_live_music_window(
@@ -28248,6 +28250,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         paint_fullscreen_loading_placeholder(
                             ui,
                             ui.max_rect(),
@@ -28374,6 +28377,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         self.draw_fs_navigation_gap_surface(
                             ui,
                             ctx,
@@ -28710,6 +28714,7 @@ impl App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(canvas_color))
                 .show(vp_ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                     let full_rect = ui.max_rect();
                     crate::cvd_sim::publish_indicator_layout(
                         vp_ctx,
@@ -28866,6 +28871,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(canvas_color))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 self.draw_fs_navigation_gap_surface(ui, ctx, holdover.as_ref(), navigation_chrome);
             });
         self.show_sidecar_restore_dialog(ctx);
@@ -28957,6 +28963,7 @@ impl App {
                 self.settings.fullscreen_image_margin_color,
             )))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 if let Some(unit) = holdover.as_ref() {
                     let image_rect = ui.max_rect();
                     self.draw_fs_display_unit_holdover(ui, ctx, image_rect, unit);
@@ -29685,6 +29692,9 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(root_ui, |ui| {
+                        // CentralPanel inherits its host layer. egui's viewport fallback
+                        // is a Middle-order Window, but this owner is the fixed canvas.
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         if self.viewer_mutation_modal_active() { ui.disable(); }
                         let full_rect = ui.max_rect();
                         crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
@@ -34558,7 +34568,9 @@ impl App {
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::BLACK))
-                .show(ctx_ui, |_ui| {});
+                .show(ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
+                });
             self.show_sidecar_restore_dialog(ctx);
         });
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()

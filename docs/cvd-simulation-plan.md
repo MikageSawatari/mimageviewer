@@ -1063,7 +1063,8 @@ build/test/check/clippy・製品起動・PNG生成・commit/branch 操作は行�
 | 画面・Area / layer | 名乗りと理由 |
 | --- | --- |
 | 一覧 CentralPanel、selection_info | Background のため名乗り不要。保存中の管理再開・チェック解除・進捗・列挙・エラー・移動待ちの前面 Area は操作/状態 UI なので名乗らない |
-| 通常の全画面・別ウィンドウの canvas、音楽の背面、ページ一覧 | 通常の描画 owner が Background を使うため追加の名乗り不要。共通の既存 free / seek / navigator 等を維持 |
+| 通常の全画面・別ウィンドウの canvas、音楽の背面、ページ一覧 | CentralPanel は親の layer を継承する。native viewport の root は Background だが、egui の viewport 埋め込み fallback は `Window::from_viewport` の Middle。共通の canvas owner が実 `ui.layer_id()` で名乗る。モード分岐より前なので、通常画像・音声・動画の音声モード・分析・編集・3D写真・パノラマ・比較・連結読み・ページ一覧を同じ規則で覆う。既存 free / seek / navigator 等は維持 |
+| 非アクティブ別窓の固定 snapshot / parked-live 音楽、読込待ち、移動待ち holdover、backstop、viewport-enter 待ち、native 動画起動時の黒背景 | 各 CentralPanel の描画 owner も実 layer で名乗る。Background の場合は冗長だが、viewport fallback では同じ Middle の全面 Window になる。待機や表示状態の判定・viewport の振り分けは変更しない |
 | 表示トリム・crop・分割投稿・ローカル調整一覧・消しゴム・隠蔽加工・注釈一覧の固定左 Area、音楽 jump Area | 実矩形で free の左端を除外する固定面として名乗る。幅ぎりぎりでは候補が panel 右端に接し、一括 obstacle の6pt拡張だけが空き側に侵入して表示を上へ押すため。操作 popup は別 Area のまま収集する |
 | 右側の tool/detail/depth Area | free の右端からさらに右余白10ptがあるため、障害物の6pt拡張と交わらない。名乗らず操作 panel として収集してよい |
 | 音楽 music_modal_backdrop | 暗幕の固定面として名乗る。手前の章/ブックマーク編集・一括登録 dialog は名乗らず収集する |
@@ -1097,6 +1098,41 @@ build/test/check/clippy・製品起動・PNG生成・commit/branch 操作は行�
 今回の型検査と追加回帰の実行、実寸・実文字の確認は設計担当へ引き継ぐ。
 軽量確認は引数なしの root `cargo fmt` が終了コード0、`git diff --check` が成功。
 範囲外の整形差分は無い。
+
+#### viewport 埋め込み fallback の全面 Window の名乗り漏れ
+
+実装担当の内部確認。設計担当から `c30fb2f34` と未コミットの診断出力追加について、cargo check 成功、
+関連1345件中1件失敗・UI snapshot 278/278成功との報告を受けた。失敗は
+`cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap` の速度 popup・1093pt幅で、
+plugin の障害物に `[[0,0]-[1083,604]]` の全面 Area が加わり表示不能になったもの。
+
+原因の owner は、同梱 egui の `Context::show_viewport_immediate` → `show_embedded_viewport` →
+`Window::from_viewport` が作る Middle の Window (`Id::unique(fullscreen_viewport_id())`)。
+backend に immediate viewport renderer が無い場合、または `embed_viewports` が true の場合にこの経路になる。
+`CentralPanel::show_inside_dyn` は親から layer を継承するため、「CentralPanel は常に Background」という
+前回の棚卸しが誤りだった。速度 popup の owner 登録自体は正しく、重複登録も今回の原因ではない。
+
+共通全画面の CentralPanel がモード分岐前に固定面として名乗るよう修正した。
+同型の owner は上表の通り、非アクティブ snapshot / parked-live 音楽、読み込み、移動待ち holdover、
+backstop、メインの viewport-enter 待ち、native 起動時黒背景にもあり、それぞれの描画 owner に宣言を追加した。
+音楽の音源種別・解析待ち・popup 閉鎖後・編集 modal の違いは同じ canvas owner を通り、
+別窓の parked-live 音楽は別の CentralPanel owner で包含する。独立した操作 Window / popup は引き続き名乗らず収集する。
+その他の全画面モードにも共通 owner を迂回する未宣言の全面 Area はコード棚卸しでは見つからなかった。
+
+回帰コード (今回未実行):
+
+- `cvd_indicator_music_real_buttons_open_speed_and_audio_popups_without_overlap`:
+  実 fallback Window が Middle に存在し、popup 開閉の両方で障害物に含まれず、表示が描かれることを検査する。
+  owner の配置へ一括収集した結果と plugin の結果は、free と障害物の集合として比較する。
+  popup の二重登録を許容し、閉じた popup が一括収集にも残らないことを検査する。
+  設計担当が追加した失敗時の speed・width・popup・owner・plugin の診断出力は保持した。
+- `cvd_indicator_real_viewer_fallback_window_is_a_surface_across_modes`:
+  実全画面入口 → 実 `Window::from_viewport` → plugin を通し、通常・分析・trim・crop・SNS分割・
+  ローカル調整・消去・隠蔽・文字・overflow の10モードで全面 Window の除外と、実表示あり・文字1行・非交差を検査する。
+
+detached の述語・viewport の振り分け、free の計算、一括収集の判定自体は変更していない。
+今回の変更後の型検査・テスト実行は設計担当へ引き継ぐ。
+引数なしの root `cargo fmt` は終了コード0、`git diff --check` は成功。範囲外の整形差分は無い。
 
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)
 
