@@ -687,7 +687,7 @@ CLAUDE.md の 2 つの方針で検討した結果。
    **比較資料を作成済み (2026-11-28)**: 利用者が mIV の本棚「UP比較」に置いた 12 ページ (高さ約 4096px。mIV の既定の AI の上限
    (長辺 4096px 未満) に当たるので、このままでは mIV は拡大しない) を、利用者の選択で高さ 1200px と 2048px に縮小して入力にし、
    エージェントが `compare_upscale.py --source-height` を DirectML (`onnxruntime-directml` 1.24.4、venv は
-   `G:\home\mimageviewer-mangajanai-assetsenv`) で実行した。`make_compare_html.py` で一覧の HTML
+   `G:\home\mimageviewer-mangajanai-assets\venv`) で実行した。`make_compare_html.py` で一覧の HTML
    (`G:\home\mimageviewer-mangajanai-assets\compare\index.html`。原本・縮小した入力・3 モデルの出力を同じ位置で並べ、行を押すと
    全体を任意の位置・倍率で比べられる) を作った。DirectML で読めること (F6) と倍率 (F7) は、この実行で確かめた。
    処理時間の中央値 (2 ページ目以降、タイル 192px、RTX 4090): 入力 1200px で Real-CUGAN 4x 1.25 秒・MangaJaNai 2x 1.2 秒・4x 2.52 秒、
