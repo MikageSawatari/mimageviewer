@@ -14,7 +14,13 @@ Outputs per page (PNG, in --output):
   <page>__realcugan_4x.png
   <page>__mangajanai_2x_<H>p.png
   <page>__mangajanai_4x_<H>p.png
-and timings.csv with the seconds per model and page.
+and timings.csv with the seconds per model and page, plus manifest.json for
+make_compare_html.py.
+
+--source-height N first shrinks each page to height N (Lanczos) and saves it as
+<page>__source_<N>p.png. Use it when the sample pages are larger than the
+1200-2048 px sources that MangaJaNai targets (the original page then serves as
+the reference).
 
 The script only reads the input pages and the model files. It writes nothing
 outside --output.
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import sys
 import time
@@ -78,6 +85,10 @@ class Model:
         import onnxruntime as ort
 
         options = ort.SessionOptions()
+        if "DmlExecutionProvider" in providers:
+            # DirectML requires these (onnxruntime DirectML EP documentation).
+            options.enable_mem_pattern = False
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
@@ -149,6 +160,7 @@ def main() -> int:
     parser.add_argument("--provider", choices=("dml", "cpu"), default="dml", help="dml = DirectML (needs onnxruntime-directml)")
     parser.add_argument("--tile", type=int, default=DEFAULT_TILE, help="Tile size (mIV uses 192 on DirectML)")
     parser.add_argument("--max-pages", type=int, default=0, help="Stop after this many pages (0 = all)")
+    parser.add_argument("--source-height", type=int, default=0, help="Shrink each page to this height first (0 = use as is)")
     args = parser.parse_args()
 
     import onnxruntime as ort
@@ -185,12 +197,31 @@ def main() -> int:
         return cache[path]
 
     rows = []
+    manifest = []
     for page in pages:
         with Image.open(page) as im:
-            rgb = np.asarray(im.convert("RGB"))
+            im = im.convert("RGB")
+            orig_w, orig_h = im.size
+            source_file = None
+            if args.source_height > 0 and orig_h > args.source_height:
+                new_w = max(1, round(orig_w * args.source_height / orig_h))
+                im = im.resize((new_w, args.source_height), Image.Resampling.LANCZOS)
+                source_file = f"{page.stem}__source_{args.source_height}p.png"
+                im.save(args.output / source_file)
+            rgb = np.asarray(im)
         h, w, _ = rgb.shape
         height = pick_height(h)
-        print(f"{page.name}: {w}x{h}, MangaJaNai variant {height}p")
+        print(f"{page.name}: {orig_w}x{orig_h} -> input {w}x{h}, MangaJaNai variant {height}p")
+        entry = {
+            "page": page.name,
+            "original_path": str(page.resolve()),
+            "original_size": [orig_w, orig_h],
+            "source_file": source_file,
+            "input_size": [w, h],
+            "variant_height": height,
+            "outputs": [],
+        }
+        manifest.append(entry)
         for m in wanted:
             if m == "realcugan":
                 path, label = args.realcugan, "realcugan_4x"
@@ -209,11 +240,14 @@ def main() -> int:
             Image.fromarray(out).save(dest)
             print(f"  {label}: x{model.scale}, {seconds:.1f} s -> {dest.name}")
             rows.append([page.name, w, h, label, model.scale, f"{seconds:.2f}", args.provider, args.tile])
+            entry["outputs"].append({"label": label, "file": dest.name, "scale": model.scale, "seconds": round(seconds, 2)})
 
     with open(args.output / "timings.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(["page", "width", "height", "model", "scale", "seconds", "provider", "tile"])
         writer.writerows(rows)
+    with open(args.output / "manifest.json", "w", encoding="utf-8") as f:
+        json.dump({"provider": args.provider, "tile": args.tile, "source_height": args.source_height, "pages": manifest}, f, ensure_ascii=False, indent=1)
     print(f"Done. Results in {args.output}")
     return 0
 
