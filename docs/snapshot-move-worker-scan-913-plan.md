@@ -1,6 +1,6 @@
 # ★固定の移動の次のフォルダを worker で読む (§1.913)
 
-状態: 設計 r1 (2026-11-29)。担当: 設計・検収 = ClaudeCode Opus 5.5 (pin-move-913)、実装 = Codex GPT-6.1 Sol / high、
+状態: 設計 r2 (2026-11-29、設計レビュー r1 の指摘を反映、§7.1)。担当: 設計・検収 = ClaudeCode Opus 5.5 (pin-move-913)、実装 = Codex GPT-6.1 Sol / high、
 独立レビュー = GPT-6.1 Sol / xhigh。ブランチ `pin-move-913` (master `ea64d5145` から)。
 コードの記述は master `ea64d5145` の読み取り。本担当は実行時の挙動を観測していない (UI の停止は §1.853 と同じ形のコード読み)。
 
@@ -42,13 +42,22 @@ App の flag で、遅らせた呼び出しには残らない。類似画像の 
 FolderOpenScanPurpose::SnapshotEntryOpen(Box<SnapshotEntryOpenContinuation>)
 
 struct SnapshotEntryOpenContinuation {
-    request_id: u64,                       // 全画面の待ちの sequence の鍵 (3)
-    source: SnapshotArchiveSourceProof,    // 既存: generation_id + entry の key/kind/target
-    target: Option<SnapshotTarget>,        // S1〜S3 の葉 (container の S1/S2 は None = 最初の playable)
-    after_load: SnapshotAfterLoad,         // OpenFullscreen { resume_slideshow, history_trigger } | GridOnly (S4)
-    origin: SnapshotMoveOrigin,            // Fullscreen (S1/S2) | Grid (S3/S4)
+    source: SnapshotArchiveSourceProof,    // 既存: generation_id + entry の key/kind/target。葉の target もここから導く
+    move_kind: SnapshotEntryMove,
+}
+
+enum SnapshotEntryMove {
+    /// S1/S2: 全画面のまま待ち、採用で全画面を開き直す。request_id は待ちの sequence の鍵 (3)。
+    Fullscreen { request_id: u64, resume_slideshow: bool, history_trigger: HistoryTrigger },
+    /// S3: 一覧で待ち、採用で対象の葉の全画面を開く。
+    GridToLeaf { history_trigger: HistoryTrigger },
+    /// S4: 一覧で待ち、採用で一覧を替えるだけ。
+    GridOnly,
 }
 ```
+
+r2 (設計レビュー r1 の提案): 起点と読込の後の扱いは 1 つの enum にまとめ、`request_id` は全画面の待ちだけが持つ。
+葉の target は `source` の kind/target から導き、別に持たない (container の entry は最初の playable)。
 
 1. **判定の位置と述語**: 走査に出すのは、main の context (`main_folder_history_available()` かつ
    `!navigation_scope.is_detached_physical()`) で、行き先が物理フォルダの entry (Image/Video/Audio の葉の親、Folder entry)
@@ -57,12 +66,28 @@ struct SnapshotEntryOpenContinuation {
    (`retire_replaced_main_list_requests_with_startup_intent(Some(Pane), …)`、bookmark の取消) と `MainListNavigation` の
    捕捉の対象にする (後勝ちの照合に使う)。全画面の持ち物 (全画面は閉じない・items は変えない) は採用まで触らない。
    受付で `close_fullscreen_content` を呼ばない。
+   r2 (設計レビュー r1 P2-2): 走査の受付は結果を型で返す (例: `FolderOpenScanAdmission::{Accepted, Refused}`。
+   今の `start_folder_open_scan_with_restore_and_navigation_at_stage` は document modal で pending を作らずに戻る)。
+   **受け付けられた要求にだけ** 3 の sequence を作る。拒否されたときは、呼び出し元が先に取った holdover・lock
+   (S2 の `capture_fs_nav_holdover`、S1 の今の `accept_snapshot_navigation`) を解き、全画面のまま今のページで入力を戻す
+   (今の `snapshot_open_entry_release_lock_if_direct` の「直接 open / 失敗」と同じ解放)。拒否はまれな失敗ではなく
+   通常の受付の結果なので、構造で扱う。S2 のスライドショーは、拒否の間は次の送りの時刻で再び試みる今の振る舞いを変えない
+   (拒否の理由は modal なので、modal が閉じれば進む)。
 3. **全画面の待ち (S1/S2)**: 今の Ctrl+↑↓ の待ちと同じ見え方 (前の表示単位を出したまま、ページ送り・ジャンプは止める、
    読み込み中の表示は出さない) にする。新しい止めは作らず、既存の FolderItems の sequence と `fs_nav_is_locked()` を使う。
    ただし sequence を要求の持ち物にするため、**C5 と同じく鍵付きの目的** (`FsNavigationPurpose::SnapshotEntry { request_id }`)
    で、**worker を出した後に**始める (受付の後始末で自分の holdover を終えないため。S2 で呼び出し元が先に取った
-   `capture_fs_nav_holdover` の表示単位は previous として引き継ぐ)。描画・入力の止め・lock は Ordinary と同じに扱う
-   (`FsNavigationPurpose` の match を実装担当が列挙し、Ordinary と違う扱いになる所が無いことを確かめる)。
+   `capture_fs_nav_holdover` の表示単位は previous として引き継ぐ)。描画・入力の止めは Ordinary と同じに扱う。
+   r2 (設計レビュー r1 P2-1): **lock の解除は Ordinary と同じにしない**。待ちの間の `items_generation` は移動元のもので、
+   移動元の PDF の検証 (`poll_pdf_enumerate` の `CommittedVerification`、ページ数の不一致で一覧を作り直す `app.rs` 44672) が
+   先に終わると世代が進み、`poll_fs_nav_lock` が移動先の準備と取り違えて lock を解く。そこで:
+   - `poll_fs_nav_lock` の早期 return (今は Smart と CloseReturn、`ui_fullscreen.rs` 15397) に SnapshotEntry の待ちを足す。
+     この sequence を Ordinary へ移せるのは、その要求の採用 (5) だけ。
+   - 移動元の PDF の検証の保留条件 (`app.rs` 44747、今は staged の移動・分類・document modal) に、main の
+     SnapshotEntryOpen の待ちを足す。待ちの間に移動元の一覧を作り直さないので、`MainListSourceProof::Row` も失効しない。
+     採用で移動元の一覧が替われば検証は既存の扱いで退役し、採用されずに終われば保留が解けて検証が進む。
+   - 実装担当は `FsNavigationPurpose` の match を列挙し、CloseReturn・Smart を待ちとして扱っている所 (password の suspend
+     `ui_fullscreen.rs` 15245 等) のうち SnapshotEntry にも要る所と要らない所を分けて記録する。
    S2 の呼び出しには ctx を渡す (今の `snapshot_advance_for_slideshow` は ctx なし)。
    `snapshot_open_entry_release_lock_if_direct` は、この要求を出したときは lock を解かない。
 4. **完了の回収**: 既存の poll 点を使う。main の通常の末尾 (`post_render_main_navigation` → `resolve_main_folder_open_ready`)、
@@ -76,7 +101,7 @@ struct SnapshotEntryOpenContinuation {
    - `document_open_modal_admission_blocked()` が偽 (§1.853 §6.3 の 3 と同じ)
    - `MainListNavigation` が current (新しい main の移動があれば負ける)
    - `source.is_current(app)` (★固定の解除・作り直し・entry の消失で捨てる)
-   - origin が Fullscreen なら main の全画面が今も開いていて、鍵付きの sequence が自分のもの
+   - `move_kind` が Fullscreen なら main の全画面が今も開いていて、鍵付きの sequence が自分のもの
    - 走査の `FolderScanPolicy` が今の設定と一致 (違えば DirectNavigation と同じく同じ要求のまま走査し直す、`rescans` を数える)
    採用の直前に、鍵付きの sequence を Ordinary の FolderItems に戻す (accepted_generation は今の値)。以降の lock の解除は
    今の同期の経路と同じ (`poll_fs_nav_lock` の gen-check)。本体は今の関数を `pre_scan` を受け取る形に分けて共有し、
@@ -92,13 +117,14 @@ struct SnapshotEntryOpenContinuation {
    (`cancel_required_fullscreen_folder_open` と同じ所)。このときの sequence の終わりは、続く `ViewerExited` の終了に任せ、
    退役の側で `Superseded` を先に出さない (先に出すと `ViewerExited` が持ち主なしになり、情報パネルの終了処理
    `fs_info_panel.on_fullscreen_exit` が飛ぶ。`finish_fs_navigation_sequence` の `had_navigation_owner`)。
-   実装担当は C5 の同じ経路 (`cancel_main_fullscreen_close_return_scan` → `Superseded` → `ViewerExited`) がこの点でどうなって
-   いるかも確かめ、同じ問題があれば直さずに報告する。main focus guard (Alt+Tab 等で全画面が閉じる) も同じ受付を通るので
+   r2 (設計レビュー r1 P3): 情報パネルの終了処理は content の teardown でも冪等に呼ばれるので、回数の一本化はこの項目では
+   扱わない。検査するのは「要求の終端が `ViewerExited` であること」と「固定した情報パネルが次の全画面へ持ち越されないこと」。
+   main focus guard (Alt+Tab 等で全画面が閉じる) も同じ受付を通るので
    同じ扱い。guard の keep の条件は広げない (§6.19 の決定どおり、Ctrl+↑↓ の待ちには広げない)。
-8. **一覧の待ち (S3/S4)**: `direct_navigation_scan_pending()` を、origin が Grid のこの要求でも真にする。一覧の項目入力は
+8. **一覧の待ち (S3/S4)**: `direct_navigation_scan_pending()` を、`move_kind` が GridToLeaf・GridOnly のこの要求でも真にする。一覧の項目入力は
    §1.805 / §1.853 §6.1 の「場所の移動待ち」と同じに止まり (待ちの間に押したキーは新しい一覧へ渡らない)、500 ms を超えたら
    「移動先を読み込み中…」。移動の入力 (ツリー・お気に入り・アドレス欄・戻る) は後勝ち。新しい止め・述語は作らない。
-   origin が Fullscreen の要求では偽のまま (全画面の待ちは 3 の lock で止まる)。
+   Fullscreen の要求では偽のまま (全画面の待ちは 3 の lock で止まる)。
 9. **Focus**: この変更では ROOT への `ViewportCommand::Focus` を新しく出さない。今の同期の経路が同じフレームで出していた
    Focus (全画面の close → open の中にあれば) は、採用のフレームで同じ順に出る。実装担当は `close_fullscreen_content` から
    `open_fullscreen` までの間に ROOT への Focus・`activate_main_window` が出るかを確かめ、待ちの間 (受付のフレーム) に
@@ -134,7 +160,10 @@ struct SnapshotEntryOpenContinuation {
 4. 終端: 走査の失敗・`Disconnected`・別の pane の走査による置き換えで全画面のまま、sequence が `Superseded` で終わり、
    ページ送りが戻る。通知は今の同期の失敗と同じ。
 5. 閉じる: 待ちの間の閉じる操作 (Esc・Enter の閉じる・右クリック・ゲームパッド) と main focus guard で要求が退役し、遅い結果が
-   来ても全画面が開き直らない。`ViewerExited` で情報パネルの終了処理が 1 回走る。
+   来ても全画面が開き直らない。sequence の終端が `ViewerExited` で、固定した情報パネルが次の全画面へ持ち越されない。
+5a. 受付の拒否 (兄弟 context の document modal 中の S1・S2): pending も sequence も残らず、lock が解けて全画面のまま入力が戻る。
+5b. 移動元の PDF の検証が待ちの間に終わる (warm PDF を全画面で開き、検証の前に次の実フォルダへ移る): 待ちの間は一覧を作り直さず、
+   lock も要求も残り、採用で移動先が開く。採用されずに終わったら検証が進む。
 6. ★固定の解除・作り直し、entry の消失、新しい main の移動 (ツリー・アドレス欄・戻る)、document modal で、完了を採用しない。
 7. 一覧の待ち (S3/S4): 項目入力が止まり、押したキーが採用後の一覧に届かない。500 ms 未満は待機表示なし。
 8. Focus: 受付のフレームに ROOT への Focus が出ない。
@@ -155,3 +184,14 @@ struct SnapshotEntryOpenContinuation {
 ## 7. 記録
 
 (設計レビュー・実装・独立レビューの記録をここに足す。受けていないレビューの結果は書かない。)
+
+### 7.1 設計レビュー r1 (GPT-6.1 Sol / xhigh、read-only、5c43ed643、2026-11-29): REJECT → r2
+
+P2×2・P3×1。設計担当がコードで照合し、すべて妥当と判断して r2 で直した。
+- P2-1: 待ちの sequence を Ordinary と同じ解除条件にすると、移動元の PDF の検証が世代を進めて lock を解き、`Row` の proof も
+  失効させる。→ §2.3 の r2 (poll_fs_nav_lock の待ちと、PDF の検証の保留に足す)。
+- P2-2: 走査の受付の拒否 (document modal) で、完了も取消もできない lock が残る。→ §2.2 の r2 (受付の結果を型で返す)。
+- P3: 情報パネルの終了処理「1 回」は今の冪等な呼び出しと合わない。→ §2.7 の r2・テスト 5。
+- 簡素化の提案 (起点と読込後を 1 つの enum、request_id は全画面だけ、target は source から導く) を採った (§2)。
+- 入口・走査点・poll 点の列挙、受付で content close・ROOT Focus を出さないこと、guard を広げないこと、true close で
+  `Superseded` を先行させないことは妥当と判定。detached の構造的修正に **AGREE**。
