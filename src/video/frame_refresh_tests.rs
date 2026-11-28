@@ -5,6 +5,8 @@ struct FakePresenter {
     fence: u64,
     completed: Option<u64>,
     presents: Vec<(f64, u64)>,
+    display_color_updates: Vec<Option<NativeDisplayColorSnapshot>>,
+    presented_display_colors: Vec<Option<NativeDisplayColorSnapshot>>,
     resize_due: bool,
     fail_present: bool,
     canvas: [u8; 3],
@@ -22,6 +24,8 @@ impl FakePresenter {
         }
         self.fence += 1;
         self.presents.push((frame.pts_secs, self.fence));
+        self.presented_display_colors
+            .push(self.display_color_updates.last().cloned().flatten());
         Ok(native_presenter::NativePresentOutcome {
             path: "fake",
             shared_handle: 0,
@@ -47,6 +51,29 @@ impl FakePresenter {
             present_call_ms: 0.0,
             present_ms: 0.0,
         })
+    }
+}
+
+impl NativeDisplayColorCommandPresenter for FakePresenter {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        self.display_color_updates.push(snapshot);
+        Ok(())
+    }
+
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String> {
+        NativeFrameRefreshPresenter::present(self, frame, sync_interval)
+            .map(|outcome| outcome.copy_fence_value)
+    }
+
+    fn display_color_completed_copy_fence(&self) -> Option<u64> {
+        NativeFrameRefreshPresenter::copy_fence_completed_value(self)
     }
 }
 
@@ -155,6 +182,7 @@ struct Harness {
     pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
     zoom: Option<zoom_view::VideoZoomState>,
     canvas: [u8; 3],
+    display_color: Option<NativeDisplayColorSnapshot>,
     scale_due: bool,
     filter: crate::settings::VideoScaleFilter,
     smoothing: u32,
@@ -203,6 +231,7 @@ impl Harness {
             pose: None,
             zoom: None,
             canvas: [0; 3],
+            display_color: None,
             scale_due: false,
             filter: crate::settings::VideoScaleFilter::Sharp,
             smoothing: 0,
@@ -237,6 +266,17 @@ impl Harness {
             &mut self.canvas,
             &mut self.scale_due,
         );
+    }
+
+    fn display_color(&mut self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        let result = handle_native_display_color_command(
+            NativeVideoOutputCommand::SetDisplayColorTransform { snapshot },
+            &mut self.display_color,
+            &mut self.presenter,
+            &mut self.output,
+            1,
+        );
+        assert_eq!(result, Ok(true));
     }
 
     fn assert_visible_fence(&self, fence: u64) {
@@ -280,6 +320,108 @@ impl Harness {
             &mut self.variant,
             keep_hidden,
         );
+    }
+}
+
+fn cvd_snapshot(kind: crate::cvd_sim::CvdSimKind, severity: u8) -> NativeDisplayColorSnapshot {
+    NativeDisplayColorSnapshot {
+        transform: crate::cvd_sim::transform(kind, severity),
+        label: crate::cvd_sim::label(kind, severity),
+    }
+}
+
+#[test]
+fn native_cvd_frame_refresh_paused_hide_show_then_change_updates_fence() {
+    let mut h = Harness::new();
+    assert!(!h.source.clock.is_playing());
+    h.visibility(false);
+    assert!(h.output.is_hidden());
+    assert!(h.presenter.presents.is_empty());
+    h.source
+        .last_displayed_pts_bits
+        .store(3.0_f64.to_bits(), Ordering::Release);
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    assert_eq!(h.presenter.presents, [(5.0, 10)]);
+    assert_eq!(h.output.retire_len(), 0);
+    assert_eq!(
+        f64::from_bits(h.source.last_displayed_pts_bits.load(Ordering::Acquire)),
+        5.0
+    );
+
+    let selected = cvd_snapshot(crate::cvd_sim::CvdSimKind::Deutan, 100);
+    h.display_color(Some(selected.clone()));
+    h.assert_visible_fence(11);
+    assert_eq!(h.presenter.presents, [(5.0, 10), (5.0, 11)]);
+    assert_eq!(h.display_color, Some(selected.clone()));
+    assert_eq!(h.presenter.display_color_updates, [Some(selected.clone())]);
+    assert_eq!(
+        h.presenter.presented_display_colors,
+        [None, Some(selected.clone())]
+    );
+    h.visibility(true);
+    h.display_color(Some(selected));
+    h.assert_visible_fence(11);
+    assert_eq!(
+        h.presenter.presents.len(),
+        2,
+        "unchanged show/CVD stays idle"
+    );
+    assert!(!h.source.clock.is_playing());
+
+    h.output.commit_presented(frame(6.0), 99);
+    assert_eq!(
+        h.output.present_retire.front().map(|(_, fence)| *fence),
+        Some(11)
+    );
+    h.output.retire_completed(Some(10));
+    assert_eq!(h.output.retire_len(), 1);
+    h.output.retire_completed(Some(11));
+    assert_eq!(h.output.retire_len(), 0);
+}
+
+#[test]
+fn native_cvd_frame_refresh_hidden_changes_stay_idle_until_show() {
+    let initial = cvd_snapshot(crate::cvd_sim::CvdSimKind::Deutan, 100);
+    // The final hidden update may select another model/severity or turn CVD off.
+    for latest in [
+        Some(cvd_snapshot(crate::cvd_sim::CvdSimKind::Tritan, 40)),
+        None,
+    ] {
+        let mut h = Harness::new();
+        assert!(!h.source.clock.is_playing());
+        h.visibility(false);
+        h.display_color(Some(initial.clone()));
+        h.display_color(latest.clone());
+        h.display_color(latest.clone());
+        assert!(h.output.is_hidden());
+        assert!(h.presenter.presents.is_empty());
+        assert!(h.presenter.presented_display_colors.is_empty());
+        assert_eq!(h.presenter.fence, 9);
+        assert_eq!(h.display_color, latest);
+        assert_eq!(
+            h.presenter.display_color_updates,
+            [Some(initial.clone()), latest.clone(), latest.clone()]
+        );
+        assert_eq!(
+            h.output.retire_len(),
+            1,
+            "hidden updates do not retire frames"
+        );
+        h.visibility(true);
+        h.assert_visible_fence(10);
+        assert_eq!(h.presenter.presents, [(5.0, 10)]);
+        assert_eq!(h.presenter.presented_display_colors, [latest.clone()]);
+        assert_eq!(h.output.retire_len(), 0);
+        h.visibility(true);
+        h.display_color(latest);
+        h.assert_visible_fence(10);
+        assert_eq!(
+            h.presenter.presents.len(),
+            1,
+            "show uses the latest hidden snapshot exactly once"
+        );
+        assert!(!h.source.clock.is_playing());
     }
 }
 

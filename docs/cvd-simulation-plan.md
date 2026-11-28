@@ -783,3 +783,41 @@ UI の見た目と snapshot PNG は変更しない。
 `git diff --check` が成功。fmt が及ぼした範囲外の `frame_diag.rs` / `winit_tests.rs` の整形だけを
 実行直前の内容へ戻し、最終差分は許可範囲内の 6 ファイルに収めた。HEAD は `f8c209461` のまま。
 コンパイル・追加した回帰テストの実行と GPU の画素一致は未確認で、設計担当へ引き継ぐ。
+
+### 10.8 §1.933 の単独修正の merge 後の CVD 回帰 (開始 HEAD `aa7a00691`)
+
+設計担当の報告により、前回の混在した未コミット差分は戻し、§1.933 は master から分けた
+`fix-933-video-visible` で別の Codex セッションが実装、独立レビュー ACCEPT 後に
+`aa7a00691` で本ブランチへ merge された。修正本体は `83715d181`、テストの追補は `1f9782bea`。
+単独修正の記録は [§1.933](native-video-visible-state-933.md) を参照。
+以下は merge 後の実装担当の内部確認とテスト追加であり、今回のテストの実行成功や独立レビューの記録ではない。
+
+ソースで、提示後の更新が `NativeFrameOutputContext::did_present_current_frame` に集約され、
+grade / panorama / zoom / canvas と visibility のフレーム処理が `frame_refresh.rs` を通ることを確認した。
+CVD の arm と `handle_native_display_color_command` は `mod.rs` に残り、同じ更新 helper を使う。
+背景の元色を常に最新にする処理は canvas handler に維持されている。
+assertion 内の副作用の走査は `src/debug_assert_audit.rs` に任せ、CVD 側に重複した走査は足さない。
+
+`frame_refresh_tests.rs` の既存 Harness / FakePresenter に CVD の GPU 操作の記録だけを足し、
+visibility と CVD の本番 handler を同じ frame / source / presenter で続けて通す 2 テストを追加した。
+
+- `native_cvd_frame_refresh_paused_hide_show_then_change_updates_fence`: 停止 → 非表示 → 再表示で
+  fence 9→10、その後の CVD 変更で 1 回だけ再提示して 10→11。PTS、重複 command の idle、
+  置換時に保持する fence と完了値による retire も検査する。
+- `native_cvd_frame_refresh_hidden_changes_stay_idle_until_show`: 非表示中の型・程度変更と OFF は提示せず、
+  再表示で最新 snapshot を使って 1 回だけ提示する。再 show と同一 snapshot は再提示しない。
+
+command・更新は通常の文で実行し、結果を通常の assertion で検査するため、debug assertions の有無に依存しない。
+既存の CVD の handler / 構造検査も確認し、残る文字列検査は latest-slot と初期値 / placement 再作成の
+配線を対象としていて merge 後も有効だった。旧 canvas / visibility arm 本文を前提とする検査は残っておらず、
+`mod.rs` の変更は不要。製品コード・UI snapshot・vendor の変更もない。
+
+再実行 filter (同じ filter を debug assertions 無効の構成でも依頼):
+
+```text
+-E 'test(native_cvd_frame_refresh) | test(native_cvd_command) | test(native_frame_refresh) | test(debug_assert_)'
+```
+
+今回の軽量確認は root の引数なし `cargo fmt` が終了コード 0、`git diff --check` が成功。
+本作業の変更はテストと本節だけ。cargo build/test/check/clippy・製品起動・commit は行っておらず、
+コンパイルと追加テストの実行結果は未確認。
