@@ -382,3 +382,29 @@ test(section1913_) | test(snapshot_ops::tests::) | test(sort_worker_849_snapshot
 設計との新しい不一致・設計担当への返却事項は無し。今回もビルド・テスト・製品の起動・commit は行っていない。
 修正後の共有 runner での両構成の再検証は未実施。filter とテスト名は変更していない。
 本担当の静的確認は引数なしの `cargo fmt`（exit 0）と `git diff --check`（問題無し）。型検査・テスト成功の証拠ではない。
+
+### 7.5 独立実装レビューと検証 (設計担当の記録、2026-11-29)
+
+**独立実装レビュー** (GPT-6.1 Sol / xhigh、read-only。実装担当とは別の会話。対象 1c6adff9b = `git diff 11db43b95..1c6adff9b`):
+**ACCEPT**、P1・P2 なし。P3 (非ブロッカーのテスト不足) 2 件:
+
+1. S1〜S4 の採用後の選択・履歴を検査していない → 389aca5aa で追加 (上の「P3-1」)。
+2. `navigation` の失効ケースが照合を通らず、別要求の取消だけで通っていた → 389aca5aa で pending を残して照合で失効させる形に変更 (上の「P3-2」)。
+
+レビューの確認事項: `start_snapshot_entry_scan` の `expect` に panic の経路はない (main context が保証され、捕捉は
+`fullscreen_idx: Some` の場合だけで、捕捉関数は外側の `Some` を必ず返す)。受付・非採用の終端・true close・PDF の検証の保留と
+C5 の引き継ぎで解放漏れはない。受付時に ROOT Focus / `activate_main_window` を足していない。
+**detached: AGREE** (既存の述語・viewport の方針は変えず、main に限った要求を既存の owner へまとめた構造的修正で、症状パッチではない)。
+P3 の修正 (389aca5aa、テストだけ) は同じレビュー担当の再確認を受けていない。設計担当が差分を読み、テストだけの変更であることを確かめた。
+
+**ビルド・テスト** (共有 runner `run-heavy.ps1`、既定と `--features test-script` の両方):
+
+- `cargo check -p mimageviewer --bin mimageviewer-core` (両構成): 警告のみ、エラーなし。
+- 1 回目の関連 filter (1c6adff9b): 466/468・467/469、失敗 2 件。どちらもテストの検査する層の誤り
+  (入力の収集層で `page_nav` を見ていた / bind が Awaiting までで Presenting を期待していた)。389aca5aa でテストを直した。本体は変えていない。
+- dfd622e13 (egui 0.37 の `RawInput` に無い `modifiers` field をテストから外した) の後の関連 filter:
+  既定 468/468、test-script 469/469 成功。filter は
+  `test(section1913_) | test(snapshot_ops::tests::) | test(sort_worker_849_snapshot_child_zip_return_unpin_keeps_directory_reload) | test(section1853_) | test(direct_navigation_worker_) | test(fullscreen_main_focus_guard_tests) | test(similar_navigation_tests::) | test(ui_scan_853) | test(close_return)`。
+- 本体 lib 全件 (`test-lib-full.ps1`、dfd622e13): 既定 22044 成功 / 113 skip、test-script 22206 成功 / 113 skip。
+  App の状態・非同期の共有の土台 (`folder_pane_open_pending`・fs nav sequence) を変えたので、段階分けの例外として全件を流した。
+- 実機の確認は未実施 (サブ PC での確認の手順の案は統括への報告に付けた)。
