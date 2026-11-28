@@ -21,17 +21,20 @@ fn key(app: &mut App, ctx: &egui::Context, key: egui::Key, modifiers: egui::Modi
             egui::Pos2::ZERO,
             egui::vec2(1093.0, 614.0),
         )),
-        modifiers,
-        events: vec![egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }],
+        events: vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+        ],
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    ctx.run_ui(input, |ui| {
+        let ctx = ui.ctx();
         crate::keyboard_input::cache_keyboard_owner(
             ctx,
             crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
@@ -42,20 +45,25 @@ fn key(app: &mut App, ctx: &egui::Context, key: egui::Key, modifiers: egui::Modi
             },
         );
         app.handle_fs_key_input(ctx, 0, false);
-    });
-    let _ = ctx.run(
+    })
+    .drop_without_applying_deltas();
+    ctx.run_ui(
         egui::RawInput {
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: false,
-                repeat: false,
-                modifiers,
-            }],
+            events: vec![
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ],
             ..Default::default()
         },
         |_| {},
-    );
+    )
+    .drop_without_applying_deltas();
 }
 
 #[test]
@@ -481,4 +489,63 @@ fn mangajanai_preferences_requests_open_confirmation_without_applying_a_selectio
         InstallationState::Installed(_)
     ));
     assert_eq!(app.effective_params(0), &before);
+}
+
+#[test]
+fn mangajanai_preferences_licence_text_keeps_scrollbar_gutter() {
+    fn check_text(shape: &egui::Shape, right: f32, count: &mut usize) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    check_text(shape, right, count);
+                }
+            }
+            egui::Shape::Text(text)
+                if text.galley.job.text.contains("ライセンス")
+                    || text.galley.job.text.contains("保証") =>
+            {
+                *count += 1;
+                assert!(
+                    text.pos.x + text.galley.size().x <= right + 1.0,
+                    "licence text overlaps scrollbar gutter: {}",
+                    text.galley.job.text
+                );
+            }
+            _ => {}
+        }
+    }
+    for width in [400.0, 680.0] {
+        for floating in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut right = 0.0;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.spacing_mut().scroll.floating = floating;
+                    ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+                    let scroll = ui.spacing().scroll;
+                    right = ui.available_rect_before_wrap().right()
+                        - if floating {
+                            scroll.bar_inner_margin + scroll.bar_width
+                        } else {
+                            0.0
+                        };
+                    draw_preferences_snapshot_fixture(ui);
+                },
+            );
+            let mut count = 0;
+            for shape in &output.shapes {
+                check_text(&shape.shape, right, &mut count);
+            }
+            assert_eq!(count, 3);
+            output.drop_without_applying_deltas();
+        }
+    }
 }

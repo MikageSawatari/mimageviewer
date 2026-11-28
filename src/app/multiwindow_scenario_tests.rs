@@ -4834,8 +4834,10 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
     std::thread::spawn(|| {
         let _input = crate::key_input::lock_test_input();
         let mut app = setup_app_for_test();
-        let mut viewer = super::depth_main_window_tests::RootDepthViewer::linked(&mut app);
-        viewer.ready(&mut app);
+        app.initialized = true;
+        app.indexer_init.mark_unavailable_if_not_ready();
+        // Main stays embedded; only the independent child owns the active session slot.
+        let viewer = super::depth_main_window_tests::RootDepthViewer::new(&mut app);
         let ctx = viewer.ctx.clone();
         app.set_fs_exclusive_view(
             crate::fs_exclusive_view::FsExclusiveView::None,
@@ -4867,9 +4869,23 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
         assert!(!app.mangajanai_addon_dialog_in_mounted_viewer());
         assert!(!app.depth_independent_modal_owned_by(app.edit_request_owner_context()));
         let mut driver = ScenarioDriver::with_ctx(ctx.clone());
+        let assert_embedded_main = |app: &App| {
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+            assert!(app.fullscreen_embedded_still_active());
+        };
         driver.focus(App::detached_image_window_viewport_id(88_990));
         for pass in 0..7 {
             let frame = driver.root(&mut app);
+            assert_embedded_main(&app);
+            app.with_viewer_context(child, |owner| {
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                assert_eq!(
+                    owner.viewer_presentation,
+                    ViewerPresentation::DetachedWindow
+                );
+            })
+            .unwrap();
             if pass >= 4 {
                 let surfaces: Vec<_> = frame
                     .labels
@@ -4905,8 +4921,10 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
         driver.focus(egui::ViewportId::ROOT);
         for _ in 0..6 {
             driver.root(&mut app);
+            assert_embedded_main(&app);
         }
         let frame = driver.root(&mut app);
+        assert_embedded_main(&app);
         let surfaces: Vec<_> = frame
             .labels
             .iter()
@@ -4916,8 +4934,6 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
         assert_eq!(surfaces, vec![egui::ViewportId::ROOT]);
         app.mangajanai_setup.close_for_test();
         assert_eq!(app.mangajanai_setup.dialog_owner_context(), None);
-        // Keep the linked renderer fixture alive through all owner passes.
-        viewer.frame(&mut app, vec![]);
         crate::key_input::clear_test_frame();
     })
     .join()

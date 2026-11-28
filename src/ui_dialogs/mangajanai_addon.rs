@@ -562,27 +562,36 @@ pub(crate) fn draw_dialog(
 }
 
 pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bool, bool, bool) {
-    ui.label(egui::RichText::new("白黒漫画モデル").strong());
-    ui.label(&view.status);
-    if let Some(bytes) = view.size {
-        ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
-    }
-    crate::ui_mangajanai::draw_credits(ui);
-    ui.label("取得元: mImageViewer の GitHub Releases");
-    ui.label(format!("保存先: {}", view.path.display()));
-    let mut result = (false, false, false);
-    ui.horizontal_wrapped(|ui| {
-        if !view.installed {
-            result.0 = ui
-                .add_enabled(!view.busy, egui::Button::new("ダウンロード"))
-                .clicked();
+    ui.scope(|ui| {
+        // The preferences pane's solid scrollbar already reserves its width. The
+        // standalone section also needs that gutter when drawn with a floating style.
+        let scroll = super::non_overlapping_dialog_scroll_style(ui.spacing().scroll);
+        if scroll.floating {
+            ui.set_max_width((ui.available_width() - scroll.floating_allocated_width).max(0.0));
         }
-        result.1 = ui
-            .add_enabled(view.can_remove && !view.busy, egui::Button::new("削除"))
-            .clicked();
-        result.2 = ui.button("フォルダを開く").clicked();
-    });
-    result
+        ui.label(egui::RichText::new("白黒漫画モデル").strong());
+        ui.label(&view.status);
+        if let Some(bytes) = view.size {
+            ui.label(format!("モデルの大きさ: {:.2} GB", bytes as f64 / 1e9));
+        }
+        crate::ui_mangajanai::draw_credits(ui);
+        ui.label("取得元: mImageViewer の GitHub Releases");
+        ui.label(format!("保存先: {}", view.path.display()));
+        let mut result = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            if !view.installed {
+                result.0 = ui
+                    .add_enabled(!view.busy, egui::Button::new("ダウンロード"))
+                    .clicked();
+            }
+            result.1 = ui
+                .add_enabled(view.can_remove && !view.busy, egui::Button::new("削除"))
+                .clicked();
+            result.2 = ui.button("フォルダを開く").clicked();
+        });
+        result
+    })
+    .inner
 }
 
 pub fn draw_download_snapshot_fixture(ctx: &egui::Context) {

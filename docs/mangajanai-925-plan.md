@@ -1284,3 +1284,19 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 
 最後のfilterはPNG3枚と小画面のgeometry/クリック検査を含む。設計担当がUPDATE_SNAPSHOTS=1で3枚を生成して目視した後、
 同じfilterを更新指定なしで比較する。共通アドオン取得と独立modalに触れるため、関連する既存深度・multiwindow回帰も設計担当のgateへ含める。
+
+### 段C のテストAPI・fixture・折り返し余白の修正 (2026-11-29)
+
+- 設計担当のlibテストtargetのビルドで報告されたegui 0.37との不整合を修正した。
+  キー入力補助は `RawInput.modifiers` を使わず `ModifiersChanged` イベントで修飾状態を送り、
+  `run_ui` のUiからContextを取って実handlerを呼ぶ。release後は修飾を解除し、描画結果を既存方式で破棄する。
+- 独立viewerのダイアログテストは、初期化済み状態と `RootDepthViewer::new` のembedded mainを前提にする。
+  linked mainと独立childがactive-sessionの描画先を共有する不整合を除いた。
+  child所有・main所有の各passでmainの表示モードとfullscreen idxを検査する。製品のviewport経路は変更していない。
+- 環境設定本体のsolid scrollbarは既に幅を予約する。白黒漫画モデルの単独描画でもfloatingの場合は
+  共通の非重複scroll styleが定める幅を右側へ予約し、ライセンスの折り返しがバーの領域へ入らないようにした。
+  solid/floating・幅400/680の描画でライセンス3文の右端を検査するheadless回帰を追加した。
+- Rustビルド・テスト・製品起動・コミットは指示により行わない。PNGには触れず、再生成と目視は設計担当へ引き継ぐ。
+  対象は既存filterの `ui_dialogs::mangajanai_addon::tests::`、
+  `app::multiwindow_scenario_tests::mangajanai_dialog_owner_surface_and_sibling_remain_independent`、
+  integrationの `ui_snapshot::mangajanai_preferences_dark`。
