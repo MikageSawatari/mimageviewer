@@ -226,6 +226,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | ExternalTool10 => Entry::External,
         ToggleDetachedViewerMode
         | ToggleAlwaysOnTop
+        | ViewCvdSimToggle
+        | ViewCvdSimCycle
+        | ViewCvdSimProtan
+        | ViewCvdSimDeutan
+        | ViewCvdSimTritan
+        | ViewCvdSimAchromat
         | ClearVideoMediaMemory
         | ClearBookResumePositions
         | UndoLastAction

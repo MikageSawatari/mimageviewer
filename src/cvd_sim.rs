@@ -601,7 +601,7 @@ mod gpu_tests {
                             })
                             .unwrap();
                         rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
-                        let mapped = buffer.slice(..).get_mapped_range();
+                        let mapped = buffer.slice(..).get_mapped_range().unwrap();
                         let mut actual: [u8; 4] = mapped[..4].try_into().unwrap();
                         if matches!(
                             format,

@@ -302,7 +302,9 @@ fn failure_key() -> egui::Id {
 #[cfg(feature = "capture")]
 pub fn set_display_color_transform(ctx: &egui::Context, transform: Option<DisplayColorTransform>) {
     ctx.data_mut(|data| match transform {
-        Some(transform) => data.insert_temp(transform_key(), transform),
+        Some(transform) => {
+            data.insert_temp(transform_key(), transform);
+        }
         None => {
             data.remove::<DisplayColorTransform>(transform_key());
         }
