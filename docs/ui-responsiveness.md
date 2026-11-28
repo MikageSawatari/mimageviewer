@@ -379,7 +379,8 @@ perf ログ有効時のみ動作し、無効時は時計を読まない:
   既存の終端Instantと経過msを使い、時計読取を増やさない。frame.beginはupdateの途中なので
   そのtを開始時刻とみなさない。旧ログの開始推定は近似として表示する。
 - `frame.begin` の `prev_outside_ms` — eframe の描画と present (= 自分のコードの外)
-- `frame.viewport_paint` — ROOT 以外も含め、viewport の描画ごとに `viewport` (`ViewportId` の文字列) と
+- `frame.viewport_paint` — ROOT 以外も含め、viewport の描画ごとに `viewport`
+  (`ViewportId.0.value()` 全体の 16 桁大文字16進文字列、先頭を 0 で埋め、接頭辞なし) と
   `textures_ms` / `buffers_ms` / `acquire_ms` / `encode_ms` / `submit_ms` / `release_ms` / `present_ms` を記録する。
   `meshes` / `vertices` / `indices`、`delta_set` / `delta_free` / `delta_bytes`、`presented` も付ける。
   途中で戻った描画も出力し、完了していない段は 0 のまま、`presented=false` となる。

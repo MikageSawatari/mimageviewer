@@ -747,7 +747,10 @@ fn viewport_paint_perf_fields(
 ) -> [(&'static str, serde_json::Value); 15] {
     let stages = paint.stages;
     [
-        ("viewport", format!("{:?}", paint.viewport_id).into()),
+        (
+            "viewport",
+            format!("{:016X}", paint.viewport_id.0.value()).into(),
+        ),
         ("textures_ms", stages.textures_ms.into()),
         ("buffers_ms", stages.buffers_ms.into()),
         ("acquire_ms", stages.acquire_ms.into()),
@@ -2837,7 +2840,10 @@ mod tests {
             .map(|(key, value)| (key.to_owned(), value))
             .collect::<serde_json::Map<_, _>>()
             .into();
-            assert_eq!(fields["viewport"], format!("{viewport_id:?}"));
+            assert_eq!(
+                fields["viewport"],
+                format!("{:016X}", viewport_id.0.value())
+            );
             for (field, expected) in [
                 ("textures_ms", 1.0),
                 ("buffers_ms", 2.0),
@@ -2857,6 +2863,33 @@ mod tests {
             assert_eq!(fields["delta_bytes"], 176_947_200);
             assert_eq!(fields["presented"], true);
         }
+    }
+
+    #[test]
+    fn upscale_926_viewport_paint_perf_fields_distinguish_matching_low_bits() {
+        // SAFETY: Both nonzero values have high entropy and are used only as
+        // diagnostic fixtures, without inserting them into an IdMap or IdSet.
+        let ids = unsafe {
+            [
+                egui::ViewportId(egui::Id::from_high_entropy_bits(0x0123_4567_89AB_CDEF)),
+                egui::ViewportId(egui::Id::from_high_entropy_bits(0xFEDC_BA98_7654_CDEF)),
+            ]
+        };
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0].0.value() as u16, ids[1].0.value() as u16);
+        assert_eq!(format!("{:?}", ids[0]), format!("{:?}", ids[1]));
+        let viewports = ids.map(|viewport_id| {
+            let fields: serde_json::Map<_, _> =
+                viewport_paint_perf_fields(egui_wgpu::ViewportPaint {
+                    viewport_id,
+                    stages: egui_wgpu::frame_diag::PaintStages::default(),
+                })
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            fields["viewport"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(viewports, ["0123456789ABCDEF", "FEDCBA987654CDEF"]);
     }
 
     #[test]

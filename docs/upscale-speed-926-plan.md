@@ -924,7 +924,8 @@ A では最短でも 0.7 秒後で窓の外に出ていたため。CPU の取り
 `MipmapGenerator::generate` の呼び出しにかかった CPU の壁時計時間を表す (GPU 完了の時間ではない)。
 実行しなかった区間は null、計測して 1 µs 未満なら 0 とし、mip generator の初回作成は mip の値に含めない。
 process 全体の observer は viewport の役割を分けず、描画の終了時 (途中で戻った場合も含む) に
-`frame.viewport_paint` を出す。`viewport` は `ViewportId` の文字列で、`textures_ms` / `buffers_ms` /
+`frame.viewport_paint` を出す。`viewport` は `ViewportId.0.value()` 全体の 16 桁大文字16進文字列
+(先頭を 0 で埋め、接頭辞なし) で、`textures_ms` / `buffers_ms` /
 `acquire_ms` / `encode_ms` / `submit_ms` / `release_ms` / `present_ms` と、`meshes` / `vertices` / `indices` /
 `delta_set` / `delta_free` / `delta_bytes` / `presented` を記録する。途中で戻って完了していない段の値は 0 のまま。
 ROOT の既存の `root_outside` は同じ時計の値を使って残す。texture の 3 区間は paint の段の内訳であり、再加算しない。
