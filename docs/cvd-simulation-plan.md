@@ -1,6 +1,6 @@
 # 色覚の多様性の見え方シミュレーション (§1.931) — 調査と設計
 
-- 状態: **調査・設計 (2026-11-28)。独立レビュー R1・R2 (ACCEPT with changes) を反映済み、R2 の反映分は未レビュー。仕様は 2026-11-28 に利用者の委任で決定 (§6.1)。実装は未着手**。v5.9.0 の次が目安。native 動画の出力経路と配送の表は、実装の前に足して再レビューを受ける。
+- 状態: **設計確定 (独立レビュー R4 で ACCEPT、2026-11-28)、実装中**。仕様は利用者の委任で決定 (§6.1)。収録は v5.10.0 の予定 (統括)。実装の指示書は [docs/briefs/codex-cvd-sim-931-impl-brief.md](briefs/codex-cvd-sim-931-impl-brief.md)。
 - 担当: 設計 = ClaudeCode Opus 5.5 / high。独立レビュー = GPT-6.1 Sol / xhigh (read-only)、記録は §9。
 - 要望 (利用者): 色弱の方に画像がどう見えるかをシミュレーションしたい。LUT のプリセットでも
   作れそうだが、専用のショートカットで切り替えたい需要もありそうなので、静止画の左パネルの
@@ -370,7 +370,7 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
 | V3 同 + grade あり | CPU / GPU | DComp の変換 | 元の解像度 | `grade_pipeline.draw` (back buffer の RTV へ) |
 | V4 表示解像度 (Lanczos3 / NIS / Nearest / Anime4K、ズーム時) | CPU / GPU (grade ありなら中間テクスチャ) | shader の resample | 表示解像度 | resample の最後の pass (枠外は背景色で塗る) |
 | V5 360° | CPU / GPU | panorama shader | 表示解像度 | panorama の `draw` |
-| V6 寸法変更の途中 | 前の結果 | 古い surface を DComp が一時的に拡縮 | 古い表示解像度 | 前の present の結果。落ち着いたら再提示 |
+| V6 寸法変更の途中 | 今のフレーム (描画が無い間は前の提示結果) | 古い surface を DComp が一時的に拡縮 | 古い表示解像度 | 描くフレームは V1〜V5 と同じ処理。落ち着いたら再提示 |
 | V7 初期の黒・surface の切り替え | なし | なし | - | `ClearRenderTargetView` の黒 |
 | V8 背景色 | 単色 | なし | 窓 | `ClearRenderTargetView(背景色)`。同じ色なら早期 return する |
 | V9 overlay (egui) | HUD・上下のバー・トースト・パネル・タイル一覧・タイルのサムネイル・移動中のプレビュー・シーク列のサムネイル / 波形・ホバーのサムネイル・ジャンプのサムネイル | なし | 窓 | `Renderer::render` → `queue.present`。形式は Bgra8Unorm 優先、alpha は premultiplied で DComp が合成 |
@@ -596,3 +596,8 @@ latest-slot の追加、独立の命令、overlay の dirty も成立する、�
 | 2 | P3 | 背景色の arm には desired の条件が無い (grade の arm にある) | 正しい (`video/mod.rs` の背景色の arm)。§5.4.1 の表を直した |
 | 3 | P3 | 寸法変更の途中も今のフレームを古い寸法へ描く | 正しい。§5.4.3 の V6 を直した |
 | 4 | P3 | V1〜V3 の差を「縁だけ・わずか」と断定できない | 直した (補間で色が混ざる所、大きさは入力しだい・未計測)。近似を採る判断自体には賛成、との所見 |
+
+### R4 (2026-11-28、同じセッション、対象 1f445f782)
+
+判定: **ACCEPT (実装開始可)**。R3 の必須 1〜3 と指摘 4 の反映を確認、実装を妨げる残件なし、との判定。
+V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビュー不要) → 表を直した。
