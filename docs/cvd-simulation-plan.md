@@ -292,7 +292,7 @@ raw → 消しゴム → 補正レイヤー → 隠蔽加工 → (edit_result_ca
 | --- | --- | --- |
 | (1) eframe の `Painter` (`vendor/egui-wgpu/src/winit.rs` の `paint_and_update_textures_impl`) | 本体の窓、F12 の別ウィンドウ、全画面の静止画・音楽・ページ一覧などの egui の viewport すべて | 中間テクスチャへ描いてから surface へ写す pass |
 | (2) native 動画の overlay の egui (`render_core.rs` が `Renderer::render` を直接呼ぶ) | 動画の HUD、**動画のタイル一覧、移動中の画像のプレビュー、シークの画像** | (1) と同じ変換 pass を、overlay の描画先へ写すときに使う |
-| (3) native 動画の映像と背景色 (D3D11) | 動画のフレームと、映像の外の背景色の surface | 映像は**表示解像度の映像が確定した後** (grade → パノラマ / リサンプルの後) の最後の pass。背景色は変換した色で塗る |
+| (3) native 動画の映像と背景色 (D3D11) | 動画のフレームと、映像の外の背景色の surface | 映像は **mIV 側の最後の描画の後** (grade → パノラマ / リサンプルの後) の 1 pass。V1〜V3 では DComp の拡縮の前になる (§5.4.3)。背景色は塗るときに変換する |
 
 - (1) と (2) の変換 pass は `vendor/egui-wgpu` に 1 つの関数として置き、両方から呼ぶ (同じ WGSL)。
   (3) は同じ式の HLSL。CPU の参照関数 (§7 段 1) と 3 つの結果を一致させる。
@@ -317,7 +317,7 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
 | すべての output | `poll_video` は context ごとに呼ばれる (本体・別ウィンドウ・休止中の live context) | 上のループに足せば、全 context の全プレイヤーへ届く。別の列挙は作らない |
 | プレイヤー → 出力の thread | `set_video_grade` が `command_tx.send` と `post_wake`。背景色は atomic で重複を除く。命令の latest-slot の割り当ては網羅の match (`NATIVE_COMMAND_LATEST_SLOTS = 35`) | 新しい latest-slot を足す (定数を 36 に)。送り方は背景色と同じ |
 | 出力の thread の処理 | `SetVideoGrade` は描画の結果が変わると拡縮の準備を失効させる | 新しい arm は**拡縮の準備を失効させない**。presenter に snapshot を渡し、overlay を dirty にする |
-| 停止中の再提示 | 背景色の arm は、変化があり desired の拡縮が無いときに `visible_frame()` を再提示する。desired があるときは `apply_desired_video_scale_to_held_frame` が描く | **背景色の arm と同じ形**。背景色の塗り直しも一緒に行う。Empty / Hidden では再提示しない (今と同じ) |
+| 停止中の再提示 | 背景色の arm は、変化があり (`changed`) 表示中 (Visible) なら可視のフレームを再提示する。desired の拡縮の有無は見ない (desired の条件があるのは grade の arm) | **背景色の arm と同じ形**: 変化があり表示中なら可視のフレームを再提示し、背景も塗り直す。desired の処理は既存のループに任せ、準備の状態を失効させない。Empty / Hidden では再提示しない (今と同じ) |
 | overlay の停止中の描き直し | `overlay.dirty = true` で、メインループが `overlay_needs_render()` → `render_if_dirty` を呼ぶ | snapshot の変更で dirty にする (overlay のテクスチャは作り直さない。変換は描画の最後なので) |
 | 新しい output の初期値 | `native_video_presenter_config` の `video_grade` が config に入り、作成時と placement の切り替えで presenter を作り直すときに適用される | config に snapshot の欄を足し、作成時と作り直しの両方で適用する |
 | キー | presenter が `native_video_shortcut_action` の対象のキーを App へ転送し、App の `resolve_native_video_key_action` / `dispatch_native_video_key_event` が明示の arm で処理する (無ければ `NoMatch`) | 新しい操作を `native_video_shortcut_action` の明示の一覧に足し、resolve と dispatch の両方に arm を足す (§5.4.6) |
@@ -389,12 +389,22 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
   **拡縮の準備 (`VideoScalePreparationSignature` / `DisplaySurfaceRequestKey`) には CVD を入れない**。
   ON/OFF で拡縮の準備は失効しない。
 - **V1〜V3 は近似**: back buffer が元の解像度で、その後に DComp が拡縮する。変換は拡縮の前になり、
-  縁の色がわずかに厳密な結果と違う。V4・V5 は拡縮の後で厳密。ON の間だけ表示解像度の経路へ寄せる案は、
+  DComp の補間で色が混ざる所 (輪郭・細部・色の境目) で厳密な結果と違う。差の大きさは入力しだいで、測っていない。
+  V4・V5 は拡縮の後で厳密。ON の間だけ表示解像度の経路へ寄せる案は、
   拡縮の準備と ON/OFF が絡み (準備の signature に CVD が入る)、状態の組み合わせが増えるので採らない。
   判断 7 の近似 (surface ごとの変換) に含める。
-- V6 は前の結果をそのまま使う。落ち着いた後の再提示で変換が入る。V7 の黒は変換しても黒。
-- V8 背景色: 色 1 つを CPU で変換して塗る (厳密)。CVD の変更では、同じ元の色でも塗り直す
-  (今の「同じ色なら早期 return」は、変換後の色で比べる形にする)。
+- V6 寸法変更の途中: その間も `copy_frame_into_backbuffer` を呼ぶフレームは古い surface の寸法へ今のフレームを描くので、
+  その時点の CVD をかける (同じ挿入点)。描画が無い間だけ前の提示結果が残る。落ち着くのを待つ CVD 専用の条件は足さない。
+  V7 の黒は変換しても黒。
+- V8 背景色 (R3 レビューで不変条件を確定):
+  - `canvas_background.color` と出力の thread の `cur_video_canvas_color` は、**常に変換前の元の色**を持つ。
+    変換後の色が同じでも、元の色は最新に更新する。
+  - 背景の surface を塗るときだけ CPU で変換する。作り直し (placement の切り替えなど) でも同じ処理を使う。
+  - resample のズーム時の枠外の色 (`render_core.rs` の `outside_color`) には**元の色**を渡す。枠外は映像の最後の
+    変換 pass を通るので、そこで 1 回だけ変換される (二重にしない)。
+  - 背景の早期 return (`set_color` の「同じ色なら何もしない」) は、(元の色, 変換) の組で比べる。CVD が変わったら、
+    元の色が同じでも塗り直す。
+  - 回帰の条件: 灰色でない背景で、ON/OFF・ズーム・寸法の変更・placement の作り直し。
 - V9 overlay: 本体の窓と同じ変換 pass (§5.4.2 の式) を使う。overlay を中間テクスチャへ描き、変換 pass で
   overlay の surface へ写す。overlay の surface の usage は今 `RENDER_ATTACHMENT` だけなので、中間テクスチャは
   別に持つ。テクスチャを CPU で変換し UI の色を style で変える案は、画像ごとの cache key と描き手の数が増えるので採らない。
@@ -402,6 +412,8 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
   ON の間は対象外にする。
 - 新しい HLSL は `build.rs` の `compile_video_presenter_shaders` に足し、FXC で事前に compile する
   (実行時の `D3DCompile` は使わない、backlog §1.122)。
+- 変換 pass は既存の copy の fence の signal より前に置き、SRV / RTV の割り当てを外す既存の規則を守る (R3 レビュー)。
+- placement の作り直しでは、命令を受けた後の最新の snapshot を引き継ぐ。
 - 作れなかったときは、既定の割り切り (ログ + 通知) で変換をせずに今の経路で描く。
 
 #### 5.4.4 費用
@@ -477,8 +489,8 @@ native 動画 (2)(3) への配送 (`SetVideoGrade` とは別の命令 `SetDispla
    型の循環と直接指定は既定キーなし、でよいか。
 6. **3 型 (T) は Brettel 1997 でよいか** (§3.3 の案。Machado の 3 型の表は DaltonLens が不正確と注記している)。
 7. **native 動画の近似** (§5.4・§5.4.3): surface ごとに変換するので、HUD の半透明の背景が映像に
-   重なる所などはわずかに厳密な結果と違う。拡縮を DComp に任せる経路 (V1〜V3) では、変換が拡縮の前になり
-   縁がわずかに違う。この近似でよいか (推奨は「よい」)。
+   重なる所などは厳密な結果と違う。拡縮を DComp に任せる経路 (V1〜V3) では、変換が拡縮の前になり、
+   補間で色が混ざる所が違う (差の大きさは入力しだい)。この近似でよいか (推奨は「よい」)。
 
 ### 6.1 決定 (2026-11-28)
 
@@ -498,7 +510,7 @@ B2 は paint の入口ごとに対応が要り、漏れる危険も大きい。�
 | 4 | **起動時は必ずオフ、ON の間は隅に表示、型と程度は保存** | 補正の結果との取り違えを防ぐ。Color Oracle も一時的にかけて、キーやクリックで消える使い方 |
 | 5 | **既定キーはトグル 1 つだけ**。型の循環と型ごとの直接指定は既定キーなし (操作のカスタマイズで割り当てられる) | Photoshop の Ctrl+Y、Color Oracle の F5 と同じく「校正の ON/OFF」1 つが一般的。キーの候補は実装時に既定の割り当てとの競合を検査して決め、利用者に知らせる |
 | 6 | **3 型は Brettel 1997** | DaltonLens の推奨。Color Oracle・GIMP も 3 型に Brettel を使っている。Machado の 3 型の表は不正確と注記されている |
-| 7 | **native 動画は surface ごとの変換の近似でよい** (V1〜V3 は拡縮の前の変換も含む) | 合成後の画素を mIV が読めず、厳密にする方法が無い。差が出るのは半透明の HUD が映像に重なる所と、DComp が拡縮する経路の縁だけ。表示解像度の経路へ寄せると拡縮の準備と ON/OFF が絡むので、状態を減らすほうを取った |
+| 7 | **native 動画は surface ごとの変換の近似でよい** (V1〜V3 は拡縮の前の変換も含む) | 合成後の画素を mIV が読めず、厳密にする方法が無い。差が出るのは半透明の HUD が映像に重なる所と、DComp が拡縮する経路で補間により色が混ざる所 (大きさは入力しだい、未計測)。表示解像度の経路へ寄せると拡縮の準備と ON/OFF が絡むので、状態を減らすほうを取った |
 
 仕様の補足 (調べた製品との違いを含む):
 
@@ -553,6 +565,19 @@ Creative LUT のサムネイル非適用・Remote での適用・MCP の設定�
 | 9 | P3 | 数値の採取元と第三者表記を確定する | §3.4 で、Machado は DaltonLens-Python (MIT) の固定 commit、Brettel は libDaltonLens (Unlicense) から採り、論文の引用を残すと決めた |
 
 R1 の指摘は、構造の前提 (描画器の数・順序・形式) の誤りが中心で、案の選択 (B3) は変わらない。
+
+### R3 (2026-11-28、同じセッション、対象 e3655576f。動画の出力経路と配送の表を足した版)
+
+判定: **ACCEPT with changes**。描画先の差し替え方式は妥当 (通常の経路と surface の切り替えの経路は同じコピーの関数に集まり、
+Anime4K の最後の resolve とパノラマも引数の target へ描く)。拡縮の準備の signature に CVD を入れない判断、`poll_video` での配送、
+latest-slot の追加、独立の命令、overlay の dirty も成立する、との所見。着手前の必須は 1〜3 で、文書の補足・訂正で直せる、との判定。
+
+| # | 重さ | 指摘 | 対応 |
+| --- | --- | --- | --- |
+| 1 | P2 | 背景色の元の色と変換後の色の持ち主が未定義。枠外の塗りが二重に変換される。違う元の色が同じ変換後の色になると最新の元の色を失う | 正しい (`render_core.rs` の `outside_color` は背景色の欄を読む)。§5.4.3 の V8 に不変条件と回帰の条件を書いた |
+| 2 | P3 | 背景色の arm には desired の条件が無い (grade の arm にある) | 正しい (`video/mod.rs` の背景色の arm)。§5.4.1 の表を直した |
+| 3 | P3 | 寸法変更の途中も今のフレームを古い寸法へ描く | 正しい。§5.4.3 の V6 を直した |
+| 4 | P3 | V1〜V3 の差を「縁だけ・わずか」と断定できない | 直した (補間で色が混ざる所、大きさは入力しだい・未計測)。近似を採る判断自体には賛成、との所見 |
 
 ### R2 (2026-11-28、同じ Codex セッションの続き、GPT-6.1 Sol / xhigh、read-only、対象 7ef7d0b85)
 
