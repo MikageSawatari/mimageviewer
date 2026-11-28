@@ -935,6 +935,8 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 - `Visible { frame, fence }`: 最後に表示した再提示可能なフレーム。`fence` は別フレームへ
   置換されて retire へ移るときだけ使う
 
+保持フレームの再提示成功は `NativeFrameOutputContext::did_present_current_frame` で可視状態・fence を通常文として更新する (§1.933)。監査・影響範囲・未実施の検証は [記録](native-video-visible-state-933.md) を参照。
+
 `source.queue` は時刻選択前の未提示フレームだけを保持し、`present_retire` は廃棄待ちだけを
 保持する。grade 変更の再提示と placement switch の prime は typed state だけを参照し、
 `present_retire` や `source.queue` を「最後に表示したフレーム」として推測しない。新フレームの

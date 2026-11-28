@@ -2567,7 +2567,8 @@ impl App {
             if let Some(warning) = self.disable_sidecar_restore_cache_owner(&state.common.folder) {
                 append_warning(&mut state.common.warning, warning);
             }
-            debug_assert!(self.install_sidecar_restore_result(None, effects).is_none());
+            let warning = self.install_sidecar_restore_result(None, effects);
+            debug_assert!(warning.is_none());
         }
         Phase::Resuming
     }
@@ -3277,7 +3278,8 @@ impl App {
         // SourceChanged/Cancelled. Preserve those concrete effects across the one-shot re-probe
         // and apply them before the DB-hydration continuation even when no snapshot is installable.
         let effects = std::mem::take(&mut state.common.effects);
-        debug_assert!(self.install_sidecar_restore_result(None, effects).is_none());
+        let warning = self.install_sidecar_restore_result(None, effects);
+        debug_assert!(warning.is_none());
         if let Some(warning) = state.common.warning.take() {
             crate::logger::log(format!("sidecar restore terminal warning: {warning}"));
             self.show_feedback_warning(format!("サイドカー復元: {warning}"));
