@@ -5,7 +5,7 @@
 - 正本の項目: [backlog-on-hold.md §1.926](backlog-on-hold.md)。関連する既存設計:
   [TensorRT worker](tensorrt-worker-design.md)・[TensorRT のライセンス](licensing-tensorrt.md)・
   [TensorRT pack の配布](tensorrt-pack-distribution.md)・[補正と AI](preset-and-adjustment.md) §3.2・§7。
-- 作成: 2026-11-28 (ClaudeCode Opus 5.5 / high)。独立レビューの記録は §11。
+- 作成: 2026-11-28 (ClaudeCode Opus 5.5 / high)。独立レビュー (Codex gpt-6.1-sol / xhigh) は R3 で未解決の指摘なし、記録は §11。
 
 ## 0. 結論の要約
 
@@ -529,3 +529,8 @@ R1 の P2-1・P2-3・P2-7・P2-8・P3-9 は解消、P2-2・P2-5・P2-6 は実質
 | P3-3 | CPU 単体の最終変換は近似、コピーは 2 方向の合計。§6.1 の「GPU の空きの大半は消える」が断定 | §1・§2.4 注 1・§6.1 を直した |
 | P3-4 | §3 の表の段 1 の範囲が古い | 直した |
 | P3-5 | スレッドプール作成失敗の単一スレッド継続に通知が無い (CLAUDE.md の割り切りはログ + 通知) | §6.2 に既存の AI 通知経路での 1 回の通知を足した |
+
+### R3 (2026-11-28、同じセッションの resume、対象 `b9113348c`)
+
+R2 の 5 件はすべて解消、新しい指摘なし。**設計レビューの未解決の指摘は無い**との判定。性能と互換性は、
+実装時の §4・§9 の確認に残る。
