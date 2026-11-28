@@ -34,11 +34,14 @@ use crate::video::audio_track_selection::{
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TryRecvError, bounded};
 
 use super::clock::AvClock;
+#[path = "decoder_send_wait.rs"]
+mod send_wait_diagnostics;
 use super::display_metadata::{VideoOrientation, orientation_from_stream};
 use super::spherical_metadata::{
     VideoSphericalMapping, VideoStereoLayout, spherical_from_stream, stereo_layout_from_stream,
 };
 use super::stream::video_tap::{VideoTapController, VideoTapProducer, video_tap_channel};
+use send_wait_diagnostics::{ConsumerState, Notice as SendWaitNotice, SendWaitPolicy};
 
 /// 同時に走っている **video decode thread** (= `run_video_decode`) の数。
 ///
@@ -165,6 +168,161 @@ fn engine_state_parks_decode(code: u8) -> bool {
         || code == crate::video::engine::actor::state_code::EOF
 }
 
+fn send_wait_consumer_state(clock: &AvClock, engine_state: &AtomicU8) -> ConsumerState {
+    ConsumerState {
+        engine: engine_state.load(Ordering::Acquire),
+        playing: clock.is_playing(),
+        // The atomic seek override is set before request publication. A paused
+        // seek still needs its first frame/flush; it is not an idle pause.
+        seeking: clock.is_seeking(),
+    }
+}
+
+/// One owner per bounded send, shared by logger and perf. Drop pairs an announced
+/// intentional wait even when cancel, seek or disconnect returns from the loop.
+struct SendWaitDiagnostics<'a> {
+    clock: &'a AvClock,
+    engine_state: &'a AtomicU8,
+    cancel: &'a AtomicBool,
+    started: std::time::Instant,
+    initial_serial: u64,
+    policy: SendWaitPolicy,
+    category: &'static str,
+    prefix: &'static str,
+    stream: &'static str,
+    message: &'static str,
+    queue_cap: usize,
+    queue_len: usize,
+    end_reason: &'static str,
+}
+
+impl<'a> SendWaitDiagnostics<'a> {
+    fn new(
+        clock: &'a AvClock,
+        engine_state: &'a AtomicU8,
+        cancel: &'a AtomicBool,
+        interval_ms: u64,
+        stream: &'static str,
+        message: &'static str,
+        queue_cap: usize,
+    ) -> Self {
+        Self {
+            clock,
+            engine_state,
+            cancel,
+            started: std::time::Instant::now(),
+            initial_serial: clock.current_seek_serial(),
+            policy: SendWaitPolicy::new(
+                std::time::Duration::from_millis(interval_ms),
+                send_wait_consumer_state(clock, engine_state),
+            ),
+            category: if message == "frame" { "audio" } else { "demux" },
+            prefix: if message == "frame" {
+                "audio-decode"
+            } else {
+                "demux"
+            },
+            stream,
+            message,
+            queue_cap,
+            queue_len: 0,
+            end_reason: "sent",
+        }
+    }
+
+    fn periodic(&mut self, queue_len: usize) -> bool {
+        self.queue_len = queue_len;
+        let state = send_wait_consumer_state(self.clock, self.engine_state);
+        let notice = self.policy.poll(self.started.elapsed(), state);
+        match notice {
+            Some(SendWaitNotice::Periodic) => true,
+            Some(notice) => {
+                self.emit(
+                    notice,
+                    if matches!(notice, SendWaitNotice::Enter { .. }) {
+                        "consumer_stopped"
+                    } else if state.seeking {
+                        "seek"
+                    } else {
+                        "state_changed"
+                    },
+                );
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn emit(&self, notice: SendWaitNotice, reason: &'static str) {
+        let (event, state, stopped_ms) = match notice {
+            SendWaitNotice::Enter { state } => ("intentional_send_wait_begin", state, None),
+            SendWaitNotice::Exit { state, stopped_for } => (
+                "intentional_send_wait_end",
+                state,
+                Some(stopped_for.as_secs_f64() * 1000.0),
+            ),
+            SendWaitNotice::Periodic => return,
+        };
+        let wait_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        crate::logger::log(format!(
+            "[{}] {} {} {event}: state={} wait_ms={wait_ms:.1} stopped_ms={:.1} queue_len={}/{} seek_serial={} reason={reason}",
+            self.prefix,
+            self.stream,
+            self.message,
+            engine_state_code_name(state.engine),
+            stopped_ms.unwrap_or_default(),
+            self.queue_len,
+            self.queue_cap,
+            self.clock.current_seek_serial(),
+        ));
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                self.category,
+                event,
+                None,
+                0,
+                &[
+                    ("stream", serde_json::Value::from(self.stream)),
+                    ("message", serde_json::Value::from(self.message)),
+                    (
+                        "engine_state",
+                        serde_json::Value::from(engine_state_code_name(state.engine)),
+                    ),
+                    ("wait_ms", serde_json::Value::from(wait_ms)),
+                    (
+                        "stopped_ms",
+                        stopped_ms
+                            .map(serde_json::Value::from)
+                            .unwrap_or(serde_json::Value::Null),
+                    ),
+                    ("queue_len", serde_json::Value::from(self.queue_len as i64)),
+                    ("queue_cap", serde_json::Value::from(self.queue_cap as i64)),
+                    (
+                        "seek_serial",
+                        serde_json::Value::from(self.clock.current_seek_serial() as i64),
+                    ),
+                    ("reason", serde_json::Value::from(reason)),
+                ],
+            );
+        }
+    }
+}
+
+impl Drop for SendWaitDiagnostics<'_> {
+    fn drop(&mut self) {
+        if let Some(notice) = self.policy.finish(self.started.elapsed()) {
+            let reason = if self.cancel.load(Ordering::Acquire) {
+                "cancelled"
+            } else if self.clock.current_seek_serial() != self.initial_serial {
+                "seek"
+            } else {
+                self.end_reason
+            };
+            self.emit(notice, reason);
+        }
+    }
+}
+
 // Preserve bounded-channel back-pressure during normal playback while still
 // letting fullscreen close/cancel cut through a full demux packet queue quickly.
 fn send_demux_msg_cancel_aware<T>(
@@ -174,9 +332,19 @@ fn send_demux_msg_cancel_aware<T>(
     stream: &'static str,
     msg_kind: &'static str,
     queue_cap: usize,
+    clock: &AvClock,
+    engine_state: &AtomicU8,
 ) -> bool {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        stream,
+        msg_kind,
+        queue_cap,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return false;
@@ -186,15 +354,15 @@ fn send_demux_msg_cancel_aware<T>(
             std::time::Duration::from_millis(DEMUX_PACKET_SEND_TIMEOUT_MS),
         ) {
             Ok(()) => return true,
-            Err(SendTimeoutError::Disconnected(_)) => return false,
+            Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
+                return false;
+            }
             Err(SendTimeoutError::Timeout(returned)) => {
                 msg = returned;
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -241,12 +409,21 @@ fn send_demux_packet_seek_aware<T>(
     tx: &Sender<T>,
     mut msg: T,
     clock: &AvClock,
+    engine_state: &AtomicU8,
     cancel: &AtomicBool,
     stream: &'static str,
     queue_cap: usize,
 ) -> DemuxPacketSend {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        stream,
+        "packet",
+        queue_cap,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
@@ -259,15 +436,15 @@ fn send_demux_packet_seek_aware<T>(
             std::time::Duration::from_millis(DEMUX_PACKET_SEND_TIMEOUT_MS),
         ) {
             Ok(()) => return DemuxPacketSend::Sent,
-            Err(SendTimeoutError::Disconnected(_)) => return DemuxPacketSend::Cancelled,
+            Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
+                return DemuxPacketSend::Cancelled;
+            }
             Err(SendTimeoutError::Timeout(returned)) => {
                 msg = returned;
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -313,13 +490,22 @@ fn send_audio_packet_with_video_drain(
     audio_pkt_tx: &Sender<AudioPacketMsg>,
     mut msg: AudioPacketMsg,
     clock: &AvClock,
+    engine_state: &AtomicU8,
     cancel: &AtomicBool,
     pending_video_packets: &mut VecDeque<QueuedVideoPacket>,
     pending_video_packet_bytes: &mut usize,
     video_pkt_tx: &Sender<VideoPacketMsg>,
 ) -> DemuxPacketSend {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        "audio",
+        "packet",
+        AUDIO_PACKET_QUEUE_CAP,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
@@ -333,6 +519,7 @@ fn send_audio_packet_with_video_drain(
         ) {
             Ok(()) => return DemuxPacketSend::Sent,
             Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
                 return if cancel.load(Ordering::Acquire) {
                     DemuxPacketSend::Cancelled
                 } else {
@@ -351,6 +538,7 @@ fn send_audio_packet_with_video_drain(
                         clock,
                         cancel,
                     ) {
+                        wait_diagnostics.end_reason = "video_drain_failed";
                         return DemuxPacketSend::Cancelled;
                     }
                     let after_packets = pending_video_packets.len();
@@ -397,10 +585,7 @@ fn send_audio_packet_with_video_drain(
                 clock.wait_at_demux_audio_backpressure_for_test(pending_video_packets.len());
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(audio_pkt_tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -1567,6 +1752,7 @@ impl DemuxSerial {
         audio: Option<(&Sender<AudioControlMsg>, AudioControlMsg)>,
         cancel: &AtomicBool,
         force_audio_disconnect: bool,
+        diagnostics: (&AvClock, &AtomicU8),
     ) -> SeekFlushResult {
         let has_video = video.is_some();
         if let Some((tx, msg)) = video {
@@ -1577,6 +1763,8 @@ impl DemuxSerial {
                 "video",
                 "flush",
                 VIDEO_CONTROL_QUEUE_CAP,
+                diagnostics.0,
+                diagnostics.1,
             ) {
                 return SeekFlushResult::Terminated;
             }
@@ -1590,6 +1778,8 @@ impl DemuxSerial {
                     "audio",
                     "flush",
                     AUDIO_CONTROL_QUEUE_CAP,
+                    diagnostics.0,
+                    diagnostics.1,
                 )
             {
                 if cancel.load(Ordering::Acquire) {
@@ -3643,6 +3833,7 @@ fn run_decoder(
                 }),
                 &cancel,
                 force_audio_disconnect,
+                (&clock, &engine_state),
             );
             match flush_result {
                 SeekFlushResult::Accepted => {
@@ -3807,6 +3998,7 @@ fn run_decoder(
                             &video_pkt_tx,
                             VideoPacketMsg::Packet { serial, packet },
                             &clock,
+                            &engine_state,
                             &cancel,
                             "video",
                             VIDEO_PACKET_QUEUE_CAP,
@@ -3868,6 +4060,7 @@ fn run_decoder(
                     &video_pkt_tx,
                     video_packet_msg(packet, &demux_serial, &clock),
                     &clock,
+                    &engine_state,
                     &cancel,
                     "video",
                     VIDEO_PACKET_QUEUE_CAP,
@@ -3916,6 +4109,7 @@ fn run_decoder(
                         &audio_pkt_tx,
                         audio_packet_msg(packet, &demux_serial, &clock),
                         &clock,
+                        &engine_state,
                         &cancel,
                         &mut pending_video_packets,
                         &mut pending_video_packet_bytes,
@@ -3992,6 +4186,8 @@ fn run_decoder(
                     "audio",
                     "eof",
                     AUDIO_PACKET_QUEUE_CAP,
+                    &clock,
+                    &engine_state,
                 );
             }
             // Drain video codec and bwdif through their normal output path.
@@ -4006,6 +4202,8 @@ fn run_decoder(
                     "video",
                     "eof",
                     VIDEO_PACKET_QUEUE_CAP,
+                    &clock,
+                    &engine_state,
                 );
             }
             loop {
@@ -7153,7 +7351,15 @@ fn emit_audio_samples(
     // 競合しないよう順序を保つ。失敗時はロールバック。
     clock.add_audio_tx_queued_secs_for_epoch(queued_wall_secs, audio_tx_accounting_epoch);
     let send_t0 = std::time::Instant::now();
-    let mut last_send_wait_log = send_t0;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        500,
+        "audio",
+        "frame",
+        audio_tx.capacity().unwrap_or(0),
+    );
     let mut pending_frame = Some(frame_out);
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -7209,11 +7415,7 @@ fn emit_audio_samples(
                 pending_frame = Some(frame);
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(send_t0);
-                if waited >= std::time::Duration::from_millis(100)
-                    && now.duration_since(last_send_wait_log)
-                        >= std::time::Duration::from_millis(500)
-                {
-                    last_send_wait_log = now;
+                if wait_diagnostics.periodic(audio_tx.len()) {
                     crate::logger::log(format!(
                         "[audio-decode] audio_tx send blocked {:.1}ms: serial={current_seek_serial} pts={pts_secs:.3} audio_tx_len={} engine_state={} clock_playing={} clock_seeking={}",
                         waited.as_secs_f64() * 1000.0,
@@ -7254,6 +7456,7 @@ fn emit_audio_samples(
                 }
             }
             Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
                 clock.add_audio_tx_queued_secs_for_epoch(
                     -queued_wall_secs,
                     audio_tx_accounting_epoch,
@@ -7262,6 +7465,7 @@ fn emit_audio_samples(
             }
         }
     }
+    drop(wait_diagnostics);
     let send_wait_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
         crate::perf::event(
@@ -11614,6 +11818,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(2.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Accepted
         );
@@ -11674,6 +11884,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(2.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Accepted
         );
@@ -11715,6 +11931,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::AudioLost
         );
@@ -11739,6 +11961,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(1, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::AudioLost
         );
@@ -11760,6 +11988,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(1, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Terminated
         );

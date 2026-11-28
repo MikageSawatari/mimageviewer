@@ -20,15 +20,20 @@ try {
     Write-Host "[test-focused] paths (base=$Base; explicit -Path overrides git selection):"
     foreach ($changed in $paths) { Write-Host "  $changed" }
     $plan = Get-MivFocusedPlan $RepoRoot $paths
+    if ($PlanOnly -and $paths.Count) {
+        Write-Host '[test-focused] Audit plan: cargo test --locked -p viewer_context_audit; cargo run --locked -p viewer_context_audit (not executed).'
+    }
     if ($plan.BroadPaths.Count) {
-        Write-Host '[test-focused] Broad/shared or unmapped inputs; no selected tests will run:'
+        Write-Host '[test-focused] Broad/shared or unmapped inputs; no focused tests will run:'
         foreach ($unmapped in $plan.BroadPaths) { Write-Host "  $unmapped" }
         Write-Host '[test-focused] Run scripts/test-lib-full.ps1, plus relevant tooling checks; final workspace/vendor/doc coverage uses scripts/test-full.ps1.'
+        if (-not $PlanOnly -and (Invoke-MivViewerContextAudit $RepoRoot) -ne 0) { exit 5 }
         exit 2
     }
     if (-not $plan.Entries.Count) { Write-Host '[test-focused] No changed paths or test selection.'; exit 4 }
     foreach ($entry in $plan.Entries) { Write-Host "[test-focused] $($entry.Path) -> $($entry.Selection -join ' ') -E $($entry.Filter)" }
     if ($PlanOnly) { Write-Host '[test-focused] Plan only; no tests executed.'; exit 0 }
+    if ((Invoke-MivViewerContextAudit $RepoRoot) -ne 0) { exit 5 }
     & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile $CargoProfile
     $featureArgs = @(Get-MivFeatureArguments $Features -NoDefaultFeatures:$NoDefaultFeatures)
     foreach ($entry in $plan.Entries) {

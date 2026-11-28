@@ -180,7 +180,8 @@ fn mpeg_keyframe_seek_held_target_video_passes_a_full_audio_lane_with_no_old_pen
             )),
             None,
             &cancel,
-            false
+            false,
+            (&clock, &AtomicU8::new(state_code::BUFFERING)),
         ),
         SeekFlushResult::Accepted
     );
@@ -233,6 +234,7 @@ fn mpeg_keyframe_seek_held_target_video_passes_a_full_audio_lane_with_no_old_pen
             packet: held_audio,
         },
         &clock,
+        &AtomicU8::new(state_code::BUFFERING),
         &cancel,
         &mut pending,
         &mut pending_bytes,

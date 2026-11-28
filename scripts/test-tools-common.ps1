@@ -86,6 +86,27 @@ function Invoke-MivTool {
     }
 }
 
+function Invoke-MivViewerContextAudit {
+    param([string] $RepoRoot)
+    foreach ($stage in @('test', 'run')) {
+        $auditArgs = @($stage, '--locked', '-p', 'viewer_context_audit')
+        try {
+            $result = Invoke-MivTool 'cargo' $auditArgs $RepoRoot
+            if ($result.ExitCode -ne 0) {
+                if ($result.StdOut) { Write-Host $result.StdOut.TrimEnd() }
+                if ($result.StdErr) { Write-Host $result.StdErr.TrimEnd() }
+                Write-Host "[viewer-context-audit] FAIL: cargo $stage exited $($result.ExitCode)."
+                return $result.ExitCode
+            }
+        } catch {
+            Write-Host "[viewer-context-audit] FAIL: cargo $stage could not complete: $_"
+            return 1
+        }
+    }
+    Write-Host '[viewer-context-audit] PASS: tests and source audit.'
+    return 0
+}
+
 function Invoke-MivGit {
     param([string] $RepoRoot, [string[]] $Arguments)
     $result = Invoke-MivTool 'git' $Arguments $RepoRoot

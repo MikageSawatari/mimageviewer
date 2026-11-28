@@ -745,6 +745,14 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+tags.db の初回書込み前バックアップ（§1.935）は、読み取り専用の別接続の snapshot 固定だけを
+呼出元で行い、全ページのコピーと世代回しを低優先度の短命 worker へ渡す。
+import の毎 frame の判定は registry の `try_lock` で競合・in-flight を busy として返し、
+sleep や完了待ちは行わない。バックアップ時間は既存の接続解放の5秒期限に含めない。
+`db_backup/start`・`end` に開始・終了、所要 ms・コピーの bytes・結果を記録する。
+UI からの既存書込み経路では snapshot 固定の短い同期 I/O は残る。コピー全体は UI に載せない。
+詳細は [設計](db-backup-async-design.md)。コンパイル・自動テスト・実行時の計測は共有 runner での確認待ち。
+
 マスクの自動検出（§1.914 段 2、実装・検証状況は §23）は同梱 YuNet と追加の Ultralytics detect / segment を使い、モデルの準備・前処理・推論・後処理を検出 worker に置く。
 検出器一覧の `read_dir`（各 entry は `file_type()` を使う）・json・ONNX メタデータと形の読み取りは別の一覧 worker に置く。
 CPU・最適化なしの一時 Session は worker 内で作って閉じ、動的分類数の確認推論もそこでだけ行う。
@@ -998,6 +1006,24 @@ OS が諦めるまで UI をブロックし得る。この制約は利用者が�
   見えない下側まで入力を吸わないようにする。
 - 画像補正のように常時長いパネルは、ヘッダを固定し、本文 `ScrollArea` の親領域を明示確保する。
   さらに左余白とスクロールバー分の右余白を別に取り、ボタンやスライダーがバーに重ならない幅で配置する。
+
+隠蔽加工・消しゴムの静止画編集では、通常のキャンバス描画を理由に毎 pass の repaint を要求しない
+（§1.921）。`render_fullscreen_viewport` の両モードの通常描画分岐と `draw_erase_panel` 末尾にあった
+無条件要求が、入力なしでも次の pass を作っていた。入力イベントがブラシ位置・ドラッグ・パネル操作を、
+既存の pending の poll・結果採用（local／conceal は待機中 50 ms）と消しゴム worker の完了通知が
+素材準備・合成を、`draw_bucket_region_flash` が有限の点滅をそれぞれ起こす。新しい poll や timer は足さない。
+見開きから単ページへの移行など、overlay を描かない既存の遷移分岐は維持する。
+補正レイヤーの通常描画分岐には同型の無条件要求がない。空の各編集パネルとパネルなし、隠蔽の静止ポインタを
+ROOT＋immediate fullscreen の非対話 backend テストで比較する。新規テストの実行と実機の idle 計測は未実施。
+
+`ui/fs_viewport_breakdown` は従来どおり全画面描画が 8 ms を超えた場合に出し、描画した `viewport`、
+編集モード、当該 viewport の `prev_frame_causes`（`file:line reason`）を含む。
+原因は fullscreen closure 内で採取する。`Context` の clone は viewport stack を共有するため、
+`show_viewport_immediate` の後では ROOT の原因を読むことになる。採取・JSON 構築は perf 有効時だけ行う。
+ROOT の `tail_repaint` が空でも、子 viewport の要求がない証明にはならない。
+Area の可視履歴は egui の `Memory::areas` が viewport ごとに持つため、ROOT と全画面を交互に描くことだけでは
+初回可視判定を繰り返さない。Area の有限 fade、tooltip の待ち、ScrollArea の慣性・バー変化、
+viewport command による明示要求、egui-winit の OS 入力起床は、無条件要求と区別してログを読む。
 
 ### 4.2 意図的な例外: native ファイル D&D のモーダルブロック
 

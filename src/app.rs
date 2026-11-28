@@ -52320,6 +52320,16 @@ impl App {
             return Ok(true);
         }
 
+        // backup は tag writer 以外の producer からも始まる。全接続が閉じるまで
+        // 解放要求も5秒の期限も始めない。競合した frame は busy としUIで待たない。
+        if crate::tags_db::backup_in_flight_for_path(&crate::tags_db::TagsDb::db_path()) {
+            return Ok(true);
+        }
+
+        #[cfg(test)]
+        let now = tests::metadata_transfer_tag_db_now_for_test();
+        #[cfg(not(test))]
+        let now = std::time::Instant::now();
         let Some(handle) = self.tag_write_handle.as_ref() else {
             // worker未spawnは、解放対象の接続が存在しないため解放済みと同義。
             self.metadata_transfer_tag_db_release_state = MetadataTransferTagDbReleaseState::Idle;
@@ -52336,9 +52346,7 @@ impl App {
             }
             handle.request_db_release();
             self.metadata_transfer_tag_db_release_state =
-                MetadataTransferTagDbReleaseState::Requested {
-                    started_at: std::time::Instant::now(),
-                };
+                MetadataTransferTagDbReleaseState::Requested { started_at: now };
             return Ok(true);
         }
         if handle.db_released() {
@@ -52349,7 +52357,7 @@ impl App {
         else {
             unreachable!("idle release state returned above");
         };
-        if started_at.elapsed() >= std::time::Duration::from_secs(5) {
+        if now.saturating_duration_since(started_at) >= std::time::Duration::from_secs(5) {
             return Err(
                 "タグ書き込みワーカーが5秒以内にtags.dbの接続を解放しなかったため、メタ情報インポートを開始できませんでした"
                     .to_string(),

@@ -221,14 +221,7 @@ impl TagsDb {
     }
 
     fn rotate_backups_once(&self) {
-        if !mark_backup_needed_for_path(&self.path) {
-            return;
-        }
-        if let Err(e) = self.rotate_backups() {
-            crate::logger::log(format!(
-                "tags_db: rotate_backups failed (continuing with write): {e}"
-            ));
-        }
+        start_backup_once_for_path(&self.path);
     }
 
     pub fn get_item_tags(&self, item_key: &str) -> Vec<ItemTag> {
@@ -1110,19 +1103,211 @@ pub enum TagToggleOutcome {
     NoOp,
 }
 
-static TAG_BACKUP_DONE_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-
-fn mark_backup_needed_for_path(path: &Path) -> bool {
-    if path.as_os_str().is_empty() {
-        return false;
-    }
-    let registry = TAG_BACKUP_DONE_PATHS.get_or_init(|| Mutex::new(HashSet::new()));
-    let Ok(mut done) = registry.lock() else {
-        crate::logger::log("tags_db: backup registry poisoned; skipping backup rotation");
-        return false;
-    };
-    done.insert(path.to_path_buf())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupState {
+    Done,
+    InFlight,
 }
+
+#[derive(Default)]
+struct TagBackupRegistry {
+    paths: Mutex<HashMap<PathBuf, BackupState>>,
+    #[cfg(test)]
+    completed: std::sync::Condvar,
+}
+
+fn backup_registry() -> &'static TagBackupRegistry {
+    static REGISTRY: OnceLock<TagBackupRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(TagBackupRegistry::default)
+}
+
+fn pin_backup_snapshot(path: &Path) -> Result<Connection, rusqlite::Error> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_millis(50))?;
+    conn.execute_batch("BEGIN DEFERRED")?;
+    {
+        // query/statement を閉じても明示 transaction は残る。worker には接続だけを渡す。
+        let mut statement = conn.prepare("SELECT name FROM sqlite_schema LIMIT 1")?;
+        let mut rows = statement.query([])?;
+        let _ = rows.next()?;
+    }
+    Ok(conn)
+}
+
+fn start_backup_once_for_path(path: &Path) {
+    if path.as_os_str().is_empty() || path.parent().is_none() {
+        return;
+    }
+    #[cfg(test)]
+    let hooks = backup_test_support::take_hooks(path);
+    #[cfg(test)]
+    if let Some(before_claim) = hooks.before_claim {
+        before_claim();
+    }
+    let registry = backup_registry();
+    // lock の取得待ちも含め、呼出元に残る同期区間だけを測る。
+    let started = crate::perf::is_enabled().then(std::time::Instant::now);
+    let outcome = (|| {
+        let Ok(mut paths) = registry.paths.lock() else {
+            crate::logger::log("tags_db: backup registry poisoned; skipping backup rotation");
+            return "failed";
+        };
+        if paths.contains_key(path) {
+            return "already_claimed";
+        }
+        // claim 失敗もこのセッションでは再試行しない。固定から spawn/登録まで同じ lock。
+        paths.insert(path.to_path_buf(), BackupState::Done);
+        #[cfg(test)]
+        if let Some(after_claim) = hooks.after_claim {
+            after_claim();
+        }
+        #[cfg(test)]
+        let pinned = if hooks.fail_pin {
+            Err(rusqlite::Error::InvalidQuery)
+        } else {
+            pin_backup_snapshot(path)
+        };
+        #[cfg(not(test))]
+        let pinned = pin_backup_snapshot(path);
+        let result = pinned.map_err(|e| e.to_string()).and_then(|source| {
+            let finished_path = path.to_path_buf();
+            crate::db_backup::spawn_snapshot_backup(
+                source,
+                path.to_path_buf(),
+                "tags.db",
+                move || {
+                    if let Ok(mut paths) = backup_registry().paths.lock() {
+                        paths.insert(finished_path, BackupState::Done);
+                        #[cfg(test)]
+                        backup_registry().completed.notify_all();
+                    }
+                },
+                #[cfg(test)]
+                hooks.worker,
+            )
+            .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => {
+                paths.insert(path.to_path_buf(), BackupState::InFlight);
+                "spawned"
+            }
+            Err(error) => {
+                crate::logger::log(format!(
+                    "tags_db: snapshot backup failed (continuing with write): {error}"
+                ));
+                "failed"
+            }
+        }
+    })();
+    if let Some(started) = started {
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        crate::perf::event(
+            "db_backup",
+            "snapshot_prepare",
+            Some(&path.to_string_lossy()),
+            0,
+            &[("ms", ms.into()), ("outcome", outcome.into())],
+        );
+    }
+}
+
+/// 毎 frame の import 静止判定。競合時はその frame を busy とし、待機しない。
+pub(crate) fn backup_in_flight_for_path(path: &Path) -> bool {
+    match backup_registry().paths.try_lock() {
+        Ok(paths) => paths.get(path) == Some(&BackupState::InFlight),
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod backup_test_support {
+    use super::*;
+
+    #[derive(Default)]
+    pub(crate) struct Hooks {
+        pub before_claim: Option<Box<dyn FnOnce() + Send>>,
+        pub after_claim: Option<Box<dyn FnOnce() + Send>>,
+        pub fail_pin: bool,
+        pub worker: crate::db_backup::SnapshotBackupTestHooks,
+    }
+
+    fn hooks() -> &'static Mutex<HashMap<PathBuf, Hooks>> {
+        static HOOKS: OnceLock<Mutex<HashMap<PathBuf, Hooks>>> = OnceLock::new();
+        HOOKS.get_or_init(Mutex::default)
+    }
+
+    pub(crate) fn install(path: &Path, hook: Hooks) {
+        assert!(
+            hooks()
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), hook)
+                .is_none()
+        );
+    }
+
+    pub(super) fn take_hooks(path: &Path) -> Hooks {
+        hooks().lock().unwrap().remove(path).unwrap_or_default()
+    }
+
+    pub(crate) fn wait(path: &Path) {
+        let registry = backup_registry();
+        let paths = registry.paths.lock().unwrap();
+        let (_paths, timed_out) = registry
+            .completed
+            .wait_timeout_while(paths, std::time::Duration::from_secs(30), |paths| {
+                paths.get(path) == Some(&BackupState::InFlight)
+            })
+            .unwrap();
+        assert!(
+            !timed_out.timed_out(),
+            "snapshot backup did not finish: {}",
+            path.display()
+        );
+    }
+
+    /// channel の合図で止める。Drop でも解除し、assert 失敗時に worker を残さない。
+    pub(crate) struct Pause {
+        reached: std::sync::mpsc::Receiver<()>,
+        resume: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Pause {
+        pub(crate) fn new() -> (Self, Box<dyn FnOnce() + Send>) {
+            let (reached_tx, reached) = std::sync::mpsc::channel();
+            let (resume, resume_rx) = std::sync::mpsc::channel();
+            (
+                Self { reached, resume },
+                Box::new(move || {
+                    reached_tx.send(()).unwrap();
+                    resume_rx
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .unwrap();
+                }),
+            )
+        }
+
+        pub(crate) fn wait_until_reached(&self) {
+            self.reached
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+        }
+    }
+
+    impl Drop for Pause {
+        fn drop(&mut self) {
+            let _ = self.resume.send(());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tags_db_backup_tests.rs"]
+mod backup_tests;
 
 fn io_sqlite_error(context: &str, err: std::io::Error) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
@@ -1596,6 +1781,7 @@ mod tests {
 
         db.set_item_tags("c:/a.jpg", ["alpha"], source::EDIT)
             .unwrap();
+        backup_test_support::wait(&path);
         assert!(dir.path().join("tags.db.bak1").exists());
         assert!(!dir.path().join("tags.db.bak2").exists());
 

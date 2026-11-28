@@ -3140,8 +3140,6 @@ impl App {
                 self.reset_erase_mode();
             }
         }
-
-        ctx.request_repaint();
     }
 
     /// ボタンとキーを合成した一つの押下遷移で、保存なしプレビューを投入する。
