@@ -1370,6 +1370,7 @@ impl App {
         fs_idx: usize,
     ) {
         // 背景 + 左端区切り線。
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, panel_rect);
         ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
         ui.painter().line_segment(
             [panel_rect.left_top(), panel_rect.left_bottom()],
@@ -1677,6 +1678,7 @@ impl App {
 
         // ── 左端ホバー一覧パネル本体 ──
         if show_panel {
+            crate::cvd_sim::exclude_indicator_left_panel(ctx, panel_rect);
             let opts = music_jump_panel_options(has_chapters);
             egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
                 .order(egui::Order::Foreground)
@@ -1888,6 +1890,7 @@ impl App {
         // するが、モーダル仕様として HUD 側でも明示的に止める (Codex 5c-A P2、多層防御)。
         presentation: MusicHudPresentation,
     ) -> [egui::Rect; 2] {
+        crate::cvd_sim::add_indicator_obstacle(ui.ctx(), hud_rect);
         let interactive = presentation == MusicHudPresentation::Interactive;
         let pos = chrome.position_secs;
         let dur = chrome.duration_secs;

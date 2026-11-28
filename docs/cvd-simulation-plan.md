@@ -515,6 +515,10 @@ B2 は paint の入口ごとに対応が要り、漏れる危険も大きい。�
 
 仕様の補足 (調べた製品との違いを含む):
 
+- ON の隅表示は各画面が渡す空き矩形の右下を基点に、実際に描いた HUD・パネル・表示枠を避けて上へ移す。
+  viewport と描画 pass ごとの配置だけを end-pass plugin が読み、未指定なら content rect の右下に置く。
+  文字は折り返さず、長い表記が収まらなければ同じラベルから作る短い表記 (例「色覚 2型 50%」) にし、
+  それも収まらなければ描かない。native overlay も同じ配置関数を HUD 描画後に使い、HUD 非表示でも表示する。
 - 型は 1 型 / 2 型 / 3 型 / 1 色覚の 4 つ。程度は 10〜100% (10% 刻み)、**既定は 100%** (2 色覚。Chrome・Firefox と同じ見え方)。
   1 色覚には程度を出さない。調べた中で程度を変えられる製品は無かったので、異常 3 色覚 (程度が低い場合) を確かめられるのは mIV の特長になる。
 - 並べての比較は第 1 段では作らない (調べた製品も別の表示を並べる形)。トグルのキーで切り替えて見比べる。
@@ -850,10 +854,67 @@ command・更新は通常の文で実行し、結果を通常の assertion で�
 途中の全件 (274a38c4f) では 22,063/22,065 で、落ちた 2 件は既存の一覧の検査 (操作名を短くする規則の回帰固定、
 IME の raw TextEdit の許可一覧) への登録漏れだった。どちらもテスト側の登録で直した (e2ce977a0)。
 
+### 10.10 サブ PC 確認の指摘への対応
+
+サブ PC の Claude が master `eb3dbffc9` の build-dev で観測した指摘への実装。
+右下の「色覚シミュレーション: 2 型 50%」が2行になり、静止画のページ番号・シーク操作、
+動画の dB・操作ボタン、別ウィンドウの音量、比較ピンの表示に重なった。
+一覧の「ファイル名」欄では Ctrl+Alt+V で色覚は切り替わらなかったが、貼り付けが起きた。
+写真は `C:\home\mimageviewer-subpc\v5100-931\results\`。今回の実装担当は製品を起動しておらず、
+以下は実装担当の内部確認であり、修正後の実機結果・テスト成功・独立レビューの記録ではない。
+
+隅表示の原因は、他の HUD を知らない右下 anchor と、前 pass の Area 幅による自動折り返し。
+native では Tooltip Area が HUD HWND の入力領域にも入るため、操作部から離す必要がある。
+`cvd_sim::indicator_rect` に右下10pt・障害物との隙間6pt・上方向だけの退避を集約した。
+折り返さずに実フォントで測り、`Label::Extend` と `Area::fixed_pos` で描く。
+長い表記が入らなければ同じラベルから短縮表記を作り直し、それも入らなければ省略する。
+失敗回復・待機・新しい viewport の振り分けは加えていない。
+
+各描画 owner は表示条件を複写せず、その場で描いた矩形を登録する。
+egui の一時データは viewport ID ごとに値を持ち、値の pass 番号が現在と一致するときだけ使う。
+同一 pass の後の配置が前の配置を置き換える。全画面描画開始時に一覧の配置を置き換え、
+既存の埋込全画面は一覧描画を通らない。未登録の viewport は content rect・障害物なし。
+
+| 画面 | free | obstacles と判断 |
+| --- | --- | --- |
+| 静止画の全画面・別ウィンドウ | 画面全体から、実際に描いた右 metadata panel と左 adjustment panel の幅を除外 | StillSeekGeometry の panel 全体、ページ番号 pill、比較 pin、平面・360度・類似画像の navigator、AI 状態 Area、RAW/読み込み表示。追加で seek hover の予覧 bubble と矢印の8ptも避ける |
+| 音楽 | 画面から表示中の左右の音楽情報・jump panel の幅を除外 | 実描画の下 HUD 全体。休止中の別ウィンドウの音楽表示も同じ描画 owner で登録 |
+| 一覧 (空・絞込み0件も含む) | 下の詳細状態バー・選択情報バーが確保された後の中央 panel。サムネイルは ScrollArea の実 inner rect から floating scrollbar のレーンを除外、詳細は solid scrollbar 外の実 inner rect | 障害物なし。詳細一覧はヘッダと横 scrollbar も free の外 |
+| native 動画 | overlay 全体から実描画の右 metadata panel・左 jump panel の幅を除外 | 下 HUD (シーク行・操作行・dB・Lock を含む) と seek strip、toast、hover preview、VST3 panel。追加で実描画の上バー・popup・dialog・ring 表示も避ける |
+| native タイル一覧 | ヘッダーの操作ボタン左に確保する専用矩形 | タイルに重ねず、既存の title/subtitle の省略可能幅を狭めて確保する。タイル開始位置・寸法・列数・操作ボタン位置は変更しない。満杯だと成立しない空きセル探索は採用しない。ヘッダーにも入らない極小幅では描かない |
+| 詳細のサムネイル予覧 viewport | 空の矩形 | 小さい画像専用表示なので隅表示を描かない。画像の色変換は維持 |
+
+EPUB 変換は既存 viewport 内の `egui::Window` で、独立した egui viewport は無い。
+tray は OS の隠し HWND とメニューで、独立した egui viewport は無い。
+静止画・音楽の既存別ウィンドウは共通描画の登録を使い、detached の述語・viewport 経路は変更しない。
+native は HUD の各分岐が終わった後、同じ `run_ui` の末尾で1回描き、HUD 非表示中も残す。
+
+clipboard の原因は、egui-winit 互換として文字 X/C/V の命令判定だけ Alt を許していたこと。
+文字命令を `command && !alt` とし、native bridge と Alt の扱いを揃えた。
+Ctrl+V・Ctrl+Shift+V、専用 Cut/Copy/Paste、Windows の Insert/Delete 操作とその優先順位は保持。
+Windows では両 bridge の違いは専用キーと Insert/Delete の対応だけになる
+(winit は他 OS の command 修飾も抽象化するため `command`、native は `ctrl` を使う)。
+AltGr が Ctrl+Alt として届く場合も clipboard 命令にしない。AltGr+文字キーで文字が出ない配列では、
+これまで貼り付けなどになっていたものが、ならなくなる。文字配送そのものや IME、文字入力欄の
+フォーカス中に色覚操作を抑止する規則は変更しない。
+
+追加・更新した回帰は、純粋な配置の障害物なし・単体・積重ね・非描画・短縮切替、
+viewport/pass 分離、全画面の実 pill/seek/pin と右情報 panel、native の下 HUD/左右 panel/タイル、
+Ctrl+Alt+X/C/V と AltGr の実キー配送。全画面は1093/640相当・倍率1.0/1.5で検査するコードを追加した。
+既存仕様で pill は右情報 panel または固定 seek bar と同時に出ないため、
+pill+非固定 seek+pin と右情報 panel の場合を分け、可視条件を変えていない。
+既存のクリック透過・HUD 非表示/タイルでも表示が残る回帰を保持した。
+小さい右下 snapshot のコードは `fullscreen_cvd_indicator_corner_dark`
+(`tests/snapshots/fullscreen_cvd_indicator_corner_dark.png`、420×180)。PNG生成・目視・比較は設計担当へ引き継ぐ。
+
+軽量確認は root と vendor/egui-winit の引数なし `cargo fmt` がともに終了コード0、`git diff --check` が成功。
+範囲外の整形差分は無い。指示により cargo build/test/check/clippy、検証バイナリの作成、製品起動、git commit/branch 操作は実施していない。
+追加テストは未実行で、型検査・native の局所 closure の借用・snapshot 比較を含む検証は設計担当へ引き継ぐ。
+
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)
 
 確認用の版: `.\scripts\build-dev.ps1` の版 (dev-runtime は release を継ぐので、debug assertions なしの条件になる)。
-実行時の見え方は誰も確認していない。以下の「期待」はコードと設計からの見込み。
+初回のサブ PC 観測は §10.10。今回の重なり・貼り付け修正後の見え方は未確認で、以下の「期待」はコードと設計からの見込み。
 
 | # | 操作 | 期待 |
 | --- | --- | --- |
@@ -865,7 +926,7 @@ IME の raw TextEdit の許可一覧) への登録漏れだった。どちらも
 | 6 | 動画を一時停止 → Z → Z (音声モードを往復、再生しない) → 型を変える | 止まった画面がすぐ描き直される (§1.933 の修正の確認を兼ねる) |
 | 7 | ON のまま窓の寸法を変える・全画面を閉じて開き直す | 表示が崩れない、かかったまま |
 | 8 | mIV を終了して起動し直す | オフで始まる。左パネルの型・程度は前回の値 |
-| 9 | 文字入力の欄 (検索欄など) にフォーカスがあるときに Ctrl+Alt+V | 切り替わらない |
+| 9 | 文字入力の欄 (検索欄など) にフォーカスがあるときに Ctrl+Alt+V | 切り替わらず、貼り付けも起きない。Ctrl+V と Ctrl+Shift+V は貼り付けになる |
 
 - 型の循環・型ごとの操作は、操作カスタマイズでキーを割り当てたときだけ確かめる (既定のキーなし)。
 - 性能 (§5.4.4) は perf ログで ON/OFF の frame の間隔を比べる。許容値は計測を見て利用者と決める。

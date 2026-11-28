@@ -20791,6 +20791,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 });
             });
         ui.spacing_mut().scroll = previous_scroll_style;
+        // The solid vertical/horizontal lanes are outside these inner rectangles.
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: body_inner_rect.intersect(horizontal_output.inner_rect),
+                obstacles: Vec::new(),
+            },
+        );
         self.record_main_drop_grid_geometry(
             ui,
             body_inner_rect.intersect(horizontal_output.inner_rect),
@@ -20955,6 +20963,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         ctx.show_viewport_immediate(viewport_id, builder, move |vp_ctx_ui, _class| {
             let vp_ctx = &vp_ctx_ui.ctx().clone();
+            // This small mouse-pass-through preview is entirely image content.
+            crate::cvd_sim::publish_indicator_layout(
+                vp_ctx,
+                crate::cvd_sim::IndicatorLayout {
+                    free: egui::Rect::NOTHING,
+                    obstacles: Vec::new(),
+                },
+            );
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -22564,6 +22580,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         let nav = egui::CentralPanel::default()
             .show(root_ui, |ui| -> Option<AddressBarNav> {
+                // Bottom status/selection bars have already reserved their space.
+                // Publish even on an empty-list return; scroll paths refine this
+                // with the actual body rectangle and scrollbar lane below.
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: ui.max_rect(),
+                    obstacles: Vec::new(),
+                });
                 if self.detached_viewer_editing_blocks_grid_input() {
                     // Preserve the disabled list's extent for native drop hit-testing,
                     // including empty and filtered-empty early returns below.
@@ -23641,6 +23664,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 // 全体を背景として扱う。content Ui の `ui_contains_pointer()` だと、
                 // サムネイル総高さが viewport より低いときに最後の行より下の余白を
                 // 拾えないため、`scroll_output.inner_rect` を使う。
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
+                    obstacles: Vec::new(),
+                });
                 nav = nav.or_else(|| self.handle_grid_background_primary_click(
                     ctx, grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
                     primary_click_hit_cell, primary_press_hit_cell, suppress_primary_pointer,

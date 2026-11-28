@@ -4502,6 +4502,8 @@ pub(super) struct NativeTopBarLayout {
     pub(super) subtitle_rect: Option<egui::Rect>,
     pub(super) title_galley: Option<std::sync::Arc<egui::Galley>>,
     pub(super) subtitle_galley: Option<std::sync::Arc<egui::Galley>>,
+    /// Tile mode reserves a header-only space for the passive CVD label.
+    pub(super) cvd_indicator_free: Option<egui::Rect>,
 }
 
 fn include_native_top_bar_control(bounds: &mut Option<egui::Rect>, rect: egui::Rect) {
@@ -4585,6 +4587,7 @@ pub(super) fn draw_top_bar_text_lines(
         subtitle_rect: subtitle.as_ref().map(|(rect, _)| *rect),
         title_galley: title.map(|(_, galley)| galley),
         subtitle_galley: subtitle.map(|(_, galley)| galley),
+        cvd_indicator_free: None,
     }
 }
 
@@ -5417,6 +5420,7 @@ pub(super) fn draw_native_top_bar_tile(
     overlay_width_points: f32,
     metadata: Option<&NativeOverlayMetadata>,
     tile_state: &NativeOverlayTileOverlay,
+    cvd_label: Option<&str>,
     dimmed: bool,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> NativeTopBarLayout {
@@ -5554,15 +5558,33 @@ pub(super) fn draw_native_top_bar_tile(
                 commands,
             );
             include_native_top_bar_control(&mut controls_rect, less_rect);
+            // Keep the grid and every header control at their existing positions. When CVD
+            // is enabled, reserve the right end of the already ellipsizable text region.
+            let text_rect = native_top_bar_text_rect(overlay_width_points, controls_rect);
+            let indicator_free = cvd_label.and_then(|text| {
+                let short = crate::cvd_sim::short_label(text);
+                [text, short.as_str()].into_iter().find_map(|candidate| {
+                    let size = crate::cvd_sim::indicator_label_size(ctx, candidate);
+                    crate::cvd_sim::indicator_rect(text_rect, &[], size).map(|rect| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), text_rect.top()),
+                            text_rect.max,
+                        )
+                    })
+                })
+            });
+            let text_controls = indicator_free.map_or(controls_rect, |rect| Some(rect));
             let mut layout = draw_top_bar_text_lines(
                 &painter,
                 overlay_width_points,
-                controls_rect,
+                text_controls,
                 title_text,
                 &sub_text,
                 70,
                 95,
             );
+            layout.controls_rect = controls_rect;
+            layout.cvd_indicator_free = indicator_free;
             if dimmed {
                 painter.rect_filled(rect, 0.0, native_hud_dim_color());
             }
@@ -9130,6 +9152,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn native_cvd_tile_header_reservation_clears_controls_and_text() {
+        for width in [640.0, 1093.0] {
+            for pixels_per_point in [1.0, 1.5] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 614.0),
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(pixels_per_point);
+                let text = crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Deutan, 100);
+                let tiles = NativeOverlayTileOverlay::preparing_with_filename(
+                    "長い動画タイトル".repeat(30),
+                );
+                let mut commands = Vec::new();
+                let mut layout = None;
+                let mut indicator = None;
+                let output = ctx.run_ui(input, |root_ui| {
+                    let ctx = root_ui.ctx();
+                    let top = draw_native_top_bar_tile(
+                        ctx,
+                        width,
+                        None,
+                        &tiles,
+                        Some(&text),
+                        false,
+                        &mut commands,
+                    );
+                    let free = top.cvd_indicator_free.expect("CVD reserves header space");
+                    indicator = crate::cvd_sim::paint_indicator_label(
+                        ctx,
+                        &text,
+                        &crate::cvd_sim::short_label(&text),
+                        &crate::cvd_sim::IndicatorLayout {
+                            free,
+                            obstacles: Vec::new(),
+                        },
+                    );
+                    layout = Some(top);
+                });
+                let layout = layout.unwrap();
+                let indicator = indicator.expect("CVD fits the header reservation");
+                assert!(!indicator.intersects(layout.controls_rect.unwrap().expand(5.0)));
+                assert!(layout.title_rect.is_some(), "the title remains visible");
+                assert!(
+                    layout.subtitle_rect.is_some(),
+                    "the progress line remains visible"
+                );
+                for rect in [layout.title_rect, layout.subtitle_rect]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(!indicator.intersects(rect.expand(5.0)));
+                }
+                assert!(
+                    indicator.bottom() < 53.0,
+                    "the existing tile grid is not moved"
+                );
+                assert!(commands.is_empty());
+                crate::egui_output::discard_headless_output(output);
+            }
+        }
+    }
+
+    #[test]
     fn native_top_bar_audio_tile_and_navigation_use_their_actual_control_extents() {
         let long_title = "長い動画ファイル名とタイトル".repeat(12);
         let audio =
@@ -9155,6 +9249,7 @@ pub(crate) mod tests {
                     900.0,
                     None,
                     &tile_state,
+                    None,
                     false,
                     &mut tile_commands,
                 ));

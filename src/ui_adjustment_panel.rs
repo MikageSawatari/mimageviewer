@@ -16847,6 +16847,7 @@ impl App {
             self.adjust_scope_selection_idx = Some(fs_idx);
         }
 
+        crate::cvd_sim::exclude_indicator_left_panel(ui.ctx(), panel_rect);
         let painter = ui.painter_at(panel_rect);
         painter.rect_filled(
             panel_rect,

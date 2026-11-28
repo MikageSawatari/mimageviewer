@@ -297,6 +297,12 @@ pub fn label(kind: CvdSimKind, severity_percent: u8) -> String {
     }
 }
 
+/// Derive the compact indicator from the same wording used by both renderers.
+pub fn short_label(text: &str) -> String {
+    text.replacen("色覚シミュレーション: ", "色覚 ", 1)
+        .replace(" 型", "型")
+}
+
 /// Bridge the vendor painter's measurements to the application's asynchronous
 /// perf writer. The callback is shared, and invoked outside the Context lock.
 pub(crate) fn install_perf_observer(ctx: &egui::Context) {
@@ -339,34 +345,317 @@ pub(crate) fn install_perf_observer(ctx: &egui::Context) {
     egui_wgpu::install_display_color_observer(ctx, Arc::clone(observer));
 }
 
-/// A small passive Area; it must never cover the viewport's input area.
-pub fn paint_indicator(ctx: &egui::Context, kind: CvdSimKind, severity_percent: u8) {
-    paint_indicator_label(ctx, &label(kind, severity_percent));
+/// Geometry belongs to the surface that drew the chrome, never the end-pass plugin.
+#[derive(Clone, Debug)]
+pub struct IndicatorLayout {
+    pub free: egui::Rect,
+    pub obstacles: Vec<egui::Rect>,
 }
 
-pub fn paint_indicator_label(ctx: &egui::Context, text: &str) {
-    egui::Area::new(egui::Id::new("miv_cvd_sim_indicator"))
+#[derive(Clone)]
+struct IndicatorPassLayout {
+    pass: u64,
+    layout: IndicatorLayout,
+}
+
+fn indicator_layout_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("miv_cvd_sim_layout", ctx.viewport_id()))
+}
+
+/// Last publisher in a pass wins. A fullscreen surface replaces preceding list
+/// geometry; embedded fullscreen already skips the list drawing path. A previous
+/// pass or sibling viewport is never reused.
+pub fn publish_indicator_layout(ctx: &egui::Context, layout: IndicatorLayout) {
+    let id = indicator_layout_id(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(id, IndicatorPassLayout { pass, layout }));
+}
+
+pub fn current_indicator_layout(ctx: &egui::Context) -> IndicatorLayout {
+    let id = indicator_layout_id(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<IndicatorPassLayout>(id))
+        .filter(|value| value.pass == pass)
+        .map(|value| value.layout)
+        .unwrap_or_else(|| IndicatorLayout {
+            free: ctx.content_rect(),
+            obstacles: Vec::new(),
+        })
+}
+
+pub fn add_indicator_obstacle(ctx: &egui::Context, rect: egui::Rect) {
+    let mut layout = current_indicator_layout(ctx);
+    layout.obstacles.push(rect);
+    publish_indicator_layout(ctx, layout);
+}
+
+pub fn exclude_indicator_left_panel(ctx: &egui::Context, rect: egui::Rect) {
+    let mut layout = current_indicator_layout(ctx);
+    layout.free.min.x = layout.free.left().max(rect.right());
+    publish_indicator_layout(ctx, layout);
+}
+
+pub fn exclude_indicator_right_panel(ctx: &egui::Context, rect: egui::Rect) {
+    let mut layout = current_indicator_layout(ctx);
+    layout.free.max.x = layout.free.right().min(rect.left());
+    publish_indicator_layout(ctx, layout);
+}
+
+/// Move only upwards, clearing every intersecting obstacle with a six-point gap.
+pub fn indicator_rect(
+    free: egui::Rect,
+    obstacles: &[egui::Rect],
+    size: egui::Vec2,
+) -> Option<egui::Rect> {
+    const MARGIN: f32 = 10.0;
+    const GAP: f32 = 6.0;
+    if !free.is_finite() || !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    let mut rect = egui::Rect::from_min_size(free.max - egui::vec2(MARGIN, MARGIN) - size, size);
+    if rect.left() < free.left() || rect.top() < free.top() {
+        return None;
+    }
+    loop {
+        let next_bottom = obstacles
+            .iter()
+            .filter(|obstacle| obstacle.is_positive() && obstacle.is_finite())
+            // Touching the expanded boundary already leaves the full gap.
+            .filter(|obstacle| rect.intersect(obstacle.expand(GAP)).is_positive())
+            .map(|obstacle| obstacle.top() - GAP)
+            .reduce(f32::min);
+        let Some(bottom) = next_bottom else {
+            return Some(rect);
+        };
+        rect = egui::Rect::from_min_size(egui::pos2(rect.left(), bottom - size.y), size);
+        if rect.top() < free.top() {
+            return None;
+        }
+    }
+}
+
+pub fn indicator_label_size(ctx: &egui::Context, text: &str) -> egui::Vec2 {
+    let style = ctx.global_style();
+    let font = egui::TextStyle::Small.resolve(&style);
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, style.visuals.weak_text_color())
+            .size()
+    }) + egui::vec2(8.0, 8.0)
+}
+
+fn indicator_text_rect<'a>(
+    ctx: &egui::Context,
+    text: &'a str,
+    short_text: &'a str,
+    layout: &IndicatorLayout,
+) -> Option<(&'a str, egui::Rect)> {
+    for text in [text, short_text] {
+        let size = indicator_label_size(ctx, text);
+        if let Some(rect) = indicator_rect(layout.free, &layout.obstacles, size) {
+            return Some((text, rect));
+        }
+    }
+    None
+}
+
+/// A small passive Area; previous-frame Area dimensions never decide its placement.
+pub fn paint_indicator(
+    ctx: &egui::Context,
+    kind: CvdSimKind,
+    severity_percent: u8,
+) -> Option<egui::Rect> {
+    let text = label(kind, severity_percent);
+    paint_indicator_label(
+        ctx,
+        &text,
+        &short_label(&text),
+        &current_indicator_layout(ctx),
+    )
+}
+
+pub fn paint_indicator_label(
+    ctx: &egui::Context,
+    text: &str,
+    short_text: &str,
+    layout: &IndicatorLayout,
+) -> Option<egui::Rect> {
+    #[cfg(test)]
+    let painted_key = egui::Id::new(("miv_cvd_sim_painted", ctx.viewport_id()));
+    #[cfg(test)]
+    ctx.data_mut(|data| data.remove::<(u64, egui::Rect)>(painted_key));
+    let (text, rect) = indicator_text_rect(ctx, text, short_text, layout)?;
+    let result = egui::Area::new(egui::Id::new("miv_cvd_sim_indicator"))
         .order(egui::Order::Tooltip)
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, -10.0))
+        .fixed_pos(rect.min)
+        .constrain(false)
         .interactable(false)
         .show(ctx, |ui| {
-            let visuals = ui.visuals();
             egui::Frame::new()
-                .fill(visuals.panel_fill)
+                .fill(ui.visuals().panel_fill)
                 .inner_margin(4.0)
                 .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(text)
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
                     );
                 });
         });
+    #[cfg(test)]
+    {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(painted_key, (pass, result.response.rect)));
+    }
+    Some(result.response.rect)
+}
+
+#[cfg(test)]
+pub fn painted_indicator_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    let id = egui::Id::new(("miv_cvd_sim_painted", ctx.viewport_id()));
+    ctx.data(|data| data.get_temp::<(u64, egui::Rect)>(id))
+        .filter(|(painted_pass, _)| *painted_pass == pass)
+        .map(|(_, rect)| rect)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bounds() -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))
+    }
+
+    #[test]
+    fn cvd_indicator_rect_without_obstacles_uses_bottom_right_margin() {
+        let rect = indicator_rect(bounds(), &[], egui::vec2(120.0, 24.0)).unwrap();
+        assert_eq!(rect.max, egui::pos2(390.0, 290.0));
+        assert_eq!(rect.size(), egui::vec2(120.0, 24.0));
+    }
+
+    #[test]
+    fn cvd_indicator_rect_moves_above_one_obstacle() {
+        let hud = egui::Rect::from_min_max(egui::pos2(0.0, 260.0), bounds().max);
+        let rect = indicator_rect(bounds(), &[hud], egui::vec2(120.0, 24.0)).unwrap();
+        assert_eq!(rect.bottom(), hud.top() - 6.0);
+        assert!(!rect.intersects(hud));
+    }
+
+    #[test]
+    fn cvd_indicator_rect_clears_stacked_obstacles_in_either_order() {
+        let hud = egui::Rect::from_min_max(egui::pos2(0.0, 260.0), bounds().max);
+        let pill = egui::Rect::from_min_max(egui::pos2(340.0, 222.0), egui::pos2(380.0, 250.0));
+        for obstacles in [[hud, pill], [pill, hud]] {
+            let rect = indicator_rect(bounds(), &obstacles, egui::vec2(120.0, 24.0)).unwrap();
+            assert_eq!(rect.bottom(), pill.top() - 6.0);
+            assert!(obstacles.iter().all(|obstacle| !rect.intersects(*obstacle)));
+        }
+        // A neighbour outside the horizontal gap must not move the label.
+        let left = egui::Rect::from_min_max(egui::pos2(0.0, 220.0), egui::pos2(250.0, 300.0));
+        assert_eq!(
+            indicator_rect(bounds(), &[left], egui::vec2(120.0, 24.0))
+                .unwrap()
+                .bottom(),
+            290.0
+        );
+    }
+
+    #[test]
+    fn cvd_indicator_rect_omits_when_width_or_remaining_height_cannot_fit() {
+        assert!(indicator_rect(bounds(), &[], egui::vec2(391.0, 24.0)).is_none());
+        assert!(indicator_rect(bounds(), &[], egui::vec2(120.0, 291.0)).is_none());
+        assert!(indicator_rect(bounds(), &[bounds()], egui::vec2(120.0, 24.0)).is_none());
+        assert!(indicator_rect(egui::Rect::NOTHING, &[], egui::vec2(120.0, 24.0)).is_none());
+    }
+
+    #[test]
+    fn cvd_indicator_uses_compact_label_then_omits_when_neither_fits() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let _ = ctx
+            .run_ui(egui::RawInput::default(), |_| {
+                for kind in CvdSimKind::ALL {
+                    let text = label(kind, 50);
+                    let short = short_label(&text);
+                    let long_size = indicator_label_size(&ctx, &text);
+                    let short_size = indicator_label_size(&ctx, &short);
+                    assert!(long_size.x > short_size.x);
+                    let mut layout = IndicatorLayout {
+                        free: bounds(),
+                        obstacles: vec![],
+                    };
+                    assert_eq!(
+                        indicator_text_rect(&ctx, &text, &short, &layout).unwrap().0,
+                        text
+                    );
+                    layout.free.max.x = short_size.x + 10.0;
+                    let (chosen, rect) = indicator_text_rect(&ctx, &text, &short, &layout).unwrap();
+                    assert_eq!(chosen, short);
+                    assert_eq!(rect.height(), short_size.y);
+                    layout.free.max.x -= 1.0;
+                    assert!(indicator_text_rect(&ctx, &text, &short, &layout).is_none());
+                }
+            })
+            .drop_without_applying_deltas();
+        assert_eq!(short_label(&label(CvdSimKind::Deutan, 50)), "色覚 2型 50%");
+        assert_eq!(short_label(&label(CvdSimKind::Achromat, 50)), "色覚 1 色覚");
+    }
+
+    #[test]
+    fn cvd_indicator_layout_is_scoped_to_viewport_and_current_pass() {
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("cvd-indicator-child");
+        let input = |viewport| egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(bounds()),
+            viewports: [
+                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                (
+                    child,
+                    egui::ViewportInfo {
+                        parent: Some(egui::ViewportId::ROOT),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let free = bounds().shrink(40.0);
+        ctx.begin_pass(input(egui::ViewportId::ROOT));
+        publish_indicator_layout(
+            &ctx,
+            IndicatorLayout {
+                free,
+                obstacles: vec![],
+            },
+        );
+        let obstacle = bounds().shrink(80.0);
+        add_indicator_obstacle(&ctx, obstacle);
+        assert_eq!(current_indicator_layout(&ctx).obstacles, vec![obstacle]);
+        // A later surface replaces all geometry, including the earlier obstacles.
+        publish_indicator_layout(
+            &ctx,
+            IndicatorLayout {
+                free,
+                obstacles: vec![],
+            },
+        );
+        assert!(current_indicator_layout(&ctx).obstacles.is_empty());
+        ctx.end_pass().drop_without_applying_deltas();
+        ctx.begin_pass(input(child));
+        assert_eq!(current_indicator_layout(&ctx).free, ctx.content_rect());
+        ctx.end_pass().drop_without_applying_deltas();
+        ctx.begin_pass(input(egui::ViewportId::ROOT));
+        assert_eq!(current_indicator_layout(&ctx).free, ctx.content_rect());
+        assert!(current_indicator_layout(&ctx).obstacles.is_empty());
+        ctx.end_pass().drop_without_applying_deltas();
+    }
 
     #[test]
     fn cvd_sim_starts_off_and_severity_is_bounded() {

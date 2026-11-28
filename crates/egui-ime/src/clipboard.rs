@@ -20,10 +20,11 @@ fn letter_command(key: egui::Key) -> Option<ClipboardCommand> {
     }
 }
 
-/// Preserve egui-winit 0.33.3 shortcut precedence and platform compatibility.
+/// Classify egui-winit shortcuts, excluding Alt from command letters.
 ///
-/// Command letters accept Shift and Alt. Dedicated clipboard keys work without
-/// modifiers; Windows also retains Shift+Delete, Ctrl+Insert and Shift+Insert.
+/// Command letters accept Shift but not Alt (including Windows AltGr).
+/// Dedicated clipboard keys work regardless of modifiers; Windows also retains
+/// Shift+Delete, Ctrl+Insert and Shift+Insert, even when Alt is held.
 /// Ctrl+Shift+Insert is Copy because the original bridge checks Copy first.
 /// Call only after the host has excluded IME-processed keys and releases.
 pub fn winit_clipboard_command(
@@ -42,7 +43,7 @@ pub fn winit_clipboard_command(
         || (cfg!(target_os = "windows") && modifiers.shift && key == egui::Key::Insert)
     {
         Some(ClipboardCommand::Paste)
-    } else if modifiers.command {
+    } else if modifiers.command && !modifiers.alt {
         letter_command(key)
     } else {
         None
@@ -88,7 +89,7 @@ mod tests {
             ] {
                 assert_eq!(
                     winit_clipboard_command(modifiers, key),
-                    modifiers.command.then_some(command),
+                    (modifiers.command && !modifiers.alt).then_some(command),
                     "winit {modifiers:?} {key:?}",
                 );
                 assert_eq!(

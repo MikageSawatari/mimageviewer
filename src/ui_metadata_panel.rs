@@ -2230,6 +2230,7 @@ impl App {
             return None;
         }
 
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, panel_rect);
         ui.painter().rect_filled(
             panel_rect,
             0.0,
