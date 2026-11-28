@@ -18180,7 +18180,12 @@ mod cvd_sim_ui_tests {
                     |root_ui, state| {
                         crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
                             egui::CentralPanel::default()
-                                .frame(egui::Frame::new().inner_margin(10.0))
+                                .frame(
+                                    // Same dark fill as the fixed-dark adjustment panel.
+                                    egui::Frame::new().inner_margin(10.0).fill(
+                                        egui::Color32::from_rgba_unmultiplied(24, 24, 26, 245),
+                                    ),
+                                )
                                 .show(root_ui, |ui| {
                                     crate::os_theme::apply_dark_ui(ui);
                                     draw_cvd_sim_controls(
