@@ -23,7 +23,7 @@ param(
     [ValidateRange(0, 5)][int]$WarmupRuns = 1,
     [switch]$Smoke,
     [ValidateRange(30, 900)][int]$RunTimeoutSeconds = 150,
-    [ValidateRange(100, 5000)][int]$ThumbImages = 1200,
+    [ValidateRange(50, 5000)][int]$ThumbImages = 320,
     # Must equal the CARGO_MANIFEST_DIR the cores were built from (evidence dir contract).
     [string]$EvidenceRepo = 'C:\home\mimageviewer\.claude\worktrees\dazzling-gagarin-9b0ee2',
     [Parameter(Mandatory = $true)][string]$Observer,
@@ -43,7 +43,9 @@ $ResultsPath = [IO.Path]::GetFullPath($ResultsPath)
 if (-not $TemplatePath) { $TemplatePath = Join-Path (Split-Path -Parent $KitPath) 'kit-926-s1\template-data' }
 $template = [IO.Path]::GetFullPath($TemplatePath)
 if ([IO.Path]::GetPathRoot($template) -ine [IO.Path]::GetPathRoot($ResultsPath)) { throw 'TemplatePath and ResultsPath must be on the same volume (hard links).' }
-$fixture = Join-Path $KitPath 'fixture'
+# fixture2: 6000x4500 PNGs so the visible grid cells keep the thumbnail workers busy
+# while the first upscales run (fixture v1 finished its 47 visible cells in a few seconds).
+$fixture = Join-Path $KitPath 'fixture2'
 $scriptPath = Join-Path $KitPath 'upscale-926-responsiveness.rhai'
 $exeByLabel = @{
     A = Join-Path $KitPath 'artifacts\A\mimageviewer-core.exe'
@@ -96,7 +98,7 @@ function New-Fixture {
         [System.Drawing.Imaging.Encoder]::Quality, [long]90)
     $jobs = @()
     for ($i = 0; $i -lt 10; $i++) { $jobs += , @(('a{0:D2}.jpg' -f $i), 1920, 1440, 'jpg', 400) }
-    for ($i = 0; $i -lt $ThumbCount; $i++) { $jobs += , @(('b{0:D4}.png' -f $i), 2400, 1800, 'png', 120) }
+    for ($i = 0; $i -lt $ThumbCount; $i++) { $jobs += , @(('b{0:D4}.png' -f $i), 6000, 4500, 'png', 160) }
     $n = 0
     foreach ($job in $jobs) {
         $name = $job[0]; $w = $job[1]; $h = $job[2]; $kind = $job[3]; $shapes = $job[4]
@@ -126,7 +128,7 @@ function New-Fixture {
     }
     Write-Json (Join-Path $Root 'fixture.json') ([ordered]@{
         seed = 926; upscale_targets = 10; upscale_size = '1920x1440 jpg'
-        thumb_images = $ThumbCount; thumb_size = '2400x1800 png'; created_utc = [DateTime]::UtcNow.ToString('o')
+        thumb_images = $ThumbCount; thumb_size = '6000x4500 png'; created_utc = [DateTime]::UtcNow.ToString('o')
     })
 }
 
@@ -279,6 +281,10 @@ function Invoke-UiRun {
         ai_upscale_enabled = $true
         ai_backend = $Backend
         ai_upscale_model_override = $models[$Backend]
+        # Fullscreen AI upscale is driven by the adjustment preset, not ai_upscale_enabled.
+        global_preset = [ordered]@{ upscale_model = $models[$Backend] }
+        # Small cells: about 200 visible thumbnails in an 1800x1000 window.
+        grid_cols = 20
     }
     $overlayPath = Join-Path $runPath 'settings-override.json'
     [IO.File]::WriteAllText($overlayPath, (ConvertTo-Json -InputObject $overlay), $utf8)
@@ -291,7 +297,7 @@ function Invoke-UiRun {
 
     $exe = $exeByLabel[$Label]
     $argList = @('--data-dir', $data, '--perf-log', '--test-script', $scriptPath,
-        '--test-evidence-dir', $evidence, '--settings-override', $overlayPath, $fixture)
+        '--test-evidence-dir', $evidence, '--settings-override', $overlayPath, '--window-size', '1800x1000', $fixture)
     $argLine = ($argList | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
     $leftBefore = Stop-KitProcesses
     Write-Host ("[ui926] {0}: {1} {2} {3}" -f $Name, $Label, $Backend, $models[$Backend])
@@ -331,7 +337,19 @@ function Invoke-UiRun {
     # Drop the heavy copies (models, pack links, caches); logs are kept above.
     Remove-Item -LiteralPath $data -Recurse -Force
     Remove-Item -LiteralPath $evidence -Recurse -Force
-    Write-Host ("  exit={0} timed_out={1} perf_log={2} pack_changed={3}" -f $exit, $timedOut, (Test-Path -LiteralPath $perf), $changed.Count)
+    $aiBegin = 0; $aiCancel = 0; $thumbs = 0
+    if (Test-Path -LiteralPath $perf) {
+        foreach ($line in [IO.File]::ReadLines($perf)) {
+            if ($line.Contains('"upscale_begin"')) { $aiBegin++ }
+            elseif ($line.Contains('"upscale_cancel"')) { $aiCancel++ }
+            elseif ($line.Contains('"decode_end"') -and $line.Contains('"thumb"')) { $thumbs++ }
+        }
+    }
+    Write-Host ("  exit={0} timed_out={1} perf_log={2} pack_changed={3} upscale_begin={4} upscale_cancel={5} thumb_decode_end={6}" -f $exit, $timedOut, (Test-Path -LiteralPath $perf), $changed.Count, $aiBegin, $aiCancel, $thumbs)
+    if ($exit -eq 0 -and $aiBegin -eq 0) {
+        Write-Host '  NO AI UPSCALE RAN: the measurement precondition failed; stop and report.'
+        return 99
+    }
     return $exit
 }
 
@@ -356,6 +374,7 @@ foreach ($step in $plan) {
     $name = '{0:D2}-{1}-{2}-{3}' -f $i, $step[0], $step[2], $step[1]
     $code = Invoke-UiRun -Name $name -Label $step[1] -Backend $step[2]
     if ($code -ne 0) { $failures++ }
+    if ($code -eq 99) { Write-Host '[ui926] stopping: no AI upscale ran'; break }
 }
 Write-Host "[ui926] results: $ResultsPath  runs=$($plan.Count) nonzero_exit=$failures"
 Write-Host "Return the whole results folder (logs only, no models) to the main PC."

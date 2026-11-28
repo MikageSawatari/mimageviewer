@@ -209,10 +209,13 @@ Copy-Item -LiteralPath $returnRoot `
   models・TensorRT pack・エンジンは速度のキットの `kit-926-s1\template-data` を `-TemplatePath` で使う
   (pack はハードリンク、ほかは実体コピー。各回の後にデータごと消す)。
 - 試験用の画像は runner が初回に作る (乱数の種 926): AI の対象 `a00`〜`a09` (1920×1440 JPEG、AI の上限 2048 未満) と、
-  サムネイル生成を続けさせる `b0000`〜 (2400×1800 PNG、既定 1,200 枚)。
-- シナリオ: 毎回新しい `--data-dir` (サムネイルは未生成)、設定の上書きで AI アップスケールを有効にし、
+  サムネイル生成を続けさせる `b0000`〜 (6000×4500 PNG、既定 320 枚、`fixture2`)。サムネイルは表示範囲の分だけ作られるので、
+  `grid_cols` 20 と `--window-size 1800x1000` で約 200 セルを表示させる (最初の版は 2400×1800 で、47 セルが数秒で終わり AI と重ならなかった)。
+- シナリオ: 毎回新しい `--data-dir` (サムネイルは未生成)、設定の上書きで AI アップスケールを有効にし (フルスクリーンの AI は `ai_upscale_enabled` ではなく
+  補正プリセットの `upscale_model` で決まるので `global_preset.upscale_model` を指定する。最初の版はこれが無く AI が動かなかった)、
   TensorRT は `realcugan_4x`、DirectML は `realesr_general_v3` を指定する。先頭をフルスクリーンで開き、
   8 秒待つ → 0.6 秒おきに 6 回ページを送る → 10 秒待つ。段の区切りは perf ログの `test_script`/`step` に残る。
+- runner は各回の perf ログの `upscale_begin` を数え、0 なら前提が崩れたとして止める。
 - 順番: `-Smoke` で B を 1 回試してから、warmup 1 回と、各 backend の A/B を 2 巡回す (計 9 回)。
 - 解析 (メイン PC): `python scripts/analyze_upscale_ui_ab.py <返却フォルダ>`。区切りの間のフレーム間隔、
   `prev_update_ms`、ページ送りから最初の `upscale_cancel` までの時間、サムネイルの `decode_end` 数を回ごとに出し、

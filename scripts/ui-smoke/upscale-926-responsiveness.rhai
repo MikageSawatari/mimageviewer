@@ -4,7 +4,8 @@
 // latency, upscale_cancel timing, thumbnail decode throughput).
 //
 // Fixture: a00..a09 are upscale targets (below the AI size limit), b0000.. are
-// large PNGs that keep the thumbnail workers busy. Start with a fresh data dir
+// 6000x4500 PNGs that keep the thumbnail workers busy (grid_cols 20, about 200
+// visible cells). Start with a fresh data dir
 // so no thumbnail is cached.
 
 fn log_state(label) {
@@ -52,6 +53,7 @@ log_state("phase steady end");
 // re-prioritises running work.
 log("ui926: phase turns begin");
 for i in 0..6 {
+    log_state("turn " + i);
     log("ui926: turn " + i);
     tap_key("Right");
     sleep(600);
