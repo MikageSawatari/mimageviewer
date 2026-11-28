@@ -745,6 +745,14 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 
 ## 4. 新機能追加時のチェックリスト
 
+tags.db の初回書込み前バックアップ（§1.935）は、読み取り専用の別接続の snapshot 固定だけを
+呼出元で行い、全ページのコピーと世代回しを低優先度の短命 worker へ渡す。
+import の毎 frame の判定は registry の `try_lock` で競合・in-flight を busy として返し、
+sleep や完了待ちは行わない。バックアップ時間は既存の接続解放の5秒期限に含めない。
+`db_backup/start`・`end` に開始・終了、所要 ms・コピーの bytes・結果を記録する。
+UI からの既存書込み経路では snapshot 固定の短い同期 I/O は残る。コピー全体は UI に載せない。
+詳細は [設計](db-backup-async-design.md)。コンパイル・自動テスト・実行時の計測は共有 runner での確認待ち。
+
 マスクの自動検出（§1.914 段 2、実装・検証状況は §23）は同梱 YuNet と追加の Ultralytics detect / segment を使い、モデルの準備・前処理・推論・後処理を検出 worker に置く。
 検出器一覧の `read_dir`（各 entry は `file_type()` を使う）・json・ONNX メタデータと形の読み取りは別の一覧 worker に置く。
 CPU・最適化なしの一時 Session は worker 内で作って閉じ、動的分類数の確認推論もそこでだけ行う。

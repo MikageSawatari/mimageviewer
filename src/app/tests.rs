@@ -73,8 +73,13 @@ mod section1768;
 mod section1795;
 #[cfg(windows)]
 mod sort_hold_838;
+mod tag_backup_async;
 #[cfg(windows)]
 mod ui_scan_853_tests;
+
+pub(super) fn metadata_transfer_tag_db_now_for_test() -> std::time::Instant {
+    tag_backup_async::now()
+}
 
 pub(crate) fn assert_cache_book_cover_only_worker_catalog_contract(
     app: &mut App,

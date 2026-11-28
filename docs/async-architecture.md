@@ -1,5 +1,14 @@
 # 非同期・並列アーキテクチャ
 
+## tags.db の世代バックアップ（§1.935）
+
+`tags_db` の path 共通 registry が初回 claim・snapshot 固定・短命 `tags.db-backup` worker の
+spawn・in-flight 登録を同じ mutex 区間で所有する。コピーと世代回しは `db_backup` に置き、
+worker は全接続を閉じてから in-flight を外す。最初の書込みはコピー完了を待たない。
+import は既存 producer の drain 後に非 blocking で registry を確認し、backup 終了後にだけ
+tag writer の接続解放と5秒の期限を始める。終了時・tag writer 内で join しない。
+settings.db / collection.db は同期のまま。詳細は [正本の設計](db-backup-async-design.md)。
+
 ## マスクの自動検出（§1.914 段 2、実装・検証状況は §23）
 
 3 ツール共通の `MaskDetectPending` は viewer context ごとに 1 つで、開始時の対象を固定した要求・取消フラグ・受信口を所有する。

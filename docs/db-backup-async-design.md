@@ -128,6 +128,20 @@ snapshot」を保つために、書き込みと開始の順を調停する状態
 世代を回す関数を置く (既存の `rotate_generation_backups` の順序を共有し、写す方法だけを差し替える)。
 tags.db (と settings.db) は「接続を開いて snapshot を固定する」所だけを持つ。
 
+実装の対応:
+
+- `tags_db::start_backup_once_for_path` と `pin_backup_snapshot` が claim・固定・spawn・登録を
+  `TagBackupRegistry.paths` の同じ lock 内で行う。読み取り接続の busy timeout は 50 ms。
+  registry は path ごとの `BackupState::{Done, InFlight}` を保持する。
+- `db_backup::spawn_snapshot_backup` が `tags.db-backup` を作り、Windows では
+  `THREAD_PRIORITY_BELOW_NORMAL` にする。`copy_pinned_snapshot` が `Done` と全接続の close を確かめ、
+  共通の `rotate_generation_backups_with_snapshot` で世代を回す。中断した temp の sidecar もコピー前に除去する。
+- import は `metadata_transfer_writers_busy_for_sidecar_restore` で外側の producer を先に判定し、
+  残っている間は context の静止だけを進める。`App::quiesce_metadata_transfer_context_writers` は
+  `backup_in_flight_for_path` の非 blocking 判定を、tag writer の有無・解放要求・期限より先に行う。
+- 計測は `db_backup/start`・`end`（path、end に ms・bytes・outcome）。テストの停止点と完了待ちは
+  `tags_db::backup_test_support`、step 結果の差し込みは `db_backup::SnapshotBackupTestHooks` に置く。
+
 ## テスト
 
 - 書き込みの前に snapshot を固定し、worker が写し終える前に書き込みが commit されても、bak1 の中身は

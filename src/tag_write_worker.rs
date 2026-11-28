@@ -205,6 +205,17 @@ impl TagWriteTestDriver {
 
 impl TagWriteHandle {
     #[cfg(test)]
+    pub(crate) fn db_release_requested_for_test(&self) -> bool {
+        self.release_db_requested.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acknowledge_db_release_for_test(&self) {
+        assert!(self.db_release_requested_for_test());
+        self.db_released.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
     pub(crate) fn controlled_for_test() -> (Self, TagWriteTestDriver) {
         let (job_tx, jobs) = unbounded();
         let (results, result_rx) = unbounded();
