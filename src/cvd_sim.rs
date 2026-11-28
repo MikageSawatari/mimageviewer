@@ -623,7 +623,8 @@ mod tests {
                     },
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
         let free = bounds().shrink(40.0);
