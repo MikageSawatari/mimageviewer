@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::runtime::AiRuntime;
 use super::{AiError, ModelKind};
@@ -24,6 +24,44 @@ const TILE_SIZE: u32 = 192;
 /// タイル間のオーバーラップ（入力ピクセル）。
 /// スクリーントーン等の規則的パターンで境界が目立たないよう、十分な幅を確保。
 const TILE_OVERLAP: u32 = 32;
+
+#[path = "upscale_parallel.rs"]
+mod parallel;
+
+static AI_CPU_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+static CPU_PARALLEL_WARNING: AtomicBool = AtomicBool::new(false);
+const CPU_PARALLEL_WARNING_TEXT: &str = "AI 処理の並列化を使えないため、通常より時間がかかります";
+
+fn ai_cpu_threads(logical_cores: usize) -> usize {
+    (logical_cores / 2).clamp(1, 4)
+}
+
+fn ai_cpu_pool() -> Option<&'static rayon::ThreadPool> {
+    AI_CPU_POOL
+        .get_or_init(|| {
+            let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            match rayon::ThreadPoolBuilder::new()
+                .num_threads(ai_cpu_threads(logical_cores))
+                .thread_name(|idx| format!("ai-cpu-{idx}"))
+                .build()
+            {
+                Ok(pool) => Some(pool),
+                Err(error) => {
+                    crate::logger::log(format!("[AI] {CPU_PARALLEL_WARNING_TEXT}: {error}"));
+                    CPU_PARALLEL_WARNING.store(true, Ordering::Release);
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// The existing AI notice poll forwards this single startup failure to feedback.
+pub(crate) fn take_cpu_parallelization_warning() -> Option<&'static str> {
+    CPU_PARALLEL_WARNING
+        .swap(false, Ordering::AcqRel)
+        .then_some(CPU_PARALLEL_WARNING_TEXT)
+}
 
 /// `model_tile_size` に渡すべきバックエンド種別を解決する。
 ///
@@ -80,11 +118,13 @@ pub struct UpscaledImage {
 }
 
 /// 1 タイル分のタイミング内訳（ベンチマーク用）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct TileTiming {
+    pub route: &'static str,
+    pub ms: f64,
     /// RgbImage → Array4<f32> コピー (CPU)
     pub extract_ms: f64,
-    /// `run_tile_inference` 全体 (以下 4 項目の合計 + ORT 呼び出しオーバーヘッド)
+    /// `run_tile_inference` 全体。内訳と重なる参考値で、全体へ加算しない。
     pub infer_ms: f64,
     /// `ort::value::Tensor::from_array` (CPU, ndarray → ORT tensor)
     pub tensor_build_ms: f64,
@@ -96,13 +136,78 @@ pub struct TileTiming {
     pub post_copy_ms: f64,
     /// 累積バッファへの blend (CPU、Case B 以降は別スレッドで並列実行)
     pub blend_ms: f64,
+    /// Conversion on the concurrent blender, excluded from inference wall time.
+    pub convert_ms: f64,
+    /// Waiting for one of this request's four raw output buffers.
+    pub pool_wait_ms: f64,
+    /// Worker model readiness (cached check or initial load), before Infer IPC.
+    pub model_load_ms: f64,
+    pub shm_write_ms: f64,
+    pub ipc_roundtrip_ms: f64,
+    pub shm_read_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_input_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_tensor_build_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_session_run_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extract_and_write_ms: Option<f64>,
+    pub send_wait_ms: f64,
+    pub progress_ms: f64,
+}
+
+impl TileTiming {
+    /// Only nonoverlapping intervals on the inference thread. Worker breakdown
+    /// is nested in IPC; blend runs concurrently and must not be added here.
+    pub fn accounted_ms(&self) -> f64 {
+        let local = if self.route == "trt" {
+            0.0
+        } else {
+            self.tensor_build_ms + self.session_run_ms + self.tensor_extract_ms
+        };
+        self.extract_ms
+            + self.model_load_ms
+            + self.shm_write_ms
+            + self.ipc_roundtrip_ms
+            + self.shm_read_ms
+            + self.pool_wait_ms
+            + local
+            + self.post_copy_ms
+            + self.send_wait_ms
+            + self.progress_ms
+    }
+}
+
+/// Signed residual; neither worker subintervals nor concurrent blend belong in
+/// `tiles_ms`. `prep_ms` includes allocation and excludes alpha.
+pub fn upscale_unaccounted_ms(
+    total_ms: f64,
+    prep_ms: f64,
+    alpha_ms: f64,
+    tiles_ms: f64,
+    blend_wait_ms: f64,
+    finalize_ms: f64,
+    cleanup_ms: f64,
+) -> f64 {
+    total_ms - (prep_ms + alpha_ms + tiles_ms + blend_wait_ms + finalize_ms + cleanup_ms)
 }
 
 /// `upscale_with_timings` が返す全体タイミング内訳。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct UpscaleTimings {
+    pub route: &'static str,
     pub total_ms: f64,
     pub prep_ms: f64,
+    pub prep_rgb_ms: f64,
+    pub alpha_ms: f64,
+    pub scale_detect_ms: f64,
+    pub scale_detect_hit: bool,
+    pub alloc_ms: f64,
+    pub blend_ms_sum: f64,
+    pub convert_ms_sum: f64,
+    pub cleanup_ms: f64,
+    pub unaccounted_ms: f64,
     pub alpha_resample_ms: f64,
     pub finalize_ms: f64,
     /// GPU 推論ループ完了後に blender スレッドの残タスクを待った時間。
@@ -223,10 +328,10 @@ fn detect_scale_factor(
     runtime: &AiRuntime,
     model_kind: ModelKind,
     effective_backend: super::AiBackend,
-) -> Result<u32, AiError> {
+) -> Result<(u32, bool), AiError> {
     // キャッシュ済みならそのまま返す
     if let Some(&scale) = SCALE_CACHE.lock().unwrap().get(&model_kind) {
-        return Ok(scale);
+        return Ok((scale, true));
     }
 
     let test_size = model_tile_size(model_kind, effective_backend) as usize;
@@ -271,7 +376,7 @@ fn detect_scale_factor(
     })?;
 
     SCALE_CACHE.lock().unwrap().insert(model_kind, scale);
-    Ok(scale)
+    Ok((scale, false))
 }
 
 /// 画像をアップスケールする。
@@ -362,6 +467,27 @@ pub fn upscale_with_timings(
     .map(|(result, timings)| (result.image, timings))
 }
 
+/// Benchmark the same capped-output pipeline used by the final AI stage.
+pub fn upscale_with_timings_to_max_dim(
+    runtime: &AiRuntime,
+    model_kind: ModelKind,
+    input: &image::DynamicImage,
+    cancel: &Arc<AtomicBool>,
+    tile_size_override: Option<u32>,
+    target_max_dim: u32,
+) -> Result<(egui::ColorImage, UpscaleTimings), AiError> {
+    upscale_with_timings_impl(
+        runtime,
+        model_kind,
+        input,
+        cancel,
+        tile_size_override,
+        Some(target_max_dim),
+        None,
+    )
+    .map(|(result, timings)| (result.image, timings))
+}
+
 fn upscale_with_timings_impl(
     runtime: &AiRuntime,
     model_kind: ModelKind,
@@ -372,26 +498,138 @@ fn upscale_with_timings_impl(
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let t_all = std::time::Instant::now();
-    let t_prep = std::time::Instant::now();
-
-    // Resolve exactly one route for the whole image. An Eligible lifecycle may start a worker,
-    // but this request stays on DirectML; a worker failure also falls back in one direction for
-    // the failed tile and every remaining tile.
+    let t_prep = t_all;
+    // One route lease per request; fallback stays one-way for subsequent tiles.
     let mut inference_route = runtime.trt_route_or_begin(model_kind);
+    let route = if inference_route.uses_worker() {
+        "trt"
+    } else {
+        "dml"
+    };
     let effective_backend = effective_backend_for_route(runtime, &inference_route);
+    let t_detect = std::time::Instant::now();
+    let (scale, scale_detect_hit) = detect_scale_factor(runtime, model_kind, effective_backend)?;
+    let scale_detect_ms = t_detect.elapsed().as_secs_f64() * 1000.0;
+    let tile_size =
+        tile_size_override.unwrap_or_else(|| model_tile_size(model_kind, effective_backend));
+    let full_w = input.width().saturating_mul(scale).max(1);
+    let full_h = input.height().saturating_mul(scale).max(1);
+    let (out_w, out_h) = target_max_dim.map_or((full_w, full_h), |max_dim| {
+        upscale_target_size_for_max_dim(input.width(), input.height(), scale, max_dim)
+    });
+    run_tiled_pipeline(
+        input,
+        cancel,
+        model_kind,
+        scale,
+        tile_size,
+        target_max_dim,
+        progress,
+        PipelinePrep {
+            t_all,
+            t_prep,
+            route,
+            scale_detect_ms,
+            scale_detect_hit,
+        },
+        crate::perf::is_enabled(),
+        ai_cpu_pool(),
+        move |tile_input, crop_w, crop_h, tile_idx, tiles_len, buffers| {
+            run_tile_inference(
+                runtime,
+                &mut inference_route,
+                model_kind,
+                tile_input,
+                crop_w,
+                crop_h,
+                buffers,
+                JobUpdate {
+                    stage: JobStage::TileRun,
+                    backend: None,
+                    model: Some(model_kind.into()),
+                    output: Some(Dimensions {
+                        width: out_w,
+                        height: out_h,
+                    }),
+                    tile: Some(Dimensions {
+                        width: tile_size,
+                        height: tile_size,
+                    }),
+                    tile_index: u32::try_from(tile_idx + 1).ok(),
+                    tile_total: u32::try_from(tiles_len).ok(),
+                },
+            )
+        },
+        |last_route, tiles_len| {
+            super::diagnostic_observation::publish(JobUpdate {
+                stage: JobStage::Blend,
+                backend: Some(
+                    if last_route == "trt" {
+                        super::AiBackend::TensorRt
+                    } else {
+                        runtime.active_backend().effective
+                    }
+                    .into(),
+                ),
+                model: Some(model_kind.into()),
+                output: Some(Dimensions {
+                    width: out_w,
+                    height: out_h,
+                }),
+                tile: None,
+                tile_index: u32::try_from(tiles_len).ok(),
+                tile_total: u32::try_from(tiles_len).ok(),
+            });
+        },
+    )
+}
 
+struct PipelinePrep {
+    t_all: std::time::Instant,
+    t_prep: std::time::Instant,
+    route: &'static str,
+    scale_detect_ms: f64,
+    scale_detect_hit: bool,
+}
+
+/// CPU-only seam: inference owns the route; this request owns its raw buffers.
+/// Tiling, channel capacity, crop/blend order and cancellation stay here.
+fn run_tiled_pipeline(
+    input: &image::DynamicImage,
+    cancel: &Arc<AtomicBool>,
+    model_kind: ModelKind,
+    scale: u32,
+    tile_size: u32,
+    target_max_dim: Option<u32>,
+    progress: Option<&dyn Fn(usize, usize)>,
+    prep: PipelinePrep,
+    perf_enabled: bool,
+    cpu_pool: Option<&rayon::ThreadPool>,
+    mut infer: impl FnMut(
+        ndarray::Array4<f32>,
+        usize,
+        usize,
+        usize,
+        usize,
+        &mut TileBufferPool,
+    ) -> Result<(TileMessage, InferBreakdown), AiError>,
+    before_blend: impl FnOnce(&'static str, usize),
+) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
+    let PipelinePrep {
+        t_all,
+        t_prep,
+        route,
+        scale_detect_ms,
+        scale_detect_hit,
+    } = prep;
     let (in_w, in_h) = (input.width(), input.height());
 
-    let scale = detect_scale_factor(runtime, model_kind, effective_backend)?;
     let full_out_w = in_w.saturating_mul(scale).max(1);
     let full_out_h = in_h.saturating_mul(scale).max(1);
     let (out_w, out_h) = target_max_dim.map_or((full_out_w, full_out_h), |max_dim| {
         upscale_target_size_for_max_dim(in_w, in_h, scale, max_dim)
     });
     let used_upscale = scale > 1;
-
-    let tile_size =
-        tile_size_override.unwrap_or_else(|| model_tile_size(model_kind, effective_backend));
 
     crate::logger::log(format!(
         "[AI] Upscaling {}x{} → model {}x{} ({}x) → target {}x{} with {:?}, tile={}px overlap={}px",
@@ -407,7 +645,9 @@ fn upscale_with_timings_impl(
         TILE_OVERLAP
     ));
 
+    let t_rgb = std::time::Instant::now();
     let rgb = input.to_rgb8();
+    let prep_rgb_ms = t_rgb.elapsed().as_secs_f64() * 1000.0;
 
     // 透明度を持つ画像はアルファを別途 Lanczos3 でリサイズして再結合する。
     // AI モデル (Real-ESRGAN 等) は RGB 3ch 専用で、アルファを直接扱えないため。
@@ -442,7 +682,6 @@ fn upscale_with_timings_impl(
     if let Some(progress) = progress {
         progress(0, tiles.len());
     }
-    let perf_enabled = crate::perf::is_enabled();
     let t_upscale = std::time::Instant::now();
     if perf_enabled {
         crate::perf::event(
@@ -464,6 +703,14 @@ fn upscale_with_timings_impl(
                 ("target_h", serde_json::Value::from(out_h)),
                 ("tiles", serde_json::Value::from(tiles.len())),
                 ("tile_size", serde_json::Value::from(tile_size)),
+                ("route", serde_json::Value::from(route)),
+                ("prep_rgb_ms", serde_json::Value::from(prep_rgb_ms)),
+                ("alpha_ms", serde_json::Value::from(alpha_resample_ms)),
+                ("scale_detect_ms", serde_json::Value::from(scale_detect_ms)),
+                (
+                    "scale_detect_hit",
+                    serde_json::Value::from(scale_detect_hit),
+                ),
             ],
         );
     }
@@ -471,66 +718,113 @@ fn upscale_with_timings_impl(
     // 出力バッファ: RGB float 累積 + 重み累積（ブレンド用）
     // final pipeline では target_max_dim を指定し、4x 全面ではなく最終クランプ後の
     // サイズへ直接蓄積する。ベンチ/旧経路は従来どおり full_out を target にする。
+    let t_alloc = std::time::Instant::now();
     let npixels = (out_w * out_h) as usize;
     let mut accum_r = vec![0.0f32; npixels];
     let mut accum_g = vec![0.0f32; npixels];
     let mut accum_b = vec![0.0f32; npixels];
     let mut accum_w = vec![0.0f32; npixels];
+    let alloc_ms = t_alloc.elapsed().as_secs_f64() * 1000.0;
     let prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0 - alpha_resample_ms;
 
     // パイプライン: 推論スレッド (メイン) が GPU 推論を回し、タイル出力を
     // blender スレッドへ mpsc で流す。blender が累積バッファに blend_tile する。
     // これにより GPU 推論中に前タイルの blend が走り、GPU アイドルを削減。
     //
-    // blend_tile は accum_r/g/b/w を排他的に書くので、スレッドは 1 本で十分。
-    // std::thread::scope を使い、accum と timings は `&mut` 借用で受け渡す。
-    let (tile_timings, blend_wait_ms): (Vec<TileTiming>, f64) =
-        std::thread::scope(|s| -> Result<(Vec<TileTiming>, f64), AiError> {
-            // sync_channel(2): 推論と blend の 1 タイル分オーバーラップは保ちつつ、
-            // blend が詰まっても TileOutput が 2 個以上積まれないように背圧を掛ける
-            // (VRAM が厳しい環境で OOM を避けるための保険)。
-            type Msg = (TileRect, TileOutput, f64, f64, InferBreakdown);
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(2);
-            let accum_r_ref = &mut accum_r;
-            let accum_g_ref = &mut accum_g;
-            let accum_b_ref = &mut accum_b;
-            let accum_w_ref = &mut accum_w;
-            let tiles_len = tiles.len();
-
-            let blender = s.spawn(move || -> Vec<TileTiming> {
-                let mut timings: Vec<TileTiming> = Vec::with_capacity(tiles_len);
-                while let Ok((tile, tile_out, extract_ms, infer_ms, brk)) = rx.recv() {
-                    let t_blend = std::time::Instant::now();
-                    blend_tile(
-                        accum_r_ref,
-                        accum_g_ref,
-                        accum_b_ref,
-                        accum_w_ref,
-                        out_w,
-                        out_h,
-                        &tile_out,
-                        &tile,
-                        scale,
-                        in_w,
-                        in_h,
-                        full_out_w,
-                        full_out_h,
-                    );
-                    let blend_ms = t_blend.elapsed().as_secs_f64() * 1000.0;
-                    timings.push(TileTiming {
-                        extract_ms,
-                        infer_ms,
-                        tensor_build_ms: brk.tensor_build_ms,
-                        session_run_ms: brk.session_run_ms,
-                        tensor_extract_ms: brk.tensor_extract_ms,
-                        post_copy_ms: brk.post_copy_ms,
-                        blend_ms,
-                    });
+    // Blender submits one tile at a time; the bounded AI pool only splits that
+    // tile into disjoint row bands, preserving additions to each pixel.
+    // One metadata allocation, as in stage 0; no pixel work is done under it.
+    let timing_slots = Mutex::new(vec![TileTiming::default(); tiles.len()]);
+    let (return_tx, mut buffers) = if route == "trt" {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(RAW_BUFFER_LIMIT);
+        (Some(tx), TileBufferPool::new(rx))
+    } else {
+        (None, TileBufferPool::Retired)
+    };
+    let blend_wait_ms = std::thread::scope(|s| -> Result<f64, AiError> {
+        type Msg = (usize, TileRect, TileMessage);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(2);
+        let accum_r_ref = &mut accum_r;
+        let accum_g_ref = &mut accum_g;
+        let accum_b_ref = &mut accum_b;
+        let accum_w_ref = &mut accum_w;
+        let slots_ref = &timing_slots;
+        let blender = s.spawn(move || -> Result<(), AiError> {
+            let mut scratch = TileOutput {
+                data: Vec::new(),
+                width: 0,
+                height: 0,
+            };
+            let max_samples = 3
+                * (tile_size.min(in_w) as usize * scale as usize)
+                * (tile_size.min(in_h) as usize * scale as usize);
+            let mut blend = |idx: usize, tile: &TileRect, output: &TileOutput, convert_ms: f64| {
+                let t_blend = std::time::Instant::now();
+                parallel::blend_tile(
+                    cpu_pool,
+                    accum_r_ref,
+                    accum_g_ref,
+                    accum_b_ref,
+                    accum_w_ref,
+                    out_w,
+                    out_h,
+                    output,
+                    tile,
+                    scale,
+                    in_w,
+                    in_h,
+                    full_out_w,
+                    full_out_h,
+                );
+                let blend_ms = t_blend.elapsed().as_secs_f64() * 1000.0;
+                let mut slots = slots_ref.lock().unwrap();
+                slots[idx].blend_ms = blend_ms;
+                slots[idx].convert_ms = convert_ms;
+            };
+            while let Ok((idx, tile, message)) = rx.recv() {
+                match message {
+                    TileMessage::Converted(output) => blend(idx, &tile, &output, 0.0),
+                    TileMessage::Raw {
+                        data,
+                        shape,
+                        crop_w,
+                        crop_h,
+                    } => {
+                        let start = std::time::Instant::now();
+                        if scratch.data.capacity() < max_samples {
+                            scratch.data.reserve_exact(max_samples - scratch.data.len());
+                        }
+                        build_tile_output_into(&data, &shape, crop_w, crop_h, &mut scratch)?;
+                        let convert_ms = start.elapsed().as_secs_f64() * 1000.0;
+                        blend(idx, &tile, &scratch, convert_ms);
+                        if perf_enabled {
+                            // Separate clock domain: the producer's tile event may
+                            // already have been emitted while this conversion ran.
+                            crate::perf::event(
+                                "ai",
+                                "upscale_tile_convert",
+                                None,
+                                0,
+                                &[
+                                    ("tile", serde_json::Value::from(idx)),
+                                    ("route", serde_json::Value::from("trt")),
+                                    ("convert_ms", serde_json::Value::from(convert_ms)),
+                                ],
+                            );
+                        }
+                        // At most four raw buffers exist. Capacity four therefore
+                        // cannot fill while another buffer is owned here. Never
+                        // block on return, including producer cancellation/error.
+                        if let Some(sender) = &return_tx {
+                            let _ = sender.try_send(data);
+                        }
+                    }
                 }
-                timings
-            });
-
-            // メインスレッド: 推論ループ
+            }
+            Ok(())
+        });
+        let loop_result = (|| -> Result<(), AiError> {
+            let mut last_route = route;
             for (tile_idx, tile) in tiles.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     if perf_enabled {
@@ -542,81 +836,44 @@ fn upscale_with_timings_impl(
                             &[("after_tile", serde_json::Value::from(tile_idx))],
                         );
                     }
-                    drop(tx);
-                    let _ = blender.join();
                     return Err(AiError::Cancelled);
                 }
-
                 let tile_t0 = std::time::Instant::now();
-                // 不完全 tile (img < tile_size のケース) でも tile_size 固定 shape の
-                // テンソルを作る (= TRT engine の固定 shape プロファイルに合わせる)。
                 let tile_input = extract_tile(&rgb, tile, tile_size);
-                // 出力 crop 寸法: 実 tile サイズ × scale。pad 領域は捨てる。
                 let crop_w = (tile.w * scale) as usize;
                 let crop_h = (tile.h * scale) as usize;
                 let t_infer_begin = std::time::Instant::now();
                 let extract_ms = t_infer_begin.duration_since(tile_t0).as_secs_f64() * 1000.0;
-                let (tile_out, breakdown) = match run_tile_inference(
-                    runtime,
-                    &mut inference_route,
-                    model_kind,
+                let (tile_out, mut timing) = infer(
                     tile_input,
                     crop_w,
                     crop_h,
-                    JobUpdate {
-                        stage: JobStage::TileRun,
-                        // Filled at the actual route/session execution below.
-                        backend: None,
-                        model: Some(model_kind.into()),
-                        output: Some(Dimensions {
-                            width: out_w,
-                            height: out_h,
-                        }),
-                        // extract_tile pads edge tiles to this actual Run shape.
-                        tile: Some(Dimensions {
-                            width: tile_size,
-                            height: tile_size,
-                        }),
-                        tile_index: u32::try_from(tile_idx + 1).ok(),
-                        tile_total: u32::try_from(tiles.len()).ok(),
-                    },
-                ) {
-                    Ok(out) => out,
-                    Err(e) => {
-                        drop(tx);
-                        let _ = blender.join();
-                        return Err(e);
-                    }
-                };
+                    tile_idx,
+                    tiles.len(),
+                    &mut buffers,
+                )?;
                 let t_send = std::time::Instant::now();
-                let infer_ms = t_send.duration_since(t_infer_begin).as_secs_f64() * 1000.0;
-
-                if tx
-                    .send((tile.clone(), tile_out, extract_ms, infer_ms, breakdown))
-                    .is_err()
-                {
-                    let _ = blender.join();
-                    return Err(AiError::Ort(String::from("blender thread died")));
-                }
-
+                timing.infer_ms = t_send.duration_since(t_infer_begin).as_secs_f64() * 1000.0;
+                tx.send((tile_idx, tile.clone(), tile_out))
+                    .map_err(|_| AiError::Ort("blender thread died".into()))?;
+                timing.send_wait_ms = t_send.elapsed().as_secs_f64() * 1000.0;
+                let t_progress = std::time::Instant::now();
                 if let Some(progress) = progress {
                     progress(tile_idx + 1, tiles.len());
                 }
-
-                if perf_enabled {
-                    let tile_ms = tile_t0.elapsed().as_secs_f64() * 1000.0;
-                    crate::perf::event(
-                        "ai",
-                        "upscale_tile",
-                        None,
-                        0,
-                        &[
-                            ("tile", serde_json::Value::from(tile_idx)),
-                            ("ms", serde_json::Value::from(tile_ms)),
-                        ],
-                    );
+                timing.progress_ms = t_progress.elapsed().as_secs_f64() * 1000.0;
+                timing.extract_ms = extract_ms;
+                timing.ms = tile_t0.elapsed().as_secs_f64() * 1000.0;
+                last_route = timing.route;
+                {
+                    let mut slots = timing_slots.lock().unwrap();
+                    timing.blend_ms = slots[tile_idx].blend_ms;
+                    timing.convert_ms = slots[tile_idx].convert_ms;
+                    slots[tile_idx] = timing;
                 }
-
+                if perf_enabled {
+                    emit_tile_timing(tile_idx, &timing);
+                }
                 if (tile_idx + 1) % 10 == 0 {
                     crate::logger::log(format!(
                         "[AI] Upscale progress: {}/{} tiles",
@@ -625,30 +882,30 @@ fn upscale_with_timings_impl(
                     ));
                 }
             }
-
-            // 全タイル送信完了 → blender の残作業を待つ (blend_wait_ms)
-            // Only the inference thread publishes; the concurrent blender does
-            // not inherit TLS or overwrite a tile Run that is still executing.
-            super::diagnostic_observation::publish(JobUpdate {
-                stage: JobStage::Blend,
-                backend: Some(effective_backend_for_route(runtime, &inference_route).into()),
-                model: Some(model_kind.into()),
-                output: Some(Dimensions {
-                    width: out_w,
-                    height: out_h,
-                }),
-                tile: None,
-                tile_index: u32::try_from(tiles.len()).ok(),
-                tile_total: u32::try_from(tiles.len()).ok(),
-            });
-            let t_wait_begin = std::time::Instant::now();
-            drop(tx);
-            let timings = blender
-                .join()
-                .map_err(|_| AiError::Ort(String::from("blender thread panicked")))?;
-            let blend_wait_ms = t_wait_begin.elapsed().as_secs_f64() * 1000.0;
-            Ok((timings, blend_wait_ms))
-        })?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AiError::Cancelled);
+            }
+            before_blend(last_route, tiles.len());
+            Ok(())
+        })();
+        let t_wait_begin = std::time::Instant::now();
+        drop(tx);
+        let blender_result = blender
+            .join()
+            .map_err(|_| AiError::Ort("blender thread panicked".into()))
+            .and_then(|result| result);
+        let wait_ms = t_wait_begin.elapsed().as_secs_f64() * 1000.0;
+        // Cancellation keeps its existing public result; all other blender
+        // errors take precedence over a derived send/disconnected-pool error.
+        if matches!(&loop_result, Err(AiError::Cancelled))
+            || (loop_result.is_ok() && cancel.load(Ordering::Relaxed))
+        {
+            return Err(AiError::Cancelled);
+        }
+        blender_result?;
+        loop_result?;
+        Ok(wait_ms)
+    })?;
 
     crate::logger::log(format!(
         "[AI] Upscale complete: {} tiles, {}x scale",
@@ -679,22 +936,81 @@ fn upscale_with_timings_impl(
 
     // 累積バッファを正規化して RGBA ColorImage に変換
     let t_finalize = std::time::Instant::now();
-    let pixels: Vec<egui::Color32> = (0..npixels)
-        .map(|i| {
-            let w = accum_w[i].max(1e-6);
-            let r = (accum_r[i] / w).clamp(0.0, 255.0) as u8;
-            let g = (accum_g[i] / w).clamp(0.0, 255.0) as u8;
-            let b = (accum_b[i] / w).clamp(0.0, 255.0) as u8;
-            let a = alpha_resized.as_ref().map_or(255, |v| v[i]);
-            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
-        })
-        .collect();
+    let pixels = parallel::finalize(
+        cpu_pool,
+        &accum_r,
+        &accum_g,
+        &accum_b,
+        &accum_w,
+        alpha_resized.as_deref(),
+        out_w,
+        out_h,
+    );
     let finalize_ms = t_finalize.elapsed().as_secs_f64() * 1000.0;
 
     let color_image = egui::ColorImage::new([out_w as usize, out_h as usize], pixels);
+    let t_cleanup = std::time::Instant::now();
+    drop((
+        accum_r,
+        accum_g,
+        accum_b,
+        accum_w,
+        rgb,
+        alpha_resized,
+        tiles,
+    ));
+    // Release the route lease, idle raw buffers and the return queue explicitly.
+    drop(infer);
+    drop(buffers);
+    let tile_timings = timing_slots.into_inner().unwrap();
+    let cleanup_ms = t_cleanup.elapsed().as_secs_f64() * 1000.0;
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
+    let blend_ms_sum = tile_timings.iter().map(|t| t.blend_ms).sum();
+    let convert_ms_sum = tile_timings.iter().map(|t| t.convert_ms).sum();
+    let tiles_ms = tile_timings.iter().map(TileTiming::accounted_ms).sum();
+    let unaccounted_ms = upscale_unaccounted_ms(
+        total_ms,
+        prep_ms,
+        alpha_resample_ms,
+        tiles_ms,
+        blend_wait_ms,
+        finalize_ms,
+        cleanup_ms,
+    );
+    if perf_enabled {
+        crate::perf::event(
+            "ai",
+            "upscale_finalize",
+            None,
+            0,
+            &[
+                ("route", serde_json::Value::from(route)),
+                ("tiles", serde_json::Value::from(tile_timings.len())),
+                ("prep_ms", serde_json::Value::from(prep_ms)),
+                ("alpha_ms", serde_json::Value::from(alpha_resample_ms)),
+                ("alloc_ms", serde_json::Value::from(alloc_ms)),
+                ("blend_ms_sum", serde_json::Value::from(blend_ms_sum)),
+                ("convert_ms_sum", serde_json::Value::from(convert_ms_sum)),
+                ("blend_wait_ms", serde_json::Value::from(blend_wait_ms)),
+                ("finalize_ms", serde_json::Value::from(finalize_ms)),
+                ("cleanup_ms", serde_json::Value::from(cleanup_ms)),
+                ("total_ms", serde_json::Value::from(total_ms)),
+                ("unaccounted_ms", serde_json::Value::from(unaccounted_ms)),
+            ],
+        );
+    }
 
     let timings = UpscaleTimings {
+        route,
+        prep_rgb_ms,
+        alpha_ms: alpha_resample_ms,
+        scale_detect_ms,
+        scale_detect_hit,
+        alloc_ms,
+        blend_ms_sum,
+        convert_ms_sum,
+        cleanup_ms,
+        unaccounted_ms,
         total_ms,
         prep_ms,
         alpha_resample_ms,
@@ -715,6 +1031,24 @@ fn upscale_with_timings_impl(
         timings,
     ))
 }
+
+fn emit_tile_timing(tile_idx: usize, timing: &TileTiming) {
+    // Allocation/serialization happens only behind the caller's perf gate.
+    let Ok(serde_json::Value::Object(object)) = serde_json::to_value(timing) else {
+        return;
+    };
+    let mut fields: Vec<(&str, serde_json::Value)> = object
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "blend_ms" | "convert_ms"))
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    fields.push(("tile", serde_json::Value::from(tile_idx)));
+    crate::perf::event("ai", "upscale_tile", None, 0, &fields);
+}
+
+#[cfg(test)]
+#[path = "upscale_926_tests.rs"]
+mod upscale_926_tests;
 
 #[derive(Debug, Clone)]
 struct TileRect {
@@ -812,14 +1146,77 @@ struct TileOutput {
     height: u32,
 }
 
-/// `run_tile_inference` 内部の CPU/GPU 時間内訳 (ms)。
-#[derive(Debug, Clone, Copy, Default)]
-struct InferBreakdown {
-    tensor_build_ms: f64,
-    session_run_ms: f64,
-    tensor_extract_ms: f64,
-    post_copy_ms: f64,
+/// The DirectML output is already converted from its borrowed ORT tensor.
+/// TensorRT transfers ownership of a request-local raw buffer to the blender.
+enum TileMessage {
+    Converted(TileOutput),
+    Raw {
+        data: Vec<f32>,
+        shape: Vec<i64>,
+        crop_w: usize,
+        crop_h: usize,
+    },
 }
+
+const RAW_BUFFER_LIMIT: usize = 4;
+
+enum TileBufferPool {
+    Active {
+        free: Vec<Vec<f32>>,
+        allocated: usize,
+        returned: std::sync::mpsc::Receiver<Vec<f32>>,
+    },
+    Retired,
+}
+
+impl TileBufferPool {
+    fn new(returned: std::sync::mpsc::Receiver<Vec<f32>>) -> Self {
+        Self::Active {
+            free: Vec::with_capacity(RAW_BUFFER_LIMIT),
+            allocated: 0,
+            returned,
+        }
+    }
+
+    fn take(&mut self) -> Result<(Vec<f32>, f64), AiError> {
+        let Self::Active {
+            free,
+            allocated,
+            returned,
+        } = self
+        else {
+            return Err(AiError::Ort(
+                "raw output requested after DirectML fallback".into(),
+            ));
+        };
+        while let Ok(buffer) = returned.try_recv() {
+            free.push(buffer);
+        }
+        if let Some(buffer) = free.pop() {
+            return Ok((buffer, 0.0));
+        }
+        if *allocated < RAW_BUFFER_LIMIT {
+            *allocated += 1;
+            return Ok((Vec::new(), 0.0));
+        }
+        // The sole return sender belongs to the blender. Its failure closes
+        // this channel, waking the producer so it can join and recover the error.
+        let start = std::time::Instant::now();
+        let buffer = returned.recv().map_err(|_| {
+            AiError::Ort("blender thread died while waiting for an output buffer".into())
+        })?;
+        Ok((buffer, start.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    fn retire(&mut self) {
+        // Fallback is one-way. Release idle buffers and the receiver now; raw
+        // tiles already in flight are dropped when the blender returns them.
+        // This avoids retaining a TRT cache alongside DirectML's output queue.
+        *self = Self::Retired;
+    }
+}
+
+type InferBreakdown = TileTiming;
 
 /// 出力 raw f32 (model 出力、値域 [0,1]) と shape から TileOutput を構築する。
 /// 戻り値は (TileOutput, post_copy_ms)。
@@ -830,12 +1227,11 @@ struct InferBreakdown {
 /// (= extract_tile が tile_size 固定で zero-pad した不要領域を捨てる)。
 /// 通常は `dims[3]` / `dims[2]` をそのまま使うが、入力を pad した場合は呼び出し側で
 /// `tile.w * scale` / `tile.h * scale` を渡す。
-fn build_tile_output(
-    raw: &[f32],
+fn validate_tile_output_shape(
     dims: &[i64],
     crop_w: usize,
     crop_h: usize,
-) -> Result<(TileOutput, f64), AiError> {
+) -> Result<(usize, usize, usize), AiError> {
     let (out_ch, actual_out_h, actual_out_w) = if dims.len() >= 4 {
         (dims[1] as usize, dims[2] as usize, dims[3] as usize)
     } else {
@@ -847,34 +1243,69 @@ fn build_tile_output(
             crop_w, crop_h, actual_out_w, actual_out_h
         )));
     }
+    Ok((out_ch, actual_out_h, actual_out_w))
+}
 
-    // NCHW float → RGB float [0, 255] の平面配置で保存。
-    // 各 channel の左上 crop_w × crop_h を切り出す (= 残りはゼロ pad の garbage)。
+fn build_tile_output(
+    raw: &[f32],
+    dims: &[i64],
+    crop_w: usize,
+    crop_h: usize,
+) -> Result<(TileOutput, f64), AiError> {
+    let mut output = TileOutput {
+        data: Vec::new(),
+        width: 0,
+        height: 0,
+    };
+    let post_copy_ms = build_tile_output_into(raw, dims, crop_w, crop_h, &mut output)?;
+    Ok((output, post_copy_ms))
+}
+
+/// Same scalar conversion as stage 0, with caller-owned storage for the blender.
+fn build_tile_output_into(
+    raw: &[f32],
+    dims: &[i64],
+    crop_w: usize,
+    crop_h: usize,
+    output: &mut TileOutput,
+) -> Result<f64, AiError> {
+    let (out_ch, actual_out_h, actual_out_w) = validate_tile_output_shape(dims, crop_w, crop_h)?;
     let t_copy = std::time::Instant::now();
     let ch = out_ch.min(3);
     let in_plane_size = actual_out_h * actual_out_w;
     let out_plane_size = crop_h * crop_w;
-    let mut data = vec![0.0f32; 3 * out_plane_size];
+    output.data.resize(3 * out_plane_size, 0.0);
+    // Existing channels are overwritten below; missing channels must not retain
+    // a previous tile's values when this one has fewer than three channels.
+    if ch < 3 {
+        output.data[ch * out_plane_size..].fill(0.0);
+    }
     for c in 0..ch {
         for y in 0..crop_h {
             for x in 0..crop_w {
                 let in_idx = c * in_plane_size + y * actual_out_w + x;
                 let out_idx = c * out_plane_size + y * crop_w + x;
                 let v = raw.get(in_idx).copied().unwrap_or(0.0);
-                data[out_idx] = (v * 255.0).clamp(0.0, 255.0);
+                output.data[out_idx] = (v * 255.0).clamp(0.0, 255.0);
             }
         }
     }
-    let post_copy_ms = t_copy.elapsed().as_secs_f64() * 1000.0;
+    output.width = crop_w as u32;
+    output.height = crop_h as u32;
+    Ok(t_copy.elapsed().as_secs_f64() * 1000.0)
+}
 
-    Ok((
-        TileOutput {
-            data,
-            width: crop_w as u32,
-            height: crop_h as u32,
-        },
-        post_copy_ms,
-    ))
+fn record_trt_timings(out: &mut InferBreakdown, trt: super::trt_worker_pool::TrtInferenceTimings) {
+    out.model_load_ms = trt.model_load_ms;
+    out.shm_write_ms = trt.shm_write_ms;
+    out.ipc_roundtrip_ms = trt.ipc_roundtrip_ms;
+    out.shm_read_ms = trt.shm_read_ms;
+    if let Some(worker) = trt.worker {
+        out.read_input_ms = Some(worker.read_input_ms);
+        out.worker_tensor_build_ms = Some(worker.tensor_build_ms);
+        out.worker_session_run_ms = Some(worker.session_run_ms);
+        out.extract_and_write_ms = Some(worker.extract_and_write_ms);
+    }
 }
 
 /// 1 タイルの推論を実行する。
@@ -889,28 +1320,41 @@ fn run_tile_inference(
     input: ndarray::Array4<f32>,
     crop_w: usize,
     crop_h: usize,
+    buffers: &mut TileBufferPool,
     mut observation: JobUpdate,
-) -> Result<(TileOutput, InferBreakdown), AiError> {
+) -> Result<(TileMessage, InferBreakdown), AiError> {
+    let mut breakdown = InferBreakdown {
+        route: "dml",
+        ..Default::default()
+    };
     if route.uses_worker() {
         // TRT ワーカー経路: tensor_build / extract / shm 転送はワーカー内で完結
         observation.backend = Some(super::AiBackend::TensorRt.into());
         super::diagnostic_observation::publish(observation);
-        let t_run = std::time::Instant::now();
-        match route.infer(model_kind, &input) {
-            Ok((shape, raw)) => {
-                let session_run_ms = t_run.elapsed().as_secs_f64() * 1000.0;
-                let (output, post_copy_ms) = build_tile_output(&raw, &shape, crop_w, crop_h)?;
+        let (mut raw, pool_wait_ms) = buffers.take()?;
+        breakdown.pool_wait_ms = pool_wait_ms;
+        match route.infer(model_kind, &input, &mut raw, true) {
+            Ok((shape, timings)) => {
+                record_trt_timings(&mut breakdown, timings);
+                breakdown.route = "trt";
+                breakdown.tensor_build_ms = breakdown.worker_tensor_build_ms.unwrap_or(0.0);
+                breakdown.session_run_ms = breakdown.worker_session_run_ms.unwrap_or(0.0);
+                validate_tile_output_shape(&shape, crop_w, crop_h)?;
                 return Ok((
-                    output,
-                    InferBreakdown {
-                        tensor_build_ms: 0.0,   // ワーカー内部、計測されない
-                        session_run_ms,         // ワーカー往復時間 (内部 GPU + IPC overhead)
-                        tensor_extract_ms: 0.0, // ワーカー内部
-                        post_copy_ms,
+                    TileMessage::Raw {
+                        data: raw,
+                        shape,
+                        crop_w,
+                        crop_h,
                     },
+                    breakdown,
                 ));
             }
-            Err(e) => {
+            Err((e, timings)) => {
+                drop(raw);
+                buffers.retire();
+                record_trt_timings(&mut breakdown, timings);
+                breakdown.route = "trt_fallback_dml";
                 // T51 (Codex P2 / 2026-05-16): worker 由来エラーで in-flight upscale 全体を
                 // 中断するのではなく、このタイルだけ DirectML フォールバックで再 inference する。
                 // worker mark_dead 自体は trt_worker_pool の `classify_io_error` が担当 (T48)。
@@ -948,102 +1392,20 @@ fn run_tile_inference(
             let dims: Vec<i64> = shape.iter().copied().collect();
             let (output, post_copy_ms) = build_tile_output(raw, &dims, crop_w, crop_h)?;
             Ok((
-                output,
+                TileMessage::Converted(output),
                 InferBreakdown {
                     tensor_build_ms,
                     session_run_ms,
                     tensor_extract_ms,
                     post_copy_ms,
+                    ..breakdown
                 },
             ))
         })
     }
 }
 
-/// タイル出力を重み付きで累積バッファに加算する（距離ベース線形ブレンド）。
-///
-/// 各ピクセルの重みは「タイルの各辺からの距離」の最小値に基づく。
-/// 辺に近いほど重みが小さく、中心ほど大きい。
-/// 画像の端に接する辺は常に高重み（ランプなし）。
-/// 隣接タイルのオーバーラップ量が不均一でも正しく正規化される。
-fn blend_tile(
-    accum_r: &mut [f32],
-    accum_g: &mut [f32],
-    accum_b: &mut [f32],
-    accum_w: &mut [f32],
-    out_w: u32,
-    out_h: u32,
-    tile_out: &TileOutput,
-    tile: &TileRect,
-    scale: u32,
-    img_w: u32,
-    img_h: u32,
-    full_out_w: u32,
-    full_out_h: u32,
-) {
-    let tw = tile_out.width as usize;
-    let th = tile_out.height as usize;
-
-    let is_first_x = tile.x == 0;
-    let is_first_y = tile.y == 0;
-    let is_last_x = tile.x + tile.w >= img_w;
-    let is_last_y = tile.y + tile.h >= img_h;
-
-    // ランプ幅（モデル出力ピクセル単位）
-    let ramp = (TILE_OVERLAP * scale) as f32;
-
-    let tile_full_x0 = tile.x as f64 * scale as f64;
-    let tile_full_y0 = tile.y as f64 * scale as f64;
-    let tile_full_x1 = tile_full_x0 + tile_out.width as f64;
-    let tile_full_y1 = tile_full_y0 + tile_out.height as f64;
-    let target_x0 = target_span_start(tile_full_x0, out_w, full_out_w);
-    let target_y0 = target_span_start(tile_full_y0, out_h, full_out_h);
-    let target_x1 = target_span_end(tile_full_x1, out_w, full_out_w);
-    let target_y1 = target_span_end(tile_full_y1, out_h, full_out_h);
-
-    for dy in target_y0..target_y1 {
-        let full_y = target_pixel_to_full(dy, out_h, full_out_h);
-        let sy = full_y - tile_full_y0 as f32;
-        if !(0.0..=(th.saturating_sub(1) as f32)).contains(&sy) {
-            continue;
-        }
-
-        // Y方向の辺からの距離
-        let dist_top = if is_first_y { ramp } else { sy as f32 };
-        let dist_bot = if is_last_y {
-            ramp
-        } else {
-            th.saturating_sub(1) as f32 - sy
-        };
-        let wy = (dist_top.min(dist_bot) / ramp).clamp(1e-4, 1.0);
-
-        for dx in target_x0..target_x1 {
-            let full_x = target_pixel_to_full(dx, out_w, full_out_w);
-            let sx = full_x - tile_full_x0 as f32;
-            if !(0.0..=(tw.saturating_sub(1) as f32)).contains(&sx) {
-                continue;
-            }
-
-            // X方向の辺からの距離
-            let dist_left = if is_first_x { ramp } else { sx as f32 };
-            let dist_right = if is_last_x {
-                ramp
-            } else {
-                tw.saturating_sub(1) as f32 - sx
-            };
-            let wx = (dist_left.min(dist_right) / ramp).clamp(1e-4, 1.0);
-
-            let weight = wx * wy;
-            let dst_idx = dy * out_w as usize + dx;
-
-            accum_r[dst_idx] += sample_tile_channel(tile_out, 0, sx, sy) * weight;
-            accum_g[dst_idx] += sample_tile_channel(tile_out, 1, sx, sy) * weight;
-            accum_b[dst_idx] += sample_tile_channel(tile_out, 2, sx, sy) * weight;
-            accum_w[dst_idx] += weight;
-        }
-    }
-}
-
+/// Bounds for sampling a tile into the target output grid.
 fn target_span_start(full_coord: f64, target_dim: u32, full_dim: u32) -> usize {
     let scaled = full_coord * target_dim as f64 / full_dim.max(1) as f64;
     ((scaled.floor() as i64) - 1).clamp(0, target_dim as i64) as usize

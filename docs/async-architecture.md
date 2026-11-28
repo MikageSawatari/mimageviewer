@@ -1705,6 +1705,16 @@ pending 中は追加ホイール入力を捨て、queue も delta 累積もし�
 
 ### 3.2.1 final AI パイプライン (upscale/denoise) の単一ワーカー + 優先度キュー
 
+タイル処理内では request ごとの blender がタイル順に合成する。§1.926 段 1 では TensorRT の生の出力を
+request 内の最大 4 本の受け取りバッファで渡し、変換と blend を blender 側で行う。DirectML は借用した
+ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の
+待たない送信で、blender の失敗時には返却側も閉じて producer の空き待ちを解除する。
+fallback では raw pool を退役し、DirectML のキューと不要な raw の保持を重ねない。
+blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 Rayon pool で処理する。本数は
+`max(1, min(4, 論理コア数 / 2))`、タイル間の加算順は直列のまま。UI・サムネイルの pool は使わない。
+作成できないまれな失敗は一度だけログと既存の AI 通知 poll から Warning feedback を出し、直列で続ける。
+詳細な所有・RAM 上限・計測区間は [実装記録](upscale-speed-926-plan.md#stage1-implementation) を参照。
+
 現行の final AI 経路 (`maybe_start_final_ai` / `final_ai_pending` / `final_ai_cache`) は、
 **ジョブごとに `std::thread::spawn` していた旧設計を `AiJobQueue` (単一ワーカー + 優先度
 キュー) に置き換えてある**。背景は「フルスクリーンを高速にめくりながら 4x アップスケールを

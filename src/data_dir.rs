@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use sha2::{Digest, Sha256};
 
 pub static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static EXPLICIT_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// テスト用の data_dir 上書き。`None` なら本番の OnceLock を参照する。
 ///
@@ -23,11 +24,17 @@ static TEST_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// `main()` の先頭で一度だけ呼ぶこと。
 pub fn init() {
     let args: Vec<String> = std::env::args().collect();
-    let dir = args
-        .windows(2)
-        .find(|w| w[0] == "--data-dir")
-        .map(|w| PathBuf::from(&w[1]))
-        .unwrap_or_else(default);
+    let explicit = resolve_explicit_data_dir(&args).unwrap_or_else(|error| {
+        eprintln!("--data-dir の絶対パス解決に失敗: {error}");
+        std::process::exit(1);
+    });
+    let dir = if let Some(path) = explicit {
+        // Resolve once before any caller or worker can change its working directory.
+        EXPLICIT_DATA_DIR.set(path.clone()).ok();
+        path
+    } else {
+        default()
+    };
 
     // portable ビルド: `--data-dir` 未指定で既定の `<exe_dir>/data` が書込不可
     // (read-only メディア / Program Files 等の保護先) の場合は、APPDATA へフォールバック
@@ -47,6 +54,18 @@ pub fn init() {
     }
 
     DATA_DIR.set(dir).ok();
+}
+
+/// Explicit startup override only. Default/portable workers retain their existing startup rules.
+pub(crate) fn explicit_override() -> Option<&'static Path> {
+    EXPLICIT_DATA_DIR.get().map(PathBuf::as_path)
+}
+
+fn resolve_explicit_data_dir(args: &[String]) -> std::io::Result<Option<PathBuf>> {
+    args.windows(2)
+        .find(|pair| pair[0] == "--data-dir")
+        .map(|pair| std::path::absolute(&pair[1]))
+        .transpose()
 }
 
 /// データディレクトリを返す。
@@ -542,6 +561,39 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upscale_926_explicit_data_dir_is_absolute_without_creating_it() {
+        let args = vec![
+            "bench_ai".into(),
+            "--data-dir".into(),
+            "upscale-926-nonexistent-data".into(),
+        ];
+        let resolved = resolve_explicit_data_dir(&args).unwrap().unwrap();
+        assert!(resolved.is_absolute());
+        assert_eq!(resolved, std::env::current_dir().unwrap().join(&args[2]));
+        let absolute_args = vec![
+            args[0].clone(),
+            args[1].clone(),
+            resolved.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(
+            resolve_explicit_data_dir(&absolute_args).unwrap(),
+            Some(resolved)
+        );
+    }
+
+    #[test]
+    fn upscale_926_absent_override_keeps_flavor_default_implicit() {
+        assert_eq!(
+            resolve_explicit_data_dir(&["mimageviewer".into()]).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_explicit_data_dir(&["mimageviewer".into(), "--data-dir".into()]).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn default_sandbox_remains_readable_during_and_after_cleanup() {
