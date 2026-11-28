@@ -1036,3 +1036,24 @@ workerのLoadModelと対象5種の表の維持は `/mangajanai/` に含まれる
 cargo nextest run -p mimageviewer --lib -E 'test(/^mangajanai_addon::tests::/) | test(/^ai::upscale::mangajanai_cpu_tests::/) | test(/^ai::upscale::tests::/) | test(/^ai::runtime::tests::/)'
 ```
 
+### 段Aの診断表示の網羅漏れ対応 (2026-11-29)
+
+- 設計担当の `a50d9ffc0` のビルドで報告された `previous_run_diagnostics::diagnostic_model` のE0004に対応した。
+  `checkpoint.rs` には `ModelKind → DiagnosticModel` の変換だけがあり、逆変換はなかったため、
+  既存の診断表示のmatchへ14種を追加し、それぞれ一致する `ModelKind::display_label` を呼ぶ。
+  全23種の診断ラベルと「不明」の表示を照合する回帰テストを追加した。
+- `src/`・`tests/`・`crates/`・`tools/` のRustソース1,725ファイルと、その外の自前の追跡対象Rustソース12ファイルを検索し、
+  型名だけでなく全variant名・別名での使用も調べた。`src/bin` と配下のbin／benchも範囲に含めた。
+  ルートの `benches/`・`bins/` は存在しない。`crates/`・`tools/` に両モデル型の使用はなかった。
+- 完全列挙の `ModelKind::{as_str,display_label,from_str}`、診断型への変換、TensorRT builderのwarmupのmatchは14種を含んでいた。
+  タイルサイズのmatchには既存の既定分岐がある。追加の製品コードの網羅漏れは見つからなかった。
+  一方、`models_outside_the_pack_never_start_the_worker` の対象外モデルの配列は旧4種だけだったため、14種を連結して回帰範囲を補った。
+- 同梱物の `EmbeddedModel` の初期化、通常モデルのメニュー、TensorRT対象表、動画の3プリセット、
+  統合テストの同梱モデルのサンプル配列、計測の既定モデルは限定された集合として使われるため、MangaJaNaiを混ぜない。
+  設定／リモートの通常モデル一覧も維持し、段B・Cの解決とUIの実装には進まない。
+- Rustのビルド・テストとバイナリ起動は指示により未実施。差分は未コミットで残す。共有runner向けの追加filter:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::tests::diagnostic_model_labels_cover_mangajanai_and_existing_models) | test(=ai::trt_worker_lifecycle::tests::models_outside_the_pack_never_start_the_worker)'
+```
+

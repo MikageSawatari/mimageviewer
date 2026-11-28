@@ -539,6 +539,20 @@ fn diagnostic_model(value: Option<checkpoint::DiagnosticModel>) -> &'static str 
         Some(M::InpaintMiGan) => K::InpaintMiGan.display_label(),
         Some(M::SubjectMatte) => K::SubjectMatte.display_label(),
         Some(M::DepthDa3MonoLarge) => K::DepthDa3MonoLarge.display_label(),
+        Some(M::UpscaleMangaJaNai2x1200p) => K::UpscaleMangaJaNai2x1200p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1300p) => K::UpscaleMangaJaNai2x1300p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1400p) => K::UpscaleMangaJaNai2x1400p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1500p) => K::UpscaleMangaJaNai2x1500p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1600p) => K::UpscaleMangaJaNai2x1600p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1920p) => K::UpscaleMangaJaNai2x1920p.display_label(),
+        Some(M::UpscaleMangaJaNai2x2048p) => K::UpscaleMangaJaNai2x2048p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1200p) => K::UpscaleMangaJaNai4x1200p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1300p) => K::UpscaleMangaJaNai4x1300p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1400p) => K::UpscaleMangaJaNai4x1400p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1500p) => K::UpscaleMangaJaNai4x1500p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1600p) => K::UpscaleMangaJaNai4x1600p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1920p) => K::UpscaleMangaJaNai4x1920p.display_label(),
+        Some(M::UpscaleMangaJaNai4x2048p) => K::UpscaleMangaJaNai4x2048p.display_label(),
     }
 }
 fn diagnostic_backend(value: checkpoint::DiagnosticBackend) -> &'static str {
@@ -1433,6 +1447,37 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn diagnostic_model_labels_cover_mangajanai_and_existing_models() {
+        use crate::ai::ModelKind;
+        let kinds = ModelKind::upscale_models()
+            .iter()
+            .copied()
+            .chain(ModelKind::denoise_models().iter().copied())
+            .chain([
+                ModelKind::InpaintMiGan,
+                ModelKind::SubjectMatte,
+                ModelKind::DepthDa3MonoLarge,
+            ])
+            .chain(
+                crate::mangajanai_addon::MODELS
+                    .iter()
+                    .map(|entry| entry.kind),
+            );
+        for kind in kinds {
+            assert_eq!(
+                diagnostic_model(Some(kind.into())),
+                kind.display_label(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(diagnostic_model(None), "不明");
+        assert_eq!(
+            diagnostic_model(Some(checkpoint::DiagnosticModel::Unknown)),
+            "不明"
+        );
+    }
 
     fn finish(owner: &mut GuiRunDiagnostics, outcome: GuiRunOutcome) {
         assert!(owner.finish_until(outcome, Instant::now() + Duration::from_secs(20)));
