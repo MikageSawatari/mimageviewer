@@ -105,6 +105,39 @@ fn root_rebased_input_rejects_mouse_slot_navigation_before_any_script_action() {
 }
 
 #[test]
+fn operation_script_root_fallback_close_notice_uses_returned_list_surface() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for operation in ["FsClose", "FsBackToList"] {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        app.settings.video_in_window_mode = false;
+        #[cfg(windows)]
+        {
+            app.native_video_in_window_active = false;
+        }
+        app.settings.page_turn_animation_enabled = false;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F16\n");
+        install_script(
+            &mut app,
+            &format!(r#"#{{run:["{operation}"],notice:"root returned"}}"#),
+        );
+        frame(&ctx, vec![press(egui::Key::F16)], |ctx| {
+            assert!(app.handle_fullscreen_root_key_input(ctx));
+        });
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "root returned");
+        assert_eq!(
+            app.fs_feedback_toast_surface,
+            Some(crate::app::ActionSurface::MainWindow)
+        );
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
 fn root_mouse_slot_preserves_arrow_operation_on_page_turn_continuation() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
@@ -216,7 +249,7 @@ fn before_render_closed_result_is_terminal_and_rebase_uses_current_index() {
     };
     let mut operation = None;
     frame(&ctx, vec![], |ctx| {
-        app.run_fullscreen_script_slot_for_action(ctx, 1, &mut closed, &mut operation);
+        let _ = app.run_fullscreen_script_slot_for_action(ctx, 1, &mut closed, &mut operation);
     });
     assert_eq!(app.fs_zoom, zoom);
     app.fullscreen_idx = Some(2);

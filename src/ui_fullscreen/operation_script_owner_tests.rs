@@ -53,11 +53,266 @@ fn key(repeat: bool) -> egui::Event {
 }
 
 fn finish(app: &mut App, ctx: &egui::Context, frame: &mut FsScriptFrame, action: &mut FsKeyAction) {
-    app.finish_fs_script_frame(ctx, frame, action, &mut None, false, false);
+    app.finish_fs_script_frame(
+        ctx,
+        app.page_turn_destination(),
+        frame,
+        action,
+        &mut None,
+        false,
+        false,
+    );
 }
 
 fn toast(app: &App) -> &str {
     app.fs_feedback_toast.as_ref().map_or("", |t| t.0.as_str())
+}
+
+#[cfg(windows)]
+fn ready_linked(ctx: &egui::Context, operations: &str) -> crate::app::AppTestEnvForTest {
+    let mut app = ready(ctx, operations);
+    app.toggle_detached_viewer_mode();
+    app.mark_active_detached_viewport_rendered(ctx);
+    assert_eq!(
+        app.script_viewer_placement(),
+        crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+    );
+    app
+}
+
+#[cfg(windows)]
+fn render_owner(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    ctx.set_embed_viewports(false);
+    let child_events = events.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let mut raw = input(child_events.clone());
+        raw.viewport_id = viewport.ids.this;
+        raw.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui))
+            .drop_without_applying_deltas();
+    });
+    let root_events = if app.fullscreen_embedded_still_active() {
+        events
+    } else {
+        vec![]
+    };
+    ctx.run_ui(input(root_events), |ui| app.render_fullscreen_viewport(ui))
+        .drop_without_applying_deltas();
+}
+
+fn middle(pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: egui::pos2(300.0, 200.0),
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn operation_script_owner_real_f12_on_off_middle_same_pass_rejects_old_owner() {
+    let _serial = crate::key_input::lock_test_input();
+    for initially_detached in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = if initially_detached {
+            ready_linked(&ctx, r#"["FsZoomIn","FsPageNext"]"#)
+        } else {
+            ready(&ctx, r#"["FsZoomIn","FsPageNext"]"#)
+        };
+        app.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ScriptSlot1;
+        let before = app.page_turn_destination();
+        let zoom = app.fs_zoom;
+        // Both edges arrive in one frame, after F12 has synchronously changed placement.
+        render_owner(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::F12,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(egui::pos2(300.0, 200.0)),
+                middle(true),
+                middle(false),
+            ],
+        );
+        assert_ne!(
+            app.page_turn_destination(),
+            before,
+            "actual F12 changed placement"
+        );
+        assert_eq!(app.viewer_session_is_detached(), !initially_detached);
+        assert_eq!(app.fs_zoom, zoom);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert!(
+            toast(&app).contains("表示対象が変わった"),
+            "collected request must reach owner rejection: {}",
+            toast(&app)
+        );
+        assert_eq!(
+            app.fs_feedback_toast_surface,
+            Some(crate::app::ActionSurface::Viewer)
+        );
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_once() {
+    let _serial = crate::key_input::lock_test_input();
+    for entry in 0..9 {
+        let ctx = egui::Context::default();
+        let mut app = ready_linked(&ctx, r#"#{run:["FsPageNext"],notice:"linked owner"}"#);
+        app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ScriptSlot1;
+        app.settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ScriptSlot1;
+        app.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ScriptSlot1;
+        let events = match entry {
+            0 => vec![key(false)],
+            1 => vec![key(true)],
+            2 | 3 => vec![egui::Event::PointerButton {
+                pos: egui::pos2(300.0, 200.0),
+                button: if entry == 2 {
+                    egui::PointerButton::Extra1
+                } else {
+                    egui::PointerButton::Extra2
+                },
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            4 => vec![
+                egui::Event::PointerMoved(egui::pos2(300.0, 200.0)),
+                middle(true),
+                middle(false),
+            ],
+            5..=8 => {
+                crate::take_pending_mouse_nav();
+                crate::inject_browser_keydown_for_test(entry >= 7, entry == 6 || entry == 8);
+                crate::inject_browser_keydown_for_test(entry >= 7, true);
+                vec![]
+            }
+            _ => unreachable!(),
+        };
+        render_owner(&mut app, &ctx, events);
+        let runs = !matches!(entry, 1 | 6 | 8);
+        assert_eq!(
+            app.fullscreen_idx,
+            Some(if runs { 1 } else { 0 }),
+            "entry={entry}"
+        );
+        if runs {
+            assert_eq!(toast(&app), "linked owner");
+            assert_eq!(
+                app.fs_feedback_toast_surface,
+                Some(crate::app::ActionSurface::Viewer)
+            );
+        }
+        crate::key_input::clear_test_frame();
+        crate::take_pending_mouse_nav();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn operation_script_owner_linked_draw_ring_gesture_and_menu_requests_dispatch_once() {
+    let _serial = crate::key_input::lock_test_input();
+    for entry in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready_linked(&ctx, r#"["FsZoomIn","FsPageNext"]"#);
+        let mut raw = input(vec![]);
+        raw.viewport_id = app.fullscreen_viewport_id();
+        raw.viewports.insert(
+            raw.viewport_id,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        ctx.run_pass(raw, |ctx| {
+            let destination = app.page_turn_destination();
+            let zoom = app.fs_zoom;
+            let mut frame = FsScriptFrame::default();
+            if entry == 2 {
+                // Native and egui menu selection share the existing slot extraction
+                // (covered in context_menu tests); the owner receives its returned slot.
+                app.collect_fs_script_slot(&mut frame, Some(1), FsScriptEntry::ContextMenu);
+            } else {
+                let FsSecondaryInputOutcome::ScriptSlot(request) = app.apply_fs_secondary_input(
+                    ctx,
+                    recognition(RingActionId::ScriptSlot1, entry == 1),
+                    FullscreenSidePanelClickChrome::default(),
+                ) else {
+                    panic!("draw-owned request")
+                };
+                app.collect_fs_script_request_value(&mut frame, request);
+            }
+            assert_eq!(app.fs_zoom, zoom);
+            let mut action = FsKeyAction::default();
+            app.finish_fs_script_frame(
+                ctx,
+                destination,
+                &mut frame,
+                &mut action,
+                &mut None,
+                false,
+                false,
+            );
+            assert!(app.fs_zoom > zoom);
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(action.page_nav, FsPageNav::Delta(1));
+            app.finish_fullscreen_key_action(ctx, 0, action);
+            assert_eq!(app.fullscreen_idx, Some(1));
+            finish(&mut app, ctx, &mut frame, &mut FsKeyAction::default());
+            assert_eq!(app.fullscreen_idx, Some(1));
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn operation_script_owner_close_notice_returns_to_list_for_each_placement() {
+    let _serial = crate::key_input::lock_test_input();
+    for placement in 0..3 {
+        for operation in ["FsClose", "FsBackToList"] {
+            let ctx = egui::Context::default();
+            let operations = format!(r#"#{{run:["{operation}"],notice:"closed owner"}}"#);
+            let mut app = if placement == 2 {
+                ready_linked(&ctx, &operations)
+            } else {
+                ready(&ctx, &operations)
+            };
+            if placement == 1 {
+                app.settings.video_in_window_mode = false;
+                app.native_video_in_window_active = false;
+                app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            }
+            render_owner(&mut app, &ctx, vec![key(false)]);
+            assert_eq!(
+                app.fullscreen_idx, None,
+                "placement={placement} {operation}"
+            );
+            assert_eq!(toast(&app), "closed owner");
+            assert_eq!(
+                app.fs_feedback_toast_surface,
+                Some(crate::app::ActionSurface::MainWindow)
+            );
+            crate::key_input::clear_test_frame();
+        }
+    }
 }
 
 fn recognition(action: RingActionId, gesture: bool) -> FsSecondaryAction {
@@ -459,6 +714,7 @@ fn operation_script_owner_discard_conditions_do_not_run_or_retain_requests() {
             let zoom = app.fs_zoom;
             app.finish_fs_script_frame(
                 ctx,
+                app.page_turn_destination(),
                 &mut frame,
                 &mut FsKeyAction::default(),
                 &mut None,
@@ -688,6 +944,7 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
                 let mut operation = original;
                 app.finish_fs_script_frame(
                     ctx,
+                    app.page_turn_destination(),
                     &mut frame,
                     &mut action,
                     &mut operation,
@@ -824,6 +1081,55 @@ fn operation_script_owner_real_rating_closed_exits_render_without_clearing_undo(
     crate::key_input::clear_test_frame();
 }
 
+#[cfg(windows)]
+#[test]
+fn operation_script_owner_rating_closed_warning_returns_to_list_for_each_placement() {
+    let _serial = crate::key_input::lock_test_input();
+    for placement in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, r#"["RatingItemClear","FsZoomIn"]"#);
+        let folder = app.tmp.path().join("script-rating-owner-close");
+        std::fs::create_dir_all(&folder).unwrap();
+        for idx in 0..app.items.len() {
+            let path = folder.join(format!("{idx}.png"));
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 90, 110, 255]))
+                .save(&path)
+                .unwrap();
+            app.items[idx] = GridItem::Image(path);
+            let rating = if idx == 0 { 3 } else { 4 };
+            let key = app.rating_path_key(idx).unwrap();
+            app.rating_db.as_ref().unwrap().set(&key, rating).unwrap();
+            app.rating_cache.insert(idx, rating);
+        }
+        app.current_folder = Some(folder);
+        app.settings.rating_filter = [false, false, false, true, false, false];
+        app.rebuild_visible_indices();
+        if placement == 1 {
+            app.settings.video_in_window_mode = false;
+            app.native_video_in_window_active = false;
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        } else if placement == 2 {
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+        }
+        let zoom = app.fs_zoom;
+        render_owner(&mut app, &ctx, vec![key(false)]);
+        assert_eq!(app.fullscreen_idx, None, "placement={placement}");
+        assert_eq!(app.meta_undo.undo_len(), 1);
+        assert_eq!(app.fs_zoom, zoom, "the operation after Closed must not run");
+        assert!(toast(&app).contains("残りの操作を中止"));
+        assert_eq!(
+            app.fs_feedback_toast_surface,
+            Some(crate::app::ActionSurface::MainWindow)
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test.last().map(|(_, kind)| *kind),
+            Some(crate::feedback::FeedbackKind::Warning)
+        );
+        crate::key_input::clear_test_frame();
+    }
+}
+
 #[test]
 fn operation_script_owner_text_and_ime_are_checked_at_tail_after_collection() {
     #[cfg(windows)]
@@ -854,7 +1160,8 @@ fn operation_script_owner_text_and_ime_are_checked_at_tail_after_collection() {
             assert!(matches!(
                 app.operation_script_eligibility(
                     &ctx,
-                    crate::app::operation_script_runtime::ScriptInputSurface::Viewer
+                    crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                    crate::app::operation_script_runtime::ScriptInvocation::Slot
                 ),
                 crate::app::operation_script_runtime::ScriptEligibility::Silent
             ));

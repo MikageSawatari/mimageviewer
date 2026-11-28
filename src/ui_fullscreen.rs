@@ -29292,6 +29292,9 @@ impl App {
         {
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
                 let ctx = &root_ui.ctx().clone();
+                // Input can synchronously move this viewer to another viewport (F12).
+                // Requests collected later still belong to the pass that began here.
+                let script_pass_destination = self.page_turn_destination();
                 slideshow_timer_pass = SlideshowTimerPass::ViewerRender {
                     viewport: ctx.viewport_id(),
                     visible: self.window_visible
@@ -31800,6 +31803,7 @@ impl App {
                 };
                 self.finish_fs_script_frame(
                     ctx,
+                    script_pass_destination,
                     &mut script_frame,
                     &mut script_action,
                     &mut navigation_operation,
@@ -35533,20 +35537,23 @@ impl App {
             &mut navigation_operation,
         );
 
-        if let Some(slot) = key_action.script_slot.take() {
+        let feedback = if let Some(slot) = key_action.script_slot.take() {
             self.run_fullscreen_script_slot_for_action(
                 ctx,
                 slot,
                 &mut key_action,
                 &mut navigation_operation,
-            );
-        }
+            )
+        } else {
+            None
+        };
         self.finish_fullscreen_key_action_with_operation(
             ctx,
             fs_idx,
             key_action,
             navigation_operation,
         );
+        self.notify_fullscreen_script_feedback(feedback);
         true
     }
 
@@ -35559,21 +35566,24 @@ impl App {
         slot: u8,
         key_action: &mut FsKeyAction,
         navigation_operation: &mut Option<ViewerOperationId>,
-    ) {
+    ) -> Option<ScriptFeedback> {
         if key_action.page_transition == FsKeyPageTransition::Closed {
             *navigation_operation = None;
-            return;
+            return None;
         }
-        if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
-            action, ..
-        } = self.run_script_slot(
+        let (result, feedback) = self.run_script_slot_with_feedback(
             ctx,
             slot,
             crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
             key_action.navigation_already_accepted(),
-        ) {
+        );
+        if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
+            action, ..
+        } = result
+        {
             key_action.merge_script_action(action, navigation_operation);
         }
+        feedback
     }
 
     fn fs_script_display_identity(&self) -> FsScriptDisplayIdentity {
@@ -35637,21 +35647,32 @@ impl App {
     }
 
     fn notify_fs_script_frame(&mut self, frame: &mut FsScriptFrame) {
-        if frame.notices.is_empty() {
-            return;
-        }
+        self.notify_fullscreen_script_feedback(std::mem::take(&mut frame.notices));
+    }
+
+    /// Publish after the caller's navigation/close dispatcher has chosen the final surface.
+    pub(crate) fn notify_fullscreen_script_feedback(
+        &mut self,
+        feedback: impl IntoIterator<Item = ScriptFeedback>,
+    ) {
         let mut warnings = Vec::new();
         let mut notice = None;
-        for feedback in std::mem::take(&mut frame.notices) {
+        for feedback in feedback {
             match feedback {
                 ScriptFeedback::Warning(text) => warnings.push(text),
                 ScriptFeedback::Notice(text) => notice = Some(text),
             }
         }
         if !warnings.is_empty() {
-            self.show_feedback_warning(warnings.join("\n"));
+            self.publish_script_feedback_on_surface(
+                crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                ScriptFeedback::Warning(warnings.join("\n")),
+            );
         } else if let Some(text) = notice {
-            self.show_feedback_toast(text);
+            self.publish_script_feedback_on_surface(
+                crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                ScriptFeedback::Notice(text),
+            );
         }
     }
 
@@ -35660,6 +35681,7 @@ impl App {
     fn finish_fs_script_frame(
         &mut self,
         ctx: &egui::Context,
+        pass_destination: PresentationDestination,
         frame: &mut FsScriptFrame,
         action: &mut FsKeyAction,
         navigation_operation: &mut Option<ViewerOperationId>,
@@ -35687,7 +35709,10 @@ impl App {
         let FsScriptRequestState::Pending(request) = std::mem::take(&mut frame.request) else {
             return;
         };
-        if request.identity != self.fs_script_display_identity() {
+        if request.identity.destination != pass_destination
+            || pass_destination != self.page_turn_destination()
+            || request.identity != self.fs_script_display_identity()
+        {
             frame.notices.push(ScriptFeedback::Warning(format!(
                 "スクリプト操作 {}: 表示対象が変わったため実行できませんでした",
                 request.slot
@@ -106490,18 +106515,37 @@ mod operation_script_fullscreen_tests {
     use super::*;
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, mut run: impl FnMut(&egui::Context)) {
-        let _ = ctx
-            .run_pass(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(600.0, 400.0),
-                    )),
-                    events,
+        frame_on(ctx, egui::ViewportId::ROOT, events, |ctx| run(ctx));
+    }
+
+    fn frame_on(
+        ctx: &egui::Context,
+        viewport: egui::ViewportId,
+        events: Vec<egui::Event>,
+        mut run: impl FnMut(&egui::Context),
+    ) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            viewport_id: viewport,
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        if viewport != egui::ViewportId::ROOT {
+            raw.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    focused: Some(true),
                     ..Default::default()
                 },
-                |ctx| run(ctx),
-            )
+            );
+        }
+        let _ = ctx
+            .run_pass(raw, |ctx| run(ctx))
             .drop_without_applying_deltas();
     }
 
@@ -106516,6 +106560,10 @@ mod operation_script_fullscreen_tests {
     }
 
     fn execute(action: KeyAction, from_key: bool) -> (String, String) {
+        execute_with_placement(action, from_key, false)
+    }
+
+    fn execute_with_placement(action: KeyAction, from_key: bool, linked: bool) -> (String, String) {
         let ctx = egui::Context::default();
         let initial = if action == KeyAction::FsSpreadSingle {
             SpreadMode::Ltr
@@ -106524,6 +106572,33 @@ mod operation_script_fullscreen_tests {
         };
         let mut app = page_turn_submission_tests::ready_app(&ctx, initial);
         app.fullscreen_idx = Some(1);
+        #[cfg(windows)]
+        if linked {
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+        }
+        #[cfg(not(windows))]
+        assert!(!linked);
+        if action == KeyAction::FsDepthParallax {
+            // Exit an existing projection, avoiding any model download/setup in this test.
+            app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+            ));
+        }
+        if action == KeyAction::FsCapture {
+            let (_sender, rx) = std::sync::mpsc::channel();
+            app.capture_pending = Some(crate::app::CapturePending { rx });
+        }
+        if matches!(
+            action,
+            KeyAction::FsCopyPath | KeyAction::FsCopyFileName | KeyAction::FsCopyImage
+        ) {
+            app.fs_context_menu_idx = Some(1);
+        }
         if action == KeyAction::FsBgCycle {
             // Unknown alpha is intentionally allowed by the released key path.
             app.fs_cache.clear();
@@ -106534,8 +106609,14 @@ mod operation_script_fullscreen_tests {
             action.ini_name()
         ));
         let mut result = None;
-        frame(
+        let viewport = if linked {
+            app.fullscreen_viewport_id()
+        } else {
+            egui::ViewportId::ROOT
+        };
+        frame_on(
             &ctx,
+            viewport,
             if from_key { vec![key(false)] } else { vec![] },
             |ctx| {
                 let outcome = if from_key {
@@ -106579,7 +106660,9 @@ mod operation_script_fullscreen_tests {
                                 app.analysis_grayscale,
                                 app.settings.fullscreen_navigator_visible,
                                 app.settings.page_turn_animation_enabled,
-                                app.get_rating(1)
+                                app.get_rating(1),
+                                app.slideshow_playing,
+                                app.fs_exclusive_view.is_depth()
                             ),
                         )
                     ),
@@ -106632,6 +106715,27 @@ mod operation_script_fullscreen_tests {
                 execute(action, false),
                 "{}",
                 action.ini_name()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn operation_script_linked_all_image_actions_match_actual_key_handler() {
+        let _serial = crate::key_input::lock_test_input();
+        for operation in crate::operation_script::ALLOWED_OPERATIONS
+            .iter()
+            .filter(|operation| {
+                operation
+                    .contexts
+                    .contains(crate::operation_script::ScriptContext::FsImage)
+            })
+        {
+            assert_eq!(
+                execute_with_placement(operation.action, true, true),
+                execute_with_placement(operation.action, false, true),
+                "{} (copy uses menu refusal; capture uses busy refusal)",
+                operation.action.ini_name()
             );
         }
     }
