@@ -19,11 +19,12 @@ param(
     # The bench kit already on the machine holds models, the TensorRT pack and engines.
     [string]$TemplatePath,
     [ValidateRange(1, 10)][int]$Rounds = 2,
-    [ValidateSet('tensorrt', 'directml')][string[]]$Backends = @('tensorrt', 'directml'),
+    [string[]]$Backends = @('tensorrt', 'directml'),
     [ValidateRange(0, 5)][int]$WarmupRuns = 1,
     [switch]$Smoke,
     # Builds compared in each round, in this order (folders under artifacts\).
-    [ValidateSet('A', 'B', 'C')][string[]]$Labels = @('A', 'B'),
+    # powershell -File passes 'B,C' as one string, so lists are split on commas below.
+    [string[]]$Labels = @('A', 'B'),
     [ValidateRange(30, 900)][int]$RunTimeoutSeconds = 150,
     [ValidateRange(50, 5000)][int]$ThumbImages = 320,
     # Must equal the CARGO_MANIFEST_DIR the cores were built from (evidence dir contract).
@@ -36,6 +37,15 @@ Set-StrictMode -Version 2
 $utf8 = New-Object Text.UTF8Encoding($false)
 
 if (-not $KitPath) { $KitPath = Split-Path -Parent $MyInvocation.MyCommand.Path }
+function Split-List {
+    param([string[]]$Values, [string[]]$Allowed, [string]$Name)
+    $out = @($Values | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($v in $out) { if ($Allowed -notcontains $v) { throw "Invalid -$Name value: $v (allowed: $($Allowed -join ', '))" } }
+    if ($out.Count -eq 0) { throw "-$Name is empty" }
+    return , $out
+}
+$Labels = Split-List $Labels @('A', 'B', 'C') 'Labels'
+$Backends = Split-List $Backends @('tensorrt', 'directml') 'Backends'
 $KitPath = [IO.Path]::GetFullPath($KitPath)
 if (-not $ResultsPath) {
     $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
