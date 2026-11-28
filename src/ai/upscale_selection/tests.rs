@@ -14,6 +14,19 @@ fn selection(value: Option<&str>, mode: AiFeatureMode, snapshot: Snapshot) -> Fi
         snapshot: Arc::new(snapshot),
     }
 }
+/// Two hues side by side. A single solid colour lies on one colour axis, which
+/// `colorize::is_near_monochrome` accepts as monochrome (tinted paper), so a
+/// colour page fixture needs at least two hues.
+fn two_hue_image(height: usize, alpha: u8) -> egui::ColorImage {
+    let mut image = egui::ColorImage::filled(
+        [2, height],
+        egui::Color32::from_rgba_unmultiplied(255, 0, 0, alpha),
+    );
+    for y in 0..height {
+        image.pixels[y * 2 + 1] = egui::Color32::from_rgba_unmultiplied(0, 0, 255, alpha);
+    }
+    image
+}
 fn missing() -> Snapshot {
     Snapshot {
         generation: 0,
@@ -94,14 +107,11 @@ fn mangajanai_admission_and_resolution_matrix() {
                     if preparing {
                         continue;
                     }
-                    let image = egui::ColorImage::filled(
-                        [2, 1500],
-                        if mono {
-                            egui::Color32::GRAY
-                        } else {
-                            egui::Color32::RED
-                        },
-                    );
+                    let image = if mono {
+                        egui::ColorImage::filled([2, 1500], egui::Color32::GRAY)
+                    } else {
+                        two_hue_image(1500, 255)
+                    };
                     let actual =
                         resolve_upscale(&image, &choice, Some(super::super::ImageCategory::Comic));
                     if mode == AiFeatureMode::Disabled {
@@ -128,10 +138,7 @@ fn mangajanai_admission_and_resolution_matrix() {
 
 #[test]
 fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_background() {
-    let raw = Arc::new(egui::ColorImage::filled(
-        [2, 1761],
-        egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128),
-    ));
+    let raw = Arc::new(two_hue_image(1761, 128));
     let mut choice = selection(
         Some("mono:auto"),
         AiFeatureMode::HighQuality,
