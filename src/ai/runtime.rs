@@ -618,6 +618,12 @@ impl Drop for ExternalSessionPreparePerf {
     }
 }
 
+struct ModelSession {
+    session: Session,
+    // Read once with session construction; never maintained in a separate cache.
+    input_element_type: Option<ort::value::TensorElementType>,
+}
+
 /// ONNX Runtime ラッパー。
 /// アプリ全体で 1 つだけ作成し、`Arc<AiRuntime>` で共有する。
 ///
@@ -633,7 +639,7 @@ impl Drop for ExternalSessionPreparePerf {
 pub struct AiRuntime {
     /// ModelKind → Session のキャッシュ (DirectML ローカルセッション)。
     /// Session::run() は &mut self なので Mutex が必要。
-    sessions: Mutex<HashMap<ModelKind, Session>>,
+    sessions: Mutex<HashMap<ModelKind, ModelSession>>,
     external_sessions: Mutex<ExternalModelCache<Session>>,
     /// 現プロセスで実際にロードされたバックエンド情報。
     backend: ActiveBackend,
@@ -797,7 +803,20 @@ impl AiRuntime {
         let session = self.create_session(model_path, force_cpu, Some(kind))?;
 
         crate::logger::log(format!("[AI] Model {:?} loaded successfully", kind));
-        sessions.insert(kind, session);
+        let input_element_type = session
+            .inputs()
+            .first()
+            .and_then(|input| match input.dtype() {
+                ort::value::ValueType::Tensor { ty, .. } => Some(*ty),
+                _ => None,
+            });
+        sessions.insert(
+            kind,
+            ModelSession {
+                session,
+                input_element_type,
+            },
+        );
         Ok(())
     }
 
@@ -886,6 +905,7 @@ impl AiRuntime {
     ) -> ort::session::builder::SessionBuilder {
         match self.backend.effective {
             AiBackend::DirectMl => self.register_directml_ep(builder),
+            AiBackend::TensorRt if kind.is_mangajanai() => self.register_directml_ep(builder),
             AiBackend::TensorRt => self.register_tensorrt_eps(builder, kind),
             AiBackend::Cpu => builder, // EP 未登録 = CPU
         }
@@ -1005,6 +1025,13 @@ impl AiRuntime {
     where
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
+        self.with_typed_session(kind, |session, _| f(session))
+    }
+
+    pub(crate) fn with_typed_session<F, R>(&self, kind: ModelKind, f: F) -> Result<R, AiError>
+    where
+        F: FnOnce(&mut Session, Option<ort::value::TensorElementType>) -> Result<R, AiError>,
+    {
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
             "with_session",
@@ -1014,7 +1041,7 @@ impl AiRuntime {
         let session = sessions
             .get_mut(&kind)
             .ok_or(AiError::ModelNotFound(kind))?;
-        f(session)
+        f(&mut session.session, session.input_element_type)
     }
 
     /// 指定モデルのセッションをアンロードする。
@@ -1524,6 +1551,29 @@ mod tests {
             assert_eq!(values, &[0.25, 0.75]);
             assert!(tensor.try_extract_tensor::<i64>().is_err());
             drop(tensor);
+            let fp16_tensor = ort::value::Tensor::from_array(
+                ndarray::Array4::from_shape_vec(
+                    (1, 3, 1, 1),
+                    vec![
+                        half::f16::from_f32(0.25),
+                        half::f16::from_f32(0.5),
+                        half::f16::from_f32(0.75),
+                    ],
+                )
+                .unwrap(),
+            )
+            .expect("owned ndarray fp16 tensor");
+            let (shape, values) = fp16_tensor.try_extract_tensor::<half::f16>().unwrap();
+            assert_eq!(shape.as_ref(), &[1, 3, 1, 1]);
+            assert_eq!(
+                values
+                    .iter()
+                    .map(|value| value.to_f32())
+                    .collect::<Vec<_>>(),
+                [0.25, 0.5, 0.75]
+            );
+            assert!(fp16_tensor.try_extract_tensor::<f32>().is_err());
+            drop(fp16_tensor);
             drop(builder);
             return;
         }

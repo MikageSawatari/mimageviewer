@@ -84,6 +84,7 @@ pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
 pub(crate) mod main_drop_target;
+pub mod mangajanai_addon;
 pub mod transcript_db;
 pub(crate) mod transcript_display;
 pub(crate) mod transcript_display_cache;

@@ -19677,6 +19677,7 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: crate::ui_dialogs::vlm_addon::VlmSetup,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
+    pub(crate) mangajanai_addon: crate::mangajanai_addon::MangaJaNaiAddon,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     #[cfg(windows)]
@@ -22526,6 +22527,7 @@ impl App {
             show_transcript_progress: false,
             vlm_setup: Default::default(),
             depth_setup: Default::default(),
+            mangajanai_addon: Default::default(),
             depth_export_operation: None,
             depth_export_workers: None,
             #[cfg(windows)]
@@ -106456,6 +106458,15 @@ impl eframe::App for App {
         self.poll_browser_integration(ctx);
         self.poll_vlm_setup(ctx);
         self.poll_depth_setup(ctx);
+        if let Some(crate::addon::AddonEvent::Error { message }) = self.mangajanai_addon.poll() {
+            self.show_feedback_result(
+                format!("MangaJaNai モデルの処理に失敗しました: {message}"),
+                crate::feedback::FeedbackKind::Error,
+            );
+        }
+        if self.mangajanai_addon.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         #[cfg(windows)]
         self.poll_caption_job();
         #[cfg(windows)]

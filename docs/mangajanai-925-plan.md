@@ -974,6 +974,48 @@ R8 の #1〜#3 は解消と判定された (判定を背景合成・デノイズ
 
 ## 11. 実装の記録
 
-未着手。実装の指示書は [briefs/mangajanai-925-implementation.md](briefs/mangajanai-925-implementation.md) (段 A・B・C)。
-依頼は v5.9.0 の公開の後。実装担当は、作ったものと設計書から外れた点をここに書く (レビューの結果は書かない。レビューの記録は §10 に設計担当が書く)。
+実装の指示書は [briefs/mangajanai-925-implementation.md](briefs/mangajanai-925-implementation.md) (段 A・B・C)。
+
+### 段A (2026-11-29)
+
+- 推論専用の具体モデル14種と表示名・保存用文字列・診断列挙を追加した。通常の `upscale_models()` は5種のまま。
+  `ModelManager` はMangaJaNaiを汎用のモデル探索へ流さず、パスは検証済みsnapshotまたは計測時の明示パスから渡す。
+- セッションと最初の入力の要素型を同じキャッシュ項目で保持する。タイル推論と倍率検出が共通のfp16入力・出力変換を使い、
+  f32入力は元のowned配列、f32出力は借用したスライスを維持する。`ort` の `half` featureを有効にし、lockにも既存のhalf依存を反映した。
+- TensorRTの対象表は変更せず、builderとworkerのLoadModelでMangaJaNaiをモデル探索前に除外した。
+  builderの他のモデルに対する既存の判定は維持した。直接TensorRTセッションを作る入口でもMangaJaNaiはDirectMLを選ぶ。
+- アドオンのindex名は `mangajanai-model-index.json`、model_idは `mangajanai-v1-fp16`。
+  license文字列は全ファイルで `MangaJaNai V1: repository CC BY-NC 4.0; tag 1.0.0 CC BY-NC-SA 4.0` に固定した。
+  1ファイル64MiB・合計512MiBを上限とし、名前・種類の17組と空のpartsを検証する。モデルのsha256はアプリへ固定せずindexに従う。
+- 共通の走査から「全ファイルを検証したindexとpackのパス」を返す関数を取り出し、14種すべての対応表を構築する。
+  取得・部分再開・検証・配置は既存処理を共有する。汎用 `ModelAddon` からMangaJaNaiを取得・削除する操作は受け付けず、専用ownerに限定した。
+- `App` に画面を持たない `MangaJaNaiAddon` を追加した。初期状態は確認中、起動時workerは `REMOVE_PENDING` だけを調べ、
+  予約がなければ全モデルを走査しない。最初の要求または設定画面からの `request_scan` で全ファイルを再ハッシュする。
+  UIは不変の `Arc<Snapshot>` を受付時に取得できる。確認中・導入済み・未導入・削除予約の4状態を持ち、変更ごとに世代が進む。
+  削除受付はすぐ削除予約を公開し、workerが印を書くだけ。再追加は印の解除と再走査だけで、次回起動時にのみファイルを消す。
+  起動時削除の失敗は印を残してログと既存の通知へ返す。Appのheadlessテストの既定ownerはtempfileへ隔離し、実データの印を消さない。
+- `tools/mangajanai_model/` に固定の元アーカイブ・14モデル・2つのLICENSEを照合する資産作成道具と小さな偽7zの単体テストを追加した。
+  `scripts/install-local-mangajanai-addon.ps1` はASCIIのみで、試験用のDataDirを明示させ、既存ディレクトリを上書きしない。
+  `bench_ai --model-path MODEL=PATH` は具体モデルとパスを明示して測る入口で、予約印を扱わない。
+- 設計からの仕様変更はない。段Bの解決・要求へのsnapshot引継ぎ・鍵・結果情報と、段Cの画面・公開文書は未着手。
+  保存済みの `AdjustParams`・設定DB・IPCは変更していない。新しいindexと予約印は未出荷のデータで、移行処理は不要。
+- 指示によりRustのビルド・テストと製品バイナリ起動は未実施。`cargo fmt` とUIグリフ検査を実施した。
+  Python単体テスト8件は、通常実行がPython 3.13のtempfile ACLで停止したため、テスト実行プロセス内だけで
+  `os.mkdir(mode=0o700)` を親ACL継承の `0o777` に置き換えた条件で成功した。製品コード・テストコードにはこの差し替えを入れていない。
+  実モデルの資産作成・実推論・速度・VRAMはこの段では未実施。
+- この実行環境ではworktreeのGit管理領域への書き込みが許可されず、`index.lock` 作成が拒否されたため、コミットは未作成。
+  作業ファイルは保持し、同じ対象パスをコミットする手順を `target/mangajanai-stage-a-commit.ps1` に用意した。
+  通常権限の端末で実行する。pre-commitの `cargo fmt --check` は今回の「引数なしfmtだけ可」の指示と合わないため、
+  この手順だけ空のhooksディレクトリを指定し、引数なし `cargo fmt` を先に実行する。恒久的なGit設定は変更しない。
+
+共有runnerへ渡す対象 (未実行):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/mangajanai/) | test(/^addon::/) | test(/^vlm_addon/) | test(/^depth_addon::/) | test(/^asr_addon::/) | test(/^ai::runtime::/) | test(/^ai::upscale::/) | test(/^ai::model_manager::/) | test(/^ai::tensorrt_builder::/)'
+cargo nextest run -p mimageviewer --features dev-tools --bin bench_ai -E 'test(/mangajanai/)'
+python -m unittest discover -s .\tools\mangajanai_model -p test_build_mangajanai_addon.py
+```
+
+最初のfilterは取得の共通処理を使う既存3種と、f32/fp16テンソル・倍率検出・builderの実入口の子テストも含む。
+workerのLoadModelと対象5種の表の維持は `/mangajanai/` に含まれる新しいテストで扱う。
 

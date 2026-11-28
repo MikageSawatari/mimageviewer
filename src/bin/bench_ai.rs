@@ -18,6 +18,7 @@
 //! cargo run --release --bin bench_ai -- --image some/path.png --runs 5 --warmup 2
 //! ```
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -65,7 +66,46 @@ fn parse_model(s: &str) -> Option<(&'static str, ModelKind)> {
     ModelKind::from_str(s).map(|k| (k.as_str(), k))
 }
 
+fn parse_model_path(value: &str) -> Result<(ModelKind, PathBuf), String> {
+    let (name, path) = value
+        .split_once('=')
+        .ok_or("--model-path expects MODEL=PATH")?;
+    let kind = ModelKind::from_str(name).ok_or("Unknown explicit model kind")?;
+    if !kind.is_mangajanai() || path.is_empty() {
+        return Err("--model-path requires a concrete MangaJaNai model and nonempty path".into());
+    }
+    Ok((kind, PathBuf::from(path)))
+}
+
+#[cfg(test)]
+mod mangajanai_tests {
+    use super::*;
+
+    #[test]
+    fn mangajanai_bench_paths_are_explicit_and_do_not_consult_addon_state() {
+        for entry in mimageviewer::mangajanai_addon::MODELS {
+            let value = format!(
+                "{}=C:\\fixtures\\{}.onnx",
+                entry.kind.as_str(),
+                entry.kind.as_str()
+            );
+            let (kind, path) = parse_model_path(&value).unwrap();
+            assert_eq!(kind, entry.kind);
+            assert!(path.to_string_lossy().starts_with("C:\\fixtures\\"));
+        }
+        for value in [
+            "mangajanai_2x_1200p",
+            "mangajanai_2x_1200p=",
+            "unknown=model.onnx",
+            "realesrgan_anime6b=model.onnx",
+        ] {
+            assert!(parse_model_path(value).is_err());
+        }
+    }
+}
+
 struct Args {
+    model_paths: HashMap<ModelKind, PathBuf>,
     images: Vec<PathBuf>,
     models: Vec<(&'static str, ModelKind)>,
     runs: usize,
@@ -99,6 +139,7 @@ fn parse_args() -> Args {
     let mut json_output: Option<PathBuf> = None;
     let mut legacy_direct_trt: bool = false;
 
+    let mut model_paths = HashMap::new();
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -114,6 +155,14 @@ fn parse_args() -> Args {
                         Some(m) => models.push(m),
                         None => panic!("unknown model: {name}"),
                     }
+                }
+            }
+            "--model-path" => {
+                i += 1;
+                let (kind, path) = parse_model_path(&raw[i]).unwrap_or_else(|e| panic!("{e}"));
+                model_paths.insert(kind, path);
+                if !models.iter().any(|(_, model)| *model == kind) {
+                    models.push((kind.as_str(), kind));
                 }
             }
             "--runs" => {
@@ -170,7 +219,13 @@ fn parse_args() -> Args {
         models = default_models();
     }
 
+    for (_, kind) in &models {
+        if kind.is_mangajanai() && !model_paths.contains_key(kind) {
+            panic!("MangaJaNai requires --model-path {}=PATH", kind.as_str());
+        }
+    }
     Args {
+        model_paths,
         images,
         models,
         runs,
@@ -188,6 +243,9 @@ fn print_help() {
     println!("Usage:");
     println!("  cargo run --release --bin bench_ai [OPTIONS]\n");
     println!("Options:");
+    println!(
+        "  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)"
+    );
     println!("  --image <PATH>          Add an image path (can be repeated)");
     println!("  --models <a,b,c>        Comma-separated model names");
     println!("  --runs <N>              Measured runs per (image,model) [default: 3]");
@@ -321,8 +379,17 @@ fn main() {
 
     // 先に全モデルをロード (セッション初期化コストを計測対象外にする)
     for (label, model) in &args.models {
-        let path = mm
-            .model_path(*model)
+        let path = args
+            .model_paths
+            .get(model)
+            .cloned()
+            .or_else(|| {
+                if model.is_mangajanai() {
+                    None
+                } else {
+                    mm.model_path(*model)
+                }
+            })
             .unwrap_or_else(|| panic!("model not found: {label}"));
         runtime
             .load_model(*model, &path)
