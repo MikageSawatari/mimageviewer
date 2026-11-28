@@ -60,6 +60,8 @@ pub(crate) mod native_cursor;
 pub(crate) mod native_diagnostics;
 #[cfg(windows)]
 pub mod native_presenter;
+#[cfg(windows)]
+mod native_startup_timeline;
 pub(crate) mod native_touch;
 #[cfg(all(windows, feature = "test-script"))]
 pub(crate) mod native_ui_smoke;
@@ -4815,9 +4817,9 @@ fn apply_desired_video_scale_to_held_frame(
     cur_smoothing: &mut u32,
     cur_variant: &mut Option<anime4k_policy::VideoAnime4kVariant>,
     keep_hidden_after_present: bool,
-) {
+) -> Option<native_presenter::NativePresentOutcome> {
     if !source.video_scale_state.has_desired() {
-        return;
+        return None;
     }
     let Some(frame) = frame_output.frame() else {
         crate::logger::log(format!(
@@ -4825,7 +4827,7 @@ fn apply_desired_video_scale_to_held_frame(
             source.source_epoch,
             VideoScaleApplyRejectReason::NoFrame.code()
         ));
-        return;
+        return None;
     };
     let was_hidden = frame_output.is_hidden();
     let result = present_desired_video_scale_for_frame(
@@ -4850,7 +4852,9 @@ fn apply_desired_video_scale_to_held_frame(
             cur_smoothing,
             cur_variant,
         );
+        return Some(outcome);
     }
+    None
 }
 
 #[cfg(windows)]
@@ -5546,13 +5550,20 @@ fn run_native_video_output(
     }
 
     let run_started = Instant::now();
+    use native_startup_timeline::{NativeStartupTimeline, StartupMilestone, StartupStage};
+    let mut startup_timeline = NativeStartupTimeline::new(run_started, !config.audio_only);
     presenter.set_overlay_vst3_available(config.vst3_available);
+    startup_timeline.enter(StartupStage::VideoGrade);
     presenter.set_video_grade(cur_video_grade.clone())?;
+    startup_timeline.enter(StartupStage::PanoramaPose);
     presenter.set_panorama_pose(cur_panorama_pose)?;
+    startup_timeline.enter(StartupStage::VideoZoom);
     presenter.set_video_zoom_state(cur_video_zoom_state)?;
+    startup_timeline.enter(StartupStage::OverlaySetup);
     presenter.set_overlay_audio_only(config.audio_only);
     presenter.set_overlay_checked(config.checked);
     presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
+    startup_timeline.enter(StartupStage::InitialOverlay);
     if config.initial_tile_overlay {
         presenter.set_overlay_tile_overlay(Some(
             crate::video::native_presenter::NativeOverlayTileOverlay::preparing_with_filename(
@@ -5606,14 +5617,18 @@ fn run_native_video_output(
             }
         }
     }
+    startup_timeline.enter(StartupStage::PumpReady);
     window_pump.target_ready(
         cur_window_request,
         cur_generation,
         topology,
         startup_window_intents,
     )?;
+    startup_timeline.enter(StartupStage::PumpCommit);
     window_pump.target_commit(cur_window_request, cur_generation, None)?;
+    startup_timeline.enter(StartupStage::WindowPublished);
     wait_for_native_window_published(&window_pump, cur_window_request, cur_generation, &cancel)?;
+    startup_timeline.enter(StartupStage::PumpRetire);
     window_pump.target_retire(cur_window_request, cur_generation, None)?;
     // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
     // publish できた時点で presenter を「表示準備完了」とみなす。これをしないと
@@ -5623,6 +5638,7 @@ fn run_native_video_output(
         first_presented_out.store(true, Ordering::Release);
     }
 
+    startup_timeline.enter(StartupStage::SourceSetup);
     let mut source = PresenterSourceState::new(SwitchSourcePayload {
         video_rx,
         clock,
@@ -5689,6 +5705,7 @@ fn run_native_video_output(
     // 唯一の正本にする。source swap はこの output-lifetime state を交換しない。
     let mut hidden_frame_scratch = Vec::with_capacity(MAX_NATIVE_SOURCE_QUEUE.saturating_mul(2));
     let mut deferred_transition_commands = std::collections::VecDeque::new();
+    startup_timeline.enter(StartupStage::VramTrace);
     emit_native_vram_trace(
         "native_presenter_started",
         "after_presenter_init",
@@ -5698,6 +5715,7 @@ fn run_native_video_output(
     );
     let mut anime4k_measurement: Option<crate::video::native_presenter::NativeAnime4kMeasurement> =
         None;
+    startup_timeline.enter(StartupStage::AdapterIdentity);
     match presenter.anime4k_adapter_key() {
         Ok(adapter) => send_native_output_event(
             &ui_event_tx,
@@ -5716,6 +5734,8 @@ fn run_native_video_output(
         }
     }
     while !cancel.load(Ordering::Acquire) {
+        startup_timeline.enter(StartupStage::LoopPrelude);
+        startup_timeline.mark(StartupMilestone::FirstLoop);
         publish_pending_seek_strip_presentation(
             &mut presenter,
             &ui_event_tx,
@@ -5941,6 +5961,7 @@ fn run_native_video_output(
         // 取り残すと、同じ batch の `[Prepare, Abort]` で Prepare が待機に入り、その待機が
         // 待っている Abort が手の届かない場所にあって永久に止まる (Codex Q4-1)。
         // `deferred_transition_commands` は「次の frame へ送る分」専用に残す。
+        startup_timeline.enter(StartupStage::Commands);
         let mut pending_commands: std::collections::VecDeque<_> =
             std::mem::take(&mut deferred_transition_commands);
         command_rx.publish_raise_diagnostics(window_pump);
@@ -6196,7 +6217,8 @@ fn run_native_video_output(
                         // フレームを 1 回 present してから再表示する。これで音声モード中に
                         // seek していても正しい位置の映像で復帰し、hide 前の古いフレームが
                         // 一瞬見える flash を防ぐ。present は通常経路と同じ retire 管理を通す。
-                        frame_refresh::handle_native_frame_visibility_command(
+                        let startup_present_started = startup_timeline.present_attempt_started();
+                        let startup_present = frame_refresh::handle_native_frame_visibility_command(
                             &NativeVideoOutputCommand::SetWindowVisible { visible },
                             &mut presenter,
                             &mut source,
@@ -6207,6 +6229,8 @@ fn run_native_video_output(
                             &mut cur_downscale_smoothing_percent,
                             &mut cur_anime4k_variant,
                         );
+                        startup_timeline
+                            .observe_present(startup_present_started, startup_present.as_ref());
                         window_pump.set_visibility(cur_generation, true)?;
                         wait_for_native_window_visibility(
                             window_pump,
@@ -6230,7 +6254,7 @@ fn run_native_video_output(
                             false,
                             &cancel,
                         )?;
-                        frame_refresh::handle_native_frame_visibility_command(
+                        let _ = frame_refresh::handle_native_frame_visibility_command(
                             &NativeVideoOutputCommand::SetWindowVisible { visible },
                             &mut presenter,
                             &mut source,
@@ -6479,7 +6503,9 @@ fn run_native_video_output(
                         }
                         if visible && presenter_visibility.is_hidden() {
                             if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-                                apply_desired_video_scale_to_held_frame(
+                                let startup_present_started =
+                                    startup_timeline.present_attempt_started();
+                                let startup_present = apply_desired_video_scale_to_held_frame(
                                     &mut presenter,
                                     &mut source,
                                     &mut frame_output,
@@ -6490,17 +6516,23 @@ fn run_native_video_output(
                                     &mut cur_anime4k_variant,
                                     false,
                                 );
+                                startup_timeline.observe_present(
+                                    startup_present_started,
+                                    startup_present.as_ref(),
+                                );
                             }
                             let hidden_present = if frame_output.is_hidden() {
-                                frame_output
-                                    .frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval))
+                                frame_output.frame().map(|frame| {
+                                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
+                                    presenter.present(frame, config.sync_interval)
+                                })
                             } else {
                                 None
                             };
                             if let Some(result) = hidden_present {
                                 match result {
                                     Ok(outcome) => {
+                                        startup_timeline.presented(&outcome);
                                         frame_output
                                             .did_present_current_frame(outcome.copy_fence_value);
                                         frame_output.retire_completed(
@@ -6718,7 +6750,9 @@ fn run_native_video_output(
                         let frame = frame_output.frame().ok_or_else(|| {
                             "presentation candidate has no frame to prime".to_string()
                         })?;
+                        startup_timeline.mark(StartupMilestone::FirstPresentCall);
                         let outcome = new_presenter.present(frame, config.sync_interval)?;
+                        startup_timeline.presented(&outcome);
                         frame_output.did_present_current_frame(outcome.copy_fence_value);
                         let primed = true;
                         Ok((primed, overlay_outcome))
@@ -6935,6 +6969,7 @@ fn run_native_video_output(
                 }
             }
         }
+        startup_timeline.enter(StartupStage::InputAndOverlay);
         #[cfg(feature = "test-script")]
         let _ = publish_ui_smoke_inventory(
             &ui_smoke_render_publisher,
@@ -7051,7 +7086,8 @@ fn run_native_video_output(
 
         let presenter_hidden = presenter_visibility.is_hidden();
         if desired_scale_apply_due && !presenter_hidden {
-            apply_desired_video_scale_to_held_frame(
+            let startup_present_started = startup_timeline.present_attempt_started();
+            let startup_present = apply_desired_video_scale_to_held_frame(
                 &mut presenter,
                 &mut source,
                 &mut frame_output,
@@ -7062,6 +7098,7 @@ fn run_native_video_output(
                 &mut cur_anime4k_variant,
                 false,
             );
+            startup_timeline.observe_present(startup_present_started, startup_present.as_ref());
         }
         if presenter_hidden {
             publish_native_overlay_input_routing(
@@ -8087,6 +8124,7 @@ fn run_native_video_output(
             last_overlay_tick = Instant::now();
         }
 
+        startup_timeline.enter(StartupStage::Receive);
         let clock_serial = source.clock.current_seek_serial();
         if clock_serial != source.last_seen_serial {
             native_drain_unpresented_queue(&mut source.queue);
@@ -8108,6 +8146,7 @@ fn run_native_video_output(
                 &mut hidden_frame_scratch,
             );
             for frame in hidden_frame_scratch.drain(..) {
+                startup_timeline.mark(StartupMilestone::FirstReceive);
                 if frame.seek_serial < clock_serial {
                     native_reset_unpresented_frame(frame);
                     continue;
@@ -8133,6 +8172,7 @@ fn run_native_video_output(
                 let Ok(frame) = source.video_rx.try_recv() else {
                     break;
                 };
+                startup_timeline.mark(StartupMilestone::FirstReceive);
                 if frame.seek_serial < clock_serial {
                     native_reset_unpresented_frame(frame);
                     continue;
@@ -8221,6 +8261,11 @@ fn run_native_video_output(
             waiting_for_first_frame,
         ) == VisibleVideoLoopAction::RefreshSettledResizeThenIdle
         {
+            startup_timeline.enter(if presenter_hidden {
+                StartupStage::WaitHidden
+            } else {
+                StartupStage::WaitPaused
+            });
             source.last_present_wall = None;
             source.last_present_source_pts = None;
             refresh_settled_resize_if_due(&mut presenter, &mut frame_output, config.sync_interval);
@@ -8229,6 +8274,7 @@ fn run_native_video_output(
             continue;
         }
 
+        startup_timeline.enter(StartupStage::Select);
         let now = source.clock.now_secs();
         let candidates: Vec<frame_selection::FrameCandidate> = source
             .queue
@@ -8281,6 +8327,7 @@ fn run_native_video_output(
                     native_reset_unpresented_frame(frame);
                 }
                 frame_selection::PopAction::Display => {
+                    startup_timeline.mark(StartupMilestone::FirstCandidate);
                     debug_assert!(
                         latest_renderable.is_none(),
                         "FrameSelection invariant: at most one Display per tick"
@@ -8298,7 +8345,11 @@ fn run_native_video_output(
 
         let mut desired_scale_present = None;
         if !presenter_hidden && let Some(frame) = latest_renderable.as_ref() {
+            startup_timeline.enter(StartupStage::ScalePresent);
             let scale_present_t0 = Instant::now();
+            if source.video_scale_state.has_desired() {
+                startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+            }
             match present_desired_video_scale_for_frame(
                 &mut presenter,
                 &mut source.video_scale_state,
@@ -8307,6 +8358,8 @@ fn run_native_video_output(
                 config.sync_interval,
             ) {
                 DesiredVideoScalePresent::Presented { request, outcome } => {
+                    startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+                    startup_timeline.presented(&outcome);
                     finish_video_scale_commit(
                         &presenter,
                         &ui_event_tx,
@@ -8326,6 +8379,7 @@ fn run_native_video_output(
             let pts = frame.pts_secs;
             let serial = frame.seek_serial;
             if presenter_hidden {
+                startup_timeline.enter(StartupStage::WaitHidden);
                 // Inc 7 hidden presenter (consume-and-hold): present() は呼ばず、選択した
                 // フレームを hold するだけ。ただし **present 成功時と同じ再生状態 bookkeeping**
                 // (last_displayed_pts_bits / displayed_frame_seq / first_presented /
@@ -8390,6 +8444,8 @@ fn run_native_video_output(
             let (present_result, present_t0) = match desired_scale_present {
                 Some((outcome, started)) => (Ok(outcome), started),
                 None => {
+                    startup_timeline.enter(StartupStage::Present);
+                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
                     let started = Instant::now();
                     (presenter.present(&frame, config.sync_interval), started)
                 }
@@ -8397,6 +8453,7 @@ fn run_native_video_output(
             match present_result {
                 Ok(outcome) => {
                     let total_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
+                    startup_timeline.presented(&outcome);
                     let late_ms = ((source.clock.now_secs() - pts) * 1000.0).max(0.0);
                     let source_delta_ms = source
                         .last_present_source_pts
@@ -8696,10 +8753,16 @@ fn run_native_video_output(
                 Err(err) => {
                     crate::logger::log(format!("[native-video] present failed: {err}"));
                     native_reset_unpresented_frame(frame);
+                    startup_timeline.enter(StartupStage::WaitPresentFailure);
                     std::thread::sleep(Duration::from_millis(16));
                 }
             }
         } else {
+            startup_timeline.enter(if source.queue.is_empty() {
+                StartupStage::WaitFrame
+            } else {
+                StartupStage::WaitClock
+            });
             let wait_ms = if config.audio_only {
                 // 音声のみ native シェル (Inc 6 ②-1): 映像フレームが永久に来ないので、
                 // frame pacing 用の 1ms スピンではなく HUD periodic tick (250ms) に十分な

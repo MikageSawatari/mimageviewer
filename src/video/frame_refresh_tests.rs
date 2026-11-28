@@ -211,7 +211,7 @@ impl Harness {
     }
 
     fn visibility(&mut self, visible: bool) {
-        handle_native_frame_visibility_command(
+        let _ = handle_native_frame_visibility_command(
             &NativeVideoOutputCommand::SetWindowVisible { visible },
             &mut self.presenter,
             &mut self.source,
@@ -269,7 +269,7 @@ impl Harness {
     }
 
     fn apply_scale(&mut self, keep_hidden: bool) {
-        apply_desired_video_scale_to_held_frame(
+        let _ = apply_desired_video_scale_to_held_frame(
             &mut self.presenter,
             &mut self.source,
             &mut self.output,

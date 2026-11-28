@@ -9097,10 +9097,13 @@ impl NativeRenderCore {
             let _operation = self
                 .health
                 .begin_render_operation(NativeRenderOperation::AcquireSync, self.window_epoch);
-            unsafe {
-                mutex
-                    .AcquireSync(1, 10)
-                    .map_err(|e| format!("source keyed mutex AcquireSync(1): {e:?}"))?;
+            let acquired =
+                crate::video::gpu_renderer::keyed_mutex::acquire_keyed_mutex(&mutex, 1, 10);
+            if !crate::video::gpu_renderer::keyed_mutex::was_acquired(&acquired) {
+                return Err(format!(
+                    "source keyed mutex AcquireSync(1): {} ({acquired:?})",
+                    crate::video::gpu_renderer::keyed_mutex::acquire_reason(&acquired)
+                ));
             }
         }
         let acquire_ms = acquire_t0.elapsed().as_secs_f64() * 1000.0;
