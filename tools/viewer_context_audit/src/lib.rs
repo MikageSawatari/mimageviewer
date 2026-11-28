@@ -423,10 +423,6 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn foreground_viewer_context_id (& self) -> Option < ViewerContextId >",
     "inherent fn # [cfg (not (windows))]   App ::  pub (in crate :: app) fn foreground_viewer_context_id (& self) -> Option < ViewerContextId >",
     "inherent fn    App ::  pub (crate) fn page_edit_tools_owned_by_projected_context (& self) -> bool",
-    // 1.911 stage 6 (e80fecb5d) widened this from private for test files. Those tests now use
-    // App::empty_viewer_context_bundle_for_test, so nothing outside the registry calls it (A3 holds).
-    // Kept here only so the v5.9.0 release source stays unchanged; return it to private afterwards.
-    "inherent fn # [cfg (windows)]   ViewerContextBundle ::  pub (crate) fn empty () -> Self",
 ];
 
 /// Violations that are real, understood, and deliberately not fixed yet.
