@@ -56,6 +56,7 @@ impl App {
 
     // Worker adoption can enter a UI-bound presentation continuation; see the ledger.
     pub(super) fn render_update_begin(&mut self, _ctx: &egui::Context) {
+        self.sync_cvd_sim_display(_ctx);
         self.speculative_gpu_frame
             .begin(_ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         #[cfg(test)]
@@ -960,6 +961,7 @@ impl App {
             && !self.any_dialog_open()
         {
             self.consume_saved_position_clear_shortcuts(ctx, ActionSurface::MainWindow);
+            self.consume_cvd_sim_shortcuts(ctx);
         }
 
         if !self.address_has_focus

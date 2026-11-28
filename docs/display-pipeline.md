@@ -1,5 +1,16 @@
 # 表示パイプライン (サムネイル / フルスクリーン)
 
+## 表示だけの色覚シミュレーション (§1.931)
+
+App 共通の ON/OFF と Settings の型・程度から `cvd_sim` が 2 行列と法線を生成する。
+egui の各 viewport は `vendor/egui-wgpu::DisplayColorPass` で画面に出す直前に 1 回だけ変換する。
+中間テクスチャは viewport ごとに持ち、OFF・surface 再作成・viewport 退役で解放する。
+capture は変換前の中間テクスチャを読み、補正・画像キャッシュ・書き出し・コピー・Remote は従来の色を保つ。
+非 sRGB view から読み、符号化済み premultiplied RGB を unpremultiply → 線形 RGB で変換 →
+符号化 → premultiply の順に処理する。alpha 0 の加算色も変換する。
+native 動画の映像・背景・overlay は各 surface の最後で変換する。
+仕様と近似の範囲、検証状況は [設計書 §5.4・§10](cvd-simulation-plan.md#54-描画の変更-案-b3-の中身r2-でレビュー指摘を反映) を参照。
+
 ## 魚眼と写真の板の傾けの表示レイヤー (PlaneView)
 
 正本: [魚眼と板の傾け設計](fisheye-plane-view-plan.md) §3〜§6・§16〜§19。単ページの静止画を対象とし、

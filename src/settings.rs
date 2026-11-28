@@ -6039,6 +6039,11 @@ pub struct Settings {
     /// 通常の縮小表示で使う Lanczos3 の支持幅調整 (0..=100、10刻み)。
     #[serde(default)]
     pub downscale_smoothing_percent: u32,
+    /// Remembered display-only proofing choice; enable state is never saved.
+    #[serde(default)]
+    pub cvd_sim_kind: crate::cvd_sim::CvdSimKind,
+    #[serde(default = "crate::cvd_sim::default_severity_percent")]
+    pub cvd_sim_severity_percent: u8,
     /// Long-edge cap for the visible source region processed by illustration upscaling.
     #[serde(default)]
     pub anime_upscale_source_limit: AnimeUpscaleSourceLimit,
@@ -8693,6 +8698,8 @@ impl Default for Settings {
             fullscreen_fit_no_upscale: false,
             fullscreen_fit_no_downscale: false,
             downscale_smoothing_percent: DOWNSCALE_SMOOTHING_PERCENT_MIN,
+            cvd_sim_kind: crate::cvd_sim::CvdSimKind::default(),
+            cvd_sim_severity_percent: crate::cvd_sim::default_severity_percent(),
             anime_upscale_source_limit: AnimeUpscaleSourceLimit::default(),
             fullscreen_left_panel_tab: FullscreenLeftPanelTab::default(),
             adjustment_settings_tab: AdjustmentSettingsTab::default(),
@@ -11273,6 +11280,8 @@ impl Settings {
             .clamp(10, 300);
         self.downscale_smoothing_percent =
             sanitize_downscale_smoothing_percent(self.downscale_smoothing_percent);
+        self.cvd_sim_severity_percent =
+            crate::cvd_sim::sanitize_severity_percent(self.cvd_sim_severity_percent);
         self.video_downscale_smoothing_percent =
             sanitize_downscale_smoothing_percent(self.video_downscale_smoothing_percent);
         self.fullscreen_jump_percent = self
@@ -11689,6 +11698,8 @@ impl Settings {
         self.thumb_quality = src.thumb_quality;
         // ── 縮小時のなめらかさ (画像補正→フィルタでライブ編集) ──
         self.downscale_smoothing_percent = src.downscale_smoothing_percent;
+        self.cvd_sim_kind = src.cvd_sim_kind;
+        self.cvd_sim_severity_percent = src.cvd_sim_severity_percent;
         // ── 動画プレビュー補正 (native 動画左パネルでライブ編集) ──
         self.video_adjustments = src.video_adjustments.clone();
         self.video_scale_filter = src.video_scale_filter;
@@ -18265,6 +18276,36 @@ mod tests {
         let loaded: Settings =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert_eq!(loaded.downscale_smoothing_percent, 50);
+    }
+
+    #[test]
+    fn cvd_sim_settings_default_roundtrip_and_sanitize() {
+        use crate::cvd_sim::CvdSimKind;
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.cvd_sim_kind, CvdSimKind::Deutan);
+        assert_eq!(legacy.cvd_sim_severity_percent, 100);
+        for (raw, expected) in [(0, 10), (14, 10), (15, 20), (94, 90), (95, 100), (255, 100)] {
+            let mut selected = Settings::default();
+            selected.cvd_sim_kind = CvdSimKind::Tritan;
+            selected.cvd_sim_severity_percent = raw;
+            selected.sanitize();
+            assert_eq!(selected.cvd_sim_severity_percent, expected);
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
+            assert_eq!(loaded.cvd_sim_kind, CvdSimKind::Tritan);
+            assert_eq!(loaded.cvd_sim_severity_percent, expected);
+        }
+    }
+
+    #[test]
+    fn cvd_sim_preferences_ok_preserves_live_values() {
+        let mut edited = Settings::default();
+        let mut live = Settings::default();
+        live.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Protan;
+        live.cvd_sim_severity_percent = 40;
+        edited.overwrite_non_preferences_from(&mut live);
+        assert_eq!(edited.cvd_sim_kind, crate::cvd_sim::CvdSimKind::Protan);
+        assert_eq!(edited.cvd_sim_severity_percent, 40);
     }
 
     #[test]

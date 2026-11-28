@@ -16819,6 +16819,8 @@ impl Drop for CurrentViewPinRefresh {
 }
 
 pub struct App {
+    /// Display proofing is global runtime state, never part of a viewer bundle.
+    pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: crate::remote_ipc::ui::RemoteSessionUiState,
     pub(crate) address: String,
     pub(crate) current_folder: Option<PathBuf>,
@@ -21480,6 +21482,7 @@ impl App {
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
             settings,
+            cvd_sim: Default::default(),
             collection_ui: crate::ui_dialogs::collections::CollectionUiState::default(),
             creative_lut_library,
             keymap,
@@ -84699,6 +84702,7 @@ impl App {
                             // 動画経路: 常に映像フレームを持つ。
                             false,
                         )
+                        .map(|config| self.initialize_native_display_color_config(config))
                     })
                 };
                 #[cfg(windows)]
@@ -104576,6 +104580,10 @@ impl App {
         #[cfg(windows)]
         let native_video_canvas_color = self.settings.fullscreen_image_margin_color;
         #[cfg(windows)]
+        let native_display_color_transform = self.native_display_color_snapshot();
+        #[cfg(windows)]
+        let mut native_display_color_failed = false;
+        #[cfg(windows)]
         let native_vst3_controls_available = self.native_video_vst3_controls_available();
         // 音声 VST シェル (Inc 6 ②-3): フレーム開始時点のシェル対象 fs_idx。close race
         // (soft close イベントで exit 済み ↔ hard close の native_closed_idx) を安全に判定する
@@ -104670,6 +104678,15 @@ impl App {
                 player.set_native_hud_dimmed(native_hud_dimmed);
                 #[cfg(windows)]
                 player.set_native_text_contrast(native_text_contrast);
+                #[cfg(windows)]
+                player.set_native_display_color_transform(native_display_color_transform.clone());
+                #[cfg(windows)]
+                if let Some(error) = player.take_native_display_color_failure() {
+                    crate::logger::log(format!(
+                        "[native-video] display color transform failed: idx={idx} error={error}"
+                    ));
+                    native_display_color_failed = true;
+                }
                 #[cfg(windows)]
                 player.set_native_video_canvas_color(native_video_canvas_color_for_item(
                     native_video_canvas_color,
@@ -104795,6 +104812,13 @@ impl App {
                     continuous_eof_events.push((*idx, player.current_seek_serial(), kind));
                 }
             }
+        }
+
+        #[cfg(windows)]
+        if native_display_color_failed {
+            // Renderer diagnostics are global proofing failures, independent of input ownership.
+            egui_wgpu::mark_display_color_failure(ctx);
+            self.sync_cvd_sim_display(ctx);
         }
 
         #[cfg(windows)]
@@ -106337,6 +106361,663 @@ impl App {
     }
 }
 
+/// The indicator follows the actual egui pass, including deferred viewports.
+/// It reads only the global snapshot; it never participates in viewport routing.
+struct CvdSimIndicatorPlugin;
+
+impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
+    fn debug_name(&self) -> &'static str {
+        "miv_cvd_sim_indicator"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let snapshot = ui.ctx().data(|data| {
+            data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(egui::Id::new(
+                "miv_cvd_sim_state",
+            ))
+        });
+        if let Some((true, kind, severity)) = snapshot {
+            crate::cvd_sim::paint_indicator(ui.ctx(), kind, severity);
+        }
+    }
+}
+
+impl App {
+    pub(crate) const CVD_SIM_ACTIONS: [KeyAction; 6] = [
+        KeyAction::ViewCvdSimToggle,
+        KeyAction::ViewCvdSimCycle,
+        KeyAction::ViewCvdSimProtan,
+        KeyAction::ViewCvdSimDeutan,
+        KeyAction::ViewCvdSimTritan,
+        KeyAction::ViewCvdSimAchromat,
+    ];
+
+    pub(crate) fn cvd_sim_status_label(&self) -> String {
+        if self.cvd_sim.enabled {
+            crate::cvd_sim::label(
+                self.settings.cvd_sim_kind,
+                self.settings.cvd_sim_severity_percent,
+            )
+        } else {
+            "色覚シミュレーション: オフ".to_owned()
+        }
+    }
+
+    /// Publish every frame and immediately after an input changes the global state.
+    pub(crate) fn sync_cvd_sim_display(&mut self, ctx: &egui::Context) {
+        crate::cvd_sim::install_perf_observer(ctx);
+        ctx.add_plugin(CvdSimIndicatorPlugin);
+        if egui_wgpu::take_display_color_failure(ctx) && self.cvd_sim.enabled {
+            self.cvd_sim.enabled = false;
+            self.show_feedback_toast("色覚シミュレーションの描画を開始できませんでした".to_owned());
+        }
+        let snapshot = (
+            self.cvd_sim.enabled,
+            self.settings.cvd_sim_kind,
+            self.settings.cvd_sim_severity_percent,
+        );
+        let changed = ctx.data_mut(|data| {
+            let id = egui::Id::new("miv_cvd_sim_state");
+            let changed =
+                data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(id) != Some(snapshot);
+            data.insert_temp(id, snapshot);
+            changed
+        });
+        egui_wgpu::set_display_color_transform(
+            ctx,
+            self.cvd_sim.enabled.then(|| {
+                crate::cvd_sim::transform(
+                    self.settings.cvd_sim_kind,
+                    self.settings.cvd_sim_severity_percent,
+                )
+            }),
+        );
+        if changed {
+            // Release the Context input lock before requesting repaint.
+            let viewports =
+                ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
+            for viewport in viewports {
+                ctx.request_repaint_of(viewport);
+            }
+        }
+    }
+
+    pub(crate) fn execute_cvd_sim_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) -> bool {
+        use crate::cvd_sim::CvdSimKind;
+        let mut kind = self.settings.cvd_sim_kind;
+        let enabled = match action {
+            KeyAction::ViewCvdSimToggle => !self.cvd_sim.enabled,
+            KeyAction::ViewCvdSimCycle => {
+                if !self.cvd_sim.enabled {
+                    kind = CvdSimKind::Protan;
+                    true
+                } else {
+                    match kind {
+                        CvdSimKind::Protan => {
+                            kind = CvdSimKind::Deutan;
+                            true
+                        }
+                        CvdSimKind::Deutan => {
+                            kind = CvdSimKind::Tritan;
+                            true
+                        }
+                        CvdSimKind::Tritan => {
+                            kind = CvdSimKind::Achromat;
+                            true
+                        }
+                        CvdSimKind::Achromat => false,
+                    }
+                }
+            }
+            KeyAction::ViewCvdSimProtan
+            | KeyAction::ViewCvdSimDeutan
+            | KeyAction::ViewCvdSimTritan
+            | KeyAction::ViewCvdSimAchromat => {
+                kind = match action {
+                    KeyAction::ViewCvdSimProtan => CvdSimKind::Protan,
+                    KeyAction::ViewCvdSimDeutan => CvdSimKind::Deutan,
+                    KeyAction::ViewCvdSimTritan => CvdSimKind::Tritan,
+                    _ => CvdSimKind::Achromat,
+                };
+                !(self.cvd_sim.enabled && self.settings.cvd_sim_kind == kind)
+            }
+            _ => return false,
+        };
+        if self.settings.cvd_sim_kind != kind {
+            self.settings.cvd_sim_kind = kind;
+            self.settings.save();
+        }
+        self.cvd_sim.enabled = enabled;
+        self.sync_cvd_sim_display(ctx);
+        self.show_feedback_toast(self.cvd_sim_status_label());
+        true
+    }
+
+    pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        if self.ime_input_active(ctx)
+            || ctx.text_edit_focused()
+            || self.any_modal_dialog_open_for_fullscreen_keys()
+        {
+            return false;
+        }
+        for action in Self::CVD_SIM_ACTIONS {
+            if self.keymap.consume_action_no_repeat(ctx, action) {
+                return self.execute_cvd_sim_action(ctx, action);
+            }
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    fn initialize_native_display_color_config(
+        &self,
+        mut config: crate::video::NativeVideoOutputConfig,
+    ) -> crate::video::NativeVideoOutputConfig {
+        // Keep the existing config constructor API stable for callers without App state.
+        // Product output entry points initialize proofing before spawning/attaching output.
+        config.display_color_transform = self.native_display_color_snapshot();
+        config
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn native_display_color_snapshot(
+        &self,
+    ) -> Option<crate::video::NativeDisplayColorSnapshot> {
+        self.cvd_sim
+            .enabled
+            .then(|| crate::video::NativeDisplayColorSnapshot {
+                transform: crate::cvd_sim::transform(
+                    self.settings.cvd_sim_kind,
+                    self.settings.cvd_sim_severity_percent,
+                ),
+                label: self.cvd_sim_status_label(),
+            })
+    }
+}
+
+#[cfg(test)]
+mod cvd_sim_tests {
+    use super::*;
+    use crate::keyboard_input::{KeyboardOwner, ShortcutScope, ShortcutSurface, TextInputPhase};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Surface {
+        Grid,
+        Image,
+        Music,
+        Overview,
+    }
+
+    fn install_page(app: &mut App, folder: PathBuf) {
+        app.current_folder = Some(folder.clone());
+        app.items = vec![GridItem::Image(folder.join("page.png"))];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.page_identity_index = Arc::new(file_type_resume::PreparedPageIdentityIndex::prepare(
+            &app.items,
+            None,
+            Default::default(),
+        ));
+    }
+
+    fn prepare_surface(app: &mut AppTestEnvForTest, surface: Surface) {
+        let folder = app.tmp.path().to_path_buf();
+        install_page(app, folder.clone());
+        match surface {
+            Surface::Grid => app.fullscreen_idx = None,
+            Surface::Music => app.items[0] = GridItem::Audio(folder.join("song.flac")),
+            Surface::Image => {}
+            Surface::Overview => assert!(app.open_page_overview(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0)),
+                Default::default(),
+            )),
+        }
+    }
+
+    fn dispatch(app: &mut App, ctx: &egui::Context, surface: Surface) {
+        match surface {
+            Surface::Grid => {
+                let _ = app.input_main_grid_shortcuts(ctx, false);
+            }
+            Surface::Image | Surface::Overview => {
+                app.handle_fs_key_input(ctx, 0, false);
+            }
+            Surface::Music => app.handle_video_input(ctx, 0, None),
+        }
+    }
+
+    fn key_input(pressed: bool) -> egui::RawInput {
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        let edge = egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: Some(egui::Key::V),
+            pressed,
+            // Egui derives repeat from keys_down, rather than trusting this flag.
+            repeat: false,
+            modifiers,
+        };
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 614.0),
+            )),
+            events: vec![egui::Event::ModifiersChanged(modifiers), edge],
+            ..Default::default()
+        }
+    }
+
+    fn shortcut_owner(ctx: &egui::Context, surface: Surface) -> KeyboardOwner {
+        KeyboardOwner::ApplicationShortcut {
+            scope: ShortcutScope::new(
+                ctx.viewport_id(),
+                if matches!(surface, Surface::Grid) {
+                    ShortcutSurface::Main
+                } else {
+                    ShortcutSurface::Fullscreen
+                },
+            ),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cvd_sim_native_config_starts_with_current_snapshot_and_off_removes_it() {
+        let mut app = setup_app_for_test();
+        let base = native_video_presenter_config(
+            0,
+            windows::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 640,
+                bottom: 480,
+            },
+            crate::video::NativeVideoPlacement::FullscreenBorderless,
+            false,
+            true,
+            "test.mp4".to_owned(),
+            false,
+            false,
+            false,
+            false,
+            1.0,
+            crate::settings::TextContrast::Standard,
+            crate::settings::UiFontSettings::default(),
+            crate::settings::FULLSCREEN_CURSOR_HIDE_DELAY_DEFAULT_SECS,
+            None,
+            0,
+            crate::creative_lut::VideoGradeSnapshot::default(),
+            crate::settings::VideoScaleFilter::OsDefault,
+            0,
+            crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
+            [17, 34, 201],
+            crate::video::NativeChromeSnapshot::default(),
+            false,
+        )
+        .unwrap();
+        assert!(base.display_color_transform.is_none());
+        app.cvd_sim.enabled = true;
+        app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Tritan;
+        app.settings.cvd_sim_severity_percent = 50;
+        let configured = app.initialize_native_display_color_config(base);
+        assert_eq!(
+            configured.display_color_transform,
+            app.native_display_color_snapshot()
+        );
+        assert!(configured.display_color_transform.is_some());
+        app.cvd_sim.enabled = false;
+        let configured = app.initialize_native_display_color_config(configured);
+        assert!(configured.display_color_transform.is_none());
+    }
+
+    #[test]
+    fn cvd_sim_native_output_entrypoints_initialize_proofing_before_output_creation() {
+        // Guard the three actual construction entry points, not only the shared
+        // initializer. A fourth bare constructor would otherwise silently start OFF.
+        let mut constructors = std::collections::BTreeSet::new();
+        let mut initializers = std::collections::BTreeSet::new();
+        for source in [include_str!("app.rs"), include_str!("app/native_video.rs")] {
+            let mut current = "";
+            for line in source.lines() {
+                let trimmed = line.trim_start();
+                let declaration = trimmed
+                    .strip_prefix("fn ")
+                    .or_else(|| trimmed.strip_prefix("pub(crate) fn "))
+                    .or_else(|| trimmed.strip_prefix("pub(super) fn "))
+                    .or_else(|| trimmed.strip_prefix("pub fn "));
+                if let Some(name) = declaration {
+                    current = name.split(['(', '<']).next().unwrap();
+                    continue;
+                }
+                if current.starts_with("cvd_sim_") || trimmed.starts_with("//") {
+                    continue;
+                }
+                if line.contains(concat!("native_video_", "presenter_config(")) {
+                    constructors.insert(current.to_owned());
+                }
+                if line.contains(concat!("self.initialize_native_", "display_color_config(")) {
+                    initializers.insert(current.to_owned());
+                }
+            }
+        }
+        let expected = [
+            "start_fs_load_with_priority",
+            "enter_music_vst_shell",
+            "exit_video_audio_mode_fallback",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(constructors, expected);
+        assert_eq!(initializers, expected);
+    }
+
+    #[test]
+    fn cvd_sim_starts_off_and_actions_preserve_remembered_severity_and_page_adjustments() {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        assert!(!app.cvd_sim.enabled);
+        app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Tritan;
+        app.settings.cvd_sim_severity_percent = 60;
+        let preset = app.settings.global_preset.clone();
+        let generation = app.items_generation;
+        assert!(app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimToggle));
+        assert!(app.cvd_sim.enabled);
+        assert_eq!(
+            app.settings.cvd_sim_kind,
+            crate::cvd_sim::CvdSimKind::Tritan
+        );
+        assert_eq!(app.settings.cvd_sim_severity_percent, 60);
+        assert!(app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimTritan));
+        assert!(!app.cvd_sim.enabled);
+        for kind in crate::cvd_sim::CvdSimKind::ALL {
+            assert!(app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimCycle));
+            assert!(app.cvd_sim.enabled);
+            assert_eq!(app.settings.cvd_sim_kind, kind);
+        }
+        assert!(app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimCycle));
+        assert!(!app.cvd_sim.enabled);
+        for (action, kind) in [
+            (
+                KeyAction::ViewCvdSimProtan,
+                crate::cvd_sim::CvdSimKind::Protan,
+            ),
+            (
+                KeyAction::ViewCvdSimDeutan,
+                crate::cvd_sim::CvdSimKind::Deutan,
+            ),
+            (
+                KeyAction::ViewCvdSimTritan,
+                crate::cvd_sim::CvdSimKind::Tritan,
+            ),
+            (
+                KeyAction::ViewCvdSimAchromat,
+                crate::cvd_sim::CvdSimKind::Achromat,
+            ),
+        ] {
+            app.execute_cvd_sim_action(&ctx, action);
+            assert!(app.cvd_sim.enabled);
+            assert_eq!(app.settings.cvd_sim_kind, kind);
+            app.execute_cvd_sim_action(&ctx, action);
+            assert!(!app.cvd_sim.enabled);
+        }
+        assert_eq!(app.settings.cvd_sim_severity_percent, 60);
+        assert_eq!(app.settings.global_preset, preset);
+        assert_eq!(app.items_generation, generation);
+        assert!(app.adjustment_page_params.is_empty());
+    }
+
+    #[test]
+    fn cvd_sim_changed_state_repaints_all_announced_viewports_and_unchanged_state_does_not() {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("cvd-idle-viewer");
+        let repaint = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&repaint);
+        ctx.set_repaint_observer(move |info| observed.lock().unwrap().push(info.viewport_id));
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(
+            child,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                ..Default::default()
+            },
+        );
+        ctx.begin_pass(input);
+        app.sync_cvd_sim_display(&ctx);
+        repaint.lock().unwrap().clear();
+        app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimToggle);
+        for viewport in [egui::ViewportId::ROOT, child] {
+            assert!(repaint.lock().unwrap().contains(&viewport));
+        }
+        assert!(egui_wgpu::display_color_transform(&ctx).is_some());
+        repaint.lock().unwrap().clear();
+        app.sync_cvd_sim_display(&ctx);
+        assert!(repaint.lock().unwrap().is_empty());
+        app.execute_cvd_sim_action(&ctx, KeyAction::ViewCvdSimToggle);
+        assert!(egui_wgpu::display_color_transform(&ctx).is_none());
+        for viewport in [egui::ViewportId::ROOT, child] {
+            assert!(repaint.lock().unwrap().contains(&viewport));
+        }
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn cvd_sim_indicator_stays_small_and_does_not_steal_canvas_clicks() {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        app.cvd_sim.enabled = true;
+        app.sync_cvd_sim_display(&ctx);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+        let mut clicks = 0;
+        let mut frame = |events| {
+            let _ = ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if ui
+                            .interact(bounds, egui::Id::new("cvd-canvas"), egui::Sense::click())
+                            .clicked()
+                        {
+                            clicks += 1;
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let indicator = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("miv_cvd_sim_indicator")))
+            .unwrap();
+        assert!(bounds.contains_rect(indicator));
+        assert!(
+            indicator.width() < bounds.width() / 2.0 && indicator.height() < 80.0,
+            "{indicator:?}"
+        );
+        let pos = indicator.center();
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        frame(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(
+            clicks, 1,
+            "the passive indicator must pass clicks to the canvas beneath it"
+        );
+    }
+
+    #[test]
+    fn cvd_sim_painter_failure_disables_and_notifies_only_once() {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.cvd_sim.enabled = true;
+        app.sync_cvd_sim_display(&ctx);
+        app.feedback_toasts_for_test.clear();
+        egui_wgpu::mark_display_color_failure(&ctx);
+        app.sync_cvd_sim_display(&ctx);
+        assert!(!app.cvd_sim.enabled);
+        assert!(egui_wgpu::display_color_transform(&ctx).is_none());
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+        egui_wgpu::mark_display_color_failure(&ctx);
+        app.sync_cvd_sim_display(&ctx);
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+    }
+
+    #[test]
+    fn cvd_sim_real_grid_image_music_and_overview_handlers_toggle_once_and_ignore_repeat() {
+        #[cfg(windows)]
+        let _guard = crate::key_input::lock_test_input();
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+        for surface in [
+            Surface::Grid,
+            Surface::Image,
+            Surface::Music,
+            Surface::Overview,
+        ] {
+            let mut app = setup_app_for_test();
+            prepare_surface(&mut app, surface);
+            app.keymap = crate::keymap::Keymap::empty();
+            let ctx = egui::Context::default();
+            // Keep V down across passes to generate actual egui auto-repeat.
+            // A release must precede the next initial press; raw repeat=true on
+            // a down/up pair would instead be normalized into a fresh press.
+            for (pressed, repeat, enabled) in [
+                (true, false, true),
+                (true, true, true),
+                (false, false, true),
+                (true, false, false),
+                (true, true, false),
+                (false, false, false),
+            ] {
+                ctx.begin_pass(key_input(pressed));
+                assert!(ctx.input(|input| input.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { key: egui::Key::V, pressed: actual_pressed, repeat: actual_repeat, .. }
+                        if *actual_pressed == pressed && *actual_repeat == repeat
+                ))), "invalid input fixture: {surface:?}, pressed={pressed}, repeat={repeat}");
+                crate::keyboard_input::cache_keyboard_owner(&ctx, shortcut_owner(&ctx, surface));
+                dispatch(&mut app, &ctx, surface);
+                assert_eq!(app.cvd_sim.enabled, enabled, "{surface:?}, repeat={repeat}");
+                // A second consumer in the same pass must not toggle again.
+                dispatch(&mut app, &ctx, surface);
+                assert_eq!(app.cvd_sim.enabled, enabled, "second dispatch {surface:?}");
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+            if matches!(surface, Surface::Overview) {
+                assert!(app.page_overview.session().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn cvd_sim_handlers_leave_ime_text_input_and_modal_keys_unconsumed() {
+        #[cfg(windows)]
+        let _guard = crate::key_input::lock_test_input();
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+        for surface in [
+            Surface::Grid,
+            Surface::Image,
+            Surface::Music,
+            Surface::Overview,
+        ] {
+            let mut app = setup_app_for_test();
+            prepare_surface(&mut app, surface);
+            app.keymap = crate::keymap::Keymap::empty();
+            for blocked in ["ime", "text", "modal"] {
+                let ctx = egui::Context::default();
+                crate::ime_focus::install_ime_input_policy(&ctx);
+                if blocked == "text" {
+                    let mut text = String::new();
+                    let _ = ctx
+                        .run_ui(Default::default(), |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .id(egui::Id::new("cvd-text-input")),
+                            )
+                            .request_focus();
+                        })
+                        .drop_without_applying_deltas();
+                }
+                let mut input = key_input(true);
+                if blocked == "ime" {
+                    input.events.insert(
+                        0,
+                        egui::Event::Ime(egui::ImeEvent::Preedit {
+                            text: "にほん".to_owned(),
+                            active_range_chars: None,
+                        }),
+                    );
+                }
+                app.show_preferences = blocked == "modal";
+                ctx.begin_pass(input);
+                let owner = if blocked == "modal" {
+                    KeyboardOwner::Modal
+                } else {
+                    KeyboardOwner::TextInput {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::new("cvd-text-input"),
+                        phase: if blocked == "ime" {
+                            TextInputPhase::ImeComposing
+                        } else {
+                            TextInputPhase::Focused
+                        },
+                    }
+                };
+                crate::keyboard_input::cache_keyboard_owner(&ctx, owner);
+                if blocked == "ime" {
+                    assert!(app.ime_input_active(&ctx));
+                }
+                if blocked == "text" {
+                    assert!(ctx.text_edit_focused());
+                }
+                dispatch(&mut app, &ctx, surface);
+                assert!(!app.cvd_sim.enabled, "{surface:?}, blocked={blocked}");
+                assert!(
+                    ctx.input(|input| input.events.iter().any(|event| matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::V,
+                            pressed: true,
+                            ..
+                        }
+                    ))),
+                    "blocked input was consumed: {surface:?}/{blocked}"
+                );
+                ctx.end_pass().drop_without_applying_deltas();
+                app.show_preferences = false;
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     /// メインウィンドウ surface のクリア色 (= egui が何も描かなかったフレームで見える色)。
     ///
@@ -106386,6 +107067,7 @@ impl eframe::App for App {
         self.poll_folder_order_completions();
         self.publish_diagnostic_display();
         self.service_app_logic(ctx, frame);
+        self.sync_cvd_sim_display(ctx);
     }
 
     fn on_native_wgpu_root_output_finalized(
@@ -109274,6 +109956,7 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        display_color_transform: None,
         chrome,
         scale_filter,
         downscale_smoothing_percent,

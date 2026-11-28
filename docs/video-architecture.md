@@ -1,5 +1,18 @@
 # 動画再生サブシステム アーキテクチャ
 
+## 表示だけの色覚シミュレーション (§1.931)
+
+`SetDisplayColorTransform` は背景色と同じ全プレイヤー配送を使い、独立した latest-slot で
+映像と overlay の変換の写しを渡す。新規 output と placement 再作成の初期値にも引き継ぐ。
+拡縮の準備の signature には含めず、停止中の可視フレームの再提示と overlay dirty で反映する。
+`copy_frame_into_backbuffer` は ON の間だけ V1〜V5 の出力を同寸法・同形式の中間テクスチャへ向け、
+FXC で事前コンパイルした `video_cvd.hlsl` の pass を末尾で 1 回通す。
+背景色は元の色を保持し、背景 surface の clear 時に CPU で変換する。
+ズームの枠外には元の色を渡し、映像の最後の pass で 1 回だけ変換する。
+overlay は本体と同じ `egui_wgpu::DisplayColorPass` を使う。
+DirectComposition 合成後の厳密な変換とは異なる近似であり、DComp 拡縮経路では拡縮より先に変換される。
+出力経路の一覧・色の所有と検証状況は [設計書 §5.4.1〜§5.4.3・§10](cvd-simulation-plan.md) を参照。
+
 ## 操作スクリプトと動画キーの共有（§1.363 段3）
 
 `App::execute_video_key_action` は解決済みの `KeyAction` を受け、native・egui動画・egui音楽の
@@ -934,6 +947,8 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 - `Hidden { frame }`: presenter 非表示中に保持する最新フレーム。grade 変更では再提示しない
 - `Visible { frame, fence }`: 最後に表示した再提示可能なフレーム。`fence` は別フレームへ
   置換されて retire へ移るときだけ使う
+
+保持フレームの再提示成功は `NativeFrameOutputContext::did_present_current_frame` で可視状態・fence を通常文として更新する (§1.933)。監査・影響範囲・未実施の検証は [記録](native-video-visible-state-933.md) を参照。
 
 `source.queue` は時刻選択前の未提示フレームだけを保持し、`present_retire` は廃棄待ちだけを
 保持する。grade 変更の再提示と placement switch の prime は typed state だけを参照し、

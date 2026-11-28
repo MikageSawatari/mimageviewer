@@ -823,6 +823,10 @@ impl App {
                 self.toggle_detached_viewer_mode();
                 None
             }
+            action if Self::CVD_SIM_ACTIONS.contains(action) => {
+                self.execute_cvd_sim_action(ctx, *action);
+                None
+            }
             KeyAction::ToggleAlwaysOnTop => {
                 self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
                 None

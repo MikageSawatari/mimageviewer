@@ -42,7 +42,11 @@ pub mod display_metadata;
 pub mod dsp;
 pub mod engine;
 pub mod ffmpeg_loader;
+#[cfg(windows)]
+mod frame_refresh;
 mod frame_selection;
+#[cfg(windows)]
+use frame_refresh::NativeFrameRefreshPresenter;
 #[cfg(windows)]
 pub mod gpu_renderer;
 pub(crate) mod keyframe_seek;
@@ -916,6 +920,13 @@ mod chrome_suppression_transport_tests {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeDisplayColorSnapshot {
+    pub transform: egui_wgpu::DisplayColorTransform,
+    pub label: String,
+}
+
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct NativeVideoOutputConfig {
     pub rect: windows::Win32::Foundation::RECT,
@@ -980,6 +991,7 @@ pub struct NativeVideoOutputConfig {
     /// Opaque sRGB-byte color for the video canvas outside decoded pixels.
     /// Audio-only presenters always receive black from the App boundary.
     pub video_canvas_color: [u8; 3],
+    pub display_color_transform: Option<NativeDisplayColorSnapshot>,
     /// presenter が最初のフレームを出す前から使う上下バー固定状態。
     /// これを渡さないと presenter は「固定なし」で生まれ、App の次フレームの
     /// `sync_native_video_metadata` が届くまで全域に描いてから縮む。
@@ -1665,6 +1677,9 @@ enum NativeVideoOutputCommand {
     SetVideoZoomState {
         state: Option<crate::video::zoom_view::VideoZoomState>,
     },
+    SetDisplayColorTransform {
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    },
     SetVideoCanvasColor {
         color: [u8; 3],
     },
@@ -2142,7 +2157,425 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 35;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 36;
+
+#[cfg(all(windows, test))]
+mod cvd_transport_tests {
+    use super::*;
+
+    fn snapshot(kind: crate::cvd_sim::CvdSimKind) -> NativeDisplayColorSnapshot {
+        NativeDisplayColorSnapshot {
+            transform: crate::cvd_sim::transform(kind, 100),
+            label: crate::cvd_sim::label(kind, 100),
+        }
+    }
+
+    #[test]
+    fn native_cvd_transport_uses_latest_slot_and_exact_deduplication() {
+        let mut output = NativeVideoOutput::disconnected_for_test();
+        let fault = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = native_command_bus(8, Arc::clone(&fault));
+        output.command_tx = tx;
+        assert!(
+            output
+                .last_display_color_transform
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        let command = NativeVideoOutputCommand::SetDisplayColorTransform {
+            snapshot: Some(selected.clone()),
+        };
+        assert_eq!(native_command_latest_slot(&command), Some(35));
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 36);
+        output.set_display_color_transform(Some(selected.clone()));
+        let first = rx.drain();
+        assert!(
+            matches!(&first[..], [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: Some(actual) }] if actual == &selected)
+        );
+        output.set_display_color_transform(Some(selected.clone()));
+        assert!(
+            rx.drain().is_empty(),
+            "identical snapshots must not wake/render again"
+        );
+        let mut changed_label = selected.clone();
+        changed_label.label.push_str(" label");
+        output.set_display_color_transform(Some(changed_label));
+        assert_eq!(
+            rx.drain().len(),
+            1,
+            "indicator metadata shares the snapshot owner"
+        );
+        output.set_display_color_transform(Some(selected));
+        output.set_display_color_transform(None);
+        assert!(matches!(
+            &rx.drain()[..],
+            [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: None }]
+        ));
+        assert!(!fault.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn native_cvd_latest_slot_assignments_are_unique_and_in_bounds() {
+        // The exhaustive command match is the allowlist. Check every numeric
+        // slot, including the existing reserved gap, when a command is added.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn native_command_latest_slot(")
+            .unwrap()
+            .1
+            .split_once("struct SequencedNativeCommand")
+            .unwrap()
+            .0;
+        let slots: Vec<usize> = body
+            .split("=> Some(")
+            .skip(1)
+            .map(|tail| tail.split_once(')').unwrap().0.parse().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = slots.iter().copied().collect();
+        assert_eq!(slots.len(), unique.len());
+        assert!(slots.iter().all(|slot| *slot < NATIVE_COMMAND_LATEST_SLOTS));
+        assert!(unique.contains(&35));
+        assert_eq!(
+            unique.len(),
+            NATIVE_COMMAND_LATEST_SLOTS - 1,
+            "slot 29 remains reserved"
+        );
+    }
+
+    fn frame(pts_secs: f64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: VideoFrameData::Cpu(vec![25, 110, 190, 255]),
+            sar_num: 1,
+            sar_den: 1,
+            pts_secs,
+            seek_serial: 0,
+            orientation: display_metadata::VideoOrientation::IDENTITY,
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingDisplayColorPresenter {
+        updates: Vec<Option<NativeDisplayColorSnapshot>>,
+        presents: Vec<(f64, u32)>,
+        last_fence: u64,
+        update_error: Option<&'static str>,
+        present_error: Option<&'static str>,
+    }
+
+    impl NativeDisplayColorCommandPresenter for RecordingDisplayColorPresenter {
+        fn update_display_color(
+            &mut self,
+            snapshot: Option<NativeDisplayColorSnapshot>,
+        ) -> Result<(), String> {
+            self.updates.push(snapshot);
+            self.update_error.map_or(Ok(()), |error| Err(error.into()))
+        }
+
+        fn present_display_color_frame(
+            &mut self,
+            frame: &VideoFrame,
+            sync_interval: u32,
+        ) -> Result<u64, String> {
+            self.presents.push((frame.pts_secs, sync_interval));
+            if let Some(error) = self.present_error {
+                return Err(error.into());
+            }
+            self.last_fence += 1;
+            Ok(self.last_fence)
+        }
+
+        fn display_color_completed_copy_fence(&self) -> Option<u64> {
+            Some(self.last_fence)
+        }
+    }
+
+    fn scale_request() -> VideoScaleSettingsRequest {
+        VideoScaleSettingsRequest {
+            identity: VideoScaleRequestIdentity {
+                source_epoch: 7,
+                revision: 11,
+            },
+            filter: crate::settings::VideoScaleFilter::Standard,
+            smoothing_percent: 70,
+            anime4k_variant: None,
+            origin: VideoScaleChangeOrigin::Panel,
+        }
+    }
+
+    fn scale_state_snapshot(
+        state: &SourceVideoScaleState,
+    ) -> (&'static str, Option<VideoScaleSettingsRequest>) {
+        match state {
+            SourceVideoScaleState::Idle => ("idle", None),
+            SourceVideoScaleState::AwaitingFrame(request) => ("awaiting", Some(*request)),
+            SourceVideoScaleState::Preparing(request) => ("preparing", Some(*request)),
+            SourceVideoScaleState::Prepared(request) => ("prepared", Some(*request)),
+        }
+    }
+
+    struct DisplayColorCommandFixture {
+        current: Option<NativeDisplayColorSnapshot>,
+        presenter: RecordingDisplayColorPresenter,
+        frames: NativeFrameOutputContext,
+        scale_state: SourceVideoScaleState,
+        clock: AvClock,
+    }
+
+    impl DisplayColorCommandFixture {
+        fn dispatch(&mut self, command: NativeVideoOutputCommand) -> Result<bool, String> {
+            handle_native_display_color_command(
+                command,
+                &mut self.current,
+                &mut self.presenter,
+                &mut self.frames,
+                1,
+            )
+        }
+    }
+
+    #[test]
+    fn native_cvd_command_repaints_visible_frames_without_consuming_scale_preparation() {
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        let reduced = NativeDisplayColorSnapshot {
+            transform: crate::cvd_sim::transform(crate::cvd_sim::CvdSimKind::Tritan, 40),
+            label: crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Tritan, 40),
+        };
+        let request = scale_request();
+        for scale_phase in 0..4 {
+            for paused in [true, false] {
+                for visibility in ["empty", "hidden", "visible"] {
+                    let mut frames = NativeFrameOutputContext::new();
+                    frames.present_retire.push_back((frame(1.0), 8));
+                    frames.present_retire.push_back((frame(2.0), 100));
+                    match visibility {
+                        "hidden" => frames.hold_hidden(frame(3.0)),
+                        "visible" => frames.commit_presented(frame(3.0), 9),
+                        _ => {}
+                    }
+                    let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+                    clock.set_playing(!paused);
+                    let mut fixture = DisplayColorCommandFixture {
+                        current: None,
+                        presenter: RecordingDisplayColorPresenter {
+                            last_fence: 9,
+                            ..Default::default()
+                        },
+                        frames,
+                        scale_state: match scale_phase {
+                            0 => SourceVideoScaleState::Idle,
+                            1 => SourceVideoScaleState::AwaitingFrame(request),
+                            2 => SourceVideoScaleState::Preparing(request),
+                            _ => SourceVideoScaleState::Prepared(request),
+                        },
+                        clock,
+                    };
+                    let scale_before = scale_state_snapshot(&fixture.scale_state);
+                    // Exercise the actual command variant through the same dispatch
+                    // and bookkeeping used by the production output thread. Scale
+                    // state is deliberately outside the handler's ownership boundary.
+                    let mut expected_presents = 0;
+                    for (next, changed) in [
+                        (Some(selected.clone()), true),
+                        (Some(selected.clone()), false),
+                        (Some(reduced.clone()), true),
+                        (Some(reduced.clone()), false),
+                        (None, true),
+                        (None, false),
+                    ] {
+                        assert_eq!(
+                            fixture.dispatch(NativeVideoOutputCommand::SetDisplayColorTransform {
+                                snapshot: next.clone(),
+                            },),
+                            Ok(true)
+                        );
+                        if visibility == "visible" && changed {
+                            expected_presents += 1;
+                        }
+                        assert_eq!(fixture.current, next);
+                        assert_eq!(fixture.presenter.updates.last(), Some(&fixture.current));
+                        assert_eq!(fixture.presenter.presents.len(), expected_presents);
+                        assert!(
+                            fixture
+                                .presenter
+                                .presents
+                                .iter()
+                                .all(|item| *item == (3.0, 1))
+                        );
+                        assert_eq!(scale_state_snapshot(&fixture.scale_state), scale_before);
+                        assert_eq!(fixture.clock.is_playing(), !paused);
+                        match &fixture.frames.presentation {
+                            FramePresentationState::Visible { frame, fence } => {
+                                assert_eq!(frame.pts_secs, 3.0);
+                                assert_eq!(*fence, 9 + expected_presents as u64);
+                                assert_eq!(fixture.frames.retire_len(), 1);
+                                assert_eq!(fixture.frames.present_retire.front().unwrap().1, 100);
+                            }
+                            FramePresentationState::Hidden { frame } => {
+                                assert_eq!(frame.pts_secs, 3.0);
+                                assert_eq!(fixture.frames.retire_len(), 2);
+                            }
+                            FramePresentationState::Empty => {
+                                assert_eq!(fixture.frames.retire_len(), 2);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_cvd_command_keeps_initial_snapshot_and_ignores_other_variants() {
+        let initial = snapshot(crate::cvd_sim::CvdSimKind::Deutan);
+        let mut current = Some(initial.clone());
+        let mut presenter = RecordingDisplayColorPresenter::default();
+        let mut frames = NativeFrameOutputContext::new();
+        frames.commit_presented(frame(3.0), 9);
+        assert_eq!(
+            handle_native_display_color_command(
+                NativeVideoOutputCommand::SetDisplayColorTransform {
+                    snapshot: Some(initial.clone()),
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            ),
+            Ok(true)
+        );
+        assert_eq!(current, Some(initial));
+        assert!(presenter.presents.is_empty());
+        assert_eq!(
+            handle_native_display_color_command(
+                NativeVideoOutputCommand::SetVideoCanvasColor {
+                    color: [20, 30, 40]
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            ),
+            Ok(false)
+        );
+        assert_eq!(presenter.updates.len(), 1);
+        assert!(presenter.presents.is_empty());
+        assert!(matches!(
+            frames.presentation,
+            FramePresentationState::Visible { fence: 9, .. }
+        ));
+    }
+
+    #[test]
+    fn native_cvd_command_failures_keep_frame_fences_and_retirement_unchanged() {
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        for update_fails in [true, false] {
+            let mut presenter = RecordingDisplayColorPresenter {
+                update_error: update_fails.then_some("update failed"),
+                present_error: Some("present failed"),
+                ..Default::default()
+            };
+            let mut frames = NativeFrameOutputContext::new();
+            frames.commit_presented(frame(3.0), 9);
+            frames.present_retire.push_back((frame(1.0), 8));
+            let mut current = None;
+            let result = handle_native_display_color_command(
+                NativeVideoOutputCommand::SetDisplayColorTransform {
+                    snapshot: Some(selected.clone()),
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            );
+            assert_eq!(
+                result,
+                if update_fails {
+                    Err("update failed".into())
+                } else {
+                    Ok(true)
+                }
+            );
+            assert_eq!(current, Some(selected.clone()));
+            assert_eq!(presenter.presents.len(), usize::from(!update_fails));
+            assert!(matches!(
+                frames.presentation,
+                FramePresentationState::Visible { fence: 9, .. }
+            ));
+            assert_eq!(frames.retire_len(), 1);
+            assert_eq!(frames.present_retire.front().unwrap().1, 8);
+        }
+    }
+
+    #[test]
+    fn native_cvd_failure_mailbox_is_output_owned_and_drained_once() {
+        let first = NativeVideoOutput::disconnected_for_test();
+        let sibling = NativeVideoOutput::disconnected_for_test();
+        publish_native_display_color_failure(&first.display_color_failure, "first pass".into());
+        publish_native_display_color_failure(&first.display_color_failure, "later pass".into());
+        // A source switch must neither reset nor invalidate this output failure.
+        first.source_epoch.store(9, Ordering::Release);
+        assert_eq!(
+            first
+                .display_color_failure
+                .lock()
+                .unwrap()
+                .take()
+                .as_deref(),
+            Some("first pass")
+        );
+        assert!(first.display_color_failure.lock().unwrap().take().is_none());
+        assert!(sibling.display_color_failure.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn native_cvd_player_diagnostic_drain_is_one_shot_and_context_local() {
+        let player = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/first.mp4",
+        ));
+        let sibling = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/sibling.mp4",
+        ));
+        player.inject_native_display_color_failure_for_test("intermediate allocation".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("intermediate allocation")
+        );
+        assert!(player.take_native_display_color_failure().is_none());
+        assert!(sibling.take_native_display_color_failure().is_none());
+        // A later independent renderer failure is observable; the App's enabled
+        // gate, rather than source epochs or a recovery state, suppresses its toast.
+        player.inject_native_display_color_failure_for_test("late overlay failure".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("late overlay failure")
+        );
+    }
+
+    #[test]
+    fn native_cvd_initial_snapshot_and_placement_recreation_wiring_are_complete() {
+        // These constructors require real HWNDs. Guard their noninteractive
+        // config contract here; live placement scenarios stay with release QA.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn run_native_video_output(")
+            .unwrap()
+            .1
+            .split_once("\nfn ")
+            .unwrap()
+            .0;
+        assert!(body.contains("display_color_transform: config.display_color_transform.clone()"));
+        assert!(body.contains("display_color_transform: cur_display_color_transform.clone()"));
+        let constructor = source
+            .split_once("\n        let initial_display_color_transform =")
+            .unwrap()
+            .1;
+        assert!(constructor.contains("Mutex::new(initial_display_color_transform)"));
+    }
+}
 
 #[cfg(windows)]
 fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usize> {
@@ -2181,6 +2614,7 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetVideoZoomState { .. } => Some(32),
         NativeVideoOutputCommand::SetVideoCanvasColor { .. } => Some(33),
         NativeVideoOutputCommand::SetTranscriptSnapshot { .. } => Some(34),
+        NativeVideoOutputCommand::SetDisplayColorTransform { .. } => Some(35),
         NativeVideoOutputCommand::ResetSidePanelSession
         | NativeVideoOutputCommand::StartAnime4kMeasurement
         | NativeVideoOutputCommand::ShowToast { .. }
@@ -2864,6 +3298,9 @@ pub(crate) struct NativeVideoOutput {
     last_checked: AtomicBool,
     last_text_contrast_strong: AtomicBool,
     last_video_canvas_color: AtomicU32,
+    last_display_color_transform: Mutex<Option<NativeDisplayColorSnapshot>>,
+    // Output-lifetime diagnostics, independent of source epochs and input events.
+    display_color_failure: Arc<Mutex<Option<String>>>,
     // 新しい output は未配信から始まるため、presenter 再生成後も同じ本文を再配信する。
     last_transcript_snapshot: Mutex<Option<crate::transcript_display::TranscriptSnapshot>>,
     visibility_gate: Arc<NativeVideoOutputVisibilityGate>,
@@ -2968,6 +3405,8 @@ impl NativeVideoOutput {
             last_checked: AtomicBool::new(false),
             last_text_contrast_strong: AtomicBool::new(false),
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color([0, 0, 0])),
+            last_display_color_transform: Mutex::new(None),
+            display_color_failure: Arc::new(Mutex::new(None)),
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -3027,6 +3466,9 @@ impl NativeVideoOutput {
         let initial_text_contrast_strong =
             matches!(config.text_contrast, crate::settings::TextContrast::Strong);
         let initial_video_canvas_color = config.video_canvas_color;
+        let initial_display_color_transform = config.display_color_transform.clone();
+        let display_color_failure = Arc::new(Mutex::new(None));
+        let thread_display_color_failure = Arc::clone(&display_color_failure);
         let channel_fault = Arc::new(AtomicBool::new(false));
         let health = native_window_health::NativeWindowHealth::new_registered();
         let (event_tx, event_rx) =
@@ -3088,6 +3530,7 @@ impl NativeVideoOutput {
                         config,
                         command_rx,
                         event_tx,
+                        thread_display_color_failure,
                         thread_cancel,
                         thread_first_presented,
                         thread_perf_overlay_visible,
@@ -3157,6 +3600,8 @@ impl NativeVideoOutput {
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color(
                 initial_video_canvas_color,
             )),
+            last_display_color_transform: Mutex::new(initial_display_color_transform),
+            display_color_failure,
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -3305,6 +3750,26 @@ impl NativeVideoOutput {
             .command_tx
             .send(NativeVideoOutputCommand::SetVideoZoomState { state });
         crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
+    fn set_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        let mut last = self
+            .last_display_color_transform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last == snapshot {
+            return;
+        }
+        if self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetDisplayColorTransform {
+                snapshot: snapshot.clone(),
+            })
+            .is_ok()
+        {
+            *last = snapshot;
+            crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+        }
     }
 
     fn set_video_canvas_color(&self, color: [u8; 3]) {
@@ -4278,8 +4743,11 @@ impl NativeFrameOutputContext {
         self.presentation.visible_frame()
     }
 
-    fn mark_current_visible(&mut self, fence: u64) -> bool {
-        self.presentation.mark_current_visible(fence)
+    /// Presentation already succeeded. Keep the visibility/fence update outside
+    /// the assertion so optimized builds execute the same transition.
+    fn did_present_current_frame(&mut self, fence: u64) {
+        let marked_visible = self.presentation.mark_current_visible(fence);
+        debug_assert!(marked_visible);
     }
 
     fn hold_hidden(&mut self, frame: VideoFrame) {
@@ -4336,6 +4804,81 @@ impl NativeFrameOutputContext {
     }
 }
 
+/// Only the GPU-facing operations of the display-color command are replaceable.
+/// Command dispatch, snapshot ownership, visible-frame selection and fence/retire
+/// bookkeeping stay shared with the output thread. Scale preparation is outside
+/// this boundary: a display-only update must not invalidate or consume it.
+#[cfg(windows)]
+trait NativeDisplayColorCommandPresenter {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String>;
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String>;
+    fn display_color_completed_copy_fence(&self) -> Option<u64>;
+}
+
+#[cfg(windows)]
+impl NativeDisplayColorCommandPresenter for native_presenter::NativeRenderCore {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        self.set_display_color_transform(snapshot)
+    }
+
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String> {
+        self.present(frame, sync_interval)
+            .map(|outcome| outcome.copy_fence_value)
+    }
+
+    fn display_color_completed_copy_fence(&self) -> Option<u64> {
+        self.copy_fence_completed_value()
+    }
+}
+
+#[cfg(windows)]
+fn handle_native_display_color_command(
+    command: NativeVideoOutputCommand,
+    current: &mut Option<NativeDisplayColorSnapshot>,
+    presenter: &mut impl NativeDisplayColorCommandPresenter,
+    frame_output: &mut NativeFrameOutputContext,
+    sync_interval: u32,
+) -> Result<bool, String> {
+    let NativeVideoOutputCommand::SetDisplayColorTransform { snapshot } = command else {
+        return Ok(false);
+    };
+    let changed = *current != snapshot;
+    // The canonical snapshot also supplies placement reconstruction after a GPU
+    // update failure, just as it did in the output-thread command arm.
+    *current = snapshot.clone();
+    presenter.update_display_color(snapshot)?;
+    if frame_output.should_represent_for_visual_change(changed) {
+        let refresh = frame_output
+            .visible_frame()
+            .map(|frame| presenter.present_display_color_frame(frame, sync_interval));
+        match refresh {
+            Some(Ok(fence)) => {
+                frame_output.did_present_current_frame(fence);
+                frame_output.retire_completed(presenter.display_color_completed_copy_fence());
+            }
+            Some(Err(error)) => crate::logger::log(format!(
+                "[native-video] display color refresh failed: {error}"
+            )),
+            None => {}
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VisibleVideoLoopAction {
@@ -4359,7 +4902,7 @@ fn visible_video_loop_action(
 
 #[cfg(windows)]
 fn refresh_settled_resize_if_due(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     frame_output: &mut NativeFrameOutputContext,
     sync_interval: u32,
 ) {
@@ -4372,7 +4915,7 @@ fn refresh_settled_resize_if_due(
         .map(|frame| presenter.present(frame, sync_interval));
     match refresh {
         Some(Ok(outcome)) => {
-            debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+            frame_output.did_present_current_frame(outcome.copy_fence_value);
             frame_output.retire_completed(presenter.copy_fence_completed_value());
         }
         Some(Err(error)) => crate::logger::log(format!(
@@ -4574,7 +5117,7 @@ enum DesiredVideoScalePresent {
 
 #[cfg(windows)]
 fn begin_desired_video_scale_prepare(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     source_epoch: u64,
@@ -4601,7 +5144,7 @@ fn begin_desired_video_scale_prepare(
 
 #[cfg(windows)]
 fn finish_failed_video_scale_prepare(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     request: VideoScaleSettingsRequest,
     error: String,
@@ -4623,7 +5166,7 @@ fn log_failed_video_scale_prepare(request: VideoScaleSettingsRequest, error: &st
 
 #[cfg(windows)]
 fn show_rejected_video_scale_toast(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     origin: VideoScaleChangeOrigin,
 ) {
     if let Some(toast) = video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Rejected)
@@ -4634,7 +5177,7 @@ fn show_rejected_video_scale_toast(
 
 #[cfg(windows)]
 fn present_desired_video_scale_for_frame(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     source_epoch: u64,
@@ -4653,7 +5196,7 @@ fn present_desired_video_scale_for_frame(
 
 #[cfg(windows)]
 fn finish_desired_video_scale_present(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     request: VideoScaleSettingsRequest,
@@ -4682,7 +5225,7 @@ fn finish_desired_video_scale_present(
 
 #[cfg(windows)]
 fn finish_rejected_video_scale_present(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     request: VideoScaleSettingsRequest,
     error: native_presenter::VideoScalePreparedPresentError,
@@ -4751,7 +5294,7 @@ fn log_video_scale_apply_reject(
 
 #[cfg(windows)]
 fn publish_video_scale_settings_committed(
-    presenter: &native_presenter::NativeRenderCore,
+    presenter: &impl NativeFrameRefreshPresenter,
     ui_event_tx: &NativeOutputEventSender,
     source_epoch: u64,
     request: VideoScaleSettingsRequest,
@@ -4777,7 +5320,7 @@ fn publish_video_scale_settings_committed(
 
 #[cfg(windows)]
 fn handle_video_scale_request_command(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     source: &mut PresenterSourceState,
     request: VideoScaleSettingsRequest,
 ) -> bool {
@@ -4799,7 +5342,7 @@ fn handle_video_scale_request_command(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn apply_desired_video_scale_to_held_frame(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     source: &mut PresenterSourceState,
     frame_output: &mut NativeFrameOutputContext,
     sync_interval: u32,
@@ -4829,7 +5372,7 @@ fn apply_desired_video_scale_to_held_frame(
         sync_interval,
     );
     if let DesiredVideoScalePresent::Presented { request, outcome } = result {
-        debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+        frame_output.did_present_current_frame(outcome.copy_fence_value);
         if was_hidden && keep_hidden_after_present {
             frame_output.hide();
         }
@@ -4849,7 +5392,7 @@ fn apply_desired_video_scale_to_held_frame(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn finish_video_scale_commit(
-    presenter: &native_presenter::NativeRenderCore,
+    presenter: &impl NativeFrameRefreshPresenter,
     ui_event_tx: &NativeOutputEventSender,
     source_epoch: u64,
     request: VideoScaleSettingsRequest,
@@ -5363,6 +5906,12 @@ fn wait_for_native_window_visibility(
 }
 
 #[cfg(windows)]
+fn publish_native_display_color_failure(slot: &Mutex<Option<String>>, error: String) {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert(error);
+}
+
+#[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
@@ -5374,6 +5923,7 @@ fn run_native_video_output(
     config: NativeVideoOutputConfig,
     command_rx: NativeCommandReceiver,
     ui_event_tx: NativeOutputEventSender,
+    display_color_failure: Arc<Mutex<Option<String>>>,
     cancel: Arc<AtomicBool>,
     first_presented_out: Arc<AtomicBool>,
     perf_overlay_visible: Arc<AtomicBool>,
@@ -5426,6 +5976,7 @@ fn run_native_video_output(
                     detached: config.chrome.detached.map(|fact| fact.host),
                 },
                 video_canvas_color: config.video_canvas_color,
+                display_color_transform: config.display_color_transform.clone(),
                 scale_filter: config.scale_filter,
                 downscale_smoothing_percent: config.downscale_smoothing_percent,
                 anime4k_variant: config.anime4k_variant,
@@ -5486,6 +6037,7 @@ fn run_native_video_output(
     )> = None;
     let mut cur_video_zoom_state: Option<zoom_view::VideoZoomState> = None;
     let mut cur_video_canvas_color = config.video_canvas_color;
+    let mut cur_display_color_transform = config.display_color_transform.clone();
     let mut cur_scale_filter = config.scale_filter;
     // presenter を作り直す経路 (F12 の placement 切替) でも固定状態を持ち越す。
     // open 時の config 値のまま作ると、切替のたびに固定なしの 1 枚が出る。
@@ -5709,6 +6261,10 @@ fn run_native_video_output(
         }
     }
     while !cancel.load(Ordering::Acquire) {
+        if let Some(error) = presenter.take_display_color_failure() {
+            publish_native_display_color_failure(&display_color_failure, error);
+            ui_event_tx.wake_ui();
+        }
         publish_pending_seek_strip_presentation(
             &mut presenter,
             &ui_event_tx,
@@ -5956,164 +6512,39 @@ fn run_native_video_output(
                     cur_transcript_snapshot = snapshot.clone();
                     presenter.set_overlay_transcript_snapshot(snapshot);
                 }
-                NativeVideoOutputCommand::SetVideoGrade { grade } => {
-                    let render_grade_changed = video_grade_render_changed(&cur_video_grade, &grade);
-                    cur_video_grade = grade;
-                    match presenter.set_video_grade(cur_video_grade.clone()) {
-                        Ok(()) => {
-                            if render_grade_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            // Grade has its own paused-state refresh. Scaling selections
-                            // use the source-owned desired-state present path below.
-                            // Empty, Hidden, and render-equivalent snapshots stay idle.
-                            if frame_output.should_represent_for_grade_change(render_grade_changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] grade refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] Creative LUT shader update failed: {error}"
-                        )),
-                    }
+                command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
+                | NativeVideoOutputCommand::SetPanoramaPose { .. }
+                | NativeVideoOutputCommand::SetVideoZoomState { .. }
+                | NativeVideoOutputCommand::SetVideoCanvasColor { .. }) => {
+                    frame_refresh::handle_native_frame_visual_command(
+                        command,
+                        &mut presenter,
+                        &mut source,
+                        &mut frame_output,
+                        config.sync_interval,
+                        &mut cur_video_grade,
+                        &mut cur_panorama_pose,
+                        &mut cur_video_zoom_state,
+                        &mut cur_video_canvas_color,
+                        &mut desired_scale_apply_due,
+                    );
                 }
-                NativeVideoOutputCommand::SetPanoramaPose { panorama_pose } => {
-                    let changed = cur_panorama_pose != panorama_pose;
-                    let activation_changed = cur_panorama_pose.is_some() != panorama_pose.is_some();
-                    cur_panorama_pose = panorama_pose;
-                    match presenter.set_panorama_pose(cur_panorama_pose) {
-                        Ok(()) => {
-                            if activation_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] panorama refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
+                command @ NativeVideoOutputCommand::SetDisplayColorTransform { .. } => {
+                    match handle_native_display_color_command(
+                        command,
+                        &mut cur_display_color_transform,
+                        &mut presenter,
+                        &mut frame_output,
+                        config.sync_interval,
+                    ) {
+                        Ok(handled) => debug_assert!(handled),
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "[native-video] display color update failed: {error}"
+                            ));
+                            publish_native_display_color_failure(&display_color_failure, error);
+                            ui_event_tx.wake_ui();
                         }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] panorama pose update failed: {error}"
-                        )),
-                    }
-                }
-                NativeVideoOutputCommand::SetVideoZoomState { state } => {
-                    let changed = cur_video_zoom_state != state;
-                    let activation_changed = cur_video_zoom_state.is_some() != state.is_some();
-                    cur_video_zoom_state = state;
-                    match presenter.set_video_zoom_state(cur_video_zoom_state) {
-                        Ok(()) => {
-                            if activation_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] zoom refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] zoom state update failed: {error}"
-                        )),
-                    }
-                }
-                NativeVideoOutputCommand::SetVideoCanvasColor { color } => {
-                    match presenter.set_video_canvas_color(color) {
-                        Ok(changed) => {
-                            if changed {
-                                cur_video_canvas_color = color;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed) {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] canvas color refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] canvas color update failed: {error}"
-                        )),
                     }
                 }
                 NativeVideoOutputCommand::StartAnime4kMeasurement => {
@@ -6332,49 +6763,17 @@ fn run_native_video_output(
                         // フレームを 1 回 present してから再表示する。これで音声モード中に
                         // seek していても正しい位置の映像で復帰し、hide 前の古いフレームが
                         // 一瞬見える flash を防ぐ。present は通常経路と同じ retire 管理を通す。
-                        if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-                            apply_desired_video_scale_to_held_frame(
-                                &mut presenter,
-                                &mut source,
-                                &mut frame_output,
-                                config.sync_interval,
-                                &ui_event_tx,
-                                &mut cur_scale_filter,
-                                &mut cur_downscale_smoothing_percent,
-                                &mut cur_anime4k_variant,
-                                false,
-                            );
-                        }
-                        let hidden_present = if frame_output.is_hidden() {
-                            frame_output.frame().map(|frame| {
-                                (
-                                    frame.pts_secs,
-                                    presenter.present(frame, config.sync_interval),
-                                )
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some((pts, result)) = hidden_present {
-                            match result {
-                                Ok(outcome) => {
-                                    source
-                                        .last_displayed_pts_bits
-                                        .store(pts.to_bits(), Ordering::Release);
-                                    debug_assert!(
-                                        frame_output.mark_current_visible(outcome.copy_fence_value)
-                                    );
-                                    frame_output
-                                        .retire_completed(presenter.copy_fence_completed_value());
-                                }
-                                Err(err) => {
-                                    crate::logger::log(format!(
-                                        "[native-video] hidden-show present failed: {err}"
-                                    ));
-                                    frame_output.clear_current();
-                                }
-                            }
-                        }
+                        frame_refresh::handle_native_frame_visibility_command(
+                            &NativeVideoOutputCommand::SetWindowVisible { visible },
+                            &mut presenter,
+                            &mut source,
+                            &mut frame_output,
+                            config.sync_interval,
+                            &ui_event_tx,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
                         window_pump.set_visibility(cur_generation, true)?;
                         wait_for_native_window_visibility(
                             window_pump,
@@ -6398,7 +6797,17 @@ fn run_native_video_output(
                             false,
                             &cancel,
                         )?;
-                        frame_output.hide();
+                        frame_refresh::handle_native_frame_visibility_command(
+                            &NativeVideoOutputCommand::SetWindowVisible { visible },
+                            &mut presenter,
+                            &mut source,
+                            &mut frame_output,
+                            config.sync_interval,
+                            &ui_event_tx,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
                         crate::logger::log(
                             "[native-video] presenter hidden (visibility transition)".to_string(),
                         );
@@ -6659,10 +7068,8 @@ fn run_native_video_output(
                             if let Some(result) = hidden_present {
                                 match result {
                                     Ok(outcome) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
+                                        frame_output
+                                            .did_present_current_frame(outcome.copy_fence_value);
                                         frame_output.retire_completed(
                                             presenter.copy_fence_completed_value(),
                                         );
@@ -6786,6 +7193,7 @@ fn run_native_video_output(
                                     detached: chrome_host,
                                 },
                                 video_canvas_color: cur_video_canvas_color,
+                                display_color_transform: cur_display_color_transform.clone(),
                                 scale_filter: cur_scale_filter,
                                 downscale_smoothing_percent: cur_downscale_smoothing_percent,
                                 anime4k_variant: cur_anime4k_variant,
@@ -6879,7 +7287,7 @@ fn run_native_video_output(
                             "presentation candidate has no frame to prime".to_string()
                         })?;
                         let outcome = new_presenter.present(frame, config.sync_interval)?;
-                        debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+                        frame_output.did_present_current_frame(outcome.copy_fence_value);
                         let primed = true;
                         Ok((primed, overlay_outcome))
                     })();
@@ -12363,6 +12771,31 @@ impl VideoPlayer {
     pub fn set_native_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_zoom_state(state);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn take_native_display_color_failure(&self) -> Option<String> {
+        self.native_output.as_ref().and_then(|output| {
+            output
+                .display_color_failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        })
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn inject_native_display_color_failure_for_test(&self, error: String) {
+        if let Some(output) = self.native_output.as_ref() {
+            publish_native_display_color_failure(&output.display_color_failure, error);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_native_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_display_color_transform(snapshot);
         }
     }
 

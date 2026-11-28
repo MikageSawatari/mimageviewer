@@ -13639,6 +13639,12 @@ mod tests {
         assert_eq!(
             changed,
             vec![
+                // §1.931: same "…を順に切り替える" shape as VideoLoop.
+                (
+                    KeyAction::ViewCvdSimCycle,
+                    "色覚シミュレーションの型を順".to_string(),
+                    "色覚シミュレーションの型".to_string(),
+                ),
                 (
                     KeyAction::VideoLoop,
                     "動画のループ方式を順".to_string(),

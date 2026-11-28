@@ -610,7 +610,8 @@ impl FsFrontPointerOwnership {
                     _ => {}
                 }
             }
-            debug_assert!(releases.next().is_none());
+            let remaining_release = releases.next();
+            debug_assert!(remaining_release.is_none());
             if !input.focused || input.viewport().focused == Some(false) {
                 boundary = FsBackingClickBoundary::default();
             }
@@ -750,7 +751,8 @@ impl FsFrontPointerOwnership {
                     _ => {}
                 }
             }
-            debug_assert!(releases.next().is_none());
+            let remaining_release = releases.next();
+            debug_assert!(remaining_release.is_none());
             if !input.focused || input.viewport().focused == Some(false) {
                 boundary = FsBackingClickBoundary::default();
             }
@@ -3606,7 +3608,8 @@ impl FsNavigatorFrameInput {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            debug_assert!(adjudicated_releases.next().is_none());
+            let remaining_release = adjudicated_releases.next();
+            debug_assert!(remaining_release.is_none());
             (
                 events,
                 input.focused,
@@ -37405,6 +37408,13 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
+            && self.consume_cvd_sim_shortcuts(ctx)
+        {
+            return action;
+        }
+
+        if !self.ime_input_active(ctx)
+            && !self.is_overlay_edit_mode_active()
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
@@ -54825,12 +54835,14 @@ impl App {
                     captured_placement,
                 );
                 let occurrences = [left.occurrence, right.occurrence];
-                debug_assert!(self.fullscreen_page_layout.rebind_occurrences(&occurrences));
-                debug_assert!(sources.rebind_occurrences(&occurrences, || {
+                let layout_rebound = self.fullscreen_page_layout.rebind_occurrences(&occurrences);
+                debug_assert!(layout_rebound);
+                let sources_rebound = sources.rebind_occurrences(&occurrences, || {
                     occurrences
                         .first()
                         .and_then(|o| self.page_turn_unit_binding(o.navigation_anchor_idx))
-                }));
+                });
+                debug_assert!(sources_rebound);
             }
             _ => debug_assert!(false, "display unit must contain one or two pages"),
         }
@@ -62692,6 +62704,10 @@ impl App {
         }
 
         if self.consume_saved_position_clear_shortcuts(ctx, crate::app::ActionSurface::Viewer) {
+            return;
+        }
+
+        if self.consume_cvd_sim_shortcuts(ctx) {
             return;
         }
 

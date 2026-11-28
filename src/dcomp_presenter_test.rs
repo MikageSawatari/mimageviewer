@@ -159,6 +159,7 @@ pub fn run(config: DcompPresenterTestConfig) -> Result<(), String> {
                 detached: None,
             },
             video_canvas_color: [0, 0, 0],
+            display_color_transform: None,
             scale_filter: crate::settings::VideoScaleFilter::OsDefault,
             downscale_smoothing_percent: 0,
             anime4k_variant: None,

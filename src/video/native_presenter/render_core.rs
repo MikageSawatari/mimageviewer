@@ -68,6 +68,9 @@ use super::overlay_gpu::{DeviceEpoch, overlay_gpu_service};
 #[path = "grade_pipeline.rs"]
 mod grade_pipeline;
 use self::grade_pipeline::VideoGradePipeline;
+#[path = "cvd_pipeline.rs"]
+mod cvd_pipeline;
+use self::cvd_pipeline::VideoCvdPipeline;
 #[path = "panorama_pipeline.rs"]
 mod panorama_pipeline;
 use self::panorama_pipeline::VideoPanoramaPipeline;
@@ -2388,6 +2391,7 @@ pub struct NativeRenderConfig {
     pub(crate) chrome: crate::video::NativeChromeState,
     /// Opaque sRGB-byte canvas color used outside decoded video pixels.
     pub video_canvas_color: [u8; 3],
+    pub display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     pub(crate) health: Arc<crate::video::native_window_health::NativeWindowHealth>,
     pub(crate) window_epoch: u64,
 }
@@ -2442,6 +2446,9 @@ pub struct NativeRenderCore {
     cpu_upload_scratch: Vec<u8>,
     video_grade: crate::creative_lut::VideoGradeSnapshot,
     grade_pipeline: VideoGradePipeline,
+    display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
+    cvd_pipeline: Option<VideoCvdPipeline>,
+    display_color_failure: Option<String>,
     panorama_pipeline: Option<VideoPanoramaPipeline>,
     panorama_pipeline_error: Option<String>,
     panorama_pose: Option<(PanoPose, PanoUvTransform)>,
@@ -2745,6 +2752,7 @@ struct NativeVideoCanvasBackground {
     width: u32,
     height: u32,
     color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
 }
 
 struct NativeTestOverlay {
@@ -2788,6 +2796,8 @@ struct NativeEguiOverlayGpu {
     present_mode: wgpu::PresentMode,
     alpha_mode: wgpu::CompositeAlphaMode,
     renderer: egui_wgpu::Renderer,
+    display_color_pass: Option<egui_wgpu::DisplayColorPass>,
+    display_color_failure: Option<String>,
     /// Opaque DComp/DPI target lease; it carries no window lifecycle capability.
     _dcomp_target_lease: NativeRenderTarget,
     health: Arc<crate::video::native_window_health::NativeWindowHealth>,
@@ -2809,6 +2819,7 @@ impl std::ops::DerefMut for NativeEguiOverlay {
 }
 
 struct NativeEguiOverlayState {
+    display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     #[cfg(feature = "test-script")]
     ui_smoke_owner: Arc<crate::video::native_ui_smoke::NativeUiSmokeOverlayOwner>,
     #[cfg(feature = "test-script")]
@@ -3237,6 +3248,905 @@ pub struct NativePresentOutcome {
     pub present_waitable_ms: f64,
     pub present_call_ms: f64,
     pub present_ms: f64,
+}
+
+// Pixel rendering has no swap-chain/window ownership. Both native transport
+// producers and offscreen regressions execute this exact dispatch/target boundary.
+#[derive(Clone, Copy)]
+enum NativeFrameCopySource<'a> {
+    CpuBgra(&'a [u8]),
+    Texture(&'a ID3D11Texture2D),
+}
+
+#[derive(Clone, Copy)]
+struct NativeFrameCopyRequest {
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+    orientation: VideoOrientation,
+    grade_active: bool,
+    panorama_pose: Option<(PanoPose, PanoUvTransform)>,
+    resample_mode: Option<VideoResampleMode>,
+    source_rect: VideoZoomSourceRect,
+    outside_color: [f32; 4],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+}
+
+struct NativeFrameCopyPipelines<'a> {
+    device: &'a ID3D11Device1,
+    context: &'a ID3D11DeviceContext,
+    grade: &'a mut VideoGradePipeline,
+    panorama: Option<&'a VideoPanoramaPipeline>,
+    resample: Option<&'a VideoResamplePipeline>,
+}
+
+struct NativeFramePixelCopyOutcome {
+    path: &'static str,
+    copy_call_ms: f64,
+}
+
+struct NativeFrameCopyTarget<'a> {
+    final_backbuffer: &'a ID3D11Texture2D,
+    intermediate: Option<ID3D11Texture2D>,
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+}
+
+impl NativeFrameCopyTarget<'_> {
+    fn draw_target(&self) -> &ID3D11Texture2D {
+        self.intermediate.as_ref().unwrap_or(self.final_backbuffer)
+    }
+}
+
+fn prepare_native_frame_copy_target<'a>(
+    device: &ID3D11Device1,
+    cvd: &mut Option<VideoCvdPipeline>,
+    display_color_failure: &mut Option<String>,
+    request: NativeFrameCopyRequest,
+    final_backbuffer: &'a ID3D11Texture2D,
+) -> NativeFrameCopyTarget<'a> {
+    let target_width = request.target_width;
+    let target_height = request.target_height;
+    let transform = request.transform;
+    let intermediate = if transform.is_some() {
+        let result = (|| {
+            if cvd.is_none() {
+                *cvd = Some(VideoCvdPipeline::new(device)?);
+            }
+            cvd.as_mut()
+                .expect("created above")
+                .target(device, target_width, target_height)
+        })();
+        match result {
+            Ok(texture) => Some(texture),
+            Err(error) => {
+                crate::logger::log(format!(
+                    "[native-video] display color intermediate failed: {error}"
+                ));
+                *display_color_failure = Some(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    NativeFrameCopyTarget {
+        final_backbuffer,
+        intermediate,
+        transform,
+    }
+}
+
+fn copy_native_frame_pixels(
+    pipelines: &mut NativeFrameCopyPipelines<'_>,
+    source: NativeFrameCopySource<'_>,
+    request: NativeFrameCopyRequest,
+    target: &NativeFrameCopyTarget<'_>,
+) -> Result<NativeFramePixelCopyOutcome, String> {
+    let target_width = request.target_width;
+    let target_height = request.target_height;
+    let grade_active = request.grade_active;
+    let panorama_pose = request.panorama_pose;
+    let panorama_active = panorama_pose.is_some();
+    let resample_mode = request.resample_mode;
+    let resample_active = resample_mode.is_some();
+    let source_rect = request.source_rect;
+    let outside_color = request.outside_color;
+    let backbuffer = target.draw_target();
+    let path;
+    let copy_call_t0 = Instant::now();
+    match source {
+        NativeFrameCopySource::CpuBgra(bytes) => {
+            unsafe {
+                if let Some((pose, uv)) = panorama_pose {
+                    let source = pipelines.grade.upload_cpu_source(
+                        pipelines.device,
+                        pipelines.context,
+                        bytes,
+                        request.source_width,
+                        request.source_height,
+                    )?;
+                    let source = if grade_active {
+                        pipelines.grade.draw_to_intermediate(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            request.source_width,
+                            request.source_height,
+                        )?
+                    } else {
+                        source
+                    };
+                    pipelines
+                        .panorama
+                        .as_ref()
+                        .ok_or_else(|| "video panorama pipeline is missing".to_string())?
+                        .draw(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            backbuffer,
+                            request.source_width,
+                            request.source_height,
+                            target_width,
+                            target_height,
+                            request.orientation,
+                            pose,
+                            uv,
+                        )?;
+                } else if resample_active {
+                    let source = pipelines.grade.upload_cpu_source(
+                        pipelines.device,
+                        pipelines.context,
+                        bytes,
+                        request.source_width,
+                        request.source_height,
+                    )?;
+                    let source = if grade_active {
+                        pipelines.grade.draw_to_intermediate(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            request.source_width,
+                            request.source_height,
+                        )?
+                    } else {
+                        source
+                    };
+                    pipelines
+                        .resample
+                        .as_ref()
+                        .ok_or_else(|| "video resample pipeline is missing".to_string())?
+                        .draw(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            backbuffer,
+                            request.source_width,
+                            request.source_height,
+                            target_width,
+                            target_height,
+                            request.orientation,
+                            source_rect,
+                            outside_color,
+                            resample_mode.expect("display resample mode"),
+                        )?;
+                } else if grade_active {
+                    let source = pipelines.grade.upload_cpu_source(
+                        pipelines.device,
+                        pipelines.context,
+                        bytes,
+                        request.source_width,
+                        request.source_height,
+                    )?;
+                    pipelines.grade.draw(
+                        pipelines.device,
+                        pipelines.context,
+                        &source,
+                        backbuffer,
+                        request.source_width,
+                        request.source_height,
+                    )?;
+                } else {
+                    pipelines.context.UpdateSubresource(
+                        backbuffer,
+                        0,
+                        None,
+                        bytes.as_ptr().cast(),
+                        request.source_width.saturating_mul(4),
+                        0,
+                    );
+                }
+            }
+            path = if panorama_active {
+                if grade_active {
+                    "cpu_upload_grade_panorama"
+                } else {
+                    "cpu_upload_panorama"
+                }
+            } else {
+                match (resample_mode, grade_active) {
+                    (Some(VideoResampleMode::Lanczos3 { .. }), true) => {
+                        "cpu_upload_grade_resample_lanczos3"
+                    }
+                    (Some(VideoResampleMode::Lanczos3 { .. }), false) => {
+                        "cpu_upload_resample_lanczos3"
+                    }
+                    (Some(VideoResampleMode::Nis), true) => "cpu_upload_grade_resample_nis",
+                    (Some(VideoResampleMode::Nis), false) => "cpu_upload_resample_nis",
+                    (Some(VideoResampleMode::Nearest), true) => "cpu_upload_grade_resample_nearest",
+                    (Some(VideoResampleMode::Nearest), false) => "cpu_upload_resample_nearest",
+                    (Some(VideoResampleMode::Anime4k { .. }), true) => {
+                        "cpu_upload_grade_resample_anime4k"
+                    }
+                    (Some(VideoResampleMode::Anime4k { .. }), false) => {
+                        "cpu_upload_resample_anime4k"
+                    }
+                    (None, true) => "cpu_upload_grade",
+                    (None, false) => "cpu_upload",
+                }
+            };
+        }
+        NativeFrameCopySource::Texture(src) => {
+            unsafe {
+                if let Some((pose, uv)) = panorama_pose {
+                    let source = if grade_active {
+                        pipelines.grade.draw_to_intermediate(
+                            pipelines.device,
+                            pipelines.context,
+                            src,
+                            request.source_width,
+                            request.source_height,
+                        )?
+                    } else {
+                        src.clone()
+                    };
+                    pipelines
+                        .panorama
+                        .as_ref()
+                        .ok_or_else(|| "video panorama pipeline is missing".to_string())?
+                        .draw(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            backbuffer,
+                            request.source_width,
+                            request.source_height,
+                            target_width,
+                            target_height,
+                            request.orientation,
+                            pose,
+                            uv,
+                        )?;
+                } else if resample_active {
+                    let source = if grade_active {
+                        pipelines.grade.draw_to_intermediate(
+                            pipelines.device,
+                            pipelines.context,
+                            src,
+                            request.source_width,
+                            request.source_height,
+                        )?
+                    } else {
+                        src.clone()
+                    };
+                    pipelines
+                        .resample
+                        .as_ref()
+                        .ok_or_else(|| "video resample pipeline is missing".to_string())?
+                        .draw(
+                            pipelines.device,
+                            pipelines.context,
+                            &source,
+                            backbuffer,
+                            request.source_width,
+                            request.source_height,
+                            target_width,
+                            target_height,
+                            request.orientation,
+                            source_rect,
+                            outside_color,
+                            resample_mode.expect("display resample mode"),
+                        )?;
+                } else if grade_active {
+                    pipelines.grade.draw(
+                        pipelines.device,
+                        pipelines.context,
+                        src,
+                        backbuffer,
+                        request.source_width,
+                        request.source_height,
+                    )?;
+                } else {
+                    let dst_res: ID3D11Resource = backbuffer
+                        .cast()
+                        .map_err(|e| format!("cast backbuffer resource: {e:?}"))?;
+                    let src_res: ID3D11Resource = src
+                        .cast()
+                        .map_err(|e| format!("cast source resource: {e:?}"))?;
+                    let copy_box = D3D11_BOX {
+                        left: 0,
+                        top: 0,
+                        front: 0,
+                        right: request.source_width,
+                        bottom: request.source_height,
+                        back: 1,
+                    };
+                    pipelines.context.CopySubresourceRegion(
+                        &dst_res,
+                        0,
+                        0,
+                        0,
+                        0,
+                        &src_res,
+                        0,
+                        Some(&copy_box),
+                    );
+                }
+            }
+            path = if panorama_active {
+                if grade_active {
+                    "d3d11_shared_grade_panorama"
+                } else {
+                    "d3d11_shared_panorama"
+                }
+            } else {
+                match (resample_mode, grade_active) {
+                    (Some(VideoResampleMode::Lanczos3 { .. }), true) => {
+                        "d3d11_shared_grade_resample_lanczos3"
+                    }
+                    (Some(VideoResampleMode::Lanczos3 { .. }), false) => {
+                        "d3d11_shared_resample_lanczos3"
+                    }
+                    (Some(VideoResampleMode::Nis), true) => "d3d11_shared_grade_resample_nis",
+                    (Some(VideoResampleMode::Nis), false) => "d3d11_shared_resample_nis",
+                    (Some(VideoResampleMode::Nearest), true) => {
+                        "d3d11_shared_grade_resample_nearest"
+                    }
+                    (Some(VideoResampleMode::Nearest), false) => "d3d11_shared_resample_nearest",
+                    (Some(VideoResampleMode::Anime4k { .. }), true) => {
+                        "d3d11_shared_grade_resample_anime4k"
+                    }
+                    (Some(VideoResampleMode::Anime4k { .. }), false) => {
+                        "d3d11_shared_resample_anime4k"
+                    }
+                    (None, true) => "d3d11_shared_grade",
+                    (None, false) => "d3d11_shared",
+                }
+            };
+        }
+    }
+    let copy_call_ms = copy_call_t0.elapsed().as_secs_f64() * 1000.0;
+    Ok(NativeFramePixelCopyOutcome { path, copy_call_ms })
+}
+
+fn finish_native_frame_display(
+    device: &ID3D11Device1,
+    context: &ID3D11DeviceContext,
+    cvd: &Option<VideoCvdPipeline>,
+    display_color_failure: &mut Option<String>,
+    target: &NativeFrameCopyTarget<'_>,
+) {
+    let final_backbuffer = target.final_backbuffer;
+    let backbuffer = target.draw_target();
+    let transform = target.transform;
+    let intermediate = &target.intermediate;
+    if let (Some(transform), Some(_)) = (transform, intermediate.as_ref()) {
+        let started = Instant::now();
+        let result = cvd.as_ref().expect("intermediate has pipeline").draw(
+            device,
+            context,
+            final_backbuffer,
+            transform,
+        );
+        if let Err(error) = result {
+            crate::logger::log(format!("[native-video] display color draw failed: {error}"));
+            *display_color_failure = Some(error);
+            // Both textures have the same dimensions/format. The intermediate
+            // already contains the ordinary final frame, including the canvas.
+            unsafe {
+                context.CopyResource(final_backbuffer, backbuffer);
+            }
+        }
+        crate::perf::event(
+            "video_cvd",
+            "encode",
+            None,
+            0,
+            &[(
+                "cpu_ms",
+                Value::from(started.elapsed().as_secs_f64() * 1000.0),
+            )],
+        );
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
+    use crate::video::anime4k_policy::VideoAnime4kVariant;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT,
+    };
+
+    const SOURCE_WIDTH: u32 = 16;
+    const SOURCE_HEIGHT: u32 = 8;
+
+    fn texture(
+        device: &ID3D11Device1,
+        width: u32,
+        height: u32,
+        bind_flags: u32,
+        staging: bool,
+    ) -> ID3D11Texture2D {
+        let mut texture = None;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: if staging {
+                D3D11_USAGE_STAGING
+            } else {
+                D3D11_USAGE_DEFAULT
+            },
+            BindFlags: if staging { 0 } else { bind_flags },
+            CPUAccessFlags: if staging {
+                D3D11_CPU_ACCESS_READ.0 as u32
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+                .expect("offscreen route texture");
+        }
+        texture.expect("offscreen route texture value")
+    }
+
+    fn clear(
+        device: &ID3D11Device1,
+        context: &ID3D11DeviceContext,
+        target: &ID3D11Texture2D,
+        color: [f32; 4],
+    ) {
+        let mut view = None;
+        unsafe {
+            device
+                .CreateRenderTargetView(target, None, Some(&mut view))
+                .expect("offscreen route RTV");
+            context.ClearRenderTargetView(&view.expect("offscreen route RTV value"), &color);
+        }
+    }
+
+    fn readback(
+        device: &ID3D11Device1,
+        context: &ID3D11DeviceContext,
+        target: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> Vec<[u8; 4]> {
+        let staging = texture(device, width, height, 0, true);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            context.CopyResource(&staging, target);
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("map offscreen route result");
+            let mut pixels = Vec::with_capacity((width * height) as usize);
+            for y in 0..height {
+                let row = std::slice::from_raw_parts(
+                    mapped
+                        .pData
+                        .cast::<u8>()
+                        .add((mapped.RowPitch * y) as usize),
+                    width as usize * 4,
+                );
+                pixels.extend(row.chunks_exact(4).map(|p| [p[2], p[1], p[0], p[3]]));
+            }
+            context.Unmap(&staging, 0);
+            pixels
+        }
+    }
+
+    struct OffscreenCopy {
+        device: ID3D11Device1,
+        context: ID3D11DeviceContext,
+        grade: VideoGradePipeline,
+        panorama: VideoPanoramaPipeline,
+        resample: VideoResamplePipeline,
+        cvd: Option<VideoCvdPipeline>,
+        failure: Option<String>,
+    }
+
+    impl OffscreenCopy {
+        fn new() -> Self {
+            let (device, context) = cvd_pipeline::gpu_tests::device();
+            let grade = VideoGradePipeline::new(&device).expect("offscreen grade pipeline");
+            let panorama =
+                VideoPanoramaPipeline::new(&device).expect("offscreen panorama pipeline");
+            let resample =
+                VideoResamplePipeline::new(&device).expect("offscreen resample pipeline");
+            Self {
+                device,
+                context,
+                grade,
+                panorama,
+                resample,
+                cvd: None,
+                failure: None,
+            }
+        }
+
+        fn prepare(&mut self, request: NativeFrameCopyRequest) {
+            let mut grade = crate::creative_lut::VideoGradeSnapshot::default();
+            if request.grade_active {
+                grade.adjustments.brightness = 0.07;
+                grade.adjustments.saturation = -0.25;
+                grade.adjustments.temperature = 0.11;
+            }
+            self.grade
+                .update_grade(&self.device, &self.context, &grade)
+                .expect("update real grade constants");
+            if request.grade_active
+                && (request.resample_mode.is_some() || request.panorama_pose.is_some())
+            {
+                self.grade
+                    .prepare_intermediate(&self.device, SOURCE_WIDTH, SOURCE_HEIGHT)
+                    .expect("prepare grade intermediate");
+            }
+            if let Some(mode) = request.resample_mode {
+                self.resample
+                    .prepare(
+                        &self.device,
+                        SOURCE_WIDTH,
+                        SOURCE_HEIGHT,
+                        request.target_width,
+                        request.orientation,
+                        mode,
+                    )
+                    .unwrap_or_else(|error| {
+                        let error = match error {
+                            VideoResamplePrepareError::IntermediateCreation(error)
+                            | VideoResamplePrepareError::Anime4kPipelineUnavailable {
+                                error, ..
+                            }
+                            | VideoResamplePrepareError::Anime4kIntermediateCreationFailed {
+                                error,
+                                ..
+                            } => error,
+                        };
+                        panic!("prepare real resample {mode:?}: {error}");
+                    });
+            }
+            if request.panorama_pose.is_some() {
+                self.panorama
+                    .prepare(
+                        &self.device,
+                        SOURCE_WIDTH,
+                        SOURCE_HEIGHT,
+                        request.orientation,
+                    )
+                    .expect("prepare real panorama");
+            }
+        }
+
+        fn draw(
+            &mut self,
+            source: NativeFrameCopySource<'_>,
+            request: NativeFrameCopyRequest,
+            target: &ID3D11Texture2D,
+        ) -> NativeFramePixelCopyOutcome {
+            let target = prepare_native_frame_copy_target(
+                &self.device,
+                &mut self.cvd,
+                &mut self.failure,
+                request,
+                target,
+            );
+            let outcome = copy_native_frame_pixels(
+                &mut NativeFrameCopyPipelines {
+                    device: &self.device,
+                    context: &self.context,
+                    grade: &mut self.grade,
+                    panorama: Some(&self.panorama),
+                    resample: Some(&self.resample),
+                },
+                source,
+                request,
+                &target,
+            )
+            .expect("execute the production frame-copy dispatch");
+            finish_native_frame_display(
+                &self.device,
+                &self.context,
+                &self.cvd,
+                &mut self.failure,
+                &target,
+            );
+            outcome
+        }
+
+        fn assert_display_transform(
+            &mut self,
+            source: NativeFrameCopySource<'_>,
+            request: NativeFrameCopyRequest,
+            suffix: &str,
+        ) {
+            self.prepare(request);
+            self.cvd = None;
+            let baseline_target = texture(
+                &self.device,
+                request.target_width,
+                request.target_height,
+                D3D11_BIND_RENDER_TARGET.0 as u32,
+                false,
+            );
+            let actual_target = texture(
+                &self.device,
+                request.target_width,
+                request.target_height,
+                D3D11_BIND_RENDER_TARGET.0 as u32,
+                false,
+            );
+            clear(
+                &self.device,
+                &self.context,
+                &baseline_target,
+                [0.03, 0.19, 0.91, 0.2],
+            );
+            let baseline_outcome = self.draw(
+                source,
+                NativeFrameCopyRequest {
+                    transform: None,
+                    ..request
+                },
+                &baseline_target,
+            );
+            let prefix = match source {
+                NativeFrameCopySource::CpuBgra(_) => "cpu_upload",
+                NativeFrameCopySource::Texture(_) => "d3d11_shared",
+            };
+            let path = format!("{prefix}{suffix}");
+            assert_eq!(baseline_outcome.path, path);
+            let baseline = readback(
+                &self.device,
+                &self.context,
+                &baseline_target,
+                request.target_width,
+                request.target_height,
+            );
+            assert!(
+                baseline.windows(2).any(|p| p[0][..3] != p[1][..3]),
+                "{path}: use asymmetric multi-color input, not a uniform shader smoke test"
+            );
+
+            for (kind, severity) in [(CvdSimKind::Deutan, 100), (CvdSimKind::Tritan, 60)] {
+                let transform = transform(kind, severity);
+                let expected: Vec<_> = baseline
+                    .iter()
+                    .map(|p| simulate_background_srgb8([p[0], p[1], p[2]], transform))
+                    .collect();
+                assert!(
+                    expected
+                        .iter()
+                        .zip(&baseline)
+                        .any(|(e, b)| (0..3).any(|c| e[c].abs_diff(b[c]) > 8)),
+                    "{path}: CVD must visibly change this fixture"
+                );
+                if self.cvd.is_none() {
+                    self.cvd =
+                        Some(VideoCvdPipeline::new(&self.device).expect("seed CVD pipeline"));
+                }
+                let intermediate = self
+                    .cvd
+                    .as_mut()
+                    .unwrap()
+                    .target(&self.device, request.target_width, request.target_height)
+                    .expect("seed CVD intermediate");
+                // This is deliberately different from the frame. If only V4's
+                // real resample target regresses to final_backbuffer, the common
+                // final pass will read this seed and the pixel assertions fail.
+                let seed = [203, 13, 229];
+                clear(
+                    &self.device,
+                    &self.context,
+                    &intermediate,
+                    [203.0 / 255.0, 13.0 / 255.0, 229.0 / 255.0, 0.0],
+                );
+                let converted_seed = simulate_background_srgb8(seed, transform);
+                assert!(
+                    expected
+                        .iter()
+                        .any(|e| (0..3).any(|c| e[c].abs_diff(converted_seed[c]) > 16)),
+                    "{path}: seed must detect a missed intermediate write"
+                );
+                clear(
+                    &self.device,
+                    &self.context,
+                    &actual_target,
+                    [0.0, 1.0, 0.0, 0.0],
+                );
+                let actual_outcome = self.draw(
+                    source,
+                    NativeFrameCopyRequest {
+                        transform: Some(transform),
+                        ..request
+                    },
+                    &actual_target,
+                );
+                assert_eq!(actual_outcome.path, path);
+                assert!(
+                    self.failure.is_none(),
+                    "{path}: no fallback is allowed in this regression: {:?}",
+                    self.failure
+                );
+                let actual = readback(
+                    &self.device,
+                    &self.context,
+                    &actual_target,
+                    request.target_width,
+                    request.target_height,
+                );
+                for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        actual[3], 255,
+                        "{path} {kind:?}: opaque video ignores alpha at pixel {index}"
+                    );
+                    for channel in 0..3 {
+                        assert!(
+                            actual[channel].abs_diff(expected[channel]) <= 1,
+                            "{path} {kind:?} grade={} pixel {index} channel {channel}: actual={actual:?} expected={expected:?}",
+                            request.grade_active
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_cvd_v1_v5_real_copy_routes_match_cpu_after_grade_resample_and_panorama() {
+        let mut copy = OffscreenCopy::new();
+        let palette = [[240, 17, 83], [32, 210, 71], [14, 52, 230], [201, 143, 23]];
+        let mut rgba = Vec::new();
+        for y in 0..SOURCE_HEIGHT {
+            for x in 0..SOURCE_WIDTH {
+                let color = palette[((x / 3 + 2 * (y / 2)) % 4) as usize];
+                rgba.extend([
+                    color[0],
+                    color[1],
+                    color[2],
+                    [255, 128, 0, 1][((x + y) % 4) as usize],
+                ]);
+            }
+        }
+        let mut bgra = Vec::new();
+        copy_cpu_rgba_to_swapchain_bgra(&rgba, &mut bgra, SOURCE_WIDTH, SOURCE_HEIGHT)
+            .expect("real CPU producer conversion");
+        let source_texture = texture(
+            &copy.device,
+            SOURCE_WIDTH,
+            SOURCE_HEIGHT,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            false,
+        );
+        unsafe {
+            copy.context.UpdateSubresource(
+                &source_texture,
+                0,
+                None,
+                bgra.as_ptr().cast(),
+                SOURCE_WIDTH * 4,
+                0,
+            );
+        }
+        let base = NativeFrameCopyRequest {
+            source_width: SOURCE_WIDTH,
+            source_height: SOURCE_HEIGHT,
+            target_width: SOURCE_WIDTH,
+            target_height: SOURCE_HEIGHT,
+            orientation: VideoOrientation::IDENTITY,
+            grade_active: false,
+            panorama_pose: None,
+            resample_mode: None,
+            source_rect: VideoZoomSourceRect {
+                origin: [0.0, 0.0],
+                extent: [SOURCE_WIDTH as f32, SOURCE_HEIGHT as f32],
+            },
+            outside_color: native_video_canvas_clear_color([29, 117, 193]),
+            transform: None,
+        };
+        for source in [
+            NativeFrameCopySource::CpuBgra(&bgra),
+            NativeFrameCopySource::Texture(&source_texture),
+        ] {
+            copy.assert_display_transform(source, base, ""); // V1 and V2.
+            copy.assert_display_transform(
+                source,
+                NativeFrameCopyRequest {
+                    grade_active: true,
+                    ..base
+                },
+                "_grade",
+            ); // V3.
+            for (mode, suffix) in [
+                (VideoResampleMode::Nearest, "resample_nearest"),
+                (
+                    VideoResampleMode::Lanczos3 {
+                        smoothing_percent: 30,
+                    },
+                    "resample_lanczos3",
+                ),
+                (VideoResampleMode::Nis, "resample_nis"),
+                (
+                    VideoResampleMode::Anime4k {
+                        variant: VideoAnime4kVariant::VeryLarge,
+                    },
+                    "resample_anime4k",
+                ),
+            ] {
+                for grade_active in [false, true] {
+                    let suffix = format!("_{}{suffix}", if grade_active { "grade_" } else { "" });
+                    let request = NativeFrameCopyRequest {
+                        target_width: 32,
+                        target_height: 16,
+                        resample_mode: Some(mode),
+                        grade_active,
+                        ..base
+                    };
+                    copy.assert_display_transform(source, request, &suffix); // V4: actual resample final target.
+                    // V4 zoom adds colored margins. They pass through CVD once,
+                    // together with the frame, rather than using V8's converted color.
+                    copy.assert_display_transform(
+                        source,
+                        NativeFrameCopyRequest {
+                            source_rect: VideoZoomSourceRect {
+                                origin: [-2.0, -1.0],
+                                extent: [20.0, 10.0],
+                            },
+                            ..request
+                        },
+                        &suffix,
+                    );
+                }
+            }
+            for grade_active in [false, true] {
+                let suffix = if grade_active {
+                    "_grade_panorama"
+                } else {
+                    "_panorama"
+                };
+                copy.assert_display_transform(
+                    source,
+                    NativeFrameCopyRequest {
+                        target_width: 31,
+                        target_height: 19,
+                        grade_active,
+                        panorama_pose: Some((
+                            PanoPose::new(
+                                0.37,
+                                -0.16,
+                                1.2,
+                                crate::panorama::PanoProjection::Perspective,
+                            ),
+                            PanoUvTransform::IDENTITY,
+                        )),
+                        ..base
+                    },
+                    suffix,
+                ); // V5.
+            }
+        }
+    }
 }
 
 /// `copy_frame_into_backbuffer` の戻り値。GPU / CPU いずれの経路でフレームを
@@ -5817,6 +6727,9 @@ impl NativeRenderCore {
                 cpu_upload_scratch: Vec::new(),
                 video_grade: crate::creative_lut::VideoGradeSnapshot::default(),
                 grade_pipeline,
+                display_color_transform: None,
+                cvd_pipeline: None,
+                display_color_failure: None,
                 panorama_pipeline,
                 panorama_pipeline_error,
                 panorama_pose: None,
@@ -5854,6 +6767,7 @@ impl NativeRenderCore {
                 factory,
                 retired_video_surfaces: VecDeque::new(),
             };
+            this.set_display_color_transform(config.display_color_transform)?;
             this.recreate_backbuffer(true)?;
             this.sync_overlay_video_scale_state();
             this.wait_for_initial_composition_ready();
@@ -7635,6 +8549,7 @@ impl NativeRenderCore {
             copy_call_ms: 0.0,
             copy_fence_value: 0,
         };
+        let transform = self.display_color_transform.as_ref().map(|s| s.transform);
         let grade_active = !self.video_grade.adjustments.is_identity();
         let panorama_pose = if surface_content == VideoSurfaceContent::PanoramaResolved {
             Some(
@@ -7660,10 +8575,33 @@ impl NativeRenderCore {
             self.resample_mode(source_rect, target_width, target_height)
                 .expect("display-resolution surface always has a resample owner")
         });
+        let copy_request = NativeFrameCopyRequest {
+            source_width: frame.width,
+            source_height: frame.height,
+            target_width,
+            target_height,
+            orientation: frame.orientation,
+            grade_active,
+            panorama_pose,
+            resample_mode,
+            source_rect,
+            outside_color,
+            transform,
+        };
+        let copy_target = prepare_native_frame_copy_target(
+            &self.d3d_device1,
+            &mut self.cvd_pipeline,
+            &mut self.display_color_failure,
+            copy_request,
+            backbuffer,
+        );
         match &frame.data {
             VideoFrameData::Cpu(bytes) => {
-                let probe_this_frame =
-                    !grade_active && !panorama_active && !resample_active && self.pixel_probe_due();
+                let probe_this_frame = transform.is_none()
+                    && !grade_active
+                    && !panorama_active
+                    && !resample_active
+                    && self.pixel_probe_due();
                 let src_probe = if probe_this_frame {
                     Some(sample_cpu_rgba_pixel(
                         bytes,
@@ -7680,156 +8618,34 @@ impl NativeRenderCore {
                     frame.width,
                     frame.height,
                 )?;
-                unsafe {
-                    let copy_call_t0 = Instant::now();
-                    if let Some((pose, uv)) = panorama_pose {
-                        let source = self.grade_pipeline.upload_cpu_source(
-                            &self.d3d_device1,
-                            &self.d3d_context,
-                            &self.cpu_upload_scratch,
-                            frame.width,
-                            frame.height,
-                        )?;
-                        let source = if grade_active {
-                            self.grade_pipeline.draw_to_intermediate(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                frame.width,
-                                frame.height,
-                            )?
-                        } else {
-                            source
-                        };
-                        self.panorama_pipeline
-                            .as_ref()
-                            .ok_or_else(|| "video panorama pipeline is missing".to_string())?
-                            .draw(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                backbuffer,
-                                frame.width,
-                                frame.height,
-                                target_width,
-                                target_height,
-                                frame.orientation,
-                                pose,
-                                uv,
-                            )?;
-                    } else if resample_active {
-                        let source = self.grade_pipeline.upload_cpu_source(
-                            &self.d3d_device1,
-                            &self.d3d_context,
-                            &self.cpu_upload_scratch,
-                            frame.width,
-                            frame.height,
-                        )?;
-                        let source = if grade_active {
-                            self.grade_pipeline.draw_to_intermediate(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                frame.width,
-                                frame.height,
-                            )?
-                        } else {
-                            source
-                        };
-                        self.resample_pipeline
-                            .as_ref()
-                            .ok_or_else(|| "video resample pipeline is missing".to_string())?
-                            .draw(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                backbuffer,
-                                frame.width,
-                                frame.height,
-                                target_width,
-                                target_height,
-                                frame.orientation,
-                                source_rect,
-                                outside_color,
-                                resample_mode.expect("display resample mode"),
-                            )?;
-                    } else if grade_active {
-                        let source = self.grade_pipeline.upload_cpu_source(
-                            &self.d3d_device1,
-                            &self.d3d_context,
-                            &self.cpu_upload_scratch,
-                            frame.width,
-                            frame.height,
-                        )?;
-                        self.grade_pipeline.draw(
-                            &self.d3d_device1,
-                            &self.d3d_context,
-                            &source,
-                            backbuffer,
-                            frame.width,
-                            frame.height,
-                        )?;
-                    } else {
-                        self.d3d_context.UpdateSubresource(
-                            backbuffer,
-                            0,
-                            None,
-                            self.cpu_upload_scratch.as_ptr().cast(),
-                            frame.width.saturating_mul(4),
-                            0,
-                        );
-                    }
-                    metrics.copy_call_ms = copy_call_t0.elapsed().as_secs_f64() * 1000.0;
-                    if probe_this_frame {
-                        let backbuffer_probe =
-                            self.sample_texture_pixel(backbuffer, "backbuffer")?;
-                        self.log_pixel_probe(
-                            "cpu_upload",
-                            0,
-                            0,
-                            0.0,
-                            src_probe,
-                            Some(backbuffer_probe),
-                        );
-                        if self.pixel_probe_strict {
-                            compare_pixel_probe(
-                                "cpu_upload",
-                                src_probe.unwrap(),
-                                backbuffer_probe,
-                            )?;
-                        }
+                let copy = copy_native_frame_pixels(
+                    &mut NativeFrameCopyPipelines {
+                        device: &self.d3d_device1,
+                        context: &self.d3d_context,
+                        grade: &mut self.grade_pipeline,
+                        panorama: self.panorama_pipeline.as_ref(),
+                        resample: self.resample_pipeline.as_ref(),
+                    },
+                    NativeFrameCopySource::CpuBgra(&self.cpu_upload_scratch),
+                    copy_request,
+                    &copy_target,
+                )?;
+                metrics.copy_call_ms = copy.copy_call_ms;
+                metrics.path = copy.path;
+                if probe_this_frame {
+                    let backbuffer_probe = self.sample_texture_pixel(backbuffer, "backbuffer")?;
+                    self.log_pixel_probe(
+                        "cpu_upload",
+                        0,
+                        0,
+                        0.0,
+                        src_probe,
+                        Some(backbuffer_probe),
+                    );
+                    if self.pixel_probe_strict {
+                        compare_pixel_probe("cpu_upload", src_probe.unwrap(), backbuffer_probe)?;
                     }
                 }
-                metrics.path = if panorama_active {
-                    if grade_active {
-                        "cpu_upload_grade_panorama"
-                    } else {
-                        "cpu_upload_panorama"
-                    }
-                } else {
-                    match (resample_mode, grade_active) {
-                        (Some(VideoResampleMode::Lanczos3 { .. }), true) => {
-                            "cpu_upload_grade_resample_lanczos3"
-                        }
-                        (Some(VideoResampleMode::Lanczos3 { .. }), false) => {
-                            "cpu_upload_resample_lanczos3"
-                        }
-                        (Some(VideoResampleMode::Nis), true) => "cpu_upload_grade_resample_nis",
-                        (Some(VideoResampleMode::Nis), false) => "cpu_upload_resample_nis",
-                        (Some(VideoResampleMode::Nearest), true) => {
-                            "cpu_upload_grade_resample_nearest"
-                        }
-                        (Some(VideoResampleMode::Nearest), false) => "cpu_upload_resample_nearest",
-                        (Some(VideoResampleMode::Anime4k { .. }), true) => {
-                            "cpu_upload_grade_resample_anime4k"
-                        }
-                        (Some(VideoResampleMode::Anime4k { .. }), false) => {
-                            "cpu_upload_resample_anime4k"
-                        }
-                        (None, true) => "cpu_upload_grade",
-                        (None, false) => "cpu_upload",
-                    }
-                };
             }
             VideoFrameData::Gpu(gpu_frame) => {
                 if gpu_frame.ten_bit {
@@ -7841,8 +8657,11 @@ impl NativeRenderCore {
                 metrics.shared_handle = gpu_frame.shared_handle.0 as usize as u64;
                 metrics.shared_texture_gen = gpu_frame.shared_texture_gen;
                 metrics.fence_value = gpu_frame.fence_value;
-                let probe_this_frame =
-                    !grade_active && !panorama_active && !resample_active && self.pixel_probe_due();
+                let probe_this_frame = transform.is_none()
+                    && !grade_active
+                    && !panorama_active
+                    && !resample_active
+                    && self.pixel_probe_due();
                 let fence = self.open_fence(gpu_frame.fence_gen, gpu_frame.fence_shared_handle)?;
                 let fence_t0 = Instant::now();
                 {
@@ -7876,158 +8695,46 @@ impl NativeRenderCore {
                 } else {
                     None
                 };
-                unsafe {
-                    let copy_call_t0 = Instant::now();
-                    if let Some((pose, uv)) = panorama_pose {
-                        let source = if grade_active {
-                            self.grade_pipeline.draw_to_intermediate(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &src,
-                                frame.width,
-                                frame.height,
-                            )?
-                        } else {
-                            src.clone()
-                        };
-                        self.panorama_pipeline
-                            .as_ref()
-                            .ok_or_else(|| "video panorama pipeline is missing".to_string())?
-                            .draw(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                backbuffer,
-                                frame.width,
-                                frame.height,
-                                target_width,
-                                target_height,
-                                frame.orientation,
-                                pose,
-                                uv,
-                            )?;
-                    } else if resample_active {
-                        let source = if grade_active {
-                            self.grade_pipeline.draw_to_intermediate(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &src,
-                                frame.width,
-                                frame.height,
-                            )?
-                        } else {
-                            src.clone()
-                        };
-                        self.resample_pipeline
-                            .as_ref()
-                            .ok_or_else(|| "video resample pipeline is missing".to_string())?
-                            .draw(
-                                &self.d3d_device1,
-                                &self.d3d_context,
-                                &source,
-                                backbuffer,
-                                frame.width,
-                                frame.height,
-                                target_width,
-                                target_height,
-                                frame.orientation,
-                                source_rect,
-                                outside_color,
-                                resample_mode.expect("display resample mode"),
-                            )?;
-                    } else if grade_active {
-                        self.grade_pipeline.draw(
-                            &self.d3d_device1,
-                            &self.d3d_context,
-                            &src,
-                            backbuffer,
-                            frame.width,
-                            frame.height,
-                        )?;
-                    } else {
-                        let dst_res: ID3D11Resource = backbuffer
-                            .cast()
-                            .map_err(|e| format!("cast backbuffer resource: {e:?}"))?;
-                        let src_res: ID3D11Resource = src
-                            .cast()
-                            .map_err(|e| format!("cast source resource: {e:?}"))?;
-                        let copy_box = D3D11_BOX {
-                            left: 0,
-                            top: 0,
-                            front: 0,
-                            right: gpu_frame.width,
-                            bottom: gpu_frame.height,
-                            back: 1,
-                        };
-                        self.d3d_context.CopySubresourceRegion(
-                            &dst_res,
-                            0,
-                            0,
-                            0,
-                            0,
-                            &src_res,
-                            0,
-                            Some(&copy_box),
-                        );
-                    }
-                    metrics.copy_call_ms = copy_call_t0.elapsed().as_secs_f64() * 1000.0;
-                    if probe_this_frame {
-                        let backbuffer_probe =
-                            self.sample_texture_pixel(backbuffer, "backbuffer")?;
-                        self.log_pixel_probe(
-                            "d3d11_shared",
-                            gpu_frame.fence_gen,
-                            gpu_frame.fence_value,
-                            metrics.fence_wait_ms,
-                            src_probe,
-                            Some(backbuffer_probe),
-                        );
-                        if self.pixel_probe_strict {
-                            compare_pixel_probe(
-                                "d3d11_shared",
-                                src_probe.unwrap(),
-                                backbuffer_probe,
-                            )?;
-                        }
+                let copy = copy_native_frame_pixels(
+                    &mut NativeFrameCopyPipelines {
+                        device: &self.d3d_device1,
+                        context: &self.d3d_context,
+                        grade: &mut self.grade_pipeline,
+                        panorama: self.panorama_pipeline.as_ref(),
+                        resample: self.resample_pipeline.as_ref(),
+                    },
+                    NativeFrameCopySource::Texture(&src),
+                    copy_request,
+                    &copy_target,
+                )?;
+                metrics.copy_call_ms = copy.copy_call_ms;
+                metrics.path = copy.path;
+                if probe_this_frame {
+                    let backbuffer_probe = self.sample_texture_pixel(backbuffer, "backbuffer")?;
+                    self.log_pixel_probe(
+                        "d3d11_shared",
+                        gpu_frame.fence_gen,
+                        gpu_frame.fence_value,
+                        metrics.fence_wait_ms,
+                        src_probe,
+                        Some(backbuffer_probe),
+                    );
+                    if self.pixel_probe_strict {
+                        compare_pixel_probe("d3d11_shared", src_probe.unwrap(), backbuffer_probe)?;
                     }
                 }
-                metrics.path = if panorama_active {
-                    if grade_active {
-                        "d3d11_shared_grade_panorama"
-                    } else {
-                        "d3d11_shared_panorama"
-                    }
-                } else {
-                    match (resample_mode, grade_active) {
-                        (Some(VideoResampleMode::Lanczos3 { .. }), true) => {
-                            "d3d11_shared_grade_resample_lanczos3"
-                        }
-                        (Some(VideoResampleMode::Lanczos3 { .. }), false) => {
-                            "d3d11_shared_resample_lanczos3"
-                        }
-                        (Some(VideoResampleMode::Nis), true) => "d3d11_shared_grade_resample_nis",
-                        (Some(VideoResampleMode::Nis), false) => "d3d11_shared_resample_nis",
-                        (Some(VideoResampleMode::Nearest), true) => {
-                            "d3d11_shared_grade_resample_nearest"
-                        }
-                        (Some(VideoResampleMode::Nearest), false) => {
-                            "d3d11_shared_resample_nearest"
-                        }
-                        (Some(VideoResampleMode::Anime4k { .. }), true) => {
-                            "d3d11_shared_grade_resample_anime4k"
-                        }
-                        (Some(VideoResampleMode::Anime4k { .. }), false) => {
-                            "d3d11_shared_resample_anime4k"
-                        }
-                        (None, true) => "d3d11_shared_grade",
-                        (None, false) => "d3d11_shared",
-                    }
-                };
                 if let Some(guard) = keyed_mutex_guard {
                     guard.release_to_reader()?;
                 }
             }
         }
+        finish_native_frame_display(
+            &self.d3d_device1,
+            &self.d3d_context,
+            &self.cvd_pipeline,
+            &mut self.display_color_failure,
+            &copy_target,
+        );
         // フレームコピー (UpdateSubresource / CopySubresourceRegion) を GPU タイムライン上で
         // 待ち合わせるための fence signal。`run_native_video_output` 側の `present_retire` が
         // `copy_fence_completed_value()` でこの値の到達を見て、コピーが GPU 上で完了した
@@ -8465,8 +9172,56 @@ impl NativeRenderCore {
         }
     }
 
+    pub(crate) fn take_display_color_failure(&mut self) -> Option<String> {
+        let error = self.display_color_failure.take().or_else(|| {
+            self.egui_overlay
+                .as_mut()
+                .and_then(|overlay| overlay.gpu.display_color_failure.take())
+        })?;
+        // A failed pass is not retried while waiting for App to turn the global
+        // setting off. No video scale preparation is touched by this transition.
+        if let Err(background_error) = self.set_display_color_transform(None) {
+            crate::logger::log(format!(
+                "[native-video] display color disable: {background_error}"
+            ));
+        }
+        Some(error)
+    }
+
+    pub fn set_display_color_transform(
+        &mut self,
+        snapshot: Option<crate::video::NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        if self.display_color_transform == snapshot {
+            return Ok(());
+        }
+        let transform = snapshot.as_ref().map(|s| s.transform);
+        self.display_color_transform = snapshot.clone();
+        if transform.is_none() {
+            if self.cvd_pipeline.take().is_some() {
+                log_native_cvd_intermediate("intermediate_release", 0, 0, 0);
+            }
+        }
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.set_display_color_transform(snapshot);
+            if transform.is_none() {
+                if overlay.gpu.display_color_pass.take().is_some() {
+                    log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
+                }
+            }
+        }
+        let color = self.canvas_background.color;
+        self.canvas_background
+            .set_color(&self.d3d_context, color, transform)?;
+        Ok(())
+    }
+
     pub fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
-        self.canvas_background.set_color(&self.d3d_context, color)
+        self.canvas_background.set_color(
+            &self.d3d_context,
+            color,
+            self.display_color_transform.as_ref().map(|s| s.transform),
+        )
     }
 
     pub fn set_video_grade(
@@ -9306,6 +10061,233 @@ impl NativeRenderCore {
     }
 }
 
+fn log_native_cvd_intermediate(kind: &str, width: u32, height: u32, count: u32) {
+    crate::perf::event(
+        "video_cvd",
+        kind,
+        None,
+        0,
+        &[
+            ("width", Value::from(width)),
+            ("height", Value::from(height)),
+            ("count", Value::from(count)),
+            (
+                "bytes",
+                Value::from(u64::from(width) * u64::from(height) * 4 * u64::from(count)),
+            ),
+        ],
+    );
+}
+
+// Store the original source before comparing output colors: the transform may
+// map distinct colors to the same bytes, but a later OFF/resize needs the latest.
+fn update_native_canvas_color(
+    source: &mut [u8; 3],
+    current_transform: &mut Option<egui_wgpu::DisplayColorTransform>,
+    color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+) -> (bool, Option<[u8; 3]>) {
+    let old_displayed = native_display_canvas_color(*source, *current_transform);
+    let displayed = native_display_canvas_color(color, transform);
+    let changed = *source != color || *current_transform != transform;
+    *source = color;
+    *current_transform = transform;
+    (changed, (old_displayed != displayed).then_some(displayed))
+}
+
+fn native_display_canvas_color(
+    color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+) -> [u8; 3] {
+    transform.map_or(color, |t| {
+        crate::cvd_sim::simulate_background_srgb8(color, t)
+    })
+}
+
+#[cfg(test)]
+mod cvd_tests {
+    use super::*;
+    use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
+
+    fn snapshot() -> crate::video::NativeDisplayColorSnapshot {
+        crate::video::NativeDisplayColorSnapshot {
+            transform: transform(CvdSimKind::Deutan, 100),
+            label: crate::cvd_sim::label(CvdSimKind::Deutan, 100),
+        }
+    }
+
+    #[test]
+    fn native_cvd_canvas_retains_latest_source_even_when_output_colors_collide() {
+        // A black transform is intentionally non-injective, like clipping in
+        // real CVD matrices. OFF must restore the latest original source.
+        let black = egui_wgpu::DisplayColorTransform {
+            m1: [[0.0; 3]; 3],
+            m2: [[0.0; 3]; 3],
+            n: [0.0; 3],
+        };
+        let mut source = [31, 72, 211];
+        let mut current = None;
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [31, 72, 211], Some(black)),
+            (true, Some([0; 3]))
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], Some(black)),
+            (true, None)
+        );
+        assert_eq!(source, [219, 54, 17]);
+        assert_eq!(
+            native_display_canvas_color(source, current),
+            [0; 3],
+            "resize/recreation uses the stored transform"
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], None),
+            (true, Some([219, 54, 17]))
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], None),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn native_cvd_canvas_transform_changes_repaint_same_source_and_never_double_transform() {
+        let original = [215, 54, 123];
+        let mut source = original;
+        let mut current = None;
+        let first = transform(CvdSimKind::Protan, 100);
+        let second = transform(CvdSimKind::Tritan, 50);
+        for t in [Some(first), Some(second), None, Some(first)] {
+            let (changed, paint) =
+                update_native_canvas_color(&mut source, &mut current, original, t);
+            assert!(changed);
+            let expected = t.map_or(original, |t| simulate_background_srgb8(original, t));
+            assert_eq!(paint, Some(expected));
+            assert_eq!(
+                source, original,
+                "zoom outside_color must keep the untransformed value"
+            );
+            assert_eq!(native_display_canvas_color(source, current), expected);
+        }
+    }
+
+    fn overlay() -> NativeEguiOverlayState {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        configure_overlay_style(&ctx, crate::settings::TextContrast::default());
+        let mut overlay = NativeEguiOverlayState::new(
+            ctx,
+            1280,
+            720,
+            1.0,
+            1.0,
+            NativeWindowObservation::default(),
+            None,
+            17,
+        );
+        overlay.first_frame_presented = true;
+        overlay
+    }
+
+    fn contains_label(shape: &egui::Shape, label: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text() == label,
+            egui::Shape::Vec(children) => children.iter().any(|shape| contains_label(shape, label)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn native_cvd_overlay_snapshot_marks_dirty_and_indicator_survives_hidden_hud_and_tiles() {
+        let mut overlay = overlay();
+        assert!(
+            overlay.display_color_transform.is_none(),
+            "a new overlay starts with no local transform"
+        );
+        overlay.dirty = false;
+        let snapshot = snapshot();
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        assert!(overlay.dirty);
+        overlay.dirty = false;
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        assert!(!overlay.dirty);
+        assert!(!overlay.hud_visible());
+        assert!(!overlay.top_bar_visible());
+        for tiles in [false, true] {
+            if tiles {
+                overlay.set_tile_overlay(Some(NativeOverlayTileOverlay::preparing()));
+            }
+            // Allow passive Area sizing/position passes to settle before examining paint.
+            for _ in 0..3 {
+                let output = overlay
+                    .render_logical_once(false, true)
+                    .expect("settle native CVD draw");
+                crate::egui_output::discard_headless_output(output.full_output);
+            }
+            let output = overlay
+                .render_logical_once(false, true)
+                .expect("headless native CVD draw");
+            assert!(output.overlay_visible);
+            assert!(
+                output
+                    .full_output
+                    .shapes
+                    .iter()
+                    .any(|shape| contains_label(&shape.shape, &snapshot.label))
+            );
+            assert!(
+                output.commands.is_empty(),
+                "the passive indicator emits no input commands"
+            );
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+        overlay.set_tile_overlay(None);
+        overlay.set_display_color_transform(None);
+        assert!(overlay.dirty);
+        let output = overlay.render_logical_once(false, true).expect("OFF draw");
+        assert!(
+            !output
+                .full_output
+                .shapes
+                .iter()
+                .any(|shape| contains_label(&shape.shape, &snapshot.label))
+        );
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+
+    #[test]
+    fn native_cvd_is_absent_from_scale_preparation_and_releases_display_resources() {
+        // Structural guards cover real-HWND-only code without starting a viewer.
+        let source = include_str!("render_core.rs");
+        for name in ["VideoScalePreparationSignature", "DisplaySurfaceRequestKey"] {
+            let declaration = format!("\nstruct {name} {{");
+            let fields = source
+                .split_once(declaration.as_str())
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            assert!(!fields.contains("cvd"));
+            assert!(!fields.contains("display_color"));
+        }
+        let setter = source
+            .split_once("\n    pub fn set_display_color_transform(")
+            .unwrap()
+            .1
+            .split_once("\n    pub fn set_video_canvas_color(")
+            .unwrap()
+            .0;
+        assert!(!setter.contains("discard_prepared"));
+        assert!(setter.contains("self.cvd_pipeline.take()"));
+        assert!(setter.contains("overlay.gpu.display_color_pass.take()"));
+        assert!(
+            source.contains("this.set_display_color_transform(config.display_color_transform)?")
+        );
+    }
+}
+
 impl NativeVideoCanvasBackground {
     fn new(
         factory: &IDXGIFactory2,
@@ -9381,6 +10363,7 @@ impl NativeVideoCanvasBackground {
             width,
             height,
             color,
+            transform: None,
         };
         this.recreate_backbuffer(d3d_device1, d3d_context)?;
         log_event(
@@ -9450,17 +10433,20 @@ impl NativeVideoCanvasBackground {
         &mut self,
         d3d_context: &ID3D11DeviceContext,
         color: [u8; 3],
+        transform: Option<egui_wgpu::DisplayColorTransform>,
     ) -> Result<bool, String> {
-        if self.color == color {
-            return Ok(false);
-        }
+        let (source_changed, displayed) =
+            update_native_canvas_color(&mut self.color, &mut self.transform, color, transform);
+        let Some(displayed) = displayed else {
+            return Ok(source_changed);
+        };
         let render_target = self
             .render_target
             .as_ref()
             .ok_or_else(|| "background render target is unavailable".to_string())?;
         unsafe {
             d3d_context
-                .ClearRenderTargetView(render_target, &native_video_canvas_clear_color(color));
+                .ClearRenderTargetView(render_target, &native_video_canvas_clear_color(displayed));
             native_gpu_operation(&self.diagnostics, "Present", "background_color", || {
                 self.swap_chain
                     .Present(1, Default::default())
@@ -9499,7 +10485,10 @@ impl NativeVideoCanvasBackground {
         unsafe {
             d3d_context.ClearRenderTargetView(
                 &render_target,
-                &native_video_canvas_clear_color(self.color),
+                &native_video_canvas_clear_color(native_display_canvas_color(
+                    self.color,
+                    self.transform,
+                )),
             );
             native_gpu_operation(&self.diagnostics, "Present", "background_recreate", || {
                 self.swap_chain
@@ -9537,6 +10526,16 @@ fn native_panorama_projection_popup_hud_rect(
 }
 
 impl NativeEguiOverlayState {
+    fn set_display_color_transform(
+        &mut self,
+        snapshot: Option<crate::video::NativeDisplayColorSnapshot>,
+    ) {
+        if self.display_color_transform != snapshot {
+            self.display_color_transform = snapshot;
+            self.dirty = true;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         egui_ctx: egui::Context,
@@ -9577,6 +10576,7 @@ impl NativeEguiOverlayState {
             event_count: 0,
             render_count: 0,
             dirty: true,
+            display_color_transform: None,
             next_repaint_deadline: None,
             wants_pointer_input: false,
             wants_keyboard_input: false,
@@ -9862,6 +10862,8 @@ impl NativeEguiOverlay {
                 present_mode,
                 alpha_mode,
                 renderer,
+                display_color_pass: None,
+                display_color_failure: None,
                 _dcomp_target_lease: dcomp_target,
                 health,
                 visual_attached: false,
@@ -13084,7 +14086,9 @@ impl NativeEguiOverlayState {
         // Codex 2周目 P1: normalize_scanning も overlay_visible / cursor_blocking_overlay_visible
         // に含める。さもないと HUD/Toast 等が出ていない状態で `if !overlay_visible { return; }`
         // 早期 return に入って progress UI まで到達しない。
-        let overlay_visible = navigation_preview_visible
+        let display_color_snapshot = self.display_color_transform.clone();
+        let overlay_visible = display_color_snapshot.is_some()
+            || navigation_preview_visible
             || tile_overlay_visible
             || seek_strip_visible
             || bottom_hud_visible
@@ -13270,6 +14274,10 @@ impl NativeEguiOverlayState {
         let mut seek_strip_preview_hover = NativeSeekStripPreviewHover::Outside;
         let egui_run_t0 = Instant::now();
         let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
+            if let Some(snapshot) = &display_color_snapshot {
+                crate::cvd_sim::paint_indicator_label(root_ui.ctx(), &snapshot.label);
+            }
+
             let ctx = root_ui.ctx();
             draw_facts = NativeOverlayDrawFacts::default();
             if !overlay_visible {
@@ -14641,6 +15649,7 @@ impl NativeEguiOverlay {
         // `gate_wait_ms` below reports whether the overlap is ever actually observed.
         let texture_set_count = full_output.textures_delta.set.len();
         let window_epoch = state.window_epoch;
+        let display_color_transform = state.display_color_transform.as_ref().map(|s| s.transform);
         let (
             NativeOverlayGpuTimings {
                 gate_wait_ms,
@@ -14661,6 +15670,7 @@ impl NativeEguiOverlay {
                     &paint_jobs,
                     &screen_descriptor,
                     window_epoch,
+                    display_color_transform,
                 )?;
                 Ok((timings, full_output.textures_delta))
             },
@@ -15168,6 +16178,7 @@ impl NativeEguiOverlayGpu {
         paint_jobs: &[egui::ClippedPrimitive],
         screen_descriptor: &egui_wgpu::ScreenDescriptor,
         window_epoch: u64,
+        display_color_transform: Option<egui_wgpu::DisplayColorTransform>,
     ) -> Result<NativeOverlayGpuTimings, String> {
         let gpu_span_t0 = Instant::now();
         let gate_wait_t0 = Instant::now();
@@ -15227,6 +16238,46 @@ impl NativeEguiOverlayGpu {
             let view = surface_texture
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
+            let color_size = surface_texture.texture.size();
+            if display_color_transform.is_none() && self.display_color_pass.take().is_some() {
+                log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
+            }
+            if display_color_transform.is_some() {
+                let previous_size = self
+                    .display_color_pass
+                    .as_ref()
+                    .map(|pass| pass.texture().size());
+                let result = if let Some(pass) = self.display_color_pass.as_mut() {
+                    pass.update(self.gpu_epoch.device(), color_size)
+                } else {
+                    egui_wgpu::DisplayColorPass::new(
+                        self.gpu_epoch.device(),
+                        color_size,
+                        self.format,
+                    )
+                    .map(|pass| self.display_color_pass = Some(pass))
+                };
+                if let Err(error) = result {
+                    if self.display_color_pass.take().is_some() {
+                        log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
+                    }
+                    crate::logger::log(format!(
+                        "[native-video] overlay display color pass failed: {error}"
+                    ));
+                    self.display_color_failure = Some(error);
+                } else if previous_size != Some(color_size) {
+                    log_native_cvd_intermediate(
+                        "overlay_intermediate",
+                        color_size.width,
+                        color_size.height,
+                        1,
+                    );
+                }
+            }
+            let intermediate_view = self.display_color_pass.as_ref().map(|pass| {
+                pass.texture()
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            });
             let buffer_update_encode_t0 = Instant::now();
             let mut encoder =
                 self.gpu_epoch
@@ -15245,7 +16296,7 @@ impl NativeEguiOverlayGpu {
                 let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mIV native egui overlay render"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
+                        view: intermediate_view.as_ref().unwrap_or(&view),
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -15262,6 +16313,22 @@ impl NativeEguiOverlayGpu {
                     &mut render_pass.forget_lifetime(),
                     &paint_jobs,
                     &screen_descriptor,
+                );
+            }
+            if let (Some(pass), Some(transform)) =
+                (&self.display_color_pass, display_color_transform)
+            {
+                let started = Instant::now();
+                pass.render(self.gpu_epoch.queue(), &mut encoder, &view, transform);
+                crate::perf::event(
+                    "video_cvd",
+                    "overlay_encode",
+                    None,
+                    0,
+                    &[(
+                        "cpu_ms",
+                        Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                    )],
                 );
             }
             let mut submissions = user_cmds;

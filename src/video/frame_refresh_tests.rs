@@ -1,0 +1,618 @@
+use super::*;
+
+#[derive(Default)]
+struct FakePresenter {
+    fence: u64,
+    completed: Option<u64>,
+    presents: Vec<(f64, u64)>,
+    display_color_updates: Vec<Option<NativeDisplayColorSnapshot>>,
+    presented_display_colors: Vec<Option<NativeDisplayColorSnapshot>>,
+    resize_due: bool,
+    fail_present: bool,
+    canvas: [u8; 3],
+    prepared: Option<VideoScaleRequestIdentity>,
+    prepared_presents: usize,
+}
+
+impl FakePresenter {
+    fn outcome(
+        &mut self,
+        frame: &VideoFrame,
+    ) -> Result<native_presenter::NativePresentOutcome, String> {
+        if self.fail_present {
+            return Err("injected present failure".to_string());
+        }
+        self.fence += 1;
+        self.presents.push((frame.pts_secs, self.fence));
+        self.presented_display_colors
+            .push(self.display_color_updates.last().cloned().flatten());
+        Ok(native_presenter::NativePresentOutcome {
+            path: "fake",
+            shared_handle: 0,
+            shared_cache_hit: false,
+            shared_texture_gen: 0,
+            fence_value: 0,
+            copy_fence_value: self.fence,
+            surface_width: 0,
+            surface_height: 0,
+            geometry_changed: false,
+            surface_swapped: false,
+            commit_sync_ms: 0.0,
+            wait_ms: 0.0,
+            wait_timed_out: false,
+            fence_wait_ms: 0.0,
+            open_shared_ms: 0.0,
+            keyed_mutex_ms: 0.0,
+            keyed_mutex_cast_ms: 0.0,
+            keyed_mutex_acquire_ms: 0.0,
+            copy_call_ms: 0.0,
+            copy_ms: 0.0,
+            present_waitable_ms: 0.0,
+            present_call_ms: 0.0,
+            present_ms: 0.0,
+        })
+    }
+}
+
+impl NativeDisplayColorCommandPresenter for FakePresenter {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        self.display_color_updates.push(snapshot);
+        Ok(())
+    }
+
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String> {
+        NativeFrameRefreshPresenter::present(self, frame, sync_interval)
+            .map(|outcome| outcome.copy_fence_value)
+    }
+
+    fn display_color_completed_copy_fence(&self) -> Option<u64> {
+        NativeFrameRefreshPresenter::copy_fence_completed_value(self)
+    }
+}
+
+impl NativeFrameRefreshPresenter for FakePresenter {
+    fn present(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<native_presenter::NativePresentOutcome, String> {
+        assert_eq!(sync_interval, 1);
+        self.outcome(frame)
+    }
+    fn copy_fence_completed_value(&self) -> Option<u64> {
+        self.completed
+    }
+    fn take_settled_resize_refresh_due(&mut self, _now: std::time::Instant) -> bool {
+        std::mem::take(&mut self.resize_due)
+    }
+    fn set_video_grade(
+        &mut self,
+        _grade: crate::creative_lut::VideoGradeSnapshot,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_panorama_pose(
+        &mut self,
+        _panorama_pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_video_zoom_state(
+        &mut self,
+        _state: Option<zoom_view::VideoZoomState>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
+        let changed = self.canvas != color;
+        self.canvas = color;
+        Ok(changed)
+    }
+    fn discard_prepared_video_scale_settings(&mut self) {
+        self.prepared = None;
+    }
+    fn prepare_video_scale_settings(
+        &mut self,
+        _frame: &VideoFrame,
+        identity: VideoScaleRequestIdentity,
+        _filter: crate::settings::VideoScaleFilter,
+        _smoothing_percent: u32,
+        _anime4k_variant: Option<anime4k_policy::VideoAnime4kVariant>,
+    ) -> Result<(), String> {
+        self.prepared = Some(identity);
+        Ok(())
+    }
+    fn present_prepared_video_scale_settings(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+        identity: VideoScaleRequestIdentity,
+        _filter: crate::settings::VideoScaleFilter,
+        _smoothing_percent: u32,
+        _anime4k_variant: Option<anime4k_policy::VideoAnime4kVariant>,
+    ) -> Result<
+        native_presenter::NativePresentOutcome,
+        native_presenter::VideoScalePreparedPresentError,
+    > {
+        assert_eq!(self.prepared.take(), Some(identity));
+        self.prepared_presents += 1;
+        self.present(frame, sync_interval)
+            .map_err(native_presenter::VideoScalePreparedPresentError::Present)
+    }
+    fn video_scale_fallback_notice(&self) -> Option<VideoScaleFallbackNotice> {
+        None
+    }
+    fn show_overlay_toast(
+        &mut self,
+        _text: String,
+        _centered: bool,
+        _kind: crate::feedback::FeedbackKind,
+        _linger: Option<crate::feedback::ResolvedFeedbackTiming>,
+    ) {
+    }
+}
+
+fn frame(pts_secs: f64) -> VideoFrame {
+    VideoFrame {
+        width: 1,
+        height: 1,
+        data: VideoFrameData::Cpu(vec![0; 4]),
+        sar_num: 1,
+        sar_den: 1,
+        pts_secs,
+        seek_serial: 0,
+        orientation: display_metadata::VideoOrientation::IDENTITY,
+    }
+}
+
+struct Harness {
+    presenter: FakePresenter,
+    source: PresenterSourceState,
+    output: NativeFrameOutputContext,
+    event_tx: NativeOutputEventSender,
+    event_rx: NativeOutputEventReceiver,
+    grade: crate::creative_lut::VideoGradeSnapshot,
+    pose: Option<(crate::panorama::PanoPose, crate::panorama::PanoUvTransform)>,
+    zoom: Option<zoom_view::VideoZoomState>,
+    canvas: [u8; 3],
+    display_color: Option<NativeDisplayColorSnapshot>,
+    scale_due: bool,
+    filter: crate::settings::VideoScaleFilter,
+    smoothing: u32,
+    variant: Option<anime4k_policy::VideoAnime4kVariant>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let wake = Arc::new(VideoUiWake::default());
+        let (engine_tx, _engine_rx) = crossbeam_channel::bounded(8);
+        let (_video_tx, video_rx) = crossbeam_channel::bounded(8);
+        let (event_tx, event_rx) =
+            native_output_event_bus(8, Arc::new(AtomicBool::new(false)), wake.clone());
+        let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
+        clock.set_paused_position(5.0);
+        let source = PresenterSourceState::new(SwitchSourcePayload {
+            video_rx,
+            clock,
+            engine_event_tx: EngineEventSender::new(engine_tx, wake),
+            displayed_frame_seq: Arc::new(AtomicU64::new(0)),
+            last_displayed_pts_bits: Arc::new(AtomicU64::new(5.0_f64.to_bits())),
+            frame_step_active: Arc::new(AtomicBool::new(false)),
+            duration_secs_bits: Arc::new(AtomicU64::new(60.0_f64.to_bits())),
+            dynamic: Arc::new(decoder::VideoDynamicState::default()),
+            audio_diagnostics: Arc::new(audio_diagnostics::AudioDiagnostics::new(
+                std::time::Instant::now(),
+            )),
+            source_epoch: 11,
+            fallback_file_name: String::new(),
+            show_preparing_overlay: false,
+        });
+        let mut output = NativeFrameOutputContext::new();
+        output.commit_presented(frame(4.0), 7);
+        output.commit_presented(frame(5.0), 9);
+        Self {
+            presenter: FakePresenter {
+                fence: 9,
+                completed: Some(7),
+                ..Default::default()
+            },
+            source,
+            output,
+            event_tx,
+            event_rx,
+            grade: Default::default(),
+            pose: None,
+            zoom: None,
+            canvas: [0; 3],
+            display_color: None,
+            scale_due: false,
+            filter: crate::settings::VideoScaleFilter::Sharp,
+            smoothing: 0,
+            variant: None,
+        }
+    }
+
+    fn visibility(&mut self, visible: bool) {
+        handle_native_frame_visibility_command(
+            &NativeVideoOutputCommand::SetWindowVisible { visible },
+            &mut self.presenter,
+            &mut self.source,
+            &mut self.output,
+            1,
+            &self.event_tx,
+            &mut self.filter,
+            &mut self.smoothing,
+            &mut self.variant,
+        );
+    }
+
+    fn visual(&mut self, command: NativeVideoOutputCommand) {
+        handle_native_frame_visual_command(
+            command,
+            &mut self.presenter,
+            &mut self.source,
+            &mut self.output,
+            1,
+            &mut self.grade,
+            &mut self.pose,
+            &mut self.zoom,
+            &mut self.canvas,
+            &mut self.scale_due,
+        );
+    }
+
+    fn display_color(&mut self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        let result = handle_native_display_color_command(
+            NativeVideoOutputCommand::SetDisplayColorTransform { snapshot },
+            &mut self.display_color,
+            &mut self.presenter,
+            &mut self.output,
+            1,
+        );
+        assert_eq!(result, Ok(true));
+    }
+
+    fn assert_visible_fence(&self, fence: u64) {
+        match &self.output.presentation {
+            FramePresentationState::Visible {
+                frame,
+                fence: actual,
+            } => {
+                assert_eq!(*actual, fence);
+                assert_eq!(frame.pts_secs, 5.0);
+            }
+            _ => panic!("successful present must own a visible frame"),
+        }
+    }
+
+    fn request_scale(&mut self) {
+        let request = VideoScaleSettingsRequest {
+            identity: VideoScaleRequestIdentity {
+                source_epoch: 11,
+                revision: 3,
+            },
+            filter: crate::settings::VideoScaleFilter::Sharp,
+            smoothing_percent: 25,
+            anime4k_variant: None,
+            origin: VideoScaleChangeOrigin::Panel,
+        };
+        let accepted =
+            handle_video_scale_request_command(&mut self.presenter, &mut self.source, request);
+        assert!(accepted);
+    }
+
+    fn apply_scale(&mut self, keep_hidden: bool) {
+        apply_desired_video_scale_to_held_frame(
+            &mut self.presenter,
+            &mut self.source,
+            &mut self.output,
+            1,
+            &self.event_tx,
+            &mut self.filter,
+            &mut self.smoothing,
+            &mut self.variant,
+            keep_hidden,
+        );
+    }
+}
+
+fn cvd_snapshot(kind: crate::cvd_sim::CvdSimKind, severity: u8) -> NativeDisplayColorSnapshot {
+    NativeDisplayColorSnapshot {
+        transform: crate::cvd_sim::transform(kind, severity),
+        label: crate::cvd_sim::label(kind, severity),
+    }
+}
+
+#[test]
+fn native_cvd_frame_refresh_paused_hide_show_then_change_updates_fence() {
+    let mut h = Harness::new();
+    assert!(!h.source.clock.is_playing());
+    h.visibility(false);
+    assert!(h.output.is_hidden());
+    assert!(h.presenter.presents.is_empty());
+    h.source
+        .last_displayed_pts_bits
+        .store(3.0_f64.to_bits(), Ordering::Release);
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    assert_eq!(h.presenter.presents, [(5.0, 10)]);
+    assert_eq!(h.output.retire_len(), 0);
+    assert_eq!(
+        f64::from_bits(h.source.last_displayed_pts_bits.load(Ordering::Acquire)),
+        5.0
+    );
+
+    let selected = cvd_snapshot(crate::cvd_sim::CvdSimKind::Deutan, 100);
+    h.display_color(Some(selected.clone()));
+    h.assert_visible_fence(11);
+    assert_eq!(h.presenter.presents, [(5.0, 10), (5.0, 11)]);
+    assert_eq!(h.display_color, Some(selected.clone()));
+    assert_eq!(h.presenter.display_color_updates, [Some(selected.clone())]);
+    assert_eq!(
+        h.presenter.presented_display_colors,
+        [None, Some(selected.clone())]
+    );
+    h.visibility(true);
+    h.display_color(Some(selected));
+    h.assert_visible_fence(11);
+    assert_eq!(
+        h.presenter.presents.len(),
+        2,
+        "unchanged show/CVD stays idle"
+    );
+    assert!(!h.source.clock.is_playing());
+
+    h.output.commit_presented(frame(6.0), 99);
+    assert_eq!(
+        h.output.present_retire.front().map(|(_, fence)| *fence),
+        Some(11)
+    );
+    h.output.retire_completed(Some(10));
+    assert_eq!(h.output.retire_len(), 1);
+    h.output.retire_completed(Some(11));
+    assert_eq!(h.output.retire_len(), 0);
+}
+
+#[test]
+fn native_cvd_frame_refresh_hidden_changes_stay_idle_until_show() {
+    let initial = cvd_snapshot(crate::cvd_sim::CvdSimKind::Deutan, 100);
+    // The final hidden update may select another model/severity or turn CVD off.
+    for latest in [
+        Some(cvd_snapshot(crate::cvd_sim::CvdSimKind::Tritan, 40)),
+        None,
+    ] {
+        let mut h = Harness::new();
+        assert!(!h.source.clock.is_playing());
+        h.visibility(false);
+        h.display_color(Some(initial.clone()));
+        h.display_color(latest.clone());
+        h.display_color(latest.clone());
+        assert!(h.output.is_hidden());
+        assert!(h.presenter.presents.is_empty());
+        assert!(h.presenter.presented_display_colors.is_empty());
+        assert_eq!(h.presenter.fence, 9);
+        assert_eq!(h.display_color, latest);
+        assert_eq!(
+            h.presenter.display_color_updates,
+            [Some(initial.clone()), latest.clone(), latest.clone()]
+        );
+        assert_eq!(
+            h.output.retire_len(),
+            1,
+            "hidden updates do not retire frames"
+        );
+        h.visibility(true);
+        h.assert_visible_fence(10);
+        assert_eq!(h.presenter.presents, [(5.0, 10)]);
+        assert_eq!(h.presenter.presented_display_colors, [latest.clone()]);
+        assert_eq!(h.output.retire_len(), 0);
+        h.visibility(true);
+        h.display_color(latest);
+        h.assert_visible_fence(10);
+        assert_eq!(
+            h.presenter.presents.len(),
+            1,
+            "show uses the latest hidden snapshot exactly once"
+        );
+        assert!(!h.source.clock.is_playing());
+    }
+}
+
+#[test]
+fn native_frame_refresh_paused_hide_show_then_canvas_and_grade_represent() {
+    let mut h = Harness::new();
+    assert!(!h.source.clock.is_playing());
+    h.visibility(false);
+    h.source
+        .last_displayed_pts_bits
+        .store(3.0_f64.to_bits(), Ordering::Release);
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    assert_eq!(h.output.retire_len(), 0);
+    assert_eq!(
+        f64::from_bits(h.source.last_displayed_pts_bits.load(Ordering::Acquire)),
+        5.0
+    );
+
+    h.visual(NativeVideoOutputCommand::SetVideoCanvasColor {
+        color: [20, 30, 40],
+    });
+    h.assert_visible_fence(11);
+    let mut grade = crate::creative_lut::VideoGradeSnapshot::default();
+    grade.adjustments.brightness = 0.25;
+    h.visual(NativeVideoOutputCommand::SetVideoGrade {
+        grade: grade.clone(),
+    });
+    h.assert_visible_fence(12);
+    assert_eq!(h.presenter.presents, [(5.0, 10), (5.0, 11), (5.0, 12)]);
+
+    h.visibility(true);
+    h.visual(NativeVideoOutputCommand::SetVideoCanvasColor {
+        color: [20, 30, 40],
+    });
+    h.visual(NativeVideoOutputCommand::SetVideoGrade { grade });
+    assert_eq!(
+        h.presenter.presents.len(),
+        3,
+        "unchanged commands stay idle"
+    );
+    h.output.commit_presented(frame(6.0), 99);
+    assert_eq!(
+        h.output.present_retire.front().map(|(_, fence)| *fence),
+        Some(12)
+    );
+    h.output.retire_completed(Some(11));
+    assert_eq!(h.output.retire_len(), 1);
+    h.output.retire_completed(Some(12));
+    assert_eq!(h.output.retire_len(), 0);
+}
+
+#[test]
+fn native_frame_refresh_hidden_visual_changes_stay_idle_until_show() {
+    let mut h = Harness::new();
+    h.visibility(false);
+    h.visual(NativeVideoOutputCommand::SetVideoCanvasColor { color: [7, 8, 9] });
+    let mut grade = crate::creative_lut::VideoGradeSnapshot::default();
+    grade.adjustments.brightness = 0.5;
+    h.visual(NativeVideoOutputCommand::SetVideoGrade { grade });
+    assert!(h.output.is_hidden());
+    assert!(h.presenter.presents.is_empty());
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    assert_eq!(h.presenter.presents.len(), 1);
+}
+
+#[test]
+fn native_frame_refresh_resize_scale_zoom_panorama_update_presented_fence() {
+    let mut h = Harness::new();
+    h.presenter.resize_due = true;
+    refresh_settled_resize_if_due(&mut h.presenter, &mut h.output, 1);
+    h.assert_visible_fence(10);
+    refresh_settled_resize_if_due(&mut h.presenter, &mut h.output, 1);
+    assert_eq!(
+        h.presenter.presents.len(),
+        1,
+        "settled resize is consumed once"
+    );
+
+    h.request_scale();
+    h.apply_scale(false);
+    h.assert_visible_fence(11);
+    assert!(!h.source.video_scale_state.has_desired());
+    assert_eq!(h.presenter.prepared_presents, 1);
+    assert_eq!(h.smoothing, 25);
+    assert!(h.event_rx.drain().iter().any(|event| matches!(
+        event.event,
+        NativeVideoOutputEvent::VideoScaleSettingsCommitted { .. }
+    )));
+
+    h.visual(NativeVideoOutputCommand::SetVideoZoomState {
+        state: Some(zoom_view::VideoZoomState::default()),
+    });
+    h.assert_visible_fence(12);
+    let pose = Some((
+        crate::panorama::PanoPose::new(0.25, 0.0, 1.0, Default::default()),
+        crate::panorama::PanoUvTransform::IDENTITY,
+    ));
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: pose,
+    });
+    h.assert_visible_fence(13);
+    h.visual(NativeVideoOutputCommand::SetPanoramaPose {
+        panorama_pose: pose,
+    });
+    assert_eq!(h.presenter.presents.len(), 4);
+    h.output.commit_presented(frame(6.0), 99);
+    assert_eq!(
+        h.output.present_retire.back().map(|(_, fence)| *fence),
+        Some(13)
+    );
+}
+
+#[test]
+fn native_frame_refresh_show_with_desired_scale_presents_only_once() {
+    let mut h = Harness::new();
+    h.visibility(false);
+    h.request_scale();
+    h.visibility(true);
+    h.assert_visible_fence(10);
+    assert_eq!(h.presenter.prepared_presents, 1);
+    assert_eq!(
+        h.presenter.presents.len(),
+        1,
+        "scale success already made the held frame visible"
+    );
+}
+
+#[test]
+fn native_frame_refresh_hidden_scale_keeps_hidden_when_requested() {
+    let mut h = Harness::new();
+    h.visibility(false);
+    h.request_scale();
+    h.apply_scale(true);
+    assert!(h.output.is_hidden());
+    assert_eq!(h.presenter.prepared_presents, 1);
+    h.visibility(true);
+    h.assert_visible_fence(11);
+}
+
+#[test]
+fn native_frame_refresh_failed_present_does_not_advance_fence_or_pts() {
+    let mut h = Harness::new();
+    h.presenter.fail_present = true;
+    h.visual(NativeVideoOutputCommand::SetVideoCanvasColor { color: [1, 2, 3] });
+    h.assert_visible_fence(9);
+    h.presenter.resize_due = true;
+    refresh_settled_resize_if_due(&mut h.presenter, &mut h.output, 1);
+    h.assert_visible_fence(9);
+    h.request_scale();
+    h.apply_scale(false);
+    h.assert_visible_fence(9);
+    assert!(
+        h.event_rx.drain().is_empty(),
+        "failed scale is never committed"
+    );
+    h.visibility(false);
+    h.source
+        .last_displayed_pts_bits
+        .store(3.0_f64.to_bits(), Ordering::Release);
+    h.visibility(true);
+    assert!(matches!(
+        h.output.presentation,
+        FramePresentationState::Empty
+    ));
+    assert_eq!(h.presenter.fence, 9);
+    assert_eq!(
+        h.output.retire_len(),
+        1,
+        "failed show keeps existing retire ownership"
+    );
+    assert_eq!(
+        f64::from_bits(h.source.last_displayed_pts_bits.load(Ordering::Acquire)),
+        3.0
+    );
+    h.visibility(true);
+    assert!(h.presenter.presents.is_empty(), "empty show cannot present");
+}
+
+#[test]
+fn native_frame_refresh_retirement_stays_bounded_without_completed_fence() {
+    let mut output = NativeFrameOutputContext::new();
+    for value in 1..32 {
+        output.commit_presented(frame(value as f64), value);
+        output.retire_completed(None);
+        assert!(output.retire_len() <= NATIVE_PRESENT_RETIRE_CAP);
+    }
+    assert_eq!(output.retire_len(), 4);
+    output.clear_current();
+    assert_eq!(output.retire_len(), 4);
+    output.retire_completed(Some(32));
+    assert_eq!(output.retire_len(), 0);
+}

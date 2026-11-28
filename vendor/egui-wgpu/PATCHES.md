@@ -22,6 +22,7 @@ root製品graph・依存切替・eframeの接続は対象外。
 
 | 項目 | 分類 | 新版への適応 |
 | --- | --- | --- |
+| §1.931 表示の色変換 | (b) 新規 | Context snapshotでviewportごとの最終passだけを変換。native overlayとDisplayColorPass/WGSLを共用し、captureは変換前をreadbackする。OFFは既存の直接描画／capture blitを保持 |
 | managed mipmap allocation | (b) | opt-in時だけ全mip鎖とRENDER_ATTACHMENTを確保。通常textureのusageは拡大しない |
 | mipmap再生成 | (b) | whole／partial upload後に既存の下位levelを再生成。公開generateは内部submitの契約を維持 |
 | mipmap sampler／view | (b) | mip filterとLOD clamp、Noneへ変更した際のviewのlevel-0制限を保持。0.37のtexture flags binding／predictable filteringを維持 |
@@ -204,3 +205,47 @@ coreだけがここでtypedなfatal error handlerとdeviceごとのdevice-lost a
 headlessの任意設定/Clone/Debugと呼出し順序の2回帰を追加した。
 `cargo test --locked --manifest-path vendor/egui-wgpu/Cargo.toml --features winit --lib device_creation_observer`は2成功。
 実device障害の検証やvendor全件gateを済ませた意味ではない。
+
+## §1.931 表示の色変換（2026-11-28）
+
+`DisplayColorTransform`（row-majorの2行列と分離面法線）をContextの一時dataへ渡し、
+Painterは各viewportのeguiを同形式・同寸法の中間テクスチャへ描いてから、共有
+`DisplayColorPass` / `display_color.wgsl`でsurfaceへ写す。native動画overlayも同じ公開passを使う。
+元画像・補正・保存・texture配送の所有権は変更しない。
+
+中間テクスチャはRENDER_ATTACHMENT / TEXTURE_BINDING / COPY_SRCを持ち、sRGB形式では
+非sRGBのviewを許可して符号化済みの画素を読む。unpremultiply → sRGB復号 → 線形RGB変換 →
+clamp → 符号化 → premultiplyの順を守り、alpha 0のRGBは加算色として残す。
+sRGB targetではpremultipliedの最終格納値を復号して書き、ハードウェアに再符号化させる。
+
+ON中のcaptureはこの中間テクスチャから変換前を読み、eguiを二重に描かない。
+OFFは既存の直接描画またはCaptureStateの通常blitを使う。CaptureStateのreadback部分を共通化し、
+RGBA8/BGRA8のUnormSrgbも元のバイト順で読み出す。surfaceの取得とpresentationは既存のまま、
+encode部分のみを`PainterFrame`へ分け、surfaceの無いcaptureでもpresented-passを進めない。
+
+中間テクスチャは寸法／形式変更で更新し、OFF、safe/unsafeのset_window(None)、surface再作成、
+viewport GCで該当分を解放する。作成時の事前検証失敗・同期panicはログとContextの一時failureへ
+渡し、そのフレームは従来経路へ戻る。Appがfailureを消費して通知・OFFを担う。
+非同期device errorの新しい回復やGPU待機は加えない。
+
+`install_display_color_observer`はContext単位の任意callbackを登録・差し替えする。
+型付きのAllocated / Released / Encodedイベントにviewport、寸法、Painter全体の中間枚数・総bytes、
+変換passのencode CPU時間を載せる。callbackはContext／rendererのlock外で呼び、安価で再入しない
+診断用途に限定する。resizeでは旧資源の論理解放、続いて新資源の確保を通知する。
+
+実装担当の内部確認として、`display_color::gpu_tests`にRGBA/BGRA・非sRGB/sRGB・両半平面・
+不透明／半透明／RGB>alpha／alpha 0加算色／完全透明・MSAAと独立f64参照の照合を追加。
+`winit::gpu_tests`は実egui meshをPainterのencode層へ渡し、ONのcapture前色とsurface変換、
+OFFの元の画素、surface無しcapture、MSAA、safe/unsafe viewport削除・resize・GC・OFF解放と
+診断の枚数／bytesを検査する。ウィンドウ・製品・実設定は起動しない。
+Contextのsnapshot／failureのCPUテストはGPU groupの外に置く。
+
+提示完了は`complete_painter_presentation`を本番とoffscreen回帰で共用する。
+本番のQueue::present返却後にpass番号を記録し、それからstartupの提示完了を通知する順序を維持する。
+surface無しcaptureの回帰もencodeだけで終えず、同じ境界へNoneを渡す。対になるSomeのoffscreen
+frameではfake present callback内で旧passを確認し、返却後だけ最新passが記録されること、
+Noneではcallbackを呼ばず旧passのままであることを、変換ON／OFFそれぞれで検査する。
+TextureDeliveryのsubmit／free、captureのreadback要求、実surface取得・Queue::presentの責務は変えない。
+
+この実装作業では利用者の指示によりcargo build/check/test/clippyを実行していない。
+コンパイル・WGSL検証・テスト結果は未確認で、独立レビュー済みという意味ではない。
