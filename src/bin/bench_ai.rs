@@ -395,7 +395,7 @@ fn main() {
     );
     model_manager::ensure_models_extracted();
     let manager = model_manager::ModelManager::new();
-    let mut model_files = Vec::new();
+    let mut model_loads = Vec::new();
     for (label, model) in &args.models {
         let path = manager
             .model_path(*model)
@@ -404,9 +404,16 @@ fn main() {
         runtime
             .load_model(*model, &path)
             .unwrap_or_else(|e| panic!("load_model {label}: {e}"));
-        model_files.push(json!({"model": label, "file": file_identity(&path), "parent_load_ms": t0.elapsed().as_secs_f64()*1000.0}));
+        let parent_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        model_loads.push((*label, path, parent_load_ms));
     }
     let startup_and_model_ms = startup.elapsed().as_secs_f64() * 1000.0;
+    let model_files: Vec<_> = model_loads
+        .into_iter()
+        .map(|(label, path, parent_load_ms)| {
+            json!({"model": label, "file": file_identity(&path), "parent_load_ms": parent_load_ms})
+        })
+        .collect();
     if let Some(dir) = &args.save_output {
         std::fs::create_dir_all(dir).expect("create output directory");
     }

@@ -340,14 +340,19 @@ impl WorkerHandle {
             ));
         }
 
-        crate::logger::log(format!(
-            "[TRT-worker-pool] data_dir parent={} worker={}",
-            crate::data_dir::get().display(),
-            resp.data_dir
-                .as_deref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "(not reported)".to_owned()),
-        ));
+        let parent_data_dir = crate::data_dir::get();
+        if crate::data_dir::explicit_override().is_some()
+            || resp.data_dir.as_deref() != Some(parent_data_dir.as_path())
+        {
+            crate::logger::log(format!(
+                "[TRT-worker-pool] data_dir parent={} worker={}",
+                parent_data_dir.display(),
+                resp.data_dir
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "(not reported)".to_owned()),
+            ));
+        }
         handle.data_dir = resp.data_dir;
         Ok(handle)
     }
