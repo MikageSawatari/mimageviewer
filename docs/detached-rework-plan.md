@@ -8479,3 +8479,23 @@ fork 先は空、元 context は cache と proof を保持する。detached の�
   detached 述語・viewport 配送・HWND 捕捉・placement・窓の寿命には分岐を追加しない。
 - 本項は指定された変更範囲と実装上の判断理由の記録であり、独立実装レビューの受領・検収を表さない。
   コンパイル・テスト実行は利用者指定により行わず、設計担当の runner へ引き継ぐ。
+
+### 2026-11-29: AI の結果に、実際に動いたモデルと注記を添えて表示の準備へ運ぶ（§1.925 段 B）
+
+- 正本は [白黒漫画モデル](mangajanai-925-plan.md) §5.6・§11 と実装の指示書の段 B。
+  白黒漫画モデルの重ね方では、実際に動いたモデル (MangaJaNai か通常のモデルか) と注記の理由が worker で決まる。
+  live・保持 LRU・PDF の保持結果から表示を作り直すときにも同じ表示を出すため、`src/app/final_prepare.rs` の
+  `ResidentFinalPrepareInput::AfterAi` に結果情報 (`info`) を足し、`final_prepare_plan_from_resident` が作る段の情報へ渡す。
+  `src/app/prepared_edit.rs` は既存の `AfterAi` の段へ、保持結果の `entry.info` を渡すだけ。
+  `src/app/viewer_context_registry.rs` はテストの fixture の初期化だけで、製品コードは変えていない。
+- 判断の理由: 結果情報は、その画素を作った結果からだけ取り、画素と一緒に運ぶ受動的なデータ。今の設定から作り直さない。
+  受付・viewport の選択・`final_prepare_route_is_current`・`with_viewer_context_state` の使い方・context ごとの所有・
+  採用と退役の条件・detached の述語と bundle は変えていない。App の bool / Option のフラグ、時間窓、retry、guard は足していない。
+  注記を捨てる代替 (準備の経路では情報を持たない) は、表示されるモデルと実際の画素が食い違うので採らない。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、段 B の 1 回目、対象 `4c2dfca60`) は、
+  これが症状パッチではなく構造的な変更であることに合意。レビュー担当の言葉:
+  「AGREE — 指定3ファイルの製品コード変更は、症状パッチではなく受動的な結果情報の配線です。」
+  「受付、viewport 選択、`final_prepare_route_is_current`、`with_viewer_context_state`、context 所有、採用・退役条件、
+  detached 述語・bundle は変更されていません。新しいフラグ、時間窓、retry、guard もありません。」
+  同じレビューは、兄弟 context の不変を確かめる新しいテストの組み方の誤り (P2) と、本項の記録が未完了なこと (P3) を指摘した。
+  合意は構造についてのもので、テストの修正と検証の完了は段 B の再レビューで確かめる。
