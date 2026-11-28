@@ -68,6 +68,9 @@ use super::overlay_gpu::{DeviceEpoch, overlay_gpu_service};
 #[path = "grade_pipeline.rs"]
 mod grade_pipeline;
 use self::grade_pipeline::VideoGradePipeline;
+#[path = "cvd_pipeline.rs"]
+mod cvd_pipeline;
+use self::cvd_pipeline::VideoCvdPipeline;
 #[path = "panorama_pipeline.rs"]
 mod panorama_pipeline;
 use self::panorama_pipeline::VideoPanoramaPipeline;
@@ -2388,6 +2391,7 @@ pub struct NativeRenderConfig {
     pub(crate) chrome: crate::video::NativeChromeState,
     /// Opaque sRGB-byte canvas color used outside decoded video pixels.
     pub video_canvas_color: [u8; 3],
+    pub display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     pub(crate) health: Arc<crate::video::native_window_health::NativeWindowHealth>,
     pub(crate) window_epoch: u64,
 }
@@ -2442,6 +2446,8 @@ pub struct NativeRenderCore {
     cpu_upload_scratch: Vec<u8>,
     video_grade: crate::creative_lut::VideoGradeSnapshot,
     grade_pipeline: VideoGradePipeline,
+    display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
+    cvd_pipeline: Option<VideoCvdPipeline>,
     panorama_pipeline: Option<VideoPanoramaPipeline>,
     panorama_pipeline_error: Option<String>,
     panorama_pose: Option<(PanoPose, PanoUvTransform)>,
@@ -2745,6 +2751,7 @@ struct NativeVideoCanvasBackground {
     width: u32,
     height: u32,
     color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
 }
 
 struct NativeTestOverlay {
@@ -2788,6 +2795,7 @@ struct NativeEguiOverlayGpu {
     present_mode: wgpu::PresentMode,
     alpha_mode: wgpu::CompositeAlphaMode,
     renderer: egui_wgpu::Renderer,
+    display_color_pass: Option<egui_wgpu::DisplayColorPass>,
     /// Opaque DComp/DPI target lease; it carries no window lifecycle capability.
     _dcomp_target_lease: NativeRenderTarget,
     health: Arc<crate::video::native_window_health::NativeWindowHealth>,
@@ -2809,6 +2817,7 @@ impl std::ops::DerefMut for NativeEguiOverlay {
 }
 
 struct NativeEguiOverlayState {
+    display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     #[cfg(feature = "test-script")]
     ui_smoke_owner: Arc<crate::video::native_ui_smoke::NativeUiSmokeOverlayOwner>,
     #[cfg(feature = "test-script")]
@@ -5817,6 +5826,8 @@ impl NativeRenderCore {
                 cpu_upload_scratch: Vec::new(),
                 video_grade: crate::creative_lut::VideoGradeSnapshot::default(),
                 grade_pipeline,
+                display_color_transform: None,
+                cvd_pipeline: None,
                 panorama_pipeline,
                 panorama_pipeline_error,
                 panorama_pose: None,
@@ -5854,6 +5865,7 @@ impl NativeRenderCore {
                 factory,
                 retired_video_surfaces: VecDeque::new(),
             };
+            this.set_display_color_transform(config.display_color_transform)?;
             this.recreate_backbuffer(true)?;
             this.sync_overlay_video_scale_state();
             this.wait_for_initial_composition_ready();
@@ -7635,6 +7647,32 @@ impl NativeRenderCore {
             copy_call_ms: 0.0,
             copy_fence_value: 0,
         };
+        let final_backbuffer = backbuffer;
+        let transform = self.display_color_transform.as_ref().map(|s| s.transform);
+        let intermediate = if transform.is_some() {
+            let result = (|| {
+                if self.cvd_pipeline.is_none() {
+                    self.cvd_pipeline = Some(VideoCvdPipeline::new(&self.d3d_device1)?);
+                }
+                self.cvd_pipeline.as_mut().expect("created above").target(
+                    &self.d3d_device1,
+                    target_width,
+                    target_height,
+                )
+            })();
+            match result {
+                Ok(texture) => Some(texture),
+                Err(error) => {
+                    crate::logger::log(format!(
+                        "[native-video] display color intermediate failed: {error}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let backbuffer = intermediate.as_ref().unwrap_or(final_backbuffer);
         let grade_active = !self.video_grade.adjustments.is_identity();
         let panorama_pose = if surface_content == VideoSurfaceContent::PanoramaResolved {
             Some(
@@ -7662,8 +7700,11 @@ impl NativeRenderCore {
         });
         match &frame.data {
             VideoFrameData::Cpu(bytes) => {
-                let probe_this_frame =
-                    !grade_active && !panorama_active && !resample_active && self.pixel_probe_due();
+                let probe_this_frame = transform.is_none()
+                    && !grade_active
+                    && !panorama_active
+                    && !resample_active
+                    && self.pixel_probe_due();
                 let src_probe = if probe_this_frame {
                     Some(sample_cpu_rgba_pixel(
                         bytes,
@@ -7841,8 +7882,11 @@ impl NativeRenderCore {
                 metrics.shared_handle = gpu_frame.shared_handle.0 as usize as u64;
                 metrics.shared_texture_gen = gpu_frame.shared_texture_gen;
                 metrics.fence_value = gpu_frame.fence_value;
-                let probe_this_frame =
-                    !grade_active && !panorama_active && !resample_active && self.pixel_probe_due();
+                let probe_this_frame = transform.is_none()
+                    && !grade_active
+                    && !panorama_active
+                    && !resample_active
+                    && self.pixel_probe_due();
                 let fence = self.open_fence(gpu_frame.fence_gen, gpu_frame.fence_shared_handle)?;
                 let fence_t0 = Instant::now();
                 {
@@ -8033,6 +8077,28 @@ impl NativeRenderCore {
         // `copy_fence_completed_value()` でこの値の到達を見て、コピーが GPU 上で完了した
         // フレームだけ共有出力 slot を解放する (= presenter のコピー完了前に producer が
         // slot を再利用して上書きするレースを構造的に塞ぐ)。
+        if let (Some(transform), Some(_)) = (transform, intermediate.as_ref()) {
+            let started = Instant::now();
+            self.cvd_pipeline
+                .as_ref()
+                .expect("intermediate has pipeline")
+                .draw(
+                    &self.d3d_device1,
+                    &self.d3d_context,
+                    final_backbuffer,
+                    transform,
+                )?;
+            crate::perf::event(
+                "video_cvd",
+                "encode",
+                None,
+                0,
+                &[(
+                    "cpu_ms",
+                    Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                )],
+            );
+        }
         if let Some(fence) = self.copy_fence.as_ref() {
             self.copy_fence_value += 1;
             let value = self.copy_fence_value;
@@ -8465,8 +8531,37 @@ impl NativeRenderCore {
         }
     }
 
+    pub fn set_display_color_transform(
+        &mut self,
+        snapshot: Option<crate::video::NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        if self.display_color_transform == snapshot {
+            return Ok(());
+        }
+        let transform = snapshot.as_ref().map(|s| s.transform);
+        self.display_color_transform = snapshot.clone();
+        if transform.is_none() {
+            self.cvd_pipeline = None;
+        }
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.display_color_transform = snapshot;
+            overlay.dirty = true;
+            if transform.is_none() {
+                overlay.gpu.display_color_pass = None;
+            }
+        }
+        let color = self.canvas_background.color;
+        self.canvas_background
+            .set_color(&self.d3d_context, color, transform)?;
+        Ok(())
+    }
+
     pub fn set_video_canvas_color(&mut self, color: [u8; 3]) -> Result<bool, String> {
-        self.canvas_background.set_color(&self.d3d_context, color)
+        self.canvas_background.set_color(
+            &self.d3d_context,
+            color,
+            self.display_color_transform.as_ref().map(|s| s.transform),
+        )
     }
 
     pub fn set_video_grade(
@@ -9306,6 +9401,15 @@ impl NativeRenderCore {
     }
 }
 
+fn native_display_canvas_color(
+    color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+) -> [u8; 3] {
+    transform.map_or(color, |t| {
+        crate::cvd_sim::simulate_background_srgb8(color, t)
+    })
+}
+
 impl NativeVideoCanvasBackground {
     fn new(
         factory: &IDXGIFactory2,
@@ -9381,6 +9485,7 @@ impl NativeVideoCanvasBackground {
             width,
             height,
             color,
+            transform: None,
         };
         this.recreate_backbuffer(d3d_device1, d3d_context)?;
         log_event(
@@ -9450,9 +9555,15 @@ impl NativeVideoCanvasBackground {
         &mut self,
         d3d_context: &ID3D11DeviceContext,
         color: [u8; 3],
+        transform: Option<egui_wgpu::DisplayColorTransform>,
     ) -> Result<bool, String> {
-        if self.color == color {
-            return Ok(false);
+        let old_displayed = native_display_canvas_color(self.color, self.transform);
+        let displayed = native_display_canvas_color(color, transform);
+        let source_changed = self.color != color || self.transform != transform;
+        self.color = color;
+        self.transform = transform;
+        if old_displayed == displayed {
+            return Ok(source_changed);
         }
         let render_target = self
             .render_target
@@ -9460,7 +9571,7 @@ impl NativeVideoCanvasBackground {
             .ok_or_else(|| "background render target is unavailable".to_string())?;
         unsafe {
             d3d_context
-                .ClearRenderTargetView(render_target, &native_video_canvas_clear_color(color));
+                .ClearRenderTargetView(render_target, &native_video_canvas_clear_color(displayed));
             native_gpu_operation(&self.diagnostics, "Present", "background_color", || {
                 self.swap_chain
                     .Present(1, Default::default())
@@ -9499,7 +9610,10 @@ impl NativeVideoCanvasBackground {
         unsafe {
             d3d_context.ClearRenderTargetView(
                 &render_target,
-                &native_video_canvas_clear_color(self.color),
+                &native_video_canvas_clear_color(native_display_canvas_color(
+                    self.color,
+                    self.transform,
+                )),
             );
             native_gpu_operation(&self.diagnostics, "Present", "background_recreate", || {
                 self.swap_chain
@@ -9577,6 +9691,7 @@ impl NativeEguiOverlayState {
             event_count: 0,
             render_count: 0,
             dirty: true,
+            display_color_transform: None,
             next_repaint_deadline: None,
             wants_pointer_input: false,
             wants_keyboard_input: false,
@@ -9862,6 +9977,7 @@ impl NativeEguiOverlay {
                 present_mode,
                 alpha_mode,
                 renderer,
+                display_color_pass: None,
                 _dcomp_target_lease: dcomp_target,
                 health,
                 visual_attached: false,
@@ -13084,7 +13200,9 @@ impl NativeEguiOverlayState {
         // Codex 2周目 P1: normalize_scanning も overlay_visible / cursor_blocking_overlay_visible
         // に含める。さもないと HUD/Toast 等が出ていない状態で `if !overlay_visible { return; }`
         // 早期 return に入って progress UI まで到達しない。
-        let overlay_visible = navigation_preview_visible
+        let display_color_snapshot = self.display_color_transform.clone();
+        let overlay_visible = display_color_snapshot.is_some()
+            || navigation_preview_visible
             || tile_overlay_visible
             || seek_strip_visible
             || bottom_hud_visible
@@ -13270,6 +13388,10 @@ impl NativeEguiOverlayState {
         let mut seek_strip_preview_hover = NativeSeekStripPreviewHover::Outside;
         let egui_run_t0 = Instant::now();
         let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
+            if let Some(snapshot) = &display_color_snapshot {
+                crate::cvd_sim::paint_indicator_label(root_ui.ctx(), &snapshot.label);
+            }
+
             let ctx = root_ui.ctx();
             draw_facts = NativeOverlayDrawFacts::default();
             if !overlay_visible {
@@ -14661,6 +14783,7 @@ impl NativeEguiOverlay {
                     &paint_jobs,
                     &screen_descriptor,
                     window_epoch,
+                    state.display_color_transform.as_ref().map(|s| s.transform),
                 )?;
                 Ok((timings, full_output.textures_delta))
             },
@@ -15168,6 +15291,7 @@ impl NativeEguiOverlayGpu {
         paint_jobs: &[egui::ClippedPrimitive],
         screen_descriptor: &egui_wgpu::ScreenDescriptor,
         window_epoch: u64,
+        display_color_transform: Option<egui_wgpu::DisplayColorTransform>,
     ) -> Result<NativeOverlayGpuTimings, String> {
         let gpu_span_t0 = Instant::now();
         let gate_wait_t0 = Instant::now();
@@ -15227,6 +15351,32 @@ impl NativeEguiOverlayGpu {
             let view = surface_texture
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
+            let color_size = surface_texture.texture.size();
+            if display_color_transform.is_none() {
+                self.display_color_pass = None;
+            }
+            if display_color_transform.is_some() {
+                let result = if let Some(pass) = self.display_color_pass.as_mut() {
+                    pass.update(self.gpu_epoch.device(), color_size)
+                } else {
+                    egui_wgpu::DisplayColorPass::new(
+                        self.gpu_epoch.device(),
+                        color_size,
+                        self.format,
+                    )
+                    .map(|pass| self.display_color_pass = Some(pass))
+                };
+                if let Err(error) = result {
+                    self.display_color_pass = None;
+                    crate::logger::log(format!(
+                        "[native-video] overlay display color pass failed: {error}"
+                    ));
+                }
+            }
+            let intermediate_view = self.display_color_pass.as_ref().map(|pass| {
+                pass.texture()
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            });
             let buffer_update_encode_t0 = Instant::now();
             let mut encoder =
                 self.gpu_epoch
@@ -15245,7 +15395,7 @@ impl NativeEguiOverlayGpu {
                 let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mIV native egui overlay render"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
+                        view: intermediate_view.as_ref().unwrap_or(&view),
                         resolve_target: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -15262,6 +15412,22 @@ impl NativeEguiOverlayGpu {
                     &mut render_pass.forget_lifetime(),
                     &paint_jobs,
                     &screen_descriptor,
+                );
+            }
+            if let (Some(pass), Some(transform)) =
+                (&self.display_color_pass, display_color_transform)
+            {
+                let started = Instant::now();
+                pass.render(self.gpu_epoch.queue(), &mut encoder, &view, transform);
+                crate::perf::event(
+                    "video_cvd",
+                    "overlay_encode",
+                    None,
+                    0,
+                    &[(
+                        "cpu_ms",
+                        Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                    )],
                 );
             }
             let mut submissions = user_cmds;

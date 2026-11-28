@@ -23,6 +23,10 @@ pub use wgpu;
 mod test_gpu_group;
 
 mod adapter_candidates;
+mod display_color;
+pub use display_color::{DisplayColorPass, DisplayColorTransform};
+#[cfg(feature = "capture")]
+pub use display_color::{display_color_transform, mark_display_color_failure, set_display_color_transform, take_display_color_failure};
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 pub mod atlas_diag;
 pub mod frame_diag;

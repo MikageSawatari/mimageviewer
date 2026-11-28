@@ -916,6 +916,13 @@ mod chrome_suppression_transport_tests {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeDisplayColorSnapshot {
+    pub transform: egui_wgpu::DisplayColorTransform,
+    pub label: String,
+}
+
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct NativeVideoOutputConfig {
     pub rect: windows::Win32::Foundation::RECT,
@@ -980,6 +987,7 @@ pub struct NativeVideoOutputConfig {
     /// Opaque sRGB-byte color for the video canvas outside decoded pixels.
     /// Audio-only presenters always receive black from the App boundary.
     pub video_canvas_color: [u8; 3],
+    pub display_color_transform: Option<NativeDisplayColorSnapshot>,
     /// presenter が最初のフレームを出す前から使う上下バー固定状態。
     /// これを渡さないと presenter は「固定なし」で生まれ、App の次フレームの
     /// `sync_native_video_metadata` が届くまで全域に描いてから縮む。
@@ -1665,6 +1673,9 @@ enum NativeVideoOutputCommand {
     SetVideoZoomState {
         state: Option<crate::video::zoom_view::VideoZoomState>,
     },
+    SetDisplayColorTransform {
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    },
     SetVideoCanvasColor {
         color: [u8; 3],
     },
@@ -2142,7 +2153,7 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 35;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 36;
 
 #[cfg(windows)]
 fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usize> {
@@ -2181,6 +2192,7 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetVideoZoomState { .. } => Some(32),
         NativeVideoOutputCommand::SetVideoCanvasColor { .. } => Some(33),
         NativeVideoOutputCommand::SetTranscriptSnapshot { .. } => Some(34),
+        NativeVideoOutputCommand::SetDisplayColorTransform { .. } => Some(35),
         NativeVideoOutputCommand::ResetSidePanelSession
         | NativeVideoOutputCommand::StartAnime4kMeasurement
         | NativeVideoOutputCommand::ShowToast { .. }
@@ -2864,6 +2876,7 @@ pub(crate) struct NativeVideoOutput {
     last_checked: AtomicBool,
     last_text_contrast_strong: AtomicBool,
     last_video_canvas_color: AtomicU32,
+    last_display_color_transform: Mutex<Option<NativeDisplayColorSnapshot>>,
     // 新しい output は未配信から始まるため、presenter 再生成後も同じ本文を再配信する。
     last_transcript_snapshot: Mutex<Option<crate::transcript_display::TranscriptSnapshot>>,
     visibility_gate: Arc<NativeVideoOutputVisibilityGate>,
@@ -2968,6 +2981,7 @@ impl NativeVideoOutput {
             last_checked: AtomicBool::new(false),
             last_text_contrast_strong: AtomicBool::new(false),
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color([0, 0, 0])),
+            last_display_color_transform: Mutex::new(None),
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -3027,6 +3041,7 @@ impl NativeVideoOutput {
         let initial_text_contrast_strong =
             matches!(config.text_contrast, crate::settings::TextContrast::Strong);
         let initial_video_canvas_color = config.video_canvas_color;
+        let initial_display_color_transform = config.display_color_transform.clone();
         let channel_fault = Arc::new(AtomicBool::new(false));
         let health = native_window_health::NativeWindowHealth::new_registered();
         let (event_tx, event_rx) =
@@ -3157,6 +3172,7 @@ impl NativeVideoOutput {
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color(
                 initial_video_canvas_color,
             )),
+            last_display_color_transform: Mutex::new(initial_display_color_transform),
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -3305,6 +3321,26 @@ impl NativeVideoOutput {
             .command_tx
             .send(NativeVideoOutputCommand::SetVideoZoomState { state });
         crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
+    fn set_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        let mut last = self
+            .last_display_color_transform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last == snapshot {
+            return;
+        }
+        if self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetDisplayColorTransform {
+                snapshot: snapshot.clone(),
+            })
+            .is_ok()
+        {
+            *last = snapshot;
+            crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+        }
     }
 
     fn set_video_canvas_color(&self, color: [u8; 3]) {
@@ -5426,6 +5462,7 @@ fn run_native_video_output(
                     detached: config.chrome.detached.map(|fact| fact.host),
                 },
                 video_canvas_color: config.video_canvas_color,
+                display_color_transform: config.display_color_transform.clone(),
                 scale_filter: config.scale_filter,
                 downscale_smoothing_percent: config.downscale_smoothing_percent,
                 anime4k_variant: config.anime4k_variant,
@@ -5486,6 +5523,7 @@ fn run_native_video_output(
     )> = None;
     let mut cur_video_zoom_state: Option<zoom_view::VideoZoomState> = None;
     let mut cur_video_canvas_color = config.video_canvas_color;
+    let mut cur_display_color_transform = config.display_color_transform.clone();
     let mut cur_scale_filter = config.scale_filter;
     // presenter を作り直す経路 (F12 の placement 切替) でも固定状態を持ち越す。
     // open 時の config 値のまま作ると、切替のたびに固定なしの 1 枚が出る。
@@ -6084,12 +6122,42 @@ fn run_native_video_output(
                         )),
                     }
                 }
+                NativeVideoOutputCommand::SetDisplayColorTransform { snapshot } => {
+                    // This display-only setting never invalidates scale preparation.
+                    let changed = cur_display_color_transform != snapshot;
+                    cur_display_color_transform = snapshot.clone();
+                    match presenter.set_display_color_transform(snapshot) {
+                        Ok(()) => {
+                            if frame_output.should_represent_for_visual_change(changed) {
+                                let refresh = frame_output
+                                    .visible_frame()
+                                    .map(|frame| presenter.present(frame, config.sync_interval));
+                                match refresh {
+                                    Some(Ok(outcome)) => {
+                                        debug_assert!(
+                                            frame_output
+                                                .mark_current_visible(outcome.copy_fence_value)
+                                        );
+                                        frame_output.retire_completed(
+                                            presenter.copy_fence_completed_value(),
+                                        );
+                                    }
+                                    Some(Err(error)) => crate::logger::log(format!(
+                                        "[native-video] display color refresh failed: {error}"
+                                    )),
+                                    None => {}
+                                }
+                            }
+                        }
+                        Err(error) => crate::logger::log(format!(
+                            "[native-video] display color update failed: {error}"
+                        )),
+                    }
+                }
                 NativeVideoOutputCommand::SetVideoCanvasColor { color } => {
                     match presenter.set_video_canvas_color(color) {
                         Ok(changed) => {
-                            if changed {
-                                cur_video_canvas_color = color;
-                            }
+                            cur_video_canvas_color = color;
                             if frame_output.should_represent_for_visual_change(changed) {
                                 let refresh = frame_output
                                     .visible_frame()
@@ -6786,6 +6854,7 @@ fn run_native_video_output(
                                     detached: chrome_host,
                                 },
                                 video_canvas_color: cur_video_canvas_color,
+                                display_color_transform: cur_display_color_transform.clone(),
                                 scale_filter: cur_scale_filter,
                                 downscale_smoothing_percent: cur_downscale_smoothing_percent,
                                 anime4k_variant: cur_anime4k_variant,
@@ -12363,6 +12432,13 @@ impl VideoPlayer {
     pub fn set_native_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_zoom_state(state);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_native_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_display_color_transform(snapshot);
         }
     }
 

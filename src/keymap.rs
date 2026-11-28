@@ -1453,6 +1453,12 @@ pub enum KeyAction {
     GlobalOpenFolder,
     ToggleDetachedViewerMode,
     ToggleAlwaysOnTop,
+    ViewCvdSimToggle,
+    ViewCvdSimCycle,
+    ViewCvdSimProtan,
+    ViewCvdSimDeutan,
+    ViewCvdSimTritan,
+    ViewCvdSimAchromat,
     ClearVideoMediaMemory,
     ClearBookResumePositions,
     UndoLastAction,
@@ -2106,6 +2112,12 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GlobalOpenFolder,
     KeyAction::ToggleDetachedViewerMode,
     KeyAction::ToggleAlwaysOnTop,
+    KeyAction::ViewCvdSimToggle,
+    KeyAction::ViewCvdSimCycle,
+    KeyAction::ViewCvdSimProtan,
+    KeyAction::ViewCvdSimDeutan,
+    KeyAction::ViewCvdSimTritan,
+    KeyAction::ViewCvdSimAchromat,
     KeyAction::ClearVideoMediaMemory,
     KeyAction::ClearBookResumePositions,
     KeyAction::UndoLastAction,
@@ -4436,6 +4448,12 @@ impl KeyAction {
             GlobalOpenFolder => "GlobalOpenFolder",
             ToggleDetachedViewerMode => "ToggleDetachedViewerMode",
             ToggleAlwaysOnTop => "ToggleAlwaysOnTop",
+            ViewCvdSimToggle => "ViewCvdSimToggle",
+            ViewCvdSimCycle => "ViewCvdSimCycle",
+            ViewCvdSimProtan => "ViewCvdSimProtan",
+            ViewCvdSimDeutan => "ViewCvdSimDeutan",
+            ViewCvdSimTritan => "ViewCvdSimTritan",
+            ViewCvdSimAchromat => "ViewCvdSimAchromat",
             ClearVideoMediaMemory => "ClearVideoMediaMemory",
             ClearBookResumePositions => "ClearBookResumePositions",
             UndoLastAction => "UndoLastAction",
@@ -5246,6 +5264,12 @@ impl KeyAction {
             GlobalOpenFolder => "フォルダを開くダイアログを表示する",
             ToggleDetachedViewerMode => "画像・動画ビューアの別ウィンドウモードを切り替える",
             ToggleAlwaysOnTop => "常に最前面を切り替える",
+            ViewCvdSimToggle => "色覚シミュレーションを切り替える",
+            ViewCvdSimCycle => "色覚シミュレーションの型を順に切り替える",
+            ViewCvdSimProtan => "色覚シミュレーションの1 型を切り替える",
+            ViewCvdSimDeutan => "色覚シミュレーションの2 型を切り替える",
+            ViewCvdSimTritan => "色覚シミュレーションの3 型を切り替える",
+            ViewCvdSimAchromat => "色覚シミュレーションの1 色覚を切り替える",
             ClearVideoMediaMemory => "再生位置・視聴済み記録と音声トラックの選択をすべてクリア",
             ClearBookResumePositions => "本の読書位置をすべてクリア",
             UndoLastAction => "直前の操作を元に戻す",
@@ -5897,6 +5921,12 @@ impl KeyAction {
             | GlobalOpenFolder
             | ToggleDetachedViewerMode
             | ToggleAlwaysOnTop
+            | ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -6492,6 +6522,12 @@ impl KeyAction {
             | GlobalOpenFolder
             | ToggleDetachedViewerMode
             | ToggleAlwaysOnTop
+            | ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
@@ -7115,7 +7151,13 @@ impl KeyAction {
             GlobalEverythingSearch => ChordList::one(Chord::ctrl(R)),
             GlobalOpenFolder => ChordList::one(Chord::ctrl(O)),
             ToggleDetachedViewerMode => ChordList::one(Chord::key(F12)),
+            ViewCvdSimToggle => ChordList::one(Chord::ctrl_alt(V)),
             ToggleAlwaysOnTop
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | ScriptSlot1
@@ -8010,6 +8052,12 @@ pub const FS_PAGE_OVERVIEW_ACTION_PRIORITY: &[KeyAction] = &[
     KeyAction::FsToggleWindowMode,
     KeyAction::ToggleDetachedViewerMode,
     KeyAction::ToggleAlwaysOnTop,
+    KeyAction::ViewCvdSimToggle,
+    KeyAction::ViewCvdSimCycle,
+    KeyAction::ViewCvdSimProtan,
+    KeyAction::ViewCvdSimDeutan,
+    KeyAction::ViewCvdSimTritan,
+    KeyAction::ViewCvdSimAchromat,
     KeyAction::FsCtrlNavPrev,
     KeyAction::FsCtrlNavNext,
     KeyAction::FsSiblingPrev,
@@ -8043,6 +8091,12 @@ fn native_video_shortcut_action(action: KeyAction) -> bool {
             action,
             KeyAction::ToggleDetachedViewerMode
                 | KeyAction::ToggleAlwaysOnTop
+                | KeyAction::ViewCvdSimToggle
+                | KeyAction::ViewCvdSimCycle
+                | KeyAction::ViewCvdSimProtan
+                | KeyAction::ViewCvdSimDeutan
+                | KeyAction::ViewCvdSimTritan
+                | KeyAction::ViewCvdSimAchromat
                 | KeyAction::ClearVideoMediaMemory
                 | KeyAction::ClearBookResumePositions
         ) || matches!(
@@ -18775,6 +18829,41 @@ mod tests {
         assert!(!Keymap::write_default_reference_ini(&path).unwrap());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cvd_sim_actions_registration_defaults_and_admission_are_complete() {
+        let actions = crate::app::App::CVD_SIM_ACTIONS;
+        let keymap = Keymap::empty();
+        for action in actions {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(action.context(), KeyContext::Global);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(native_video_shortcut_action(action));
+            assert!(page_overview_action_allowed(action));
+            assert_eq!(
+                Keymap::from_ini_str(&format!("[Global]\n{} = F24\n", action.ini_name()))
+                    .effective_chords(action),
+                vec![Chord::key(KeyName::F24)]
+            );
+            assert!(
+                !keymap
+                    .binding_conflicts()
+                    .iter()
+                    .any(|conflict| conflict.action == action
+                        || conflict.other_action == Some(action))
+            );
+        }
+        assert_eq!(
+            KeyAction::ViewCvdSimToggle
+                .default_chords()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Chord::ctrl_alt(KeyName::V)]
+        );
+        for action in actions.into_iter().skip(1) {
+            assert!(action.default_chords().is_empty());
+        }
     }
 
     #[test]

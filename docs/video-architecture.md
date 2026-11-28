@@ -1,5 +1,18 @@
 # 動画再生サブシステム アーキテクチャ
 
+## 表示だけの色覚シミュレーション (§1.931)
+
+`SetDisplayColorTransform` は背景色と同じ全プレイヤー配送を使い、独立した latest-slot で
+映像と overlay の変換の写しを渡す。新規 output と placement 再作成の初期値にも引き継ぐ。
+拡縮の準備の signature には含めず、停止中の可視フレームの再提示と overlay dirty で反映する。
+`copy_frame_into_backbuffer` は ON の間だけ V1〜V5 の出力を同寸法・同形式の中間テクスチャへ向け、
+FXC で事前コンパイルした `video_cvd.hlsl` の pass を末尾で 1 回通す。
+背景色は元の色を保持し、背景 surface の clear 時に CPU で変換する。
+ズームの枠外には元の色を渡し、映像の最後の pass で 1 回だけ変換する。
+overlay は本体と同じ `egui_wgpu::DisplayColorPass` を使う。
+DirectComposition 合成後の厳密な変換とは異なる近似であり、DComp 拡縮経路では拡縮より先に変換される。
+出力経路の一覧・色の所有と検証状況は [設計書 §5.4.1〜§5.4.3・§10](cvd-simulation-plan.md) を参照。
+
 ## 操作スクリプトと動画キーの共有（§1.363 段3）
 
 `App::execute_video_key_action` は解決済みの `KeyAction` を受け、native・egui動画・egui音楽の

@@ -37405,6 +37405,13 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
+            && self.consume_cvd_sim_shortcuts(ctx)
+        {
+            return action;
+        }
+
+        if !self.ime_input_active(ctx)
+            && !self.is_overlay_edit_mode_active()
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
@@ -62692,6 +62699,10 @@ impl App {
         }
 
         if self.consume_saved_position_clear_shortcuts(ctx, crate::app::ActionSurface::Viewer) {
+            return;
+        }
+
+        if self.consume_cvd_sim_shortcuts(ctx) {
             return;
         }
 

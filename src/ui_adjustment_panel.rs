@@ -10445,6 +10445,9 @@ fn draw_sliders(
     creative_luts: &[crate::creative_lut::CreativeLutEntry],
     creative_lut_library: &crate::creative_lut::CreativeLutLibrary,
     downscale_smoothing_percent: &mut u32,
+    cvd_sim_enabled: &mut bool,
+    cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
+    cvd_sim_severity_percent: &mut u8,
     ai_feature_mode: crate::settings::AiFeatureMode,
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
@@ -10910,6 +10913,38 @@ fn draw_sliders(
             egui::RichText::new("追加・削除: 環境設定 > 表示 > LUT")
                 .size(SECTION_FONT - 1.0)
                 .weak(),
+        );
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
+        ui.checkbox(cvd_sim_enabled, "有効にする");
+        let before_kind = *cvd_sim_kind;
+        egui::ComboBox::from_id_salt("cvd_sim_kind")
+            .selected_text(cvd_sim_kind.label())
+            .show_ui(ui, |ui| {
+                for kind in crate::cvd_sim::CvdSimKind::ALL {
+                    ui.selectable_value(cvd_sim_kind, kind, kind.label());
+                }
+            });
+        settings_changed |= before_kind != *cvd_sim_kind;
+        let severity = ui.add_enabled(
+            *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
+            egui::Slider::new(cvd_sim_severity_percent, 10..=100)
+                .step_by(10.0)
+                .text("程度")
+                .suffix("%"),
+        );
+        // Persist the final drag value through the existing settings save boundary.
+        settings_changed |= severity.drag_stopped() || (severity.changed() && !severity.dragged());
+        dragging |= severity.dragged();
+        ui.label(
+            egui::RichText::new(
+                "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です",
+            )
+            .size(SECTION_FONT - 1.0)
+            .weak(),
         );
         ui.add_space(8.0);
         ui.separator();
@@ -16770,6 +16805,11 @@ impl App {
         image_dims: Option<(u32, u32)>,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) {
+        let cvd_sim_before = (
+            self.cvd_sim.enabled,
+            self.settings.cvd_sim_kind,
+            self.settings.cvd_sim_severity_percent,
+        );
         // フルスクリーン対象のページ idx
         let Some(fs_root_idx) = self.fullscreen_idx else {
             return;
@@ -17478,6 +17518,9 @@ impl App {
                             &self.settings.creative_luts,
                             &self.creative_lut_library,
                             &mut self.settings.downscale_smoothing_percent,
+                            &mut self.cvd_sim.enabled,
+                            &mut self.settings.cvd_sim_kind,
+                            &mut self.settings.cvd_sim_severity_percent,
                             self.settings.ai_feature_mode,
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
@@ -17573,6 +17616,17 @@ impl App {
             },
         );
         let (changed, is_dragging, settings_changed) = scroll_output.inner;
+        if cvd_sim_before
+            != (
+                self.cvd_sim.enabled,
+                self.settings.cvd_sim_kind,
+                self.settings.cvd_sim_severity_percent,
+            )
+        {
+            self.sync_cvd_sim_display(ui.ctx());
+            self.show_feedback_toast(self.cvd_sim_status_label());
+        }
+
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。
         if should_save_settings(settings_changed, is_dragging) {

@@ -601,3 +601,63 @@ latest-slot の追加、独立の命令、overlay の dirty も成立する、�
 
 判定: **ACCEPT (実装開始可)**。R3 の必須 1〜3 と指摘 4 の反映を確認、実装を妨げる残件なし、との判定。
 V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビュー不要) → 表を直した。
+
+## 10. 実装記録 (2026-11-28、途中停止)
+
+**未完成。実装担当の内部確認のみ。実装の独立レビュー・コンパイル・テスト・実機確認は未実施。**
+利用者の明示指示により cargo の build/test/check/clippy、commit、製品の起動は行っていない。
+整形前に下記の許可範囲の矛盾を確認して停止し、`cargo fmt` も未実行。
+`git diff --check` は成功したが、これはコンパイル成立を意味しない。
+
+### 停止理由: 指示書 §1 の範囲外に必須の追記がある
+
+`NativeVideoOutputConfig` と `NativeRenderConfig` に初期変換を追加すると、次の既存リテラルにも
+`display_color_transform: None` が必要になる。いずれも指示書の書き込み許可範囲外なので変更していない。
+
+| ファイル (開始行は作業開始時のもの) | 型 |
+| --- | --- |
+| `src/dcomp_presenter_test.rs:142` | `NativeRenderConfig` |
+| `src/video/native_window_pump.rs:3451` | `NativeVideoOutputConfig` |
+| `src/video/native_window_pump.rs:3601` | `NativeVideoOutputConfig` |
+| `src/video/native_window_pump.rs:3708` | `NativeRenderConfig` |
+
+このままでは少なくともこれらの構築箇所でコンパイルできない。
+続行には上記 2 ファイルのリテラル追記を許可範囲に追加する設計担当の判断が必要。
+差分は未コミットのまま保持し、範囲外のファイルは変更していない。
+
+### 書き込んだ範囲
+
+- `src/cvd_sim.rs`: 型、程度の正規化、Machado P/D 全表、Brettel T、輝度、CPU 参照式、
+  不透明背景、隅表示 helper、単体テスト。`src/lib.rs` に登録。
+- Settings の型・程度、sanitize、live 値引継ぎ、持ち運び対象外分類とそのテスト。
+- App の実行時 ON/OFF、Context の写し、viewport の再描画要求、隅表示 plugin、
+  フィルタ欄、キー 6 操作と既存入力入口、native config と全プレイヤーへの配送。
+- vendor の共用 `DisplayColorPass`、Painter の中間テクスチャ、変換前 capture、sRGB readback、GPU テストの一部。
+- native の latest-slot 36 枠への追加、停止中再提示、初期値配送、映像末尾の D3D11 pass、
+  背景元色保持、overlay の共用 pass、HLSL と FXC 登録。
+- display-pipeline / video-architecture / architecture-overview / preset-and-adjustment / keymap の説明。
+  公開文書と snapshot PNG は指示どおり未変更。
+
+型と程度は Settings を正本とし、`CvdSimState` は実行時 enabled だけを持つ。
+native の写しは行列と表示ラベルを同じ命令に束ね、送信側の小さな Mutex 内で完全一致を比較する。
+detached の述語・viewport の振り分けは変更していない。
+
+### 続行時の残作業・確認点
+
+- 上記リテラル、native overlay batch の closure 間の state 借用、Windows / wgpu API の型確認。
+- HLSL の復号前 `saturate` が CPU / WGSL の式と異なる (RGB が alpha を超える入力の場合)。式をそろえる。
+- native の失敗通知経路は未接続。現在はログと変換なしの描画。vendor の Context failure は
+  App に接続したが、native の別 Context から App へ伝える経路は未接続。
+- App の handler / 入力抑止 / repeat / 全 viewport 再描画、および native の HLSL 一致・
+  停止中再提示・初期値・latest-slot・背景元色・signature 不変のテストは追加未完。
+- Painter の capture / OFF / viewport 退役の回帰テスト、UI snapshot 対象の確定、差分全体の内部確認と整形。
+- vendor の `PATCHES.md` 追記、専用 perf event と中間テクスチャ枚数の記録も未完。
+  vendor GPU テストは独立 f64 参照式と clear / MSAA resolve の入力を使うもので、実 egui mesh や App の CPU 関数との直接照合は未追加。
+- 追加済みを選ぶ nextest filter は `test(cvd_sim) | test(display_color::gpu_tests)`。
+  既存の `test(bundled_keymap_default_matches_generated_reference) | test(native_command) | test(native_overlay) | test(video_scale)`
+  と設定の `test(all_settings_fields_are_classified) | test(all_allowed_values_roundtrip_and_all_excluded_fields_preserve)` も必要。
+  vendor 全件コマンドは `cargo test -p egui-wgpu --features winit --lib`。実行は設計担当が重いジョブの runner 経由で行う。
+- 採取元: DaltonLens-Python `daltonlens/simulate.py` (MIT、ソースにライセンス全文) と
+  libDaltonLens `libDaltonLens.c` (Unlicense)。master の数値を Web で確認したが、commit hash は取得できなかった。
+  コメントの URL と取得日を残した。公開前に設計担当が固定 commit と第三者表記を確認する。
+- 禁止された重い検証、確認用ビルド、性能計測、実機確認は設計担当へ引き継ぐ。

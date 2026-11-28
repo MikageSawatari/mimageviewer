@@ -9055,6 +9055,12 @@ impl App {
     fn native_video_help_includes_row(row: &CommandDisplayRow) -> bool {
         match row.spec.action {
             KeyAction::ToggleAlwaysOnTop
+            | KeyAction::ViewCvdSimToggle
+            | KeyAction::ViewCvdSimCycle
+            | KeyAction::ViewCvdSimProtan
+            | KeyAction::ViewCvdSimDeutan
+            | KeyAction::ViewCvdSimTritan
+            | KeyAction::ViewCvdSimAchromat
             | KeyAction::ClearVideoMediaMemory
             | KeyAction::ClearBookResumePositions
             | KeyAction::ToggleDetachedViewerMode
@@ -13058,6 +13064,12 @@ impl App {
             KeyAction::FsBackToList,
             KeyAction::VideoSeekStart,
             KeyAction::ToggleAlwaysOnTop,
+            KeyAction::ViewCvdSimToggle,
+            KeyAction::ViewCvdSimCycle,
+            KeyAction::ViewCvdSimProtan,
+            KeyAction::ViewCvdSimDeutan,
+            KeyAction::ViewCvdSimTritan,
+            KeyAction::ViewCvdSimAchromat,
             KeyAction::ClearVideoMediaMemory,
             KeyAction::ClearBookResumePositions,
             KeyAction::ToggleDetachedViewerMode,
@@ -13384,6 +13396,15 @@ impl App {
             {
                 let action = resolved_action.expect("resolved clear action");
                 self.execute_saved_position_clear(action, crate::app::ActionSurface::Viewer);
+                hud_activity = false;
+                NativeVideoKeyOutcome::Action(action)
+            }
+            _ if !key.repeat
+                && resolved_action
+                    .is_some_and(|action| Self::CVD_SIM_ACTIONS.contains(&action)) =>
+            {
+                let action = resolved_action.expect("resolved CVD action");
+                self.execute_cvd_sim_action(ctx, action);
                 hud_activity = false;
                 NativeVideoKeyOutcome::Action(action)
             }
@@ -14338,6 +14359,7 @@ impl App {
                 &self.settings.video_adjustments,
                 &self.settings.video_preset_slots,
             ),
+            self.native_display_color_snapshot(),
             self.settings.video_scale_filter,
             self.settings.video_downscale_smoothing_percent,
             self.settings.video_anime4k_budget,
@@ -15205,6 +15227,7 @@ impl App {
                     &self.settings.video_adjustments,
                     &self.settings.video_preset_slots,
                 ),
+                self.native_display_color_snapshot(),
                 self.settings.video_scale_filter,
                 self.settings.video_downscale_smoothing_percent,
                 self.settings.video_anime4k_budget,

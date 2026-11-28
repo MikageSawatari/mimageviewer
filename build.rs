@@ -319,6 +319,10 @@ fn generate_video_nis_hlsl(fxc: Option<&std::path::Path>) {
 fn compile_video_presenter_shaders(fxc: Option<&std::path::Path>) {
     const SHADERS: &[(&str, &[(&str, &str)])] = &[
         (
+            "src/video/native_presenter/shaders/video_cvd.hlsl",
+            &[("vs_main", "vs_5_0"), ("ps_main", "ps_5_0")],
+        ),
+        (
             "src/video/native_presenter/shaders/video_grade.hlsl",
             &[("vs_main", "vs_5_0"), ("ps_main", "ps_5_0")],
         ),

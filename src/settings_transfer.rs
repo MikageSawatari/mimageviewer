@@ -760,6 +760,8 @@ preferences_policy! {
         sns_split_seam_permille => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         sns_split_frame_ratio => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         downscale_smoothing_percent => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        cvd_sim_kind => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
+        cvd_sim_severity_percent => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         anime_upscale_source_limit => @prefs("元画像範囲の長辺", "spread/anime-limit", |_, _| true, plain, plain) "同上";
         fullscreen_left_panel_tab => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
         adjustment_settings_tab => "環境設定外で管理する表示/ツールバー/補正/編集/再生状態、またはその互換 carrier";
@@ -2725,7 +2727,7 @@ mod tests {
     #[test]
     fn all_settings_fields_are_classified() {
         let entries = classifications();
-        assert_eq!(entries.len(), 528);
+        assert_eq!(entries.len(), 530);
         assert_eq!(
             entries
                 .iter()
@@ -2738,7 +2740,7 @@ mod tests {
                 .iter()
                 .filter(|(_, reason)| reason.is_some())
                 .count(),
-            353
+            355
         );
         let unique: HashSet<_> = entries.iter().map(|(key, _)| key).collect();
         assert_eq!(unique.len(), entries.len());
@@ -2813,6 +2815,40 @@ mod tests {
                 .collect::<HashSet<_>>(),
             wire.into_iter().collect()
         );
+    }
+
+    #[test]
+    fn cvd_sim_settings_are_excluded_from_preferences_transfer() {
+        let entries = classifications();
+        let wire = wire_keys();
+        for field in ["cvd_sim_kind", "cvd_sim_severity_percent"] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|(name, reason)| *name == field && reason.is_some())
+            );
+            assert!(!wire.contains(&field));
+        }
+        let mut destination = Settings::default();
+        destination.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Tritan;
+        destination.cvd_sim_severity_percent = 30;
+        let value: Value =
+            serde_json::from_str(&export_preferences(&destination).unwrap().json).unwrap();
+        assert!(value["preferences"].get("cvd_sim_kind").is_none());
+        assert!(
+            value["preferences"]
+                .get("cvd_sim_severity_percent")
+                .is_none()
+        );
+        let report = parse_preferences(&document(json!({
+            "cvd_sim_kind": "Protan", "cvd_sim_severity_percent": 90
+        })))
+        .unwrap()
+        .apply_to(&mut destination);
+        assert_eq!(report.accepted_count, 0);
+        assert_eq!(report.unknown_count, 2);
+        assert_eq!(destination.cvd_sim_kind, crate::cvd_sim::CvdSimKind::Tritan);
+        assert_eq!(destination.cvd_sim_severity_percent, 30);
     }
 
     #[test]

@@ -1,5 +1,16 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
+## 色覚シミュレーション（§1.931）
+
+`ViewCvdSimToggle` は既定 Ctrl+Alt+V で、最後に選んだ型の表示を ON/OFF する。
+`ViewCvdSimCycle` はオフ → 1 型 → 2 型 → 3 型 → 1 色覚 → オフと循環する。
+`ViewCvdSimProtan` / `ViewCvdSimDeutan` / `ViewCvdSimTritan` / `ViewCvdSimAchromat` は
+指定の型で ON にし、同じ型で ON ならオフにする。トグル以外の既定キーはなし。
+すべて Global / Press で、キーの繰り返しでは切り替えない。一覧・静止画と音楽の全画面・
+native 動画・ページ一覧で受け付け、IME・文字入力のフォーカス・モーダルでは抑止する。
+起動時は必ずオフ。型と程度のみ保存し、画像の保存・書き出し・コピーには含めない。
+詳細は [色覚シミュレーション設計](cvd-simulation-plan.md) を参照。
+
 ## 魚眼ズームと写真の板の傾け
 
 | Action | Context | Trigger | 既定 |

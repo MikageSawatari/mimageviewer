@@ -43,6 +43,7 @@ pub struct Painter {
     // Per viewport/window:
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
+    display_color_passes: ViewportIdMap<crate::DisplayColorPass>,
     surfaces: ViewportIdMap<SurfaceState>,
 }
 
@@ -255,6 +256,7 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+            display_color_passes: Default::default(),
         }
     }
 
@@ -390,6 +392,7 @@ impl Painter {
         let Some(old_state) = self.surfaces.remove(&viewport_id) else {
             return Ok(());
         };
+        self.display_color_passes.remove(&viewport_id);
 
         // DXGI allows only one flip-model swap chain per HWND. End the old surface before
         // configuring its replacement; keep only the already validated size/owner values.
@@ -500,6 +503,7 @@ impl Painter {
     }
 
     fn remove_viewport(&mut self, viewport_id: ViewportId) {
+        self.display_color_passes.remove(&viewport_id);
         // Windows size constraints deliberately survive surface removal. The same HWND and
         // Painter use a fixed device limit; value-only subclass refdata lives until NCDESTROY.
         remove_viewport_resources(
@@ -965,6 +969,10 @@ impl Painter {
         let observe = self.config.startup_diagnostics.is_some()
             && self.startup_present.observes(viewport_id, startup_tag);
         let capture = !capture_data.is_empty();
+        let mut display_transform = crate::display_color_transform(&self.context);
+        if display_transform.is_none() {
+            self.display_color_passes.clear();
+        }
         if capture && crate::atlas_diag::capture_probe_active() {
             crate::atlas_diag::log_line(format!(
                 "[capture-probe] wgpu_capture_begin viewport={viewport_id:?} requests={}",
@@ -1145,11 +1153,27 @@ impl Painter {
         if observe {
             self.config.startup_begin(StartupGpuStage::Encode);
         }
+        let (size, format) = output_frame.as_ref().map_or((wgpu::Extent3d {
+            width: surface_state.width,
+            height: surface_state.height,
+            depth_or_array_layers: 1,
+        }, render_state.target_format), |frame| (frame.texture.size(), frame.texture.format()));
+        if display_transform.is_some() {
+            let result = prepare_display_color_pass(&mut self.display_color_passes, viewport_id, &render_state.device, size, format);
+            if let Err(error) = result {
+                log::error!("Display color pass failed for {viewport_id:?}: {error}");
+                self.display_color_passes.remove(&viewport_id);
+                crate::mark_display_color_failure(&self.context);
+                display_transform = None;
+            }
+        }
         let mut capture_buffer = None;
         {
             let renderer = render_state.renderer.read();
 
-            let target_texture = if capture {
+            let target_texture = if display_transform.is_some() {
+                self.display_color_passes[&viewport_id].texture()
+            } else if capture {
                 // The frame we would have presented decides the capture, when there is one.
                 // Without it we have only the surface we configured, which is the same thing
                 // as long as no resize is in flight.
@@ -1172,9 +1196,10 @@ impl Painter {
                     return vsync_sec;
                 }
 
-                let capture_state = self
-                    .screen_capture_state
-                    .get_or_insert_with(|| CaptureState::new(&render_state.device, size, format));
+                if self.screen_capture_state.as_ref().is_some_and(|state| state.texture.format() != format) {
+                    self.screen_capture_state = None;
+                }
+                let capture_state = self.screen_capture_state.get_or_insert_with(|| CaptureState::new(&render_state.device, size, format));
                 capture_state.update(&render_state.device, size);
 
                 &capture_state.texture
@@ -1251,12 +1276,16 @@ impl Painter {
                 &screen_descriptor,
             );
 
-            if capture && let Some(capture_state) = &mut self.screen_capture_state {
-                capture_buffer = Some(capture_state.copy_textures(
+            if let Some(transform) = display_transform {
+                let pass = &self.display_color_passes[&viewport_id];
+                let target_view = output_frame.as_ref().map(|frame| frame.texture.create_view(&Default::default()));
+                capture_buffer = encode_display_color_frame(pass, &render_state.device, &render_state.queue, &mut encoder, target_view.as_ref(), transform, capture);
+            } else if capture && let Some(capture_state) = &mut self.screen_capture_state {
+                capture_buffer = Some((capture_state.copy_textures(
                     &render_state.device,
                     output_frame.as_ref(),
                     &mut encoder,
-                ));
+                ), capture_state.texture.clone()));
             }
         }
 
@@ -1300,18 +1329,17 @@ impl Painter {
             clock.stages.release_ms = clock.lap();
         }
 
-        if let Some(capture_buffer) = capture_buffer
-            && let Some(screen_capture_state) = &mut self.screen_capture_state
-        {
+        if let Some((capture_buffer, capture_texture)) = capture_buffer {
             if crate::atlas_diag::capture_probe_active() {
                 crate::atlas_diag::log_line(format!(
                     "[capture-probe] wgpu_capture_readback_queued viewport={viewport_id:?}"
                 ));
             }
-            screen_capture_state.read_screen_rgba_in_viewport(
+            CaptureState::read_texture_rgba_with_viewport(
+                &capture_texture,
                 capture_buffer,
                 capture_data,
-                viewport_id,
+                Some(viewport_id),
             );
         }
 
@@ -1348,6 +1376,7 @@ impl Painter {
     }
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
+        self.display_color_passes.retain(|id, _| active_viewports.contains(id));
         self.surfaces.retain(|id, _| active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
@@ -1507,6 +1536,42 @@ std::thread_local! {
 #[cfg(test)]
 fn submission_counts() -> SubmissionCounts {
     SUBMISSION_COUNTS.with(std::cell::Cell::get)
+}
+
+fn prepare_display_color_pass(
+    passes: &mut ViewportIdMap<crate::DisplayColorPass>,
+    viewport: ViewportId,
+    device: &wgpu::Device,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+) -> Result<(), String> {
+    if passes.get(&viewport).is_some_and(|pass| pass.texture().format() != format) {
+        passes.remove(&viewport);
+    }
+    if let Some(pass) = passes.get_mut(&viewport) {
+        pass.update(device, size)
+    } else {
+        passes.insert(viewport, crate::DisplayColorPass::new(device, size, format)?);
+        Ok(())
+    }
+}
+
+// Shared painter boundary: capture always reads the original, and a missing surface only
+// suppresses proofing/presentation, never a requested capture.
+fn encode_display_color_frame(
+    pass: &crate::DisplayColorPass,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    target: Option<&wgpu::TextureView>,
+    transform: crate::DisplayColorTransform,
+    capture: bool,
+) -> Option<(wgpu::Buffer, wgpu::Texture)> {
+    let readback = capture.then(|| (CaptureState::copy_texture_to_buffer(device, pass.texture(), encoder), pass.texture().clone()));
+    if let Some(target) = target {
+        pass.render(queue, encoder, target, transform);
+    }
+    readback
 }
 
 fn remove_viewport_resources<S, D, M>(

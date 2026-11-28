@@ -16819,6 +16819,8 @@ impl Drop for CurrentViewPinRefresh {
 }
 
 pub struct App {
+    /// Display proofing is global runtime state, never part of a viewer bundle.
+    pub(crate) cvd_sim: crate::cvd_sim::CvdSimState,
     pub(crate) remote_session_ui: crate::remote_ipc::ui::RemoteSessionUiState,
     pub(crate) address: String,
     pub(crate) current_folder: Option<PathBuf>,
@@ -21480,6 +21482,7 @@ impl App {
             grid_click_pairing: GridClickPairingState::default(),
             grid_click_selection_anchor: None,
             settings,
+            cvd_sim: Default::default(),
             collection_ui: crate::ui_dialogs::collections::CollectionUiState::default(),
             creative_lut_library,
             keymap,
@@ -84691,6 +84694,7 @@ impl App {
                                 &self.settings.video_adjustments,
                                 &self.settings.video_preset_slots,
                             ),
+                            self.native_display_color_snapshot(),
                             self.settings.video_scale_filter,
                             self.settings.video_downscale_smoothing_percent,
                             self.settings.video_anime4k_budget,
@@ -104576,6 +104580,8 @@ impl App {
         #[cfg(windows)]
         let native_video_canvas_color = self.settings.fullscreen_image_margin_color;
         #[cfg(windows)]
+        let native_display_color_transform = self.native_display_color_snapshot();
+        #[cfg(windows)]
         let native_vst3_controls_available = self.native_video_vst3_controls_available();
         // 音声 VST シェル (Inc 6 ②-3): フレーム開始時点のシェル対象 fs_idx。close race
         // (soft close イベントで exit 済み ↔ hard close の native_closed_idx) を安全に判定する
@@ -104670,6 +104676,8 @@ impl App {
                 player.set_native_hud_dimmed(native_hud_dimmed);
                 #[cfg(windows)]
                 player.set_native_text_contrast(native_text_contrast);
+                #[cfg(windows)]
+                player.set_native_display_color_transform(native_display_color_transform.clone());
                 #[cfg(windows)]
                 player.set_native_video_canvas_color(native_video_canvas_color_for_item(
                     native_video_canvas_color,
@@ -106337,6 +106345,172 @@ impl App {
     }
 }
 
+/// The indicator follows the actual egui pass, including deferred viewports.
+/// It reads only the global snapshot; it never participates in viewport routing.
+struct CvdSimIndicatorPlugin;
+
+impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
+    fn debug_name(&self) -> &'static str {
+        "miv_cvd_sim_indicator"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let snapshot = ui.ctx().data(|data| {
+            data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(egui::Id::new(
+                "miv_cvd_sim_state",
+            ))
+        });
+        if let Some((true, kind, severity)) = snapshot {
+            crate::cvd_sim::paint_indicator(ui.ctx(), kind, severity);
+        }
+    }
+}
+
+impl App {
+    pub(crate) const CVD_SIM_ACTIONS: [KeyAction; 6] = [
+        KeyAction::ViewCvdSimToggle,
+        KeyAction::ViewCvdSimCycle,
+        KeyAction::ViewCvdSimProtan,
+        KeyAction::ViewCvdSimDeutan,
+        KeyAction::ViewCvdSimTritan,
+        KeyAction::ViewCvdSimAchromat,
+    ];
+
+    pub(crate) fn cvd_sim_status_label(&self) -> String {
+        if self.cvd_sim.enabled {
+            crate::cvd_sim::label(
+                self.settings.cvd_sim_kind,
+                self.settings.cvd_sim_severity_percent,
+            )
+        } else {
+            "色覚シミュレーション: オフ".to_owned()
+        }
+    }
+
+    /// Publish every frame and immediately after an input changes the global state.
+    pub(crate) fn sync_cvd_sim_display(&mut self, ctx: &egui::Context) {
+        ctx.add_plugin(CvdSimIndicatorPlugin);
+        if egui_wgpu::take_display_color_failure(ctx) && self.cvd_sim.enabled {
+            self.cvd_sim.enabled = false;
+            self.show_feedback_toast("色覚シミュレーションの描画を開始できませんでした".to_owned());
+        }
+        let snapshot = (
+            self.cvd_sim.enabled,
+            self.settings.cvd_sim_kind,
+            self.settings.cvd_sim_severity_percent,
+        );
+        let changed = ctx.data_mut(|data| {
+            let id = egui::Id::new("miv_cvd_sim_state");
+            let changed =
+                data.get_temp::<(bool, crate::cvd_sim::CvdSimKind, u8)>(id) != Some(snapshot);
+            data.insert_temp(id, snapshot);
+            changed
+        });
+        egui_wgpu::set_display_color_transform(
+            ctx,
+            self.cvd_sim.enabled.then(|| {
+                crate::cvd_sim::transform(
+                    self.settings.cvd_sim_kind,
+                    self.settings.cvd_sim_severity_percent,
+                )
+            }),
+        );
+        if changed {
+            // Release the Context input lock before requesting repaint.
+            let viewports =
+                ctx.input(|input| input.raw.viewports.keys().copied().collect::<Vec<_>>());
+            for viewport in viewports {
+                ctx.request_repaint_of(viewport);
+            }
+        }
+    }
+
+    pub(crate) fn execute_cvd_sim_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) -> bool {
+        use crate::cvd_sim::CvdSimKind;
+        let mut kind = self.settings.cvd_sim_kind;
+        let enabled = match action {
+            KeyAction::ViewCvdSimToggle => !self.cvd_sim.enabled,
+            KeyAction::ViewCvdSimCycle => {
+                if !self.cvd_sim.enabled {
+                    kind = CvdSimKind::Protan;
+                    true
+                } else {
+                    match kind {
+                        CvdSimKind::Protan => {
+                            kind = CvdSimKind::Deutan;
+                            true
+                        }
+                        CvdSimKind::Deutan => {
+                            kind = CvdSimKind::Tritan;
+                            true
+                        }
+                        CvdSimKind::Tritan => {
+                            kind = CvdSimKind::Achromat;
+                            true
+                        }
+                        CvdSimKind::Achromat => false,
+                    }
+                }
+            }
+            KeyAction::ViewCvdSimProtan
+            | KeyAction::ViewCvdSimDeutan
+            | KeyAction::ViewCvdSimTritan
+            | KeyAction::ViewCvdSimAchromat => {
+                kind = match action {
+                    KeyAction::ViewCvdSimProtan => CvdSimKind::Protan,
+                    KeyAction::ViewCvdSimDeutan => CvdSimKind::Deutan,
+                    KeyAction::ViewCvdSimTritan => CvdSimKind::Tritan,
+                    _ => CvdSimKind::Achromat,
+                };
+                !(self.cvd_sim.enabled && self.settings.cvd_sim_kind == kind)
+            }
+            _ => return false,
+        };
+        if self.settings.cvd_sim_kind != kind {
+            self.settings.cvd_sim_kind = kind;
+            self.settings.save();
+        }
+        self.cvd_sim.enabled = enabled;
+        self.sync_cvd_sim_display(ctx);
+        self.show_feedback_toast(self.cvd_sim_status_label());
+        true
+    }
+
+    pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        if self.ime_input_active(ctx)
+            || ctx.text_edit_focused()
+            || self.any_modal_dialog_open_for_fullscreen_keys()
+        {
+            return false;
+        }
+        for action in Self::CVD_SIM_ACTIONS {
+            if self.keymap.consume_action_no_repeat(ctx, action) {
+                return self.execute_cvd_sim_action(ctx, action);
+            }
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn native_display_color_snapshot(
+        &self,
+    ) -> Option<crate::video::NativeDisplayColorSnapshot> {
+        self.cvd_sim
+            .enabled
+            .then(|| crate::video::NativeDisplayColorSnapshot {
+                transform: crate::cvd_sim::transform(
+                    self.settings.cvd_sim_kind,
+                    self.settings.cvd_sim_severity_percent,
+                ),
+                label: self.cvd_sim_status_label(),
+            })
+    }
+}
+
 impl eframe::App for App {
     /// メインウィンドウ surface のクリア色 (= egui が何も描かなかったフレームで見える色)。
     ///
@@ -106386,6 +106560,7 @@ impl eframe::App for App {
         self.poll_folder_order_completions();
         self.publish_diagnostic_display();
         self.service_app_logic(ctx, frame);
+        self.sync_cvd_sim_display(ctx);
     }
 
     fn on_native_wgpu_root_output_finalized(
@@ -109235,6 +109410,7 @@ fn native_video_presenter_config(
     editor_ui_snapshot: Option<crate::video::dsp::SharedEditorUiSnapshot>,
     main_hwnd_for_raise: u64,
     video_grade: crate::creative_lut::VideoGradeSnapshot,
+    display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     scale_filter: crate::settings::VideoScaleFilter,
     downscale_smoothing_percent: u32,
     anime4k_budget: crate::video::anime4k_policy::VideoAnime4kBudgetPreset,
@@ -109274,6 +109450,7 @@ fn native_video_presenter_config(
         editor_ui_snapshot,
         main_hwnd_for_raise,
         video_grade,
+        display_color_transform,
         chrome,
         scale_filter,
         downscale_smoothing_percent,
