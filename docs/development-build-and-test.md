@@ -237,6 +237,31 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 
 ### nextest と成功台帳
 
+`test-focused.ps1` / `test-lib-full.ps1` / `test-full.ps1` は、共通の
+`Invoke-MivViewerContextAudit` で次の2コマンドを順に実行する (§1.869)。
+
+```powershell
+cargo test --locked -p viewer_context_audit
+cargo run --locked -p viewer_context_audit
+```
+
+前段が失敗したら後段へ進まず、`[viewer-context-audit] FAIL:` と失敗したコマンドの出力を表示する。
+成功時は監査全体のPASSを1行で表示する。監査を省略するswitchは設けない。
+focusedは選択テストの実行前だけでなく、広域／未対応の変更でexit 2を返す前にも監査する。
+`-PlanOnly` は監査の予定を表示して実行せず、変更パスが無い場合も監査しない。
+lib全件は台帳HITの判定前に毎回監査し、失敗した実行はHIT・成功台帳の記録へ進まない。
+full gateは監査を1段として実行する。lib全件とfull gateは監査の非ゼロ終了をそのまま返す。
+
+`test-focused.ps1` の終了コード:
+
+| コード | 意味 |
+| --- | --- |
+| 0 | 選択テスト成功、または通常選択の `-PlanOnly` |
+| 2 | 広域／未対応入力（実行時は監査成功後、`-PlanOnly` は監査せず返す）、または例外による準備・実行失敗 |
+| 4 | 変更パス・テスト選択なし、filterの0件一致、またはJUnitの件数・失敗検査で不成立 |
+| 5 | viewer context監査失敗（監査内部の終了コードによらず固定） |
+| その他の非ゼロ | 選択テストを実行したnextest等の終了コードをそのまま返す |
+
 初回だけ `cargo install cargo-nextest --locked` を利用者が実行する（0.9.143以上、導入確認は
 `cargo nextest --version`）。通常の反復は `.\scripts\test-focused.ps1 -Base HEAD`、
 本体lib全件は `.\scripts\test-lib-full.ps1` を使い、上の「結果の再利用」に従う。
@@ -318,13 +343,17 @@ nextest対象外のworkspace doctestは同じfeatureで別段の `cargo test --d
   `lib.rs` / `app.rs` / `src/app/tests.rs`、Cargo/build/runner設定、vendor、
   `tests/integration.rs`・`tests/common/`・`tests/support/`・`tests/snapshots/` は
   広域として扱う。それ以外も`testdata/**`、`scripts/**`、workspace外patch crate、文書など、
-  対応付けできない変更が1つでもあれば全該当パスを表示し、部分実行せずexit 2で
+  対応付けできない変更が1つでもあれば全該当パスを表示し、focusedの部分実行をせず、監査成功後にexit 2で
   `test-lib-full.ps1`と必要な専用検査を案内する。自動で全件へ拡大しない。
   変更パスなし・対応したfilterの0件一致はexit 4。
   module aliasや他crateへの影響を完全には推定しないため、表示された選択と追加featureを担当者が確認する。
 
 道具の回帰確認は `powershell -NoProfile -File scripts/test-test-tools.ps1`。
 使い捨て小規模crateで本物のGit/nextestを使い、台帳hit/miss・差分・失敗・0件・選択を検査する。
+同fixtureの監査用crateで、focusedの通常／広域の監査失敗exit 5、PlanOnlyの未実行、
+台帳HIT前の監査と監査失敗時の台帳非記録も検査する。
+`powershell -NoProfile -File scripts/test-test-tools.ps1 -AuditOnly` はlauncherをmockし、
+監査のコマンド・順序・失敗後の打ち切り・起動例外だけをCargoなしで検査する。
 実子processの末尾改行なし・LF・CRLF・stdout/stderr交互出力・複数buffer分の出力を、
 従来のReadToEndAsync経路と逐次経路の戻り値・disk logで照合する。
 終了前のSLOW行と改行前の部分出力が両logへflushされることも通知で検査する。
@@ -447,7 +476,8 @@ ignoreを解除してtyping_全40本と関連708本が成功した（共有runne
 IME／キー入力の土台、`src/app/tests/typing/` 以下、`crates/egui-ime/` 以下、
 および変更されたRustファイルにhelper呼び出しかimportがある場合。
 新しい欄を足すときは同じ配列も更新する。広域判定とexit codeは変えず、
-`src/app.rs` などが含まれれば従来どおりexit 2で実行を止める。
+`src/app.rs` などが含まれれば、viewer context監査の成功後に従来どおりexit 2で
+focusedの実行を止める（`-PlanOnly` は監査を実行せずexit 2）。
 
 ### テスト前の FFmpeg DLL 配置
 
@@ -661,7 +691,7 @@ runner自体は `powershell -NoProfile -File scripts/test-live-windows-runner.ps
 release のビルドと、本体 lib だけを対象にする `test-lib-full.ps1` には上限を追加しない。
 根拠は [テストのビルドメモリ対策 §2.3・§3](test-build-memory-plan.md#23-1910-ビルドの同時数の上限) を参照。
 
-`test-full.ps1` はnextestの存在を確認してから次のコマンドを順に実行する。
+`test-full.ps1` はnextestの存在を確認してから、上記のviewer context監査と次のコマンドを順に実行する。
 未導入なら `cargo install cargo-nextest --locked` を案内して非ゼロ終了し、cargo testへ代替しない。
 各段のexit codeを検査し、失敗した段より後は実行しない。nextest各段には共通で
 `--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail`

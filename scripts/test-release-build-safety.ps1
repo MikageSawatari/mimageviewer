@@ -440,7 +440,7 @@ exit $gateExit
     $baselineExit = $LASTEXITCODE
     Assert-True ($baselineExit -eq 0) "test-full default success stub returned $baselineExit; output: $($baselineOutput -join ' | ')"
     $baselineCalls = @(Get-Content -LiteralPath $baselineLog -Encoding UTF8)
-    Assert-True ($baselineCalls.Count -eq 9) "test-full default path invoked cargo $($baselineCalls.Count) times"
+    Assert-True ($baselineCalls.Count -eq 11) "test-full default path invoked cargo $($baselineCalls.Count) times"
     Assert-True (($baselineOutput -join "`n").Contains('[stub-runner] CARGO_BUILD_JOBS restored after direct invocation')) 'unset build jobs did not survive direct invocation'
     Assert-True (-not (($baselineOutput -join "`n").Contains('crash-dialog suppression active'))) 'test-full default path enabled crash-dialog suppression'
 
@@ -449,7 +449,7 @@ exit $gateExit
     $successExit = $LASTEXITCODE
     Assert-True ($successExit -eq 0) "test-full success stub returned $successExit; output: $($successOutput -join ' | ')"
     $successCalls = @(Get-Content -LiteralPath $successLog -Encoding UTF8)
-    Assert-True ($successCalls.Count -eq 9) "test-full success path invoked cargo $($successCalls.Count) times"
+    Assert-True ($successCalls.Count -eq 11) "test-full success path invoked cargo $($successCalls.Count) times"
     Assert-True ((@($successCalls | Where-Object { $_ -notmatch 'mode=0x[0-9A-Fa-f]{7}[37BFbf];' })).Count -eq 0) 'a success-path cargo child did not inherit both error-mode bits'
     Assert-True (($successOutput -join "`n").Contains('[test-full] process error mode restored:')) 'test-full success path did not report error-mode restoration'
 
@@ -469,7 +469,7 @@ exit $gateExit
         $jobsText = $jobsOutput -join "`n"
         Assert-True ($jobsExit -eq 0) "build jobs '$($case.Value)' failed: $jobsText"
         $jobsCalls = @(Get-Content -LiteralPath $jobsLog -Encoding UTF8)
-        Assert-True ($jobsCalls.Count -eq 9) "build jobs '$($case.Value)' omitted a gate stage"
+        Assert-True ($jobsCalls.Count -eq 11) "build jobs '$($case.Value)' omitted a gate stage"
         foreach ($call in $jobsCalls) {
             Assert-True ($call.Contains(";jobs=$($case.Expected);")) "wrong child build jobs: $call"
         }
@@ -482,6 +482,8 @@ exit $gateExit
 
     $expectedStages = @(
         'nextest --version',
+        'test --locked -p viewer_context_audit',
+        'run --locked -p viewer_context_audit',
         'nextest run --workspace --features pack-build-tools',
         'test --workspace --features pack-build-tools --doc --no-fail-fast',
         'nextest run --manifest-path vendor/egui/Cargo.toml --lib',
@@ -493,13 +495,13 @@ exit $gateExit
     )
     for ($i = 0; $i -lt $expectedStages.Count; $i++) {
         Assert-True ($successCalls[$i].Contains('args=' + $expectedStages[$i])) "wrong gate stage $i"
-        if ($i -ne 0 -and $i -ne 2) {
+        if ($i -notin @(0, 1, 2, 4)) {
             Assert-True ($successCalls[$i].Contains('--config-file ' + (Join-Path $repoRoot '.config/nextest.toml'))) "stage $i does not use root nextest config"
             Assert-True ($successCalls[$i].EndsWith('--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail')) "stage $i can omit tests or retry"
         }
     }
     # Every stage, including missing nextest and doctests, must stop the gate.
-    foreach ($failCall in 1..9) {
+    foreach ($failCall in 1..11) {
         $failureLog = Join-Path $testRootFull "failure-$failCall.log"
         $failureOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $failureLog -FailCall $failCall -FailCode 37 -BuildJobs '24' -SuppressCrashDialogs 2>&1)
         $failureExit = $LASTEXITCODE

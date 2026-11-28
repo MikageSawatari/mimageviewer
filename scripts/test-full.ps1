@@ -31,6 +31,7 @@ function Get-MivTestBuildJobs {
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $PSScriptRoot 'test-tools-common.ps1')
 . (Join-Path $PSScriptRoot 'vst3-host-vcrt.ps1')
 # Handler tests start the vendor host directly, before distribution CMake runs.
 # Fail with recovery instructions rather than importing/copying runtime caches.
@@ -76,6 +77,9 @@ public static class MivTestErrorMode
         $gateExit = $LASTEXITCODE
         if ($gateExit -ne 0) {
             Write-Host '[test-full] cargo-nextest is required. Install with: cargo install cargo-nextest --locked'
+        }
+        if ($gateExit -eq 0) {
+            $gateExit = Invoke-MivViewerContextAudit $repoRoot
         }
         # Explicit root config also applies to the standalone vendor graphs.
         # Ignore any default filter; ignored tests stay ignored, retries stay zero.
