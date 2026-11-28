@@ -308,3 +308,77 @@ test(section1913_) | test(snapshot_ops::tests::) | test(sort_worker_849_snapshot
 実装担当の静的確認: 引数なしの `cargo fmt` は exit 0。`git diff --check` は問題無し。
 `scripts/analyze_perf.py` は Python の `ast.parse` で構文だけ確認した。`src/**/*.rs` の SnapshotLeafOpen 参照は 0、
 新規 `section1913_` のテスト定義は 14 件（名前の重複無し）。型検査・テスト実行の代わりではない。
+
+#### テスト実行後の修正 (r1)
+
+設計担当からの報告を受領した（対象 `1c6adff9b`、本担当は runner のログを直接閲覧していない）。
+既定・`test-script` の型検査はエラー無し、関連 filter は両構成とも 468 件中 2 件が失敗し、他は成功との報告。
+別担当の独立レビューは ACCEPT / P3 のテスト不足 2 件との報告。以下はこの報告への対応であり、**修正後の再検証や独立レビューの結果ではない**。
+
+**失敗 1: 入力収集器で `page_nav.is_none()` を期待したテスト側の誤り。**
+
+- `ui_fullscreen.rs::apply_fullscreen_shared_key_action`（37030 行）は FsPagePrev / FsPageNext を `spread_page_nav` で
+  `FsKeyAction.page_nav` へ変換する。これは入力の収集であり、要求の採用ではない。
+- 対象の変更は `handle_fs_navigation_with_render_perf` の後段が所有し、Target / Wrap / Delta 等の各分岐で
+  `fs_navigation_sequence_blocks_new_target()` を見る（47837・47892・47949・48033・48166 行）。
+  `FsNavigationSequence::blocks_new_target`（app.rs 13111 行）は目的でなく FolderItems で true を返す。
+  Ctrl の専用受付 `handle_fullscreen_ctrl_nav_context`（46994 行以降）は同じ sequence と `fs_nav_is_locked()` で断る。
+  したがって SnapshotEntry だけの止め漏れは無く、Ordinary の FolderItems でも収集器から後段へ page_nav が渡る作りである。
+- `section1913_fullscreen_handler_drops_page_and_ctrl_inputs_during_wait` を、Ordinary の既存開始 API と SnapshotEntry の両方で
+  ArrowRight / PageDown / Ctrl+ArrowDown の押下・解放を入力し、収集器の結果を
+  `handle_fs_navigation_with_list_order_operation` まで通す形へ修正した。
+  `fullscreen_idx`・選択・items 世代が変わらず、Snapshot の request ID も変わらないことを検査する。
+  採用後は新しい表示の lock を実際の消費側で解除してから空入力の次フレームを処理し、入力要求が残らず、
+  全画面・選択・新規 pane 要求の有無が変わらないことを検査する。新しい本体の入力 guard は追加していない。
+
+**失敗 2: bind と表示完了を同一視したテスト側の誤り。**
+
+- `bind_fs_navigation_sequence_to_current_target`（ui_fullscreen.rs 14627 行）は FolderItems を
+  `Display { phase: Awaiting }` にするだけである。旧テストはここから直ちに表示通知 helper を呼んでいた。
+- `observe_fs_navigation_sequence_presented`（33215 行）は世代・anchor が一致し、phase が **Presenting** の target だけを
+  完了候補にする。さらに Live な表示単位の occurrence / ページ集合が一致した後で Ordinary の lock と holdover を解く。
+  Awaiting の表示通知が lock を解かないのは意図した動作である。
+- 同期実装の基点 `11db43b95` の S1 は、`accept_snapshot_navigation`（snapshot_ops.rs 2044 行）で Ordinary / FolderItems を
+  読込前の世代と共に開始し、同じ同期読込が items 世代を進める。`snapshot_open_entry_release_lock_if_direct`（2782 行）は
+  世代が変わった読込の lock を直接は解かない。既存 `poll_fs_nav_lock`（現 ui_fullscreen.rs 15459 行）が gen-check →
+  bind → readiness resolver を通し、`fs_nav_holdover_for_draw`（15169 行）が Ready → Presenting、上の表示通知が解除する。
+  同期 S2 の ctx 無しの旧経路は legacy FolderNavigation の holdover で、同 poll の非 sequence 側が世代の前進と表示準備を確認して解除していた。
+  §2.3 で S1/S2 とも要求付き sequence にする設計へ揃えた後は、どちらも既存の Ordinary sequence の表示通知で完了する。
+- 今回の本体は `resume_snapshot_entry_scan`（snapshot_ops.rs 213 行）から採用直前に
+  `adopt_snapshot_entry_navigation_sequence`（ui_fullscreen.rs 14351 行）を呼び、目的を Ordinary、accepted_generation と lock を
+  その時点の移動元世代へ戻す。その後の共有読込本体が items 世代を進めるので、gen-check と以降の条件は既存の Ordinary と一致する。
+  目的・世代・解除処理を変更する必要は無いと判断した。
+- テスト用 `present_adopted_folder` は目的・accepted_generation / lock の値・世代の前進を明示的に確認し、
+  小さい resident 画像を destination cache へ供給して decode のタイミングを除外する。
+  phase をテストから直接書き換えず、`poll_fs_nav_lock` で Ready、`fs_nav_holdover_for_draw` で Presenting、
+  `observe_fs_navigation_pages_for_test` で解除、の既存経路を通す。Ready のまま表示通知を与えても解けないことも検査する。
+  `section1913_s1_s4_worker_adoption_preserves_target_and_has_no_ui_scan_or_admission_focus` と失敗 1 の採用後で使用する。
+
+**P3-1: S1〜S4 の採用後の選択と履歴。**
+
+- 元の選択を 0、移動先の保存カーソルも 0、名前ヒントを `02.png` として、全経路の採用後は選択 1（`b/02.png`）と
+  ヒントの消費を検査する。S2 の全画面は最初の playable（0）のままなので、全画面の番号と一覧の選択を混同しない検査にもなる。
+  根拠は navigation payload のヒント復元（app.rs 26714 行）、保存カーソルより先に `try_select_after_load` を使う一覧復元
+  （47340 行付近）、`ViewerOpenAdoption::ContextContinuation` はファイル選択を持たないこと
+  （external_open.rs 216 行、app.rs 75856 行）。同期時と同じ共有本体の規則である。
+- 戻るに `history-back`、進むに `history-forward` の初期値を置き、待機中は両方を保持する。
+  採用後は戻るが `[history-back, 受付元 entry]`、進むは空、と明示的に検査する。元 entry の location は fixture の snapshot の
+  物理 origin（temp root）であることも検査し、元 entry の facet route はそのまま比較する。
+  `current_top_level_restore_snapshot`（app.rs 27448 行）は Snapshot の保持する return_to を使い、
+  `record_folder_nav_entry_transition`（27604 行）は Direct の成功でその source entry を戻るへ積み、進むを消す。
+  同期の dispatcher と今回の採用は同じ履歴確定点を通る。
+
+**P3-2: pending を保持したまま navigation の照合で失効させる。**
+
+- `section1913_source_proof_navigation_and_modal_reject_stale_completion` の navigation 分岐から、別 pane 要求の開始・取消を撤去した。
+  `quick_folder_switch_sequence` だけを進め、`main_list_navigation_is_current`（app.rs 26432 行）の共通 switch 世代の比較を失敗させる。
+  実際の surface-switch の退役 wrapper（38177 行）は pending 自体を取消すため、このテストでは呼ばない。
+- poll 前は捕捉済み navigation が current → stale へ変わる一方、snapshot の source proof は current、同じ request ID / token の
+  pending と sequence は残り、cancel=false / lock=true と確認する。結果を送って通常の全画面 poll seam へ戻し、
+  `poll_folder_pane_open` の navigation 照合によって pending が退役し、sequence が Superseded で一度だけ終了することを検査する。
+  items・世代・選択・全画面・場所・履歴の不変も検査し、「別要求が先に取り消した」だけでは通らない形にした。
+
+変更は `src/app/tests/snapshot_entry_worker_913.rs` と本小節のみ。本体・detached の経路・入力規則・lock の解除条件は変更していない。
+設計との新しい不一致・設計担当への返却事項は無し。今回もビルド・テスト・製品の起動・commit は行っていない。
+修正後の共有 runner での両構成の再検証は未実施。filter とテスト名は変更していない。
+本担当の静的確認は引数なしの `cargo fmt`（exit 0）と `git diff --check`（問題無し）。型検査・テスト成功の証拠ではない。

@@ -52,6 +52,141 @@ mod tests {
     use super::*;
     use crate::app::tests::phase_c_support::{AppTestEnv, setup_app};
 
+    fn install_materialized_page(app: &mut App, ctx: &egui::Context, idx: usize, load_seq: u64) {
+        let pixels = Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE));
+        let tex = ctx.load_texture(
+            "snapshot913-materialized",
+            (*pixels).clone(),
+            Default::default(),
+        );
+        app.fs_cache.insert(
+            idx,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex,
+                pixels,
+                source_dims: Some([2, 3]),
+                load_seq,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+    }
+
+    /// Run the existing generation/readiness, draw-latch and presentation-ACK consumers.
+    /// Supplying resident pixels keeps the test independent of the decode worker's timing.
+    fn present_adopted_folder(app: &mut App, ctx: &egui::Context, accepted_generation: u64) {
+        let displayed = app.fullscreen_idx.unwrap();
+        assert!(app.items_generation > accepted_generation);
+        assert_eq!(app.fs_nav_locked_gen, Some(accepted_generation));
+        assert!(
+            matches!(app.fs_holdover_tex.as_ref().and_then(FsHoldover::navigation_sequence),
+            Some(FsNavigationSequence { purpose: FsNavigationPurpose::Ordinary,
+                target: FsNavigationSequenceTarget::FolderItems { accepted_generation: generation }, .. })
+                if *generation == accepted_generation)
+        );
+        install_materialized_page(app, ctx, displayed, 914);
+        app.poll_fs_nav_lock(ctx);
+        assert!(matches!(
+            app.fs_holdover_tex
+                .as_ref()
+                .and_then(FsHoldover::navigation_sequence)
+                .map(|s| &s.target),
+            Some(FsNavigationSequenceTarget::Display(
+                FsNavigationDisplayTarget {
+                    phase: FsNavigationTargetPhase::Ready {
+                        presentation: FsNavigationPresentation::Materialized
+                            | FsNavigationPresentation::Rendition,
+                        ..
+                    },
+                    ..
+                }
+            ))
+        ));
+        assert!(
+            app.fs_nav_is_locked(),
+            "ready pixels still need a display acknowledgement"
+        );
+        // A trace before the draw latch must not retire Ready as if it were Presenting.
+        app.observe_fs_navigation_pages_for_test(&[displayed]);
+        assert!(app.fs_nav_is_locked());
+        assert!(app.fs_nav_holdover_for_draw().is_none());
+        assert!(matches!(
+            app.fs_holdover_tex
+                .as_ref()
+                .and_then(FsHoldover::navigation_sequence)
+                .map(|s| &s.target),
+            Some(FsNavigationSequenceTarget::Display(
+                FsNavigationDisplayTarget {
+                    phase: FsNavigationTargetPhase::Presenting { .. },
+                    ..
+                }
+            ))
+        ));
+        assert!(app.fs_nav_is_locked());
+        app.observe_fs_navigation_pages_for_test(&[displayed]);
+        assert!(!app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_none());
+    }
+
+    fn dispatch_key_action(app: &mut App, ctx: &egui::Context, fs_idx: usize) -> bool {
+        let action = app.handle_fs_key_input(ctx, fs_idx, false);
+        let requests_target = !action.page_nav.is_none()
+            || action.jump_to.is_some()
+            || action.ctrl_nav.is_some()
+            || action.sibling_nav.is_some()
+            || action.list_order_nav.is_some()
+            || action.mouse_nav.is_some();
+        app.handle_fs_navigation_with_list_order_operation(
+            ctx,
+            action.close,
+            action.close_to_page_list,
+            action.ctrl_nav,
+            action.sibling_nav,
+            action.mouse_nav,
+            action.page_nav,
+            action.jump_to,
+            fs_idx,
+            action.list_order_nav,
+            None,
+        );
+        requests_target
+    }
+
+    fn assert_wait_drops_key_frames(app: &mut App, ctx: &egui::Context) {
+        let fs_idx = app.fullscreen_idx.unwrap();
+        let selected = app.selected;
+        let generation = app.items_generation;
+        for (key, modifiers) in [
+            (egui::Key::ArrowRight, egui::Modifiers::NONE),
+            (egui::Key::PageDown, egui::Modifiers::NONE),
+            (egui::Key::ArrowDown, egui::Modifiers::CTRL),
+        ] {
+            ctx.begin_pass(egui::RawInput {
+                modifiers,
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            // The collector may return a page request. The ordinary dispatcher owns
+            // admission and must drop it while FolderItems blocks a new target.
+            dispatch_key_action(app, ctx, fs_idx);
+            ctx.end_pass().drop_without_applying_deltas();
+            assert_eq!(app.fullscreen_idx, Some(fs_idx), "{key:?}");
+            assert_eq!(app.selected, selected, "{key:?}");
+            assert_eq!(app.items_generation, generation, "{key:?}");
+            assert!(app.fs_nav_is_locked());
+        }
+    }
+
     fn fixture(leaves: bool, fullscreen: bool) -> (AppTestEnv, egui::Context, PathBuf, PathBuf) {
         let mut app = setup_app();
         app.active_quick_folder_slot = None;
@@ -85,20 +220,7 @@ mod tests {
         let ctx = egui::Context::default();
         if fullscreen {
             app.open_fullscreen(0, HistoryTrigger::UserChosen);
-            let pixels = Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE));
-            let tex = ctx.load_texture("snapshot913-source", (*pixels).clone(), Default::default());
-            app.fs_cache.insert(
-                0,
-                FsCacheEntry::Static {
-                    pdf_rerender_failures: Vec::new(),
-                    pdf_metadata: None,
-                    tex,
-                    pixels,
-                    source_dims: Some([2, 3]),
-                    load_seq: 913,
-                    animation: crate::fs_animation::StaticAnimationState::Still,
-                },
-            );
+            install_materialized_page(&mut app, &ctx, 0, 913);
         }
         (app, ctx, a, b)
     }
@@ -153,6 +275,23 @@ mod tests {
             let leaf = matches!(route, "s1" | "s3");
             let fullscreen = matches!(route, "s1" | "s2");
             let (mut app, ctx, a, b) = fixture(leaf, fullscreen);
+            let back_entry: FolderNavHistoryEntry =
+                FolderNavHistoryTarget::Path(app.tmp.path().join("history-back")).into();
+            let forward_entry: FolderNavHistoryEntry =
+                FolderNavHistoryTarget::Path(app.tmp.path().join("history-forward")).into();
+            app.folder_nav_back_stack = vec![back_entry.clone()];
+            app.folder_nav_forward_stack = vec![forward_entry.clone()];
+            app.suppress_folder_nav_record_once = false;
+            app.move_grid_cursor(Some(0), GridCursorIntent::Automatic);
+            app.folder_history.insert(b.clone(), (0.0, Some(0)));
+            app.select_after_load = Some(AfterLoadSelection::Name("02.png".into()));
+            // Snapshot retains its original physical return location while visiting children.
+            let source_entry = app.folder_nav_current_entry().unwrap();
+            assert_eq!(
+                source_entry.location,
+                FolderNavHistoryTarget::Path(app.tmp.path().to_path_buf())
+            );
+            let accepted_generation = app.items_generation;
             let old_items = app.items.clone();
             let history = app.folder_nav_history_snapshot();
             let scans = folder_scan::caller_scan_count_for_test();
@@ -178,6 +317,7 @@ mod tests {
             let (tx, result, _) = hold(&mut app);
             assert_eq!(folder_scan::caller_scan_count_for_test(), scans);
             assert_eq!(app.items, old_items);
+            assert_eq!(app.selected, Some(0));
             assert_eq!(app.current_folder.as_ref(), Some(&a));
             assert_eq!(app.folder_nav_history_snapshot(), history);
             assert_eq!(app.direct_navigation_scan_pending(), !fullscreen);
@@ -218,6 +358,24 @@ mod tests {
                     GridItem::Image(b.join("02.png"))
                 ]
             );
+            // The captured name hint beats the destination's saved cursor; an internal
+            // fullscreen open does not replace this list selection with its own page index.
+            assert_eq!(app.selected, Some(1), "{route}");
+            assert_eq!(
+                app.items[app.selected.unwrap()],
+                GridItem::Image(b.join("02.png")),
+                "{route}"
+            );
+            assert!(app.select_after_load.is_none());
+            let adopted_history = app.folder_nav_history_snapshot();
+            assert_eq!(history.back_stack, vec![back_entry.clone()]);
+            assert_eq!(history.forward_stack, vec![forward_entry]);
+            assert_eq!(
+                adopted_history.back_stack,
+                vec![back_entry, source_entry],
+                "{route}"
+            );
+            assert!(adopted_history.forward_stack.is_empty(), "{route}");
             if route == "s4" {
                 assert_eq!(app.fullscreen_idx, None);
             } else {
@@ -230,10 +388,7 @@ mod tests {
                             .map(|s| &s.purpose),
                         Some(FsNavigationPurpose::Ordinary)
                     ));
-                    assert!(app.bind_fs_navigation_sequence_to_current_target());
-                    let displayed = app.fullscreen_idx.unwrap();
-                    app.observe_fs_navigation_pages_for_test(&[displayed]);
-                    assert!(!app.fs_nav_is_locked());
+                    present_adopted_folder(&mut app, &ctx, accepted_generation);
                 }
             }
             assert_eq!(app.slideshow_playing, route == "s2");
@@ -243,7 +398,23 @@ mod tests {
 
     #[test]
     fn section1913_fullscreen_handler_drops_page_and_ctrl_inputs_during_wait() {
+        // The pre-existing Ordinary FolderItems wait uses the same input collector
+        // and later dispatcher; neither purpose needs an extra collector-level gate.
+        {
+            let (mut app, ctx, _, _) = fixture(true, true);
+            app.move_grid_cursor(Some(0), GridCursorIntent::Automatic);
+            app.begin_fs_folder_navigation_sequence(&ctx, 0);
+            assert_wait_drops_key_frames(&mut app, &ctx);
+            app.finish_fs_navigation_sequence(FsNavigationSequenceFinish::Superseded);
+            ctx.begin_pass(Default::default());
+            assert!(!dispatch_key_action(&mut app, &ctx, 0));
+            ctx.end_pass().drop_without_applying_deltas();
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.selected, Some(0));
+        }
         let (mut app, ctx, _, b) = fixture(true, true);
+        app.move_grid_cursor(Some(0), GridCursorIntent::Automatic);
+        let accepted_generation = app.items_generation;
         next(&mut app, &ctx, false);
         let (tx, result, _) = hold(&mut app);
         let id = request_id(&app);
@@ -251,29 +422,23 @@ mod tests {
         assert!(!app.bind_fs_navigation_sequence_to_current_target());
         app.finish_visible_container_fs_nav_failed();
         assert!(app.snapshot_entry_navigation_sequence_is_current(id));
-        for key in [egui::Key::ArrowRight, egui::Key::PageDown] {
-            ctx.begin_pass(egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            });
-            let action = app.handle_fs_key_input(&ctx, 0, false);
-            assert!(action.page_nav.is_none());
-            assert_eq!(action.jump_to, None);
-            ctx.end_pass().drop_without_applying_deltas();
-        }
-        app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
+        assert_wait_drops_key_frames(&mut app, &ctx);
         assert_eq!(request_id(&app), id);
         assert_eq!(app.fullscreen_idx, Some(0));
         tx.send(result).unwrap();
         app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&b));
         assert_eq!(app.fullscreen_idx, Some(1));
+        let adopted_selection = app.selected;
+        present_adopted_folder(&mut app, &ctx, accepted_generation);
+        // Check after the new destination's display lock has actually ended, so
+        // that lock cannot hide a buffered source-frame request.
+        ctx.begin_pass(Default::default());
+        assert!(!dispatch_key_action(&mut app, &ctx, 1));
+        ctx.end_pass().drop_without_applying_deltas();
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(app.selected, adopted_selection);
+        assert!(app.folder_pane_open_pending.is_none());
     }
 
     #[test]
@@ -365,7 +530,12 @@ mod tests {
         for stale in ["unpin", "generation", "entry", "navigation", "modal"] {
             let (mut app, ctx, a, _) = fixture(true, true);
             next(&mut app, &ctx, false);
-            let (tx, result, _) = hold(&mut app);
+            let id = request_id(&app);
+            let (tx, result, token) = hold(&mut app);
+            let generation = app.items_generation;
+            let items = app.items.clone();
+            let selected = app.selected;
+            let history = app.folder_nav_history_snapshot();
             match stale {
                 "unpin" => app.deactivate_snapshot(),
                 "generation" => app.snapshot.as_mut().unwrap().generation_id += 1,
@@ -373,8 +543,30 @@ mod tests {
                     app.snapshot.as_mut().unwrap().membership.clear();
                 }
                 "navigation" => {
-                    app.start_folder_open_scan(a.clone(), FolderOpenScanPurpose::PaneNavigation);
-                    app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+                    let navigation = app
+                        .folder_pane_open_pending
+                        .as_ref()
+                        .unwrap()
+                        .navigation
+                        .clone()
+                        .unwrap();
+                    assert!(app.main_list_navigation_is_current(&navigation));
+                    // Advance only the existing main switch epoch. Do not call the
+                    // production retirement wrapper here: it would remove the pending
+                    // before poll could test the captured navigation's currentness.
+                    app.quick_folder_switch_sequence =
+                        app.quick_folder_switch_sequence.wrapping_add(1);
+                    assert!(!app.main_list_navigation_is_current(&navigation));
+                    let pending = app.folder_pane_open_pending.as_ref().unwrap();
+                    assert!(Arc::ptr_eq(&pending.cancel, &token));
+                    assert!(!token.load(Ordering::Relaxed));
+                    let FolderOpenScanPurpose::SnapshotEntryOpen(call) = &pending.purpose else {
+                        unreachable!()
+                    };
+                    assert!(call.source.is_current(&app));
+                    assert_eq!(request_id(&app), id);
+                    assert!(app.snapshot_entry_navigation_sequence_is_current(id));
+                    assert!(app.fs_nav_is_locked());
                 }
                 _ => {
                     let pdf = app.tmp.path().join("sibling.pdf");
@@ -384,12 +576,32 @@ mod tests {
                 }
             }
             if app.folder_pane_open_pending.is_some() {
-                let _ = tx.send(result);
+                tx.send(result).unwrap();
                 app.poll_main_embedded_required_fullscreen_folder_open(&ctx);
             }
             assert!(app.folder_pane_open_pending.is_none());
             assert_eq!(app.current_folder.as_ref(), Some(&a));
             assert!(!app.fs_nav_is_locked());
+            if stale == "navigation" {
+                assert!(token.load(Ordering::Relaxed));
+                assert_eq!(app.items_generation, generation);
+                assert_eq!(app.items, items);
+                assert_eq!(app.selected, selected);
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert_eq!(app.folder_nav_history_snapshot(), history);
+                assert!(app.fs_holdover_tex.is_none());
+                FINISHES.with(|events| {
+                    assert_eq!(
+                        events
+                            .borrow()
+                            .iter()
+                            .filter(|(owner, _)| *owner == id)
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        vec![(id, FsNavigationSequenceFinish::Superseded)]
+                    )
+                });
+            }
         }
     }
 
