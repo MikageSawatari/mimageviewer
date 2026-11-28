@@ -325,6 +325,164 @@ fn script_927_feedback_surface_preserves_text_timing_kind_and_duration_setting()
 }
 
 #[cfg(windows)]
+fn media_feedback_probe(app: &mut App) -> crate::video::NativeUiProbeForTest {
+    match app.fs_cache.get_mut(&0).unwrap() {
+        crate::fs_animation::FsCacheEntry::Video { player, .. } => {
+            player.install_native_ui_probe_for_test()
+        }
+        _ => panic!("video fixture"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn script_927_media_feedback_retains_native_and_egui_viewer_delivery_with_text_timing() {
+    use crate::app::{ActionSurface, VideoKeyActionSurface};
+    use crate::feedback::{FeedbackKind, FeedbackTiming, resolve_timing};
+    use crate::settings::NotificationDuration;
+
+    for media_surface in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        let mut app = video_app("[]", media_surface == VideoKeyActionSurface::EguiMusic);
+        let probe = media_feedback_probe(&mut app);
+        // Installing the probe replaces native output, so set hidden afterwards.
+        video_player(&app, 0)
+            .set_native_presenter_hidden_for_test(media_surface != VideoKeyActionSurface::Native);
+        for presentation in [
+            ViewerPresentation::Fullscreen,
+            ViewerPresentation::MainWindow,
+        ] {
+            app.viewer_presentation = presentation;
+            app.native_video_in_window_active = presentation == ViewerPresentation::MainWindow;
+            for setting in [
+                NotificationDuration::Short,
+                NotificationDuration::Standard,
+                NotificationDuration::Long,
+            ] {
+                app.settings.notification_duration = setting;
+                for warning in [false, true] {
+                    let text = "a long script notification whose text timing must reach both viewer transports unchanged";
+                    let kind = if warning {
+                        FeedbackKind::Warning
+                    } else {
+                        FeedbackKind::Info
+                    };
+                    let expected = resolve_timing(setting, kind, text, FeedbackTiming::Text);
+                    // Detect both a missing projection and a stale operation notice.
+                    app.fs_feedback_toast =
+                        Some(("previous operation".into(), std::time::Instant::now(), 1.2));
+                    app.fs_feedback_toast_surface = Some(ActionSurface::MainWindow);
+                    app.feedback_toasts_for_test.clear();
+                    let _ = probe.drain_toast_timings();
+                    app.publish_script_feedback_on_surface(
+                        ScriptInputSurface::Viewer,
+                        if warning {
+                            ScriptFeedback::Warning(text.into())
+                        } else {
+                            ScriptFeedback::Notice(text.into())
+                        },
+                    );
+                    assert_eq!(toast(&app), text, "{media_surface:?}, {presentation:?}");
+                    assert_eq!(app.fs_feedback_toast_surface, Some(ActionSurface::Viewer));
+                    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().2, expected.seconds);
+                    assert_eq!(app.feedback_toasts_for_test, vec![(text.to_owned(), kind)]);
+                    let native = probe.drain_toast_timings();
+                    assert_eq!(native.len(), 1, "{media_surface:?}, {presentation:?}");
+                    assert_eq!(native[0].0, text);
+                    let native = native[0].1.expect("publisher resolves Text timing once");
+                    assert_eq!(native.native_linger(), expected.native_linger());
+                    for elapsed in [0.0, expected.seconds, expected.seconds + 0.5] {
+                        assert_eq!(
+                            native.native_opacity_at(elapsed, false),
+                            expected.native_opacity_at(elapsed, false)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn script_927_media_feedback_grid_and_closed_viewer_never_forward_to_native() {
+    use crate::app::{ActionSurface, VideoKeyActionSurface};
+    use crate::feedback::{FeedbackKind, FeedbackTiming, resolve_duration};
+    for media_surface in [
+        VideoKeyActionSurface::Native,
+        VideoKeyActionSurface::EguiVideo,
+        VideoKeyActionSurface::EguiMusic,
+    ] {
+        let mut app = video_app("[]", media_surface == VideoKeyActionSurface::EguiMusic);
+        let probe = media_feedback_probe(&mut app);
+        video_player(&app, 0)
+            .set_native_presenter_hidden_for_test(media_surface != VideoKeyActionSurface::Native);
+        for origin in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
+            // Keep the cached player alive after closing, to detect an accidental
+            // delivery to that previous viewer as well as the main-list case.
+            app.fullscreen_idx = (origin == ScriptInputSurface::Grid).then_some(0);
+            for warning in [false, true] {
+                let text = "main list script feedback";
+                let kind = if warning {
+                    FeedbackKind::Warning
+                } else {
+                    FeedbackKind::Info
+                };
+                let _ = probe.drain_toast_timings();
+                app.publish_script_feedback_on_surface(
+                    origin,
+                    if warning {
+                        ScriptFeedback::Warning(text.into())
+                    } else {
+                        ScriptFeedback::Notice(text.into())
+                    },
+                );
+                assert_eq!(toast(&app), text);
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(ActionSurface::MainWindow)
+                );
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().unwrap().2,
+                    resolve_duration(
+                        app.settings.notification_duration,
+                        kind,
+                        text,
+                        FeedbackTiming::Text
+                    )
+                );
+                assert!(
+                    probe.drain_toast_timings().is_empty(),
+                    "{media_surface:?}, {origin:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn script_927_native_surface_default_preserves_non_script_native_only_delivery() {
+    let mut app = video_app("[]", false);
+    let probe = media_feedback_probe(&mut app);
+    app.fs_feedback_toast = None;
+    app.show_feedback_toast_on(
+        "ordinary viewer notice".into(),
+        crate::app::ActionSurface::Viewer,
+    );
+    assert!(
+        app.fs_feedback_toast.is_none(),
+        "ordinary surface API keeps its existing contract"
+    );
+    let native = probe.drain_toast_timings();
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].0, "ordinary viewer notice");
+}
+
+#[cfg(windows)]
 #[test]
 fn script_927_viewer_event_skip_does_not_consume_root_frame_or_grid_baseline() {
     let mut app = linked_image("[]");

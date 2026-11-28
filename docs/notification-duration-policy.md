@@ -6,6 +6,10 @@
 App の発行時に egui の寿命、native の寿命と fade を `ResolvedFeedbackTiming` に確定する。
 一覧・画像 viewer・F12/別窓は既存 toast state の秒数、native は同じ確定済み payload を使う。
 描画時には設定を読まず、窓の切替・mount/deposit で再計算しない。
+操作のスクリプトは viewer の通知を native と egui の両方へ配送し、egui の描画面だけ Viewer に限定する。
+`FeedbackToastDelivery::MirrorViewer` は発行時の配送指定で、通常の面指定 API の native 専用配送は
+`SurfaceDefault` として維持する。非表示 presenter・音楽表示も従来の二経路を保ち、一覧の起動と viewer 終了後は
+MainWindow のみ。時間の確定は共通 publisher で一度だけ行い、二経路のそれぞれで倍率を掛け直さない。
 保存先を開くaction、発火面、連続通知による置換は維持する。§1.482段Dでactionは`fs_feedback_toast_action`（保存先の表示 / 安全なAI診断コピーの単一enum）へ一般化した。AI失敗も既存のError通知時間を使い、hover詳細だけでは時間延長・自動コピーをしない。
 
 動画内部が発行する通知（フィルタ準備・失敗、再生位置操作を使えない案内）は、既存の

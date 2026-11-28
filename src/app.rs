@@ -97643,6 +97643,23 @@ impl App {
         kind: crate::feedback::FeedbackKind,
         timing: crate::feedback::FeedbackTiming,
     ) {
+        self.publish_feedback_toast_with_delivery(
+            text,
+            surface,
+            kind,
+            timing,
+            crate::feedback::FeedbackToastDelivery::SurfaceDefault,
+        );
+    }
+
+    fn publish_feedback_toast_with_delivery(
+        &mut self,
+        text: String,
+        surface: Option<ActionSurface>,
+        kind: crate::feedback::FeedbackKind,
+        timing: crate::feedback::FeedbackTiming,
+        delivery: crate::feedback::FeedbackToastDelivery,
+    ) {
         #[cfg(test)]
         self.feedback_toasts_for_test.push((text.clone(), kind));
         let resolved = crate::feedback::resolve_timing(
@@ -97653,18 +97670,25 @@ impl App {
         );
         #[cfg(windows)]
         if surface != Some(ActionSurface::MainWindow) {
+            // Script notices historically reach native and egui consumers, even
+            // with a hidden presenter/music view. Scope the egui projection to
+            // Viewer without changing the surface API's native-only contract.
+            let mirror_viewer = surface == Some(ActionSurface::Viewer)
+                && delivery == crate::feedback::FeedbackToastDelivery::MirrorViewer;
             let native_only = surface == Some(ActionSurface::Viewer)
                 && self.fullscreen_idx.is_some_and(|idx| {
                     matches!(self.fs_cache.get(&idx), Some(FsCacheEntry::Video { .. }))
                         && !self.fs_music_view_active(idx)
                 });
-            if surface.is_none() || native_only {
+            if surface.is_none() || native_only || mirror_viewer {
                 self.publish_native_video_overlay_toast(text.clone(), false, resolved);
             }
-            if native_only {
+            if native_only && !mirror_viewer {
                 return;
             }
         }
+        #[cfg(not(windows))]
+        let _ = delivery;
         self.fs_feedback_toast = Some((text, std::time::Instant::now(), resolved.seconds));
         self.fs_feedback_toast_action = None;
         self.fs_feedback_toast_surface = surface;

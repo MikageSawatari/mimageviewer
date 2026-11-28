@@ -2717,6 +2717,9 @@ enum ScriptInvocation { Slot, Event }
   (`FsClose`・`FsBackToList`・レーティングによる `Closed` など) で閉じて一覧へ戻った後なら `ActionSurface::MainWindow`。
   所有 pass の末尾のまとめての通知 (`notify_fs_script_frame`、dispatcher の後、`ui_fullscreen.rs:32101`) もこの規則で決める。
   スクリプトが実行した操作の中の通知 (例: 背景の切り替えの「[背景: 白]」) は、キーで押したときと同じ (変えない)。
+  面の限定は egui の描画先を決めるもので、native 専用の配送へ変える意味ではない。viewer のスクリプト通知は従来の
+  native 配送と egui の保持を両方維持し、egui の面だけ Viewer に限定する (非表示 presenter・音楽表示も同じ配送契約)。
+  一覧からの起動と viewer を閉じた後は MainWindow のみで、native へは流さない。
 - 凍結の決まりとの照合は 18.7。
 
 ### 18.4 イベントを F12 の窓で検出しない理由 (CLAUDE.md「設計の簡素化」)
@@ -3069,3 +3072,61 @@ cargo nextest run -p mimageviewer --lib -E 'test(script_927_multiwindow_real_gri
 
 本修正で cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。
 引数なしの `cargo fmt` は exit 0。修正後のテストは未実行。
+
+#### 設計担当の1074件の回帰結果とスクリプト通知の配送退行の修正 (実装担当)
+
+設計担当の報告: `33de44896` の広い filter で1074件中1062件成功・12件失敗。
+失敗した既存テストは出荷時の master では成功していた、というのも設計担当の報告による。
+以下は失敗出力とソースの照合であり、本修正後の実行結果ではない。
+
+原因は製品の退行。スクリプトの `publish_script_feedback_on_surface` が新たに `Some(Viewer)` を指定したことで、
+`publish_feedback_toast` の既存の native 専用配送が選ばれた。動画の再生器が cache にあり音楽表示でなければ、
+native 配送の後で return し、従来更新していた `fs_feedback_toast` を更新しなくなった。
+通知が None になるほか、操作中の古い本文が残る。非表示 presenter の egui 動画もこの条件に入り、通知の表示を失い得る。
+さらに音楽表示では `Some(Viewer)` によって、従来の native への配送も省かれていた。
+
+製品側で表示面と配送方針を分離した。共通の `publish_feedback_toast_with_delivery` で本文・種類・時間を一度確定し、
+通常の通知 API は `FeedbackToastDelivery::SurfaceDefault` で従来の分岐を維持する。
+スクリプトだけ `MirrorViewer` を指定し、Viewer のときは従来どおり native へ渡して egui の本文・時刻・寿命も更新し、
+egui の表示面を Viewer に限定する。MainWindow は配送方針にかかわらず native へ渡さない。
+App・bundle・runtime の保存状態、native presenter の寿命や表示制御、入力、repaint は追加・変更していない。
+
+12件の失敗別の原因と対応 (すべて共通 publisher の製品修正で対応し、既存テストの本文・期待は変更しない):
+
+| 失敗した既存テスト | 消えた／残った通知と修正 |
+| --- | --- |
+| `operation_script_native_image_scoped_copies_are_rejected_before_any_script_effect` | 文脈検証による FsCopyPath 等の拒否警告が egui に更新されない。検証・副作用ゼロの期待を維持し、拒否理由を native/egui の両方へ戻す |
+| `video_run_executes_in_order_in_native_and_music_contexts` | native 側の `video done` の成功通知を保持しない。順次実行は変えず、成功本文を egui にも保持 |
+| `event_r13_remaining_four_controls_do_not_restart_an_eof_source` | native 側の `EOF controls accepted` が失われる。音楽側の既存 strip 拒否も含め、成功／拒否本文の両経路を復元 |
+| `event_r13_rejects_all_nine_playback_advancing_actions_atomically_on_short_playing_video` | イベント全件事前検証の EventNotAllowed 警告が失われる。全件拒否と操作名の通知を維持 |
+| `event_r13_paused_seek_start_is_rejected_atomically_without_dispatch_or_resume` | VideoSeekStart の EventNotAllowed 警告が失われる。dispatch・再生なしの期待を維持して通知を復元 |
+| `event_r13_eof_control_runs_tick_resolver_next_adoption_and_then_page_detection` | 採用後の `next adopted page` イベント通知が失われる。EOF・resolver・採用の処理は変えず本文の配送を復元 |
+| `event_r13_eof_back_seeks_are_rejected_atomically_without_dispatch_or_restart` | EOF での後方 seek の全件拒否警告が失われる。EventNotAllowed と操作名を両経路へ戻す |
+| `video_refused_loop_during_continuous_playback_discards_remaining_operations` | Mute の後の VideoLoop 拒否警告が失われる。完了済み操作・残りの破棄は維持し、拒否理由を更新 |
+| `video_rejected_capture_discards_remainder_after_completed_operation` | VideoCapture の拒否警告を更新せず、以前の操作本文が残り得る。残りの操作を実行しない期待を維持し、拒否本文で置換 |
+| `event_safe_video_actions_preserve_all_four_identity_components_for_native_and_music` | native 側の `media event complete` が失われる。識別・再生状態の検査を維持し通知を復元 |
+| `native_media_script_menu_uses_named_rows_and_evaluates_only_after_selection_closes` | native 側でメニューを閉じた後の `menu video done` を保持しない。選択後だけ実行する順序は変えず成功本文を更新 |
+| `event_native_poll_video_hook_executes_and_overlay_snapshot_blocks_before_evaluation` | poll からの `native event complete` が失われる。文字入力で評価前に止まるケースは従来どおり通知なしとし、実行時の本文を復元 |
+
+新規回帰は `src/app/operation_script_runtime/tests/script_927.rs` に3件追加した:
+
+- `script_927_media_feedback_retains_native_and_egui_viewer_delivery_with_text_timing`: native/非表示動画/音楽 × 全画面/ウィンドウ内 × 表示時間3設定 × Info/Warning。既存 native probe で実際の ShowToast 命令1件、本文・linger・fade と egui 側の本文置換・Viewer 面・Text 寿命を検査。
+- `script_927_media_feedback_grid_and_closed_viewer_never_forward_to_native`: 再生器を保持したまま一覧起動／viewer 終了後の通知で、native 命令0件・MainWindow 面を検査。
+- `script_927_native_surface_default_preserves_non_script_native_only_delivery`: 通常の面指定 API の native 専用配送を維持する検査。
+
+まず失敗12件と新規3件を指定する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_media_feedback_) | test(script_927_native_surface_default_) | test(operation_script_native_image_scoped_copies_) | test(video_run_executes_in_order_) | test(event_r13_) | test(video_refused_loop_) | test(video_rejected_capture_) | test(event_safe_video_actions_) | test(native_media_script_menu_) | test(event_native_poll_video_hook_)'
+```
+
+続く回帰は、設計担当が使用した1074件の filter (新規3件も含む) を使用する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927) | test(operation_script) | test(script_slot) | test(script_linked_) | test(linked_fullscreen_script_menu_) | test(multiwindow_scenario_tests) | test(detached_) | test(mask_detect)'
+```
+
+本修正で cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。テストの実行結果は設計担当へ委ねる。
+変更箇所は `src/feedback.rs:184` の発行時の配送型、`src/app.rs:97655` の共通 publisher、
+`src/app/operation_script_runtime.rs:997` のスクリプト用の指定と、新規3件のテスト (`tests/script_927.rs:339` / `:411` / `:468`)。
+引数なしの `cargo fmt` は exit 0。ビルド・テストは未実行であり、修正後の合否は未確認。

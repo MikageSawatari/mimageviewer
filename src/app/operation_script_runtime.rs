@@ -1008,11 +1008,12 @@ impl App {
             ScriptFeedback::Notice(text) => (text, crate::feedback::FeedbackKind::Info),
             ScriptFeedback::Warning(text) => (text, crate::feedback::FeedbackKind::Warning),
         };
-        self.publish_feedback_toast(
+        self.publish_feedback_toast_with_delivery(
             text,
             Some(surface),
             kind,
             crate::feedback::FeedbackTiming::Text,
+            crate::feedback::FeedbackToastDelivery::MirrorViewer,
         );
     }
 

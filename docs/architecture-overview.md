@@ -49,6 +49,8 @@ UIはI/O・完了待ち・終了joinをせず、loader破棄で送り口を閉�
 viewer面のイベントはフレーム番号の消費前に止め、並行するメイン一覧の検出を保つ。
 App・bundle・detached runtimeの状態は増やさない。描画内要求はpass開始・収集時・実行時の表示先を照合する。
 通知は本文長・設定倍率と種類を保ち、発行時にviewerが開いていればviewerへ、閉じた後は一覧へ限定する。
+描画面と配送先は分け、スクリプトのviewer通知はnative配送とegui保持を両立する発行時の
+`FeedbackToastDelivery::MirrorViewer` を指定する。通常APIの `SurfaceDefault` は変えず、一覧通知はnativeへ渡さない。
 対象の型付き識別・チェック集合は呼出し内のローカル値として比較し、後処理の要る結果を既存の呼出し元へ返す。
 一覧の全入口と全画面の描画前の入口を接続している。段2bの描画内入口は、スロットと受信時の識別を
 所有passローカルの `FsScriptFrame` へ返し、メニューと表示設定の適用後に所有viewportのctxで実行する。
