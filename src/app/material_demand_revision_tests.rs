@@ -371,7 +371,13 @@ fn section1839_display_ensure_resolves_waiting_before_neighbor_prefetch() {
     // display ahead of its neighbor until that exact request's terminal is adopted.
     assert!(app.final_ai_pending.contains_key(&key));
     app.prefetch_final_ai(&ctx, 1);
-    assert_no_source_demand(&app);
+    // The displayed page's own edit result is cached by the ensure above; what
+    // must not happen yet is any demand for the neighbor's original.
+    assert!(
+        !app.fs_pending.contains_key(&0),
+        "prefetch must wait for the displayed page's terminal"
+    );
+    assert!(app.current_raw_source_pixels(0).is_none());
     let terminal = app
         .final_ai_rx
         .as_ref()
