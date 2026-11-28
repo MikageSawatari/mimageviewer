@@ -288,6 +288,9 @@ fn native_frame_refresh_paused_hide_show_then_canvas_and_grade_represent() {
     let mut h = Harness::new();
     assert!(!h.source.clock.is_playing());
     h.visibility(false);
+    h.source
+        .last_displayed_pts_bits
+        .store(3.0_f64.to_bits(), Ordering::Release);
     h.visibility(true);
     h.assert_visible_fence(10);
     assert_eq!(h.output.retire_len(), 0);

@@ -188,14 +188,17 @@ fn violations(source: &str) -> Vec<(usize, &str)> {
         let mut j = i + 3;
         while j < tokens.len() && depth > 0 {
             let text = tokens[j].text;
+            // A single ':' separates struct fields; only '::<' starts a
+            // turbofish after the function name.
             if ["(", "[", "{"].contains(&text) {
                 depth += 1;
             } else if [")", "]", "}"].contains(&text) {
                 depth -= 1;
             } else if state_changing_call(text)
-                && tokens
-                    .get(j + 1)
-                    .is_some_and(|t| ["(", ":"].contains(&t.text))
+                && (tokens.get(j + 1).is_some_and(|t| t.text == "(")
+                    || tokens.get(j + 1..j + 4).is_some_and(|suffix| {
+                        suffix.iter().map(|token| token.text).eq([":", ":", "<"])
+                    }))
             {
                 let line = source[..tokens[j].offset]
                     .bytes()
@@ -287,6 +290,7 @@ fn debug_assert_scanner_ignores_literals_comments_and_following_statements() {
         state.mark_current_visible(fence);
         debug_assert_eq!(value, b'(');
         debug_assert_ne!(value, '\u{0029}');
+        debug_assert!(matches!(x, State { retired: true, .. }));
     "###;
     assert!(violations(source).is_empty());
 }

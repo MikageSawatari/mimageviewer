@@ -234,6 +234,18 @@ parser用の小さなfixtureテストも追加した。Rustの型検査・purity
 
 ## 5. 追加テスト・検証の引継ぎ
 
+### 独立レビュー追補 (2026-11-28)
+
+設計担当から、`83715d181` の関連テストは debug assertions 有効・無効の両構成で各245/245成功、
+独立レビュー (別の Sol xhigh) は **ACCEPT with changes** と報告された。
+P3の2件に対応し、show直前の表示済みPTSを3.0へ変えて提示後の5.0への更新を検査するよう修正した。
+ソース走査は単独のフィールド区切り `:` と turbofish `::<…>` を区別し、
+`State { retired: true, .. }` の誤検出防止fixtureを追加した。既存のturbofish検出fixtureも維持する。
+今回の追補差分のテストは未実行 (cargoはfmtのみ許可、commit禁止)。上記の245/245成功とは区別する。
+差分外の既存P2「AcquireSync の timeout を成功扱い」は別項目として追跡し、§1.933の出荷を止める理由にはしない。
+
+### 初回実装時のテスト・引継ぎ記録
+
 `src/video/frame_refresh_tests.rs` に7件追加 (Windows限定、GPU・HWND・decoder threadを作らない)。
 テストは更新処理を通常文で呼び、通常の `assert!` / `assert_eq!` で観測するため、
 debug assertions 無効でも検査自体は省略されない。
