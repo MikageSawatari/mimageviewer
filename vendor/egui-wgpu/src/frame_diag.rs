@@ -338,5 +338,6 @@ mod viewport_observer_tests {
         scope.finish(RootPass::default());
         assert_eq!(take_root_pass().unwrap().paint.unwrap().delta_bytes, 24);
         assert!(PaintClock::start_viewport(child, &[], &delta).is_none());
+        delta.clear();
     }
 }
