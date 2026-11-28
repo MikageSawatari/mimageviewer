@@ -21,7 +21,8 @@
   再解析ポイント (junction / symlink) を経由するコピーは拒否する。
 - サブ PC 上のキットと結果は**同じ NTFS ボリューム**へ置く。runner はボリュームの識別子とファイルシステムを
   実行前に照合し、別ボリューム・NTFS 以外・取得失敗なら停止する。実体コピーへの切り替えはしない。
-  models / TensorRT pack のファイルだけに NTFS ハードリンクを使い、ディレクトリ自体は各実行の実体を作る。
+  TensorRT pack のファイルだけに NTFS ハードリンクを使い、models とそれ以外は実体コピーする。
+  ディレクトリ自体は各実行の実体を作る。
   junction や symbolic link は使わない。
 - スクリプトは PowerShell 5.1 用の ASCII。この文書はリポジトリ内の UTF-8 BOM なし。
   PowerShell で読むときは `Get-Content -Encoding UTF8` を使う。
@@ -123,22 +124,24 @@ runner は GPU 名・ドライバ、CPU・論理コア数、AC 状態、電源�
 
 | 場所 | 各実行への配置 | コードで確認した読み書き |
 | --- | --- | --- |
-| `models` の既存ファイル | キットのファイルへのハードリンク | `model_manager::ensure_models_extracted` は既存サイズが埋め込みモデルと一致すれば書かず、`model_path` と ORT のモデルロードは読む。A/B とキットのモデルを揃える |
+| `models` の既存ファイル | 実体コピー | bench は毎回 `model_manager::ensure_models_extracted` を呼び、既存サイズが埋め込みモデルと違えば `std::fs::write` でその場で上書きする。ハードリンクではキットも変更されるため共有しない |
 | `tensorrt` の pack ファイル | キットのファイルへのハードリンク | `tensorrt_pack` は `INSTALL_OK` を読み、`runtime::ensure_ort_initialized` は pack の DLL をロードする。bench は installer / builder を起動しない |
 | `tensorrt-engines` | 実体コピー | `runtime::register_tensorrt_eps` は `<data_dir>/tensorrt-engines/<model>` を作り、TensorRT の engine cache を有効にする。実行時に生成・更新され得る |
 | その他のテンプレートの場所 | 実体コピー | `runtime::ensure_ort_initialized` は data 直下に DirectML の ORT DLL を展開し得る。ログは `data_dir::logs_dir()` の `logs` へ書く。未知の場所も共有しない |
 
-ハードリンクは内容を書き換えるとキットにも反映する。モデルのサイズ不一致では再展開の書き込みがあり得るため、
-「既存モデルは常に不変」という保証にはしない。各プロセス終了後 (実行エラー時も)、リンク元と各 data 内の名前の
-両方を manifest のサイズ・SHA-256 と照合する。ファイルの上書き・削除・置き換え・読み取り失敗があれば
+models は上書き・再展開されてもその実行の data だけが変わり、キットや別の実行のモデルは変わらない。
+ハードリンクにするのは読み取りと DLL のロードだけに使う tensorrt pack に限る。
+各プロセス終了後 (実行エラー時も)、**tensorrt のリンク元と各 data 内の名前だけ**を manifest のサイズ・SHA-256 と照合する。
+pack ファイルの上書き・削除・置き換え・読み取り失敗があれば
 `shared-assets-check.json` と実行記録の `shared_assets_unchanged=false`、結果直下の `integrity-failure.json` に残して停止する。
 そのキットと後続の計測は使わず、結果を返してキットを作り直す。自動修復やコピーでの再実行はしない。
 新しいモデルなどが生成される場合は、ディレクトリは共有していないためその実行の data 内だけに作られる。
 
 A のエンジンキャッシュやログを次の B に引き継がない。runner は `%APPDATA%` へ書かず、通常の製品 GUI も起動しない。
-失敗時は止まり、ログと使い捨てデータを残す。利用者提示の内訳では、モデル約270 MB + pack約2.2 GB をキット内の一組で共有し、
-各実行にこの約2.5 GB の実体コピーを増やさない。エンジン約225 MB と runtime DLL・ログ・生成ファイルは
-各実行で別に必要になるため、その分の空き容量は確保する。実行数は `Models × Backends × Routes × Rounds × 2`。
+失敗時は止まり、ログと使い捨てデータを残す。利用者提示の内訳では pack 約2.2 GB だけをキット内の一組で共有する。
+各実行にはモデル約270 MB + エンジン約225 MB、合計約495 MB に加えて runtime DLL・ログ・生成ファイルの実体が必要になる。
+実行数を N とすると、このコピー分は概ね `N × 495 MB` + runtime DLL・ログ・生成ファイルで、キット本体の容量は別に確保する。
+実行数は `Models × Backends × Routes × Rounds × 2`。
 配置と実行後のハッシュ照合の時間は bench 内の速度計測に含まない。
 
 スクリプトの配置・照合だけを確かめるには `scripts/test-upscale-bench-data.ps1` を使う。

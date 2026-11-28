@@ -53,14 +53,15 @@ try{
     New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
     $links=Initialize-RunData $template $destination $manifest
     Assert-True ($links -is [Collections.ArrayList]) 'Linked-file collection lost its type.'
-    Assert-True ($links.Count -eq 2) 'Only models and pack files should be linked.'
+    Assert-True ($links.Count -eq 1) 'Only TensorRT pack files should be linked.'
     Assert-True ((Test-SharedAssets $links).unchanged) 'Unchanged links failed verification.'
     foreach($entry in $links){
         $item=Get-Item -LiteralPath $entry.path
+        Assert-True (Test-Within $entry.source (Join-Path $template 'tensorrt')) 'A non-pack file was shared.'
         Assert-True ($item.LinkType -eq 'HardLink') 'Asset is not a hard link.'
         Assert-True (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Asset is a reparse point.'
     }
-    foreach($name in @('tensorrt-engines\cache.engine','other-cache\state.bin','onnxruntime.dll')){
+    foreach($name in @('models\model.onnx','tensorrt-engines\cache.engine','other-cache\state.bin','onnxruntime.dll')){
         [IO.File]::WriteAllText((Join-Path $destination $name),'changed-only-in-run')
         Assert-True ([IO.File]::ReadAllText((Join-Path $template $name)) -eq $contents[$name]) 'Writable entry was shared.'
     }
@@ -70,12 +71,18 @@ try{
     $model=Join-Path $destination 'models\model.onnx'
     Remove-Item -LiteralPath $model
     [IO.File]::WriteAllText($model,'replacement')
-    $check=Test-SharedAssets $links
-    Assert-True (-not $check.unchanged -and $check.failures.Count -eq 1) 'Replacement was not detected.'
+    Assert-True ([IO.File]::ReadAllText((Join-Path $template 'models\model.onnx')) -eq $contents['models\model.onnx']) 'Model replacement changed the kit.'
+    Assert-True ((Test-SharedAssets $links).unchanged) 'Model replacement was included in the shared-pack check.'
     $pack=Join-Path $destination 'tensorrt\nested\runtime.dll'
+    Remove-Item -LiteralPath $pack
+    [IO.File]::WriteAllText($pack,'replacement')
+    $check=Test-SharedAssets $links
+    Assert-True (-not $check.unchanged -and $check.failures.Count -eq 1) 'Pack replacement was not detected.'
+    Remove-Item -LiteralPath $pack
+    New-Item -ItemType HardLink -Path $pack -Target (Join-Path $template 'tensorrt\nested\runtime.dll') | Out-Null
     [IO.File]::WriteAllText($pack,'in-place-mutation')
     $check=Test-SharedAssets $links
-    Assert-True (-not $check.unchanged -and $check.failures.Count -eq 3) 'Source and destination mutations were not detected.'
+    Assert-True (-not $check.unchanged -and $check.failures.Count -eq 2) 'Pack source and destination mutations were not detected.'
     Assert-True ([IO.File]::ReadAllText((Join-Path $template 'tensorrt\nested\runtime.dll')) -eq 'in-place-mutation') 'Fixture hard links did not share bytes.'
     Remove-Item -LiteralPath $pack
     Assert-True (-not (Test-SharedAssets $links).unchanged) 'Missing linked file was not detected.'

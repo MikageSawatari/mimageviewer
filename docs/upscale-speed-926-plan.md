@@ -291,6 +291,12 @@ perf が無効なときは新しいメモリ確保・ログ・perf event を増�
   `--synthetic WxH[:alpha]`、`--target-max-dim`、各回の寸法と premultiplied RGBA 全体の SHA-256、
   環境と各区間を JSON に記録する。キットと A/B/A/B の実行は
   [隔離ベンチマーク手順](upscale-speed-926-bench.md) を参照。PNG の表現は変更しない。
+- 計測 runner は models と tensorrt-engines、その他のテンプレートを実行ごとの data へ実体コピーする。
+  models は `ensure_models_extracted` がサイズ不一致時に既存ファイルをその場で上書きするため、共有しない。
+  ハードリンクは読み取り・DLL ロードだけに使う tensorrt pack に限定し、同じ NTFS ボリュームであることを事前確認する。
+  実行後のリンク元・data 側のハッシュ検査と不一致時の停止も pack の分だけにする。
+  利用者提示の内訳では pack 約2.2 GB は一組を共有し、各実行にはモデル約270 MB + エンジン約225 MB = 約495 MB と
+  runtime DLL・ログ・生成ファイルの領域を確保する。事後検査を、書き込み得るモデルを共有する根拠にはしない。
 - 計測情報が取れないまれな失敗は値を省く。回復の仕組みは足さない。速度比較は未実施で、§2 の数値は変更していない。
 
 ### 段 1: 本体 CPU 側の直列部分を外す (c、推奨する最初の段)

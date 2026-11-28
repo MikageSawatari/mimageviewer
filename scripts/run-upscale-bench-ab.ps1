@@ -125,9 +125,9 @@ function Initialize-RunData {
     foreach($item in (Get-ChildItem -LiteralPath $Template -Force)){
         Assert-NoReparse $item.FullName
         $dest=Join-Path $Destination $item.Name
-        # Only these two verified asset trees are shared. Writable caches,
-        # runtime DLLs, logs and every other template entry remain real copies.
-        if($item.PSIsContainer -and $item.Name -in @('models','tensorrt')){
+        # Only the read-only TensorRT pack is shared. Model extraction can
+        # overwrite existing files, so models and all other entries are copies.
+        if($item.PSIsContainer -and $item.Name -eq 'tensorrt'){
             Link-SharedTree $item.FullName $dest $ManifestByPath $linked
         }elseif($item.PSIsContainer){Copy-RealTree $item.FullName $dest}
         else{Copy-Item -LiteralPath $item.FullName -Destination $dest}
@@ -278,7 +278,7 @@ foreach($image in $inputImages){if(Test-Within $image $ResultsPath){throw 'Resul
 $sharedVolume=Assert-SameNtfsVolume $KitPath $ResultsPath
 foreach($tree in @('models','tensorrt')){
     if(-not (Test-Path -LiteralPath (Join-Path $KitPath ('template-data\'+$tree)) -PathType Container)){
-        throw "Required shared asset tree missing: $tree"
+        throw "Required template asset tree missing: $tree"
     }
 }
 New-Item -ItemType Directory -Path $ResultsPath | Out-Null
@@ -291,7 +291,7 @@ $inputs=@()
 foreach($image in $inputImages){$inputs+= [ordered]@{path=$image;sha256=(Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvariant()}}
 $configuration=[ordered]@{rounds=$Rounds;order='A,B repeated for each case';models=$Models;backends=$Backends;routes=$Routes;
     target_max_dim=$TargetMaxDim;images=$inputs;synthetic=$Synthetic;warmup=$Warmup;runs=$Runs;kit_manifest_sha256=$expected;
-    shared_assets='NTFS hard links: models,tensorrt';shared_volume=$sharedVolume}
+    shared_assets='NTFS hard links: tensorrt only';shared_volume=$sharedVolume}
 Write-Json (Join-Path $ResultsPath 'configuration.json') $configuration
 $records=New-Object Collections.ArrayList
 $sequence=0
