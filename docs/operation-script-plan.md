@@ -2595,3 +2595,155 @@ FIFO の簡素化と、まれな起動・置換・channel失敗を再試行し�
 `crates/mcp-server/src/help_tests.rs:22`
 
 - `operation_script_help_is_searchable_and_retrievable_offline`
+
+## 18. F12 の別ウィンドウ表示への対応 (§1.927 段 1、v5.10.0、設計担当 ClaudeCode 2026-11-29)
+
+事実の出どころはコードの読み (行番号は `4371521b4` の時点) と、v5.9.0 rc1 のサブ PC 確認のログ
+(観測者: サブ PC の Claude、`C:\home\mimageviewer-subpc\v590-rc1\results\363\`)。製品バイナリは起動していない。
+
+### 18.1 範囲 (利用者決定 2026-11-28、統括経由)
+
+- 入れる: フル機能ウィンドウで F12 を押し、メインの viewer context のまま窓だけを結び付けた別ウィンドウ表示 (以下「F12 の窓」) の、
+  **画像** (`s.context == "fs_image"`) のスロットの実行。F12 の窓が開き終わっていて、別の表示先へ切り替え中でないときだけ。
+- 入れない (今までどおり「この操作はメインウィンドウでのみ使用できます」と通知して拒否):
+  F12 の窓の動画・音声 (native presenter の子窓・egui の音楽表示)、動画・音声の別ウィンドウ (メディア窓)、
+  ブラウザ閲覧の窓 (`DetachedWindowPurpose::BrowserView`)、独立した別ウィンドウ (`detached_viewer_independent_active`)、
+  複数ウィンドウモードの別の viewer context、開いている途中・閉じている途中・切り替え中の F12 の窓。
+- **イベントは F12 の窓では検出しない** (段 1 の決定、18.4)。メインウィンドウの一覧の面のイベント (`"view"`・`"select"`) は今までどおり続く。
+
+### 18.2 既存の事実 (コードから)
+
+- F12 の窓は、今の context (メイン) の `viewer_presentation` を `DetachedWindow` にし、窓を結び付ける
+  (`detached_viewer_window_id()` = `viewer_contexts.table.projected_window()`、`viewer_context_registry.rs:5557`)。
+  `fullscreen_idx` と一覧はメインのもの。結び付きの runtime (`detached_window_manager.runtime(id)`) は `linked` と
+  `purpose()` (`Normal` / `BrowserView`、`detached_window_manager.rs:33`) を持ち、窓の状態は
+  `detached_window_state(id)` (`Opening` / `Active` / `Parked` / `ParkedLive` / `Resuming` / `Closing`) で分かる。
+  独立した別ウィンドウは同じメインの context でも起き得る (`activate_mounted_as_independent_detached`、
+  `viewer_context_registry.rs:3709`、`detached_viewer_independent_active = true`。bundle の項目、`4236`・`5052`)。
+- `video_presentation_transition` は native 動画の表示先の切り替えだけが使う (`native_video.rs:2817`・`17089`)。
+  静止画の F12 の切り替えは窓の状態 (`Opening` → `Active`、`Closing`) で表れる (実装担当が確かめる)。
+- F12 の窓の入口は、どれも既に `run_script_slot` まで届き、利用資格の条件 2 で拒否されている:
+  - キー: F12 の窓の viewport の `render_fs_body` → `handle_fs_key_input_with_operation` → 描画の所有 pass の要求
+    (`collect_fs_script_slot`、`ui_fullscreen.rs:35600` 付近) → 所有 pass の末尾で `run_script_slot_with_feedback`
+    (`35697`)。サブ PC の 1 回目のログに、F12 の窓のキーが資格の判定で断られた記録がある (観測者: サブ PC の Claude)。
+  - ホイール・クリック・中ボタン・描画の中のリング: 同じ `render_fs_body` の `handle_fs_wheel_and_click_frame`
+    (`script_feedback`、`29990`)。
+  - 右クリックメニュー: `show_fs_context_menu` のスクリプトのサブメニューは、本のしおりの別メニューだけを除き
+    (`context_menu.rs:1821`)、F12 の窓でも出る。選んだスロットは所有 pass へ返る (`take_fullscreen_context_script_slot`)。
+  - F12 の窓の右ドラッグ (ジェスチャー・リング): 命令を窓の runtime に積み (`queue_recognized_detached_right_drag_command`、
+    `app.rs:3644`)、所有 context の描画の前に `execute_right_drag_command_before_fullscreen_render` (`app.rs:3923`) で
+    実行する。`ScriptSlot*` は `apply_ring_script_slot` の `BeforeRender` で `run_fullscreen_script_slot_for_action` と
+    `finish_fullscreen_key_action` を通る (`gamepad_input.rs:9446`〜`9457`)。
+- 通知は既存の `show_feedback_toast` / `show_feedback_warning`。トーストは発火した面 (`fs_feedback_toast_surface`) を
+  記録し、一致する面だけが描く (`ui_fullscreen.rs:59046` のコメント、「detached 窓 + グリッド同時表示での二重表示防止」)。
+- イベントの検出は 1 ROOT フレームに 1 回 (`begin_frame(cumulative_frame_nr_for(ROOT))`、`events.rs:259`) で、基準は 1 つ。
+  F12 の間は、メインウィンドウの一覧の面 (ROOT の pass、`app.rs:104522`) と F12 の窓の viewer の面
+  (`render_fs_body`、`ui_fullscreen.rs:29352`) が同じ ROOT フレームに両方ある。
+
+### 18.3 変更: 利用資格の条件 2 を型付きの事実に分ける
+
+条件 2 の bool (`viewer_detached_or_switching`) を、viewer の表示先の事実 1 つに置き換える。読むのは 18.2 の既存の述語だけで、
+App・bundle・runtime に状態を足さない。
+
+```rust
+enum ScriptViewerPlacement {
+    /// 別ウィンドウでも切り替え中でもない (今までの「使える」)。
+    MainWindow,
+    /// F12 の窓: 今の context の viewer が別ウィンドウにあり、結び付きの runtime が linked かつ Normal、
+    /// 窓の状態が Active、独立でなく、native 動画の表示先の切り替え中でもない。
+    LinkedDetachedAtRest,
+    /// それ以外の別ウィンドウ・切り替え中 (今までどおり拒否)。
+    OtherDetachedOrSwitching,
+}
+
+enum ScriptInvocation { Slot, Event }
+```
+
+- `LinkedDetachedAtRest` の条件 (すべて満たすとき): `viewer_session_is_detached()`、
+  `!video_presentation_transition.is_transitioning()`、`!detached_viewer_independent_active`、
+  `detached_viewer_window_id()` の runtime があり `linked && purpose() == Normal`、`detached_window_state(id) == Some(Active)`、
+  `script_context(Viewer) == FsImage`。どれかが欠ければ、`current_viewer_session_is_detached_or_switching()` が真なら
+  `OtherDetachedOrSwitching`、偽なら `MainWindow`。非 Windows は常に `MainWindow`。
+- 判断表 (条件 1「今の context がメインか」は先に評価し、変えない):
+
+| 面 | 表示先 | Slot | Event |
+| --- | --- | --- | --- |
+| 一覧 | どれでも | 今までどおり (表示先を見ない) | 今までどおり |
+| viewer | `MainWindow` | 今までどおり | 今までどおり |
+| viewer | `LinkedDetachedAtRest` | **使える** (以降の条件 3・4 は今までどおり) | 通知なしで拒否 (検出も基準の更新もしない) |
+| viewer | `OtherDetachedOrSwitching` | 通知して拒否 (今までどおり) | 拒否 (今までどおり) |
+
+- 呼び出し元: `run_script_slot` の冒頭と各操作の直前の確かめ (`operation_script_runtime.rs:1050`・`1089`) は `Slot`、
+  イベントの検出の冒頭と各操作の直前 (`events.rs:254`・`399`) は `Event`。
+- 各操作の直前の確かめ (§5.2) は、F12 の窓が操作の途中で閉じた・切り替わった場合も同じ関数で止める
+  (`Active` でなくなれば `OtherDetachedOrSwitching` になる)。
+- 凍結の決まりとの照合は 18.7。
+
+### 18.4 イベントを F12 の窓で検出しない理由 (CLAUDE.md「設計の簡素化」)
+
+F12 の間は一覧の面と viewer の面が同じ ROOT フレームにあり、検出は 1 フレームに 1 回・基準は 1 つ (18.2)。viewer の面でも
+検出すると、先に検出した面がそのフレームを取り、面の間で `s.context` と識別が行き来して `"view"` が毎フレーム出得る。
+面ごとに基準を持つか、F12 の間の所有者を決める設計が要る (段 2 の候補)。段 1 では組み合わせを減らし、F12 の窓の
+viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じてメインの全画面か一覧へ戻った後の最初の検出で、その間の変化が
+まとめて出るのは、編集モード・ページ一覧の間と同じ (§3.3)。
+
+### 18.5 状態: `window.mode` に `"detached"` を足す
+
+- viewer の面で `LinkedDetachedAtRest` のとき、`window.mode = "detached"`。今までの値は `"fullscreen"` / `"window"`。
+  F12 の窓は今まで使えなかったので、既存のスクリプトが受け取る値は変わらない。`api` は 1 のまま (値の追加)。
+- `window.fullscreen` は、F12 の窓が仮想の全画面 (ホストの全画面の切り替え、`ui_fullscreen.rs:38941` のコメント) にあるかの
+  既存の事実が読み取り専用で取れればそれを、取れなければ `false` を入れる。実装担当はどちらにしたかを報告する。
+- 一覧の面は今までどおり `"window"`。
+
+### 18.6 操作の一致: F12 の窓で同じキーを押したときと同じ結果にする
+
+スクリプトの操作は、キーと共用の実行関数 (§5.2) を呼ぶ。F12 の窓のキーの経路に、共用の実行関数より前に別ウィンドウ専用の
+処理 (受付の条件・別の実行先) があると、スクリプトとキーで結果が食い違う。実装担当は、画像の全画面の許可リスト
+(§5.1 の A・B・C・D・E のうち画像の全画面のもの、§17.2 の 3D・スライドショーを含む) を 1 つずつ、F12 の窓のキーの経路と
+共用の実行関数で比べ、表にして報告する。確かめる場所の例 (網羅ではない):
+`detached_viewer_image_edit_tools_disabled_reason` (`ui_fullscreen.rs:38689`)、フォルダの移動の拒否
+(`detached_independent_session_blocks_folder_nav`)、閉じる・一覧へ戻る (`FsClose`・`FsBackToList`) の別ウィンドウの閉じ方、
+キャプチャ・コピーの対象の viewport、情報パネル・ナビゲーター、3D 写真・スライドショーの受付 (§17.2 の判定の関数)。
+
+- 食い違いがあり、キーの受付の条件が判定の関数として共用できるもの → §17.2 と同じく、共用の入口でその関数を同じ値で評価する
+  (条件の評価の時点と consume の位置は動かさない)。
+- 共用にできないもの → F12 の窓ではその操作を受け付けない (`rejected`、既存の「『X』を実行できませんでした」)。
+  設計担当へ報告し、マニュアルに書く。**新しい guard・分岐で別ウィンドウだけの挙動を作らない。**
+
+### 18.7 凍結の決まり (detached リワーク) との照合
+
+- 触れるのは §1.363 の利用資格の関数と、そこへ渡す事実の取り出し (18.3) と、状態の写しの `window.mode` (18.5) だけ。
+  読む述語はすべて既存のもので、別ウィンドウの述語・viewport の生成と配送・窓の寿命・placement・HWND の捕捉・
+  context の取り付けと bundle の入れ替え・表示先の遷移・右ドラッグの命令の積み方は変えない。
+- 憲法 3 (App に detached 用の bool / Option を足さない): 足さない。`ScriptViewerPlacement` は毎回既存の事実から作る値で、保存しない。
+- 憲法 5 (時間窓で競合を吸収しない): 時間は使わない。判定は同じ時点の窓の状態・結び付き・遷移の事実で行う。
+- 憲法 7・8: ついでに直さない。既存の detached テストを削除・弱体化しない。
+- 不具合の修正ではなく機能の範囲を広げる変更なので、BA 番号に当たるものは無い。
+- 主張: これは症状パッチ (guard・delay・retry・追加の repaint・一括 reset・silent fallback) ではなく、「メインの context の
+  機能」の所有の範囲を、既存の context・表示先・結び付き・窓の状態の事実で、F12 の窓 (メインの context のまま結び付けた窓) まで
+  広げる構造的な決定である。設計の独立レビューと実装の独立レビューで、この主張への合意を取り、`detached-rework-plan.md` §11 に記録する。
+
+### 18.8 テスト
+
+- 純粋な判断表: `eligibility_from_facts` を (面 × 表示先 × Slot/Event × 条件 1・3・4) で網羅する。
+- App の事実の取り出し: F12 の窓の fixture (既存の detached テストの手段: 結び付きの runtime・窓の状態・`viewer_presentation`) で、
+  `Active`・linked・Normal・画像 → `LinkedDetachedAtRest`。`Opening` / `Closing` / `Parked*` / `Resuming`、独立、`BrowserView`、
+  unlinked、動画・音声の項目、native 動画の切り替え中、メインでない context → それぞれ拒否側。
+- 入口 (handler-level): F12 の窓の viewport で、キー・右クリックメニュー・描画の中のリング (ホイール・中ボタンの経路)・
+  積まれた右ドラッグの命令 (`BeforeRender`) から、スロットが 1 回だけ実行され、移動の要求が所有 pass の dispatcher へ 1 回だけ渡ること。
+  通知がスクリプトを起動した面に出ること (トーストの面)。
+- 複数 viewport (`multiwindow_scenario` の駆動): F12 の窓とメインの一覧が同じ ROOT フレームにあるとき、F12 の窓のスロットが
+  メインの一覧の面のイベントの基準を壊さないこと、一覧の面のスロットは今までどおり動くこと、ほかの context が変わらないこと。
+- イベント: F12 の窓の viewer の面では検出しない (基準が変わらない) こと、一覧の面の `"select"` は続くこと、F12 の窓を閉じた後の
+  最初の検出の挙動。
+- 状態: `window.mode == "detached"`。18.6 で食い違いを直した・外した操作ごとの回帰。
+- 既存の「F12 の窓では拒否する」テストは、範囲が変わるものだけを、この節を根拠に書き換える (§2 憲法 8)。書き換えた名前を報告する。
+
+### 18.9 文書
+
+- マニュアル `operation-script.html`: 「使える画面」に F12 の別ウィンドウ表示の画像を足す。動画・音声の別ウィンドウ・
+  複数ウィンドウモード・ブラウザ閲覧の窓・F12 の窓の動画と音声では使えないこと、F12 の窓ではイベントで動かないこと、
+  `window.mode` の `detached` を書く。英語版があれば揃える。
+- MCP tool `operation_script` の説明文・AI 向けの案内 (マニュアル 488 行付近の本文を含む) に「メインウィンドウだけ」とあれば揃える。
+- 本書 §3.2 の判断表と §4.3 の状態の表、`detached-rework-plan.md` §11、CHANGELOG。
+- まれな失敗 (書き込みの失敗など) は既定の割り切り (ログ + 通知)。本段は永続データを変えない。
