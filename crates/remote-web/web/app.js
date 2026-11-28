@@ -11662,9 +11662,6 @@ export class ViewerAdjustmentPanel {
       this.status
     );
     this.syncTabVisibility();
-    if (adjustmentState.read_only?.manga_overlay_label) {
-      this.aiAvailability.textContent += ` ${adjustmentState.read_only.manga_overlay_label}`;
-    }
     this.syncControls();
     this.setDisabled(false);
   }
@@ -12030,6 +12027,9 @@ export class ViewerAdjustmentPanel {
     this.aiAvailability.textContent = adjustmentState.effective_ai_enabled
       ? "この設定では、表示時に AI 処理を行います。"
       : "この設定では、表示時に AI 処理を行いません。";
+    if (adjustmentState.read_only?.manga_overlay_label) {
+      this.aiAvailability.textContent += ` ${adjustmentState.read_only.manga_overlay_label}`;
+    }
     this.syncControls();
     this.setDisabled(false);
   }

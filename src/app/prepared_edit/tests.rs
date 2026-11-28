@@ -1853,26 +1853,25 @@ fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
     app.with_viewer_context(sibling, |owner| {
         assert_eq!(owner.final_effect_pending.len(), 1);
         let pending = &owner.final_effect_pending[&key];
-        match &pending.state {
-            FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) => assert!(Arc::ptr_eq(
-                ready
-                    .output
-                    .as_ref()
-                    .unwrap()
-                    .final_pixels
-                    .as_ref()
-                    .unwrap(),
-                &result_pixels
-            )),
-            _ => panic!("same prepared state"),
+        let FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) = &pending.state else {
+            panic!("same prepared state")
         };
+        assert!(Arc::ptr_eq(
+            ready
+                .output
+                .as_ref()
+                .unwrap()
+                .final_pixels
+                .as_ref()
+                .unwrap(),
+            &result_pixels
+        ));
         assert!(Arc::ptr_eq(&pending.cancel, &cancel));
         assert!(!cancel.load(Ordering::Relaxed));
         assert_eq!(pending.ai_applied.unwrap().info, sibling_info);
-        let input = owner.prepared_edit_input(1).unwrap();
-        match input.final_input {
+        match &ready.input.final_input {
             PreparedFinalInput::AfterAi(pixels, stages) => {
-                assert!(Arc::ptr_eq(&pixels, &source));
+                assert!(Arc::ptr_eq(pixels, &source));
                 assert_eq!(stages.info, sibling_info)
             }
             _ => panic!("unchanged sibling AfterAi"),

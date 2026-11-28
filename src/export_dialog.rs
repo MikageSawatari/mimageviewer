@@ -204,7 +204,7 @@ mod composite_tests {
         let compose = started.elapsed();
 
         let started = Instant::now();
-        let scaled = scale_export_pixels(Cow::Owned(composed), ExportScale::Full)
+        let scaled = scale_export_pixels(Cow::Owned(composed.image), ExportScale::Full)
             .unwrap()
             .into_owned();
         let scale = started.elapsed();

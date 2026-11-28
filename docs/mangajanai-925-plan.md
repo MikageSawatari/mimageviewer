@@ -1143,3 +1143,24 @@ cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::test
   共有関数の呼出しを検索し、既存のテストfixtureも追従させた。画面の選択部品は段Cに残す。
 - 検証は `cargo fmt` (引数なし)、UI文字の検査、差分の空白検査のみ。指示によりRustのビルド・テスト、
   製品起動、コミットは実施していない。型検証・実行結果は共有runnerでの確認待ち。段Bの本体lib全件も設計担当へ引き継ぐ。
+
+
+### 段B の接続修正と横断点検 (2026-11-29)
+
+- リモートworkerの `FinalAiSelection` の変数名を `ai_selection` に分け、完了時のarchive再照合へは
+  元の `Option<RemoteImageCandidate>` を渡す。AI選択でarchive選択を隠さない。
+- Webの適用予定ラベルは `applyServerState(adjustmentState)` でAI実行可否の文を設定した直後に更新する。
+  constructorからの未定義変数参照を除き、実際の `refresh()` と偽のHTTP応答で再読込時のラベル変更・
+  重複防止・解除を検査するNodeテストを追加した。
+- 単枚書き出しの無視指定付き性能テストは、合成結果の `.image` を `Cow<ColorImage>` へ渡す。
+  sibling不変のテストは準備要求を作り直さず、既存pendingの `ready.input.final_input` を読み、
+  同じ入力画素・結果画素・モデルと注記・cancelが残ることを検査する。製品の準備経路は変更していない。
+- `git diff 19b775165 HEAD` の段B差分を基に、追跡対象の非vendor Rustソース1,739件で変更された戻り値の呼出元、
+  追加フィールド、引数と変数の再束縛を点検した。binのベンチ、example、他crate、無視指定付きテストと統合テストも範囲に含む。
+  実行対象で同種の追加漏れは見つからなかった。`docs/review-v3.5.0` の過去の検証probe3件は、
+  段B以前のAPI変更にも未追従でCargo対象に入っていない履歴資料のため変更していない。
+  統合テストは現在 `--test integration -E 'test(/^export_integration::/)'` が対象となる。
+- `node --test crates/remote-web/web/app-runtime.test.mjs` は子プロセス生成の `spawn EPERM` でテスト本体の前に終了した。
+  同じNode runnerを `--experimental-test-isolation=none` 付きで実行し、新規分を含む182件すべて成功した。
+  Rustのビルド・テスト・製品起動・コミットは行わず、最終の `cargo fmt` (引数なし) と文字・空白検査のみ行った。
+  detached計画の記録は設計担当の担当とし、同文書には触れていない。

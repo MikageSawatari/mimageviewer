@@ -5734,14 +5734,14 @@ impl ContainerEngine {
             let materialized = self
                 .execute_remote_edits(source, prepared.edits.clone(), cancel)
                 .map_err(remote_ai_media_error)?;
-            let selection = crate::ai::upscale_selection::FinalAiSelection {
+            let ai_selection = crate::ai::upscale_selection::FinalAiSelection {
                 params: prepared.params.clone(), mode: prepared.settings.ai_feature_mode,
                 upscale_limit: prepared.settings.ai_upscale_limit,
                 denoise_limit: prepared.settings.ai_denoise_limit,
                 snapshot: selection_snapshot.clone(),
             };
             let (adjusted, selected) = crate::ai::final_pipeline::prepare_final_ai(
-                Arc::clone(&materialized.pixels), true, &selection,
+                Arc::clone(&materialized.pixels), true, &ai_selection,
             );
             if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() {
                 return Err(RemoteAiRunError::NotApplicable {
