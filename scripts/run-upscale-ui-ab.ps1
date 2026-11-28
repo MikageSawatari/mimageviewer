@@ -44,7 +44,7 @@ function Split-List {
     if ($out.Count -eq 0) { throw "-$Name is empty" }
     return , $out
 }
-$Labels = Split-List $Labels @('A', 'B', 'C') 'Labels'
+$Labels = Split-List $Labels @('A', 'B', 'C', 'D') 'Labels'
 $Backends = Split-List $Backends @('tensorrt', 'directml') 'Backends'
 $KitPath = [IO.Path]::GetFullPath($KitPath)
 if (-not $ResultsPath) {
