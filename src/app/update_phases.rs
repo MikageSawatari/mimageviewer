@@ -1737,6 +1737,10 @@ impl App {
                         navigation: ready_navigation,
                     } = ready;
                     match (purpose, scan) {
+                        (FolderOpenScanPurpose::SnapshotEntryOpen(call), Ok(scan)) => {
+                            self.resume_snapshot_entry_scan(path, scan, *call, ready_navigation);
+                            None
+                        }
                         (FolderOpenScanPurpose::DirectNavigation(call), Ok(scan)) => {
                             self.resume_direct_navigation_scan(*call, scan);
                             None
@@ -1777,6 +1781,14 @@ impl App {
                             Some(path)
                         }
                         (purpose, Err(error)) => {
+                            self.finish_folder_open_scan_purpose(
+                                &purpose,
+                                FsNavigationSequenceFinish::Superseded,
+                            );
+                            if matches!(&purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call) if !call.move_kind.is_grid())
+                            {
+                                self.stop_projected_slideshow_playback();
+                            }
                             self.finish_pane_open_restore(
                                 epub_restore,
                                 PaneOpenRestoreExit::Abandoned,

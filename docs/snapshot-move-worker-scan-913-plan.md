@@ -218,3 +218,93 @@ r1 の 3 件は解消と判定。新たに P2×2。設計担当がコードで�
 
 r2 の 2 件は解消、新しい指摘なし。PDF の検証の保留は main の `CommittedVerification` に限られ、移動先の走査と採用はその検証に
 依存しないので循環の待ちは無い、と判定。detached の構造的修正に **AGREE** (r1〜r3)。設計の確定は r3 (§2〜§6)。
+
+### 7.4 実装の記録（2026-11-29、ビルド・テスト・独立実装レビューは未実施）
+
+利用者の指示により cargo の check / test / nextest / build、テスト・ビルドの PowerShell スクリプト、製品の起動、commit は実行していない。
+Rust の整形は引数なしの `cargo fmt`。以下はコードの点検と追加した未実行テストの記録であり、コンパイル・動作確認・レビューの成功を示さない。
+
+#### 変更ファイルと要点
+
+| ファイル | 内容 |
+| --- | --- |
+| `src/app/snapshot_ops.rs` | `SnapshotEntryOpenContinuation` / `SnapshotEntryMove`、物理 entry の main 限定 worker 分岐、source と採用の照合、読込本体の `pre_scan` 共有、slideshow の ctx、true close の退役、直接 open と待機の区別。既存テストへ完了 helper を追加 |
+| `src/app.rs` | pane の目的と型付き受付結果、受付時の main 要求の退役と navigation 捕捉、共通終端、policy 再走査、失敗・切断の通知、採用・poll、PDF 検証の保留、一見同じ旧世代で lock が解けない鍵付き目的、計測 |
+| `src/ui_fullscreen.rs` | 表示単位を捕捉した payload から SnapshotEntry sequence を開始。鍵の照合・採用で Ordinary 化。source の bind / password suspend / visible-container failure / gen-check から要求を分離。テスト時だけ終端の理由を記録 |
+| `src/app/update_phases.rs` | 非 Windows の通常 tail に同じ採用と失敗終端を接続。Windows の native 背景は既存 seam を再利用 |
+| `src/app/tests/snapshot_entry_worker_913.rs` | 実 worker 完了＋通常 tail / 全画面 seam の helper。§5 の状態遷移と handler-level テスト（下記） |
+| `src/app/tests/direct_navigation_worker_scan.rs` | 撤去された SnapshotLeafOpen を理由付き同期経路の列挙から削除 |
+| `src/app/tests/sort_hold_838/worker_849.rs` | snapshot entry の実 worker 完了＋poll helper を通す。既存の期待は維持 |
+| `scripts/analyze_perf.py` | nav の走査内訳へ `origin / after / slideshow` を追加し、既存の `rescan` と一緒に表示 |
+| `docs/ui-responsiveness.md` / `docs/ui-sync-853-plan.md` / `docs/async-architecture.md` / `docs/star-lock-snapshot-design.md` / `docs/detached-rework-plan.md` / 本書 | §6 の追従、撤去した例外と main 専用の境界、検証未実施の範囲 |
+
+#### 「実装担当は確かめる」項目と主要前提の確認
+
+| 項目 | コードの確認結果 |
+| --- | --- |
+| 変換 cache が実フォルダを返さないこと（§1） | 正常な生成経路は `archive_cache.rs::cache_zip_path_for_data_dir`（99 行）の `<basename>.zip`。`ui_dialogs/archive_convert.rs` 1884 行で予約し、`convert_to_zip_with_password` 成功後の 1938 行でその ZIP を `record`。`try_archive_cache_lookup`（398 行）→ `lookup_with_visibility` → `ArchiveCacheDb::lookup`（353 行）はこの記録を返す。展開先フォルダを記録・返却する生成経路は無い。lookup 自体は存在照合であり、外部から cache / DB を改変した場合の型保証を追加したという意味ではない。正常な cache は ZIP として既存の非同期経路に残した |
+| worker 判定は UI の I/O を増やさないこと（§2.1） | `snapshot_ops.rs::snapshot_entry_uses_worker_scan`（137 行）は main / scope / entry kind だけを見る。葉の現在 items 内の直接 open はその前に判定する。main 以外は新分岐を通らず、従来の同期本体を使う |
+| 受付拒否と holdover（§2.2〜3） | `app.rs::start_folder_open_scan_with_restore_and_navigation_at_stage`（63628 行）が `FolderOpenScanAdmission` を返す。`snapshot_ops.rs::start_snapshot_entry_scan`（150 行）は描画資源だけをローカルに捕捉し、Accepted の後だけ sequence を作る。Refused は lock を解き、S2 は既存の `schedule_next_slideshow_from_now` で次の時刻を置く。新しい App pending は追加していない |
+| fullscreen の全表示面での回収（§2.4） | 専用 still は root の描画（`app.rs` 105513 行の keep-alive / 105579 行の render）の後の通常 tail（106020 行）→ `post_render_main_navigation` → `resolve_main_folder_open_ready`。embedded の early return は同 105774 行の既存 seam。native 背景は `update_phases.rs::dispatch_native_backdrop_navigation` の 52 行の同じ seam。seam の対象へ SnapshotEntryOpen を追加した。新規 `section1913_fullscreen_poll_seams_adopt_without_ui_scan` が三つの消費側を呼ぶ。実際の HWND / GPU の表示は未確認 |
+| detached の poll へ来ないこと（§2.4） | main の述語でだけ開始する。`app.rs::poll_detached_physical_folder_open` の main-owned DirectNavigation の拒否 arm に SnapshotEntryOpen も列挙し、誤配送はログ＋Failed。detached の判定・viewport は変更していない |
+| 採用の照合（§2.5） | `snapshot_ops.rs::resume_snapshot_entry_scan`（213 行）が main / modal / navigation / source / fullscreen と鍵を照合する。`poll_folder_pane_open`（app.rs 64130 行）の policy 照合を DirectNavigation と共有し、同じ continuation / cancel / started_at のまま rescans と受信口だけ更新する |
+| 移動元 PDF と C5 への引継ぎ（§2.3 r3） | `app.rs::main_pane_scan_holds_source_view`（32111 行）は main の同じ pane slot の SnapshotEntryOpen または `closes_main_fullscreen()`。`poll_pdf_enumerate`（44794 行）が CommittedVerification だけを保留する。受付の `retire_direct_document_open_for_history_admission`（38209 行）は同検証を保持する。Snapshot の true close が退役した同フレームの C5 が同じ slot を引き継ぐ。新しい保存状態・完了待合せを作っていない |
+| ROOT Focus / activate_main_window（§2.9） | `snapshot_load_and_open_with_scan`（2460 行）は従来と同じ content close → 読込 → open の順。これらは ctx を持たず、直接 ROOT Focus / activate_main_window を呼ばない。app.rs の Focus 発行点（clipboard capture、close-reopen fallback、detached close 後の main focus、main focus guard の子 focus）は本体のこの呼出列ではない。既存の open に伴う後続の viewer 表示の方針はそのまま。新規テストが受付フレームの ROOT viewport commands の Focus 0 回を検査する。OS の実前面は未確認 |
+| true close の終端（§2.7） | `snapshot_ops.rs::finish_fullscreen_navigation_for_true_close`（2607 行）→ `app.rs::cancel_snapshot_entry_scan_for_true_close`（63797 行）は worker だけ退役し、既存 ViewerExited に sequence を渡す。通常の取消は `finish_folder_open_scan_purpose`（63781 行）で鍵の一致する sequence だけ Superseded。終端理由を cfg(test) の thread-local へ記録し、パネルの lock の解除も検査する |
+| 同期走査例外の撤去（§2.10） | `UiThreadScanReason::SnapshotLeafOpen` と全コード参照を撤去。loader の物理走査直前（app.rs 33509 行）の debug_assert は、main の active snapshot internal load が pre_scan 無しで来た場合に検出する。ZIP/PDF はそれより前に既存の分岐で戻る。main 以外には適用しない |
+
+#### FsNavigationPurpose の match / 目的別判定の棚卸し
+
+本表は production の exhaustive match と `matches!`、CloseReturn / Smart を通じた目的別の分岐を列挙する。
+テストの fixture で目的を作るだけの行は含めない。
+
+| 場所 | SnapshotEntry の分類 |
+| --- | --- |
+| `app.rs::FsNavigationPurpose::{diagnostic_trace,take_diagnostic_trace}`（12849 行） | Ordinary と同じ None。Similar の診断 owner を持たせない |
+| `app.rs::FsHoldover::folder_navigation_origin`（12575 行） | ListOrder だけ特別。Snapshot は既存の Ordinary origin（変更不要） |
+| `ui_fullscreen.rs::finish_close_return_navigation_sequence` / `fs_close_return_navigation_wait_active`（14288 / 14367 行） | CloseReturn 固有の鍵と述語は拡張しない。Snapshot の鍵と述語は別の目的を照合する |
+| `begin_snapshot_entry_navigation_sequence` / `snapshot_entry_navigation_sequence_is_current` / `fs_snapshot_entry_navigation_wait_active` / `adopt_snapshot_entry_navigation_sequence`（14307 行以降） | 新しい要求の鍵を所有する箇所。採用だけが Ordinary へ移す。非採用終端は同じ鍵で終える |
+| `begin_fs_folder_navigation_sequence`（14393 行） | 既存 Ordinary の開始。Snapshot の開始とは受付の時点・鍵が異なるため置換しない |
+| `mark_smart_folder_navigation_sequence` / `bind_smart_folder_navigation_sequence` / `adopt_smart_folder_navigation_sequence` / `finish_smart_folder_navigation_sequence` / `finish_unbound_smart_folder_navigation_sequence` / `fs_navigation_sequence_owned_by_smart_folder`（14422〜14511 行） | Smart 固有。Snapshot の DFS / offscreen child への紐付けは無いので拡張しない |
+| `finish_visible_container_fs_nav_failed`（14513 行） | 待ちとして追加。移動元コンテナの失敗に移動先 scan の鍵を終端させない。要求の終端は pane の purpose に集約 |
+| `begin_fs_page_navigation_sequence_with_purpose` の SimilarBookVisit の assert（14548 行） | Similar 用の API 契約のまま。Snapshot は FolderItems として開始する |
+| `bind_fs_navigation_sequence_to_current_target`（14627 行） | 待ちとして追加。移動元への bind を拒否し、採用で Ordinary に変わってから通常の bind を許可 |
+| `suspend_fs_navigation_sequence_for_password`（15317 行） | 待ちとして追加。移動元の password suspend で scan の lock を解かない。resume は AwaitingPassword だけを見るため変更不要 |
+| `poll_fs_nav_lock`（15458 行） | 待ちとして追加。移動元の世代変化では解除せず、採用後だけ既存の gen-check と表示の確認で解除 |
+| `observe_fs_navigation_sequence_presented` の purpose match（33271 行） | 待ちの目的では採用・解除しない。採用後は Ordinary として既存の表示 ACK を受ける |
+| `capture_fullscreen_close_return_presentation` / `capture_fs_navigation_chrome` 周辺の描画選択（13177 / 14235 行）、`fs_nav_holdover_decision`（15098 行） | CloseReturn の「準備済みなら現在のページを描く」は拡張しない。Snapshot は Ordinary と同じ捕捉済み previous を描く |
+| `app.rs::reconcile_fullscreen_after_main_focus` の keep 条件（67281 / 67295 行）、`close_return.rs::finish_fullscreen_close_dispatch_focus`（274 行） | CloseReturn 固有の Focus と guard 方針は拡張しない。Snapshot から ROOT Focus を新しく出さない |
+| `FsNavigationSequence::{blocks_new_target,continues_viewer_during_content_teardown,displays_previous_unit,describe_block,target_presentation_page_indices_for_generation}`（app.rs 13111 行） | purpose ではなく target を照合。FolderItems として既存の入力・描画・teardown 規則を使う（変更不要） |
+
+#### 設計との差・既存テストの期待値・設計担当への返却
+
+- 続きの型は §2 の形に加え `rescans: usize` を持つ（§4 の計測用）。source の target を二重に保存していない。
+- 描画資源のローカル捕捉と ID の採番には、既存の `FsCloseReturnPresentation` を再利用した。close の受付や Focus の権限は持たせず、
+  Accepted の後に新しい purpose で sequence を開始する。pending の続きには描画 payload を重複して保持しない。
+- 同期 / 完了で共有する本体は `snapshot_load_grid_with_scan` と `snapshot_load_and_open_with_scan`。
+  pre_scan がある場合は Directory 分類と Continuation を渡し、無い既存の ZIP/PDF / main 以外は従来の dispatcher を呼ぶ。
+- 上表の bind / visible-container failure も鍵の所有境界として点検・分離した（§2.3 の「SnapshotEntry にも要る所」の実装）。
+- 既存テストの items・選択・全画面・slideshow の期待値は変更していない。既存 snapshot テストの呼出後は完了 helper を通す。
+  `folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing` と
+  `folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption` の child 読込 fixture は、撤去した理由付き同期ロードから実 snapshot 移動＋helper へ変更した。
+  `section1853_reasoned_ui_scan_routes_keep_synchronous_adoption` は存在しなくなった enum variant の列挙だけを削除し、残る同期経路の期待は維持した。
+- **設計担当へ返す前提の不一致は無し。** 新規実装の独立レビュー・共有 runner の両構成の型検査とテスト、実機確認は未実施。
+
+#### 設計担当の最初の検証 filter
+
+`src/app/tests/snapshot_entry_worker_913.rs` の `section1913_` は、S1〜S4 の受付・採用で UI 走査 0、previous 保持、Ordinary 化と表示 ACK、
+ページ / Ctrl 入力、slideshow の停止と二重送り、失敗・切断・取消・置換と鍵、true close の各 handler と focus guard、modal 拒否と時刻、
+PDF 検証と C5 の引継ぎ、source / navigation / modal 失効、一覧入力と 500 ms、policy 再走査、三つの poll seam、別 context の同期と隔離を検査する。
+これらは全件未実行。Focus / HWND / GPU の実表示を検証済みという意味ではない。
+
+nextest の `-E` に渡す最初の式（既定と `--features test-script` の両方）:
+
+```text
+test(section1913_) | test(snapshot_ops::tests::) | test(sort_worker_849_snapshot_child_zip_return_unpin_keeps_directory_reload) | test(section1853_) | test(direct_navigation_worker_) | test(fullscreen_main_focus_guard_tests) | test(similar_navigation_tests::)
+```
+
+共有 pane / fullscreen sequence に触れるため、この focused 検証後の必要な広い gate は設計担当が既存の runner・台帳に従って行う。
+
+実装担当の静的確認: 引数なしの `cargo fmt` は exit 0。`git diff --check` は問題無し。
+`scripts/analyze_perf.py` は Python の `ast.parse` で構文だけ確認した。`src/**/*.rs` の SnapshotLeafOpen 参照は 0、
+新規 `section1913_` のテスト定義は 14 件（名前の重複無し）。型検査・テスト実行の代わりではない。

@@ -1041,7 +1041,6 @@ fn section1853_reasoned_ui_scan_routes_keep_synchronous_adoption() {
     for reason in [
         UiThreadScanReason::TrayClose,
         UiThreadScanReason::ConvertedCacheReload,
-        UiThreadScanReason::SnapshotLeafOpen,
         UiThreadScanReason::PlayTest,
         UiThreadScanReason::ReleaseCheck,
     ] {

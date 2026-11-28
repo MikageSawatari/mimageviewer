@@ -7072,7 +7072,6 @@ pub(crate) enum DirectoryScanRoute {
 pub(crate) enum UiThreadScanReason {
     TrayClose,
     ConvertedCacheReload,
-    SnapshotLeafOpen,
     PlayTest,
     ReleaseCheck,
 }
@@ -7098,12 +7097,19 @@ pub(crate) struct FolderOpenScanResult {
     policy_mixed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderOpenScanAdmission {
+    Accepted,
+    Refused,
+}
+
 pub(crate) enum FolderOpenScanPurpose {
     PaneNavigation,
     /// The capture-location menu uses pane navigation, but distinguishes a missing destination.
     CaptureDestinationNavigation,
     /// Main direct open. Admission is complete; completion reuses the pre-scanned install.
     DirectNavigation(Box<DirectNavigationContinuation>),
+    SnapshotEntryOpen(Box<snapshot_ops::SnapshotEntryOpenContinuation>),
     /// A grid `Folder` requested while always-new mode is active. The main context
     /// owns this request until the completed scan classifies it as either an image
     /// book (detached) or an ordinary mixed folder (main navigation).
@@ -7167,6 +7173,7 @@ impl FolderOpenScanPurpose {
         match self {
             Self::PaneNavigation | Self::CaptureDestinationNavigation => "pane-navigation",
             Self::DirectNavigation(_) => "direct-navigation",
+            Self::SnapshotEntryOpen(_) => "snapshot-entry",
             Self::GridFolderCandidate { .. } => "grid-folder-candidate",
             Self::DetachedFolder => "detached-folder",
             Self::DetachedImage { .. } => "detached-image",
@@ -7192,6 +7199,7 @@ impl FolderOpenScanPurpose {
             Self::PaneNavigation
             | Self::CaptureDestinationNavigation
             | Self::DirectNavigation(_)
+            | Self::SnapshotEntryOpen(_)
             | Self::GridFolderCandidate { .. }
             | Self::DetachedFolder
             | Self::DetachedImage { .. }
@@ -7208,6 +7216,7 @@ impl FolderOpenScanPurpose {
             Self::PaneNavigation
             | Self::CaptureDestinationNavigation
             | Self::DirectNavigation(_)
+            | Self::SnapshotEntryOpen(_)
             | Self::GridFolderCandidate { .. }
             | Self::DetachedFolder
             | Self::DetachedImage { .. }
@@ -12826,6 +12835,9 @@ pub(crate) enum FsNavigationPurpose {
     CloseReturn {
         request_id: u64,
     },
+    SnapshotEntry {
+        request_id: u64,
+    },
     /// A Smart Ctrl traversal owns the holdover before DFS resolves and while its offscreen
     /// child is preparing. The visible source PDF/ZIP receiver must not finish this sequence.
     SmartFolderNavigation {
@@ -12840,6 +12852,7 @@ impl FsNavigationPurpose {
             Self::Ordinary
             | Self::ListOrderNavigation
             | Self::SmartFolderNavigation { .. }
+            | Self::SnapshotEntry { .. }
             | Self::CloseReturn { .. } => None,
             Self::SimilarBookVisit(intent) => intent.diagnostic_trace.as_ref(),
         }
@@ -12850,6 +12863,7 @@ impl FsNavigationPurpose {
             Self::Ordinary
             | Self::ListOrderNavigation
             | Self::SmartFolderNavigation { .. }
+            | Self::SnapshotEntry { .. }
             | Self::CloseReturn { .. } => None,
             Self::SimilarBookVisit(intent) => intent.diagnostic_trace.take(),
         }
@@ -32087,7 +32101,22 @@ impl App {
                     matches!(
                         pending.purpose,
                         crate::app::FolderOpenScanPurpose::DirectNavigation(_)
-                    )
+                    ) || matches!(&pending.purpose,
+                        FolderOpenScanPurpose::SnapshotEntryOpen(call) if call.move_kind.is_grid())
+                })
+    }
+
+    /// These requests retain the source rows until their own visible adoption.
+    /// In particular, source PDF verification must not invalidate their Row proof.
+    fn main_pane_scan_holds_source_view(&self) -> bool {
+        self.main_folder_history_available()
+            && !self.navigation_scope.is_detached_physical()
+            && self
+                .folder_pane_open_pending
+                .as_ref()
+                .is_some_and(|pending| {
+                    pending.purpose.closes_main_fullscreen()
+                        || matches!(pending.purpose, FolderOpenScanPurpose::SnapshotEntryOpen(_))
                 })
     }
 
@@ -33477,6 +33506,14 @@ impl App {
             self.physical_duration_sort_surface(&path, Some(&owner), navigation.as_ref());
         // All format-specific returns and the original admission have completed. Main
         // directory loads suspend this exact call; exceptions explicitly retain a synchronous tail.
+        debug_assert!(
+            pre_scan.is_some()
+                || !self.snapshot_internal_nav
+                || !self.is_snapshot_active()
+                || !self.main_folder_history_available()
+                || detached_physical,
+            "main snapshot physical entry must carry its worker scan"
+        );
         if pre_scan.is_none()
             && self.main_folder_history_available()
             && !detached_physical
@@ -44753,7 +44790,8 @@ impl App {
                     .top_level_grid_view
                     .open_path_classification()
                     .is_some()
-                || self.document_open_modal_admission_blocked())
+                || self.document_open_modal_admission_blocked()
+                || self.main_pane_scan_holds_source_view())
         {
             return;
         }
@@ -63594,13 +63632,13 @@ impl App {
         inherited_restore: Option<crate::ui_dialogs::epub_convert::EpubOpenRestore>,
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
-    ) {
+    ) -> FolderOpenScanAdmission {
         if !matches!(
             purpose,
             FolderOpenScanPurpose::CurrentViewOrderRefresh { .. }
         ) && self.document_open_modal_admission_blocked()
         {
-            return;
+            return FolderOpenScanAdmission::Refused;
         }
         // A pane click is an independent main-context open even before its worker scan finishes.
         // A candidate has not chosen its viewer yet, but its explicit click already replaces
@@ -63617,6 +63655,7 @@ impl App {
                     | FolderOpenScanPurpose::CaptureDestinationNavigation
                     | FolderOpenScanPurpose::JumpToPhysicalFolder { .. }
                     | FolderOpenScanPurpose::RequiredFullscreenTarget { .. }
+                    | FolderOpenScanPurpose::SnapshotEntryOpen(_)
             )
         {
             self.retire_replaced_main_list_requests_with_startup_intent(
@@ -63722,6 +63761,7 @@ impl App {
                 &[("route", serde_json::Value::from("physical_scan"))],
             );
         }
+        FolderOpenScanAdmission::Accepted
     }
 
     /// 進行中のフォルダペイン open scan をキャンセルして破棄する。
@@ -63737,7 +63777,7 @@ impl App {
         }
     }
 
-    /// Pending-purpose cleanup is the only terminal for this request's C5 sequence.
+    /// Non-adoption cleanup ends only the sequence owned by this pane request.
     fn finish_folder_open_scan_purpose(
         &mut self,
         purpose: &FolderOpenScanPurpose,
@@ -63746,6 +63786,28 @@ impl App {
         if let Some(presentation) = purpose.close_return_presentation() {
             self.finish_close_return_navigation_sequence(presentation.request_id, finish);
         }
+        if let FolderOpenScanPurpose::SnapshotEntryOpen(call) = purpose
+            && let snapshot_ops::SnapshotEntryMove::Fullscreen { request_id, .. } = call.move_kind
+        {
+            self.finish_snapshot_entry_navigation_sequence(request_id, finish);
+        }
+    }
+
+    /// True close owns ViewerExited. Retire the worker without first ending its sequence.
+    fn cancel_snapshot_entry_scan_for_true_close(&mut self) {
+        if !self
+            .folder_pane_open_pending
+            .as_ref()
+            .is_some_and(|pending| {
+                matches!(&pending.purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call)
+                if !call.move_kind.is_grid())
+            })
+        {
+            return;
+        }
+        let mut pending = self.folder_pane_open_pending.take().unwrap();
+        pending.cancel_with_diagnostic("snapshot_viewer_exited");
+        self.finish_pane_open_restore(pending.epub_restore.take(), PaneOpenRestoreExit::Abandoned);
     }
 
     pub(crate) fn cancel_main_fullscreen_close_return_scan(&mut self) -> bool {
@@ -63849,6 +63911,10 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let seq = self.input_seq;
         let perf_purpose = purpose.perf_tag();
+        let snapshot_extras = match purpose {
+            FolderOpenScanPurpose::SnapshotEntryOpen(call) => Some(call.perf_extras()),
+            _ => None,
+        };
         let direct_extras = if let FolderOpenScanPurpose::DirectNavigation(call) = purpose {
             let owner = match call.owner {
                 OpenRequestOwner::CollectionGridPhysical(_) => "collection",
@@ -63915,6 +63981,14 @@ impl App {
                         ("owner", serde_json::Value::from(owner)),
                         ("intent", serde_json::Value::from(intent)),
                         ("auto_fs", serde_json::Value::from(auto_fs)),
+                        ("rescan", serde_json::Value::from(rescan)),
+                    ]);
+                }
+                if let Some((origin, after, slideshow, rescan)) = snapshot_extras {
+                    extras.extend([
+                        ("origin", serde_json::Value::from(origin)),
+                        ("after", serde_json::Value::from(after)),
+                        ("slideshow", serde_json::Value::from(slideshow)),
                         ("rescan", serde_json::Value::from(rescan)),
                     ]);
                 }
@@ -64080,15 +64154,18 @@ impl App {
         }
         match pending.rx.try_recv() {
             Ok(result) => {
-                if matches!(pending.purpose, FolderOpenScanPurpose::DirectNavigation(_))
-                    && !result
-                        .policy
-                        .result_is_current(result.policy_mixed, &self.folder_scan_policy())
+                if matches!(
+                    pending.purpose,
+                    FolderOpenScanPurpose::DirectNavigation(_)
+                        | FolderOpenScanPurpose::SnapshotEntryOpen(_)
+                ) && !result
+                    .policy
+                    .result_is_current(result.policy_mixed, &self.folder_scan_policy())
                 {
-                    if let FolderOpenScanPurpose::DirectNavigation(call) =
-                        &mut self.folder_pane_open_pending.as_mut().unwrap().purpose
-                    {
-                        call.rescans += 1;
+                    match &mut self.folder_pane_open_pending.as_mut().unwrap().purpose {
+                        FolderOpenScanPurpose::DirectNavigation(call) => call.rescans += 1,
+                        FolderOpenScanPurpose::SnapshotEntryOpen(call) => call.rescans += 1,
+                        _ => unreachable!(),
                     }
                     let pending = self.folder_pane_open_pending.as_ref().unwrap();
                     let rx = self.spawn_folder_open_scan(
@@ -64122,10 +64199,15 @@ impl App {
                     &pending.purpose,
                     FsNavigationSequenceFinish::Superseded,
                 );
-                if matches!(pending.purpose, FolderOpenScanPurpose::DirectNavigation(_)) {
+                if matches!(
+                    pending.purpose,
+                    FolderOpenScanPurpose::DirectNavigation(_)
+                        | FolderOpenScanPurpose::SnapshotEntryOpen(_)
+                ) {
                     crate::logger::log(format!(
-                        "direct folder scan disconnected path={}",
-                        pending.path.display()
+                        "folder scan disconnected path={} purpose={}",
+                        pending.path.display(),
+                        pending.purpose.perf_tag()
                     ));
                     self.show_feedback_warning(
                         pending
@@ -64133,6 +64215,10 @@ impl App {
                             .scan_error_message(&std::io::Error::other("worker disconnected"))
                             .into(),
                     );
+                }
+                if matches!(&pending.purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call) if !call.move_kind.is_grid())
+                {
+                    self.stop_projected_slideshow_playback();
                 }
                 self.finish_pane_open_restore(
                     pending.epub_restore.take(),
@@ -64183,7 +64269,10 @@ impl App {
             self.folder_pane_open_pending
                 .as_ref()
                 .map(|pending| &pending.purpose),
-            Some(FolderOpenScanPurpose::RequiredFullscreenTarget { .. })
+            Some(
+                FolderOpenScanPurpose::RequiredFullscreenTarget { .. }
+                    | FolderOpenScanPurpose::SnapshotEntryOpen(_)
+            )
         ) && !self
             .folder_pane_open_pending
             .as_ref()
@@ -64225,6 +64314,10 @@ impl App {
                     ready.purpose.perf_tag()
                 ));
                 self.show_feedback_warning(ready.purpose.scan_error_message(&error).to_string());
+                if matches!(&ready.purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call) if !call.move_kind.is_grid())
+                {
+                    self.stop_projected_slideshow_playback();
+                }
                 if matches!(
                     &ready.purpose,
                     FolderOpenScanPurpose::RequiredFullscreenTarget { .. }
@@ -64245,6 +64338,10 @@ impl App {
         };
 
         match ready.purpose {
+            FolderOpenScanPurpose::SnapshotEntryOpen(call) => {
+                self.resume_snapshot_entry_scan(ready.path, scan, *call, ready.navigation);
+                None
+            }
             FolderOpenScanPurpose::DirectNavigation(call) => {
                 self.resume_direct_navigation_scan_with_focus(ctx, *call, scan);
                 None
@@ -64604,7 +64701,8 @@ impl App {
                     DetachedPhysicalFolderOpenPoll::Failed
                 }
             }
-            FolderOpenScanPurpose::DirectNavigation(_) => {
+            FolderOpenScanPurpose::DirectNavigation(_)
+            | FolderOpenScanPurpose::SnapshotEntryOpen(_) => {
                 crate::logger::log(format!(
                     "detached folder scan rejected main-owned direct navigation path={}",
                     ready.path.display()

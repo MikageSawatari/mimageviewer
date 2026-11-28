@@ -2360,7 +2360,7 @@ def cmd_nav(events: list[dict]) -> None:
 
     print_startup_resolve_scans(events)
 
-    print("\n[Folder open scan: purpose / owner / intent / auto_fs / rescan]")
+    print("\n[Folder open scan: purpose / owner / intent / auto_fs / origin / after / slideshow / rescan]")
     scan_groups: dict[tuple[str, ...], list[float]] = defaultdict(list)
     for event in events:
         if event.get("cat") != "nav" or event.get("kind") != "folder_open_scan":
@@ -2368,9 +2368,9 @@ def cmd_nav(events: list[dict]) -> None:
         ms = event.get("ms")
         if not isinstance(ms, (int, float)) or isinstance(ms, bool):
             continue
-        # Older logs and non-direct purposes have no continuation extras.
+        # Older logs and purposes without a continuation omit these extras.
         key = tuple(str(event.get(field, "-")) for field in
-                    ("purpose", "owner", "intent", "auto_fs", "rescan"))
+                    ("purpose", "owner", "intent", "auto_fs", "origin", "after", "slideshow", "rescan"))
         scan_groups[key].append(float(ms))
     for key, values in sorted(scan_groups.items()):
         stats(" / ".join(key), values)

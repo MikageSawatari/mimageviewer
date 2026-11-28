@@ -1458,6 +1458,19 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-11-29: §1.913 ★固定の物理フォルダ移動の worker 化（実装・検証待ち）
+
+- 正本: [設計 r3 と記録](snapshot-move-worker-scan-913-plan.md)。既存の設計レビュー r1〜r3 の構造的修正への AGREE は同書 §7.1〜§7.3。
+  今回の実装に対する独立レビュー・ビルド・テストは未実施。
+- worker の分岐と PDF 検証の保留は `main_folder_history_available()` かつ `!navigation_scope.is_detached_physical()` に限定。
+  main 以外の snapshot の同期読込、detached の述語・viewport・Focus・session の寿命は変更しない。
+- 共通の pane purpose に `SnapshotEntryOpen`、全画面 sequence に要求 ID 付き `SnapshotEntry` を追加。
+  source・移動の種類・取消・採用を既存 owner に持たせる構造的変更であり、遅延・retry・追加 repaint・一括 reset による症状パッチではない。
+  main の通常 tail／embedded／native の既存 poll seam で完了を回収し、detached の poll に誤配送された purpose は既存の main-owned 拒否 arm でログを残して拒否する。
+- true close は worker だけを退役して既存の ViewerExited に終端を任せる。採用以外は鍵の一致する sequence だけ Superseded。
+  main focus guard の keep 条件と ROOT Focus の発行点は変更していない。
+- 状態遷移・handler-level・main/別 context の隔離のテストを追加した。未実行のため動作確認の証拠ではない。
+
 ### 2026-11-28: v5.9.0 の公開前の viewer_context_audit (A3・A4) の登録
 
 - master (`b34e61c0a`) で `viewer_context_audit` が 9 件の違反を出した。CI でしか流れない監査で、v5.9.0 の各ブランチの検証に入っていなかった (v5.6.0 と同じ経緯)。

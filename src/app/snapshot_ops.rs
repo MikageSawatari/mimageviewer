@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::{App, DirectoryScanRoute, FsPageTransfer, UiThreadScanReason};
+use crate::app::{App, DirectoryScanRoute, FsPageTransfer};
 use crate::grid_item::GridItem;
 use crate::snapshot::{
     FilterState, SnapshotEntry, SnapshotKey, SnapshotSourceLabel, SnapshotState, is_inside_fs,
@@ -66,6 +66,43 @@ pub(crate) struct SnapshotArchiveSourceProof {
     target: crate::snapshot::SnapshotTarget,
 }
 
+pub(crate) struct SnapshotEntryOpenContinuation {
+    source: SnapshotArchiveSourceProof,
+    pub(super) move_kind: SnapshotEntryMove,
+    pub(super) rescans: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SnapshotEntryMove {
+    Fullscreen {
+        request_id: u64,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+    },
+    GridToLeaf {
+        history_trigger: super::HistoryTrigger,
+    },
+    GridOnly,
+}
+
+impl SnapshotEntryMove {
+    pub(super) fn is_grid(self) -> bool {
+        !matches!(self, Self::Fullscreen { .. })
+    }
+}
+
+impl SnapshotEntryOpenContinuation {
+    pub(super) fn perf_extras(&self) -> (&'static str, &'static str, bool, usize) {
+        match self.move_kind {
+            SnapshotEntryMove::Fullscreen {
+                resume_slideshow, ..
+            } => ("fullscreen", "open", resume_slideshow, self.rescans),
+            SnapshotEntryMove::GridToLeaf { .. } => ("grid", "open", false, self.rescans),
+            SnapshotEntryMove::GridOnly => ("grid", "grid", false, self.rescans),
+        }
+    }
+}
+
 impl SnapshotArchiveSourceProof {
     pub(super) fn is_current(&self, app: &App) -> bool {
         app.snapshot.as_ref().is_some_and(|snapshot| {
@@ -97,6 +134,149 @@ enum SnapshotArchiveCacheDestination {
 }
 
 impl App {
+    fn snapshot_entry_uses_worker_scan(&self, kind: crate::snapshot::SnapshotEntryKind) -> bool {
+        use crate::snapshot::SnapshotEntryKind;
+        self.main_folder_history_available()
+            && !self.navigation_scope.is_detached_physical()
+            && matches!(
+                kind,
+                SnapshotEntryKind::Image
+                    | SnapshotEntryKind::Video
+                    | SnapshotEntryKind::Audio
+                    | SnapshotEntryKind::Folder
+            )
+    }
+
+    fn start_snapshot_entry_scan(
+        &mut self,
+        entry_idx: usize,
+        path: PathBuf,
+        grid_only: bool,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let Some(entry) = snapshot.items.get(entry_idx) else {
+            return false;
+        };
+        let source = SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        };
+        // Capture the painted unit before admission can retire the old navigation owner.
+        // This is drawing data only; no close request or ROOT focus is issued.
+        let presentation = self.fullscreen_idx.map(|_| {
+            self.capture_fullscreen_close_return_presentation()
+                .expect("main snapshot reader must have a presentation owner")
+        });
+        let move_kind = if let Some(presentation) = presentation.as_ref() {
+            SnapshotEntryMove::Fullscreen {
+                request_id: presentation.request_id,
+                resume_slideshow,
+                history_trigger,
+            }
+        } else if grid_only {
+            SnapshotEntryMove::GridOnly
+        } else {
+            SnapshotEntryMove::GridToLeaf { history_trigger }
+        };
+        let admission = self.start_folder_open_scan_with_restore_and_navigation_at_stage(
+            path,
+            super::FolderOpenScanPurpose::SnapshotEntryOpen(Box::new(
+                SnapshotEntryOpenContinuation {
+                    source,
+                    move_kind,
+                    rescans: 0,
+                },
+            )),
+            None,
+            None,
+            super::MainListRequestStage::Admission,
+        );
+        if admission == super::FolderOpenScanAdmission::Refused {
+            self.release_fs_nav_lock();
+            if resume_slideshow {
+                self.schedule_next_slideshow_from_now();
+            }
+            return false;
+        }
+        if let Some(presentation) = presentation {
+            self.begin_snapshot_entry_navigation_sequence(&presentation);
+        }
+        true
+    }
+
+    pub(super) fn resume_snapshot_entry_scan(
+        &mut self,
+        path: PathBuf,
+        scan: super::ScannedDir,
+        call: SnapshotEntryOpenContinuation,
+        navigation: Option<super::MainListNavigation>,
+    ) {
+        let fullscreen_current = match call.move_kind {
+            SnapshotEntryMove::Fullscreen { request_id, .. } => {
+                self.fullscreen_idx.is_some()
+                    && self.snapshot_entry_navigation_sequence_is_current(request_id)
+            }
+            _ => true,
+        };
+        if !self.main_folder_history_available()
+            || self.navigation_scope.is_detached_physical()
+            || self.document_open_modal_admission_blocked()
+            || navigation
+                .as_ref()
+                .is_none_or(|nav| !self.main_list_navigation_is_current(nav))
+            || !call.source.is_current(self)
+            || !fullscreen_current
+        {
+            self.finish_folder_open_scan_purpose(
+                &super::FolderOpenScanPurpose::SnapshotEntryOpen(Box::new(call)),
+                super::FsNavigationSequenceFinish::Superseded,
+            );
+            return;
+        }
+        let target = call
+            .source
+            .kind
+            .is_playable_leaf()
+            .then_some(call.source.target);
+        match call.move_kind {
+            SnapshotEntryMove::Fullscreen {
+                request_id,
+                resume_slideshow,
+                history_trigger,
+            } => {
+                let resume_slideshow = resume_slideshow && self.slideshow_playing;
+                self.adopt_snapshot_entry_navigation_sequence(request_id);
+                self.snapshot_load_and_open_with_scan(
+                    path,
+                    resume_slideshow,
+                    target,
+                    history_trigger,
+                    Some(scan),
+                    navigation,
+                );
+            }
+            SnapshotEntryMove::GridToLeaf { history_trigger } => {
+                self.snapshot_load_and_open_with_scan(
+                    path,
+                    false,
+                    target,
+                    history_trigger,
+                    Some(scan),
+                    navigation,
+                );
+            }
+            SnapshotEntryMove::GridOnly => {
+                self.snapshot_load_grid_with_scan(path, Some(scan), navigation)
+            }
+        }
+    }
+
     pub(super) fn capture_snapshot_folder_order(
         &self,
     ) -> Box<crate::folder_order::FolderOrderState> {
@@ -2028,15 +2208,7 @@ impl App {
                 self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger);
             }
             SnapshotArchiveCacheDestination::Grid => {
-                self.snapshot_internal_nav = true;
-                self.load_folder_with_scan_route(
-                    cached,
-                    DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen),
-                );
-                self.snapshot_internal_nav = false;
-                if self.rating_filter_suppressed_at.is_some() {
-                    self.rebuild_visible_indices();
-                }
+                self.snapshot_load_grid_with_scan(cached, None, None);
             }
         }
     }
@@ -2091,6 +2263,15 @@ impl App {
                 // (Codex 3rd P2 fix: 旧版は target を渡していなかったので first playable に
                 // 着地していた)
                 if let Some(folder) = target_path.parent().map(|p| p.to_path_buf()) {
+                    if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                        return self.start_snapshot_entry_scan(
+                            entry_idx,
+                            folder,
+                            false,
+                            resume_slideshow,
+                            history_trigger,
+                        );
+                    }
                     self.accept_snapshot_navigation(ctx, true);
                     self.snapshot_load_and_open(
                         folder,
@@ -2168,6 +2349,15 @@ impl App {
                     return false;
                 };
                 // container 経路は target None (= first playable に着地)
+                if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                    return self.start_snapshot_entry_scan(
+                        entry_idx,
+                        container_path,
+                        false,
+                        resume_slideshow,
+                        history_trigger,
+                    );
+                }
                 self.accept_snapshot_navigation(ctx, true);
                 self.snapshot_load_and_open(
                     container_path,
@@ -2234,26 +2424,63 @@ impl App {
         target: Option<crate::snapshot::SnapshotTarget>,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        self.snapshot_load_and_open_with_scan(
+            folder_path,
+            resume_slideshow,
+            target,
+            history_trigger,
+            None,
+            None,
+        );
+    }
+
+    fn snapshot_load_grid_with_scan(
+        &mut self,
+        folder_path: PathBuf,
+        pre_scan: Option<super::ScannedDir>,
+        navigation: Option<super::MainListNavigation>,
+    ) {
+        self.snapshot_internal_nav = true;
+        if let Some(scan) = pre_scan {
+            self.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
+                folder_path, false, super::OpenRequestOwner::Navigation,
+                Some(super::OpenPathKind::Directory), Some(scan),
+                super::StartupListIntent::ExplicitList, navigation,
+                super::MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
+            );
+        } else {
+            // Preserve the original dispatcher (including path classification) for ZIP/PDF
+            // and non-main contexts. Main physical entries must already have their scan.
+            debug_assert!(navigation.is_none());
+            self.load_folder_with_scan_route(folder_path, DirectoryScanRoute::MainWorker);
+        }
+        self.snapshot_internal_nav = false;
+        if self.rating_filter_suppressed_at.is_some() {
+            self.rebuild_visible_indices();
+        }
+    }
+
+    fn snapshot_load_and_open_with_scan(
+        &mut self,
+        folder_path: PathBuf,
+        resume_slideshow: bool,
+        target: Option<crate::snapshot::SnapshotTarget>,
+        history_trigger: super::HistoryTrigger,
+        pre_scan: Option<super::ScannedDir>,
+        navigation: Option<super::MainListNavigation>,
+    ) {
         let was_fs = self.fullscreen_idx.is_some();
         // 現在 fullscreen を閉じる (= items が入れ替わるので)
         if was_fs {
             self.close_fullscreen_content();
         }
         // guard bypass
-        self.snapshot_internal_nav = true;
-        self.load_folder_with_scan_route(
-            folder_path,
-            DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen),
-        );
-        self.snapshot_internal_nav = false;
+        self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation);
         // ★一時解除中の自動発動は `maybe_restore_rating_filter_if_out_of_scope`
         // (= load_folder 末尾で呼ばれる) が現在 folder の★を見て自動再評価するので、
         // ここで明示的に呼ぶ必要はない (= 旧版で必要だった理由が消えた)。
         // ただし suppress 発動後に rebuild_visible_indices が走らないケースがある
         // (= 一部の load_folder 経路) ので、念のため rebuild を呼ぶ。
-        if self.rating_filter_suppressed_at.is_some() {
-            self.rebuild_visible_indices();
-        }
         // open 意図 (= was_fs / resume_slideshow / 明示 target) が無ければ何もしない。
         // Codex 4th P2 fix: `target.is_some()` も open 条件に含める (grid 経路の snapshot
         // leaf navigation でも target で指定された leaf を開く)。
@@ -2386,6 +2613,7 @@ impl App {
         self.stop_projected_slideshow_playback();
         self.cancel_sidecar_restore_fullscreen_reopen();
         self.cancel_required_fullscreen_folder_open();
+        self.cancel_snapshot_entry_scan_for_true_close();
         // Admission of a new close retires only this context's C5 request.
         // Content-only teardown (including deferred TerminalClose) never calls this.
         self.cancel_main_fullscreen_close_return_scan();
@@ -2793,7 +3021,10 @@ impl App {
             history_trigger,
             ctx,
         );
-        if self.items_generation == gen_before && self.fs_nav_after_pdf_enumerate.is_none() {
+        if self.items_generation == gen_before
+            && self.fs_nav_after_pdf_enumerate.is_none()
+            && !self.fs_snapshot_entry_navigation_wait_active()
+        {
             if !opened || !self.bind_fs_navigation_sequence_to_current_target() {
                 self.release_fs_nav_lock();
             }
@@ -2981,20 +3212,21 @@ impl App {
                 }
                 _ => return false,
             };
-            self.snapshot_internal_nav = true;
-            self.load_folder_with_scan_route(
-                target_path,
-                DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen),
-            );
-            self.snapshot_internal_nav = false;
-            if self.rating_filter_suppressed_at.is_some() {
-                self.rebuild_visible_indices();
+            if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                return self.start_snapshot_entry_scan(
+                    next_idx,
+                    target_path,
+                    true,
+                    false,
+                    super::HistoryTrigger::UserChosen,
+                );
             }
+            self.snapshot_load_grid_with_scan(target_path, None, None);
             true
         }
     }
 
-    /// snapshot navigation のスライドショー版 (= ctx 不要、末尾で slideshow 停止)。
+    /// snapshot navigation のスライドショー版 (末尾で slideshow 停止)。
     ///
     /// Codex P2-2 修正: resolver semantics 統一。snapshot_next_arrow_entry (= 全 entry)
     /// で次 entry を探し、kind に応じて:
@@ -3009,7 +3241,11 @@ impl App {
     /// 戻り値:
     /// - true = 次 entry open or 末尾停止のいずれかで処理完了 (= caller の loop fallback 抑止)
     /// - false = snapshot inactive (= caller が通常 fallback)
-    pub(crate) fn snapshot_advance_for_slideshow(&mut self, forward: bool) -> bool {
+    pub(crate) fn snapshot_advance_for_slideshow(
+        &mut self,
+        ctx: &egui::Context,
+        forward: bool,
+    ) -> bool {
         if !self.is_snapshot_active() {
             return false;
         }
@@ -3030,7 +3266,7 @@ impl App {
                 idx,
                 /*resume_slideshow=*/ true,
                 crate::app::HistoryTrigger::AutoAdvance,
-                None,
+                Some(ctx),
             );
             true
         } else {
@@ -3086,6 +3322,10 @@ impl App {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "tests/snapshot_entry_worker_913.rs"]
+mod worker_913;
 
 #[cfg(test)]
 mod tests {
@@ -3221,12 +3461,8 @@ mod tests {
         assert!(actor.record_is_known_absent(&child));
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         app.finish_page_identity_preparation_for_test();
-        app.snapshot_internal_nav = true;
-        app.load_folder_with_scan_route(
-            child.clone(),
-            DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen),
-        );
-        app.snapshot_internal_nav = false;
+        assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         app.finish_page_identity_preparation_for_test();
         assert!(app.is_snapshot_active());
         assert!(matches!(
@@ -3382,12 +3618,8 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         app.finish_page_identity_preparation_for_test();
         assert!(app.is_snapshot_active());
-        app.snapshot_internal_nav = true;
-        app.load_folder_with_scan_route(
-            child.clone(),
-            DirectoryScanRoute::UiThread(UiThreadScanReason::SnapshotLeafOpen),
-        );
-        app.snapshot_internal_nav = false;
+        assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
         assert!(app.is_snapshot_active());
@@ -3568,6 +3800,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         let _ = app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen);
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -3593,6 +3826,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         let _ = app.snapshot_navigate_grid(true);
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -3704,6 +3938,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(app);
         assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_adoption(app);
         assert_eq!(app.current_folder.as_deref(), Some(book));
         let idx = app
@@ -3956,6 +4191,7 @@ mod tests {
             app.activate_snapshot(SnapshotSourceLabel::Mixed);
             drain_snapshot_identity_preparation(&mut app);
             assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
             drain_snapshot_archive_adoption(&mut app);
             assert_eq!(app.current_folder.as_deref(), Some(book.as_path()));
             // A real deletion completion arrives while both retained lists are
@@ -4055,6 +4291,7 @@ mod tests {
         #[cfg(all(windows, feature = "test-script"))]
         let before = app.test_script_folder_load_requests;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         #[cfg(all(windows, feature = "test-script"))]
         {
             drain_snapshot_archive_classification(&mut app);
@@ -4105,6 +4342,7 @@ mod tests {
                 resume_slideshow,
                 crate::app::HistoryTrigger::UserChosen,
             ));
+            app.finish_snapshot_entry_scan_for_test();
             // A current-page refresh is unrelated to the native next-snapshot entry.
             app.bump_items_generation();
             drain_snapshot_archive_adoption(&mut app);
@@ -4125,6 +4363,7 @@ mod tests {
         activate_single_archive_snapshot(&mut app, source);
         let old_snapshot = app.snapshot.as_ref().unwrap().generation_id;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert!(matches!(
             app.top_level_grid_view.history_navigation_transition(),
@@ -4159,6 +4398,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         // Classification admits the logical source; the cached ZIP owner adopts its pages.
         drain_snapshot_archive_adoption(&mut app);
@@ -4188,6 +4428,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -4211,6 +4452,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         app.snapshot.as_mut().unwrap().generation_id += 1;
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
@@ -4818,6 +5060,7 @@ mod tests {
         let ctx = egui::Context::default();
         for idx in [0, 1] {
             assert!(app.snapshot_open_entry(idx, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
             assert_eq!(app.fullscreen_idx, Some(idx));
             assert_eq!(app.projection_recipe, recipe);
             assert_eq!(app.spread_mode, SpreadMode::Single);
@@ -4877,6 +5120,7 @@ mod tests {
                 mixed
             );
             assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
             assert_eq!(app.spread_mode, SpreadMode::Single);
             assert_eq!(app.reading_flow, ReadingFlow::Vertical);
             app.close_fullscreen();
@@ -5527,6 +5771,7 @@ mod tests {
             /*resume_slideshow=*/ false,
             crate::app::HistoryTrigger::UserChosen,
         );
+        app.finish_snapshot_entry_scan_for_test();
         assert!(result, "items 内 leaf の直接 open は true 返す");
         // fullscreen_idx は items の idx 経由で設定される
         assert_eq!(app.fullscreen_idx, Some(1));
@@ -5649,6 +5894,7 @@ mod tests {
             /*resume_slideshow=*/ false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(0));
         // Ctrl+↑↓ 入口の capture_fs_nav_holdover が lock を立てた状態を再現。
         app.capture_fs_nav_holdover(0);
@@ -5663,6 +5909,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         );
+        app.finish_snapshot_entry_scan_for_test();
 
         assert!(moved, "次の leaf へ移動する");
         assert_eq!(app.fullscreen_idx, Some(1), "b に移動");
@@ -5734,6 +5981,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert!(
             app.normalize_state.is_some(),
             "開けない項目では scan を続ける"
@@ -5749,6 +5997,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert!(cancelled.load(Ordering::Acquire));
         assert!(app.normalize_state.is_none());
         assert_eq!(app.fullscreen_idx, Some(2));
@@ -5771,6 +6020,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(1, false, crate::app::HistoryTrigger::UserChosen,));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
             Some(1)
@@ -5782,6 +6032,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(2));
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
@@ -5806,6 +6057,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(1, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
             Some(1),
@@ -5817,6 +6069,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(2));
     }
 
@@ -5836,12 +6089,15 @@ mod tests {
             /*resume_slideshow=*/ true,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(0));
         app.capture_fs_nav_holdover(0);
         assert!(app.fs_nav_is_locked());
         let gen_before = app.items_generation;
 
-        let advanced = app.snapshot_advance_for_slideshow(/*forward=*/ true);
+        let advanced =
+            app.snapshot_advance_for_slideshow(&egui::Context::default(), /*forward=*/ true);
+        app.finish_snapshot_entry_scan_for_test();
 
         assert!(advanced, "次の leaf へ自動送りする");
         assert_eq!(app.fullscreen_idx, Some(1), "b に送られる");
