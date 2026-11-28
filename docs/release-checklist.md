@@ -352,6 +352,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 
 6.5. **GitHub Actions の CI が緑であることを確認** (`gh run list --limit 5`)。
    赤なら原因を直してからリリース作業に入る。現在の job は `cargo fmt --check` と viewer context 監査の 2 本。
+   **CI は main への push でしか流れず、master は公開まで push しないので、公開前に手元で同じ 2 本を流す**
+   (`cargo fmt --all --check` と `cargo test --locked -p viewer_context_audit` + `cargo run --locked -p viewer_context_audit`)。
+   v5.6.0 は公開後の CI で、v5.9.0 は公開前の手元の実行で、監査の許可リストに未登録の API が見つかった。
    (ubuntu での非 Windows cfg の `cargo check` job は 2026-09-29 に廃止した。mIV は Windows 専用で、
    この job のための修正と、どこでも実行されない `cfg(not(windows))` 側のコードが増え続けていたため。
    非 Windows でコンパイルが通るかは今後は検査しないので、復活させない。)

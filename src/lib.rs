@@ -26,6 +26,8 @@ pub(crate) mod miv_sound_config;
 pub mod sound_effects;
 
 #[cfg(test)]
+mod debug_assert_audit;
+#[cfg(test)]
 mod diagnostic_entry_tests;
 mod diagnostic_time;
 
