@@ -3037,3 +3037,31 @@ cargo nextest run -p mimageviewer --lib -E 'test(script_927_detached_snapshot_) 
 共通描画 helper の追加検査の影響も含めた回帰は、上の42件の filter を再使用する。
 本修正では cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。実行結果の追記は設計担当に委ねる。
 引数なしの `cargo fmt` は exit 0。修正後のテストは未実行であり、上記38件成功は修正前に設計担当が得た結果。
+
+#### 設計担当の41件成功・1件失敗の後の退避素材 fixture 修正 (実装担当)
+
+設計担当の報告: `44502e03e` で同じ42件を実行し、41件成功、
+`script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible` の終端で
+`second_owner` の mount が `residence: Retired` により失敗した。
+nextest run ID は `c7aabf0e-70ce-48e2-8a5d-f1745683f0f2`。
+
+ソース上、`fork_materialized_still_context` → `split_materialized_physical_context_payload` →
+`split_current_context_preserving_main_grid_payload` はメインの `fs_cache` を最初の context へ移す。
+そのため `image_app` でメインへ seed した素材は最初の窓には渡るが、2つ目には用意されていなかった。
+2つ目を1 ROOT frame描いただけでは decode 完了は保証されない。一方、復帰の既存 handoff は
+`pause_viewer_context_for_handoff` で snapshot を作れないと `park_without_snapshot` で閉じ、context を退役させる。
+命令の拒否を調べるこのテストが、2つ目の窓を退避できる前提を欠いていたと判断し、製品コードではなくテストを修正した。
+
+- 最初の実 context では、別の窓を開く前に実際の snapshot が作れることと窓IDを検査する。
+- 2つ目の実 context を mount し、既存の `source_texture_test_support::seed` で現在の項目の素材を用意し、snapshot が作れることと窓IDを検査する。窓の生成・復帰は従来どおり実際の経路を使う。
+- 復帰の直後・スクリプト命令の実行前に、2つ目の context が AtRest・同じ binding・Parked であることも検査する。
+- 元の終端の mount と対象・世代・位置・zoom・メイン不変の比較は維持する。待ち・sleep・retry・状態の強制的な退避は追加しない。
+
+修正後の実行検証は未実施。他の41件は設計担当が得た修正前の成功結果として区別し、この1件を先に再実行する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible)'
+```
+
+本修正で cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。
+引数なしの `cargo fmt` は exit 0。修正後のテストは未実行。

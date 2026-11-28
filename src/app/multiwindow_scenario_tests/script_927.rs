@@ -89,6 +89,16 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
                         ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into())
                     );
                 }
+                // The first grid open moved main's seeded cache into this
+                // owner. Verify the actual park prerequisite before handoff.
+                assert_eq!(viewer.fullscreen_idx, Some(0));
+                assert_eq!(
+                    viewer
+                        .build_active_detached_image_window_snapshot(Some(&driver.ctx))
+                        .map(|snapshot| snapshot.id),
+                    Some(first),
+                    "first generated context must be parkable before opening its sibling"
+                );
                 (
                     viewer.items.clone(),
                     viewer.items_generation,
@@ -111,6 +121,19 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
         );
         let second_before = app
             .with_viewer_context(second_owner, |viewer| {
+                // Main's seeded cache moved to the first context, so this new
+                // owner has no seeded image. One ROOT frame does not promise
+                // decoding has finished. Establish its park prerequisite here;
+                // otherwise activation closes it through park_without_snapshot.
+                assert_eq!(viewer.fullscreen_idx, Some(1));
+                crate::app::source_texture_test_support::seed(viewer, &driver.ctx, 1);
+                assert_eq!(
+                    viewer
+                        .build_active_detached_image_window_snapshot(Some(&driver.ctx))
+                        .map(|snapshot| snapshot.id),
+                    Some(second),
+                    "second generated context must be parkable before resuming the first"
+                );
                 (
                     viewer.items.clone(),
                     viewer.items_generation,
@@ -131,6 +154,16 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
         ));
         assert!(app.commit_pending_deferred_detached_window_activation(&driver.ctx));
         assert_eq!(app.active_detached_window_id(), Some(first));
+        assert_eq!(
+            app.viewer_context_residence(second_owner),
+            ContextResidence::AtRest,
+            "activation must park the prepared sibling before executing the command"
+        );
+        assert_eq!(app.viewer_context_window(second_owner), Some(second));
+        assert_eq!(
+            app.detached_window_state(second),
+            Some(DetachedWindowState::Parked)
+        );
         app.feedback_toasts_for_test.clear();
         assert_eq!(
             app.with_active_viewer_context(
