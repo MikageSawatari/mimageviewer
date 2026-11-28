@@ -1,6 +1,6 @@
 # §1.925 漫画向け MangaJaNai モデルを AI アップスケールで使えるようにする — 調査・設計
 
-状態: **設計案 (2026-11-28)。利用者の判断待ち (配布方式・作者への問い合わせ・初版の範囲)。実装は未着手、
+状態: **設計案 R2 (2026-11-28、独立レビュー R1 の指摘を反映)。利用者の判断待ち (配布方式・作者への問い合わせ・初版の範囲)。実装は未着手、
 重みのダウンロード・実行試験は未実施、作者への連絡はしていない、収録版未定 (v5.9.0 より後)**。
 
 - 起票: [backlog-on-hold.md §1.925](backlog-on-hold.md)。要望は 5ch >>922。
@@ -27,10 +27,18 @@
 - V1 (リリース `1.0.0`、"Latest"、commit `5e9db8e5a26ef9336d6bc6baeebbe3b3ac740963`):
   - PyTorch の `.pth` (ESRGAN 系): 2 倍・4 倍それぞれ、元の高さ 1200 / 1300 / 1400 / 1500 / 1600 / 1920 / 2048p の
     7 種 (計 14 個)。リリースノートは「4 倍は高画質だがかなり遅い」としている。
-  - ONNX 一式: 作者の CLI (<https://github.com/the-database/MangaJaNaiCLI> の `src/setup.rs`) は同じタグから
-    `MangaJaNai_V1_ONNX_fp16.7z` (421,712,283 bytes、SHA-256
+  - ONNX 一式: 作者の CLI (<https://github.com/the-database/MangaJaNaiCLI> の `src/setup.rs`、commit
+    `a41ee4fe0b9641e69faebc58940134a3fc624e68`) は同じタグから `MangaJaNai_V1_ONNX_fp16.7z` (421,712,283 bytes、SHA-256
     `2c3809d712e3e96d107e2a59802186c284fac49d91a211435c8c896432ba27ab`) を取得する。**アーカイブの中身
     (ファイル名・個数・入出力) は未確認**。
+  - リリースの添付物 (GitHub API `repos/the-database/MangaJaNai/releases/tags/1.0.0`、2026-11-28 取得): リリースの公開は
+    2024-05-19、`MangaJaNai_V1_ModelsOnly.zip` (433,383,160 bytes、2024-05-19)、`IllustrationJaNai_V1_ModelsOnly.zip`
+    (2024-07-20)、`MangaJaNai_V1_ONNX.7z` (421,712,273 bytes、**2026-10-30**)、`MangaJaNai_V1_ONNX_fp16.7z`
+    (421,712,283 bytes、**2026-11-01**)。ONNX の 2 つはリリースの 2 年以上後に足されたもので、2 つの違い (片方が fp32 か等) は未確認。
+- **ライセンスの来歴**: V1 のタグの commit `5e9db8e5a26ef9336d6bc6baeebbe3b3ac740963` (2024-05-19) の LICENSE は
+  **CC BY-NC-SA 4.0 (表示・非営利・継承)**。2024-06-12 の commit `d373dcf7728a355bd5822d190a33162567bb4b41`
+  ("Update LICENSE") で **CC BY-NC 4.0** に変わり、現在の `main` も BY-NC 4.0。ONNX のアーカイブは変更後に添付された。
+  どちらの条件が V1 の ONNX に適用されるかは作者の表明が無く、本書は決めない (§2.1・§2.6)。
 - 後続のリリース `2.0.0` / `3.0.0` (pre-release) は IllustrationJaNai (カラー用、DAT2 / FDAT / HAT / SPAN 等) で、
   リリースノートは FDAT が chaiNNer で読めないと書いている。**本書の対象は V1 の白黒漫画用だけ**で、
   IllustrationJaNai は採用しない (§6.4)。
@@ -73,14 +81,23 @@
 ### 2.1 CC BY-NC 4.0 の該当条項 (一次情報: <https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja>)
 
 MangaJaNai の LICENSE (調査時の `main`、commit `d2f8f92dc75303c557ca2d7a507913eff512ff32`) は CC BY-NC 4.0 の標準の本文で、
-追加の条件や著作権者の行は見当たらなかった (逐字の比較はしていない)。mIV に関わる条項:
+追加の条件や著作権者の行は見当たらなかった (逐字の比較はしていない)。
+
+**ただし V1 のタグ時点の LICENSE は CC BY-NC-SA 4.0 だった (§1.1)。** CC のライセンスは撤回できないので、V1 を BY-NC-SA で
+受け取った人の条件は残り得る。一方、作者が後から同じ素材を BY-NC でも提供している、と読むこともできる。どちらと扱うかで
+変わるのは主に「継承 (SA)」、つまり**翻案物を共有するときに同じライセンスを付ける義務**で、mIV が無変更のファイルを使う・
+取得させるだけなら影響は小さい。出力の画像が翻案物にあたる場合 (未決、下記) には、利用者がそれを共有するときの条件に関わる。
+**作者への問い合わせで、V1 の ONNX に適用するライセンスを確かめる** (§2.6 の 1 問目)。返事が無いまま進める場合は、
+両方の条件を満たす側 (BY-NC-SA) で案内文を書くのが安全、と本書は整理する (判断は利用者)。
+
+mIV に関わる条項 (BY-NC 4.0 の番号。BY-NC-SA 4.0 も 3(b) の継承の条項以外はほぼ同じ構成):
 
 | 条項 | 内容 (要約) | mIV への関わり |
 | --- | --- | --- |
 | 1(i) 非営利 | 主として商業上の利益や金銭的対価を目的としない、またはそれに向けられていないこと | mIV の配布・利用者の利用の両方で照合する (§2.3) |
 | 2(a)(1) 許諾 | 非営利の目的に限り、複製・共有 (Share)、翻案物の作成・共有を許諾 | mIV が配布すれば mIV が「共有」する者になる |
 | 2(a)(4) 技術的な変更 | 他の媒体・形式で権利を行使するために技術的に必要な変更を許し、**その変更だけでは翻案物にならない** | 形式の変換 (ONNX 化・fp16 化・TensorRT エンジン化) の扱い (§2.4) |
-| 2(a)(5)(C) | 受け手の権利行使を制限する追加の条件・技術的手段を課さない | mIV 側の利用規約でモデルの条件を変えない。sha256 の検証は配布物の同一性確認で、受け手の権利を制限しない (と考える) |
+| 2(a)(5)(B) | 受け手の権利行使を制限する追加の条件・技術的手段を課さない (共有する者に対する条項) | (a) で mIV が共有する場合、mIV 側の規約でモデルの条件を変えない。sha256 の検証は配布物の同一性確認で、DRM のような制限には当たらないと考える |
 | 3(a)(1) 表示 | 共有するときは、作者の表示 (指定があれば)、著作権表示、ライセンスへの言及、免責への言及、元の資料への URI (合理的に可能な範囲) を残し、**変更したならその旨と以前の変更表示**を示し、ライセンス本文か URI を示す | 同意画面・NOTICE・ライセンス一覧の文面 (§2.5) |
 | 3(a)(2) | 媒体・手段に応じた合理的な方法で満たしてよい。URI での表示も可 | 本文全文を同梱するか URI だけにするか |
 | 5 免責 | 現状のまま提供 | 同意画面と NOTICE で言及 |
@@ -127,7 +144,8 @@ MangaJaNai の LICENSE (調査時の `main`、commit `d2f8f92dc75303c557ca2d7a50
    Store の掲載が無料であることは利用者に確かめる (§7 Q1-3)。
 3. **利用者の利用**: mIV の利用者には業務で使う人もいる。モデルの条件は利用者に及ぶので、同意画面で「非営利の目的に
    限り利用できる」ことを示し、商用で使う場合は作者に確認するよう案内する。mIV は利用目的を確かめる仕組み
-   (利用者の申告・制限) を持たない (2(a)(5)(C) の趣旨からも、mIV 側で条件を足さない)。
+   (利用者の申告・制限) を持たない。これはライセンスの条項から導いた結論ではなく、**製品の方針** (利用者を疑う手続きを
+   足さず、条件の案内にとどめる) として決める (§7 Q1-1 と一緒に利用者が確認する)。
 
 ### 2.4 形式の変換は「変更」にあたるか
 
@@ -151,6 +169,8 @@ MangaJaNai の LICENSE (調査時の `main`、commit `d2f8f92dc75303c557ca2d7a50
 > 入手元: <https://github.com/the-database/MangaJaNai> (リリース 1.0.0)
 > [ライセンス本文を開く] [入手元を開く]
 
+- ライセンス名は、作者の回答で V1 の ONNX に適用される条件が分かるまで確定しない (§2.1)。回答が無いまま進める場合は
+  「CC BY-NC 4.0 (V1 の公開時は CC BY-NC-SA 4.0)」と両方を示し、両方の本文へのリンクを置く案を利用者に諮る。
 - (a) では「入手元」の行に「mImageViewer が元のファイルを変更せずに再配布しています」を足す。
 - (b) では「大きさ」の代わりに「取り込むファイル: MangaJaNai_V1_ONNX_fp16.7z (作者のページから入手)」と入手手順のリンク。
 - 「漫画向けの高画質化モデル」は UI の呼び方の案。公開文書の規則 ([public-wording-policies.md](public-wording-policies.md)) に
@@ -167,6 +187,8 @@ Source: release 1.0.0, MangaJaNai_V1_ONNX_fp16.7z
         (sha256 2c3809d712e3e96d107e2a59802186c284fac49d91a211435c8c896432ba27ab)
 License: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
          https://creativecommons.org/licenses/by-nc/4.0/legalcode
+         [The line above is provisional; finalize after the author answers
+          which license applies to the V1 ONNX files (see 2.1).]
 The ONNX files are extracted from the archive above without modification.
 Provided "as is", without warranties. Use is limited to non-commercial purposes.
 mImageViewer itself is MIT-licensed; this license applies to the model files only.
@@ -188,7 +210,11 @@ MangaJaNai, and I would like to support it while respecting the CC BY-NC 4.0
 license and your intentions. Could you tell me whether the following is
 acceptable to you?
 
-1. Distribution. Which would you prefer?
+1. License of the V1 ONNX files. The LICENSE file at the 1.0.0 tag is
+   CC BY-NC-SA 4.0, and it was changed to CC BY-NC 4.0 in June 2024. The
+   ONNX archives (MangaJaNai_V1_ONNX_fp16.7z) were attached to the 1.0.0
+   release later. Which license do you intend to apply to them?
+2. Distribution. Which would you prefer?
    (a) mImageViewer downloads MangaJaNai_V1_ONNX_fp16.7z directly from your
        GitHub release (1.0.0) when the user chooses to, verifies its SHA-256,
        and extracts it locally; or
@@ -197,27 +223,31 @@ acceptable to you?
        GitHub Releases.
    The models would never be included in the app installer, the portable zip,
    or the Microsoft Store package (the app is listed there for free).
-2. Local conversion. On the user's PC, ONNX Runtime may optimize the graph,
-   and with NVIDIA GPUs it builds TensorRT engines that stay on that PC.
-   We would not redistribute converted files. Is that fine?
-3. Output images. How do you intend the non-commercial term to apply to
-   images upscaled with MangaJaNai? We would like to describe this to users
-   correctly rather than guess.
-4. Credit. Is there a preferred way to credit you and the models (name,
+3. Local conversion. The first version would run the models with ONNX
+   Runtime (DirectML), which may optimize the graph in memory. Later we may
+   also support NVIDIA TensorRT, which would build engine files that stay
+   on the user's PC. We would not redistribute converted files. Is that
+   fine?
+4. Output images. How do you intend the license terms (non-commercial, and
+   share-alike if it applies) to apply to images upscaled with MangaJaNai?
+   We would like to describe this to users correctly rather than guess.
+5. Credit. Is there a preferred way to credit you and the models (name,
    link, wording)?
-5. Usage. mImageViewer has no paid features. [If the developer accepts
+6. Usage. mImageViewer has no paid features. [If the developer accepts
    donations, describe exactly where and how here.] Please let me know if
    anything about this setup conflicts with the license as you intend it.
 
-Model selection would follow the source image height (1200p-2048p variants),
-for black-and-white pages only. We do not plan to use IllustrationJaNai at
-this point.
+The app would pick the variant from the source image height (1200p-2048p).
+The models would be described as intended for black-and-white manga, but a
+user who selects them explicitly could also apply them to color pages. We do
+not plan to use IllustrationJaNai at this point.
 
 Thank you for publishing these models.
 Mikage Sawatari (mImageViewer)
 ```
 
-- 5. の角括弧は、寄付の実態 (§7 Q1-3) を確かめてから書き換える。事実と違う記述のまま送らない。
+- 6. の角括弧は、寄付の実態 (§7 Q1-3) を確かめてから書き換える。事実と違う記述のまま送らない。
+- 2. の (a) は本書の (a2)、(b) は本書の (a) にあたる (作者向けに並べ替えた)。
 - 送ったら、送信日・経路・返事の要点を本書と §1.925 に記録し、返事の原文は利用者の手元に保存する。
 
 ---
@@ -252,7 +282,7 @@ Mikage Sawatari (mImageViewer)
 
 | # | 項目 | 設計への影響 |
 | --- | --- | --- |
-| F1 | アーカイブの中身: ファイル名・個数 (14 個の想定)・各ファイルの大きさと sha256・ONNX 以外のファイル (ライセンス・説明) | 取り込みの照合表 (§5.2)。中に別の条件の文書があれば §2 を見直す |
+| F1 | アーカイブの中身: ファイル名・個数 (14 個の想定)・各ファイルの大きさと sha256・ONNX 以外のファイル (ライセンス・説明)。同じリリースの `MangaJaNai_V1_ONNX.7z` (10 bytes 違い) との違い | 取り込みの照合表 (§5.2)。中に別の条件の文書があれば §2 を見直す。どちらのアーカイブを対象にするか |
 | F2 | 入力・出力の要素型 (fp16 か fp32 か) | **fp16 の入出力なら推論経路の変更が要る** (§5.3)。今の経路は f32 だけ (`upscale.rs:944`、TRT worker も f32 の byte 数を検査、`trt_worker_runtime.rs:233`) |
 | F3 | 入力・出力のチャンネル数 (3 か 1 か)・色の並び (RGB / BGR)・値の範囲 (0〜1 か) | 1 チャンネルなら入力の作り方と出力の展開を変える (今は 3ch 固定、`upscale.rs:410`・`:833`) |
 | F4 | 形が動的か固定か (高さ・幅の記号的な次元)、バッチ次元 | 固定ならタイルの大きさがそれに縛られる。動的ならタイルの大きさを計測で決める |
@@ -279,56 +309,76 @@ Mikage Sawatari (mImageViewer)
 
 ## 5. 技術設計 (既存の推論経路のまま足す。§1.926 に依存しない)
 
-### 5.1 モデルの識別: 「選ぶもの」と「動かすもの」を分ける
+### 5.1 モデルの識別: 「選ぶもの」と「動かすもの」を分ける (R2 で改訂)
 
 - **利用者が選ぶもの (保存する値)**: `AdjustParams.upscale_model` (`adjustment.rs:442`) の文字列に、論理的な選択を 2 つ足す。
   `"mangajanai_v1_2x"` と `"mangajanai_v1_4x"` (名前は仮)。元の高さごとの 7 種は**保存しない**。
-- **実際に動かすもの**: `ModelKind` に MangaJaNai の具体的なモデル (倍率 × 元の高さ = 14 種) を表す値を足す
-  (例: `ModelKind::UpscaleMangaJaNai { scale, height }`。`Copy`・`Hash` を保てる形なら実装担当が形を決めてよい)。
-  `as_str()` は具体的なモデルごとに一意 (例: `mangajanai_v1_2x_1400`) で、TensorRT のキャッシュ・倍率の記憶
-  (`SCALE_CACHE`)・セッションのキャッシュ・診断の鍵になる。
-- **解決の場所は 1 か所**: 論理的な選択 + モデルに入る画像の高さ → 具体的なモデル、を 1 つの関数で行い、
-  `final_pipeline.rs::select_final_ai_models` (`:90`、`source.size` を持つ) から呼ぶ。同じ判定を持つ旧経路
-  (`app.rs:87883` 付近、`app.rs:94562` 付近) と本の書き出し (`books.rs:566`・`:598`) もこの関数を通す。
-  別の場所で高さの帯を書かない (one owner per spelling)。
-- 高さに使う値は「モデルに実際に入る画像の高さ」。AI 処理サイズの上限で縮める経路があれば縮めた後の高さで、
-  `source.size[1]` と一致するかは実装担当がコードで確かめる。PDF は表示の解像度で描いた高さになるので、同じページでも
-  表示の大きさでモデルが変わり得る (結果の鍵は入力画像ごとなので、混ざらない)。
-- 結果のキャッシュの鍵 (`hash_adjust_color_ai_params`、`app.rs:8297`) は論理的な選択の文字列を含む。具体的なモデルは入力画像の
-  高さから決まるので、入力が同じなら鍵も結果も同じになる。導入・削除で結果が変わる点は §5.6 で失効させる。
-- 旧版の mIV がこの値を読んだ場合: `from_str` が知らない値は「アップスケールなし」・表示は「不明」になる
-  (`adjustment.rs:679`、`:404`)。設定 DB の形は変えないので移行処理は要らない (保存する値の種類が増えるだけ)。
+- **選択の型と具体モデルの型を分ける**。今の `AdjustParams::upscale_model_kind()` は具体的な `ModelKind` しか返せず
+  (`adjustment.rs:674`)、知らない文字列は「要求なし」に畳まれる。ここに論理名を通すため、高さに依存しない
+  **選択の型** (例: `UpscaleSelection { Auto, Fixed(ModelKind), MangaJaNai(Scale) }`) を導入し、保存値の解析・モード判定・
+  メニュー・リモートの検査はこの型で行う。**具体モデル** (`ModelKind` に足す 14 種、例: `UpscaleMangaJaNai { scale, height }`)
+  は推論・セッション・倍率の記憶 (`SCALE_CACHE`)・TensorRT の除外・診断だけが扱う。**14 種を `upscale_models()` に足さない**
+  (足すとメニュー・保存値・循環に 14 種が漏れる)。形の細部は実装担当が決めてよい。
+- **解決の場所は 1 か所**: 「選択 + 導入状態 + モデルに入る画像の高さ → 具体モデル / 未導入 / モード外」を 1 つの関数で行う。
+  今は同じ判断が 2 系統ある。`final_pipeline.rs::select_final_ai_models` (`:90`) と、通常表示の
+  `App::maybe_start_final_ai` (`app.rs:94456`、`effective_upscale_request` と `auto_upscale_model` を自前で組み、
+  `model_path` の存在を UI スレッドで確かめる、`app.rs:94512`〜`:94575` 付近)。**両方をこの関数へ寄せる**。
+  同じ判定を持つ入口 (Codex R1 の指摘で列挙。実装担当は着手前に grep で漏れを確かめる):
+  `final_pipeline.rs::effective_upscale_request` (`:57`)、`settings.rs::allows_upscale_model` (`:3476`) と
+  `auto_upscale_model` (`:3492`)、旧経路 (`app.rs:87883` 付近)、`maybe_start_final_ai`、先読み (`app.rs:96933` 付近)、
+  PDF の AI 対象判定 (`upscale.rs:146`・`pdf_render_differs_from_native_ai_target`)、本 (`books.rs:566`) と実体化
+  (`materializer.rs`)、`adjustment::upscale_menu_items` (`:374`)・`upscale_model_label` (`:404`)、リモートの一覧と検査
+  (§5.7)、診断 (`app/diagnostic_checkpoint.rs:101`)。別の場所で高さの帯を書かない (one owner per spelling)。
+- **高さに使う値は「モデルに入る正準の画像の高さ」**。経路ごとに次のとおり (Codex R1 の P2 で訂正):
+  - 通常の画像: edit 結果 (`edit_result_cache` の画素) の高さ。
+  - PDF: AI の対象になるラスタの PDF は、表示の大きさではなく**原寸 (native) で描き直した**ものが AI に入る
+    (`app.rs:85739`・`:85824` 付近)。したがって高さは原寸の描画の高さで、表示の大きさを変えてもモデルは変わらない。
+    PDF の保持済み final AI (`retained_final_ai_cache` / PDF retained page cache) は保存済みの `edit_size` で適合を判定し、
+    描き直しを省く (`app.rs:92763`・`:96961` 付近)。この契約は変えない。
+  - AI 処理サイズの上限は「縮めてから処理」ではなく「上限を超えたら処理しない」規則 (`upscale.rs:146`、
+    `final_pipeline.rs:100`)。新しい事前の縮小を入れない。
+  - 実装担当は各経路で「解決に渡す高さ = 実際のテンソルの高さ」をテストで固定する。境界付近 (例: 1760 / 1761px) の原稿、
+    PDF の再表示、サイズ上限の変更を検証の対象にする。
+- 旧版の mIV がこの値を読んだ場合: `from_str` が知らない値は「アップスケールなし」・表示は「不明」になり、値自体は保持される
+  (`adjustment.rs:679`、`:404`。Codex R1 で確認)。設定 DB の形は変えないので移行処理は要らない (保存する値の種類が増えるだけ)。
 
 ### 5.2 取得・取り込み・検証 (案 (b) + (a2))
 
 - 置き場所: `<data_dir>/addons/mangajanai/` (既存のアドオンと同じ規則。ポータブルはその data_dir の下)。
-- 既存の `src/addon.rs` の**配置の部分** (staging → rename → `INSTALL_OK` → `active.json` の差し替え、取り消し、削除、
-  走査) を再利用する。取得元だけが違う:
+- 既存の `src/addon.rs` の**配置の部分** (staging → rename → `INSTALL_OK` → `active.json` の差し替え、取り消し、走査) を再利用する。
+  取得元だけが違う:
   - (a2) 作者の URL (mIV に固定で持つ。debug ビルドでは既存の `MIV_*_MODEL_BASE_URL` と同じく差し替え可能にする)
     から 1 ファイルを取得し、大きさと sha256 を照合。
   - (b) 利用者が選んだファイル (ファイル選択ダイアログ) の大きさと sha256 を照合。
-  - その後は共通: `sevenz-rust2` で staging へ展開 → **mIV に固定で持つ照合表** (F1 で作る。ファイル名・大きさ・sha256 の 14 行)
-    と全ファイルを照合 → 余分なファイルは置かない → NOTICE (§2.5 の記録) を mIV が書く → 配置。
-- 既存の `ModelIndex` は「GitHub Releases の index を取得して従う」形なので、(a2)/(b) では index を取得せず、
-  照合表をコードに持つ (信頼の起点を mIV の実行ファイル側に置く。今のアドオンより強い)。
-  `AddonStatus::Valid` は 1 つのモデルのパスしか持たない (`addon.rs:677`) ので、パックのフォルダを返す形を足す。
-- 走査は worker。UI スレッドからの `model_path` 呼び出し (`app.rs:87853`・`:87890`・`:94537`・`:94570`) は、走査の結果を
-  App に持たせたものを読む (深度・編集パックと同じ)。0.42 GB を毎フレーム・毎回ハッシュしない。
-  - 走査での全ファイルの再ハッシュは既存アドオンの規則 (`addon.rs:1080` 付近) に合わせるかどうかを実装担当が費用で判断する。
-    合わせない場合は、取り込み時に全ハッシュ・走査時は大きさと `INSTALL_OK` だけ、と本書に記録する。
+  - その後は共通: staging へ展開 → **mIV に固定で持つ照合表** (F1 で作る。ファイル名・大きさ・sha256 の 14 行) と照合 →
+    NOTICE (§2.5 の記録) を mIV が書く → 配置。
+- **展開の制約** (Codex R1 の P2): アーカイブ内の名前が照合表の名前と一致するものだけを展開し、ディレクトリの区切り・`..`・
+  絶対パス・リンクを含む項目は拒否する。展開量は照合表の合計を上限にし、超えたら止める。照合表に無い項目・足りない項目が
+  あれば失敗にする (余分を黙って捨てて成功にしない)。7z の展開は `sevenz-rust2` (`Cargo.toml:457`、既に依存にある)。
+- **信頼の起点と走査の保証**: 既存の `ModelIndex` は GitHub Releases の index を取得して従う形なので、(a2)/(b) では index を
+  取得せず、照合表をコードに持つ。**公開する (Valid にする) のは、照合表の 14 ファイルすべてと全ハッシュが一致したパックだけ**。
+  走査でも既存アドオンと同じく worker 上で全ファイルを再ハッシュする (`addon.rs:1080` 付近と同じ保証)。保証を弱める
+  (大きさと `INSTALL_OK` だけにする) 場合は、走査の費用を計測してから設計判断として本書に記録する (実装担当の裁量にしない)。
+  `AddonStatus::Valid` は 1 つのモデルのパスしか持たず、走査は index の最初の Model を返す (`addon.rs:677`・`:1094`) ので、
+  **照合表の行 → 具体モデル → パス**の対応表を返す形を足す。
+- UI スレッドは走査の結果を App に持たせたもの (導入状態と対応表) だけを読み、ファイル I/O・ハッシュ・`model_path` の
+  存在確認をしない (今の UI スレッドの `model_path` 呼び出し `app.rs:87853`・`:87890`・`:94537`・`:94570` は §5.1 の解決関数が
+  置き換える)。
 - 同意画面は §2.5。既存のアドオンは「ダウンロード / 今はしない」だけで明示の同意の段が無い (`ui_dialogs/depth_addon.rs:481`) が、
   非営利の条件を読んだうえで進めるため、**ボタンを「同意して追加」にし、ライセンス本文へのリンクを同じ画面に置く**
   (チェック欄は足さない。ボタン 1 つで同意と開始を兼ねる)。
-- 取得・取り込み中は既存アドオンと同じくモーダルの進捗表示にし、完了後に自動で MangaJaNai を選んだ状態にしない (§8)。
-- 削除: 環境設定のアドオン一覧から。削除の後は §5.6 の失効をする。
+- 取得・取り込み中の表示は**既存アドオンと同じく非モーダル**の進捗 (深度アドオンの Running は非モーダル、
+  `ui_dialogs/depth_addon.rs:105`。R1 の記述「モーダル」は誤りだった)。取得中は導入状態が「未導入」のままなので、その間に
+  MangaJaNai を選んでも §5.6 の未導入の扱いになるだけで、新しい組み合わせは生じない。導入状態は配置の完了の 1 点で変わる。
+- 導入済みのとき「追加」は出さない (初版は照合表が 1 つなので更新は無い。壊れていれば走査で Valid にならず未導入に戻る)。
 
 ### 5.3 推論経路
 
 - タイル処理・端のゼロ詰め・重なりの合成・倍率の自動検出 (`upscale.rs`) はそのまま使う。
 - **F2 が fp16 の入出力だった場合**: ファイルを変換しない (§2.4)。推論の直前に f32 → f16、直後に f16 → f32 を行う
-  (`half` は既に依存にある、`Cargo.toml:474`)。モデルの入力の要素型はセッション作成時に 1 回読み、`ModelKind` ごとに覚える。
-  倍率の検出 (`detect_scale_factor`、`upscale.rs:222`) も同じ変換を通す。初版は DirectML (メインプロセス内) だけなので、
-  TensorRT worker の通信 (f32 の byte 数を検査) は変えない (§5.5)。
+  (`half` は既に依存にある、`Cargo.toml:474`)。入力の要素型は**セッションと一緒に持つ** (セッション作成時に読み、別の
+  型情報のキャッシュを足さない。Codex R1 の P1-4 の推奨)。倍率の検出 (`detect_scale_factor`、`upscale.rs:222`) も同じ変換を通す。
+  初版は DirectML (メインプロセス内) だけなので、TensorRT worker の通信 (f32 の byte 数を検査) は変えない (§5.5)。
 - **F3 が 1 チャンネルだった場合**: 入力は輝度 1 チャンネルで作り、出力は 3 チャンネルへ複製する。今の `build_tile_output` は
   `min(out_ch, 3)` だけを写し残りを 0 にする (`upscale.rs:833`) ので、1 チャンネル出力では赤だけの画像になる。ここを直す。
 - 3 チャンネルだった場合: 今の経路 (`to_rgb8`) のまま。白黒の入力で出力にわずかな色が乗るかは評価で見る (§9)。
@@ -337,18 +387,28 @@ Mikage Sawatari (mImageViewer)
   (`upscale.rs:57`)。計測するまで数値を約束しない。
 - 透明度は既存どおり別に Lanczos3 で拡大する (`upscale.rs:412`)。
 
-### 5.4 セッションと VRAM
+### 5.4 セッションと VRAM (R2 で改訂)
 
-- セッションは `ModelKind` ごとに作られる (`runtime.rs:1004` 付近)。高さの違うページが混ざる本では 14 種のうち複数を
-  読み込み得るので、**MangaJaNai のセッションは同時に 1 つだけ持つ** (別の高さ・倍率のものを読むときは前のものを
-  drop する)。種類を跨いで LRU を組まない。高さの違うページが交互に出る本では読み直しが起き得る (評価で頻度と時間を見る)。
-- ESRGAN 系の 4 倍は既存の Real-ESRGAN x4plus と同程度の重さの見込み (推定。F8 と §9 の計測で確かめる)。
+- **セッションの退去規則を足さない**。既存の `AiRuntime` は `ModelKind` ごとのセッションを読み込んだまま持ち、自動では退去しない
+  (`runtime.rs:775` の `load_model` は既にあれば何もしない。退去は明示の `unload_model` だけ、`runtime.rs:1022`)。MangaJaNai の
+  具体モデルも同じ扱いにする。
+- R1 の「同時に 1 つだけ持ち、別の高さを読むときは前を drop」は採らない。セッションの mutex はタイル単位で取られる
+  (`runtime.rs:1004`、`upscale.rs:559`) ので、別の consumer (本・旧経路など) が退去させると実行中の画像の次のタイルが
+  `ModelNotFound` になる (Codex R1 の P1-4)。これを防ぐ「画像 1 枚の間の所有」を作るより、退去しない方が状態が少ない。
+- 費用: 高さの違うページが混ざる本では、最大 14 種のセッションが同時に残り得る。重みは fp16 の ESRGAN 系で 1 つ数十 MB の
+  見込み (アーカイブ 0.42 GB / 14、推定) で、加えて DirectML の作業領域が要る。**評価 (§9) で、1 冊の中の高さの種類と VRAM を
+  測り、問題があれば利用者に諮る** (例: 本ごとに高さの帯を 1 つに固定する案)。
+- `bench_ai` は先に全モデルを読み込む作り (`bin/bench_ai.rs:323`) で、退去しないなら今の作りのまま測れる。
 
 ### 5.5 TensorRT
 
 - **初版は TensorRT の worker へ回さない** (`TRT_WORKER_MODEL_KINDS`、`trt_worker_lifecycle.rs:1464` に入れない)。
   TensorRT のバックエンドを選んでいても、MangaJaNai はメインプロセスの DirectML で動く (高速汎用と同じ扱い、
   [tensorrt-worker-design.md](tensorrt-worker-design.md) の該当節)。
+- **同型の入口も閉じる** (Codex R1 の P2-10): `--tensorrt-build` は worker の対象表を使わず独自の除外条件を持つ
+  (`tensorrt_builder.rs:49`・`:62`)。worker の `LoadModel` も文字列を解析して直接読む (`trt_worker_runtime.rs:387`)。
+  MangaJaNai の具体モデルを `ModelKind::from_str` が受け付けるなら、この 2 か所で**明示的に拒否**し、既存 5 種の対応範囲が
+  変わらないことと合わせてテストで固定する。
 - 理由: (1) 高速化パックに事前ビルドのエンジンを入れない (§2.4)。(2) その PC でのエンジン作成は 1 種 60〜90 秒 (2026-04 の
   利用者実測、`runtime.rs:937` のコメント) で、14 種を高さごとに初回に作ると、ページを開くたびに待ちが出る組み合わせが増える。
   (3) fp16 の入出力なら worker の通信の変更も要る。
@@ -356,60 +416,90 @@ Mikage Sawatari (mImageViewer)
   `tensorrt-engines/<as_str>/` で既に具体的なモデルごとに分かれる (`runtime.rs:923`)。§1.926 の結論 (固定形のエンジン等) が
   出ていれば、そちらと合わせて設計し直す。
 
-### 5.6 導入・削除・未導入のとき
+### 5.6 導入・削除・未導入のとき (R2 で改訂)
 
-- 導入・削除が終わったら、**AI 機能モードの変更と同じ失効** (`apply_ai_feature_mode_change`、`app.rs:87341` 付近) を行い、
-  MangaJaNai の全セッションを `unload_model` する (編集パックの後処理 `app.rs:96058` 付近と同じ考え方)。
-  専用の細かい失効は作らない (§8)。Remote の AI キャッシュの世代 (`remote_ipc/container.rs:9261` 付近) は、
-  モデルのパス・大きさ・更新時刻を既に含むので、具体的なモデルの解決後のパスで計算されることを実装担当が確かめる。
-- **未導入で MangaJaNai が選ばれているとき** (プリセット・お気に入り・標準に保存済みで、削除した・別の PC へ設定を移した等):
-  - AI のアップスケールは行わない。**別のモデルへ黙って切り替えない**。
-  - 補正パネルには、AI 機能モードで動かないモデルを選んでいるときの注記 (`ui_adjustment_panel.rs:10762` 付近) と同じ形で
-    「(MangaJaNai が追加されていないため実行されません)」を出す。フルスクリーンでは同じ場所のトースト
-    (`ui_fullscreen.rs:35795` 付近) を出す。保存済みの設定は消さない (再導入で元に戻る)。
+**導入状態を結果の鍵に入れる。** R1 の「導入・削除の後に AI 機能モード変更と同じ失効を呼ぶ」は採らない。
+`apply_ai_feature_mode_change` (`app.rs:87342`) が消すのは現在 App にマウントされている context のものだけで、別窓の bundle
+(`app/viewer_context_registry.rs`) の完成画像・失敗状態・pending は残る。機能モードの変更はハッシュ (`app.rs:8297`) の中の値も
+変わるので結果的に分かれるが、導入・削除では保存値もハッシュも変わらない (Codex R1 の P1-2)。そこで:
+
+- `hash_adjust_color_ai_params` (`app.rs:8297`) に、**選択が MangaJaNai のときだけ**「解決関数の結果の種別 (具体モデルとして
+  動く / 未導入)」を入れる。導入・削除の前後で鍵が変わるので、全 context・共有キュー・保持の LRU (`retained_final_ai_cache` の
+  鍵は `color_ai_hash` を含む) のどこに古い結果が残っていても、新しい要求とは一致しない。context ごとの失効処理を足さないので、
+  detached の経路に新しい処理を入れずに済む (ハッシュ関数は全 context 共通。detached に触れる変更かどうかは独立レビューで確かめ、
+  触れるなら [detached-rework-plan.md](detached-rework-plan.md) に記録する)。
+- 古い鍵の pending が完了しても、その結果は古い鍵の項目に入るだけで、表示は新しい鍵で要求し直す。古い項目は既存の LRU・
+  keep-set の退去で消える。
+- **本・外部ツール向けの実体化** (`materializer.rs:651`・`:667`) の指紋にも同じ「解決の種別」を入れる (Codex R1 の P1-3)。
+  導入前に作った「AI なし」のファイルや、削除前に作った MangaJaNai 適用済みのファイルを、状態が変わった後に再利用しない。
+- **リモートの AI キャッシュの世代** (`remote_ai_model_epoch`、`remote_ipc/container.rs:9261` 付近) は、モデルのパス・大きさ・
+  更新時刻をハッシュする。MangaJaNai は解決後の具体モデルで計算されること、未導入の状態も区別されることを実装担当が確かめる。
+- **削除は「次回起動時に削除」にする** (Codex R1 の P1-5 への対応。状態を減らす手)。削除の操作では、(1) App の導入状態を
+  すぐ「削除予約 = 未導入」にし (以後の新しい要求は未導入として扱われ、鍵も変わる)、(2) 削除予約の印をアドオンのフォルダに
+  書き、(3) ファイルは消さない。次回起動時、アドオンの走査 worker が AI の推論より前に (導入状態を公開する前に) 予約済みの
+  パックを消す。こうすると、実行中の推論・別 consumer のロード・UI スレッドからの `unload_model` (sessions の mutex を待つ、
+  `runtime.rs:1022`) の順序を設計しなくて済む。今のセッションはプロセスの終了で消える。費用: 削除してもディスクの空きは
+  再起動まで戻らない (画面に「次回起動時に削除します」と出す)。削除予約の取り消しは初版では作らない (もう一度追加すれば、
+  予約を外して再走査する程度の扱いでよいかは実装時に確かめる)。
+- 導入は加えるだけ (導入前は誰も使っていない) なので、配置の完了で導入状態を「導入済み」にし、鍵が変わることで
+  再計算される。導入の完了でセッションを触る処理は要らない。
+- **未導入で MangaJaNai が選ばれているとき** (プリセット・お気に入り・標準に保存済みで、削除した・設定を別の PC へ移した等):
+  - 表示: AI のアップスケールは行わない。**別のモデルへ黙って切り替えない**。補正パネルには、AI 機能モードで動かないモデルを
+    選んでいるときの注記 (`ui_adjustment_panel.rs:10762` 付近) と同じ形で「(MangaJaNai が追加されていないため実行されません)」を
+    出す。フルスクリーンでは同じ場所のトースト (`ui_fullscreen.rs:35795` 付近) を出す。保存済みの設定は消さない (再導入で戻る)。
+  - 本・外部ツール向けの実体化: **既存の「モデルが使えない」失敗の契約を保つ** (入力をそのまま返して成功にしない、
+    `books.rs:475` 付近の runner の扱いを実装担当が確かめる)。保存済みの本は自動で書き換えない。
   - 今の「導入済みのはずのモデルが無い」経路はログだけで黙って飛ばす (`app.rs:87906`・`:94570`) ので、MangaJaNai の
-    未導入はこの経路に混ぜず、選択の解決 (§5.1) の時点で「未導入」として扱う。
-- 補正パネル・フルスクリーンのモデル選択で未導入の MangaJaNai を選んだら、§5.2 の同意画面を出す (深度の 3D 写真に入るときと
-  同じ考え方、`depth_addon.rs:193` 付近)。選択の値は、同意して導入が終わるまで変えない (取り消したら元の選択のまま)。
+    未導入はこの経路に混ぜず、解決関数 (§5.1) の時点で「未導入」として扱う。
 
-### 5.7 表示・先読み・書き出し・本・リモート・キー操作
+### 5.7 表示・先読み・書き出し・本・リモート・キー操作 (R2 で改訂)
 
-- 表示・先読み・ページ送り: 同じ `select_final_ai_models` / `execute_selected_final_ai` を通る (`app.rs:94520` 付近、
-  `:109077` 付近)。§5.1 の解決をここに置けば、先読みのページも自分の高さでモデルが決まる。キューと取り消しの規約
-  ([async-architecture.md](async-architecture.md) §3.2.1) は変えない。
+- 表示・先読み・ページ送り: §5.1 のとおり `maybe_start_final_ai` と `select_final_ai_models` の両方を解決関数へ寄せる。
+  キューと取り消しの規約 ([async-architecture.md](async-architecture.md) §3.2.1) は変えない。
 - AI 機能モード: 「低負荷」では選べない・動かない (`settings.rs:3476` の `allows_upscale_model` は「高画質」だけ許可)。
   自動選択 (`auto_upscale_model`、`settings.rs:3492`) は初版では変えない (§6)。
-- 書き出し・クリップボード・本の書き出し: 最終段の AI 結果を使う経路は同じ解決を通る。一括書き出し (`export_batch`) と
-  MCP には AI モデルの選択が無い (調査時) ので変更なし。動画のアップスケールは独自の固定 3 モデル
+- 書き出し・クリップボード・本: 最終段の AI 結果を使う経路は解決関数を通る。一括書き出し (`export_batch`) と MCP と操作の
+  スクリプトには AI モデルの選択が無い (調査時、Codex R1 で確認) ので変更なし。動画のアップスケールは独自の固定 3 モデル
   (`video/upscale/job.rs:65`) で、対象外。
-- リモート: モデルの一覧は `remote_ai_model_catalog` (`remote_ipc/ui.rs:4752`) が `upscale_menu_items()` から作り、`selectable` は
-  モード判定から決める。MangaJaNai は**未導入なら `selectable = false`** にし、表示名に「(未導入)」を付ける。書き込みの検査
-  (`remote_ipc/mod.rs:741`) は論理的な選択の 2 つを受け付けるようにする。リモートからは導入できない (同意画面は PC 側だけ)。
-  IPC の型は変えない見込み (一覧の中身が増えるだけ)。版を上げる必要があるかは [web-remote-plan.md](web-remote-plan.md) の
-  版管理の規則で実装担当が確かめる。
-- キー操作: U キーの循環 (`ui_fullscreen.rs:39242`) とゲームパッドの循環 (`app/gamepad_input.rs`) は、未導入の MangaJaNai を
-  飛ばす (未導入のものを循環に入れると、選ぶたびに同意画面が出る)。直接選ぶ操作 (`FS_AI_MODEL_DIRECT_ACTIONS`、
-  `ui_fullscreen.rs:5177`) には `KeyAction` を 2 つ足し、既定のキーは割り当てない (`ini_name` / `context` / `trigger` /
-  `default_chords` / `ALL_ACTIONS` / `docs/keymap.ini.default` を揃える。[keymap-spec.md](keymap-spec.md))。
+- **選択の受付を 1 つにする** (Codex R1 の P2-7): 補正パネルのラジオ (`ui_adjustment_panel.rs:10792` 付近の picker の直接保存を
+  含む)、フルスクリーンの選択 (`apply_fullscreen_ai_model_selection`、`ui_fullscreen.rs:35774`)、直接選ぶキー、U キーの循環、
+  ゲームパッドを、共通の「選択の受付」へ通す。未導入の MangaJaNai を選んだら §5.2 の同意画面を出し、値は導入が終わるまで
+  変えない (取り消したら元の選択のまま)。
+- **循環** (U / Shift+U、ゲームパッド): 対象は「モードで許可され、導入済み」の項目。現在値が未導入の MangaJaNai のとき
+  (今の循環は、現在値が一覧に無いと値を保ったまま何もしない、`ui_fullscreen.rs:39243`・`:39255`、
+  `app/gamepad_input.rs:6486`・`:6993`・`:8160`)、全項目の並び (`upscale_menu_items`) でのその位置から、次 / 前の選べる項目へ進む。
+  Alt+U は既存どおり「なし」へ。この規則は MangaJaNai の未導入にだけ適用し、ほかの「一覧に無い値」の既存の挙動は変えない
+  (変えるなら別に相談する)。
+- **直接選ぶキー**: `FS_AI_MODEL_DIRECT_ACTIONS` (`ui_fullscreen.rs:5177`) に `KeyAction` を 2 つ足し、既定のキーは割り当てない
+  (`ini_name` / `context` / `trigger` / `default_chords` / `ALL_ACTIONS` / `docs/keymap.ini.default` を揃える。
+  [keymap-spec.md](keymap-spec.md))。
+- **リモート** (Codex R1 の P2-8): 一覧 (`remote_ai_model_catalog`、`remote_ipc/ui.rs:4752`) は未導入なら `selectable = false` にし、
+  表示名に「(未導入)」を付ける。`selectable` は Web UI のボタンを無効にするだけで、サーバの保存処理 (`remote_ipc/mod.rs:741`) は
+  検査しない。Web UI は AI の値を含む設定全体を送り返す (`crates/remote-web/web/app.js:12109`・`:12236` 付近) ので、サーバの規則は
+  **「保存済みの未導入の値をそのまま保つ更新は受け付ける (明るさだけ変えた等)」「未導入の値へ新しく変える更新は拒否する」**。
+  `effective_ai_enabled` と、AI を実行しないときの表示も解決関数の結果で決める。リモートからは導入できない (同意画面は
+  PC 側だけ)。IPC の型は変えない見込み (一覧の中身が増えるだけ)。版を上げる必要があるかは
+  [web-remote-plan.md](web-remote-plan.md) の版管理の規則で実装担当が確かめる。
 - 診断: `previous_run_diagnostics/checkpoint.rs:30` の `DiagnosticModel` は網羅の列挙なので足す。
 
 ### 5.8 変更が見込まれる場所 (実装担当が着手前に確かめる)
 
 | 場所 | 変更 |
 | --- | --- |
-| `src/ai/mod.rs` | `ModelKind` の追加、`as_str` / `from_str` / `display_label`、論理的な選択の表現 |
-| `src/ai/final_pipeline.rs`、`app.rs` の旧経路、`books.rs` | 解決関数の呼び出し (§5.1) |
-| `src/ai/model_manager.rs` | MangaJaNai のパスをアドオンの走査結果から返す (UI スレッドではハッシュしない) |
-| `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力・1 チャンネルの分岐 (F2・F3 の結果しだい)、セッション 1 つの規則 |
-| `src/addon.rs`、新しい `src/mangajanai_addon.rs`、`src/ui_dialogs/` の新しいダイアログ | 取得・取り込み・展開・照合・削除、同意画面、環境設定の一覧 |
-| `src/adjustment.rs`、`src/settings.rs` | メニューの項目・ラベル・モード判定 |
-| `src/ui_adjustment_panel.rs`、`src/ui_fullscreen.rs`、`src/app/gamepad_input.rs`、`src/keymap.rs` | 選択・循環・未導入の注記・直接選択の `KeyAction` |
-| `src/remote_ipc/ui.rs`、`src/remote_ipc/mod.rs` | 一覧の `selectable`・書き込み検査 |
-| `src/previous_run_diagnostics/` | 診断の列挙 |
+| `src/ai/mod.rs` | 具体モデル (`ModelKind`) の追加、`as_str` / `from_str` / `display_label`、選択の型 |
+| `src/adjustment.rs`、`src/ai/final_pipeline.rs`、`src/settings.rs` | 選択の型の解析、解決関数、モード判定、メニューの項目・ラベル |
+| `src/app.rs` (`maybe_start_final_ai`・旧経路・先読み・`hash_adjust_color_ai_params`)、`src/books.rs`、`src/materializer.rs` | 解決関数への寄せ (§5.1)、鍵と指紋への解決の種別 (§5.6)、未導入時の失敗の契約 |
+| `src/ai/model_manager.rs` | MangaJaNai のパスを導入状態の対応表から返す (UI スレッドではファイルを見ない) |
+| `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力・1 チャンネルの分岐 (F2・F3 の結果しだい)。入力の型をセッションと一緒に持つ |
+| `src/ai/tensorrt_builder.rs`、`src/ai/trt_worker_runtime.rs` | MangaJaNai の明示の拒否 (§5.5) |
+| `src/addon.rs`、新しい `src/mangajanai_addon.rs`、`src/ui_dialogs/` の新しいダイアログ | 取得・取り込み・展開の制約・照合・削除予約と起動時の削除、同意画面、環境設定の一覧 |
+| `src/ui_adjustment_panel.rs`、`src/ui_fullscreen.rs`、`src/app/gamepad_input.rs`、`src/keymap.rs` | 選択の受付の共通化・循環・未導入の注記・直接選択の `KeyAction` |
+| `src/remote_ipc/ui.rs`、`src/remote_ipc/mod.rs`、`src/remote_ipc/container.rs` | 一覧の `selectable`・保存の受付の規則・キャッシュの世代 |
+| `src/previous_run_diagnostics/`、`src/app/diagnostic_checkpoint.rs` | 診断の列挙・選択の型 |
 | `src/ui_dialogs/about.rs`、`README.md`、`installer/readme*.txt` | ライセンス一覧・第三者の案内 (§2.5) |
 | `src/bin/bench_ai.rs`、`tests/` | 計測・テスト |
 | `htdocs/mimageviewer/manual/`、`index.html`、`privacy.html` | 機能の説明・**通信の記述** (作者の配布先から取得する通信が増える (a2)。privacy の「ネットワーク通信」と製品ページの「安心して使えます」を必ず見直す) |
-| `docs/preset-and-adjustment.md` §2・§7、`docs/display-pipeline.md` | 設計文書の同時更新 |
+| `docs/preset-and-adjustment.md` §2・§4・§7、`docs/display-pipeline.md` | 設計文書の同時更新 (キャッシュ無効化の早見表に「導入状態の変化」の行を足す) |
 
 ---
 
@@ -453,10 +543,12 @@ Mikage Sawatari (mImageViewer)
 | --- | --- | --- | --- |
 | Q1-1 | 配布方式 | **(b)+(a2) 作者の配布物を取得・取り込み** / (a) mIV の Releases で再配布 / (b) だけ (取り込みのみ) | (b)+(a2): mIV は再配布しない、一括 0.42 GB。(a): 公開作業が増え mIV が再配布者になる、分割取得できる。(b) だけ: 利用者の手間が多い |
 | Q1-2 | 作者への問い合わせ | **送る (返事を待たずに評価を進める)** / 送らない / 返事が来るまで止める | 送る: 出力の扱い・好みの配布方式が分かる。返事が無いこともある。止める: 時期が読めない |
+| Q1-4 | 作者の返事が無いときのライセンス表記 | **「CC BY-NC 4.0 (V1 の公開時は CC BY-NC-SA 4.0)」と両方を示し、両方の条件を満たす案内にする** / BY-NC 4.0 だけを示す / 返事が来るまで公開しない | V1 のタグの LICENSE は BY-NC-SA 4.0、2024-06 に BY-NC 4.0 へ変更、ONNX は変更後に添付 (§1.1・§2.1)。利用者向けの違いは主に継承 (SA) |
 | Q1-3 | 寄付・Store の事実 | 寄付をどこで何を受けているか (受けていないか)、Store の掲載が無料か | 問い合わせ文 5. と §2.3 の照合を事実に合わせるために必要 |
 | Q2 | 実ファイルの確認 | **了承する (アーカイブ 1 つを G: の作業フォルダに取得し、形だけ読む)** / 今はしない | §4。これをしないと F2・F3 が決まらず、実装の指示を出せない |
 | Q3-1 | 初版の選び方 | **S2 (倍率は手動、高さは自動)** / S1 / S4 も初版に入れる | §6 |
 | Q3-2 | 初版の範囲 | **DirectML だけ・白黒の 2 倍と 4 倍・IllustrationJaNai なし** / TensorRT も初版に入れる | TensorRT を入れると、エンジン作成の待ちと worker の通信の変更が加わる (§5.5) |
+| Q3-4 | 削除の扱い | **次回起動時に削除 (ディスクの空きは再起動まで戻らない)** / その場で削除 | その場で削除するには、実行中の推論・別の処理のロードとの順序の設計が要る (§5.6) |
 | Q3-3 | 評価の進め方 | **実ファイル確認の後、利用者の漫画で Real-CUGAN と見比べてから実装の可否を決める** / 評価せず実装する | 報告者は「元に無いトーンが生成される」ことも欠点として挙げている。採用の判断材料は見比べしかない |
 
 ---
@@ -467,20 +559,20 @@ CLAUDE.md の 2 つの方針で検討した結果。
 
 | 手 | 採否 | 理由 |
 | --- | --- | --- |
-| 取得・取り込みをモーダルにする | **採用** | 取得中にページを移る・モデルを選び直す・削除する、の組み合わせを作らない。既存のアドオンと同じ |
+| 取得・取り込みをモーダルにする | **不採用 (R2)** | 既存のアドオンは非モーダル。導入状態は配置の完了の 1 点でしか変わらず、取得中は「未導入」として扱うだけなので、モーダルにしなくても組み合わせは増えない (§5.2) |
 | 導入後に自動で MangaJaNai を選ばない | **採用** | 「導入完了」と「表示中のページの AI」の組み合わせを作らない。深度の「自動で 3D に入らない」と同じ |
 | 高さの帯を保存せず、入力の高さから毎回導く | **採用** | ページごとの選択状態・移行処理が要らない。解決は 1 か所 |
 | 倍率を自動にしない (S3 不採用) | **採用** | 表示の大きさの変化とモデルの切り替えの組み合わせを作らない |
-| 導入・削除の後は AI 機能モード変更と同じ一括の失効 | **採用** | 専用の細かい失効 (どのページがどの高さのモデルを使ったか) を作らない。導入・削除はまれな操作なので、一括で作り直す費用は問題にならない |
-| MangaJaNai のセッションは同時に 1 つ | **採用** | 種類を跨いだ LRU と VRAM の組み合わせを作らない。読み直しが目立てば評価で見直す |
+| 導入状態を結果の鍵・実体化の指紋に入れる (R2) | **採用** | context ごとの失効処理 (別窓の bundle・共有キュー・保持の LRU を 1 つずつ消す) を作らない。鍵が変われば古い結果は使われない (§5.6)。R1 の「機能モード変更と同じ失効を呼ぶ」は別窓に届かないので撤回 |
+| 削除は次回起動時に行う (R2) | **採用** | 実行中の推論・別 consumer のロード・unload の順序を設計しない。プロセスの終了でセッションが消え、起動時の走査で推論より前に消す (§5.6)。費用はディスクの空きが再起動まで戻らないこと |
+| MangaJaNai のセッションの退去規則 | **作らない (R2)** | 既存のモデルと同じく読み込んだまま持つ。R1 の「同時に 1 つ」は実行中の画像のタイルの間に退去が起き得るので撤回 (§5.4)。VRAM は評価で測る |
 | 初版は TensorRT に回さない | **採用** | 14 種のエンジン作成の待ちと、DirectML / TensorRT の両経路の組み合わせを初版から外す |
 | リモートからは導入させない | **採用** | 同意画面を PC 側だけに置く。リモート接続中は PC がモーダルで止まっている前提 ([web-remote-ai-plan.md](web-remote-ai-plan.md) §1.1) も崩さない |
 | 未導入のとき別モデルへ自動で切り替える | **不採用** | 選んだものと違うものが動く。注記を出して実行しない方が状態が単純 |
 
 まれな失敗は割り切り (ログ + 通知 [+ やり直しの入口])。取得の失敗・ディスクフル・展開の失敗・sha256 の不一致は、ログと通知を出し、
 staging を捨てて「もう一度追加してください」とする。自動の再試行・途中からの再開の新設・失敗の種類分けは足さない
-(既存の `.partial` の再開は (a) の経路でだけそのまま使う)。削除がファイルの使用中で失敗した場合は、ログと通知で
-「mIV を再起動してから削除してください」とする。保存済みの設定 (MangaJaNai を選んだプリセット等) は、失敗を理由に消さない。
+(既存の `.partial` の再開は (a) の経路でだけそのまま使う)。起動時の削除 (§5.6) が失敗した場合は、ログと通知を出し、削除予約を残して次の起動で再び試みる (それ以上の回復処理は足さない)。保存済みの設定 (MangaJaNai を選んだプリセット等) は、失敗を理由に消さない。
 
 ---
 
@@ -498,12 +590,18 @@ staging を捨てて「もう一度追加してください」とする。自動
 
 実装の後 (受入条件):
 
-- 解決関数の単体テスト: 高さの帯の境界 (§6.3)、未導入、低負荷モード、論理的な選択の文字列の往復。
-- 取り込みのテスト: 正しいアーカイブ・大きさ違い・sha256 違い・中身の不足と余分・取り消し・削除後の走査。
+- 解決関数の単体テスト: 高さの帯の境界 (§6.3)、未導入・削除予約、低負荷モード、選択の文字列の往復、`maybe_start_final_ai` と
+  `select_final_ai_models` が同じ結果を返すこと、各経路で解決に渡す高さが実際のテンソルの高さと一致すること (PDF の原寸の描き直しを含む)。
+- 取り込みのテスト: 正しいアーカイブ・大きさ違い・sha256 違い・中身の不足と余分・パスの区切りや `..`・リンク・展開量の超過・
+  取り消し・削除予約と起動時の削除・削除予約の後の走査。
   実際のアーカイブはテストに入れない (0.42 GB・ライセンス)。小さな偽のアーカイブと照合表の差し替えで行う。
 - 推論の分岐 (F2・F3 で必要になった場合): fp16 の入出力の変換と、1 チャンネル出力の展開の単体テスト。
-- 失効: 導入・削除で final AI のキャッシュと MangaJaNai のセッションが落ちること (状態遷移のテスト)。
-- 未導入の注記・リモートの `selectable = false`・U キーの循環が未導入を飛ばすことの handler-level のテスト。
+- 失効: 導入・削除予約の前後で final AI の鍵 (`color_ai_hash`)・保持の LRU の鍵・実体化の指紋・リモートの世代が変わり、
+  別の viewer context に残った古い結果が新しい要求に使われないこと (状態遷移のテスト。sibling context の不変も確かめる)。
+- TensorRT: `--tensorrt-build` と worker の `LoadModel` が MangaJaNai を拒否し、既存 5 種の対象が変わらないこと。
+- 未導入時の実体化 (本・外部ツール向け) が成功扱いにならないこと。
+- 未導入の注記・リモートの `selectable = false` と保存の受付の規則 (保持は可・新規の変更は拒否)・選択の受付の共通化 (ラジオ・
+  picker・直接キー・ゲームパッドで同意画面が出る)・U / Shift+U / Alt+U で現在値が未導入のときの移動、の handler-level のテスト。
 - UI スナップショット: 同意画面と環境設定の一覧 (日本語・ライセンス・入手元・保存先が欠けず重ならない。1093×614 でも
   ボタンが見える)。
 - 公開文書: マニュアル・製品ページ・privacy の通信とデータの記述・ライセンス一覧の更新、`check_site_cards.py`・
@@ -515,4 +613,26 @@ staging を捨てて「もう一度追加してください」とする。自動
 
 ## 10. 独立レビューの記録
 
-(Codex gpt-6.1-sol / xhigh / read-only による設計レビューの結果と対応をここに記録する。)
+### R1 (2026-11-28、対象 `263a7ac5c`、Codex gpt-6.1-sol / xhigh / read-only、MCP 無効) — 判定 REVISE
+
+設計担当 (ClaudeCode) が各指摘の根拠のコードと一次情報を確かめた (下の「確認」)。対応は R2 (本書の現在の版)。
+
+| # | 重さ | 指摘 (要約) | 確認 | 対応 |
+| --- | --- | --- | --- | --- |
+| 1 | P1 | 論理名は `upscale_model_kind()` で「要求なし」に畳まれる。通常表示の `maybe_start_final_ai` は `select_final_ai_models` を通らず自前で選ぶ | 正しい (`adjustment.rs:674`、`app.rs:94456` 以降が `effective_upscale_request` / `auto_upscale_model` を自前で組む) | §5.1 を改訂。選択の型と具体モデルを分け、両系統を解決関数へ寄せ、入口を列挙。14 種を `upscale_models()` に足さない |
+| 2 | P1 | `apply_ai_feature_mode_change` は現在の context だけを消す。導入・削除ではハッシュも変わらないので別窓に古い結果が残る | 正しい (`app.rs:87342` は App の live cache だけ。`hash_adjust_color_ai_params` は保存値とモードだけ) | §5.6 を改訂。導入状態 (解決の種別) を鍵に入れ、context ごとの失効を作らない |
+| 3 | P1 | 本・外部ツール向けの実体化の指紋に導入状態が入らない。未導入を「選択なし」に畳むと runner が成功する | 指摘の経路を確認 (`books.rs:566` は `select_final_ai_models` を使う)。指紋の中身は Codex の参照による | §5.6 で指紋に解決の種別を入れ、未導入は既存の失敗の契約を保つ |
+| 4 | P1 | 「別モデルを読むと前を drop」では、タイルの間に退去が起き実行中の画像が `ModelNotFound` になる。`bench_ai` も壊れる | 正しい (`with_session` はタイルごと。既存は自動退去なし、`runtime.rs:775`・`:1022`) | §5.4 を改訂。退去規則を作らない (既存と同じ)。VRAM は評価で測る |
+| 5 | P1 | 導入・削除と推論の順序が未定義。`unload_model` は mutex を待つので UI から呼べない。深度アドオンの取得中は非モーダル | 正しい (`ui_dialogs/depth_addon.rs:105` の `modal_open` は Running を含まない) | §5.6 で削除を次回起動時に行う形に変更 (順序の設計を消す)。§5.2 の「モーダル」を訂正 |
+| 6 | P2 | PDF は原寸で描き直したものが AI に入り、保持済みは `edit_size` で判定する。サイズ上限は事前縮小ではなく処理対象外 | Codex の参照による (`app.rs:85739` 等)。R1 の「表示の解像度で描いた高さ」は誤り | §5.1 の高さの定義を経路ごとに書き直し、テストで固定 |
+| 7 | P2 | 現在値が未導入だと U キー・ゲームパッドの循環が動かない。picker の直接選択は選択 handler を通らない | Codex の参照による | §5.7 に選択の受付の共通化と、未導入が現在値のときの循環の規則を追加 (ほかの値の既存挙動は変えない) |
+| 8 | P2 | `selectable=false` は Web UI だけ。サーバは検査しない。全面拒否すると保存済みの値を持ったまま明るさを変える操作も拒否する | Codex の参照による | §5.7 に「保持は可、新規の変更は拒否」の受付規則 |
+| 9 | P2 | 走査の保証を実装担当に任せるべきでない。`Valid` は 1 モデルだけ返す。展開の制約が無い | 正しい (`addon.rs:677`) | §5.2 に全ハッシュの保証 (弱めるなら設計判断として記録)、14 行の対応表、展開の制約を追加 |
+| 10 | P2 | `--tensorrt-build` と worker の `LoadModel` は対象表を使わない | Codex の参照による | §5.5 に明示の拒否とテスト |
+| 11 | P2 | 追加制限の禁止は 2(a)(5)(B) (2(a)(5)(C) は無い)。V1 のタグの LICENSE は BY-NC-SA 4.0 で、2024-06-12 に BY-NC 4.0 へ変更 | **正しい**。タグの LICENSE の 1 行目と変更の commit を確認し、GitHub API で ONNX の添付日 (2026-10-30 / 11-01) も確認 | §1.1・§2.1・§2.3・§2.5 を訂正。目的を確かめないことは製品の方針として書く。問い合わせの 1 問目に追加。§7 Q1-4 |
+| 12 | P3 | 問い合わせ文の「白黒のページだけ」が §6.4 と矛盾。TensorRT が初版の内容のように読める | 正しい | §2.6 の文を修正 |
+
+Codex が正しいと確認した点: 現行の推論が f32・RGB 3ch・タイルの大きさ・ゼロ詰め・倍率のモデル別キャッシュ・1ch 出力の問題、
+TensorRT の対象 5 種とモデル別のエンジンの置き場所、初版を DirectML にする方針、(a2) が成り立つこと (大きさと sha256 は作者の CLI の
+固定値と公開リリースの情報に一致。ただし将来の入手可能性は保証しない)、保存値の互換、操作のスクリプト・設定の転送・MCP に影響が
+無いこと、privacy と製品ページを両方見直す計画、出力や本体へ非営利が自動で及ぶと断定しない整理。
