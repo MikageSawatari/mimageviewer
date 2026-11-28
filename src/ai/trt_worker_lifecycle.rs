@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use ndarray::Array4;
 
 use super::tensorrt_pack::PackStatus;
-use super::trt_worker_pool::{TrtWorkerPool, WorkerStartError, WorkerStartFailureKind};
+use super::trt_worker_pool::{
+    TrtInferenceResult, TrtInferenceTimings, TrtWorkerPool, WorkerStartError,
+    WorkerStartFailureKind,
+};
 use super::{AiBackend, AiError, ModelKind};
 
 const MAX_START_RETRIES: u32 = 1;
@@ -191,7 +194,13 @@ struct TrtStartTicket {
 
 trait TrtWorkerEndpoint: Send + Sync {
     fn load_model(&self, kind: ModelKind) -> Result<u64, String>;
-    fn infer(&self, kind: ModelKind, input: &Array4<f32>) -> Result<(Vec<i64>, Vec<f32>), String>;
+    fn infer(
+        &self,
+        kind: ModelKind,
+        input: &Array4<f32>,
+        measure_timings: bool,
+    ) -> TrtInferenceResult<String>;
+    fn diagnostic_data_dir(&self) -> Result<PathBuf, String>;
     fn is_dead(&self) -> bool;
 }
 
@@ -200,8 +209,17 @@ impl TrtWorkerEndpoint for TrtWorkerPool {
         TrtWorkerPool::load_model(self, kind)
     }
 
-    fn infer(&self, kind: ModelKind, input: &Array4<f32>) -> Result<(Vec<i64>, Vec<f32>), String> {
-        TrtWorkerPool::infer(self, kind, input)
+    fn infer(
+        &self,
+        kind: ModelKind,
+        input: &Array4<f32>,
+        measure_timings: bool,
+    ) -> TrtInferenceResult<String> {
+        TrtWorkerPool::infer(self, kind, input, measure_timings)
+    }
+
+    fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
+        TrtWorkerPool::diagnostic_data_dir(self)
     }
 
     fn is_dead(&self) -> bool {
@@ -400,8 +418,17 @@ impl TrtWorkerEndpoint for TrtAttachedPool {
         self.with_endpoint(|endpoint| endpoint.load_model(kind))
     }
 
-    fn infer(&self, kind: ModelKind, input: &Array4<f32>) -> Result<(Vec<i64>, Vec<f32>), String> {
-        self.with_endpoint(|endpoint| endpoint.infer(kind, input))
+    fn infer(
+        &self,
+        kind: ModelKind,
+        input: &Array4<f32>,
+        measure_timings: bool,
+    ) -> TrtInferenceResult<String> {
+        self.with_endpoint(|endpoint| endpoint.infer(kind, input, measure_timings))
+    }
+
+    fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
+        self.with_endpoint(|endpoint| endpoint.diagnostic_data_dir())
     }
 
     fn is_dead(&self) -> bool {
@@ -929,6 +956,18 @@ impl TrtWorkerLifecycleOwner {
         route
     }
 
+    /// Read the startup handshake before diagnostic callers load any GPU model.
+    pub fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
+        let pool = {
+            let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            match &inner.state {
+                TrtWorkerState::Attached { pool, .. } => Arc::clone(pool),
+                _ => return Err("TensorRT worker is not attached".to_owned()),
+            }
+        };
+        pool.diagnostic_data_dir()
+    }
+
     pub fn wait_for_diagnostic_start(&self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -1414,26 +1453,43 @@ impl TrtInferenceRoute {
         &self,
         kind: ModelKind,
         input: &Array4<f32>,
-    ) -> Result<(Vec<i64>, Vec<f32>), AiError> {
+        measure_timings: bool,
+    ) -> TrtInferenceResult<AiError> {
         let lease = self.worker.as_ref().ok_or_else(|| {
-            AiError::Ort("TensorRT inference was requested for a DirectML route".to_owned())
+            (
+                AiError::Ort("TensorRT inference was requested for a DirectML route".to_owned()),
+                TrtInferenceTimings::default(),
+            )
         })?;
-        if let Err(error) = lease.pool.load_model(kind) {
+        let model_load_start = measure_timings.then(Instant::now);
+        let model_load_result = lease.pool.load_model(kind);
+        let model_load_ms =
+            model_load_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
+        if let Err(error) = model_load_result {
             lease.report_failure(format!("load_model({kind:?}): {error}"));
-            return Err(AiError::Ort(format!(
-                "worker.load_model({kind:?}): {error}"
-            )));
+            return Err((
+                AiError::Ort(format!("worker.load_model({kind:?}): {error}")),
+                TrtInferenceTimings {
+                    model_load_ms,
+                    ..Default::default()
+                },
+            ));
         }
-        match lease.pool.infer(kind, input) {
-            Ok(output) => {
+        match lease.pool.infer(kind, input, measure_timings) {
+            Ok((shape, output, mut timings)) => {
+                timings.model_load_ms += model_load_ms;
                 if let Some(owner) = lease.owner.upgrade() {
                     owner.report_infer_success(lease.pool_id);
                 }
-                Ok(output)
+                Ok((shape, output, timings))
             }
-            Err(error) => {
+            Err((error, mut timings)) => {
+                timings.model_load_ms += model_load_ms;
                 lease.report_failure(format!("infer({kind:?}): {error}"));
-                Err(AiError::Ort(format!("worker.infer({kind:?}): {error}")))
+                Err((
+                    AiError::Ort(format!("worker.infer({kind:?}): {error}")),
+                    timings,
+                ))
             }
         }
     }
@@ -1480,9 +1536,79 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn upscale_926_route_preserves_output_and_failed_inference_timings() {
+        let endpoint = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint.clone())]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        owner.route_or_begin(anime_kind());
+        let route = owner.route_or_begin(anime_kind());
+        let input = Array4::<f32>::zeros((1, 3, 1, 1));
+        let (plain_shape, plain_output, plain_timings) =
+            route.infer(anime_kind(), &input, false).unwrap();
+        let (timed_shape, timed_output, timed_timings) =
+            route.infer(anime_kind(), &input, true).unwrap();
+        assert_eq!(plain_shape, timed_shape);
+        assert_eq!(plain_output, timed_output);
+        assert_eq!(plain_timings.ipc_roundtrip_ms, 0.0);
+        assert_eq!(plain_timings.model_load_ms, 0.0);
+        assert_eq!(timed_timings.ipc_roundtrip_ms, 7.0);
+        assert_eq!(timed_timings.shm_write_ms, 1.0);
+        assert_eq!(timed_timings.shm_read_ms, 2.0);
+        assert_eq!(timed_timings.worker.unwrap().session_run_ms, 3.0);
+
+        // A command-level inference failure retains IPC time without retiring a live endpoint.
+        endpoint.fail.store(true, Ordering::Release);
+        let (error, timings) = route.infer(anime_kind(), &input, true).unwrap_err();
+        assert!(error.to_string().contains("fake infer failure"));
+        assert_eq!(timings.ipc_roundtrip_ms, 7.0);
+        assert_eq!(timings.worker.unwrap().session_run_ms, 3.0);
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+    }
+
+    #[test]
+    fn upscale_926_diagnostic_path_is_read_from_the_attached_endpoint() {
+        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        assert!(owner.diagnostic_data_dir().is_err());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        owner.route_or_begin(anime_kind());
+        assert_eq!(
+            owner.diagnostic_data_dir().unwrap(),
+            PathBuf::from("fake-worker-data")
+        );
+    }
+
+    #[test]
+    fn upscale_926_model_load_failure_returns_only_the_preparation_interval() {
+        let endpoint = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint.clone())]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        owner.route_or_begin(anime_kind());
+        let route = owner.route_or_begin(anime_kind());
+        endpoint.load_error.store(true, Ordering::Release);
+        let input = Array4::<f32>::zeros((1, 3, 1, 1));
+        for measured in [false, true] {
+            let (error, timings) = route.infer(anime_kind(), &input, measured).unwrap_err();
+            assert!(error.to_string().contains("worker.load_model"));
+            assert!(timings.model_load_ms.is_finite());
+            if !measured {
+                assert_eq!(timings.model_load_ms, 0.0);
+            }
+            assert_eq!(timings.ipc_roundtrip_ms, 0.0);
+            assert_eq!(timings.shm_write_ms, 0.0);
+            assert_eq!(timings.shm_read_ms, 0.0);
+            assert!(timings.worker.is_none());
+        }
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+    }
+
     struct FakeEndpoint {
         dead: AtomicBool,
         fail: AtomicBool,
+        load_error: AtomicBool,
     }
 
     impl FakeEndpoint {
@@ -1490,6 +1616,7 @@ mod tests {
             Arc::new(Self {
                 dead: AtomicBool::new(false),
                 fail: AtomicBool::new(false),
+                load_error: AtomicBool::new(false),
             })
         }
 
@@ -1501,7 +1628,7 @@ mod tests {
 
     impl TrtWorkerEndpoint for FakeEndpoint {
         fn load_model(&self, _kind: ModelKind) -> Result<u64, String> {
-            if self.fail.load(Ordering::Acquire) {
+            if self.dead.load(Ordering::Acquire) || self.load_error.load(Ordering::Acquire) {
                 Err("fake dead worker".to_owned())
             } else {
                 Ok(0)
@@ -1512,12 +1639,33 @@ mod tests {
             &self,
             _kind: ModelKind,
             _input: &Array4<f32>,
-        ) -> Result<(Vec<i64>, Vec<f32>), String> {
-            if self.fail.load(Ordering::Acquire) {
-                Err("fake infer failure".to_owned())
+            measure_timings: bool,
+        ) -> TrtInferenceResult<String> {
+            let timings = if measure_timings {
+                TrtInferenceTimings {
+                    model_load_ms: 0.0,
+                    shm_write_ms: 1.0,
+                    ipc_roundtrip_ms: 7.0,
+                    shm_read_ms: 2.0,
+                    worker: Some(super::super::trt_worker_proto::WorkerInferBreakdown {
+                        read_input_ms: 1.0,
+                        tensor_build_ms: 1.0,
+                        session_run_ms: 3.0,
+                        extract_and_write_ms: 1.0,
+                    }),
+                }
             } else {
-                Ok((vec![1, 3, 1, 1], vec![0.0; 3]))
+                TrtInferenceTimings::default()
+            };
+            if self.fail.load(Ordering::Acquire) {
+                Err(("fake infer failure".to_owned(), timings))
+            } else {
+                Ok((vec![1, 3, 1, 1], vec![0.0; 3], timings))
             }
+        }
+
+        fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
+            Ok(PathBuf::from("fake-worker-data"))
         }
 
         fn is_dead(&self) -> bool {
@@ -1781,14 +1929,14 @@ mod tests {
             assert!(route.uses_worker());
             endpoint.kill();
             let input = Array4::<f32>::zeros((1, 3, 1, 1));
-            assert!(route.infer(anime_kind(), &input).is_err());
+            assert!(route.infer(anime_kind(), &input, false).is_err());
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
 
         let fourth = owner.route_or_begin(anime_kind());
         endpoints[3].kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
-        assert!(fourth.infer(anime_kind(), &input).is_err());
+        assert!(fourth.infer(anime_kind(), &input, false).is_err());
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
         assert!(matches!(
             owner.take_notice().map(|notice| notice.kind),
@@ -1815,7 +1963,7 @@ mod tests {
         assert_ne!(new_route.pool_id(), Some(old_id));
         old.kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
-        assert!(old_route.infer(anime_kind(), &input).is_err());
+        assert!(old_route.infer(anime_kind(), &input, false).is_err());
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         assert_eq!(
             owner.route_or_begin(anime_kind()).pool_id(),
@@ -1909,19 +2057,23 @@ mod tests {
 
         let first = owner.route_or_begin(anime_kind());
         endpoints[0].kill();
-        assert!(first.infer(anime_kind(), &input).is_err());
+        assert!(first.infer(anime_kind(), &input, false).is_err());
         let recovered = owner.route_or_begin(anime_kind());
-        assert!(recovered.infer(anime_kind(), &input).is_ok());
+        assert!(recovered.infer(anime_kind(), &input, false).is_ok());
 
         for endpoint in endpoints.iter().skip(1).take(3) {
             let route = owner.route_or_begin(anime_kind());
             endpoint.kill();
-            assert!(route.infer(anime_kind(), &input).is_err());
+            assert!(route.infer(anime_kind(), &input, false).is_err());
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
         let fourth_after_success = owner.route_or_begin(anime_kind());
         endpoints[4].kill();
-        assert!(fourth_after_success.infer(anime_kind(), &input).is_err());
+        assert!(
+            fourth_after_success
+                .infer(anime_kind(), &input, false)
+                .is_err()
+        );
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
     }
 

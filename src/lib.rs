@@ -2503,8 +2503,8 @@ fn run_trt_smoke_test() -> ! {
     println!("[smoke] Infer (anime6b, 256x256 zero tile) ...");
     let dummy_input = ndarray::Array4::<f32>::zeros((1, 3, 256, 256));
     let t_infer = std::time::Instant::now();
-    match pool.infer(ai::ModelKind::UpscaleRealEsrganAnime6B, &dummy_input) {
-        Ok((shape, out)) => {
+    match pool.infer(ai::ModelKind::UpscaleRealEsrganAnime6B, &dummy_input, true) {
+        Ok((shape, out, _timings)) => {
             let elapsed = t_infer.elapsed().as_millis();
             let expected_total = shape.iter().product::<i64>() as usize;
             println!(
@@ -2522,7 +2522,7 @@ fn run_trt_smoke_test() -> ! {
             println!("[smoke]   output value range: [{min:.4}, {max:.4}]");
         }
         Err(e) => {
-            eprintln!("[smoke] Infer failed: {e}");
+            eprintln!("[smoke] Infer failed: {}", e.0);
             exit_with_logs(1);
         }
     }

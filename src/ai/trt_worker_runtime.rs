@@ -79,7 +79,9 @@ pub fn run_infer_worker() -> ! {
     }
 
     // ハンドシェイク: 起動成功を親に通知
-    emit_resp(&WorkerResp::ok_simple(0));
+    let mut handshake = WorkerResp::ok_simple(0);
+    handshake.data_dir = Some(crate::data_dir::get());
+    emit_resp(&handshake);
     crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
 
     let mm = super::model_manager::ModelManager::new();

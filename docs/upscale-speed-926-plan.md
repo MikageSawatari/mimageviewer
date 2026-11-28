@@ -1,7 +1,8 @@
 # §1.926 AI アップスケールの GPU 処理と転送の高速化 — 内容確認と設計
 
 - 状態: **2026-11-28 利用者決定: 段 0 (縮小版) + 段 1 だけを進める。段 2〜4 と作者への問い合わせは行わない (§10)。**
-  製品コードは未変更、収録版未定。作者への問い合わせはしていない (§7 の下書きは未送信のまま記録として残す)。
+  段 0 (縮小版) の計装と比較用コードを実装、収録版未定。ビルド・テスト・実機計測は未確認。
+  作者への問い合わせはしていない (§7 の下書きは未送信のまま記録として残す)。
   速度の計測はサブ PC・サブ PC2 で行う (§9 の 12)。§1.925 (MangaJaNai モデル) は別セッションで設計中で、本書はモデルの追加を扱わない。
 - 正本の項目: [backlog-on-hold.md §1.926](backlog-on-hold.md)。関連する既存設計:
   [TensorRT worker](tensorrt-worker-design.md)・[TensorRT のライセンス](licensing-tensorrt.md)・
@@ -195,7 +196,8 @@ GPU の裏に隠せる見込みがある。session_run の中の転送と計算�
   本数を今と同じ上限 (チャネル 2 + blender 1 + 推論スレッド 1) に保つので、RAM の最大は計算で示す。
 
 「時間の説明がつかない区間が残る間は判断しない」(Name the Unaccounted Time) に従い、段 1 より先に入れる。
-perf が有効なときだけ時計を読む (無効時の追加費用ゼロ)。
+perf が無効なときは新しいメモリ確保・ログ・perf event を増やさない。
+2026-11-28 の実装指示に従い、タイルごとの時計読みとスタック上の計測値の収集は常時行ってよい。
 
 1. `upscale_begin` に `route` (trt / dml)、`prep_rgb_ms`・`alpha_ms`・`scale_detect` (hit / miss と ms) を足す。
 2. `upscale_tile` に `extract_ms`・`shm_write_ms`・`ipc_roundtrip_ms` (コマンド送信から応答受信)・
@@ -240,6 +242,55 @@ perf が有効なときだけ時計を読む (無効時の追加費用ゼロ)。
    透過画像の基準画像として使うには unpremultiply してから保存するよう直す。境界の帯は、実際のタイル配置
    (右端・下端のタイルは寄せて置かれる) と縮小の倍率から求める。
 10. テスト: 計装の有無で出力が同じこと、`unaccounted_ms` の式の単体テスト。
+
+#### 段 0 の実装記録 (2026-11-28、ビルド・テスト・実測は未確認)
+
+- `run_tiled_pipeline` を CPU だけで呼べる内側の関数として分離した。推論 closure は固定サイズの
+  NCHW 入力・crop 寸法・タイル番号・総数を受け、従来と同じ `TileOutput` と計測値を返す。
+  本番 closure が request の route lease を所有し、終了時に明示的に破棄する。
+  タイル配置・処理順・`sync_channel(2)`・blend の計算・キャンセルとフォールバックは維持する。
+  `upscale_926_tests.rs` に決定的な CPU 推論と段 1 より前の blend / finalize の直列参照を置いた。
+- `upscale_begin` の追加 field: `route` (`trt` / `dml`)、`prep_rgb_ms`、`alpha_ms`、
+  `scale_detect_ms`、`scale_detect_hit`。`upscale_end` の範囲は従来どおり累積確保前から blender 終了まで。
+- `upscale_tile` / `TileTiming` の field: `route` (`trt` / `dml` / `trt_fallback_dml`)、`ms`、
+  `extract_ms`、`infer_ms`、`model_load_ms`、`shm_write_ms`、`ipc_roundtrip_ms`、`shm_read_ms`、
+  `tensor_build_ms`、`session_run_ms`、`tensor_extract_ms`、`post_copy_ms`、`send_wait_ms`、`progress_ms`。
+  worker 内の参考値は `read_input_ms`、`worker_tensor_build_ms`、`worker_session_run_ms`、
+  `extract_and_write_ms`。取得できない worker 値は省く。`tensor_build_ms` / `session_run_ms` は TRT 成功時は
+  worker の値、DML と fallback 時はローカルの値。fallback 時も worker 値は別 field に残り、失敗した
+  Infer IPC と DML の区間を失わない。`infer_ms` と `ms` は内訳と重なる参考値で全体の式へ足さない。
+  `model_load_ms` は route 内の worker モデル準備 (初回 LoadModel、以後は既存の cache 確認) の区間。
+  これを Infer の `ipc_roundtrip_ms` と別に測り、初回準備・LoadModel 失敗時の時間も残す。
+- `upscale_finalize` / `UpscaleTimings` の field: `route`、`tiles`、`prep_ms`、`alpha_ms`、`alloc_ms`、
+  `blend_ms_sum`、`blend_wait_ms`、`finalize_ms`、`cleanup_ms`、`total_ms`、`unaccounted_ms`。
+  `route` は request 開始時の経路、各タイルの実経路は `TileTiming.route` に保持する。
+  `UpscaleTimings` は加えて begin の詳細・入力寸法・倍率・タイル寸法と全 `TileTiming` を保持する。
+  既存 `alpha_resample_ms` は `alpha_ms` と同値の互換 field。
+- 最終形の式 (すべて推論スレッドの重ならない区間、ms):
+
+  ```text
+  common_tile = extract + model_load + shm_write + ipc_roundtrip + shm_read
+                + post_copy + send_wait + progress
+  TRT_tile = common_tile
+  DML_tile = common_tile + tensor_build + session_run + tensor_extract
+  fallback_tile = common_tile + DML_tensor_build + DML_session_run + DML_tensor_extract
+  unaccounted = total - (prep + alpha + sum(tile) + blend_wait + finalize + cleanup)
+  ```
+
+  DML の shm / IPC / model_load は 0。`prep_ms` は route 取得・scale 検出・RGB 化・タイル準備・
+  累積バッファ確保を含み、alpha を除く。`alloc_ms` は prep の内側で、重ねて足さない。
+  worker の内訳は IPC の内側、`blend_ms_sum` と `TileTiming.blend_ms` は並行作業で、全体へ足さない。
+  `cleanup_ms` は累積バッファ・RGB・alpha・タイル列・推論 closure (route lease) の明示的な破棄。
+  `total_ms` の終点はその破棄後。戻す画像と計測値以外の作業用バッファは残さない。
+  符号付きの差は小さい純粋関数 `upscale_unaccounted_ms` で求める。bench は呼出し側の壁時計とその差も記録する。
+- 計測値は画素処理の入力へ戻さない。既存の計測用 Vec の 1 回の確保を使い、送信後の待ち・進捗時間と
+  並行する blend 時間の記入だけをスタック上の Mutex で保護する。画素処理・推論・送信・進捗 callback を
+  lock の中で実行しない。perf 用 JSON 構築は有効時だけ。モーダル化や新しい非同期状態は追加しない。
+- bench は `--data-dir` を logger より前に初期化し、TRT のモデルを測る前に handshake の実 data dir を照合する。
+  `--synthetic WxH[:alpha]`、`--target-max-dim`、各回の寸法と premultiplied RGBA 全体の SHA-256、
+  環境と各区間を JSON に記録する。キットと A/B/A/B の実行は
+  [隔離ベンチマーク手順](upscale-speed-926-bench.md) を参照。PNG の表現は変更しない。
+- 計測情報が取れないまれな失敗は値を省く。回復の仕組みは足さない。速度比較は未実施で、§2 の数値は変更していない。
 
 ### 段 1: 本体 CPU 側の直列部分を外す (c、推奨する最初の段)
 
