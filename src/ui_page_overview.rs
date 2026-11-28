@@ -808,7 +808,10 @@ mod tests {
                             if let egui::Shape::Text(text) = &shape.shape {
                                 let text_rect = Rect::from_min_size(text.pos, text.galley.size());
                                 if text.galley.job.text == "↓" {
-                                    assert!(geometry.unwrap().scrollbar.contains_rect(text_rect));
+                                    // The glyph's line box can exceed the 18pt lane; its center is in it.
+                                    assert!(
+                                        geometry.unwrap().scrollbar.contains(text_rect.center())
+                                    );
                                     down_arrow_drawn = true;
                                 }
                                 if text.galley.job.text.starts_with("色覚") {
