@@ -1193,3 +1193,18 @@ cargo nextest run -p mimageviewer --lib -E 'test(=previous_run_diagnostics::test
 ```powershell
 cargo nextest run -p mimageviewer --lib -E 'test(=app::material_demand_revision_tests::section1839_display_ensure_resolves_waiting_before_neighbor_prefetch) | test(=app::depth_view_tests::depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_material) | test(=app::final_ai_status_tests::final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable) | test(=app::final_ai_status_tests::mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note)'
 ```
+
+### 段B の検証とレビュー (設計担当の記録、2026-11-29)
+
+- テスト (共有 runner): 段 B の関連 filter 1,052 件 (`ece779cb3` の後に全件成功)、`mimageviewer-ipc` 70 件、remote の版の検査 2 件、
+  統合テストの `export_integration` 24 件、Web の node テスト 182 件が成功。本体 lib の全件 (`245328c15`) は 22,069 件中 22,068 件成功、
+  残る 1 件はテストの確認が強すぎた (表示中のページ自身の結果のキャッシュまで隣のページの読み込みとみなした) もので、
+  確認を隣のページに絞って直し、関連 89 件の成功を確認した。
+- 全件で見つかった退行 2 件 (既知の初期化失敗後の要求の出し直し、worker でのモデルの有無の確認に合わせたテスト) は `245328c15` で直した。
+  色のページの素材は 2 色にした (`ece779cb3`、単色は共通の近モノクロ判定で紙色と同じく通るため)。
+  worktree の vendor が古くて落ちた 8 件 (mIV Sound・PDFium・VST3 bridge・YuNet のライセンス・改行) は環境の問題で、vendor を揃えて成功。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P1 3 件: リモートの変数の上書き・Web の参照の誤り・
+  export のテストの型、P2 1 件: 兄弟 context のテストの組み方、P3 1 件: detached の記録)。すべて正しいと確認して直し、2 回目で ACCEPT
+  (`71cf73a78`)。全件の後の退行の修正も同じレビュー担当が確認して ACCEPT。worker でモデルの有無を確かめることで、通常のモデルが
+  無いときの失敗の表示が一呼吸遅れる点は「UI スレッドでパスを確かめない設計に沿った意図した変化」と判断された。
+- detached: `final_prepare.rs`・`prepared_edit.rs` の変更が構造的な変更であることに合意 (記録は detached-rework-plan.md §11、`f8190e178`・`f1e92765f`)。
