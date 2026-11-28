@@ -967,7 +967,7 @@ perf 無効時は有効判定のみで、新しい時計の読み取り、メタ
 製品コード・vendor の変更前に、§13.5 の `write_texture` の費用と、領域の再利用による変化を調べる。
 DX12 の高性能 adapter を要求し、実際の adapter 名・backend・driver / driver_info・device limits を記録する。
 ネットワーク・data dir・設定は使わない。乱数画像は固定 seed の xorshift32 で大きさごとに 1 回だけ、計測の外で作る。
-6000×4500 (108,000,000 byte) と 7680×5760 (176,947,200 byte) に、次の 8 方式を各 12 回適用し、最初の 2 回を集計から除く。
+6000×4500 (108,000,000 byte) と 7680×5760 (176,947,200 byte) に、次の 10 方式を各 12 回適用し、最初の 2 回を集計から除く。
 
 - `create_texture_only`: texture の作成だけ。mip 数・RGBA8 の形式・usage・view_formats は本体の renderer に合わせる。
 - `write_texture_full`: 毎回新しい texture の level 0 に、全体を 1 回の `queue.write_texture` で渡して submit。
@@ -978,6 +978,12 @@ DX12 の高性能 adapter を要求し、実際の adapter 名・backend・drive
   経路は staging → 再利用する GPU buffer → texture の 2 コピーとなる。再利用する GPU buffer は chunk と同じ大きさで、
   case の開始前に 1 本だけ確保する。各帯の texture へのコピーを、その buffer の次の上書きより前に積む。
   `bytes_per_row` は 256 byte に揃える。6000 幅の 24000 → 24064 byte の行の詰め直しと padding の 0 埋めも計測内。
+- `belt_direct_16_MiB` / `belt_direct_64_MiB`: `StagingBelt::new_with_buffer_usages` の
+  `MAP_WRITE | COPY_SRC` の chunk を使い回す。`allocate` が返す slice の mapped view へ複写し、
+  view を解放してから、その chunk と slice の offset を指定して `copy_buffer_to_texture` を積む。
+  中継の GPU buffer は確保しない。allocation の alignment は `COPY_BUFFER_ALIGNMENT` (4 byte) と
+  行の 256 byte の両方を満たす 256 byte (両定数の大きい方)。帯・行の詰め直し・padding・計時・
+  `finish` / submit・計測外の recall / 完了待ち・chunk の再利用判定は中継方式と共通にする。
 - `cpu_copy_reused_pages`: 全ページへ事前に書き込んだ CPU 領域への `copy_from_slice` だけ。
 - `cpu_copy_fresh_vec`: 毎回、新しい Vec の確保と初期化の複写 (余分な 0 埋めはしない)。allocator / OS がページを
   再利用する可能性はあるので、「毎回新しい物理ページを割り当てる」試験とは区別する。
@@ -993,6 +999,8 @@ texture・Vec の破棄と計測用メタデータの構築も計測外。CPU �
 コンソールは CPU 全体・GPU 待ちの中央値/最小/最大と、作成・転送・submit の中央値を表で出す。
 `--out` 指定時だけ、そのパスへ JSON を書く (親フォルダがなければ作る)。JSON は条件・adapter・各 case の layout / 帯、
 全 12 回の値と warmup 印、集計区間の中央値/最小/最大を含む。
+各 case の `belt_path` は `via_buffer` / `direct` (belt 以外は null)。直接方式の
+`reusable_gpu_buffer_bytes` は null とし、中継方式の追加 buffer と区別する。条件には直接方式の経路と alignment も記録する。
 belt の各回の前・submit 後・回収後には、公開 Debug が示す active / closed / free chunk 数と元の文字列を計測外で記録する。
 `peak_belt_chunks`、初回の後の増加数 `new_belt_chunks_after_first`、全 chunk が回収されて増加がないことを示す
 `belt_reuse_verified` を出す。公開の counter API はないため Debug の形式から数を取り出すが、取れなければ 1 行のログと

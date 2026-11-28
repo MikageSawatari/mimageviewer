@@ -11,6 +11,26 @@ const WARMUP: usize = 2;
 const MIB: u64 = 1024 * 1024;
 const RANDOM_SEED: u32 = 0x9260_1355;
 const SIZES: [(u32, u32); 2] = [(6000, 4500), (7680, 5760)];
+// Both wgpu alignments are powers of two, so their maximum satisfies both.
+const DIRECT_BELT_ALIGNMENT: u64 =
+    if wgpu::COPY_BUFFER_ALIGNMENT > wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64 {
+        wgpu::COPY_BUFFER_ALIGNMENT
+    } else {
+        wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64
+    };
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BeltPath {
+    ViaBuffer,
+    Direct,
+}
+
+#[derive(Clone, Copy)]
+struct BeltConfig {
+    path: BeltPath,
+    chunk_bytes: u64,
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -148,16 +168,19 @@ fn source_band(source: &[u8], layout: Layout, band: Band) -> &[u8] {
     &source[begin..begin + band.rows as usize * layout.row_bytes as usize]
 }
 
-fn copy_padded(destination: &mut [u8], source: &[u8], layout: Layout) {
+fn copy_padded(destination: &mut wgpu::BufferViewMut, source: &[u8], layout: Layout) {
     if layout.row_bytes == layout.padded_row_bytes {
         destination.copy_from_slice(source);
     } else {
-        for (dst, src) in destination
-            .chunks_exact_mut(layout.padded_row_bytes as usize)
-            .zip(source.chunks_exact(layout.row_bytes as usize))
-        {
-            dst[..src.len()].copy_from_slice(src);
-            dst[src.len()..].fill(0);
+        // wgpu 30 mapped writes are write-only; BufferViewMut has no DerefMut.
+        for (row, src) in source.chunks_exact(layout.row_bytes as usize).enumerate() {
+            let begin = row * layout.padded_row_bytes as usize;
+            destination
+                .slice(begin..begin + src.len())
+                .copy_from_slice(src);
+            destination
+                .slice(begin + src.len()..begin + layout.padded_row_bytes as usize)
+                .fill(0);
         }
     }
 }
@@ -279,6 +302,7 @@ struct Case {
     layout: Layout,
     bands: Vec<Band>,
     chunk_bytes: Option<u64>,
+    belt_path: Option<BeltPath>,
     reusable_gpu_buffer_bytes: Option<u64>,
     summary: Summary,
     samples: Vec<Sample>,
@@ -288,7 +312,7 @@ fn finish_case(
     method: &'static str,
     layout: Layout,
     bands: Vec<Band>,
-    chunk_bytes: Option<u64>,
+    belt_config: Option<BeltConfig>,
     samples: Vec<Sample>,
 ) -> Case {
     let measured = || samples.iter().filter(|sample| !sample.warmup);
@@ -303,7 +327,7 @@ fn finish_case(
         new_belt_chunks_after_first: None,
         belt_reuse_verified: None,
     };
-    if chunk_bytes.is_some() {
+    if belt_config.is_some() {
         let counts: Option<Vec<_>> = samples
             .iter()
             .map(|s| {
@@ -338,8 +362,11 @@ fn finish_case(
         method,
         layout,
         bands,
-        chunk_bytes,
-        reusable_gpu_buffer_bytes: chunk_bytes,
+        chunk_bytes: belt_config.map(|config| config.chunk_bytes),
+        belt_path: belt_config.map(|config| config.path),
+        reusable_gpu_buffer_bytes: belt_config
+            .filter(|config| config.path == BeltPath::ViaBuffer)
+            .map(|config| config.chunk_bytes),
         summary,
         samples,
     }
@@ -362,23 +389,32 @@ fn gpu_case(
     source: &[u8],
     method: &'static str,
     band_count: u32,
-    chunk_bytes: Option<u64>,
+    belt_config: Option<BeltConfig>,
 ) -> SpikeResult<Case> {
-    let bands = if let Some(chunk) = chunk_bytes {
-        belt_bands(layout, chunk)
+    let bands = if let Some(config) = belt_config {
+        belt_bands(layout, config.chunk_bytes)
     } else {
         counted_bands(layout.height, band_count)
     };
-    // The belt and its destination buffer survive all 12 iterations of this case.
-    let mut belt = chunk_bytes.map(|chunk| StagingBelt::new(device.clone(), chunk));
-    let buffer = chunk_bytes.map(|size| {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("texture_upload_spike reusable copy destination"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        })
+    // The belt and, for the relay path only, its destination buffer survive all iterations.
+    let mut belt = belt_config.map(|config| match config.path {
+        BeltPath::ViaBuffer => StagingBelt::new(device.clone(), config.chunk_bytes),
+        BeltPath::Direct => StagingBelt::new_with_buffer_usages(
+            device.clone(),
+            config.chunk_bytes,
+            wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        ),
     });
+    let buffer = belt_config
+        .filter(|config| config.path == BeltPath::ViaBuffer)
+        .map(|config| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("texture_upload_spike reusable copy destination"),
+                size: config.chunk_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        });
     poll_wait(device)?;
     let mut samples = Vec::with_capacity(ITERATIONS);
     for iteration in 0..ITERATIONS {
@@ -398,29 +434,51 @@ fn gpu_case(
                 });
                 for &band in &bands {
                     let bytes = u64::from(layout.padded_row_bytes) * u64::from(band.rows);
-                    {
-                        let mut view = belt.write_buffer(
-                            &mut encoder,
-                            buffer.as_ref().unwrap(),
-                            0,
-                            wgpu::BufferSize::new(bytes).unwrap(),
-                        );
-                        copy_padded(&mut view, source_band(source, layout, band), layout);
-                    }
-                    // write_buffer encodes staging -> reusable buffer; consume
-                    // each band before the next band overwrites that buffer.
-                    encoder.copy_buffer_to_texture(
-                        wgpu::TexelCopyBufferInfo {
-                            buffer: buffer.as_ref().unwrap(),
-                            layout: wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(layout.padded_row_bytes),
-                                rows_per_image: Some(band.rows),
+                    if let Some(buffer) = &buffer {
+                        {
+                            let mut view = belt.write_buffer(
+                                &mut encoder,
+                                buffer,
+                                0,
+                                wgpu::BufferSize::new(bytes).unwrap(),
+                            );
+                            copy_padded(&mut view, source_band(source, layout, band), layout);
+                        }
+                        // Consume each relay band before the next overwrites this buffer.
+                        encoder.copy_buffer_to_texture(
+                            wgpu::TexelCopyBufferInfo {
+                                buffer,
+                                layout: wgpu::TexelCopyBufferLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(layout.padded_row_bytes),
+                                    rows_per_image: Some(band.rows),
+                                },
                             },
-                        },
-                        target(&texture, band.y),
-                        layout.extent(band.rows),
-                    );
+                            target(&texture, band.y),
+                            layout.extent(band.rows),
+                        );
+                    } else {
+                        let slice = belt.allocate(
+                            wgpu::BufferSize::new(bytes).unwrap(),
+                            wgpu::BufferSize::new(DIRECT_BELT_ALIGNMENT).unwrap(),
+                        );
+                        {
+                            let mut view = slice.get_mapped_range_mut()?;
+                            copy_padded(&mut view, source_band(source, layout, band), layout);
+                        } // Release the mapped view before belt.finish().
+                        encoder.copy_buffer_to_texture(
+                            wgpu::TexelCopyBufferInfo {
+                                buffer: slice.buffer(),
+                                layout: wgpu::TexelCopyBufferLayout {
+                                    offset: slice.offset(),
+                                    bytes_per_row: Some(layout.padded_row_bytes),
+                                    rows_per_image: Some(band.rows),
+                                },
+                            },
+                            target(&texture, band.y),
+                            layout.extent(band.rows),
+                        );
+                    }
                 }
                 belt.finish();
                 Some(encoder.finish())
@@ -465,7 +523,7 @@ fn gpu_case(
         drop(texture);
         samples.push(sample);
     }
-    Ok(finish_case(method, layout, bands, chunk_bytes, samples))
+    Ok(finish_case(method, layout, bands, belt_config, samples))
 }
 
 fn cpu_case(layout: Layout, source: &[u8], reuse: bool) -> Case {
@@ -541,14 +599,15 @@ fn print_case(case: &Case) {
 
 fn run() -> SpikeResult<()> {
     let out = output_path()?;
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
-        ..Default::default()
-    });
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::DX12;
+    let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
         compatible_surface: None,
+        // Standalone measurement does not expose adapter limits to untrusted content.
+        apply_limit_buckets: false,
     }))?;
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -571,6 +630,9 @@ fn run() -> SpikeResult<()> {
         "Belt write_buffer includes staging -> reusable GPU buffer -> texture; recall is outside CPU timing."
     );
     println!(
+        "Belt direct uses allocate (MAP_WRITE|COPY_SRC) -> texture; allocation alignment={DIRECT_BELT_ALIGNMENT}."
+    );
+    println!(
         "size      method                       cpu_med   cpu_min   cpu_max create_med xfer_med submit_med wait_med  wait_min  wait_max (ms)"
     );
     let mut cases = Vec::new();
@@ -591,8 +653,38 @@ fn run() -> SpikeResult<()> {
             ("write_texture_full", 1, None),
             ("write_texture_4_bands", 4, None),
             ("write_texture_16_bands", 16, None),
-            ("belt_16_MiB", 1, Some(16 * MIB)),
-            ("belt_64_MiB", 1, Some(64 * MIB)),
+            (
+                "belt_16_MiB",
+                1,
+                Some(BeltConfig {
+                    path: BeltPath::ViaBuffer,
+                    chunk_bytes: 16 * MIB,
+                }),
+            ),
+            (
+                "belt_64_MiB",
+                1,
+                Some(BeltConfig {
+                    path: BeltPath::ViaBuffer,
+                    chunk_bytes: 64 * MIB,
+                }),
+            ),
+            (
+                "belt_direct_16_MiB",
+                1,
+                Some(BeltConfig {
+                    path: BeltPath::Direct,
+                    chunk_bytes: 16 * MIB,
+                }),
+            ),
+            (
+                "belt_direct_64_MiB",
+                1,
+                Some(BeltConfig {
+                    path: BeltPath::Direct,
+                    chunk_bytes: 64 * MIB,
+                }),
+            ),
         ] {
             let case = gpu_case(&device, &queue, layout, &rgba, method, bands, chunk)?;
             print_case(&case);
@@ -618,6 +710,8 @@ fn run() -> SpikeResult<()> {
             "view_formats": ["Rgba8Unorm"], "mip_generation": false,
             "cpu_interval": "create_texture + transfer/encode/finish + queue.submit; excludes poll, recall, diagnostics, destruction",
             "belt_path": "StagingBelt::write_buffer -> reusable COPY_DST|COPY_SRC buffer -> copy_buffer_to_texture",
+            "belt_direct_path": "StagingBelt::new_with_buffer_usages(MAP_WRITE|COPY_SRC) + allocate -> copy_buffer_to_texture",
+            "belt_direct_allocation_alignment": DIRECT_BELT_ALIGNMENT,
             "belt_repack": "256-byte rows; row copies and zero padding included in transfer_ms",
             "belt_chunk_counts_source": "StagingBelt Debug; original snapshots retained",
             "poll_wait_interval": "Device::poll(wait_indefinitely); includes remapping callbacks for belt",
