@@ -197,6 +197,30 @@ impl NativeStartupTimeline {
         }
     }
 
+    // Check a long-running stage without changing it or controlling its wait.
+    // The publish wait calls this on its existing 10ms receive timeouts.
+    pub(super) fn checkpoint(&mut self) {
+        if self.pending.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(measurement) = self.checkpoint_at(now) {
+            measurement.emit(StartupResult::Timeout, now, None);
+        }
+    }
+
+    // Return the single completed report so deadline accounting can be tested
+    // with a supplied clock, without emitting logger/perf output from tests.
+    fn checkpoint_at(&mut self, now: Instant) -> Option<Measurement> {
+        let measurement = self.pending.as_ref()?;
+        if now.saturating_duration_since(measurement.started) < Duration::from_secs(5) {
+            return None;
+        }
+        let mut measurement = self.pending.take()?;
+        measurement.settle(now);
+        Some(measurement)
+    }
+
     pub(super) fn mark(&mut self, milestone: StartupMilestone) {
         if let Some(measurement) = self.pending.as_mut()
             && measurement.milestones[milestone as usize].is_none()
@@ -275,6 +299,49 @@ impl Drop for NativeStartupTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_preserves_publish_stage_and_reports_timeout_once_at_five_seconds() {
+        let started = Instant::now();
+        let mut timeline = NativeStartupTimeline::new(started, true);
+        let measurement = timeline.pending.as_mut().unwrap();
+        measurement.settle(started + Duration::from_secs(1));
+        measurement.stage = StartupStage::WindowPublished;
+
+        assert!(
+            timeline
+                .checkpoint_at(started + Duration::from_millis(4999))
+                .is_none()
+        );
+        let measurement = timeline.pending.as_ref().unwrap();
+        assert_eq!(measurement.stage.label(), "wait_window_published");
+        assert_eq!(measurement.stage_started, started + Duration::from_secs(1));
+
+        let report = timeline
+            .checkpoint_at(started + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(report.stage.label(), "wait_window_published");
+        assert_eq!(
+            report.durations[StartupStage::WindowPublished as usize],
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            report.durations.iter().copied().sum::<Duration>(),
+            Duration::from_secs(5)
+        );
+        assert!(timeline.pending.is_none());
+        assert!(
+            timeline
+                .checkpoint_at(started + Duration::from_secs(6))
+                .is_none()
+        );
+        timeline.checkpoint();
+        assert!(
+            NativeStartupTimeline::new(started, false)
+                .checkpoint_at(started + Duration::from_secs(5))
+                .is_none()
+        );
+    }
 
     #[test]
     fn stages_partition_startup_and_repeated_waits_accumulate() {

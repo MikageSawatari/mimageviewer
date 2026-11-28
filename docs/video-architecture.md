@@ -3534,8 +3534,11 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
 `cat="native_presenter", kind="startup_timeline"` を各1回出す。音声のみの shell は対象外。
 `result` は型から得る `first_present` / `timeout` / `stopped`。5秒以上提示できなければ
 次の計測 checkpoint で `timeout`、それ以前の終了・エラーでは `stopped` を出す。
-同期呼び出しの中で停止している間に別 thread から出力する仕組みは足さず、その呼び出しが
-戻った最初の checkpoint で、停止していた段を `reason` に残す。5秒超の成功も `timeout`
+窓公開待ちは既存の10ms receive Timeout の枝でも、段を変えない期限確認 checkpoint を呼ぶ。
+Published が返らなくても5秒到達後の Timeout の枝で `reason=wait_window_published` の
+ログ / perf を1回出す。待ち・取消・エラー・公開完了の制御フローは変えない。
+placement 切り替え側の公開待ちには timeline を渡さない。他の同期呼び出しは戻った最初の
+checkpoint で、停止していた段を `reason` に残す。別 thread による監視は追加しない。5秒超の成功も `timeout`
 として1回だけ出す。出力後は計測状態を破棄し、新しい時刻取得・集計・出力を行わない。
 
 | 項目 / 段 (`stage_ms` 内、ms) | 計るもの |
@@ -3573,6 +3576,9 @@ hidden drain は最初の取り出し時点を受信として記録する。
 窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
 突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop の挙動は変更しない。
 コンパイル・テスト・独立レビュー・実機確認は未実施。
+
+窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
+一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 

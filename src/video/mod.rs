@@ -5289,6 +5289,7 @@ fn wait_for_native_window_published(
     request: u64,
     epoch: u64,
     cancel: &AtomicBool,
+    mut startup_timeline: Option<&mut native_startup_timeline::NativeStartupTimeline>,
 ) -> Result<(), String> {
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -5305,7 +5306,12 @@ fn wait_for_native_window_published(
             Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
                 return Err("native window pump shut down during publish".to_string());
             }
-            Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Ok(_) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                if let Some(timeline) = startup_timeline.as_deref_mut() {
+                    timeline.checkpoint();
+                }
+            }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 return Err("native window pump disconnected during publish".to_string());
             }
@@ -5627,7 +5633,13 @@ fn run_native_video_output(
     startup_timeline.enter(StartupStage::PumpCommit);
     window_pump.target_commit(cur_window_request, cur_generation, None)?;
     startup_timeline.enter(StartupStage::WindowPublished);
-    wait_for_native_window_published(&window_pump, cur_window_request, cur_generation, &cancel)?;
+    wait_for_native_window_published(
+        &window_pump,
+        cur_window_request,
+        cur_generation,
+        &cancel,
+        Some(&mut startup_timeline),
+    )?;
     startup_timeline.enter(StartupStage::PumpRetire);
     window_pump.target_retire(cur_window_request, cur_generation, None)?;
     // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
@@ -6847,6 +6859,7 @@ fn run_native_video_output(
                         host_request,
                         candidate_epoch,
                         &cancel,
+                        None,
                     )?;
                     let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
                     let publish_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
