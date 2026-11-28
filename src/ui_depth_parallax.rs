@@ -309,6 +309,7 @@ pub fn draw_depth_parallax_panel_with_export(
         scroll,
         (slideshow_progress_painter, slideshow_progress_shape, slideshow_progress_rect),
     ) = output.inner.inner;
+    crate::cvd_sim::exclude_indicator_right_panel(ctx, output.response.rect);
     DepthPanelResponse {
         changed,
         focus_adjusting,

@@ -7213,6 +7213,7 @@ fn draw_fs_overflow_panel_surface(
     panel_rect: egui::Rect,
     view: &FsOverflowPanelView,
 ) -> Option<FsOverflowPanelAction> {
+    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), panel_rect);
     ui.painter().rect_filled(
         panel_rect,
         8.0,
@@ -53810,6 +53811,7 @@ impl App {
             image_rect.bottom() - 10.0 - pill_size.y * 0.5,
         );
         let pill_rect = egui::Rect::from_center_size(pill_center, pill_size);
+        crate::cvd_sim::add_indicator_obstacle(ctx, pill_rect.expand(0.5));
         ui.painter().rect_filled(
             pill_rect,
             egui::CornerRadius::same(6),
@@ -53973,6 +53975,7 @@ impl App {
         );
 
         // 半透明背景
+        crate::cvd_sim::add_indicator_obstacle(ctx, banner_rect.expand(6.0));
         ui.painter().rect_filled(
             banner_rect.expand(6.0),
             egui::CornerRadius::same(8),

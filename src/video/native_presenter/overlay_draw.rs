@@ -52,6 +52,7 @@ pub(super) fn draw_native_perf_overlay(
             let panel_rect =
                 egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(width, 158.0));
             ui.set_min_size(panel_rect.size());
+            crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
             let painter = ui.painter().clone();
             painter.rect_filled(
                 panel_rect,
@@ -660,6 +661,17 @@ pub(super) fn draw_native_video_left_panel(
     close_clicked
 }
 
+fn register_native_combo_indicator_obstacle(combo: &egui::InnerResponse<Option<()>>) {
+    if combo.inner.is_some() {
+        // The vendored ComboBox stores its completed popup Area at button_id.with("popup").
+        // Read it only when show_ui drew that popup in this pass, never from old memory.
+        let ctx = &combo.response.ctx;
+        if let Some(rect) = ctx.memory(|memory| memory.area_rect(combo.response.id.with("popup"))) {
+            crate::cvd_sim::add_indicator_obstacle(ctx, rect);
+        }
+    }
+}
+
 fn draw_native_video_adjustment_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -822,16 +834,16 @@ fn draw_native_video_adjustment_body(
                 NativeVideoAdjustmentTab::Filter => {
                     let filter_label = ui.label(egui::RichText::new("動画の拡大方法").strong());
                     let previous_filter = *scale_filter;
-                    egui::ComboBox::from_id_salt("native_video_scale_filter")
+                    let combo = egui::ComboBox::from_id_salt("native_video_scale_filter")
                         .selected_text(scale_filter.label())
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for filter in crate::settings::VideoScaleFilter::ALL {
                                 ui.selectable_value(scale_filter, filter, filter.label());
                             }
-                        })
-                        .response
-                        .labelled_by(filter_label.id);
+                        });
+                    register_native_combo_indicator_obstacle(&combo);
+                    let _ = combo.response.labelled_by(filter_label.id);
                     if *scale_filter != previous_filter {
                         commands.push(NativeOverlayCommand::RequestVideoScaleSettings {
                             filter: *scale_filter,
@@ -843,16 +855,16 @@ fn draw_native_video_adjustment_body(
                         ui.add_space(6.0);
                         let budget_label = ui.label(egui::RichText::new("品質の余裕").strong());
                         let previous_budget = *anime4k_budget;
-                        egui::ComboBox::from_id_salt("native_video_anime4k_budget")
+                        let combo = egui::ComboBox::from_id_salt("native_video_anime4k_budget")
                             .selected_text(anime4k_budget.label())
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
                                 for budget in crate::video::anime4k_policy::VideoAnime4kBudgetPreset::ALL {
                                     ui.selectable_value(anime4k_budget, budget, budget.label());
                                 }
-                            })
-                            .response
-                            .labelled_by(budget_label.id);
+                            });
+                        register_native_combo_indicator_obstacle(&combo);
+                        let _ = combo.response.labelled_by(budget_label.id);
                         if *anime4k_budget != previous_budget {
                             commands.push(NativeOverlayCommand::SetVideoAnime4kBudget {
                                 budget: *anime4k_budget,
@@ -963,7 +975,7 @@ fn draw_native_video_adjustment_body(
                             }
                         });
                     let before = adjustments.creative_lut.id;
-                    egui::ComboBox::from_id_salt("native_video_creative_lut")
+                    let combo = egui::ComboBox::from_id_salt("native_video_creative_lut")
                         .selected_text(selected_name)
                         .width(ui.available_width())
                         .height(420.0)
@@ -982,9 +994,9 @@ fn draw_native_video_adjustment_body(
                                 )
                                 .on_hover_text(&entry.path);
                             }
-                        })
-                        .response
-                        .labelled_by(lut_label.id);
+                        });
+                    register_native_combo_indicator_obstacle(&combo);
+                    let _ = combo.response.labelled_by(lut_label.id);
                     if adjustments.creative_lut.id != before {
                         changed = true;
                         persist = true;
@@ -1768,47 +1780,52 @@ fn paint_native_video_touch_side_label(
     title: &str,
     detail: &str,
 ) {
-    painter.text(
+    let title_rect = painter.text(
         center - egui::vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
         title,
         egui::FontId::proportional(19.0),
         egui::Color32::WHITE,
     );
-    painter.text(
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), title_rect);
+    let detail_rect = painter.text(
         center + egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         detail,
         egui::FontId::proportional(14.0),
         egui::Color32::from_gray(224),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), detail_rect);
 }
 
 fn paint_native_video_touch_center_label(painter: &egui::Painter, center_rect: egui::Rect) {
-    painter.text(
+    let title_rect = painter.text(
         center_rect.center() - egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         "中央をタップ",
         egui::FontId::proportional(18.0),
         egui::Color32::WHITE,
     );
-    painter.text(
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), title_rect);
+    let detail_rect = painter.text(
         center_rect.center() + egui::vec2(0.0, 14.0),
         egui::Align2::CENTER_CENTER,
         "HUD を表示 / 非表示",
         egui::FontId::proportional(14.0),
         egui::Color32::from_gray(224),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), detail_rect);
 }
 
 fn paint_native_video_touch_scaling_hint(painter: &egui::Painter, full_rect: egui::Rect) {
-    painter.text(
+    let hint_rect = painter.text(
         full_rect.center_bottom() - egui::vec2(0.0, 16.0),
         egui::Align2::CENTER_BOTTOM,
         "UI が小さい場合はメニューの「スケーリング」から変更できます",
         egui::FontId::proportional(12.0),
         egui::Color32::from_gray(198),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), hint_rect);
 }
 
 pub(super) fn draw_native_video_touch_first_run_help(
@@ -2914,6 +2931,7 @@ pub(super) fn draw_native_panel_callout(
     .show(ctx, |ui| {
         ui.set_min_size(bar.size());
         let rect = egui::Rect::from_min_size(ui.min_rect().min, bar.size());
+        crate::cvd_sim::add_indicator_obstacle(ctx, rect);
         let response = ui.interact(
             rect,
             egui::Id::unique(if left {
@@ -2973,6 +2991,7 @@ pub(super) fn draw_native_touch_panel_handle(
     .show(ctx, |ui| {
         ui.set_min_size(rect.size());
         let local_rect = egui::Rect::from_min_size(ui.min_rect().min, rect.size());
+        crate::cvd_sim::add_indicator_obstacle(ctx, local_rect);
         let response = ui.interact(
             local_rect,
             egui::Id::unique(if left {
@@ -3431,6 +3450,9 @@ pub(super) fn draw_native_checkmark(ctx: &egui::Context, overlay_width_points: f
         .show(ctx, |ui| {
             let radius = 18.0;
             let rect = native_checkmark_rect(overlay_width_points, top);
+            // The Area starts at the origin; reserve the painted mark, not its
+            // large allocation extending from the origin to the mark.
+            crate::cvd_sim::add_indicator_obstacle(ctx, rect);
             let center = rect.center();
             ui.allocate_rect(rect, egui::Sense::hover());
             let painter = ui.painter();
@@ -3510,7 +3532,7 @@ pub(super) fn draw_native_center_status(
         title,
         body.is_some(),
     );
-    egui::Area::new(egui::Id::unique("native_video_center_status"))
+    let area = egui::Area::new(egui::Id::unique("native_video_center_status"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .interactable(false)
@@ -3559,6 +3581,7 @@ pub(super) fn draw_native_center_status(
                 );
             }
         });
+    crate::cvd_sim::add_indicator_obstacle(ctx, area.response.rect);
 }
 
 pub(super) fn draw_native_toast(
@@ -4377,6 +4400,9 @@ pub(super) fn draw_native_normalize_progress(
         .movable(false)
         .show(ctx, |ui| {
             ui.set_min_size(panel_rect.size());
+            // The shields and full-screen dim are background. Only the visible
+            // progress panel competes with the passive indicator for space.
+            crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
             let painter = ui.painter().clone();
             painter.rect_filled(
                 full_rect,
@@ -6076,14 +6102,16 @@ fn draw_native_tag_panel(
                     format!("クリックで `{with_hash}` を付与")
                 });
                 let clicked = resp.clicked();
-                resp.context_menu(|ui| {
+                if let Some(menu) = resp.context_menu(|ui| {
                     if ui.button("このタグで探す").clicked() {
                         commands.push(NativeOverlayCommand::OpenTagViewForTag {
                             name: def.name.clone(),
                         });
                         ui.close();
                     }
-                });
+                }) {
+                    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), menu.response.rect);
+                }
                 if clicked {
                     commands.push(NativeOverlayCommand::ToggleTag {
                         name: def.name.clone(),

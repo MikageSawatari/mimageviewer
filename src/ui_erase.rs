@@ -3079,6 +3079,7 @@ impl App {
                             },
                         ); // allocate_ui_with_layout
                     }); // Frame::popup .show
+                crate::cvd_sim::exclude_indicator_left_panel(ctx, frame_response.response.rect);
                 self.erase_panel_last_rect = Some(frame_response.response.rect);
             }); // Area::show
 

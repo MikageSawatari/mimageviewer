@@ -15890,7 +15890,7 @@ impl App {
         let mut effect_requests = LocalEffectPanelRequests::default();
         let mut bitmap_mask_op = None;
 
-        egui::Area::new(egui::Id::unique("local_adjust_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_panel"))
             .fixed_pos(panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
@@ -16077,8 +16077,9 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
-        egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
             .fixed_pos(tool_panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
@@ -16195,6 +16196,7 @@ impl App {
                             });
                     });
             });
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, cvd_panel.response.rect);
 
         self.draw_local_adjust_add_layer_dialog(ctx, image_dims, &mut add_layer_mask);
         self.draw_local_adjust_change_mask_dialog(

@@ -911,6 +911,83 @@ pill+非固定 seek+pin と右情報 panel の場合を分け、可視条件を�
 範囲外の整形差分は無い。指示により cargo build/test/check/clippy、検証バイナリの作成、製品起動、git commit/branch 操作は実施していない。
 追加テストは未実行で、型検査・native の局所 closure の借用・snapshot 比較を含む検証は設計担当へ引き継ぐ。
 
+#### 描画 owner の登録漏れへの追補 (2026-11-29)
+
+以下は実装担当の内部確認。今回の修正前について、設計担当から `478a6c247` の
+cargo check 成功、関連602/602・egui-ime 32/32・egui-winit 85/85・UI snapshot 278/278成功、
+`fullscreen_cvd_indicator_corner_dark.png` の生成・目視済みとの報告を受けた。
+前回追加した viewport/pass のテストの map 構築は、設計担当が `.into_iter().collect()` に修正した。
+これらは今回の追補前の証拠であり、以下の変更後のテスト成功や型検査の証拠にはしない。
+
+ページ一覧では共通描画から scrollbar の実領域を除いた配置を渡しておらず、右余白10ptの表示が
+右端18ptの下スクロールボタンと重なり得た。画像分析と通常補正を通らない編集用パネルも、
+実描画矩形の登録が抜けていた。native の再生区間バナーは下バー直上に置かれるが、障害物に入っていなかった。
+640pt幅・左 jump panel・長い章/ブックマーク名の組合せで、同じ高さへ退避した隅表示と重なり得る。
+各修正は表示の可否条件を増やさず、実際に描く owner が持つ矩形から配置を登録する。
+
+全画面のモード別の棚卸し:
+
+| 描画する画面・部品 | 登録と判断 |
+| --- | --- |
+| ページ一覧 (active / readonly / passive) | 共通の `draw_dark_page_overview` から、実際の `layout.viewport()` と clip rect の交差を free として公開。右18ptの scrollbar・上下矢印と上の操作列は free の外。入口ごとの述語は追加しない |
+| 通常 metadata / adjustment | 前回の登録で右・左の実 panel 幅を除外済み。各タブは同じ外枠に収まるので個々の control の追加登録は不要 |
+| 画像分析 | `draw_analysis_panel` が実際に塗る右 panel rect を free から除外 |
+| 表示トリム / 書き出しcrop / 分割投稿 | それぞれの描画 owner の `Area::show` が返す実矩形で左幅を除外 |
+| ローカル調整 | layer 一覧の左 Area と tool の右 Area の実矩形で、free の左右を除外 |
+| 消しゴム / 隠蔽加工 | 消しゴムは既存 Frame の返却実矩形、隠蔽加工は Area の返却実矩形で左幅を除外 |
+| テキスト・注釈編集 | 一覧の左 Area と詳細の右 Area の返却実矩形で、free の左右を除外 |
+| 3D写真 | `draw_depth_parallax_panel_with_export` が返す実 Area rect で右幅を除外。mode 判定を App 側に重ねない |
+| その他の操作 (overflow) | 静止画・音楽が共用する surface の実 panel rect を障害物に追加。低い画面で退避先に重なる場合も同じ関数で扱う |
+| 360度パノラマ | 下中央の高画質状態 pill (切替ボタン・編集の注意を含む) と、上中央の確認 banner の描画矩形を障害物に追加。banner も低い画面では退避先と交差し得る |
+| 平面ビュー / 比較 / 連結読み / 見開き | 画像の変換・比較線・ページ枠は観察対象の canvas 内容なので、その全面を障害物にはしない。操作用の既存 panel・navigator・比較pinは各描画 owner の登録を使う |
+| 音楽 / navigator / AI状態 / 読み込み | 前回の左右 panel 幅除外、下 HUD・各 navigator・状態表示の実矩形登録で包含。canvas の波形・画像自体への追加登録は不要 |
+| 上バー・右上toast | 元の指示書の上側 chrome 除外方針を維持。左右 panel や下側の操作用枠には転用しない |
+
+一般の移動可能な dialog は、モード専用の固定左右 panel と区別する。この表の「登録不要」は
+任意の dialog が隅表示と重ならないという保証を意味しない。detached の述語・viewport の振り分けは変更しない。
+
+native の Area / painter の棚卸し:
+
+| 部品 | 登録と判断 |
+| --- | --- |
+| 再生区間 banner | `native_video_now_playing_banner` の `Area::show` が返す実矩形を障害物に追加。長い章名/ブックマーク名で大きさが変わっても、その pass の値を使う |
+| perf / 中央状態表示 / チェックマーク | perf が実際に塗る panel rect、状態表示 Area の実矩形、チェックマークの実描画 rect を追加。チェックマークは原点から広がる Area の allocation 全体を障害物にはしない |
+| 左右 callout / touch handle | 各 owner が実描画する rect を追加。表示する条件は owner の既存分岐だけが持つ |
+| normalize の進捗 | 中央の進捗 panel の実描画 rect を追加。全面の減光や入力 shield は背景/入力遮断用なので登録しない |
+| 初回 touch help | 左右・中央の案内と下端スケーリング案内の `Painter::text` が返す実文字矩形を追加。全面の減光や領域の背景塗りは登録しない |
+| 左補正 panel の ComboBox / タグの右クリック menu | 拡大方法・Anime4K品質・Creative LUT の popup は panel の外へ広がり得るので、今回実際に開いて描いた popup Area の完了後の実矩形を追加。タグ menu も返る実 response rect を追加。閉じた popup の古い矩形は使わない |
+| 既存の上下 HUD / strip / 左右 panel / toast / hover preview / VST3 / popup・dialog / ring | 前回の draw facts・返却実矩形で包含。下 HUD 内の dB・Lock・操作ボタン・目盛りなどを重ねて個別登録する必要は無い |
+| タイル/移動中previewの画像、通常背景、減光、shield | canvas/背景または入力遮断用であり、全面を障害物にすると隅表示が常に消えるため登録しない。タイルは前回の header 専用 free を維持 |
+| scan_file_navigation / 汎用hover tooltip | scan の前後移動2ボタンは登録済み下 HUD 内の同じ部品なので追加不要。共通 HoverTipExt / egui 所有の汎用tooltipは、今回のnative固有Area・painterの変更対象へは広げない |
+
+native は `run_ui` の最初に今回の配置を初期化し、実描画 owner が加えた障害物と、既存の draw facts
+から得る矩形を末尾で合流する。過去 pass の値は使わず、別の context や viewport も変更しない。
+
+追補の回帰コード (すべて今回未実行):
+
+- `cvd_page_overview_plugin_avoids_actual_scrollbar_and_down_button_at_640pt`:
+  共通ページ一覧の実描画から CVD plugin へ。640pt・LTR/RTL・入力可否・倍率1.0/1.5で下矢印を含む scrollbar と非交差。
+- `cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds`:
+  `render_fullscreen_viewport` の実画面入口から分析・トリム・crop・分割投稿・ローカル調整・消しゴム・隠蔽加工・注釈・overflow の
+  本番の分岐を通して plugin へ。640/1093相当・倍率1.0/1.5で実 panel と非交差。テストから配置を公開しない。
+- `cvd_indicator_depth_panel_owner_registers_its_painted_bounds_before_plugin`:
+  展開/縮小と長い状態文字列を、実 depth panel owner から plugin へ通す。full viewer の admission は
+  `wgpu_render_state` が必要なため、その条件を変えずに補完する。GPU付き全画面経路は未検証。
+- `cvd_indicator_panorama_owners_register_status_button_and_confirmation_banner`:
+  640×250/614で品質切替ボタン付き状態pillと確認bannerの実描画 owner から plugin へ。
+  手動の配置公開は無く、パノラマ映像の GPU 経路までは通さない。
+- `native_cvd_indicator_clears_long_now_playing_banner_in_real_overlay`:
+  640pt・倍率1.0/1.5・長い章名/ブックマーク名・左 panel・下バー・strip無しで実 `run_ui` を通す。
+  banner の実矩形と非交差で、banner を除いた旧配置なら交差する条件も検査。
+- `native_cvd_real_overlay_registers_auxiliary_painted_obstacles`:
+  perf・中央状態・checkmark・左右callout・touch handle・normalize進捗・初回helpの8経路を実 `run_ui` から検査。
+- `native_cvd_real_overlay_registers_open_long_lut_popup`:
+  実補正 panel の LUT ボタンの描画位置を押下/解放して popup を開き、長い利用者名で panel 外に広がる
+  完了後の実 Area rect の登録と隅表示との非交差を、実 `run_ui` から検査。
+
+今回も cargo (fmt を含む)・テスト実行・製品起動・PNG生成・commit/branch 操作は行っていない。
+新規 fixture の型、native の popup ID と実描画の接続を含む型検査・回帰実行は設計担当へ引き継ぐ。
+
 ## 11. 実機確認の手順 (案、利用者またはサブ PC)
 
 確認用の版: `.\scripts\build-dev.ps1` の版 (dev-runtime は release を継ぐので、debug assertions なしの条件になる)。

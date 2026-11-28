@@ -3,6 +3,7 @@
 struct CvdIndicatorFrameProbe {
     layout: Option<crate::cvd_sim::IndicatorLayout>,
     indicator: Option<egui::Rect>,
+    mode_panels: Vec<(&'static str, egui::Rect)>,
 }
 
 struct CvdIndicatorProbePlugin(std::sync::Arc<std::sync::Mutex<CvdIndicatorFrameProbe>>);
@@ -16,6 +17,218 @@ impl egui::plugin::Plugin for CvdIndicatorProbePlugin {
         let mut probe = self.0.lock().unwrap();
         probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
         probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+        probe.mode_panels = [
+            "view_trim_panel", "export_crop_panel", "sns_split_panel",
+            "local_adjust_panel", "local_adjust_tool_panel", "erase_tool_panel",
+            "conceal_panel", "text_panel", "text_detail_panel",
+        ].into_iter().filter_map(|name| {
+            ui.ctx().memory(|memory| memory.area_rect(egui::Id::unique(name)))
+                .map(|rect| (name, rect))
+        }).collect();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cvd_indicator_real_viewer_mode_panels_publish_their_actual_bounds() {
+    let _input = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    for width in [640.0, 1093.0] {
+        for scale in [1.0, 1.5] {
+            for mode in ["analysis", "trim", "crop", "sns", "local", "erase", "conceal", "text", "overflow"] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                crate::ui_fonts::configure_fonts(&ctx);
+                install_fs_navigator_input_tracking(&ctx);
+                let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+                app.thumbnails = (0..app.items.len()).map(|_| ThumbnailState::Pending).collect();
+                app.image_metas = vec![Some((80, 120)); app.items.len()];
+                app.native_video_in_window_active = true;
+                app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+                app.fs_info_panel.locked = false;
+                app.settings.fullscreen_top_bar_locked = false;
+                app.settings.still_seek_strip_visible = false;
+                app.settings.set_still_bottom_lock(crate::settings::BottomBarLock::None);
+                app.cvd_sim.enabled = true;
+                app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Deutan;
+                app.settings.cvd_sim_severity_percent = 50;
+                app.comic_font_registry_loaded = true;
+                app.comic_presets_loaded = true;
+                app.comic_fonts.seed_for_test(None, Default::default());
+                let (left, right): (&[&str], &[&str]) = match mode {
+                    "analysis" => { app.analysis_mode = true; (&[], &[]) }
+                    "trim" => { app.view_trim_mode = true; (&["view_trim_panel"], &[]) }
+                    "crop" => { app.export_crop_mode = true; (&["export_crop_panel"], &[]) }
+                    "sns" => {
+                        app.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
+                            crate::sns_split::SnsTarget::X, 2, [80, 120],
+                        ));
+                        (&["sns_split_panel"], &[])
+                    }
+                    "local" => { app.local_adjust_mode = true; (&["local_adjust_panel"], &["local_adjust_tool_panel"]) }
+                    "erase" => { app.erase_mode = true; (&["erase_tool_panel"], &[]) }
+                    "conceal" => { app.conceal_mode = true; (&["conceal_panel"], &[]) }
+                    "text" => { app.text_mode = true; (&["text_panel"], &["text_detail_panel"]) }
+                    "overflow" => { app.fs_overflow_panel_state = FsOverflowPanelState::Root; (&[], &[]) }
+                    _ => unreachable!(),
+                };
+                app.sync_cvd_sim_display(&ctx);
+                let sample = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+                ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&sample)));
+                let mut viewport = egui::Rect::NOTHING;
+                let mut analysis_painted = false;
+                for frame in 0..5 {
+                    let output = ctx.run_ui(egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,
+                            egui::vec2(width / scale, 614.0 / scale))),
+                        time: Some(frame as f64 / 60.0),
+                        ..Default::default()
+                    }, |root_ui| {
+                        // Exercise the production screen entry and its real mode dispatch.
+                        // No layout is published and no panel is drawn by this test.
+                        app.render_fullscreen_viewport(root_ui);
+                        viewport = ctx.content_rect();
+                    });
+                    analysis_painted = output.shapes.iter().any(|shape| matches!(
+                        &shape.shape, egui::Shape::Text(text)
+                            if text.galley.text() == "\u{753b}\u{50cf}\u{5206}\u{6790}"
+                    ));
+                    output.drop_without_applying_deltas();
+                }
+                let sample = sample.lock().unwrap();
+                let layout = sample.layout.as_ref().expect("screen entry published its layout");
+                if mode == "analysis" {
+                    assert!(analysis_painted, "analysis screen must actually be drawn");
+                    assert_eq!(layout.free.right(), analysis_image_rect(viewport).right());
+                }
+                if mode == "overflow" {
+                    let rect = fs_overflow_panel_rect(viewport, FsOverflowPanelState::Root).unwrap();
+                    assert!(layout.obstacles.contains(&rect), "the actual overflow surface registers its painted bounds");
+                }
+                for (names, is_left) in [(left, true), (right, false)] {
+                    for name in names {
+                        let rect = sample.mode_panels.iter().find(|(id, _)| id == name)
+                            .unwrap_or_else(|| panic!("actual {mode} panel {name} was not drawn")).1;
+                        if is_left {
+                            assert!(layout.free.left() >= rect.right(), "{mode}: {layout:?} {rect:?}");
+                        } else {
+                            assert!(layout.free.right() <= rect.left(), "{mode}: {layout:?} {rect:?}");
+                        }
+                        if let Some(indicator) = sample.indicator {
+                            assert!(!indicator.intersects(rect), "{mode}: {indicator:?} {rect:?}");
+                        }
+                    }
+                }
+                let label = crate::cvd_sim::label(app.settings.cvd_sim_kind, 50);
+                let compact = crate::cvd_sim::short_label(&label);
+                let fits = [&label, &compact].into_iter().any(|text| {
+                    crate::cvd_sim::indicator_rect(layout.free, &layout.obstacles,
+                        crate::cvd_sim::indicator_label_size(&ctx, text)).is_some()
+                });
+                assert_eq!(sample.indicator.is_some(), fits, "mode={mode}, width={width}, scale={scale}");
+                if let Some(indicator) = sample.indicator {
+                    assert!(layout.free.contains_rect(indicator));
+                    assert!(indicator.height() < 30.0, "single line: {indicator:?}");
+                    for obstacle in &layout.obstacles {
+                        assert!(!indicator.intersects(*obstacle), "mode={mode}: {indicator:?} {obstacle:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cvd_indicator_depth_panel_owner_registers_its_painted_bounds_before_plugin() {
+    for width in [640.0, 1093.0] {
+        for collapsed in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            // This tests the real panel renderer without inventing a GPU-enabled viewer.
+            // The full depth viewer admission requires a wgpu render state.
+            let mut app = crate::app::setup_app_for_test();
+            app.cvd_sim.enabled = true;
+            app.sync_cvd_sim_display(&ctx);
+            let sample = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+            ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&sample)));
+            let mut settings = crate::depth_parallax::DepthParallaxSettings::default();
+            settings.panel_collapsed = collapsed;
+            let mut panel = egui::Rect::NOTHING;
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0))),
+                    ..Default::default()
+                }, |_root_ui| {
+                    panel = crate::ui_depth_parallax::draw_depth_parallax_panel_with_export(
+                        &ctx, &mut settings, &"depth status ".repeat(20), false, None, None,
+                    ).rect;
+                }).drop_without_applying_deltas();
+            }
+            let sample = sample.lock().unwrap();
+            let layout = sample.layout.as_ref().unwrap();
+            assert_eq!(layout.free.right(), panel.left());
+            let indicator = sample.indicator.expect("the compact label fits beside the panel");
+            assert!(layout.free.contains_rect(indicator));
+            assert!(!indicator.intersects(panel));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cvd_indicator_panorama_owners_register_status_button_and_confirmation_banner() {
+    for height in [250.0, 614.0] {
+        for confirmation in [false, true] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut app = super::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+            let source_key = app.metadata_cache_key(0).unwrap();
+            app.pano_quality_state.insert(source_key.clone(), if confirmation {
+                crate::panorama::PanoramaQualityState::NeedsUserConfirmation {
+                    source_pixels: 240_000_000,
+                    est_ram_gb: 2.0,
+                }
+            } else {
+                // This state paints the real quality-switch button beside the status.
+                crate::panorama::PanoramaQualityState::BaseOnly
+            });
+            let resolution = crate::panorama::PanoSourceResolution {
+                source_key,
+                cache_key: 0,
+                pixels: std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::GRAY)),
+                source_kind: 0,
+                settle_policy: crate::panorama::PanoramaSettlePolicy::EnabledFromRaw,
+            };
+            app.cvd_sim.enabled = true;
+            app.sync_cvd_sim_display(&ctx);
+            let sample = std::sync::Arc::new(std::sync::Mutex::new(CvdIndicatorFrameProbe::default()));
+            ctx.add_plugin(CvdIndicatorProbePlugin(std::sync::Arc::clone(&sample)));
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, height))),
+                    ..Default::default()
+                }, |ui| {
+                    let full = ui.max_rect();
+                    // Real paint owners only: no panorama GPU callback or test layout publisher.
+                    app.draw_pano_status_indicator(ui, &ctx, full, 0, &resolution, false, 0.0);
+                    app.draw_pano_confirmation_banner(ui, &ctx, full, 0);
+                }).drop_without_applying_deltas();
+            }
+            let sample = sample.lock().unwrap();
+            let layout = sample.layout.as_ref().unwrap();
+            assert_eq!(layout.obstacles.len(), if confirmation { 2 } else { 1 });
+            let status = layout.obstacles[0];
+            assert!(status.bottom() > height - 12.0 && status.bottom() < height);
+            if confirmation {
+                let banner = layout.obstacles[1];
+                assert_eq!(banner.top(), 50.0);
+                assert_eq!(banner.bottom(), 182.0);
+            }
+            let indicator = sample.indicator.expect("the label fits above the actual panorama chrome");
+            for obstacle in &layout.obstacles {
+                assert!(!indicator.intersects(*obstacle), "{indicator:?} {obstacle:?}");
+            }
+        }
     }
 }
 

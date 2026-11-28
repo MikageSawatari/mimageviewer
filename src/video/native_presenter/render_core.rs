@@ -10298,6 +10298,349 @@ mod cvd_tests {
     }
 
     #[test]
+    fn native_cvd_indicator_clears_long_now_playing_banner_in_real_overlay() {
+        for scale in [1.0, 1.5] {
+            for kind in [
+                NativeOverlayTimelineMarkerKind::Chapter,
+                NativeOverlayTimelineMarkerKind::Bookmark,
+            ] {
+                let mut overlay = overlay();
+                overlay.resize_dimensions((640.0 * scale) as u32, (614.0 * scale) as u32);
+                overlay.set_effective_pixels_per_point(scale);
+                overlay.bottom_lock = BottomBarLock::BarOnly;
+                overlay.video_duration_secs = 100.0;
+                overlay.video_position_secs = 5.0;
+                overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
+                overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+                overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+                overlay.jump_entries = vec![NativeOverlayJumpEntry {
+                    pts_secs: 1.0,
+                    kind,
+                    title: Some("長い再生区間のチャプターまたはブックマーク名".repeat(8)),
+                    bookmark_id: Some(1),
+                    thumbnail: None,
+                }];
+                assert!(overlay.seek_strip.is_none());
+                let snapshot = snapshot();
+                overlay.set_display_color_transform(Some(snapshot.clone()));
+                let observed = observe_native_cvd_layout(&overlay);
+                let output = settled_native_cvd_frame(&mut overlay);
+                let indicator =
+                    assert_single_line_indicator(&overlay, &output.full_output, &snapshot);
+                let banner = overlay
+                    .egui_ctx
+                    .memory(|memory| {
+                        memory.area_rect(egui::Id::unique("native_video_now_playing_banner"))
+                    })
+                    .expect("the real now-playing banner is drawn");
+                let (layout, painted) = observed.lock().unwrap().clone().unwrap();
+                assert_eq!(painted, Some(indicator));
+                assert!(layout.obstacles.contains(&banner));
+                assert!(!indicator.intersects(banner.expand(5.0)));
+                assert!(output.draw_facts.left_rect.is_some());
+                assert!(output.draw_facts.bottom_rect.is_some());
+                assert!(!output.draw_facts.strip);
+                let without_banner: Vec<_> = layout
+                    .obstacles
+                    .iter()
+                    .copied()
+                    .filter(|rect| *rect != banner)
+                    .collect();
+                let old_position =
+                    crate::cvd_sim::indicator_rect(layout.free, &without_banner, indicator.size())
+                        .expect("the previous placement has room above the bottom HUD");
+                assert!(
+                    old_position.intersects(banner),
+                    "the fixture reproduces the reported overlap"
+                );
+                crate::egui_output::discard_headless_output(output.full_output);
+            }
+        }
+    }
+
+    type NativeCvdObservation =
+        Arc<std::sync::Mutex<Option<(crate::cvd_sim::IndicatorLayout, Option<egui::Rect>)>>>;
+
+    fn observe_native_cvd_layout(overlay: &NativeEguiOverlayState) -> NativeCvdObservation {
+        let observed = Arc::new(std::sync::Mutex::new(None));
+        let captured = Arc::clone(&observed);
+        overlay.egui_ctx.on_end_pass(
+            "native CVD painted layout regression",
+            Arc::new(move |ui| {
+                *captured.lock().unwrap() = Some((
+                    crate::cvd_sim::current_indicator_layout(ui.ctx()),
+                    crate::cvd_sim::painted_indicator_rect(ui.ctx()),
+                ));
+            }),
+        );
+        observed
+    }
+
+    fn settled_native_cvd_frame(
+        overlay: &mut NativeEguiOverlayState,
+    ) -> NativeOverlayLogicalOutput {
+        for _ in 0..3 {
+            let output = overlay.render_logical_once(false, false).unwrap();
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+        overlay.render_logical_once(false, false).unwrap()
+    }
+
+    #[test]
+    fn native_cvd_real_overlay_registers_auxiliary_painted_obstacles() {
+        for route in [
+            "perf",
+            "status",
+            "checkmark",
+            "left_callout",
+            "right_callout",
+            "touch_handles",
+            "normalize",
+            "touch_help",
+        ] {
+            let mut overlay = overlay();
+            overlay.resize_dimensions(640, if route == "status" { 260 } else { 614 });
+            overlay.video_duration_secs = 100.0;
+            let mut metadata = native_hud_multitrack_fixture_metadata();
+            metadata.touch_video_chrome_learned = route != "touch_help";
+            overlay.set_metadata(Some(metadata));
+            match route {
+                "perf" => overlay.perf_visible = true,
+                "status" => {
+                    overlay.bottom_lock = BottomBarLock::BarOnly;
+                    overlay.video_error = Some("decoder test error".to_owned());
+                }
+                "checkmark" => overlay.video_checked = true,
+                "left_callout" | "right_callout" => {
+                    overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
+                    overlay.pointer_pos = Some(egui::pos2(
+                        if route == "left_callout" { 0.0 } else { 639.0 },
+                        307.0,
+                    ));
+                }
+                "touch_handles" => overlay.native_touch.toggle_chrome(),
+                "normalize" => {
+                    overlay.bottom_lock = BottomBarLock::BarOnly;
+                    overlay.set_normalize_state(
+                        crate::video::normalize_types::NormalizeOverlayState {
+                            ui_state: crate::video::normalize_types::NormalizeUiState::Scanning,
+                            progress: Some(Default::default()),
+                        },
+                    );
+                }
+                "touch_help" => {
+                    use crate::video::native_touch::{
+                        NativeVideoTouchEvent, NativeVideoTouchPhase,
+                    };
+                    use crate::video::native_window::{
+                        NativeVideoWindowEvent, NativeVideoWindowSource,
+                    };
+                    for phase in [NativeVideoTouchPhase::Start, NativeVideoTouchPhase::End] {
+                        overlay.push_native_event(NativeVideoWindowEvent::Touch(
+                            NativeVideoTouchEvent {
+                                source: NativeVideoWindowSource::Presenter,
+                                pointer_id: 1,
+                                x: 320,
+                                y: 307,
+                                phase,
+                                suppress_widget_primary: false,
+                            },
+                        ));
+                    }
+                    assert!(overlay.native_touch.first_run_help_visible());
+                }
+                _ => unreachable!(),
+            }
+            let snapshot = snapshot();
+            overlay.set_display_color_transform(Some(snapshot.clone()));
+            let observed = observe_native_cvd_layout(&overlay);
+            let output = settled_native_cvd_frame(&mut overlay);
+            let indicator = assert_single_line_indicator(&overlay, &output.full_output, &snapshot);
+            let (layout, painted) = observed.lock().unwrap().clone().unwrap();
+            assert_eq!(painted, Some(indicator));
+            let area_names: &[&str] = match route {
+                "perf" => &["native_video_perf_overlay"],
+                "status" => &["native_video_center_status"],
+                "left_callout" => &["native_left_panel_callout"],
+                "right_callout" => &["native_right_panel_callout"],
+                "touch_handles" => &[
+                    "native_left_touch_panel_handle",
+                    "native_right_touch_panel_handle",
+                ],
+                "normalize" => &["native_video_normalize_progress"],
+                _ => &[],
+            };
+            let mut obstacles: Vec<_> = area_names
+                .iter()
+                .map(|name| {
+                    overlay
+                        .egui_ctx
+                        .memory(|memory| memory.area_rect(egui::Id::unique(*name)))
+                        .unwrap_or_else(|| panic!("{route}: expected drawn Area {name}"))
+                })
+                .collect();
+            if route == "checkmark" {
+                obstacles.push(native_checkmark_rect(640.0, 28.0));
+            }
+            if route == "touch_help" {
+                fn find_text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+                    match shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                        }
+                        egui::Shape::Vec(children) => children
+                            .iter()
+                            .find_map(|shape| find_text_rect(shape, label)),
+                        _ => None,
+                    }
+                }
+                for label in [
+                    "左をタップ",
+                    "中シークで戻る",
+                    "右をタップ",
+                    "中シークで進む",
+                    "中央をタップ",
+                    "HUD を表示 / 非表示",
+                    "UI が小さい場合はメニューの「スケーリング」から変更できます",
+                ] {
+                    obstacles.push(
+                        output
+                            .full_output
+                            .shapes
+                            .iter()
+                            .find_map(|shape| find_text_rect(&shape.shape, label))
+                            .unwrap_or_else(|| panic!("touch help text is painted: {label}")),
+                    );
+                }
+            }
+            assert!(
+                !obstacles.is_empty(),
+                "the route must exercise a real producer"
+            );
+            for rect in obstacles {
+                assert!(
+                    layout
+                        .obstacles
+                        .iter()
+                        .any(|obstacle| obstacle.expand(0.6).contains_rect(rect)),
+                    "{route}: painted geometry {rect:?} was not registered"
+                );
+                assert!(
+                    !indicator.intersects(rect),
+                    "{route}: indicator overlaps painted geometry"
+                );
+            }
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+    }
+
+    #[test]
+    fn native_cvd_real_overlay_registers_open_long_lut_popup() {
+        fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                egui::Shape::Vec(children) => {
+                    children.iter().find_map(|shape| text_rect(shape, label))
+                }
+                _ => None,
+            }
+        }
+        let mut overlay = overlay();
+        overlay.resize_dimensions(640, 614);
+        overlay.video_duration_secs = 100.0;
+        overlay.bottom_lock = BottomBarLock::BarOnly;
+        overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
+        overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+        overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        overlay.video_left_panel_tab = NativeVideoLeftPanelTab::Adjustment;
+        overlay.video_adjustment_tab = NativeVideoAdjustmentTab::Filter;
+        overlay.video_scale_filter = VideoScaleFilter::OsDefault;
+        let selected = uuid::Uuid::nil();
+        overlay.video_adjustments.creative_lut.id = Some(selected);
+        overlay.creative_lut_choices = Arc::from([
+            crate::creative_lut::CreativeLutChoice {
+                id: selected,
+                name: "選択済みLUT".to_owned(),
+                path: String::new(),
+                builtin: false,
+                loaded: true,
+                error: None,
+            },
+            crate::creative_lut::CreativeLutChoice {
+                id: uuid::Uuid::from_u128(2),
+                name: "補正パネルの幅より長い利用者のLUT名".repeat(6),
+                path: String::new(),
+                builtin: false,
+                loaded: true,
+                error: None,
+            },
+        ]);
+        let snapshot = snapshot();
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        let observed = observe_native_cvd_layout(&overlay);
+        let output = settled_native_cvd_frame(&mut overlay);
+        let button_text = output
+            .full_output
+            .shapes
+            .iter()
+            .find_map(|shape| text_rect(&shape.shape, "選択済みLUT"))
+            .expect("the real adjustment panel draws the LUT combo button");
+        let pos = button_text.left_center() + egui::vec2(4.0, 0.0);
+        let before = overlay
+            .egui_ctx
+            .memory(|memory| memory.areas().visible_layer_ids());
+        crate::egui_output::discard_headless_output(output.full_output);
+        for pressed in [true, false] {
+            overlay.pending_events.extend([
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            let output = overlay.render_logical_once(false, false).unwrap();
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+        let output = settled_native_cvd_frame(&mut overlay);
+        let indicator = assert_single_line_indicator(&overlay, &output.full_output, &snapshot);
+        let popup_rects = overlay.egui_ctx.memory(|memory| {
+            memory
+                .areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|layer| layer.order == egui::Order::Foreground && !before.contains(layer))
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            popup_rects.len(),
+            1,
+            "the real combo click opens one new popup Area"
+        );
+        let popup = popup_rects[0];
+        let panel = output
+            .draw_facts
+            .left_rect
+            .expect("the real adjustment panel is drawn");
+        assert!(
+            popup.right() > panel.right(),
+            "long LUT names extend beyond the excluded panel"
+        );
+        let (layout, painted) = observed.lock().unwrap().clone().unwrap();
+        assert_eq!(painted, Some(indicator));
+        assert!(
+            layout.obstacles.contains(&popup),
+            "the completed popup Area is registered"
+        );
+        assert!(!indicator.intersects(popup));
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+
+    #[test]
     fn native_cvd_tile_indicator_stays_in_header_clear_of_drawn_cells() {
         for width in [640.0, 1093.0] {
             for scale in [1.0, 1.5] {
@@ -14416,6 +14759,15 @@ impl NativeEguiOverlayState {
                     egui::Pos2::ZERO,
                     egui::vec2(overlay_width_points, overlay_height_points),
                 );
+                // Local producers register their actual painted bounds in this pass's
+                // layout; mode-specific free space is resolved after the HUD is drawn.
+                crate::cvd_sim::publish_indicator_layout(
+                    ctx,
+                    crate::cvd_sim::IndicatorLayout {
+                        free: full_rect,
+                        obstacles: Vec::new(),
+                    },
+                );
                 let mut tile_indicator_free = None;
                 // The mode-specific early returns finish the HUD only. The passive label is
                 // painted afterwards, using the rectangles produced by this same pass.
@@ -14880,33 +15232,37 @@ impl NativeEguiOverlayState {
                         // 左パネル幅の右端から 12pt 右、シークバー直上に配置。
                         // ユーザー案の図 (左パネル + 動画 + シークバー上にバナー) に合わせる。
                         let banner_x = native_jump_panel_width() + 12.0;
-                        egui::Area::new(egui::Id::unique("native_video_now_playing_banner"))
-                            .order(egui::Order::Foreground)
-                            .fixed_pos(egui::pos2(banner_x, banner_y))
-                            .interactable(false)
-                            .show(ctx, |ui| {
-                                egui::Frame::popup(ui.style())
-                                    .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 200))
-                                    .stroke(egui::Stroke::NONE)
-                                    .corner_radius(4.0)
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            ui.label(
-                                                egui::RichText::new(kind_label)
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(kind_color),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(title_text)
-                                                    .size(13.0)
-                                                    .color(egui::Color32::from_rgb(230, 230, 230)),
-                                            );
+                        let banner =
+                            egui::Area::new(egui::Id::unique("native_video_now_playing_banner"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(egui::pos2(banner_x, banner_y))
+                                .interactable(false)
+                                .show(ctx, |ui| {
+                                    egui::Frame::popup(ui.style())
+                                        .fill(egui::Color32::from_rgba_premultiplied(0, 0, 0, 200))
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(4.0)
+                                        .inner_margin(egui::Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(
+                                                    egui::RichText::new(kind_label)
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(kind_color),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(title_text)
+                                                        .size(13.0)
+                                                        .color(egui::Color32::from_rgb(
+                                                            230, 230, 230,
+                                                        )),
+                                                );
+                                            });
                                         });
-                                    });
-                            });
+                                });
+                        crate::cvd_sim::add_indicator_obstacle(ctx, banner.response.rect);
                     }
 
                     if let Some(strip) = seek_strip.as_ref() {
@@ -15535,34 +15891,38 @@ impl NativeEguiOverlayState {
                             free.max.x = free.max.x.min(rect.left());
                         }
                     }
-                    let obstacles = [
-                        (!tile_overlay_visible)
-                            .then_some(draw_facts.top_rect)
-                            .flatten(),
-                        draw_facts.bottom_rect,
-                        draw_facts.strip_rect,
-                        last_drawn_preview_rect,
-                        last_drawn_toast_rect,
-                        last_drawn_vst3_panel_rect,
-                        last_drawn_speed_popup_rect,
-                        last_drawn_panorama_projection_popup_rect,
-                        last_drawn_more_popup_rect,
-                        last_drawn_bookmark_editor_rect,
-                        last_drawn_bulk_bookmark_dialog_rect,
-                        last_drawn_shortcut_help_rect,
-                        last_drawn_ring_picker_rect,
-                        last_drawn_ring_guide_rect,
-                        seek_strip_menu_rect,
-                        audio_track_menu_rect,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                    let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
+                    layout.free = free;
+                    layout.obstacles.extend(
+                        [
+                            (!tile_overlay_visible)
+                                .then_some(draw_facts.top_rect)
+                                .flatten(),
+                            draw_facts.bottom_rect,
+                            draw_facts.strip_rect,
+                            last_drawn_preview_rect,
+                            last_drawn_toast_rect,
+                            last_drawn_vst3_panel_rect,
+                            last_drawn_speed_popup_rect,
+                            last_drawn_panorama_projection_popup_rect,
+                            last_drawn_more_popup_rect,
+                            last_drawn_bookmark_editor_rect,
+                            last_drawn_bulk_bookmark_dialog_rect,
+                            last_drawn_shortcut_help_rect,
+                            last_drawn_ring_picker_rect,
+                            last_drawn_ring_guide_rect,
+                            seek_strip_menu_rect,
+                            audio_track_menu_rect,
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    );
+                    crate::cvd_sim::publish_indicator_layout(ctx, layout.clone());
                     let _ = crate::cvd_sim::paint_indicator_label(
                         ctx,
                         &snapshot.label,
                         &crate::cvd_sim::short_label(&snapshot.label),
-                        &crate::cvd_sim::IndicatorLayout { free, obstacles },
+                        &layout,
                     );
                 }
             });

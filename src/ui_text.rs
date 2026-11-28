@@ -3141,7 +3141,7 @@ impl App {
             self.book_append_undo_in_progress() || self.book_structural_op.is_some();
 
         // ── 左パネル: ヘッダ + 追加 + オブジェクト一覧 (補正レイヤー風) ──
-        egui::Area::new(egui::Id::unique("text_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("text_panel"))
             .fixed_pos(panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
@@ -3355,6 +3355,7 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
         // 選択変更の既定タブ適用はここに集約する。一覧クリックは左パネル closure 内で
         // `selected` を更新するため、その完了後かつ右詳細パネル描画前なら同じフレームで反映できる。
@@ -3398,7 +3399,7 @@ impl App {
         // しっぽ stash は App 状態だが、closure は self を借りないので `objects` と同様に
         // 一旦ローカルへ取り出して &mut を渡し、closure 後に書き戻す。
         let mut tail_stash = std::mem::take(&mut self.comic_tail_stash);
-        egui::Area::new(egui::Id::unique("text_detail_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("text_detail_panel"))
             .fixed_pos(detail_rect.min)
             .order(egui::Order::Foreground)
             .interactable(true)
@@ -3480,6 +3481,7 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, cvd_panel.response.rect);
         // しっぽ stash を書き戻す (closure で更新された分を App 状態へ反映)。
         self.comic_tail_stash = tail_stash;
         // 一覧パネルの削除など (object_list_actions_ui は stash を知らない) で消えた
