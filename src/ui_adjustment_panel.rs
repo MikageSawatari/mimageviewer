@@ -10435,6 +10435,43 @@ fn draw_colorize_settings(
     (changed, dragging, settings_changed)
 }
 
+/// Display proofing lives outside AdjustParams and its page-edit result.
+fn draw_cvd_sim_controls(
+    ui: &mut egui::Ui,
+    cvd_sim_enabled: &mut bool,
+    cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
+    cvd_sim_severity_percent: &mut u8,
+) -> bool {
+    ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
+    ui.checkbox(cvd_sim_enabled, "有効にする");
+    let before_kind = *cvd_sim_kind;
+    egui::ComboBox::from_id_salt("cvd_sim_kind")
+        .selected_text(cvd_sim_kind.label())
+        .show_ui(ui, |ui| {
+            for kind in crate::cvd_sim::CvdSimKind::ALL {
+                ui.selectable_value(cvd_sim_kind, kind, kind.label());
+            }
+        });
+    let mut settings_changed = before_kind != *cvd_sim_kind;
+    let severity = ui.add_enabled(
+        *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
+        egui::Slider::new(cvd_sim_severity_percent, 10..=100)
+            .step_by(10.0)
+            .text("程度")
+            .suffix("%"),
+    );
+    // Persist the final drag value through the existing settings save boundary.
+    settings_changed |= severity.drag_stopped() || (severity.changed() && !severity.dragged());
+    ui.label(
+        egui::RichText::new(
+            "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です",
+        )
+        .size(SECTION_FONT - 1.0)
+        .weak(),
+    );
+    settings_changed
+}
+
 /// スライダー UI (純関数)。ai_denoise_disabled_limit / ai_upscale_disabled_limit が
 /// Some なら画像サイズ上限により AI 機能が無効になる旨を表示する。
 fn draw_sliders(
@@ -10918,34 +10955,9 @@ fn draw_sliders(
         ui.separator();
         ui.add_space(4.0);
 
-        ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
-        ui.checkbox(cvd_sim_enabled, "有効にする");
-        let before_kind = *cvd_sim_kind;
-        egui::ComboBox::from_id_salt("cvd_sim_kind")
-            .selected_text(cvd_sim_kind.label())
-            .show_ui(ui, |ui| {
-                for kind in crate::cvd_sim::CvdSimKind::ALL {
-                    ui.selectable_value(cvd_sim_kind, kind, kind.label());
-                }
-            });
-        settings_changed |= before_kind != *cvd_sim_kind;
-        let severity = ui.add_enabled(
-            *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
-            egui::Slider::new(cvd_sim_severity_percent, 10..=100)
-                .step_by(10.0)
-                .text("程度")
-                .suffix("%"),
-        );
-        // Persist the final drag value through the existing settings save boundary.
-        settings_changed |= severity.drag_stopped() || (severity.changed() && !severity.dragged());
-        dragging |= severity.dragged();
-        ui.label(
-            egui::RichText::new(
-                "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です",
-            )
-            .size(SECTION_FONT - 1.0)
-            .weak(),
-        );
+        settings_changed |=
+            draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
+        // Proofing never owns an image-adjustment drag or undo boundary.
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -18001,3 +18013,195 @@ mod picker_width_1725_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/picker_layout_1727_tests.rs"]
 mod picker_layout_1727_tests;
+
+#[cfg(test)]
+mod cvd_sim_ui_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn panel_harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        let mut app = crate::app::setup_app_for_test();
+        let page = app.tmp.path().join("cvd-panel-page.png");
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.settings.fullscreen_left_panel_tab =
+            crate::settings::FullscreenLeftPanelTab::Adjustment;
+        app.settings.adjustment_settings_tab = crate::settings::AdjustmentSettingsTab::PostFilter;
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |root_ui, app| {
+                    crate::test_ui::full_viewport_ui(root_ui, |ui| {
+                        app.draw_adjustment_panel(
+                            ui,
+                            egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(LEFT_PANEL_WIDTH, 614.0 - LEFT_PANEL_BOTTOM_MARGIN),
+                            ),
+                            Some((100, 100)),
+                            Default::default(),
+                        );
+                    });
+                },
+                app,
+            )
+    }
+
+    #[test]
+    fn cvd_sim_filter_panel_controls_remain_reachable_at_1093_by_614_without_page_edits() {
+        let mut harness = panel_harness();
+        harness.run_steps(3);
+        let preset = harness.state().settings.global_preset.clone();
+        let bounds = egui::Rect::from_min_max(
+            egui::pos2(0.0, HEADER_H),
+            egui::pos2(LEFT_PANEL_WIDTH, 614.0 - LEFT_PANEL_BOTTOM_MARGIN),
+        );
+        harness.get_by_label("有効にする").scroll_to_me();
+        harness.run_steps(4);
+        assert!(bounds.contains_rect(harness.get_by_label("有効にする").rect()));
+        harness.get_by_label("有効にする").click();
+        harness.run_steps(3);
+        assert!(harness.state().cvd_sim.enabled);
+        // The filter tab also has a Creative LUT combobox. Select the CVD one by its value.
+        harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
+            .expect("CVD type combobox")
+            .scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(
+                harness
+                    .get_all_by_role(egui::accesskit::Role::ComboBox)
+                    .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
+                    .expect("CVD type combobox")
+                    .rect()
+            )
+        );
+        harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|node| node.accesskit_node().value().as_deref() == Some("2 型"))
+            .expect("CVD type combobox")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("3 型").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.cvd_sim_kind,
+            crate::cvd_sim::CvdSimKind::Tritan
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+            .scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                    .rect()
+            )
+        );
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let slider = harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+            .rect();
+        let start = slider.center();
+        let end = egui::pos2(slider.left() + slider.width() * 0.3, slider.center().y);
+        harness.hover_at(start);
+        harness.run_steps(2);
+        harness.drag_at(start);
+        harness.run_steps(2);
+        harness.hover_at(end);
+        harness.run_steps(3);
+        assert!(!harness.state().adjustment_dragging);
+        assert!(harness.state().adjustment_drag_session.is_none());
+        assert!(harness.state().adjustment_standard_drag_session.is_none());
+        harness.drop_at(end);
+        harness.run_steps(3);
+        let severity = harness.state().settings.cvd_sim_severity_percent;
+        assert!(
+            (10..100).contains(&severity) && severity % 10 == 0,
+            "slider was not adjusted: {severity}"
+        );
+        harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|node| node.accesskit_node().value().as_deref() == Some("3 型"))
+            .expect("CVD type combobox")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|node| node.accesskit_node().value().as_deref() == Some("3 型"))
+            .expect("CVD type combobox")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("1 色覚").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.cvd_sim_kind,
+            crate::cvd_sim::CvdSimKind::Achromat
+        );
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let description =
+            "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です";
+        harness.get_by_label(description).scroll_to_me();
+        harness.run_steps(4);
+        assert!(bounds.contains_rect(harness.get_by_label(description).rect()));
+        harness.get_by_label("すべてリセット").scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(harness.get_by_label("すべてリセット").rect()),
+            "existing controls after the added section must remain reachable"
+        );
+        assert_eq!(harness.state().settings.global_preset, preset);
+        assert!(!harness.state().adjustment_page_params.contains_key(&0));
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn cvd_sim_controls_dark_snapshot() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(292.0, 260.0))
+                .build_ui_state(
+                    |root_ui, state| {
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::new().inner_margin(10.0))
+                                .show(root_ui, |ui| {
+                                    crate::os_theme::apply_dark_ui(ui);
+                                    draw_cvd_sim_controls(
+                                        ui,
+                                        &mut state.0,
+                                        &mut state.1,
+                                        &mut state.2,
+                                    );
+                                });
+                        });
+                    },
+                    (true, crate::cvd_sim::CvdSimKind::Deutan, 100u8),
+                );
+            harness.run_steps(3);
+            harness.snapshot("cvd_sim_controls_dark");
+        }
+    }
+}

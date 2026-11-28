@@ -53,8 +53,7 @@ impl CaptureState {
 
         let bind_group_layout = pipeline.get_bind_group_layout(0);
 
-        let (texture, bind_group) =
-            Self::create_texture(device, size, format, &bind_group_layout);
+        let (texture, bind_group) = Self::create_texture(device, size, format, &bind_group_layout);
 
         Self {
             texture,
@@ -130,33 +129,45 @@ impl CaptureState {
         // Blit to the surface, for the frame that is actually shown. A hidden window has no
         // surface texture to blit to, and nothing to show: the capture above is all we want.
         if let Some(output_frame) = output_frame {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("texture_copy"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &output_frame.texture.create_view(&Default::default()),
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            self.blit(
+                encoder,
+                &output_frame.texture.create_view(&Default::default()),
+            );
         }
 
         buffer
     }
 
+    /// The ordinary unmodified capture presentation, also usable with an offscreen target.
+    pub(crate) fn blit(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("texture_copy"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// Read back another render target, such as the pre-proofing intermediate.
-    pub(crate) fn copy_texture_to_buffer(device: &wgpu::Device, texture: &wgpu::Texture, encoder: &mut wgpu::CommandEncoder) -> wgpu::Buffer {
+    pub(crate) fn copy_texture_to_buffer(
+        device: &wgpu::Device,
+        texture: &wgpu::Texture,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu::Buffer {
         let padding = BufferPadding::new(texture.width());
         // It would be more efficient to reuse the Buffer, e.g. via some kind of ring buffer, but
         // for most screenshot use cases this should be fine. When taking many screenshots (e.g. for a video)

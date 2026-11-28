@@ -602,17 +602,18 @@ latest-slot の追加、独立の命令、overlay の dirty も成立する、�
 判定: **ACCEPT (実装開始可)**。R3 の必須 1〜3 と指摘 4 の反映を確認、実装を妨げる残件なし、との判定。
 V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビュー不要) → 表を直した。
 
-## 10. 実装記録 (2026-11-28、途中停止)
+## 10. 実装記録 (2026-11-28)
 
-**未完成。実装担当の内部確認のみ。実装の独立レビュー・コンパイル・テスト・実機確認は未実施。**
+**実装担当の内部確認。実装の独立レビュー・コンパイル・テスト・実機確認は未実施。**
 利用者の明示指示により cargo の build/test/check/clippy、commit、製品の起動は行っていない。
-整形前に下記の許可範囲の矛盾を確認して停止し、`cargo fmt` も未実行。
-`git diff --check` は成功したが、これはコンパイル成立を意味しない。
+確認用バイナリ、GPU の実行、snapshot PNG の生成・目視、性能の実測は設計担当へ引き継ぐ。
 
-### 停止理由: 指示書 §1 の範囲外に必須の追記がある
+### 10.1 初回停止と再開の許可
 
-`NativeVideoOutputConfig` と `NativeRenderConfig` に初期変換を追加すると、次の既存リテラルにも
-`display_color_transform: None` が必要になる。いずれも指示書の書き込み許可範囲外なので変更していない。
+初回は必須の config 欄追加に伴う範囲外の既存リテラルを見つけて停止した。
+途中状態は設計担当が `7322051b5` に commit・整形した。
+続行指示で次の 2 ファイルについて、config の構築箇所への新しい欄の追記だけが追加許可された。
+4 か所に `display_color_transform: None` を足した。それ以外の用途では変更していない。
 
 | ファイル (開始行は作業開始時のもの) | 型 |
 | --- | --- |
@@ -621,43 +622,93 @@ V6 の表の旧説明を本文に合わせる軽微な訂正を推奨 (再レビ
 | `src/video/native_window_pump.rs:3601` | `NativeVideoOutputConfig` |
 | `src/video/native_window_pump.rs:3708` | `NativeRenderConfig` |
 
-このままでは少なくともこれらの構築箇所でコンパイルできない。
-続行には上記 2 ファイルのリテラル追記を許可範囲に追加する設計担当の判断が必要。
-差分は未コミットのまま保持し、範囲外のファイルは変更していない。
+### 10.2 採取元の確定
 
-### 書き込んだ範囲
+設計担当が固定 commit と数値を照合した (2026-11-28)。実装担当が今回新たに照合した結果とは区別する。
+ソースの URL とコメントもこの revision に固定した。
 
-- `src/cvd_sim.rs`: 型、程度の正規化、Machado P/D 全表、Brettel T、輝度、CPU 参照式、
-  不透明背景、隅表示 helper、単体テスト。`src/lib.rs` に登録。
-- Settings の型・程度、sanitize、live 値引継ぎ、持ち運び対象外分類とそのテスト。
-- App の実行時 ON/OFF、Context の写し、viewport の再描画要求、隅表示 plugin、
-  フィルタ欄、キー 6 操作と既存入力入口、native config と全プレイヤーへの配送。
-- vendor の共用 `DisplayColorPass`、Painter の中間テクスチャ、変換前 capture、sRGB readback、GPU テストの一部。
-- native の latest-slot 36 枠への追加、停止中再提示、初期値配送、映像末尾の D3D11 pass、
-  背景元色保持、overlay の共用 pass、HLSL と FXC 登録。
-- display-pipeline / video-architecture / architecture-overview / preset-and-adjustment / keymap の説明。
-  公開文書と snapshot PNG は指示どおり未変更。
+- Machado 1 型・2 型: [DaltonLens-Python `daltonlens/simulate.py`](https://github.com/DaltonLens/DaltonLens-Python/blob/3cba5e6a7c8f0e8199c8f83f1afb58eb6dab7a3d/daltonlens/simulate.py)、
+  commit `3cba5e6a7c8f0e8199c8f83f1afb58eb6dab7a3d` (MIT)。各 99 個の値が一致したとの設計担当の照合記録。
+  `src/cvd_sim.rs` のコメントに MIT の全文と論文の引用を保持する。
+- Brettel 3 型: [libDaltonLens `libDaltonLens.c`](https://github.com/DaltonLens/libDaltonLens/blob/1a01fc1bf8d8dd419af8343b80b05e98ba50a75d/libDaltonLens.c)、
+  commit `1a01fc1bf8d8dd419af8343b80b05e98ba50a75d` (Unlicense)。2 行列と法線が一致したとの設計担当の照合記録。
+- 公開文書と第三者表記の反映は指示書の分担どおり設計担当が行う。
 
-型と程度は Settings を正本とし、`CvdSimState` は実行時 enabled だけを持つ。
-native の写しは行列と表示ラベルを同じ命令に束ね、送信側の小さな Mutex 内で完全一致を比較する。
-detached の述語・viewport の振り分けは変更していない。
+### 10.3 実装と所有の境界
 
-### 続行時の残作業・確認点
+- `src/cvd_sim.rs`: Machado P/D 全表、Brettel T、輝度、程度の補間・正規化、CPU 参照式、不透明背景、受動の隅表示。
+- 型と程度は Settings を正本とし、App 共通の `CvdSimState` は保存しない enabled だけを持つ。
+  起動時は OFF。環境設定 OK の live 引継ぎと設定の持ち運び対象外分類を追加。
+- App が毎フレーム Context に変換の写しを渡し、変更時は入力ロック外で全 viewport の再描画を要求する。
+  end-pass plugin が各 egui viewport の右下に小さな入力非取得の表示を描く。
+  フィルタ欄と Global / Press / no-repeat の 6 操作を既存の各入口へ接続する。
+  CVD slider のドラッグは画像補正の drag / Undo session に混ぜず、設定の保存だけを行う。
+- vendor の共用 `DisplayColorPass` は非 sRGB view で読み、unpremultiply → 復号 → 変換 → clamp →
+  符号化 → premultiply を行う。alpha 0 の加算色も保持し、sRGB target は最終格納値を復号して GPU に符号化させる。
+  Painter は viewport ごとの中間テクスチャを持ち、capture は変換前から読む。OFF・削除・再作成・GC で解放。
+  encode 部分だけを headless でも同じ経路を通せる helper に分けた。surface 取得と present の境界は維持する。
+- native は snapshot の行列と隅表示のラベルを同じ latest-slot (35、総枠数 36) に束ね、
+  送信側の小さな Mutex 内で完全一致を比較する。作成時と placement 再作成時に最新値を引き継ぐ。
+  既存 config helper の引数は互換を保ち、3 つの製品入口で出力生成前に App の初期 snapshot を設定する。
+  V1〜V5 の出力先だけを中間テクスチャへ替え、copy fence の signal 前に 1 回変換する。
+  背景の元色を保持し、ズームの枠外へは元色を渡す。overlay は vendor の共用 pass を使う。
+  停止中の可視フレームも再提示し、拡縮の準備の signature と失効には CVD を入れない。
+- native overlay batch の closure には変換の値を先に取り出して渡し、state の不変借用と可変借用を重ねない。
+  HLSL の復号前 clamp を除き、CPU / WGSL と同じ位置 (行列変換後) でだけ clamp する。
 
-- 上記リテラル、native overlay batch の closure 間の state 借用、Windows / wgpu API の型確認。
-- HLSL の復号前 `saturate` が CPU / WGSL の式と異なる (RGB が alpha を超える入力の場合)。式をそろえる。
-- native の失敗通知経路は未接続。現在はログと変換なしの描画。vendor の Context failure は
-  App に接続したが、native の別 Context から App へ伝える経路は未接続。
-- App の handler / 入力抑止 / repeat / 全 viewport 再描画、および native の HLSL 一致・
-  停止中再提示・初期値・latest-slot・背景元色・signature 不変のテストは追加未完。
-- Painter の capture / OFF / viewport 退役の回帰テスト、UI snapshot 対象の確定、差分全体の内部確認と整形。
-- vendor の `PATCHES.md` 追記、専用 perf event と中間テクスチャ枚数の記録も未完。
-  vendor GPU テストは独立 f64 参照式と clear / MSAA resolve の入力を使うもので、実 egui mesh や App の CPU 関数との直接照合は未追加。
-- 追加済みを選ぶ nextest filter は `test(cvd_sim) | test(display_color::gpu_tests)`。
-  既存の `test(bundled_keymap_default_matches_generated_reference) | test(native_command) | test(native_overlay) | test(video_scale)`
-  と設定の `test(all_settings_fields_are_classified) | test(all_allowed_values_roundtrip_and_all_excluded_fields_preserve)` も必要。
-  vendor 全件コマンドは `cargo test -p egui-wgpu --features winit --lib`。実行は設計担当が重いジョブの runner 経由で行う。
-- 採取元: DaltonLens-Python `daltonlens/simulate.py` (MIT、ソースにライセンス全文) と
-  libDaltonLens `libDaltonLens.c` (Unlicense)。master の数値を Web で確認したが、commit hash は取得できなかった。
-  コメントの URL と取得日を残した。公開前に設計担当が固定 commit と第三者表記を確認する。
-- 禁止された重い検証、確認用ビルド、性能計測、実機確認は設計担当へ引き継ぐ。
+失敗時はログを残してそのフレームを従来経路で描き、本体へ通知して共通状態を OFF にする。
+native は output 所有の失敗診断 1 件を小さな mailbox に置き、既存の全プレイヤー polling で消費する。
+新しい native イベントは detached の網羅的な入力分類への追記を強いるので採らなかった。
+mailbox は source の入替えで消さず、同じ output の寿命に属し、兄弟の診断を消費しない。
+App は enabled のときだけ通知する。再試行・回復状態・完了待ちは追加しない。
+detached の述語・viewport の振り分け・入力分類は変更していない。
+
+### 10.4 性能の計装
+
+`--perf-log` の既存 writer へ次を記録する。実測値はまだ採っていない。
+
+| 描画器 | event と値 |
+| --- | --- |
+| Painter | `cvd_display/intermediate_allocate`, `intermediate_release`, `encode`: viewport、幅・高さ、Painter 全体の中間枚数・総 bytes、変換 pass encode の `cpu_ms` |
+| native 映像 | `video_cvd/intermediate`, `intermediate_release`, `encode`: 寸法、枚数・bytes、変換 pass encode の CPU 時間 |
+| native overlay | `video_cvd/overlay_intermediate`, `overlay_intermediate_release`, `overlay_encode`: 同上 |
+
+vendor は型付き observer だけを持ち、App の `cvd_sim::install_perf_observer` が `perf::event` へ接続する。
+callback は Context と renderer のロック外で呼ぶ。OFF の解放を枚数・容量 0 の記録で確認できる。
+画像 texture の VRAM 予算・cache key には含めない。
+4K 1 窓 / F12 の 2 窓 / 4K 動画 60 fps の ON/OFF 比較と許容値の判断は §5.4.4 のとおり設計担当・利用者が行う。
+
+### 10.5 追加した回帰の範囲と実行の引継ぎ
+
+CPU の全表・程度・中立色・Brettel の両半平面と境界・補間前 clamp の禁止・alpha 各形・背景変換、
+Settings の既定/serde/sanitize/live 引継ぎ/持ち運び分類を検査する。
+App は本物の一覧/画像/音楽/ページ一覧の handler、IME/文字入力/モーダル、repeat、全 viewport 再描画、
+起動時 OFF、通知一回と補正不変を headless で検査する。
+native は transport/latest-slot、停止中再提示、初期値と placement 配送、背景元色、overlay、拡縮準備不変を検査する。
+Windows API を使う config 作成の配線と署名の不変はソースの構造 guard でも補う。
+
+GPU テストは `gpu_tests` module に置き、既存 nextest の GPU group に所属させる。
+製品 CPU 参照と実 WGSL を `cvd_sim::gpu_tests` で直接比較し、HLSL も WARP の実描画と直接比較する。
+vendor 自身のテストは依存循環を避けた f64 参照式を使う。
+Painter 層のテストは実 egui mesh、ON×capture、OFF、surface 無し、MSAA、viewport 削除・resize・GC・OFF 解放を通す。
+公開文書・snapshot PNG は変更していない。UI snapshot の生成・目視と各テストの実行は設計担当へ引き継ぐ。
+新規 snapshot テストは `ui_adjustment_panel::cvd_sim_ui_tests::gpu_tests::cvd_sim_controls_dark_snapshot`、
+画像名は `cvd_sim_controls_dark`。PNG は未生成。既存のフィルタ全パネル snapshot は参照検索で見つからなかった。
+既存 `image_creative_lut_popup_dark_on_light_app` は独立した LUT 部品だけを描くので、CVD 欄追加による更新対象ではない。
+実コンパイル・FXC / WGSL の検証、GPU 数値一致、AccessKit 検索・実ドラッグ、native fake-player 経路は未実行であり、
+構文の整形やソースの内部確認を、それらの成功証拠としては扱わない。
+
+主な nextest filter (実行は `run-heavy.ps1` 経由の設計担当):
+
+```text
+test(cvd_sim) | test(native_cvd) | test(display_color) | test(native_command) | test(native_overlay) | test(video_scale) | test(frame_presentation) | test(all_settings_fields_are_classified) | test(all_allowed_values_roundtrip_and_all_excluded_fields_preserve) | test(bundled_keymap_default_matches_generated_reference) | test(binding_conflicts_default_scan_is_empty_without_fast_path)
+```
+
+vendor 全件: `cargo test -p egui-wgpu --features winit --lib`。
+本体 lib 全件と vendor gate も、指示書と §7 に従い設計担当が実行する。
+
+最終の軽量確認: root と vendor/egui-wgpu で引数なしの `cargo fmt` が終了コード 0、
+`git diff --check` は成功、`python scripts/check_ui_glyphs.py` は危険な UI グリフ 0 件。
+fmt が既存の許可範囲外 `frame_diag.rs` / `winit_tests.rs` にも整形を及ぼしたため、その整形だけを元に戻した。
+最終差分は許可範囲内の 17 ファイルで、HEAD は `7322051b5` のまま。
+本記録にあるテストは書いたコードの対象を示すもので、実行成功や独立レビューの記録ではない。

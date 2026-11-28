@@ -2448,6 +2448,7 @@ pub struct NativeRenderCore {
     grade_pipeline: VideoGradePipeline,
     display_color_transform: Option<crate::video::NativeDisplayColorSnapshot>,
     cvd_pipeline: Option<VideoCvdPipeline>,
+    display_color_failure: Option<String>,
     panorama_pipeline: Option<VideoPanoramaPipeline>,
     panorama_pipeline_error: Option<String>,
     panorama_pose: Option<(PanoPose, PanoUvTransform)>,
@@ -2796,6 +2797,7 @@ struct NativeEguiOverlayGpu {
     alpha_mode: wgpu::CompositeAlphaMode,
     renderer: egui_wgpu::Renderer,
     display_color_pass: Option<egui_wgpu::DisplayColorPass>,
+    display_color_failure: Option<String>,
     /// Opaque DComp/DPI target lease; it carries no window lifecycle capability.
     _dcomp_target_lease: NativeRenderTarget,
     health: Arc<crate::video::native_window_health::NativeWindowHealth>,
@@ -5828,6 +5830,7 @@ impl NativeRenderCore {
                 grade_pipeline,
                 display_color_transform: None,
                 cvd_pipeline: None,
+                display_color_failure: None,
                 panorama_pipeline,
                 panorama_pipeline_error,
                 panorama_pose: None,
@@ -7666,6 +7669,7 @@ impl NativeRenderCore {
                     crate::logger::log(format!(
                         "[native-video] display color intermediate failed: {error}"
                     ));
+                    self.display_color_failure = Some(error);
                     None
                 }
             }
@@ -8079,7 +8083,8 @@ impl NativeRenderCore {
         // slot を再利用して上書きするレースを構造的に塞ぐ)。
         if let (Some(transform), Some(_)) = (transform, intermediate.as_ref()) {
             let started = Instant::now();
-            self.cvd_pipeline
+            let result = self
+                .cvd_pipeline
                 .as_ref()
                 .expect("intermediate has pipeline")
                 .draw(
@@ -8087,7 +8092,16 @@ impl NativeRenderCore {
                     &self.d3d_context,
                     final_backbuffer,
                     transform,
-                )?;
+                );
+            if let Err(error) = result {
+                crate::logger::log(format!("[native-video] display color draw failed: {error}"));
+                self.display_color_failure = Some(error);
+                // Both textures have the same dimensions/format. The intermediate
+                // already contains the ordinary final frame, including the canvas.
+                unsafe {
+                    self.d3d_context.CopyResource(final_backbuffer, backbuffer);
+                }
+            }
             crate::perf::event(
                 "video_cvd",
                 "encode",
@@ -8531,6 +8545,22 @@ impl NativeRenderCore {
         }
     }
 
+    pub(crate) fn take_display_color_failure(&mut self) -> Option<String> {
+        let error = self.display_color_failure.take().or_else(|| {
+            self.egui_overlay
+                .as_mut()
+                .and_then(|overlay| overlay.gpu.display_color_failure.take())
+        })?;
+        // A failed pass is not retried while waiting for App to turn the global
+        // setting off. No video scale preparation is touched by this transition.
+        if let Err(background_error) = self.set_display_color_transform(None) {
+            crate::logger::log(format!(
+                "[native-video] display color disable: {background_error}"
+            ));
+        }
+        Some(error)
+    }
+
     pub fn set_display_color_transform(
         &mut self,
         snapshot: Option<crate::video::NativeDisplayColorSnapshot>,
@@ -8541,13 +8571,16 @@ impl NativeRenderCore {
         let transform = snapshot.as_ref().map(|s| s.transform);
         self.display_color_transform = snapshot.clone();
         if transform.is_none() {
-            self.cvd_pipeline = None;
+            if self.cvd_pipeline.take().is_some() {
+                log_native_cvd_intermediate("intermediate_release", 0, 0, 0);
+            }
         }
         if let Some(overlay) = self.egui_overlay.as_mut() {
-            overlay.display_color_transform = snapshot;
-            overlay.dirty = true;
+            overlay.set_display_color_transform(snapshot);
             if transform.is_none() {
-                overlay.gpu.display_color_pass = None;
+                if overlay.gpu.display_color_pass.take().is_some() {
+                    log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
+                }
             }
         }
         let color = self.canvas_background.color;
@@ -9401,6 +9434,40 @@ impl NativeRenderCore {
     }
 }
 
+fn log_native_cvd_intermediate(kind: &str, width: u32, height: u32, count: u32) {
+    crate::perf::event(
+        "video_cvd",
+        kind,
+        None,
+        0,
+        &[
+            ("width", Value::from(width)),
+            ("height", Value::from(height)),
+            ("count", Value::from(count)),
+            (
+                "bytes",
+                Value::from(u64::from(width) * u64::from(height) * 4 * u64::from(count)),
+            ),
+        ],
+    );
+}
+
+// Store the original source before comparing output colors: the transform may
+// map distinct colors to the same bytes, but a later OFF/resize needs the latest.
+fn update_native_canvas_color(
+    source: &mut [u8; 3],
+    current_transform: &mut Option<egui_wgpu::DisplayColorTransform>,
+    color: [u8; 3],
+    transform: Option<egui_wgpu::DisplayColorTransform>,
+) -> (bool, Option<[u8; 3]>) {
+    let old_displayed = native_display_canvas_color(*source, *current_transform);
+    let displayed = native_display_canvas_color(color, transform);
+    let changed = *source != color || *current_transform != transform;
+    *source = color;
+    *current_transform = transform;
+    (changed, (old_displayed != displayed).then_some(displayed))
+}
+
 fn native_display_canvas_color(
     color: [u8; 3],
     transform: Option<egui_wgpu::DisplayColorTransform>,
@@ -9408,6 +9475,207 @@ fn native_display_canvas_color(
     transform.map_or(color, |t| {
         crate::cvd_sim::simulate_background_srgb8(color, t)
     })
+}
+
+#[cfg(test)]
+mod cvd_tests {
+    use super::*;
+    use crate::cvd_sim::{CvdSimKind, simulate_background_srgb8, transform};
+
+    fn snapshot() -> crate::video::NativeDisplayColorSnapshot {
+        crate::video::NativeDisplayColorSnapshot {
+            transform: transform(CvdSimKind::Deutan, 100),
+            label: crate::cvd_sim::label(CvdSimKind::Deutan, 100),
+        }
+    }
+
+    #[test]
+    fn native_cvd_canvas_retains_latest_source_even_when_output_colors_collide() {
+        // A black transform is intentionally non-injective, like clipping in
+        // real CVD matrices. OFF must restore the latest original source.
+        let black = egui_wgpu::DisplayColorTransform {
+            m1: [[0.0; 3]; 3],
+            m2: [[0.0; 3]; 3],
+            n: [0.0; 3],
+        };
+        let mut source = [31, 72, 211];
+        let mut current = None;
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [31, 72, 211], Some(black)),
+            (true, Some([0; 3]))
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], Some(black)),
+            (true, None)
+        );
+        assert_eq!(source, [219, 54, 17]);
+        assert_eq!(
+            native_display_canvas_color(source, current),
+            [0; 3],
+            "resize/recreation uses the stored transform"
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], None),
+            (true, Some([219, 54, 17]))
+        );
+        assert_eq!(
+            update_native_canvas_color(&mut source, &mut current, [219, 54, 17], None),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn native_cvd_canvas_transform_changes_repaint_same_source_and_never_double_transform() {
+        let original = [215, 54, 123];
+        let mut source = original;
+        let mut current = None;
+        let first = transform(CvdSimKind::Protan, 100);
+        let second = transform(CvdSimKind::Tritan, 50);
+        for t in [Some(first), Some(second), None, Some(first)] {
+            let (changed, paint) =
+                update_native_canvas_color(&mut source, &mut current, original, t);
+            assert!(changed);
+            let expected = t.map_or(original, |t| simulate_background_srgb8(original, t));
+            assert_eq!(paint, Some(expected));
+            assert_eq!(
+                source, original,
+                "zoom outside_color must keep the untransformed value"
+            );
+            assert_eq!(native_display_canvas_color(source, current), expected);
+        }
+    }
+
+    fn overlay() -> NativeEguiOverlayState {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        configure_overlay_style(&ctx, crate::settings::TextContrast::default());
+        let mut overlay = NativeEguiOverlayState::new(
+            ctx,
+            1280,
+            720,
+            1.0,
+            1.0,
+            NativeWindowObservation::default(),
+            None,
+            17,
+        );
+        overlay.first_frame_presented = true;
+        overlay
+    }
+
+    fn contains_label(shape: &egui::Shape, label: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.text() == label,
+            egui::Shape::Vec(children) => children.iter().any(|shape| contains_label(shape, label)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn native_cvd_overlay_snapshot_marks_dirty_and_indicator_survives_hidden_hud_and_tiles() {
+        let mut overlay = overlay();
+        assert!(
+            overlay.display_color_transform.is_none(),
+            "a new overlay starts with no local transform"
+        );
+        overlay.dirty = false;
+        let snapshot = snapshot();
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        assert!(overlay.dirty);
+        overlay.dirty = false;
+        overlay.set_display_color_transform(Some(snapshot.clone()));
+        assert!(!overlay.dirty);
+        assert!(!overlay.hud_visible());
+        assert!(!overlay.top_bar_visible());
+        for tiles in [false, true] {
+            if tiles {
+                overlay.set_tile_overlay(Some(NativeOverlayTileOverlay::preparing()));
+            }
+            // Allow passive Area sizing/position passes to settle before examining paint.
+            for _ in 0..3 {
+                let output = overlay
+                    .render_logical_once(false, true)
+                    .expect("settle native CVD draw");
+                crate::egui_output::discard_headless_output(output.full_output);
+            }
+            let output = overlay
+                .render_logical_once(false, true)
+                .expect("headless native CVD draw");
+            assert!(output.overlay_visible);
+            assert!(
+                output
+                    .full_output
+                    .shapes
+                    .iter()
+                    .any(|shape| contains_label(&shape.shape, &snapshot.label))
+            );
+            assert!(
+                output.commands.is_empty(),
+                "the passive indicator emits no input commands"
+            );
+            crate::egui_output::discard_headless_output(output.full_output);
+        }
+        overlay.set_tile_overlay(None);
+        overlay.set_display_color_transform(None);
+        assert!(overlay.dirty);
+        let output = overlay.render_logical_once(false, true).expect("OFF draw");
+        assert!(
+            !output
+                .full_output
+                .shapes
+                .iter()
+                .any(|shape| contains_label(&shape.shape, &snapshot.label))
+        );
+        crate::egui_output::discard_headless_output(output.full_output);
+    }
+
+    #[test]
+    fn native_cvd_is_absent_from_scale_preparation_and_has_one_final_copy_pass() {
+        // Structural guards cover real-HWND-only code without starting a viewer.
+        let source = include_str!("render_core.rs");
+        for name in ["VideoScalePreparationSignature", "DisplaySurfaceRequestKey"] {
+            let declaration = format!("\nstruct {name} {{");
+            let fields = source
+                .split_once(declaration.as_str())
+                .unwrap()
+                .1
+                .split_once("\n}")
+                .unwrap()
+                .0;
+            assert!(!fields.contains("cvd"));
+            assert!(!fields.contains("display_color"));
+        }
+        let copy = source
+            .split_once("\n    fn copy_frame_into_backbuffer(")
+            .unwrap()
+            .1
+            .split_once("\n    pub fn ")
+            .unwrap()
+            .0;
+        assert_eq!(copy.matches("intermediate has pipeline").count(), 1);
+        let pass = copy.find("intermediate has pipeline").unwrap();
+        let fence = copy.find("self.d3d_context4.Signal(").unwrap();
+        assert!(pass < fence, "the copy fence covers the display pass");
+        assert!(copy.contains("native_video_canvas_clear_color(self.canvas_background.color)"));
+        assert_eq!(
+            copy.matches("transform.is_none()").count(),
+            2,
+            "CPU and GPU probes exclude CVD"
+        );
+        let setter = source
+            .split_once("\n    pub fn set_display_color_transform(")
+            .unwrap()
+            .1
+            .split_once("\n    pub fn set_video_canvas_color(")
+            .unwrap()
+            .0;
+        assert!(!setter.contains("discard_prepared"));
+        assert!(setter.contains("self.cvd_pipeline.take()"));
+        assert!(setter.contains("overlay.gpu.display_color_pass.take()"));
+        assert!(
+            source.contains("this.set_display_color_transform(config.display_color_transform)?")
+        );
+    }
 }
 
 impl NativeVideoCanvasBackground {
@@ -9557,14 +9825,11 @@ impl NativeVideoCanvasBackground {
         color: [u8; 3],
         transform: Option<egui_wgpu::DisplayColorTransform>,
     ) -> Result<bool, String> {
-        let old_displayed = native_display_canvas_color(self.color, self.transform);
-        let displayed = native_display_canvas_color(color, transform);
-        let source_changed = self.color != color || self.transform != transform;
-        self.color = color;
-        self.transform = transform;
-        if old_displayed == displayed {
+        let (source_changed, displayed) =
+            update_native_canvas_color(&mut self.color, &mut self.transform, color, transform);
+        let Some(displayed) = displayed else {
             return Ok(source_changed);
-        }
+        };
         let render_target = self
             .render_target
             .as_ref()
@@ -9651,6 +9916,16 @@ fn native_panorama_projection_popup_hud_rect(
 }
 
 impl NativeEguiOverlayState {
+    fn set_display_color_transform(
+        &mut self,
+        snapshot: Option<crate::video::NativeDisplayColorSnapshot>,
+    ) {
+        if self.display_color_transform != snapshot {
+            self.display_color_transform = snapshot;
+            self.dirty = true;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         egui_ctx: egui::Context,
@@ -9978,6 +10253,7 @@ impl NativeEguiOverlay {
                 alpha_mode,
                 renderer,
                 display_color_pass: None,
+                display_color_failure: None,
                 _dcomp_target_lease: dcomp_target,
                 health,
                 visual_attached: false,
@@ -14763,6 +15039,7 @@ impl NativeEguiOverlay {
         // `gate_wait_ms` below reports whether the overlap is ever actually observed.
         let texture_set_count = full_output.textures_delta.set.len();
         let window_epoch = state.window_epoch;
+        let display_color_transform = state.display_color_transform.as_ref().map(|s| s.transform);
         let (
             NativeOverlayGpuTimings {
                 gate_wait_ms,
@@ -14783,7 +15060,7 @@ impl NativeEguiOverlay {
                     &paint_jobs,
                     &screen_descriptor,
                     window_epoch,
-                    state.display_color_transform.as_ref().map(|s| s.transform),
+                    display_color_transform,
                 )?;
                 Ok((timings, full_output.textures_delta))
             },
@@ -15352,10 +15629,14 @@ impl NativeEguiOverlayGpu {
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
             let color_size = surface_texture.texture.size();
-            if display_color_transform.is_none() {
-                self.display_color_pass = None;
+            if display_color_transform.is_none() && self.display_color_pass.take().is_some() {
+                log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
             }
             if display_color_transform.is_some() {
+                let previous_size = self
+                    .display_color_pass
+                    .as_ref()
+                    .map(|pass| pass.texture().size());
                 let result = if let Some(pass) = self.display_color_pass.as_mut() {
                     pass.update(self.gpu_epoch.device(), color_size)
                 } else {
@@ -15367,10 +15648,20 @@ impl NativeEguiOverlayGpu {
                     .map(|pass| self.display_color_pass = Some(pass))
                 };
                 if let Err(error) = result {
-                    self.display_color_pass = None;
+                    if self.display_color_pass.take().is_some() {
+                        log_native_cvd_intermediate("overlay_intermediate_release", 0, 0, 0);
+                    }
                     crate::logger::log(format!(
                         "[native-video] overlay display color pass failed: {error}"
                     ));
+                    self.display_color_failure = Some(error);
+                } else if previous_size != Some(color_size) {
+                    log_native_cvd_intermediate(
+                        "overlay_intermediate",
+                        color_size.width,
+                        color_size.height,
+                        1,
+                    );
                 }
             }
             let intermediate_view = self.display_color_pass.as_ref().map(|pass| {

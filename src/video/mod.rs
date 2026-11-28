@@ -2155,6 +2155,186 @@ impl<F> FramePresentationState<F> {
 #[cfg(windows)]
 const NATIVE_COMMAND_LATEST_SLOTS: usize = 36;
 
+#[cfg(all(windows, test))]
+mod cvd_transport_tests {
+    use super::*;
+
+    fn snapshot(kind: crate::cvd_sim::CvdSimKind) -> NativeDisplayColorSnapshot {
+        NativeDisplayColorSnapshot {
+            transform: crate::cvd_sim::transform(kind, 100),
+            label: crate::cvd_sim::label(kind, 100),
+        }
+    }
+
+    #[test]
+    fn native_cvd_transport_uses_latest_slot_and_exact_deduplication() {
+        let mut output = NativeVideoOutput::disconnected_for_test();
+        let fault = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = native_command_bus(8, Arc::clone(&fault));
+        output.command_tx = tx;
+        assert!(
+            output
+                .last_display_color_transform
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        let command = NativeVideoOutputCommand::SetDisplayColorTransform {
+            snapshot: Some(selected.clone()),
+        };
+        assert_eq!(native_command_latest_slot(&command), Some(35));
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 36);
+        output.set_display_color_transform(Some(selected.clone()));
+        let first = rx.drain();
+        assert!(
+            matches!(&first[..], [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: Some(actual) }] if actual == &selected)
+        );
+        output.set_display_color_transform(Some(selected.clone()));
+        assert!(
+            rx.drain().is_empty(),
+            "identical snapshots must not wake/render again"
+        );
+        let mut changed_label = selected.clone();
+        changed_label.label.push_str(" label");
+        output.set_display_color_transform(Some(changed_label));
+        assert_eq!(
+            rx.drain().len(),
+            1,
+            "indicator metadata shares the snapshot owner"
+        );
+        output.set_display_color_transform(Some(selected));
+        output.set_display_color_transform(None);
+        assert!(matches!(
+            &rx.drain()[..],
+            [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: None }]
+        ));
+        assert!(!fault.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn native_cvd_latest_slot_assignments_are_unique_and_in_bounds() {
+        // The exhaustive command match is the allowlist. Check every numeric
+        // slot, including the existing reserved gap, when a command is added.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn native_command_latest_slot(")
+            .unwrap()
+            .1
+            .split_once("struct SequencedNativeCommand")
+            .unwrap()
+            .0;
+        let slots: Vec<usize> = body
+            .split("=> Some(")
+            .skip(1)
+            .map(|tail| tail.split_once(')').unwrap().0.parse().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = slots.iter().copied().collect();
+        assert_eq!(slots.len(), unique.len());
+        assert!(slots.iter().all(|slot| *slot < NATIVE_COMMAND_LATEST_SLOTS));
+        assert!(unique.contains(&35));
+        assert_eq!(
+            unique.len(),
+            NATIVE_COMMAND_LATEST_SLOTS - 1,
+            "slot 29 remains reserved"
+        );
+    }
+
+    #[test]
+    fn native_cvd_visual_change_repaints_paused_visible_frame_but_not_hidden_or_empty() {
+        let mut state = FramePresentationState::Visible {
+            frame: 17_u32,
+            fence: 31,
+        };
+        // This predicate is shared by the production CVD and canvas command arms;
+        // it deliberately does not depend on playing/desired scale preparation.
+        assert!(state.should_represent_for_visual_change(true));
+        assert_eq!(state.visible_frame(), Some(&17));
+        assert!(!state.should_represent_for_visual_change(false));
+        assert!(state.mark_current_visible(32));
+        state.hide();
+        assert!(!state.should_represent_for_visual_change(true));
+        assert!(state.visible_frame().is_none());
+        let empty: FramePresentationState<u32> = FramePresentationState::Empty;
+        assert!(!empty.should_represent_for_visual_change(true));
+    }
+
+    #[test]
+    fn native_cvd_failure_mailbox_is_output_owned_and_drained_once() {
+        let first = NativeVideoOutput::disconnected_for_test();
+        let sibling = NativeVideoOutput::disconnected_for_test();
+        publish_native_display_color_failure(&first.display_color_failure, "first pass".into());
+        publish_native_display_color_failure(&first.display_color_failure, "later pass".into());
+        // A source switch must neither reset nor invalidate this output failure.
+        first.source_epoch.store(9, Ordering::Release);
+        assert_eq!(
+            first
+                .display_color_failure
+                .lock()
+                .unwrap()
+                .take()
+                .as_deref(),
+            Some("first pass")
+        );
+        assert!(first.display_color_failure.lock().unwrap().take().is_none());
+        assert!(sibling.display_color_failure.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn native_cvd_player_diagnostic_drain_is_one_shot_and_context_local() {
+        let player = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/first.mp4",
+        ));
+        let sibling = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/sibling.mp4",
+        ));
+        player.inject_native_display_color_failure_for_test("intermediate allocation".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("intermediate allocation")
+        );
+        assert!(player.take_native_display_color_failure().is_none());
+        assert!(sibling.take_native_display_color_failure().is_none());
+        // A later independent renderer failure is observable; the App's enabled
+        // gate, rather than source epochs or a recovery state, suppresses its toast.
+        player.inject_native_display_color_failure_for_test("late overlay failure".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("late overlay failure")
+        );
+    }
+
+    #[test]
+    fn native_cvd_initial_snapshot_and_placement_recreation_wiring_are_complete() {
+        // These constructors require real HWNDs. Guard their noninteractive
+        // config contract here; live placement scenarios stay with release QA.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn run_native_video_output(")
+            .unwrap()
+            .1
+            .split_once("\nfn ")
+            .unwrap()
+            .0;
+        assert!(body.contains("display_color_transform: config.display_color_transform.clone()"));
+        assert!(body.contains("display_color_transform: cur_display_color_transform.clone()"));
+        let constructor = source
+            .split_once("\n        let initial_display_color_transform =")
+            .unwrap()
+            .1;
+        assert!(constructor.contains("Mutex::new(initial_display_color_transform)"));
+        let arm = body
+            .split_once("NativeVideoOutputCommand::SetDisplayColorTransform { snapshot } =>")
+            .unwrap()
+            .1
+            .split_once("NativeVideoOutputCommand::SetVideoCanvasColor")
+            .unwrap()
+            .0;
+        assert!(arm.contains("should_represent_for_visual_change(changed)"));
+        assert!(!arm.contains("discard_prepared"));
+    }
+}
+
 #[cfg(windows)]
 fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usize> {
     match command {
@@ -2877,6 +3057,8 @@ pub(crate) struct NativeVideoOutput {
     last_text_contrast_strong: AtomicBool,
     last_video_canvas_color: AtomicU32,
     last_display_color_transform: Mutex<Option<NativeDisplayColorSnapshot>>,
+    // Output-lifetime diagnostics, independent of source epochs and input events.
+    display_color_failure: Arc<Mutex<Option<String>>>,
     // 新しい output は未配信から始まるため、presenter 再生成後も同じ本文を再配信する。
     last_transcript_snapshot: Mutex<Option<crate::transcript_display::TranscriptSnapshot>>,
     visibility_gate: Arc<NativeVideoOutputVisibilityGate>,
@@ -2982,6 +3164,7 @@ impl NativeVideoOutput {
             last_text_contrast_strong: AtomicBool::new(false),
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color([0, 0, 0])),
             last_display_color_transform: Mutex::new(None),
+            display_color_failure: Arc::new(Mutex::new(None)),
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -3042,6 +3225,8 @@ impl NativeVideoOutput {
             matches!(config.text_contrast, crate::settings::TextContrast::Strong);
         let initial_video_canvas_color = config.video_canvas_color;
         let initial_display_color_transform = config.display_color_transform.clone();
+        let display_color_failure = Arc::new(Mutex::new(None));
+        let thread_display_color_failure = Arc::clone(&display_color_failure);
         let channel_fault = Arc::new(AtomicBool::new(false));
         let health = native_window_health::NativeWindowHealth::new_registered();
         let (event_tx, event_rx) =
@@ -3103,6 +3288,7 @@ impl NativeVideoOutput {
                         config,
                         command_rx,
                         event_tx,
+                        thread_display_color_failure,
                         thread_cancel,
                         thread_first_presented,
                         thread_perf_overlay_visible,
@@ -3173,6 +3359,7 @@ impl NativeVideoOutput {
                 initial_video_canvas_color,
             )),
             last_display_color_transform: Mutex::new(initial_display_color_transform),
+            display_color_failure,
             last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
@@ -5399,6 +5586,12 @@ fn wait_for_native_window_visibility(
 }
 
 #[cfg(windows)]
+fn publish_native_display_color_failure(slot: &Mutex<Option<String>>, error: String) {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert(error);
+}
+
+#[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
@@ -5410,6 +5603,7 @@ fn run_native_video_output(
     config: NativeVideoOutputConfig,
     command_rx: NativeCommandReceiver,
     ui_event_tx: NativeOutputEventSender,
+    display_color_failure: Arc<Mutex<Option<String>>>,
     cancel: Arc<AtomicBool>,
     first_presented_out: Arc<AtomicBool>,
     perf_overlay_visible: Arc<AtomicBool>,
@@ -5747,6 +5941,10 @@ fn run_native_video_output(
         }
     }
     while !cancel.load(Ordering::Acquire) {
+        if let Some(error) = presenter.take_display_color_failure() {
+            publish_native_display_color_failure(&display_color_failure, error);
+            ui_event_tx.wake_ui();
+        }
         publish_pending_seek_strip_presentation(
             &mut presenter,
             &ui_event_tx,
@@ -6149,15 +6347,20 @@ fn run_native_video_output(
                                 }
                             }
                         }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] display color update failed: {error}"
-                        )),
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "[native-video] display color update failed: {error}"
+                            ));
+                            publish_native_display_color_failure(&display_color_failure, error);
+                            ui_event_tx.wake_ui();
+                        }
                     }
                 }
                 NativeVideoOutputCommand::SetVideoCanvasColor { color } => {
+                    // Canonical source color is independent of GPU presentation success.
+                    cur_video_canvas_color = color;
                     match presenter.set_video_canvas_color(color) {
                         Ok(changed) => {
-                            cur_video_canvas_color = color;
                             if frame_output.should_represent_for_visual_change(changed) {
                                 let refresh = frame_output
                                     .visible_frame()
@@ -12432,6 +12635,24 @@ impl VideoPlayer {
     pub fn set_native_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_zoom_state(state);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn take_native_display_color_failure(&self) -> Option<String> {
+        self.native_output.as_ref().and_then(|output| {
+            output
+                .display_color_failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        })
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn inject_native_display_color_failure_for_test(&self, error: String) {
+        if let Some(output) = self.native_output.as_ref() {
+            publish_native_display_color_failure(&output.display_color_failure, error);
         }
     }
 

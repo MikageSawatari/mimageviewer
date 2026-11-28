@@ -3,9 +3,10 @@
 //! Machado, Oliveira, Fernandes (2009), "A Physiologically-based Model for
 //! Simulation of Color Vision Deficiency", IEEE TVCG 15(6), 1291–1298.
 //! P/D tables copied from DaltonLens-Python, daltonlens/simulate.py:
-//! https://github.com/DaltonLens/DaltonLens-Python/blob/master/daltonlens/simulate.py
-//! Retrieved 2026-11-28. Source commit could not be resolved; the design owner
-//! must pin it before release. Numbers below retain the source's six decimals.
+//! https://github.com/DaltonLens/DaltonLens-Python/blob/3cba5e6a7c8f0e8199c8f83f1afb58eb6dab7a3d/daltonlens/simulate.py
+//! Commit 3cba5e6a7c8f0e8199c8f83f1afb58eb6dab7a3d (MIT). The design owner
+//! verified both 99-value tables against this revision on 2026-11-28.
+//! Numbers below retain the source's six decimals.
 //!
 //! DaltonLens-Python MIT License, Copyright (c) 2021 DaltonLens.
 //! Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -176,8 +177,9 @@ const MACHADO_DEUTAN: [Matrix; 11] = [
 
 // Brettel, Viénot, Mollon (1997), "Computerized simulation of color appearance
 // for dichromats", JOSA A 14(10). Precomputed linear-sRGB parameters from
-// https://github.com/DaltonLens/libDaltonLens/blob/master/libDaltonLens.c
-// (Unlicense / public domain), retrieved 2026-11-28; commit unresolved.
+// https://github.com/DaltonLens/libDaltonLens/blob/1a01fc1bf8d8dd419af8343b80b05e98ba50a75d/libDaltonLens.c
+// Commit 1a01fc1bf8d8dd419af8343b80b05e98ba50a75d (Unlicense / public domain).
+// The design owner verified the tritan parameters on 2026-11-28.
 const BRETTEL_TRITAN_1: Matrix = [
     [1.01277, 0.13548, -0.14826],
     [-0.01243, 0.86812, 0.14431],
@@ -295,6 +297,48 @@ pub fn label(kind: CvdSimKind, severity_percent: u8) -> String {
     }
 }
 
+/// Bridge the vendor painter's measurements to the application's asynchronous
+/// perf writer. The callback is shared, and invoked outside the Context lock.
+pub(crate) fn install_perf_observer(ctx: &egui::Context) {
+    use std::sync::{Arc, OnceLock};
+    type Observer = Arc<dyn Fn(egui_wgpu::DisplayColorEvent) + Send + Sync>;
+    static OBSERVER: OnceLock<Observer> = OnceLock::new();
+    let observer = OBSERVER.get_or_init(|| {
+        Arc::new(|event: egui_wgpu::DisplayColorEvent| {
+            if !crate::perf::is_enabled() {
+                return;
+            }
+            let kind = match event.kind {
+                egui_wgpu::DisplayColorEventKind::Allocated => "intermediate_allocate",
+                egui_wgpu::DisplayColorEventKind::Released => "intermediate_release",
+                egui_wgpu::DisplayColorEventKind::Encoded => "encode",
+            };
+            crate::perf::event(
+                "cvd_display",
+                kind,
+                None,
+                0,
+                &[
+                    ("renderer", serde_json::Value::from("painter")),
+                    (
+                        "viewport",
+                        serde_json::Value::from(format!("{:?}", event.viewport)),
+                    ),
+                    ("width", event.size_in_pixels[0].into()),
+                    ("height", event.size_in_pixels[1].into()),
+                    (
+                        "intermediate_count",
+                        (event.intermediate_count as u64).into(),
+                    ),
+                    ("intermediate_bytes", event.intermediate_bytes.into()),
+                    ("cpu_ms", event.cpu_ms.into()),
+                ],
+            );
+        })
+    });
+    egui_wgpu::install_display_color_observer(ctx, Arc::clone(observer));
+}
+
 /// A small passive Area; it must never cover the viewport's input area.
 pub fn paint_indicator(ctx: &egui::Context, kind: CvdSimKind, severity_percent: u8) {
     paint_indicator_label(ctx, &label(kind, severity_percent));
@@ -380,6 +424,8 @@ mod tests {
             ([1.0, 0.0, 0.0], t.m1),
             ([0.0, 1.0, 0.0], t.m2),
             ([0.0; 3], t.m1),
+            // Non-black point exactly on n.x*r + n.y*g == 0.
+            ([0.02788, 0.03901, 0.0], t.m1),
         ] {
             assert_eq!(
                 simulate_linear(rgb, t),
@@ -429,5 +475,152 @@ mod tests {
             [opaque[0], opaque[1], opaque[2]]
         );
         assert_eq!(transform(CvdSimKind::Achromat, 10), t);
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    /// Compare the vendor WGSL directly with the product's CPU oracle. No
+    /// surface, desktop, settings profile, or application window is created.
+    #[test]
+    fn cvd_sim_wgsl_matches_product_cpu_reference_across_formats_and_alpha() {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut descriptor = wgpu::InstanceDescriptor {
+            backends: if cfg!(windows) {
+                wgpu::Backends::DX12
+            } else {
+                wgpu::Backends::PRIMARY
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("CVD CPU/WGSL comparison requires an offscreen GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .expect("CVD CPU/WGSL comparison device");
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ] {
+            let pass = egui_wgpu::DisplayColorPass::new(&device, size, format).unwrap();
+            let source_view = pass.texture().create_view(&Default::default());
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("CVD product CPU comparison target"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let target_view = target.create_view(&Default::default());
+            for kind in CvdSimKind::ALL {
+                for percent in [40, 100] {
+                    let transform = transform(kind, percent);
+                    for pixel in [
+                        [230, 90, 25, 255],
+                        [20, 210, 240, 255],
+                        [100, 30, 10, 128],
+                        [180, 80, 20, 0],
+                        [0, 0, 0, 0],
+                        [180, 80, 20, 64],
+                    ] {
+                        let mut encoder = device.create_command_encoder(&Default::default());
+                        // Store exactly the supplied encoded, premultiplied bytes,
+                        // including additive RGB and RGB greater than alpha.
+                        let color = [0, 1, 2, 3].map(|i| {
+                            let value = f32::from(pixel[i]) / 255.0;
+                            f64::from(if i < 3 && format.is_srgb() {
+                                decode(value)
+                            } else {
+                                value
+                            })
+                        });
+                        {
+                            let _render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("CVD comparison input"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &source_view,
+                                    resolve_target: None,
+                                    depth_slice: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                                            r: color[0],
+                                            g: color[1],
+                                            b: color[2],
+                                            a: color[3],
+                                        }),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                ..Default::default()
+                            });
+                        }
+                        pass.render(&queue, &mut encoder, &target_view, transform);
+                        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("CVD comparison readback"),
+                            size: 256,
+                            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                            mapped_at_creation: false,
+                        });
+                        encoder.copy_texture_to_buffer(
+                            target.as_image_copy(),
+                            wgpu::TexelCopyBufferInfo {
+                                buffer: &buffer,
+                                layout: wgpu::TexelCopyBufferLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(256),
+                                    rows_per_image: Some(1),
+                                },
+                            },
+                            size,
+                        );
+                        let submission = queue.submit([encoder.finish()]);
+                        let (tx, rx) = mpsc::channel();
+                        buffer
+                            .slice(..)
+                            .map_async(wgpu::MapMode::Read, move |result| {
+                                tx.send(result).unwrap();
+                            });
+                        device
+                            .poll(wgpu::PollType::Wait {
+                                submission_index: Some(submission),
+                                timeout: Some(Duration::from_secs(30)),
+                            })
+                            .unwrap();
+                        rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+                        let mapped = buffer.slice(..).get_mapped_range();
+                        let mut actual: [u8; 4] = mapped[..4].try_into().unwrap();
+                        if matches!(
+                            format,
+                            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                        ) {
+                            actual.swap(0, 2);
+                        }
+                        let expected = simulate_srgb8(pixel, transform);
+                        for channel in 0..4 {
+                            assert!(
+                                actual[channel].abs_diff(expected[channel]) <= 2,
+                                "{format:?} {kind:?} {percent}% {pixel:?}: GPU={actual:?} CPU={expected:?}"
+                            );
+                        }
+                        drop(mapped);
+                        buffer.unmap();
+                    }
+                }
+            }
+        }
     }
 }

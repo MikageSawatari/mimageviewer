@@ -12,6 +12,176 @@ struct Constants {
     rows: [[f32; 4]; 7],
 }
 
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use crate::cvd_sim::{CvdSimKind, simulate_srgb8, transform};
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+    use windows::core::Interface;
+
+    fn device() -> (ID3D11Device1, ID3D11DeviceContext) {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut base: Option<ID3D11Device> = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_FLAG::default(),
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut base),
+                None,
+                Some(&mut context),
+            )
+            .expect("create CVD WARP device");
+        }
+        (
+            base.expect("device").cast().expect("ID3D11Device1"),
+            context.expect("context"),
+        )
+    }
+
+    fn texture(device: &ID3D11Device1, width: u32, staging: bool) -> ID3D11Texture2D {
+        let mut texture = None;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: 1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: if staging {
+                D3D11_USAGE_STAGING
+            } else {
+                D3D11_USAGE_DEFAULT
+            },
+            BindFlags: if staging {
+                0
+            } else {
+                D3D11_BIND_RENDER_TARGET.0 as u32
+            },
+            CPUAccessFlags: if staging {
+                D3D11_CPU_ACCESS_READ.0 as u32
+            } else {
+                0
+            },
+            ..Default::default()
+        };
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+                .expect("CVD test texture");
+        }
+        texture.expect("CVD test texture value")
+    }
+
+    #[test]
+    fn native_cvd_hlsl_matches_cpu_all_models_severities_and_alpha_forms() {
+        let (device, context) = device();
+        // Includes both tritan half-planes, boundary grey, alpha-zero additive
+        // colors and RGB > alpha. Unpremultiplied values must not be clipped.
+        let pixels: [[u8; 4]; 16] = [
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+            [91, 91, 91, 255],
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [230, 20, 72, 255],
+            [12, 199, 211, 255],
+            [30, 70, 90, 128],
+            [128, 0, 0, 128],
+            [0, 0, 128, 128],
+            [200, 40, 12, 128],
+            [99, 11, 54, 0],
+            [0, 122, 255, 0],
+            [0, 0, 0, 0],
+            [255, 255, 255, 1],
+        ];
+        let width = pixels.len() as u32;
+        let bgra: Vec<u8> = pixels
+            .iter()
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        let mut pipeline = VideoCvdPipeline::new(&device).expect("CVD pipeline");
+        let source = pipeline
+            .target(&device, width, 1)
+            .expect("CVD intermediate");
+        let target = texture(&device, width, false);
+        let staging = texture(&device, width, true);
+        unsafe {
+            context.UpdateSubresource(&source, 0, None, bgra.as_ptr().cast(), width * 4, 0);
+        }
+        for kind in [
+            CvdSimKind::Protan,
+            CvdSimKind::Deutan,
+            CvdSimKind::Tritan,
+            CvdSimKind::Achromat,
+        ] {
+            for severity in (10..=100).step_by(10) {
+                let transform = transform(kind, severity);
+                pipeline
+                    .draw(&device, &context, &target, transform)
+                    .expect("draw CVD");
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                let actual: Vec<[u8; 4]> = unsafe {
+                    context.CopyResource(&staging, &target);
+                    context
+                        .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                        .expect("map CVD result");
+                    let row =
+                        std::slice::from_raw_parts(mapped.pData.cast::<u8>(), width as usize * 4);
+                    let result = row
+                        .chunks_exact(4)
+                        .map(|p| [p[2], p[1], p[0], p[3]])
+                        .collect();
+                    context.Unmap(&staging, 0);
+                    result
+                };
+                for (index, (pixel, actual)) in pixels.iter().zip(actual).enumerate() {
+                    let expected = simulate_srgb8(*pixel, transform);
+                    assert_eq!(actual[3], expected[3]);
+                    for channel in 0..3 {
+                        assert!(
+                            actual[channel].abs_diff(expected[channel]) <= 1,
+                            "{kind:?} {severity}% pixel {index} channel {channel}: actual={actual:?}, expected={expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_cvd_intermediate_reuses_equal_size_and_replaces_resized_target() {
+        let (device, _) = device();
+        let mut pipeline = VideoCvdPipeline::new(&device).expect("CVD pipeline");
+        assert!(pipeline.intermediate.is_none());
+        let first = pipeline.target(&device, 17, 11).expect("first target");
+        let same = pipeline.target(&device, 17, 11).expect("same target");
+        assert_eq!(first.as_raw(), same.as_raw());
+        let resized = pipeline.target(&device, 21, 12).expect("resized target");
+        assert_ne!(first.as_raw(), resized.as_raw());
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe {
+            resized.GetDesc(&mut desc);
+        }
+        assert_eq!((desc.Width, desc.Height), (21, 12));
+        assert_eq!(desc.Format, DXGI_FORMAT_B8G8R8A8_UNORM);
+        assert_eq!(
+            desc.BindFlags,
+            (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32
+        );
+    }
+}
+
 impl From<egui_wgpu::DisplayColorTransform> for Constants {
     fn from(t: egui_wgpu::DisplayColorTransform) -> Self {
         let mut rows = [[0.0; 4]; 7];
@@ -119,6 +289,7 @@ impl VideoCvdPipeline {
                 &[
                     ("width", serde_json::Value::from(width)),
                     ("height", serde_json::Value::from(height)),
+                    ("count", serde_json::Value::from(1)),
                     (
                         "bytes",
                         serde_json::Value::from(u64::from(width) * u64::from(height) * 4),

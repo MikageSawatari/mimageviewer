@@ -14359,7 +14359,6 @@ impl App {
                 &self.settings.video_adjustments,
                 &self.settings.video_preset_slots,
             ),
-            self.native_display_color_snapshot(),
             self.settings.video_scale_filter,
             self.settings.video_downscale_smoothing_percent,
             self.settings.video_anime4k_budget,
@@ -14369,6 +14368,7 @@ impl App {
         ) else {
             return;
         };
+        let config = self.initialize_native_display_color_config(config);
         let attach = match self.fs_cache.get_mut(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
                 player.attach_native_output_from_config(config)
@@ -15227,7 +15227,6 @@ impl App {
                     &self.settings.video_adjustments,
                     &self.settings.video_preset_slots,
                 ),
-                self.native_display_color_snapshot(),
                 self.settings.video_scale_filter,
                 self.settings.video_downscale_smoothing_percent,
                 self.settings.video_anime4k_budget,
@@ -15235,6 +15234,7 @@ impl App {
                 self.native_chrome_snapshot(fs_idx),
                 false,
             )
+            .map(|config| self.initialize_native_display_color_config(config))
         });
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get_mut(&fs_idx) {
             player.set_media_visual_mode(music_core::MediaVisualMode::Video);
@@ -18295,6 +18295,93 @@ mod configurable_video_seek_dispatch_tests {
                 crate::video::native_window::NativeVideoWindowEvent::KeyDown(repeat),
             );
             assert_eq!(player_seek_base(&app, idx), 100.0);
+        }
+    }
+
+    #[test]
+    fn cvd_sim_native_failure_from_inactive_players_disables_global_state_and_notifies_once() {
+        let (mut app, idx) = setup_seek_app();
+        let idle_idx = app.items.len();
+        let path = app.tmp.path().join("idle.mp4");
+        app.items.push(GridItem::Video(path.clone()));
+        app.thumbnails.push(ThumbnailState::Pending);
+        app.fs_cache.insert(
+            idle_idx,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        // Neither failed renderer is the foreground viewer. Diagnostic drain must not
+        // depend on fullscreen_idx, key focus, native events or source epochs.
+        app.fullscreen_idx = None;
+        let ctx = egui::Context::default();
+        app.cvd_sim.enabled = true;
+        app.sync_cvd_sim_display(&ctx);
+        app.feedback_toasts_for_test.clear();
+        for failed in [idx, idle_idx] {
+            let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&failed) else {
+                panic!("test player");
+            };
+            player.inject_native_display_color_failure_for_test(format!(
+                "test resource failure {failed}"
+            ));
+        }
+        app.poll_video(&ctx);
+        assert!(!app.cvd_sim.enabled);
+        assert!(egui_wgpu::display_color_transform(&ctx).is_none());
+        let notices = |app: &App| {
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(text, _)| text == "色覚シミュレーションの描画を開始できませんでした")
+                .count()
+        };
+        assert_eq!(notices(&app), 1);
+        for failed in [idx, idle_idx] {
+            let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get(&failed) else {
+                panic!("test player");
+            };
+            assert!(player.take_native_display_color_failure().is_none());
+            player.inject_native_display_color_failure_for_test(
+                "another renderer's late failure".to_owned(),
+            );
+        }
+        app.poll_video(&ctx);
+        assert_eq!(notices(&app), 1);
+    }
+
+    #[test]
+    fn cvd_sim_native_keys_resolve_and_dispatch_every_action_without_repeats() {
+        let (mut app, idx) = setup_seek_app();
+        let ctx = egui::Context::default();
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[Global]\nViewCvdSimToggle = F13\nViewCvdSimCycle = F14\nViewCvdSimProtan = F15\nViewCvdSimDeutan = F16\nViewCvdSimTritan = F17\nViewCvdSimAchromat = F18\n",
+        );
+        for (offset, action) in App::CVD_SIM_ACTIONS.into_iter().enumerate() {
+            app.cvd_sim.enabled = false;
+            let first = native_key(0x7c + offset as u32, false, false);
+            assert_eq!(
+                app.resolve_native_video_key_action(idx, &first, false, false),
+                Some(action)
+            );
+            assert!(
+                matches!(app.dispatch_native_video_key_event(&ctx, idx, first), NativeVideoKeyOutcome::Action(actual) if actual == action)
+            );
+            assert!(app.cvd_sim.enabled, "{action:?}");
+            let kind = app.settings.cvd_sim_kind;
+            let mut repeat = first;
+            repeat.repeat = true;
+            assert_ne!(
+                app.resolve_native_video_key_action(idx, &repeat, false, false),
+                Some(action)
+            );
+            assert!(
+                !matches!(app.dispatch_native_video_key_event(&ctx, idx, repeat), NativeVideoKeyOutcome::Action(actual) if actual == action)
+            );
+            assert!(app.cvd_sim.enabled);
+            assert_eq!(app.settings.cvd_sim_kind, kind);
         }
     }
 
