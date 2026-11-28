@@ -193,3 +193,27 @@ Copy-Item -LiteralPath $returnRoot `
    不一致、フォールバック、計装の不足があれば、速度の結論を保留して JSON とログを開発担当へ返す。
 
 この文書は手順の実装説明であり、サブ PC の実行結果や速度改善の確認記録ではない。
+
+## UI 応答性の A/B (設計書 §4 段 1 の 7)
+
+速度のベンチとは別に、AI アップスケールとサムネイル生成が同時に動く状態で、UI の更新間隔・ページ送り・
+キャンセルの効きを A (段 0) と B (段 1) で比べる。サブ PC2 で行う。手での画面操作は使わない。
+
+- ビルド: A (`e767c3b56`) と B (`56ce0b61f`) の `mimageviewer-core.exe` を `release --features test-script` で作る
+  (`--settings-override` と `--test-script` はこの feature だけにある)。証跡フォルダはビルドした
+  `CARGO_MANIFEST_DIR` の `target\ui-smoke-runs\<run>` でなければならないので、runner の `-EvidenceRepo` を
+  その path に合わせる (既定はこのブランチの worktree)。
+- キット `kit-926-ui`: `artifacts\A`・`artifacts\B` (core と FFmpeg・VC ランタイムの DLL)、
+  [scripts/run-upscale-ui-ab.ps1](../scripts/run-upscale-ui-ab.ps1)、
+  [scripts/ui-smoke/upscale-926-responsiveness.rhai](../scripts/ui-smoke/upscale-926-responsiveness.rhai)。
+  models・TensorRT pack・エンジンは速度のキットの `kit-926-s1\template-data` を `-TemplatePath` で使う
+  (pack はハードリンク、ほかは実体コピー。各回の後にデータごと消す)。
+- 試験用の画像は runner が初回に作る (乱数の種 926): AI の対象 `a00`〜`a09` (1920×1440 JPEG、AI の上限 2048 未満) と、
+  サムネイル生成を続けさせる `b0000`〜 (2400×1800 PNG、既定 1,200 枚)。
+- シナリオ: 毎回新しい `--data-dir` (サムネイルは未生成)、設定の上書きで AI アップスケールを有効にし、
+  TensorRT は `realcugan_4x`、DirectML は `realesr_general_v3` を指定する。先頭をフルスクリーンで開き、
+  8 秒待つ → 0.6 秒おきに 6 回ページを送る → 10 秒待つ。段の区切りは perf ログの `test_script`/`step` に残る。
+- 順番: `-Smoke` で B を 1 回試してから、warmup 1 回と、各 backend の A/B を 2 巡回す (計 9 回)。
+- 解析 (メイン PC): `python scripts/analyze_upscale_ui_ab.py <返却フォルダ>`。区切りの間のフレーム間隔、
+  `prev_update_ms`、ページ送りから最初の `upscale_cancel` までの時間、サムネイルの `decode_end` 数を回ごとに出し、
+  A/B の中央値を並べる。
