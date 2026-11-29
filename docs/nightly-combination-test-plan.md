@@ -492,8 +492,7 @@ ClaudeCode が読んだもの):
 
 | 項目 | 値 |
 | --- | --- |
-| キット | `C:\miv-sandbox
-ightly-kit-20261129-ad6dac26f` (メイン PC) |
+| キット | `C:\miv-sandbox\nightly-kit-20261129-ad6dac26f` (メイン PC) |
 | `kit.json` の SHA-256 | `C47F82081F1F96AA6E653013B4CDA0FE49CE010402244E858C376AD3E0896F4E` |
 | `kit.json` の一覧 | 654 ファイル (`kit.json` を含めて 655、589.5 MB) |
 | core の SHA-256 | `d9530bc9e400e19573e4eb58c5df2a16201b29db81d72935c08fe6e4b7e60506` |
