@@ -1330,7 +1330,8 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   入力寸法が不明なら両表示とも要求した全段を候補にする。上部バーのNotAppliedは従来どおり要求した段を表示する。
   左下の完成結果がない場合のfallbackも同じ規則。空名では左下の括弧と上部のコロンを出さない。
   重ね選択なしの要求経路とAppliedの結果モデル名は維持する。admit/resolve・所有・鍵・保存・Remote・viewport経路は変更しない。
-  重ね選択なしの出力で唯一変わるのは、名前が空のときの `: ` と `()` を出さないことだけ（以前は `(AI 処理待ち: )` のように空の名前が出ていた）。
+  重ね選択なしの出力で唯一変わるのは、上部バーで名前が空のときに `: ` を出さないことだけ（以前は `(AI 処理待ち: )` のように空の名前が出ていた）。
+  左下の括弧の省略は重ね選択があるときだけ。
 - adjustment に処理中の候補名と完成後の実モデル名の違いを1文追記した。
   snapshotの更新対象は `mangajanai_download_small_light` と `mangajanai_preferences_dark` の2枚。
 - 追加テスト:
@@ -1346,3 +1347,16 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   上部バー名と左下の実描画が一致し、対象外の段のモデル名を含まないことを検査する。
 - ビルド・Rustテスト・PNG更新・コミットとそれらの結果の記録は設計担当が行う。
   `cargo fmt`、UIグリフ検査（違反0件）、`git diff --check` は成功。
+
+### 表示の不足の修正の検証とレビュー (設計担当の記録、2026-11-29)
+
+- きっかけ: サブ PC2 の確認 (brief-925、観測者はサブ PC の Claude) の手順 13〜14 で見つかった表示の不足 3 件。統括の依頼で v5.10.0 の前に直した。
+- 最初の実行で、複数ウィンドウのテスト `mangajanai_dialog_owner_surface_and_sibling_remain_independent` が古い見出しで画面を探していて
+  失敗した。見出しの定数 `DIALOG_TITLE` を探すように直した (`6bb6bf738`)。
+- テスト (共有 runner): 関連の lib filter (`mangajanai`・`top_bar`・`build_info_text`・`ai_status`・`compare_original`・`ai_model_label`・
+  `section1839`) 124 件、統合テストの `ui_snapshot` 274 件、UI 文字の検査が成功。
+- UI スナップショット 2 枚 (`mangajanai_download_small_light`・`mangajanai_preferences_dark`) は設計担当が目で確かめて更新した (`9f9e2cf61`)。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P2: 左下が大きさの上限で外れる段の名前を
+  出す、P2: スナップショットが未更新、P3: 重ね選択なしでも空の名前の書式が変わる)。対応 (`c9ace6eb7`・`9f9e2cf61`、P3 は改善として残して記録)
+  の後、2 回目 ACCEPT-WITH-CHANGES (P3: 上の記録の書き方の誤り、コードの修正は不要)。記録を直した。
+- detached の述語・viewport の経路には触れていない。
