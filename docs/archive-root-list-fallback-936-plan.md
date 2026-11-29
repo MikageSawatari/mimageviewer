@@ -1,6 +1,6 @@
 # §1.936 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 — 設計
 
-- 状態: 設計 r4 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b、r2 = a501273ff、r3 = 5f130cc3c への独立レビューの指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
+- 状態: 設計 r4 = 独立設計レビュー ACCEPT (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b、r2 = a501273ff、r3 = 5f130cc3c への独立レビューの指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.936
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§2.3 自動 1 ページ目フルスクリーン)、
   [detached-rework-plan.md](detached-rework-plan.md) §2 (憲法) と §11 (リワーク外からの変更記録)
@@ -319,3 +319,8 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
 - r4 の対応: P1 → (b) を既存の照会と `direct_navigation_scan_pending()` の論理和に (§5.3 の 5)。
   P2 → 判定では shell を閉じず Preparing のまま、closure の後に main が終端を取り出して `cancel_detached_loading_shell_from_main` で閉じる
   (フォルダの混在時と同じ順序。同じ pass の X / Escape は既存の順序のまま先に裁定される)。§3 に 0 ページの通知の例外を明記。
+- 設計レビュー r4 (同じセッションの続き、対象 33b47392a): **ACCEPT** (指摘なし)。Preparing の間は `active_detached_transition_outstanding()` が
+  真なので producer が無くても shell は loading / holdover の分岐に留まり `keep_alive_cleanup` へ落ちないこと、取り出しは同じ pass の
+  closure の後で到達でき終端が取り残されないこと、を確認。
+  凍結ルールについてのレビュー担当の言葉:「私は、r4がroot openの行き先決定と要求の所有境界を補う構造的修正であり、症状パッチではないという§8の主張に合意します。入力順序やviewport生成を変更せず、既存の取消・mainへの復帰境界を利用する点も適切です。」
+  設計担当 ClaudeCode も、本修正が行き先の決定と要求の所有境界の構造的修正であり、症状パッチではないことに同意する。
