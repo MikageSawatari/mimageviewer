@@ -9896,13 +9896,16 @@ mod tests {
     }
 
     fn set_tags(data_dir: &Path, path: &Path, tags: &[&str]) {
-        let mut db = crate::tags_db::TagsDb::open_at(&data_dir.join("tags.db")).unwrap();
+        let tags_db_path = data_dir.join("tags.db");
+        let mut db = crate::tags_db::TagsDb::open_at(&tags_db_path).unwrap();
         db.set_item_tags(
             &crate::path_key::normalize_keep_drive(path),
             tags,
             crate::tags_db::source::EDIT,
         )
         .unwrap();
+        // Imports require exclusive access to switch this fixture out of WAL mode.
+        crate::tags_db::backup_test_support::wait(&tags_db_path);
     }
 
     fn set_tags_with_applied_at(data_dir: &Path, item_key: &str, tags: &[(&str, i64)]) {

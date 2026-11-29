@@ -19703,8 +19703,8 @@ pub struct App {
     pub(crate) show_transcript_progress: bool,
     pub(crate) vlm_setup: crate::ui_dialogs::vlm_addon::VlmSetup,
     pub(crate) depth_setup: crate::ui_dialogs::depth_addon::DepthSetup,
-    pub(crate) mangajanai_setup: crate::ui_dialogs::mangajanai_addon::MangaSetup,
-    pub(crate) mangajanai_addon: crate::mangajanai_addon::MangaJaNaiAddon,
+    pub(crate) mangajanai_setup: Box<crate::ui_dialogs::mangajanai_addon::MangaSetup>,
+    pub(crate) mangajanai_addon: Box<crate::mangajanai_addon::MangaJaNaiAddon>,
     pub(crate) depth_export_operation: Option<Box<depth_export::Operation>>,
     pub(crate) depth_export_workers: Option<crate::depth_export::DepthExportWorkers>,
     #[cfg(windows)]
