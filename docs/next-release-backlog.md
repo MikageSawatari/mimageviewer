@@ -40,6 +40,13 @@
 
 ## 1. 優先候補
 
+### 1.940 ★固定の中で、全画面から Ctrl+↑↓ で ZIP・CBZ・EPUB の本へ移ると、全画面が閉じてページ一覧が出る — §1.937 のサブ PC 確認から (2026-11-29)
+
+- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29、公開は火曜の夜)、未着手**。再現テストだけがブランチ `pin-zip-fullscreen` (da941edf5、`#[ignore]`) にある。
+- 観測 (サブ PC の Claude、master 2c5d82feb の build-dev、2026-11-29、記録は `C:\home\mimageviewer-subpc\v5100-check\results-937\` の項目 8): ★固定 [0-book.zip, A-small, …] で、A-small の A-1 の全画面から Ctrl+↑ → 全画面が閉じ、メインの窓に 0-book.zip のページ一覧が出た。ログに `zip: 5 recognized image entries` はあるが `open_fullscreen` が無い。PDF へ移る場合は全画面のまま。
+- 既存の不具合 (§1.937 の担当が確認): 同じ再現テストが master と v5.9.0 のタグの両方で失敗する。2026-10-08 の `56c11e621` から、ZIP・CBZ・EPUB はメインの窓で同期に読まず、履歴の移動として worker の事前確認に回す。★固定の移動は、読む関数が戻った時点の ZIP / PDF の読み込み中の印で全画面の開き直しを登録するので、印が立たない ZIP 系では登録されず、回した側も全画面の意図を持たない。
+- 直し方の案: 読み込みを始める側が全画面の続き (全画面かスライドショーか、開くページ) を型で持って履歴の移動に渡す。RAR の変換キャッシュの経路 (`PhysicalHistoryDfsContinuation`) にそろえる。戻った後に印から推測するやり方はやめる。
+
 ### 1.939 操作のスクリプトのキーを、一覧・画像の全画面・動画の全画面ごとに割り当てられるようにする — 利用者要望 (2026-11-29)
 
 - 状態: **v5.10.0 には入れない、次の版の候補 (利用者決定 2026-11-29、案 C = 画面ごとのキー用の操作を足す)**。**実装済み (ブランチ `script-screen-939`、worktree `G:\home\mimageviewer-script-screen-939`、master へは未取り込み、実機は未確認)**。設計は [operation-script-plan.md](operation-script-plan.md) §19。
