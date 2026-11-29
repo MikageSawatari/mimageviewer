@@ -91,9 +91,12 @@
     <p>ファイルの自由な読み書き、クリップボードの読み取り、任意の設定値の読み書きはできません。
     書き出し・名前の変更・編集の適用・管理画面を開く操作・元に戻す操作も呼べません。
     キャプチャは mIV で設定した保存先と名前を使います。1 回の起動で保存・コピーを合わせて 1 つまでで、押しっぱなしやイベントでは保存しません。</p>
-    <p>使えるのはメインウィンドウの一覧、画像の全画面表示、動画・音声の全画面表示（音楽表示を含む）です。
-    別ウィンドウの表示、編集モード、ページ一覧、ダイアログ、文字入力中、mIV Remote が表示を取得している間は実行しません。
-    メインの画像を別ウィンドウへ表示していても、メインウィンドウの一覧では使えます。</p>
+    <p>メインウィンドウの一覧、画像の全画面表示、動画・音声の全画面表示（音楽表示を含む）で使えます。
+    フル機能ウィンドウから F12 で別ウィンドウに切り替えた画像でも、スロットを手動で呼び出せます。
+    この別ウィンドウではイベントによる自動実行は行いません。開閉中や表示先の切り替え中も実行しません。</p>
+    <p>独立した別ウィンドウ、複数ウィンドウモードの閲覧窓、ブラウザ閲覧の窓、動画・音声の別ウィンドウ（F12 で切り替えた場合も含む）では使えません。
+    編集モード、ページ一覧、ダイアログ、文字入力中、mIV Remote が表示を取得している間も実行しません。
+    メインの画像を別ウィンドウへ表示していても、メインウィンドウの一覧での手動起動とイベントは使えます。</p>
 
     <h2 id="setup">有効にする・ファイルを編集する</h2>
     <ol>
@@ -145,7 +148,7 @@ fn rate3_next(s) {
       <tr><td><code>api</code></td><td>整数（1）</td><td>スクリプトに渡す状態の形式を示す番号</td></tr>
       <tr><td><code>context</code></td><td>文字列</td><td><code>grid</code>（一覧）、<code>fs_image</code>（画像）、<code>fs_video</code>（動画・音声）</td></tr>
       <tr><td><code>events</code></td><td>配列</td><td>自動実行の理由。手動起動では空配列</td></tr>
-      <tr><td><code>window.fullscreen</code> / <code>window.mode</code></td><td>真偽値 / 文字列</td><td>全画面か。mode は <code>fullscreen</code> / <code>window</code></td></tr>
+      <tr><td><code>window.fullscreen</code> / <code>window.mode</code></td><td>真偽値 / 文字列</td><td>全画面か。mode は <code>fullscreen</code> / <code>window</code> / <code>detached</code>。F12 の別ウィンドウの画像では mode は <code>detached</code>、fullscreen は枠なしの全画面表示なら true。一覧では mode は <code>window</code></td></tr>
       <tr><td><code>item.name</code> / <code>item.ext</code> / <code>item.path</code></td><td>文字列</td><td>一覧の選択項目または表示中の項目。ext は小文字の拡張子（点なし）。ZIP 内はその中の名前、PDF のページはページ名</td></tr>
       <tr><td><code>item.kind</code></td><td>文字列</td><td><code>image</code> / <code>video</code> / <code>audio</code> / <code>pdf_page</code> / <code>folder</code> / <code>archive</code> / <code>pdf</code> / <code>stack</code> / <code>search_container</code> / <code>unavailable</code></td></tr>
       <tr><td><code>item.width</code> / <code>item.height</code></td><td>整数 / ()</td><td>分かっている画像の幅・高さ</td></tr>
@@ -203,6 +206,8 @@ fn rate3_next(s) {
     <h2 id="events">本を開いたときなどの自動実行（on_event）</h2>
     <p><code>fn on_event(s)</code> を書くと、状態の変化をまとめた <code>s.events</code> を受け取れます。
     複数の理由が同時に入ることがあるので、<code>"open" in s.events</code> のように含まれているかを調べます。</p>
+    <p>F12 の別ウィンドウでは呼ばれません。その間もメインウィンドウの一覧のイベントは検出します。
+    メインの閲覧画面へ戻ったときは、次の検出でその間の変化がまとめて届くことがあります。</p>
     <div class="table-wrap"><table><thead><tr><th>名前</th><th>発生する変化</th></tr></thead><tbody>
       <tr><td><code>view</code></td><td>一覧・画像・動画／音声の表示の切り替え</td></tr>
       <tr><td><code>open</code></td><td>全画面表示で、項目の入れ物（フォルダ・ZIP・PDF・EPUB）が変わったとき。一覧では発生しない</td></tr>
@@ -483,6 +488,11 @@ fn toggle_columns(s) {
   #{ run: [...], notice: "通知" } も可。() と [] は何もしません。
 - s.context は grid / fs_image / fs_video。分からない値は ()。
   対象の画面と値の有無を確かめてから使ってください。
+- メインウィンドウに加え、フル機能ウィンドウから F12 で別ウィンドウにした画像でも
+  スロットを手動で呼び出せます。F12 の窓では on_event は動きません。
+  独立した別ウィンドウ、複数ウィンドウモードの閲覧窓、ブラウザ閲覧の窓、動画・音声の別ウィンドウは対象外です。
+- s.window.mode は fullscreen / window / detached。F12 の別ウィンドウの画像は detached。
+  その場合の s.window.fullscreen は、枠なしの全画面表示なら true です。
 - 最大16操作。移動・画面切り替えは合計1つで末尾だけ。
   キャプチャ保存・コピーは手動起動だけで合計1つ。
 - fn on_event(s) は任意。s.events は view / open / page / select の配列。

@@ -179,6 +179,16 @@ pub(crate) enum FeedbackKind {
     Error,
 }
 
+/// Transport policy for one publication; the surface still owns where egui draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedbackToastDelivery {
+    /// Preserve the existing surface API's native-only viewer delivery.
+    SurfaceDefault,
+    /// Keep native delivery and the egui projection for a viewer notification.
+    /// Main-window notifications remain main-only.
+    MirrorViewer,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FeedbackTiming {
     Text,

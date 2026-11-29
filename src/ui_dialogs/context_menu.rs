@@ -4858,6 +4858,101 @@ mod operation_script_grid_menu_tests {
 
     #[cfg(windows)]
     #[test]
+    fn linked_fullscreen_script_menu_native_and_egui_defer_then_dispatch_once() {
+        let _serial = crate::key_input::lock_test_input();
+        for native in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state =
+                crate::operation_script::OperationScriptState::Ready(Box::new(
+                    crate::operation_script::CompiledOperationScript::compile(
+                        r#"fn slots() { [#{slot:1,label:"menu",run:"entry"}] }
+                    fn entry(s) { #{run:["FsPageNext"],notice:"menu owner"} }"#,
+                    )
+                    .unwrap(),
+                ));
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+            let viewport = app.fullscreen_viewport_id();
+            let mut raw = egui::RawInput {
+                viewport_id: viewport,
+                focused: true,
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    focused: Some(true),
+                    ..Default::default()
+                },
+            );
+            ctx.run_pass(raw, |ctx| {
+                app.fs_context_menu_idx = Some(0);
+                let target = target(&app, ContextMenuSurface::Fullscreen);
+                assert!(app.context_menu_nodes(ctx, &target, false).iter().any(
+                    |node| matches!(node, MenuNode::Submenu { label, .. } if label == "スクリプト")
+                ));
+                let slot = if native {
+                    match app.dispatch_native_context_menu_result(
+                        ctx,
+                        NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                        &target,
+                    ) {
+                        NativeGridContextMenuOutcome::Consumed {
+                            nav: None,
+                            close_fullscreen: false,
+                            script_slot,
+                        } => script_slot,
+                        other => panic!("unexpected selection result: {other:?}"),
+                    }
+                } else {
+                    app.take_fullscreen_context_script_slot(
+                        &MenuCommand::ScriptSlot(1),
+                        target.surface,
+                    )
+                };
+                assert_eq!(slot, Some(1));
+                assert!(app.fs_context_menu_idx.is_none());
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(0),
+                    "menu returns its slot without evaluating"
+                );
+                let mut action = crate::ui_fullscreen::FsKeyAction::default();
+                let feedback = app.run_fullscreen_script_slot_for_action(
+                    ctx,
+                    slot.unwrap(),
+                    &mut action,
+                    &mut None,
+                );
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert_eq!(action.page_nav, crate::ui_fullscreen::FsPageNav::Delta(1));
+                app.finish_fullscreen_key_action(ctx, 0, action);
+                app.notify_fullscreen_script_feedback(feedback);
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "menu owner");
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn native_media_script_menu_uses_named_rows_and_evaluates_only_after_selection_closes() {
         for music in [false, true] {
             let mut app = app_with_script();

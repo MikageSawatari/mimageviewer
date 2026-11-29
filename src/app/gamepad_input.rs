@@ -9451,8 +9451,10 @@ impl App {
                 }
                 let fs_idx = self.fullscreen_idx?;
                 let mut action = crate::ui_fullscreen::FsKeyAction::default();
-                self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
+                let feedback =
+                    self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
                 self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                self.notify_fullscreen_script_feedback(feedback);
                 None
             }
             RingShortcutContext::VideoFullscreen => {
@@ -9467,8 +9469,10 @@ impl App {
                 }
                 let fs_idx = self.fullscreen_idx?;
                 let mut action = crate::ui_fullscreen::FsKeyAction::default();
-                self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
+                let feedback =
+                    self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
                 self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                self.notify_fullscreen_script_feedback(feedback);
                 None
             }
         }
@@ -15996,6 +16000,108 @@ mod script_slot_assignment_stage_tests {
                 .is_none()
         );
         assert_eq!(app.fullscreen_idx, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_linked_gamepad_ring_keeps_viewer_and_main_list_destinations_separate() {
+        let _serial = crate::key_input::lock_test_input();
+        for surface in [
+            crate::app::ActionSurface::Viewer,
+            crate::app::ActionSurface::MainWindow,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+                crate::operation_script::CompiledOperationScript::compile(
+                    r#"fn slots() { [#{slot:1,label:"pad",run:"entry"}] }
+                    fn entry(s) { if s.context == "fs_image" { ["FsPageNext"] } else { ["GridToggleDetailsView"] } }"#
+                ).unwrap(),
+            ));
+            for context in [
+                RingShortcutContext::ImageFullscreen,
+                RingShortcutContext::Grid,
+            ] {
+                app.settings.ring_shortcuts.profile_mut(context).slots
+                    [RingDirection::Up.slot_index()] = RingActionId::ScriptSlot1;
+            }
+            app.note_input_surface(surface);
+            let grid_mode = app.settings.grid_view_mode;
+            let sibling = app.page_turn_destination();
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                assert!(
+                    app.trigger_gamepad_ring_action_for_test(ctx, RingDirection::Up)
+                        .is_none()
+                );
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                app.fullscreen_idx,
+                Some(if surface == crate::app::ActionSurface::Viewer {
+                    1
+                } else {
+                    0
+                })
+            );
+            assert_eq!(
+                app.settings.grid_view_mode != grid_mode,
+                surface == crate::app::ActionSurface::MainWindow
+            );
+            assert_eq!(app.page_turn_destination(), sibling);
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_linked_pre_render_close_notice_is_published_on_returned_list() {
+        let _serial = crate::key_input::lock_test_input();
+        for operation in ["FsClose", "FsBackToList"] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+                crate::operation_script::CompiledOperationScript::compile(&format!(
+                    r#"fn slots() {{ [#{{slot:1,label:"pad",run:"entry"}}] }} fn entry(s) {{ #{{run:["{operation}"],notice:"pad returned"}} }}"#
+                )).unwrap(),
+            ));
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                assert!(
+                    app.apply_ring_action_before_fullscreen_render(
+                        ctx,
+                        RingShortcutContext::ImageFullscreen,
+                        RingActionId::ScriptSlot1,
+                        "script-linked-close-test"
+                    )
+                    .is_none()
+                );
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(app.fullscreen_idx, None);
+            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "pad returned");
+            assert_eq!(
+                app.fs_feedback_toast_surface,
+                Some(crate::app::ActionSurface::MainWindow)
+            );
+            crate::key_input::clear_test_frame();
+        }
     }
 
     #[test]

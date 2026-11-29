@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod script_927;
+
 #[test]
 fn multiwindow_rating_folder_reload_keeps_sibling_order_and_generation() {
     let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();

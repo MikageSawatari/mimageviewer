@@ -9,8 +9,8 @@ use super::{App, ViewerPresentation};
 use crate::grid_item::GridItem;
 use crate::keymap::KeyAction;
 use crate::operation_script::{
-    OperationScriptState, ScriptContext, ScriptInvocation, StateSnapshot, ValidationContext,
-    validate_output,
+    OperationScriptState, ScriptContext, ScriptInvocation as ValidationInvocation, StateSnapshot,
+    ValidationContext, validate_output,
 };
 use crate::ui_fullscreen::{FsKeyAction, FsKeyPageTransition};
 use crate::ui_main::AddressBarNav;
@@ -53,6 +53,20 @@ pub(crate) fn script_slot_number(action: KeyAction) -> Option<u8> {
 pub(crate) enum ScriptInputSurface {
     Grid,
     Viewer,
+}
+
+/// Read from the currently projected context at each admission boundary; never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptViewerPlacement {
+    MainWindow,
+    LinkedDetachedAtRest,
+    OtherDetachedOrSwitching,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptInvocation {
+    Slot,
+    Event,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +148,7 @@ impl ScriptRunResult {
 /// 純粋な利用資格の決定。イベント検出も同じ優先順位を使う。
 struct EligibilityFacts {
     main_context: bool,
-    viewer_detached_or_switching: bool,
+    viewer_placement: ScriptViewerPlacement,
     blocked_input: bool,
     remote: bool,
     enabled: bool,
@@ -143,13 +157,23 @@ struct EligibilityFacts {
 fn eligibility_from_facts(
     facts: EligibilityFacts,
     surface: ScriptInputSurface,
+    invocation: ScriptInvocation,
     context: ScriptContext,
     state: &OperationScriptState,
 ) -> ScriptEligibility {
-    if !facts.main_context
-        || (surface == ScriptInputSurface::Viewer && facts.viewer_detached_or_switching)
-    {
+    if !facts.main_context {
         return ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into());
+    }
+    if surface == ScriptInputSurface::Viewer {
+        match (facts.viewer_placement, invocation) {
+            (ScriptViewerPlacement::OtherDetachedOrSwitching, _) => {
+                return ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into());
+            }
+            (ScriptViewerPlacement::LinkedDetachedAtRest, ScriptInvocation::Event) => {
+                return ScriptEligibility::Silent;
+            }
+            _ => {}
+        }
     }
     if facts.blocked_input || facts.remote || !facts.enabled {
         return ScriptEligibility::Silent;
@@ -405,11 +429,39 @@ impl App {
         }
     }
 
+    pub(crate) fn script_viewer_placement(&self) -> ScriptViewerPlacement {
+        #[cfg(windows)]
+        {
+            use super::detached_window_manager::{DetachedWindowPurpose, DetachedWindowState};
+
+            if self.viewer_session_is_detached()
+                && !self.video_presentation_transition.is_transitioning()
+                && !self.detached_viewer_independent_active
+                && self.script_context(ScriptInputSurface::Viewer) == ScriptContext::FsImage
+                && self.detached_viewer_window_id().is_some_and(|id| {
+                    self.detached_window_manager
+                        .runtime(id)
+                        .is_some_and(|runtime| {
+                            runtime.linked && runtime.purpose() == DetachedWindowPurpose::Normal
+                        })
+                        && self.detached_window_state(id) == Some(DetachedWindowState::Active)
+                })
+            {
+                return ScriptViewerPlacement::LinkedDetachedAtRest;
+            }
+            if self.current_viewer_session_is_detached_or_switching() {
+                return ScriptViewerPlacement::OtherDetachedOrSwitching;
+            }
+        }
+        ScriptViewerPlacement::MainWindow
+    }
+
     /// 所有passのctxを渡す。キャッシュ済みkeyboard ownerはメニュー閉鎖前の値かもしれないので使わない。
     pub(crate) fn operation_script_eligibility(
         &self,
         ctx: &egui::Context,
         surface: ScriptInputSurface,
+        invocation: ScriptInvocation,
     ) -> ScriptEligibility {
         #[cfg(windows)]
         let main_context = self.projected_viewer_context_id() == self.viewer_context_main();
@@ -418,8 +470,7 @@ impl App {
         eligibility_from_facts(
             EligibilityFacts {
                 main_context,
-                viewer_detached_or_switching: self
-                    .current_viewer_session_is_detached_or_switching(),
+                viewer_placement: self.script_viewer_placement(),
                 blocked_input: self.is_overlay_edit_mode_active()
                     || self.page_overview.session().is_some()
                     || self.common_modal_dialog_open()
@@ -429,6 +480,7 @@ impl App {
                 enabled: self.settings.operation_script_enabled,
             },
             surface,
+            invocation,
             self.script_context(surface),
             &self.operation_script.state,
         )
@@ -719,10 +771,23 @@ impl App {
         let context = self.script_context(surface);
         let mut snapshot = StateSnapshot::new(context);
         let viewer = surface == ScriptInputSurface::Viewer;
-        snapshot.window.fullscreen =
-            Some(viewer && self.viewer_presentation == ViewerPresentation::Fullscreen);
+        let linked_detached =
+            viewer && self.script_viewer_placement() == ScriptViewerPlacement::LinkedDetachedAtRest;
+        snapshot.window.fullscreen = Some(if linked_detached {
+            matches!(
+                self.viewer_chrome_surface(),
+                crate::ui_helpers::ViewerChromeSurface::Detached {
+                    borderless_applied: true,
+                    ..
+                }
+            )
+        } else {
+            viewer && self.viewer_presentation == ViewerPresentation::Fullscreen
+        });
         snapshot.window.mode = Some(
-            if viewer && self.viewer_presentation == ViewerPresentation::Fullscreen {
+            if linked_detached {
+                "detached"
+            } else if viewer && self.viewer_presentation == ViewerPresentation::Fullscreen {
                 "fullscreen"
             } else {
                 "window"
@@ -909,24 +974,47 @@ impl App {
     fn script_failure(
         &mut self,
         number: u8,
+        surface: ScriptInputSurface,
         reason: impl std::fmt::Display,
         feedback: &mut Option<ScriptFeedback>,
     ) {
         let message = format!("スクリプト操作 {number}: {reason}");
         crate::logger::log(&message);
-        self.publish_script_feedback(ScriptFeedback::Warning(message), feedback);
+        self.publish_script_feedback(surface, ScriptFeedback::Warning(message), feedback);
     }
 
     fn publish_script_feedback(
         &mut self,
+        surface: ScriptInputSurface,
         message: ScriptFeedback,
         feedback: &mut Option<ScriptFeedback>,
     ) {
-        match &message {
-            ScriptFeedback::Notice(text) => self.show_feedback_toast(text.clone()),
-            ScriptFeedback::Warning(text) => self.show_feedback_warning(text.clone()),
-        }
+        self.publish_script_feedback_on_surface(surface, message.clone());
         *feedback = Some(message);
+    }
+
+    /// Resolve at publication time: a completed close returns feedback to the list.
+    pub(crate) fn publish_script_feedback_on_surface(
+        &mut self,
+        surface: ScriptInputSurface,
+        message: ScriptFeedback,
+    ) {
+        let surface = if surface == ScriptInputSurface::Viewer && self.fullscreen_idx.is_some() {
+            super::ActionSurface::Viewer
+        } else {
+            super::ActionSurface::MainWindow
+        };
+        let (text, kind) = match message {
+            ScriptFeedback::Notice(text) => (text, crate::feedback::FeedbackKind::Info),
+            ScriptFeedback::Warning(text) => (text, crate::feedback::FeedbackKind::Warning),
+        };
+        self.publish_feedback_toast_with_delivery(
+            text,
+            Some(surface),
+            kind,
+            crate::feedback::FeedbackTiming::Text,
+            crate::feedback::FeedbackToastDelivery::MirrorViewer,
+        );
     }
 
     pub(crate) fn run_script_slot(
@@ -1047,13 +1135,14 @@ impl App {
             surface == ScriptInputSurface::Viewer && self.is_native_video_script_surface();
         #[cfg(not(windows))]
         let native_video = false;
-        let context = match self.operation_script_eligibility(ctx, surface) {
+        let context = match self.operation_script_eligibility(ctx, surface, ScriptInvocation::Slot)
+        {
             ScriptEligibility::Available(context) => context,
             ScriptEligibility::Silent => {
                 return ScriptRunResult::empty(surface, native_video, true);
             }
             ScriptEligibility::Notify(reason) => {
-                self.script_failure(number, reason, feedback);
+                self.script_failure(number, surface, reason, feedback);
                 return ScriptRunResult::empty(surface, native_video, true);
             }
         };
@@ -1071,7 +1160,7 @@ impl App {
                 output,
                 ValidationContext {
                     context,
-                    invocation: ScriptInvocation::Input,
+                    invocation: ValidationInvocation::Input,
                     navigation_already_accepted,
                 },
             )
@@ -1079,19 +1168,20 @@ impl App {
         }) {
             Ok(output) => output,
             Err(error) => {
-                self.script_failure(number, error, feedback);
+                self.script_failure(number, surface, error, feedback);
                 return ScriptRunResult::empty(surface, native_video, true);
             }
         };
         let mut result = ScriptRunResult::empty(surface, native_video, false);
         for (index, operation) in output.operations().iter().enumerate() {
             if !matches!(
-                self.operation_script_eligibility(ctx, surface),
+                self.operation_script_eligibility(ctx, surface, ScriptInvocation::Slot),
                 ScriptEligibility::Available(current) if current == context
             ) || self.operation_script_target(surface) != target
             {
                 self.script_failure(
                     number,
+                    surface,
                     format!("『{}』を実行できませんでした", operation.action.ini_name()),
                     feedback,
                 );
@@ -1102,6 +1192,7 @@ impl App {
             if result.rejected() {
                 self.script_failure(
                     number,
+                    surface,
                     format!("『{}』を実行できませんでした", operation.action.ini_name()),
                     feedback,
                 );
@@ -1112,11 +1203,13 @@ impl App {
                 if remaining {
                     self.script_failure(
                         number,
+                        surface,
                         "画面の遷移があるため残りの操作を中止しました",
                         feedback,
                     );
                 } else if let Some(notice) = output.notice() {
                     self.publish_script_feedback(
+                        surface,
                         ScriptFeedback::Notice(notice.to_owned()),
                         feedback,
                     );
@@ -1126,6 +1219,7 @@ impl App {
             if remaining && self.operation_script_target(surface) != target {
                 self.script_failure(
                     number,
+                    surface,
                     "操作の対象が変わったため残りの操作を中止しました",
                     feedback,
                 );
@@ -1133,7 +1227,11 @@ impl App {
             }
         }
         if let Some(notice) = output.notice() {
-            self.publish_script_feedback(ScriptFeedback::Notice(notice.to_owned()), feedback);
+            self.publish_script_feedback(
+                surface,
+                ScriptFeedback::Notice(notice.to_owned()),
+                feedback,
+            );
         }
         result
     }

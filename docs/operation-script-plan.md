@@ -207,7 +207,7 @@ mIV の外の状態の読み取り。スクリプトにできるのは「状態�
   起動の要求を描画の所有 pass のローカル変数へ返す。所有 pass の末尾の 1 か所で次を呼ぶ (§5.2)
         ▼
   App::run_script_slot(ctx, 画面, N, 入口) -> ScriptRunResult (画面ごとの型)  ← 起動の受付は 1 つ
-        │  最初に利用資格 (§3.2) を見る。編集モード等は通知なしで、別ウィンドウは通知して拒否
+        │  最初に利用資格 (§3.2) を見る。編集モード等は通知なしで拒否。F12 の画像窓のスロットは許す (§18)
         │
         │  結果を、呼んだ場所の既存の後処理へ渡す (§5.2):
         │    全画面の描画の所有 pass → 移動の要求の変数に合流 (既に閉じた Closed は描画を抜ける)、
@@ -246,7 +246,7 @@ mIV の外の状態の読み取り。スクリプトにできるのは「状態�
 | イベントから動くスクリプトに、ページ・本の移動を許す | **しない** | イベントの連鎖 (ページ変更 → 次のページ → ページ変更 …) が構造上起きない (§3.3) |
 | イベントの種類ごとに受け口を分け、同じフレームの複数のイベントを順に走らせる | **しない** | 受け口は `on_event` 1 つ、1 フレーム 1 回。変わった種類は配列で渡す |
 | キャプチャ保存の回数を時間や件数で数えて制限する | **しない** | 「1 回の起動で 1 つまで」「イベントからは不可」「自動繰り返しの押下では起動しない」で、数える状態を持たない (§5.3) |
-| 別ウィンドウ (F12 / detached) でも動かす | **しない** | 対象をメインウィンドウとその全画面に絞り、別ウィンドウの viewer context を作らない・触らない (§3.2) |
+| 別ウィンドウ (F12 / detached) でも動かす | **F12 の画像のスロットだけ許す** (§18) | メイン context のまま結び付けた通常の画像窓が Active のときだけ。独立窓・別 context・動画と音声は拒否し、viewer 面のイベントは検出しない (§3.2・§18.4) |
 | ファイルの変更を監視して自動で読み直す | **しない** | 環境設定の「再読み込み」・有効にしたとき・起動時だけ読む |
 | 値を指定する新しい操作 (背景を市松に、など) を最初から作る | **しない** | 最初の版は既存の `KeyAction` だけ。値の指定は後の段 (§9) |
 
@@ -312,20 +312,22 @@ OS の AppCommand は同じ押下として捨てられる。段 3 の native の
 
 ### 3.2 動く画面
 
-メインウィンドウの「一覧 (Grid)」「画像の全画面 (FsImage)」「動画・音声の全画面 (FsVideo、音楽の表示を含む)」だけ。
+メインウィンドウの「一覧 (Grid)」「画像の全画面 (FsImage)」「動画・音声の全画面 (FsVideo、音楽の表示を含む)」。
+加えて、メイン context のまま結び付けた通常の F12 の画像窓が Active のとき、スロットの手動実行だけを許す (§18)。
+F12 の viewer 面ではイベントを検出しない。
 
 **利用資格は 1 つの関数で決める** (r7、r6 レビュー P2-2・P2-3)。`run_script_slot` の冒頭 (Rhai を評価する前) と、
-イベントの検出の冒頭 (§3.3) の両方がこれを呼ぶ。入口は、自分がどの面から来たか (一覧 / 全画面の viewer) を渡す。
+イベントの検出の冒頭 (§3.3) の両方がこれを呼ぶ。入口は、自分がどの面から来たか (一覧 / 全画面の viewer) と
+起動種別 (Slot / Event) を渡す。表示先は §18.3 の型付きの事実で判断する。
 結果は「使える (面)」「通知なしで拒否」「通知して拒否」の 3 つ:
 
 1. 今取り付けている context がメインでない (`projected_viewer_context_id() != viewer_context_main()`) →
    通知して拒否「この操作はメインウィンドウでのみ使用できます」(§1.733 と同じ述語・文言)。
-2. 全画面の viewer の面で、今の context の viewer の表示先が別ウィンドウか、そこへ切り替え中
-   (`current_viewer_session_is_detached_or_switching`、§1.2) → 通知して拒否 (同じ文言)。F12 の別ウィンドウ表示は
-   メインの context のままでも起きるため、1 の述語だけでは除けない。プロセス全体の判定
-   (`viewer_session_is_detached_or_switching` の、ほかに止まっている別ウィンドウがあると真になる部分) は使わない。
-   **一覧の面はこの条件を見ない**: メインの viewer が別ウィンドウに表示されている間も、メインウィンドウの一覧から
-   の実行は許す。そのときの `s.context` は `"grid"` (面で決め、`fullscreen_idx` の有無では決めない)。
+2. 全画面の viewer の面では、表示先を `MainWindow` / `LinkedDetachedAtRest` / `OtherDetachedOrSwitching` に分ける (§18.3)。
+   `MainWindow` は従来どおり、`LinkedDetachedAtRest` は Slot だけ許し、Event は通知なしで拒否する
+   (検出・基準更新・ROOT フレーム番号の消費をしない)。それ以外の別ウィンドウ・開閉中・切り替え中は同じ文言で通知して拒否。
+   F12 の動画・音声、独立窓、BrowserView、別 context は対象外。プロセス全体の別窓判定は使わない。
+   **一覧の面は表示先の条件を見ない**: F12 の間もメイン一覧のスロットとイベントを許し、`s.context` は `"grid"`。
 3. 編集モード (消しゴム・隠蔽・切り取り・SNS 分割・テキスト注釈・補正レイヤー、`is_overlay_edit_mode_active` 等)、
    ページ一覧、モーダルなダイアログ、文字入力欄のフォーカス → **通知なしで拒否** (使えないキーを押したときと同じ)。
    キーの経路はもともと編集モード・ページ一覧の分岐へ先に渡るが、ジェスチャー・中ボタンなどキー以外の入口は
@@ -334,6 +336,15 @@ OS の AppCommand は同じ押下として捨てられる。段 3 の native の
 4. mIV Remote が表示を取得している間、スクリプトが読み込み中・失敗・`operation_script_enabled` が OFF → 下の
    それぞれの扱い。
 
+条件 1 を満たすときの条件 2 の判断表 (条件 3・4 はこの後に評価する):
+
+| 面 | 表示先 | Slot | Event |
+| --- | --- | --- | --- |
+| 一覧 | どれでも | 従来どおり | 従来どおり |
+| viewer | `MainWindow` | 従来どおり | 従来どおり |
+| viewer | `LinkedDetachedAtRest` | 許可 | 通知なしで拒否 (検出・基準更新・フレーム消費なし) |
+| viewer | `OtherDetachedOrSwitching` | 通知して拒否 | 従来どおり拒否 |
+
 各操作の実行の直前の確かめ (§5.2、「受け付けられなければ残りを捨てて通知」) は、利用資格を通った後に
 状態が変わった場合のためのもので、利用資格の代わりにはしない。
 - mIV Remote が表示を取得している間 (Remote の入力はスクリプトを起動しない。取得中はイベントも検出しない。
@@ -341,7 +352,9 @@ OS の AppCommand は同じ押下として捨てられる。段 3 の native の
 - スクリプトがまだ読み込み中・読み込みに失敗・`operation_script_enabled` が OFF (§4.1)。OFF は通知なし、
   読み込み中・失敗は押したときに通知する
 
-#### 凍結の決まり (detached リワーク) との照合 (r6)
+#### 初期設計時の凍結の決まりとの照合 (r6、§18 の拡張前)
+
+以下は初期設計の記録。F12 対応後の所有境界・接触範囲は §18.3・§18.7 に従う。
 
 入口の関数とイベントの検出点 (`render_fs_body`・全画面のキー処理・`apply_ring_action`・右クリックメニュー) は、
 別ウィンドウの context を取り付けている間も走る (§1.2)。したがって本機能は detached の経路に**触れる**。
@@ -868,7 +881,7 @@ fn on_event(s) {
 | `api` | int | 状態と操作の版 (最初は 1) |
 | `context` | string | `"grid"` / `"fs_image"` / `"fs_video"` |
 | `events` | array | イベントで動いたとき、そのフレームで変わった種類 (§3.3)。キーなどから呼んだときは空 |
-| `window.fullscreen` / `window.mode` | bool / string | 全画面か、全画面モードかウィンドウ表示か |
+| `window.fullscreen` / `window.mode` | bool / string | 全画面か、表示先の種類。`mode` は `"fullscreen"` / `"window"` / `"detached"`。viewer 面が `LinkedDetachedAtRest` のときは `"detached"`、`fullscreen` は `viewer_chrome_surface()` の `Detached.borderless_applied` を読む (§18.5)。一覧の面は `mode = "window"`、`fullscreen = false` |
 | `item.name` / `item.ext` / `item.path` | string | 選択中 (一覧) または表示中 (全画面) の項目。ZIP・PDF の中はコンテナ内の名前 |
 | `item.kind` | string | `"image"` / `"video"` / `"audio"` / `"pdf_page"` / `"folder"` / `"archive"` など |
 | `item.width` / `item.height` | int / () | 表示中の画像の大きさ (分かっているときだけ) |
@@ -2595,3 +2608,526 @@ FIFO の簡素化と、まれな起動・置換・channel失敗を再試行し�
 `crates/mcp-server/src/help_tests.rs:22`
 
 - `operation_script_help_is_searchable_and_retrievable_offline`
+
+## 18. F12 の別ウィンドウ表示への対応 (§1.927 段 1、v5.10.0、設計担当 ClaudeCode 2026-11-29)
+
+事実の出どころはコードの読み (行番号は `4371521b4` の時点) と、v5.9.0 rc1 のサブ PC 確認のログ
+(観測者: サブ PC の Claude、`C:\home\mimageviewer-subpc\v590-rc1\results\363\`)。製品バイナリは起動していない。
+
+### 18.1 範囲 (利用者決定 2026-11-28、統括経由)
+
+- 入れる: フル機能ウィンドウで F12 を押し、メインの viewer context のまま窓だけを結び付けた別ウィンドウ表示 (以下「F12 の窓」) の、
+  **画像** (`s.context == "fs_image"`) のスロットの実行。F12 の窓が開き終わっていて、別の表示先へ切り替え中でないときだけ。
+- 入れない (今までどおり「この操作はメインウィンドウでのみ使用できます」と通知して拒否):
+  F12 の窓の動画・音声 (native presenter の子窓・egui の音楽表示)、動画・音声の別ウィンドウ (メディア窓)、
+  ブラウザ閲覧の窓 (`DetachedWindowPurpose::BrowserView`)、独立した別ウィンドウ (`detached_viewer_independent_active`)、
+  複数ウィンドウモードの別の viewer context、開いている途中・閉じている途中・切り替え中の F12 の窓。
+- **イベントは F12 の窓では検出しない** (段 1 の決定、18.4)。メインウィンドウの一覧の面のイベント (`"view"`・`"select"`) は今までどおり続く。
+
+### 18.2 既存の事実 (コードから)
+
+- F12 の窓は、今の context (メイン) の `viewer_presentation` を `DetachedWindow` にし、窓を結び付ける
+  (`detached_viewer_window_id()` = `viewer_contexts.table.projected_window()`、`viewer_context_registry.rs:5557`)。
+  `fullscreen_idx` と一覧はメインのもの。結び付きの runtime (`detached_window_manager.runtime(id)`) は `linked` と
+  `purpose()` (`Normal` / `BrowserView`、`detached_window_manager.rs:33`) を持ち、窓の状態は
+  `detached_window_state(id)` (`Opening` / `Active` / `Parked` / `ParkedLive` / `Resuming` / `Closing`) で分かる。
+  独立した別ウィンドウは同じメインの context でも起き得る (`activate_mounted_as_independent_detached`、
+  `viewer_context_registry.rs:3709`、`detached_viewer_independent_active = true`。bundle の項目、`4236`・`5052`)。
+- `video_presentation_transition` は native 動画の表示先の切り替えだけが使う (`native_video.rs:2817`・`17089`)。
+  静止画の F12 の切り替えは窓の状態 (`Opening` → `Active`、`Closing`) で表れる (実装担当が確かめる)。
+- F12 の窓の入口は、どれも既に `run_script_slot` まで届き、利用資格の条件 2 で拒否されている:
+  - キー: F12 の窓の viewport の `render_fs_body` → `handle_fs_key_input_with_operation` → 描画の所有 pass の要求
+    (`collect_fs_script_slot`、`ui_fullscreen.rs:35600` 付近) → 所有 pass の末尾で `run_script_slot_with_feedback`
+    (`35697`)。サブ PC の 1 回目のログに、F12 の窓のキーが資格の判定で断られた記録がある (観測者: サブ PC の Claude)。
+  - ホイール・クリック・中ボタン・描画の中のリング: 同じ `render_fs_body` の `handle_fs_wheel_and_click_frame`
+    (`script_feedback`、`29990`)。
+  - 右クリックメニュー: `show_fs_context_menu` のスクリプトのサブメニューは、本のしおりの別メニューだけを除き
+    (`context_menu.rs:1821`)、F12 の窓でも出る。選んだスロットは所有 pass へ返る (`take_fullscreen_context_script_slot`)。
+  - F12 の窓 (前面の active な窓) の右ドラッグ (ジェスチャー・リング): 描画の中で
+    `execute_right_drag_command_for_fullscreen_render` (`ui_fullscreen.rs:45575`) がスロットを描画の所有者へ返す。
+  - 積まれる右ドラッグの命令 (`queue_recognized_detached_right_drag_command`、`app.rs:3644`) は**受動窓**の経路で、
+    復帰した窓は独立の窓か別の context になる (`app.rs:72079`・`72125`)。段 1 では拒否側 (r1 P2-3)。
+  - パッド X リング: 描画の前に `execute_right_drag_command_before_fullscreen_render` (`gamepad_input.rs:8180`) から
+    `apply_ring_script_slot` の `BeforeRender` を通り、`run_fullscreen_script_slot_for_action` と
+    `finish_fullscreen_key_action` で既存の finisher に渡す (`gamepad_input.rs:9446`〜`9457`)。
+  - マウスの戻る/進む・Browser キー: キー処理の中から `script_slot` を返す (repeat の抑止は §3.1)。
+  - 通常のホイール・左クリックにはスロットの割り当てが無い。
+- 通知: スクリプトの通知は `show_feedback_toast` / `show_feedback_warning` (`operation_script_runtime.rs:920`、
+  `ui_fullscreen.rs:35639`) で、面を `None` で渡す (`app.rs:97096`・`97566`)。描画側が面を限定するのは
+  `fs_feedback_toast_surface` が `Some` のときだけ (`ui_fullscreen.rs:59083`) なので、今のままでは F12 の窓とメインの一覧の
+  両方に出る (r1 P2-2)。面を指定する `show_feedback_toast_on` / `show_feedback_warning_on` (`app.rs:97593`・`97602`) がある。
+- 静止画の F12 を戻す (OFF) 処理は、キー処理の中で表示先を同期に変え、窓を終え、メインの結び付きも外す
+  (`app.rs:97270`・`67862`)。その後も同じ pass (旧 F12 の窓の viewport) のポインターの処理は続く (r1 P1)。
+  描画の要求の識別 (`FsScriptDisplayIdentity`、`ui_fullscreen.rs:20760`) は集めた時点の表示先 (`page_turn_destination()`、
+  `viewer_context_registry.rs:12552`、context・window・viewport) を持つので、表示先が変わった後に集めた要求は末尾の比べを通る。
+- イベントの検出は 1 ROOT フレームに 1 回 (`begin_frame(cumulative_frame_nr_for(ROOT))`、`events.rs:259`) で、基準は 1 つ。
+  F12 の間は、メインウィンドウの一覧の面 (ROOT の pass、`app.rs:104522`) と F12 の窓の viewer の面
+  (`render_fs_body`、`ui_fullscreen.rs:29352`) が同じ ROOT フレームに両方ある。
+
+### 18.3 変更: 利用資格の条件 2 を型付きの事実に分ける
+
+条件 2 の bool (`viewer_detached_or_switching`) を、viewer の表示先の事実 1 つに置き換える。読むのは 18.2 の既存の述語だけで、
+App・bundle・runtime に状態を足さない。
+
+```rust
+enum ScriptViewerPlacement {
+    /// 別ウィンドウでも切り替え中でもない (今までの「使える」)。
+    MainWindow,
+    /// F12 の窓: 今の context の viewer が別ウィンドウにあり、結び付きの runtime が linked かつ Normal、
+    /// 窓の状態が Active、独立でなく、native 動画の表示先の切り替え中でもない。
+    LinkedDetachedAtRest,
+    /// それ以外の別ウィンドウ・切り替え中 (今までどおり拒否)。
+    OtherDetachedOrSwitching,
+}
+
+enum ScriptInvocation { Slot, Event }
+```
+
+- `LinkedDetachedAtRest` の条件 (すべて満たすとき): `viewer_session_is_detached()`、
+  `!video_presentation_transition.is_transitioning()`、`!detached_viewer_independent_active`、
+  `detached_viewer_window_id()` の runtime があり `linked && purpose() == Normal`、`detached_window_state(id) == Some(Active)`、
+  `script_context(Viewer) == FsImage`。どれかが欠ければ、`current_viewer_session_is_detached_or_switching()` が真なら
+  `OtherDetachedOrSwitching`、偽なら `MainWindow`。非 Windows は常に `MainWindow`。
+- 判断表 (条件 1「今の context がメインか」は先に評価し、変えない):
+
+| 面 | 表示先 | Slot | Event |
+| --- | --- | --- | --- |
+| 一覧 | どれでも | 今までどおり (表示先を見ない) | 今までどおり |
+| viewer | `MainWindow` | 今までどおり | 今までどおり |
+| viewer | `LinkedDetachedAtRest` | **使える** (以降の条件 3・4 は今までどおり) | 通知なしで拒否 (検出も基準の更新もしない) |
+| viewer | `OtherDetachedOrSwitching` | 通知して拒否 (今までどおり) | 拒否 (今までどおり) |
+
+- 呼び出し元: `run_script_slot` の冒頭と各操作の直前の確かめ (`operation_script_runtime.rs:1050`・`1089`) は `Slot`、
+  イベントの検出の冒頭と各操作の直前 (`events.rs:254`・`399`) は `Event`。
+- 各操作の直前の確かめ (§5.2) は、F12 の窓が操作の途中で閉じた・切り替わった場合も同じ関数で止める
+  (`Active` でなくなれば `OtherDetachedOrSwitching` になる)。
+- **描画の所有 pass の所有の確かめ (r1 P1)**: 描画の所有 pass (`render_fs_body` の所有者) は、pass の始めに今の表示先
+  (`page_turn_destination()`) をローカル変数に取る (保存しない)。末尾でスクリプトを実行する前に、(a) 要求の識別の表示先、
+  (b) pass の始めの表示先、(c) 今の表示先、の 3 つが等しいことを確かめ、違えば既存の破棄 (「表示対象が変わったため
+  実行できませんでした」、`ui_fullscreen.rs:35690` 付近) で終える。F12 を戻した (または F12 に入った) pass では (b) と (c) が
+  違うので、旧 viewport の pass からは実行しない。これは表示先の切り替えに限らず、「スクリプトは、それを集めた pass が今の
+  表示先の pass であるときだけ実行する」という所有の決まりで、メインの全画面にも同じに働く (今は F12 に入ると窓が
+  `Opening` で拒否されるので、メインの全画面の挙動は変わらない見込み。実装担当が確かめる)。描画の前の入口 (パッド X リング・
+  ROOT の予備経路) は pass を持たないので対象外で、実行の時点の利用資格だけで判断する (今までどおり)。
+- **通知の面 (r1 P2-2、r2 P2-1・P2-2)**: スクリプト自身の通知 (成功・拒否・破棄・読み込み中・失敗) は、面だけを指定し、
+  種別と表示時間の規則 (`FeedbackTiming::Text`・設定の倍率、`feedback.rs:207`) は今のまま保つ。固定 1.2 秒の
+  `show_feedback_toast_on` / `show_feedback_warning_on` は使わず、`publish_feedback_toast` に面と `FeedbackTiming::Text` を渡す
+  (または同じ意味の helper を足す)。面は**通知を出す時点**で決める: 一覧の面から起動 → `ActionSurface::MainWindow`。
+  viewer の面から起動 → viewer がまだ開いている (`fullscreen_idx` がある) なら `ActionSurface::Viewer`、スクリプトの操作
+  (`FsClose`・`FsBackToList`・レーティングによる `Closed` など) で閉じて一覧へ戻った後なら `ActionSurface::MainWindow`。
+  所有 pass の末尾のまとめての通知 (`notify_fs_script_frame`、dispatcher の後、`ui_fullscreen.rs:32101`) もこの規則で決める。
+  スクリプトが実行した操作の中の通知 (例: 背景の切り替えの「[背景: 白]」) は、キーで押したときと同じ (変えない)。
+  面の限定は egui の描画先を決めるもので、native 専用の配送へ変える意味ではない。viewer のスクリプト通知は従来の
+  native 配送と egui の保持を両方維持し、egui の面だけ Viewer に限定する (非表示 presenter・音楽表示も同じ配送契約)。
+  一覧からの起動と viewer を閉じた後は MainWindow のみで、native へは流さない。
+- 凍結の決まりとの照合は 18.7。
+
+### 18.4 イベントを F12 の窓で検出しない理由 (CLAUDE.md「設計の簡素化」)
+
+F12 の間は一覧の面と viewer の面が同じ ROOT フレームにあり、検出は 1 フレームに 1 回・基準は 1 つ (18.2)。viewer の面でも
+検出すると、先に検出した面がそのフレームを取り、面の間で `s.context` と識別が行き来して `"view"` が毎フレーム出得る。
+面ごとに基準を持つか、F12 の間の所有者を決める設計が要る (段 2 の候補)。段 1 では組み合わせを減らし、F12 の窓の
+viewer の面は検出しない (今の挙動のまま)。F12 の窓を閉じてメインの全画面か一覧へ戻った後の最初の検出で、その間の変化が
+まとめて出るのは、編集モード・ページ一覧の間と同じ (§3.3)。
+
+### 18.5 状態: `window.mode` に `"detached"` を足す
+
+- viewer の面で `LinkedDetachedAtRest` のとき、`window.mode = "detached"`。今までの値は `"fullscreen"` / `"window"`。
+  F12 の窓は今まで使えなかったので、既存のスクリプトが受け取る値は変わらない。`api` は 1 のまま (値の追加)。
+- `window.fullscreen` は、F12 の窓の枠なしの全画面の事実 (`viewer_chrome_surface()` の `Detached` の `borderless_applied`、
+  `ui_fullscreen.rs:23476`) を読み取り専用で入れる (r1)。
+- 一覧の面は今までどおり `"window"`。
+
+### 18.6 操作の一致: F12 の窓で同じキーを押したときと同じ結果にする
+
+スクリプトの操作は、キーと共用の実行関数 (§5.2) を呼ぶ。F12 の窓のキーの経路に、共用の実行関数より前に別ウィンドウ専用の
+処理 (受付の条件・別の実行先) があると、スクリプトとキーで結果が食い違う。実装担当は、画像の全画面の許可リスト
+(§5.1 の A・B・C・D・E のうち画像の全画面のもの、§17.2 の 3D・スライドショーを含む) を 1 つずつ、F12 の窓のキーの経路と
+共用の実行関数で比べ、表にして報告する。確かめる場所の例 (網羅ではない):
+`detached_viewer_image_edit_tools_disabled_reason` (`ui_fullscreen.rs:38689`)、フォルダの移動の拒否
+(`detached_independent_session_blocks_folder_nav`)、閉じる・一覧へ戻る (`FsClose`・`FsBackToList`) の別ウィンドウの閉じ方、
+キャプチャ・コピーの対象の viewport、情報パネル・ナビゲーター、3D 写真・スライドショーの受付 (§17.2 の判定の関数)。
+
+- 食い違いがあり、キーの受付の条件が判定の関数として共用できるもの → §17.2 と同じく、共用の入口でその関数を同じ値で評価する
+  (条件の評価の時点と consume の位置は動かさない)。
+- 共用にできないもの → F12 の窓ではその操作を受け付けない (`rejected`、既存の「『X』を実行できませんでした」)。
+  設計担当へ報告し、マニュアルに書く。**新しい guard・分岐で別ウィンドウだけの挙動を作らない。**
+
+### 18.7 凍結の決まり (detached リワーク) との照合
+
+- 触れるのは §1.363 の利用資格の関数と、そこへ渡す事実の取り出し (18.3)、描画の所有 pass の末尾の所有の確かめ (18.3、
+  pass のローカル変数だけ)、スクリプト自身の通知の面 (18.3)、状態の写しの `window.mode` / `window.fullscreen` (18.5) だけ。
+  読む述語はすべて既存のもので、別ウィンドウの述語・viewport の生成と配送・窓の寿命・placement・HWND の捕捉・
+  context の取り付けと bundle の入れ替え・表示先の遷移・右ドラッグの命令の積み方は変えない。
+- 憲法 3 (App に detached 用の bool / Option を足さない): 足さない。`ScriptViewerPlacement` は毎回既存の事実から作る値で、保存しない。
+- 憲法 5 (時間窓で競合を吸収しない): 時間は使わない。判定は同じ時点の窓の状態・結び付き・遷移の事実で行う。
+- 憲法 7・8: ついでに直さない。既存の detached テストを削除・弱体化しない。
+- 不具合の修正ではなく機能の範囲を広げる変更なので、BA 番号に当たるものは無い。
+- 主張: これは症状パッチ (guard・delay・retry・追加の repaint・一括 reset・silent fallback) ではなく、「メインの context の
+  機能」の所有の範囲を、既存の context・表示先・結び付き・窓の状態の事実で、F12 の窓 (メインの context のまま結び付けた窓) まで
+  広げる構造的な決定である。設計の独立レビューと実装の独立レビューで、この主張への合意を取り、`detached-rework-plan.md` §11 に記録する。
+
+### 18.8 テスト
+
+- 純粋な判断表: `eligibility_from_facts` を (面 × 表示先 × Slot/Event × 条件 1・3・4) で網羅する。
+- App の事実の取り出し: F12 の窓の fixture (既存の detached テストの手段: 結び付きの runtime・窓の状態・`viewer_presentation`) で、
+  `Active`・linked・Normal・画像 → `LinkedDetachedAtRest`。`Opening` / `Closing` / `Parked*` / `Resuming`、独立、`BrowserView`、
+  unlinked、動画・音声の項目、native 動画の切り替え中、メインでない context → それぞれ拒否側。
+- 入口 (handler-level): F12 の窓の viewport で、キー・マウスの戻る/進む (Browser キー、repeat の押下だけなら起動しない)・
+  右クリックメニュー (egui とネイティブ)・描画の中の中ボタンとリング/ジェスチャー (`execute_right_drag_command_for_fullscreen_render`)
+  から、スロットが 1 回だけ実行され、移動の要求が所有 pass の dispatcher へ 1 回だけ渡ること。パッド X リング (`BeforeRender`) は、
+  F12 の窓が前面のときと、メインの一覧が前面のときの両方。積まれた受動窓の右ドラッグの命令は拒否されること。
+- 所有の確かめ (r1 P1): **実際の F12 の切り替えを通す**回帰。F12 の窓で F12 OFF とスロットの中ボタンが同じフレームに来たとき、
+  旧窓の pass からスクリプトが実行されないこと (窓の状態の注入だけの fixture では検出できない)。F12 ON の pass も同じ。
+- 通知の面 (r1 P2-2): F12 の窓で起動したスクリプトの通知が F12 の窓に出て、**メインの一覧には出ない**こと。逆も。
+  本文の長い成功通知と警告で、表示時間が変更の前後で同じこと (r2 P2-1)。メインの全画面・ウィンドウ内表示・F12 の窓で
+  `FsClose` と通知を返すスロット、レーティングによる `Closed` の警告が、戻った一覧に出ること (r2 P2-2)。
+- 所有の確かめの成功側: 既存の埋め込み表示・子 viewport・ROOT の予備経路・ROOT からの転送の経路の成功の回帰を使い、
+  誤って拒否しないこと (r2)。pass の始めの表示先は `render_fs_body` の入力の処理より前に取り、既存のページ・items の識別の比べも残す。
+- 複数ウィンドウモード: 状態の注入ではなく、実際の生成の経路 (新規の open・再開) を通した窓で拒否されること (r1)。
+- 複数 viewport (`multiwindow_scenario` の駆動): F12 の窓とメインの一覧が同じ ROOT フレームにあるとき、F12 の窓のスロットが
+  メインの一覧の面のイベントの基準を壊さないこと、一覧の面のスロットは今までどおり動くこと、ほかの context が変わらないこと。
+- イベント: F12 の窓の viewer の面では検出しない (基準が変わらない) こと、**viewer の面が同じ ROOT フレームで先に呼ばれても、
+  一覧の面の検出の機会 (フレームの番号) を消費しない**こと (r1)、一覧の面の `"select"` は続くこと、F12 の窓を閉じた後の最初の検出の挙動。
+- 状態: `window.mode == "detached"`。18.6 で食い違いを直した・外した操作ごとの回帰。
+- 既存の「F12 の窓では拒否する」テストは、範囲が変わるものだけを、この節を根拠に書き換える (§2 憲法 8)。書き換えた名前を報告する。
+
+### 18.9 文書
+
+- マニュアル `operation-script.html`: 「使える画面」に F12 の別ウィンドウ表示の画像を足す。動画・音声の別ウィンドウ・
+  複数ウィンドウモード・ブラウザ閲覧の窓・F12 の窓の動画と音声では使えないこと、F12 の窓ではイベントで動かないこと、
+  `window.mode` の `detached` を書く。英語版があれば揃える。
+- MCP tool `operation_script` の説明文・AI 向けの案内 (マニュアル 488 行付近の本文を含む) に「メインウィンドウだけ」とあれば揃える。
+- 本書 §3.2 の判断表と §4.3 の状態の表、`detached-rework-plan.md` §11、CHANGELOG。
+- まれな失敗 (書き込みの失敗など) は既定の割り切り (ログ + 通知)。本段は永続データを変えない。
+
+### 18.10 設計の独立レビュー (GPT-6.1 Sol / xhigh、read-only)
+
+- r1 (2026-11-29、新しいセッション `01a222b3-7d88-75b1-a647-e448c1c8cac5`、対象 8e094ef10): REVISE。
+  P1: F12 を戻した同じ pass の要求を `MainWindow` として実行し得る → 18.3 の所有の確かめ。
+  P2: スクリプトの通知が両方の面に出る → 18.3 の通知の面。P2: 積まれる右ドラッグは受動窓の経路 → 18.2・18.8 を直した。
+  ほか: `window.fullscreen` は `borderless_applied` を使う、パッド X リング・戻る/進む・repeat・一覧の検出の機会のテストを足す。
+  凍結の決まり: 「F12 へメイン context の機能所有範囲を広げる方針は、症状パッチではなく構造的な決定である、という主張には合意します。
+  ただし、現在の事実集合だけで所有境界を正しく判定できるという主張には、P1 のため合意できません。」(レビュー担当の言葉)
+- r2 (2026-11-29、同じセッションの続き、対象 571bd058f): ACCEPT WITH CHANGES (P1 なし、P2 2 件は通知の表示時間と閉じた後の面。
+  18.3 の通知の面と 18.8 に反映)。凍結の決まり: 「§18.7 の『症状パッチではなく構造的な決定』という主張に合意します。所有 pass の事実を
+  同じ実行境界で照合する設計になりました。」(レビュー担当の言葉)。設計担当 ClaudeCode も、既存の context・表示先・結び付き・窓の状態と、
+  同じ実行境界の所有 pass の事実で範囲を定める構造的な決定であることに同意する。
+
+### 18.10.1 実装の独立レビュー (GPT-6.1 Sol / xhigh、read-only)
+
+- r1 (2026-11-29、新しいセッション `01a22314-e588-7c03-b4de-21dd942daba0`、対象 `4b0aa9e31..33de44896`): ACCEPT (P1〜P3 なし)。描画前の経路で同じ通知を 2 回出す点は、単一のトーストの状態を上書きするので、利用者に 2 つ並ぶことは無いと確認された。コピー・保存の成功側の対象の一致はテストではなくソースの照合による判断 (レビュー担当の注記)。凍結の決まりへの合意は `detached-rework-plan.md` §11 に記録。
+- r2 (2026-11-29、同じセッションの続き、対象 `33de44896..a70c0e5f1`、通知の配送の退行の修正): ACCEPT (P1〜P3 なし)。既定の配送 (`SurfaceDefault`) は変更前と同じで、`MirrorViewer` はスクリプトの通知だけ native と egui の両方へ配り、egui の描画は Viewer 面に限る、と確認された。
+
+### 18.11 実装の記録
+
+#### 画像の許可リストの F12 キー経路との照合 (2026-11-29、実装担当、コードの読み)
+
+対象は `src/operation_script/contract.rs` の画像に適用する全57操作 (A17・B6・C6・D24・E4)。
+以下は整形後のソースを読んだ照合結果であり、Rust のコンパイル・テストや実機の成功を示すものではない。
+利用者の指示により cargo build/test/check/clippy・アプリの起動・git の変更操作は実行していない。
+
+F12 の画像だけに必要な追加の受付拒否・実行先の差は見つからなかった。**F12 に限って許可表から外す操作は0件**。
+キーの consume・条件を評価する位置・実行の位置は変更していない。3D とスライドショーの純粋な判定は
+§17.2 の既存の共用をそのまま使う。新しい detached 専用の操作分岐や受付条件は足していない。
+
+表の「一致」は次の共用をコードで確認した意味。通常のキーとスクリプトの入力の選び方・repeat の規則はそれぞれの既存の規則を保つ。
+
+| 操作 | F12 画像のキー側の入口 (file:line) | スクリプトと共用する入口 (file:line) | 受付・結果の照合 |
+| --- | --- | --- | --- |
+| `FsSpreadSingle` | `src/ui_fullscreen.rs:38997` | `src/ui_fullscreen.rs:36754` | 一致: 見開き設定の適用・保存と Rebased/Closed |
+| `FsViewSpread` | `src/ui_fullscreen.rs:39179` | `src/ui_fullscreen.rs:36754` | 一致: 読む向き・表紙からの解決と適用・保存 |
+| `FsSpreadLtr` | `src/ui_fullscreen.rs:38999` | `src/ui_fullscreen.rs:36754` | 一致: 見開き設定の適用・保存と Rebased/Closed |
+| `FsSpreadLtrCover` | `src/ui_fullscreen.rs:39001` | `src/ui_fullscreen.rs:36754` | 一致: 見開き設定の適用・保存と Rebased/Closed |
+| `FsSpreadRtl` | `src/ui_fullscreen.rs:39003` | `src/ui_fullscreen.rs:36754` | 一致: 見開き設定の適用・保存と Rebased/Closed |
+| `FsSpreadRtlCover` | `src/ui_fullscreen.rs:39005` | `src/ui_fullscreen.rs:36754` | 一致: 見開き設定の適用・保存と Rebased/Closed |
+| `FsReadingDirectionToggle` | `src/ui_fullscreen.rs:39248` | `src/ui_fullscreen.rs:36861` | 一致: `continuous_reading_supported_idx` と同じ読む向きの適用 |
+| `FsBgCycle` | `src/ui_fullscreen.rs:39523` | `src/ui_fullscreen.rs:36924` | 一致: panorama・分析・補正・透過の条件と背景変更 |
+| `FsFitModeCycle` | `src/ui_fullscreen.rs:39256` | `src/ui_fullscreen.rs:49989` | 一致: depth・対象画像・音楽・編集の条件とフィット変更 |
+| `FsZoomIn` | `src/ui_fullscreen.rs:39024` | `src/ui_fullscreen.rs:36877` | 一致: 動画・音楽の拒否と同じ zoom owner・上限 |
+| `FsZoomOut` | `src/ui_fullscreen.rs:39025` | `src/ui_fullscreen.rs:36877` | 一致: 動画・音楽の拒否と同じ zoom owner・下限 |
+| `FsToggleMetadata` | `src/ui_fullscreen.rs:39445` | `src/ui_fullscreen.rs:36883` | 一致: side-panel owner と exclusive view の判定、depth panel/情報パネル |
+| `FsNavigatorToggle` | `src/ui_fullscreen.rs:39465` | `src/ui_fullscreen.rs:36905` | 一致: 同じ navigator 設定のトグル。描画可否も既存のまま |
+| `FsPixelGrid` | `src/ui_fullscreen.rs:39491` | `src/ui_fullscreen.rs:36909` | 一致: exclusive view を拒否し、分析単頁は grayscale、それ以外は grid |
+| `FsPageTurnAnimationToggle` | `src/ui_fullscreen.rs:39473` | `src/ui_fullscreen.rs:36908` | 一致: 同じ設定トグルと既存の無効化 |
+| `FsDepthParallax` | `src/ui_fullscreen.rs:38674` | `src/ui_fullscreen.rs:36830` | 一致: `fullscreen_depth_input_allowed` と `toggle_depth_parallax`。D の実行位置を保持 |
+| `FsSlideshow` | `src/ui_fullscreen.rs:38617` | `src/ui_fullscreen.rs:36839` | 一致: input/view の既存の純粋な判定と `toggle_fullscreen_slideshow`。S の条件評価位置を保持 |
+| `FsPagePrev` | `src/ui_fullscreen.rs:40070` | `src/ui_fullscreen.rs:36986` | 一致: front-menu の条件、同じ spread_page_nav と外側 dispatcher |
+| `FsPageNext` | `src/ui_fullscreen.rs:40061` | `src/ui_fullscreen.rs:36986` | 一致: front-menu の条件、同じ spread_page_nav と外側 dispatcher |
+| `FsJumpFirst` | `src/ui_fullscreen.rs:40124` | `src/ui_fullscreen.rs:36991` | 一致: front-menu の条件、同じ boundary target と dispatcher |
+| `FsJumpLast` | `src/ui_fullscreen.rs:40135` | `src/ui_fullscreen.rs:36991` | 一致: front-menu の条件、同じ boundary target と dispatcher |
+| `FsFixedJumpPrev` | `src/ui_fullscreen.rs:40090` | `src/ui_fullscreen.rs:36995` | 一致: RTL・大きく移動する対象・端の通知と dispatcher |
+| `FsFixedJumpNext` | `src/ui_fullscreen.rs:40088` | `src/ui_fullscreen.rs:36995` | 一致: RTL・大きく移動する対象・端の通知と dispatcher |
+| `FsSiblingPrev` | `src/ui_fullscreen.rs:40049` | `src/ui_fullscreen.rs:37015` | 一致: sibling 要求を返し、同じ folder-nav の受付へ渡す |
+| `FsSiblingNext` | `src/ui_fullscreen.rs:40047` | `src/ui_fullscreen.rs:37015` | 一致: sibling 要求を返し、同じ folder-nav の受付へ渡す |
+| `FsCtrlNavPrev` | `src/ui_fullscreen.rs:40031` | `src/ui_fullscreen.rs:37012` | 一致: ctrl-nav 要求を返し、同じ folder-nav の受付へ渡す |
+| `FsCtrlNavNext` | `src/ui_fullscreen.rs:40029` | `src/ui_fullscreen.rs:37012` | 一致: ctrl-nav 要求を返し、同じ folder-nav の受付へ渡す |
+| `FsClose` | `src/ui_fullscreen.rs:39406` | `src/ui_fullscreen.rs:36971` | 一致: 比較・パネルを先に閉じる処理と既存の detached close dispatcher |
+| `FsBackToList` | `src/ui_fullscreen.rs:39418` | `src/ui_fullscreen.rs:36974` | 一致: container のページ一覧へ戻る/通常の一覧へ戻る要求と dispatcher |
+| `RatingItem1` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の同じ対象解決・書き込み・公開・Closed/Rebased |
+| `RatingItem2` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の同じ対象解決・書き込み・公開・Closed/Rebased |
+| `RatingItem3` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の同じ対象解決・書き込み・公開・Closed/Rebased |
+| `RatingItem4` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の同じ対象解決・書き込み・公開・Closed/Rebased |
+| `RatingItem5` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の同じ対象解決・書き込み・公開・Closed/Rebased |
+| `RatingItemClear` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の解除・公開・Closed/Rebased |
+| `RatingItemStepUp` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の上限を含む増分・公開・Closed/Rebased |
+| `RatingItemStepDown` | `src/ui_fullscreen.rs:38848` | `src/ui_fullscreen.rs:37143` | 一致: Item の下限を含む減分・公開・Closed/Rebased |
+| `RatingContainer1` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の同じ対象解決・書き込み・公開 |
+| `RatingContainer2` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の同じ対象解決・書き込み・公開 |
+| `RatingContainer3` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の同じ対象解決・書き込み・公開 |
+| `RatingContainer4` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の同じ対象解決・書き込み・公開 |
+| `RatingContainer5` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の同じ対象解決・書き込み・公開 |
+| `RatingContainerClear` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の解除と公開 |
+| `RatingContainerStepUp` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の上限を含む増分と公開 |
+| `RatingContainerStepDown` | `src/ui_fullscreen.rs:38836` | `src/ui_fullscreen.rs:37143` | 一致: Container の下限を含む減分と公開 |
+| `RatingBookPreferred1` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解決と適用 |
+| `RatingBookPreferred2` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解決と適用 |
+| `RatingBookPreferred3` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解決と適用 |
+| `RatingBookPreferred4` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解決と適用 |
+| `RatingBookPreferred5` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解決と適用 |
+| `RatingBookPreferredClear` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の解除と公開 |
+| `RatingBookPreferredStepUp` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の上限を含む増分 |
+| `RatingBookPreferredStepDown` | `src/ui_fullscreen.rs:38874` | `src/ui_fullscreen.rs:37143` | 一致: 同じ Book/ViewerItem/Unavailable の下限を含む減分 |
+| `FsCapture` | `src/ui_fullscreen.rs:39647` | `src/ui_fullscreen.rs:36959` | 一致: メニュー・保存中の拒否と同じ対象頁の合成画素による保存 |
+| `FsCopyPath` | `src/ui_fullscreen.rs:38589` | `src/ui_fullscreen.rs:36965` | 一致: 同じメニュー/input gate と Fullscreen の context-menu target |
+| `FsCopyFileName` | `src/ui_fullscreen.rs:38589` | `src/ui_fullscreen.rs:36965` | 一致: 同じメニュー/input gate と Fullscreen の context-menu target |
+| `FsCopyImage` | `src/ui_fullscreen.rs:38589` | `src/ui_fullscreen.rs:36965` | 一致: 同じメニュー/input gate と Fullscreen の context-menu target、同じ画素の consumer |
+
+個別の注意点:
+
+- 画像編集の無効理由 (`src/ui_fullscreen.rs:38714`、`src/app.rs:73664`) は、許可表に無い編集・分析等のキーだけに使われる。
+  表の操作へ追加の F12 条件として持ち込む必要は無かった。
+- folder-nav の拒否は共用 dispatcher (`src/ui_fullscreen.rs:47438`) の先の
+  `handle_fullscreen_ctrl_nav_context` (`src/ui_fullscreen.rs:46936`) と
+  `handle_fullscreen_sibling_nav_context` (`src/ui_fullscreen.rs:47128`) にある。
+  `detached_independent_session_blocks_folder_nav` を含む既存の受付を両方とも通る。キーの外側にだけある受付ではない。
+- キャプチャは `prepare_capture_pixel_work` (`src/ui_fullscreen.rs:60496`) が同じ fullscreen 項目/見開き・plane の画素を解決する。
+  ROOT の screenshot を F12 の screenshot に振り替える処理ではない。コピーは
+  `execute_copy_key_action` (`src/ui_dialogs/context_menu.rs:938`) →
+  `dispatch_copy_key_action_with` (`src/ui_dialogs/context_menu.rs:948`) が Fullscreen の `fullscreen_idx` と同じ menu command を解決する。
+- 追加の全操作比較テスト `operation_script_linked_all_image_actions_match_actual_key_handler`
+  (`src/ui_fullscreen.rs:106724`) は許可表から画像の全件を列挙し、F12 の viewport の実キー handler と script executor の結果を比較する。
+  コピーはメニュー中の拒否、キャプチャは保存中の拒否を比較するため、成功時の対象の一致は上記のソース照合に限る。
+  3D は既存の depth 表示から退出させ、モデルの準備を起動しない。このテストを含め、追加・既存の Rust テストは未実行。
+- 所有 pass の入口で表示先を取る (`src/ui_fullscreen.rs:29297`)。末尾の
+  `finish_fs_script_frame` (`src/ui_fullscreen.rs:35681`) は要求・pass の始め・現在の表示先を比べ、既存の items/page の識別も保つ。
+  通知は dispatcher の後の `notify_fullscreen_script_feedback` (`src/ui_fullscreen.rs:35654`) にまとめる。
+  描画前の ROOT とパッドの入口も、その呼び出しだけの feedback をローカルに保持して finisher の後に通知し、閉じた後の一覧へ出す。
+
+この節はコード照合と実装担当の記録であり、独立実装レビューの結論や実機確認の結果を代わりに記したものではない。
+
+#### 変更した入口と文書 (実装担当、2026-11-29)
+
+| ファイル・関数 (整形後の file:line) | 変更 |
+| --- | --- |
+| `src/app/operation_script_runtime.rs:60` / `:67` / `:157` | `ScriptViewerPlacement` / 資格判定用 `ScriptInvocation` と純粋な判断表。検証用の既存 `ScriptInvocation` は `ValidationInvocation` の import 別名で区別 |
+| `src/app/operation_script_runtime.rs:432` / `:460` / `:1123` | `script_viewer_placement` / `operation_script_eligibility` / `run_script_slot_with_metrics`。毎回既存の事実だけから表示先を作り、冒頭と各操作前で Slot を判断 |
+| `src/app/operation_script_runtime/events.rs:244` / `:367` / `:427` | `begin_operation_script_event_detection` / `run_operation_script_event` / `operation_script_event_failure`。Event の利用資格をフレーム消費前と各操作前で判断、通知面を指定 |
+| `src/app/operation_script_runtime.rs:767` / `:997` | `collect_operation_script_snapshot` / `publish_script_feedback_on_surface`。detached/borderless の状態と、発行時に決める通知面・Text timing |
+| `src/ui_fullscreen.rs:29297` / `:35681` | `render_fs_body` のローカル表示先、`finish_fs_script_frame` の三者照合。従来の items/page 識別は維持 |
+| `src/ui_fullscreen.rs:35456` / `:35563` / `:35649` / `:35654` | ROOT 予備キー・`run_fullscreen_script_slot_for_action`・`notify_fs_script_frame`・`notify_fullscreen_script_feedback`。閉じる dispatcher 後に通知面を決め直す |
+| `src/app/gamepad_input.rs:9431` | `apply_ring_script_slot` の描画前の経路。feedback を呼び出し内だけの戻り値で保持し、finisher 後に通知 |
+| `src/app/operation_script_runtime/tests.rs:9` / `src/app/operation_script_runtime/tests/script_927.rs:5` | 既存テストの資格引数追従と、新しい判断表・事実抽出・状態・通知時間・イベント検出の回帰 |
+| `src/app/multiwindow_scenario_tests.rs:14` / `src/app/multiwindow_scenario_tests/script_927.rs:46` | 既存 ScenarioDriver の子モジュールで、実際の新規 open / park / 復帰と複数 viewport の回帰 |
+| `src/ui_fullscreen/operation_script_owner_tests.rs:121` / `src/ui_fullscreen/operation_script_merge_tests.rs:108` | 実 F12 キー切り替え・描画所有・閉じた後の通知・既存成功経路の回帰 |
+| `src/ui_fullscreen.rs:106724` / `src/app/gamepad_input.rs:16007` / `src/ui_dialogs/context_menu.rs:4861` | 全許可操作のキー比較、パッドの面、native/egui メニューの handler-level 回帰 |
+| `src/app/mask_detect/tests.rs:320` | 既存モーダル拒否テストの資格引数へ Slot を明記 |
+| `htdocs/mimageviewer/manual/operation-script.html:94` / `:151` / `:209` / `:491` | 使える画面、状態表、F12 viewer のイベント非対応、AI への案内。英語版なし。MCP tool の説明自体にメイン専用の記述はなく、同梱ヘルプはこの本文を使う |
+| `htdocs/mimageviewer/index.html:1218` / `docs/keymap-spec.md:93` | 製品ページとキー仕様の適用範囲 |
+| `docs/operation-script-plan.md:313` / `:872` / `docs/spec.md:231` / `docs/architecture-overview.md:24` / `docs/README.md:11` | 現行の判断表・状態表・概要・検証状況。初期設計の凍結照合は履歴と明記 |
+| `docs/detached-rework-plan.md:1461` | §11 の当日項目へ実装の接触範囲と根拠を追記。独立レビューの合意記録は設計担当へ委ねる |
+
+設計の主要な前提とコードの食い違い、F12 固有の追加除外、範囲外の製品コードの問題は、この調査では見つからなかった。
+App・bundle・runtime へ detached 用の状態は追加していない。既存の検証用 enum と資格用 enum の名前の衝突を import 別名で避けた点は実装上の整理で、仕様差はない。
+
+#### 追加テスト (18 本、未実行)
+
+`src/app/operation_script_runtime/tests/script_927.rs`:
+
+- `script_927_eligibility_matrix_preserves_owner_placement_input_and_loader_priority`
+- `script_927_app_facts_require_active_linked_normal_image_without_switching`
+- `script_927_linked_runtime_cannot_grant_another_context_main_context_privileges`
+- `script_927_detached_snapshot_reads_borderless_applied_and_keeps_grid_window_mode`
+- `script_927_feedback_surface_preserves_text_timing_kind_and_duration_setting`
+- `script_927_viewer_event_skip_does_not_consume_root_frame_or_grid_baseline`
+
+`src/app/multiwindow_scenario_tests/script_927.rs`:
+
+- `script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible`
+- `script_927_multiwindow_linked_slot_grid_events_and_notifications_keep_their_owners`
+
+`src/ui_fullscreen/operation_script_owner_tests.rs`:
+
+- `operation_script_owner_real_f12_on_off_middle_same_pass_rejects_old_owner`
+- `operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_once`
+- `operation_script_owner_linked_draw_ring_gesture_and_menu_requests_dispatch_once`
+- `operation_script_owner_close_notice_returns_to_list_for_each_placement`
+- `operation_script_owner_rating_closed_warning_returns_to_list_for_each_placement`
+
+その他の共有入口:
+
+- `operation_script_linked_all_image_actions_match_actual_key_handler` (`src/ui_fullscreen.rs`)
+- `operation_script_root_fallback_close_notice_uses_returned_list_surface` (`src/ui_fullscreen/operation_script_merge_tests.rs`)
+- `script_linked_gamepad_ring_keeps_viewer_and_main_list_destinations_separate` (`src/app/gamepad_input.rs`)
+- `script_linked_pre_render_close_notice_is_published_on_returned_list` (`src/app/gamepad_input.rs`)
+- `linked_fullscreen_script_menu_native_and_egui_defer_then_dispatch_once` (`src/ui_dialogs/context_menu.rs`)
+
+#### 既存テストの変更 (削除・弱体化なし)
+
+`linked_detached_viewer_and_transition_reject_viewer_but_keep_main_grid_available` は、runtime が無い fixture であることを表す
+`detached_viewer_without_linked_runtime_and_transition_reject_viewer_but_keep_main_grid_available` へ改名した。
+既存アサーションは維持し、§18.3 の linked・Normal・Active の許可は別の新規テストで検査する。
+
+以下は Slot または pass の表示先という引数と feedback の戻り値への追従だけで、既存の期待値を変更していない:
+
+- `video_native_overlay_focus_blocks_evaluation_but_grid_uses_its_own_focus`
+- `video_native_eligibility_uses_overlay_focus_instead_of_root_text_focus`
+- `video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluation`
+- `eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_state`
+- `mounted_other_context_is_rejected_without_mutating_main_or_parked_targets`
+- `operation_script_owner_discard_conditions_do_not_run_or_retain_requests`
+- `operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a`
+- `operation_script_owner_text_and_ime_are_checked_at_tail_after_collection`
+- `before_render_closed_result_is_terminal_and_rebase_uses_current_index`
+- `mask_detect_modal_blocks_operation_script_slots_and_events`
+
+共有 fixture の `finish` も pass の表示先を渡す。既存の `operation_script_image_actions_match_actual_key_handler` が使う
+`execute` helper は F12 指定を受ける helper へ委譲し、状態の比較へ slideshow/depth を足す。既存のキー比較対象と期待は維持する。
+既存の埋め込み・子 viewport・ROOT 予備経路・ROOT 転送の成功回帰は残す。
+
+#### 設計担当の run-heavy へ渡す指定
+
+新規回帰から実行する指定 (本セッションでは実行しない):
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927) | test(operation_script_owner_) | test(operation_script_linked_) | test(operation_script_root_fallback_close_) | test(script_linked_) | test(linked_fullscreen_script_menu_)'
+```
+
+既存の Input / Event / loader / contract / 公開例 / menu / ring / detached と複数窓の回帰へ広げる指定:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(operation_script) | test(script_slot) | test(script_linked_) | test(multiwindow_scenario_tests) | test(detached_)'
+```
+
+追加した18本はすべて lib test。今回追加・変更した統合テストはないため、追加分用の `--test integration <file>::` 指定はない。
+既存のマニュアル本文回帰は lib の `operation_script::manual_examples_tests` で上の広い filter に含む。
+共有変更の最終 gate は設計担当が既存の検証方針に従ってまとめて行う。
+
+実行済みは引数なしの `cargo fmt` (exit 0)、UI glyph checker (危険字形0件)、site card checker (56件・超過0件)、`git diff --check`。
+cargo の build/test/check/clippy、検証バイナリの作成、製品起動、実機確認、git の commit/reset/stash/checkout/branch 操作は実行していない。
+CHANGELOG は変更していない。
+
+#### 設計担当の42件の実行結果と4件の fixture 修正 (2026-11-29、実装担当)
+
+設計担当の報告: `ab8028730` (設計担当による借用修正1件を含む) に対し、上記の追加分 filter で
+42件中38件成功・4件失敗。nextest run ID は `a9b5e996-2690-4d04-8f43-d32472b244af`。
+以下はその失敗出力とソースからの調査であり、本修正後の実行結果ではない。4件とも §18 の製品仕様の変更は不要と判断した。
+
+| 失敗テスト | 原因と修正対象 |
+| --- | --- |
+| `script_927_detached_snapshot_reads_borderless_applied_and_keeps_grid_window_mode` | fixture が Active session を残したまま窓の binding を直接外し、`unbind_window` の所有不変条件に違反した。テストを修正し、実際の F12 OFF を通して session/binding の終了も検査する。detached の枠なし適用・一覧の状態・メインの全画面/ウィンドウ表示の既存期待は維持 |
+| `script_927_multiwindow_linked_slot_grid_events_and_notifications_keep_their_owners` | viewer の overlay 描画より後の所有 pass 末尾でスクリプトを実行するのに、発行前に描いた同じ出力へ新しい通知の label を要求した。テストの検査時点を修正。実行フレームでは通知の本文と面、次のフレームでは viewer の label を検査し、ROOT に出ないことは両フレームで維持 |
+| `script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible` | BeforeRender の runtime 発行と finisher 後の再発行を、命令2回の実行と取り違えた件数の期待。テストを修正し、拒否 Warning の存在、1回目の命令消費、2回目は消費なし・追加通知なしを検査する。対象・zoom・兄弟・メインが変わらない検査と成功 notice 不在は維持 |
+| `operation_script_owner_linked_real_key_browser_buttons_and_middle_dispatch_once` | 新規 egui Context の最初の KeyDown は incoming `repeat=true` でも `keys_down` から false に再分類される。テストを修正し、同じ子 viewport の入力だけの pass でキー保持を作ってから繰り返しを渡す。共通描画 helper は egui の正規化後・keymap 消費前で repeat 分類を検査し、repeat の移動なし・slot notice なしも検査。Browser キーの initial/repeat の既存ケースは維持 |
+
+根拠は `src/app/viewer_context_registry.rs` の `unbind_window`、`src/ui_fullscreen.rs` の
+`draw_viewer_shared_overlays` 呼び出し → `finish_fs_script_frame` の順序、
+`src/app/gamepad_input.rs` の `apply_ring_script_slot` と通知の呼び出し、
+`vendor/egui/src/input_state/mod.rs` の `keys_down.insert` による repeat の上書き。
+製品コード・detached の述語や寿命・表示/入力順・repaint は変更していない。
+
+修正した4件だけの指定:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_detached_snapshot_) | test(script_927_multiwindow_) | test(operation_script_owner_linked_real_key_)'
+```
+
+共通描画 helper の追加検査の影響も含めた回帰は、上の42件の filter を再使用する。
+本修正では cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。実行結果の追記は設計担当に委ねる。
+引数なしの `cargo fmt` は exit 0。修正後のテストは未実行であり、上記38件成功は修正前に設計担当が得た結果。
+
+#### 設計担当の41件成功・1件失敗の後の退避素材 fixture 修正 (実装担当)
+
+設計担当の報告: `44502e03e` で同じ42件を実行し、41件成功、
+`script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible` の終端で
+`second_owner` の mount が `residence: Retired` により失敗した。
+nextest run ID は `c7aabf0e-70ce-48e2-8a5d-f1745683f0f2`。
+
+ソース上、`fork_materialized_still_context` → `split_materialized_physical_context_payload` →
+`split_current_context_preserving_main_grid_payload` はメインの `fs_cache` を最初の context へ移す。
+そのため `image_app` でメインへ seed した素材は最初の窓には渡るが、2つ目には用意されていなかった。
+2つ目を1 ROOT frame描いただけでは decode 完了は保証されない。一方、復帰の既存 handoff は
+`pause_viewer_context_for_handoff` で snapshot を作れないと `park_without_snapshot` で閉じ、context を退役させる。
+命令の拒否を調べるこのテストが、2つ目の窓を退避できる前提を欠いていたと判断し、製品コードではなくテストを修正した。
+
+- 最初の実 context では、別の窓を開く前に実際の snapshot が作れることと窓IDを検査する。
+- 2つ目の実 context を mount し、既存の `source_texture_test_support::seed` で現在の項目の素材を用意し、snapshot が作れることと窓IDを検査する。窓の生成・復帰は従来どおり実際の経路を使う。
+- 復帰の直後・スクリプト命令の実行前に、2つ目の context が AtRest・同じ binding・Parked であることも検査する。
+- 元の終端の mount と対象・世代・位置・zoom・メイン不変の比較は維持する。待ち・sleep・retry・状態の強制的な退避は追加しない。
+
+修正後の実行検証は未実施。他の41件は設計担当が得た修正前の成功結果として区別し、この1件を先に再実行する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineligible)'
+```
+
+本修正で cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。
+引数なしの `cargo fmt` は exit 0。修正後のテストは未実行。
+
+#### 設計担当の1074件の回帰結果とスクリプト通知の配送退行の修正 (実装担当)
+
+設計担当の報告: `33de44896` の広い filter で1074件中1062件成功・12件失敗。
+失敗した既存テストは出荷時の master では成功していた、というのも設計担当の報告による。
+以下は失敗出力とソースの照合であり、本修正後の実行結果ではない。
+
+原因は製品の退行。スクリプトの `publish_script_feedback_on_surface` が新たに `Some(Viewer)` を指定したことで、
+`publish_feedback_toast` の既存の native 専用配送が選ばれた。動画の再生器が cache にあり音楽表示でなければ、
+native 配送の後で return し、従来更新していた `fs_feedback_toast` を更新しなくなった。
+通知が None になるほか、操作中の古い本文が残る。非表示 presenter の egui 動画もこの条件に入り、通知の表示を失い得る。
+さらに音楽表示では `Some(Viewer)` によって、従来の native への配送も省かれていた。
+
+製品側で表示面と配送方針を分離した。共通の `publish_feedback_toast_with_delivery` で本文・種類・時間を一度確定し、
+通常の通知 API は `FeedbackToastDelivery::SurfaceDefault` で従来の分岐を維持する。
+スクリプトだけ `MirrorViewer` を指定し、Viewer のときは従来どおり native へ渡して egui の本文・時刻・寿命も更新し、
+egui の表示面を Viewer に限定する。MainWindow は配送方針にかかわらず native へ渡さない。
+App・bundle・runtime の保存状態、native presenter の寿命や表示制御、入力、repaint は追加・変更していない。
+
+12件の失敗別の原因と対応 (すべて共通 publisher の製品修正で対応し、既存テストの本文・期待は変更しない):
+
+| 失敗した既存テスト | 消えた／残った通知と修正 |
+| --- | --- |
+| `operation_script_native_image_scoped_copies_are_rejected_before_any_script_effect` | 文脈検証による FsCopyPath 等の拒否警告が egui に更新されない。検証・副作用ゼロの期待を維持し、拒否理由を native/egui の両方へ戻す |
+| `video_run_executes_in_order_in_native_and_music_contexts` | native 側の `video done` の成功通知を保持しない。順次実行は変えず、成功本文を egui にも保持 |
+| `event_r13_remaining_four_controls_do_not_restart_an_eof_source` | native 側の `EOF controls accepted` が失われる。音楽側の既存 strip 拒否も含め、成功／拒否本文の両経路を復元 |
+| `event_r13_rejects_all_nine_playback_advancing_actions_atomically_on_short_playing_video` | イベント全件事前検証の EventNotAllowed 警告が失われる。全件拒否と操作名の通知を維持 |
+| `event_r13_paused_seek_start_is_rejected_atomically_without_dispatch_or_resume` | VideoSeekStart の EventNotAllowed 警告が失われる。dispatch・再生なしの期待を維持して通知を復元 |
+| `event_r13_eof_control_runs_tick_resolver_next_adoption_and_then_page_detection` | 採用後の `next adopted page` イベント通知が失われる。EOF・resolver・採用の処理は変えず本文の配送を復元 |
+| `event_r13_eof_back_seeks_are_rejected_atomically_without_dispatch_or_restart` | EOF での後方 seek の全件拒否警告が失われる。EventNotAllowed と操作名を両経路へ戻す |
+| `video_refused_loop_during_continuous_playback_discards_remaining_operations` | Mute の後の VideoLoop 拒否警告が失われる。完了済み操作・残りの破棄は維持し、拒否理由を更新 |
+| `video_rejected_capture_discards_remainder_after_completed_operation` | VideoCapture の拒否警告を更新せず、以前の操作本文が残り得る。残りの操作を実行しない期待を維持し、拒否本文で置換 |
+| `event_safe_video_actions_preserve_all_four_identity_components_for_native_and_music` | native 側の `media event complete` が失われる。識別・再生状態の検査を維持し通知を復元 |
+| `native_media_script_menu_uses_named_rows_and_evaluates_only_after_selection_closes` | native 側でメニューを閉じた後の `menu video done` を保持しない。選択後だけ実行する順序は変えず成功本文を更新 |
+| `event_native_poll_video_hook_executes_and_overlay_snapshot_blocks_before_evaluation` | poll からの `native event complete` が失われる。文字入力で評価前に止まるケースは従来どおり通知なしとし、実行時の本文を復元 |
+
+新規回帰は `src/app/operation_script_runtime/tests/script_927.rs` に3件追加した:
+
+- `script_927_media_feedback_retains_native_and_egui_viewer_delivery_with_text_timing`: native/非表示動画/音楽 × 全画面/ウィンドウ内 × 表示時間3設定 × Info/Warning。既存 native probe で実際の ShowToast 命令1件、本文・linger・fade と egui 側の本文置換・Viewer 面・Text 寿命を検査。
+- `script_927_media_feedback_grid_and_closed_viewer_never_forward_to_native`: 再生器を保持したまま一覧起動／viewer 終了後の通知で、native 命令0件・MainWindow 面を検査。
+- `script_927_native_surface_default_preserves_non_script_native_only_delivery`: 通常の面指定 API の native 専用配送を維持する検査。
+
+まず失敗12件と新規3件を指定する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927_media_feedback_) | test(script_927_native_surface_default_) | test(operation_script_native_image_scoped_copies_) | test(video_run_executes_in_order_) | test(event_r13_) | test(video_refused_loop_) | test(video_rejected_capture_) | test(event_safe_video_actions_) | test(native_media_script_menu_) | test(event_native_poll_video_hook_)'
+```
+
+続く回帰は、設計担当が使用した1074件の filter (新規3件も含む) を使用する:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(script_927) | test(operation_script) | test(script_slot) | test(script_linked_) | test(linked_fullscreen_script_menu_) | test(multiwindow_scenario_tests) | test(detached_) | test(mask_detect)'
+```
+
+本修正で cargo のビルド・テスト・check・clippy、製品起動、git 操作は行わない。テストの実行結果は設計担当へ委ねる。
+変更箇所は `src/feedback.rs:184` の発行時の配送型、`src/app.rs:97655` の共通 publisher、
+`src/app/operation_script_runtime.rs:997` のスクリプト用の指定と、新規3件のテスト (`tests/script_927.rs:339` / `:411` / `:468`)。
+引数なしの `cargo fmt` は exit 0。ビルド・テストは未実行であり、修正後の合否は未確認。

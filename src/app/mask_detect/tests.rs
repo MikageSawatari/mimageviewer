@@ -344,7 +344,11 @@ fn mask_detect_modal_blocks_operation_script_slots_and_events() {
             assert!(app.common_modal_dialog_open());
             for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
                 assert_eq!(
-                    app.operation_script_eligibility(&ctx, surface),
+                    app.operation_script_eligibility(
+                        &ctx,
+                        surface,
+                        crate::app::operation_script_runtime::ScriptInvocation::Slot
+                    ),
                     ScriptEligibility::Silent
                 );
                 assert!(!app.begin_operation_script_event_detection(&ctx, surface));
@@ -352,7 +356,11 @@ fn mask_detect_modal_blocks_operation_script_slots_and_events() {
             app.cancel_mask_detect();
             for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
                 assert!(matches!(
-                    app.operation_script_eligibility(&ctx, surface),
+                    app.operation_script_eligibility(
+                        &ctx,
+                        surface,
+                        crate::app::operation_script_runtime::ScriptInvocation::Slot
+                    ),
                     ScriptEligibility::Available(_)
                 ));
             }

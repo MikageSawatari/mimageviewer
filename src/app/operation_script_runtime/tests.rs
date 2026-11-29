@@ -6,6 +6,7 @@ use crate::operation_script::CompiledOperationScript;
 mod events;
 mod page_identity_perf;
 mod script_363;
+mod script_927;
 
 fn ready(body: &str) -> OperationScriptState {
     let source = format!(
@@ -17,7 +18,7 @@ fn ready(body: &str) -> OperationScriptState {
 fn enabled_facts() -> EligibilityFacts {
     EligibilityFacts {
         main_context: true,
-        viewer_detached_or_switching: false,
+        viewer_placement: ScriptViewerPlacement::MainWindow,
         blocked_input: false,
         remote: false,
         enabled: true,
@@ -305,7 +306,11 @@ fn video_native_overlay_focus_blocks_evaluation_but_grid_uses_its_own_focus() {
         );
         let ctx = egui::Context::default();
         assert_eq!(
-            app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+            app.operation_script_eligibility(
+                &ctx,
+                ScriptInputSurface::Viewer,
+                ScriptInvocation::Slot
+            ),
             ScriptEligibility::Silent
         );
         assert!(
@@ -315,7 +320,11 @@ fn video_native_overlay_focus_blocks_evaluation_but_grid_uses_its_own_focus() {
         assert!(!video_player(&app, 0).is_muted());
         assert!(app.fs_feedback_toast.is_none());
         assert_eq!(
-            app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid),
+            app.operation_script_eligibility(
+                &ctx,
+                ScriptInputSurface::Grid,
+                ScriptInvocation::Slot
+            ),
             ScriptEligibility::Available(ScriptContext::Grid)
         );
     }
@@ -337,7 +346,11 @@ fn video_native_eligibility_uses_overlay_focus_instead_of_root_text_focus() {
                 .is_some()
         );
         assert_eq!(
-            app.operation_script_eligibility(ui.ctx(), ScriptInputSurface::Viewer),
+            app.operation_script_eligibility(
+                ui.ctx(),
+                ScriptInputSurface::Viewer,
+                ScriptInvocation::Slot
+            ),
             ScriptEligibility::Available(ScriptContext::FsVideo)
         );
         assert!(
@@ -377,7 +390,11 @@ fn video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluat
             let ctx = egui::Context::default();
             assert!(app.normalize_scan_is_modal_for_current_player(0));
             assert_eq!(
-                app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+                app.operation_script_eligibility(
+                    &ctx,
+                    ScriptInputSurface::Viewer,
+                    ScriptInvocation::Slot
+                ),
                 ScriptEligibility::Silent
             );
             let (_, feedback) =
@@ -385,12 +402,20 @@ fn video_media_modals_reject_even_empty_and_runtime_error_scripts_before_evaluat
             assert!(feedback.is_none());
             assert!(app.fs_feedback_toast.is_none());
             assert_eq!(
-                app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid),
+                app.operation_script_eligibility(
+                    &ctx,
+                    ScriptInputSurface::Grid,
+                    ScriptInvocation::Slot
+                ),
                 ScriptEligibility::Available(ScriptContext::Grid)
             );
             app.normalize_state.as_mut().unwrap().provisional_applied = true;
             assert_eq!(
-                app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+                app.operation_script_eligibility(
+                    &ctx,
+                    ScriptInputSurface::Viewer,
+                    ScriptInvocation::Slot
+                ),
                 ScriptEligibility::Available(ScriptContext::FsVideo)
             );
             if evaluation_fails {
@@ -515,6 +540,7 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
         eligibility_from_facts(
             enabled_facts(),
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &ready
         ),
@@ -525,6 +551,7 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
         eligibility_from_facts(
             enabled_facts(),
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &failed
         ),
@@ -541,6 +568,7 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
             eligibility_from_facts(
                 facts,
                 ScriptInputSurface::Grid,
+                ScriptInvocation::Slot,
                 ScriptContext::Grid,
                 &failed
             ),
@@ -556,32 +584,41 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
         eligibility_from_facts(
             facts,
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &failed
         ),
         ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into()),
     );
     let mut facts = enabled_facts();
-    facts.viewer_detached_or_switching = true;
+    facts.viewer_placement = ScriptViewerPlacement::OtherDetachedOrSwitching;
     assert_eq!(
         eligibility_from_facts(
             facts,
             ScriptInputSurface::Viewer,
+            ScriptInvocation::Slot,
             ScriptContext::FsImage,
             &ready
         ),
         ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into()),
     );
     let mut facts = enabled_facts();
-    facts.viewer_detached_or_switching = true;
+    facts.viewer_placement = ScriptViewerPlacement::OtherDetachedOrSwitching;
     assert_eq!(
-        eligibility_from_facts(facts, ScriptInputSurface::Grid, ScriptContext::Grid, &ready),
+        eligibility_from_facts(
+            facts,
+            ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
+            ScriptContext::Grid,
+            &ready
+        ),
         ScriptEligibility::Available(ScriptContext::Grid),
     );
     assert_eq!(
         eligibility_from_facts(
             enabled_facts(),
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &OperationScriptState::Disabled
         ),
@@ -595,6 +632,7 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
         eligibility_from_facts(
             enabled_facts(),
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &loading
         ),
@@ -606,6 +644,7 @@ fn eligibility_prioritizes_owner_then_input_remote_and_enabled_before_loader_sta
         eligibility_from_facts(
             facts,
             ScriptInputSurface::Grid,
+            ScriptInvocation::Slot,
             ScriptContext::Grid,
             &loading
         ),
@@ -1306,18 +1345,19 @@ fn missing_slot_and_evaluation_failure_notify_without_applying_an_operation() {
 
 #[cfg(windows)]
 #[test]
-fn linked_detached_viewer_and_transition_reject_viewer_but_keep_main_grid_available() {
+fn detached_viewer_without_linked_runtime_and_transition_reject_viewer_but_keep_main_grid_available()
+ {
     let mut app = grid_app(r#"if s.context == "grid" { ["GridColumnCount3"] } else { [] }"#);
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
     let ctx = egui::Context::default();
     assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
     assert_eq!(
-        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer, ScriptInvocation::Slot),
         ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into())
     );
     assert_eq!(
-        app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid),
+        app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid, ScriptInvocation::Slot),
         ScriptEligibility::Available(ScriptContext::Grid)
     );
     assert!(matches!(
@@ -1342,11 +1382,11 @@ fn linked_detached_viewer_and_transition_reject_viewer_but_keep_main_grid_availa
     );
     assert!(app.video_presentation_transition.is_transitioning());
     assert_eq!(
-        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer, ScriptInvocation::Slot),
         ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into())
     );
     assert_eq!(
-        app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid),
+        app.operation_script_eligibility(&ctx, ScriptInputSurface::Grid, ScriptInvocation::Slot),
         ScriptEligibility::Available(ScriptContext::Grid)
     );
     app.video_presentation_transition
@@ -1370,7 +1410,7 @@ fn mounted_other_context_is_rejected_without_mutating_main_or_parked_targets() {
     });
     let ctx = egui::Context::default();
     assert_eq!(
-        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer),
+        app.operation_script_eligibility(&ctx, ScriptInputSurface::Viewer, ScriptInvocation::Slot),
         ScriptEligibility::Available(ScriptContext::FsImage),
         "a parked sibling must not block main"
     );
@@ -1378,7 +1418,7 @@ fn mounted_other_context_is_rejected_without_mutating_main_or_parked_targets() {
         let before = mounted.operation_script_target(ScriptInputSurface::Viewer);
         for surface in [ScriptInputSurface::Grid, ScriptInputSurface::Viewer] {
             assert_eq!(
-                mounted.operation_script_eligibility(&ctx, surface),
+                mounted.operation_script_eligibility(&ctx, surface, ScriptInvocation::Slot),
                 ScriptEligibility::Notify(MAIN_WINDOW_ONLY_NOTICE.into())
             );
             assert!(mounted.run_script_slot(&ctx, 1, surface, false).rejected());

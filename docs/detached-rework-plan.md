@@ -1478,6 +1478,20 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   main focus guard の keep 条件と ROOT Focus の発行点は変更していない。
 - 状態遷移・handler-level・main/別 context の隔離のテストを追加した。実機での確認は未実施。
 
+### 2026-11-29: 操作のスクリプトを F12 の窓 (メインの context のまま結び付けた窓) の画像でも実行する (§1.927 段 1)
+
+- 正本は [operation-script-plan.md](operation-script-plan.md) §18。§1.363 の利用資格の条件 2 (今の viewer の表示先が別ウィンドウか・切り替え中か) を、型付きの表示先の事実 (`MainWindow` / `LinkedDetachedAtRest` / `OtherDetachedOrSwitching`) に分け、F12 の窓が開き終わっていて (`Active`)、結び付きが linked・Normal で、独立でなく、切り替え中でない画像だけ、スロットの実行を許す。イベントは F12 の窓では検出しない。
+- detached に触れる範囲: 利用資格の関数と事実の取り出し (既存の述語を読むだけ)、描画の所有 pass の末尾の所有の確かめ (要求の識別の表示先・pass の始めの表示先・今の表示先が等しいときだけ実行。pass のローカル変数だけ)、スクリプト自身の通知の面、状態の写しの `window.mode` / `window.fullscreen`。別ウィンドウの述語・viewport の生成と配送・窓の寿命・placement・HWND の捕捉・context の取り付けと bundle・表示先の遷移・右ドラッグの命令の積み方は変えない。App・bundle・runtime に状態を足さない (憲法 3)。時間窓を使わない (憲法 5)。機能の範囲の拡大で、BA 番号に当たるものは無い。
+- 合意: 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション) の r1 (8e094ef10) では、方針には合意したが、事実の集合だけで所有の境界を判定できる点には P1 (F12 を戻した同じ pass の要求) のため合意が無かった。r2 (571bd058f) で所有 pass の確かめを足し、レビュー担当の言葉:「§18.7 の『症状パッチではなく構造的な決定』という主張に合意します。所有 pass の事実を同じ実行境界で照合する設計になりました。」(判定 ACCEPT WITH CHANGES、通知の 2 件は反映済み)。設計担当 ClaudeCode も、既存の context・表示先・結び付き・窓の状態と同じ実行境界の所有 pass の事実で範囲を定める構造的な決定であり、症状パッチではないことに同意する。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22314-e588-7c03-b4de-21dd942daba0`、対象 `4b0aa9e31..33de44896`) で ACCEPT (指摘なし)。レビュー担当の言葉:「凍結の決まりの主張に合意します。この差分は症状パッチではなく、既存の context・表示先・結び付き・窓の状態と、同じ実行境界の所有 pass の事実で、メイン context の機能所有範囲を F12 窓まで広げる構造的変更です。detached の述語・viewport の生成／配送・窓の寿命・context の取り付け・bundle は変更していません。」設計担当 ClaudeCode も同意する。 その後、既存回帰で見つかった通知の退行 (native 動画・音楽の表示でスクリプトの通知が egui 側に出ない) を直した差分 `33de44896..a70c0e5f1` も同じセッションの続きで ACCEPT (指摘なし)。レビュー担当の言葉:「凍結の決まりへの合意は変わりません。今回は通知の描画面と配送方針を発行境界で分離する構造的修正です。detached の述語・viewport・窓の寿命・context の取り付け・bundle は変更していません。」
+- 実装 (実装担当、2026-11-29。本体 lib 全件 22,051 件が成功、実機は未確認):
+  - `src/app/operation_script_runtime.rs:60` / `:67` の `ScriptViewerPlacement` / `ScriptInvocation`、`:157` の `eligibility_from_facts`、`:432` の `script_viewer_placement`、`:460` の `operation_script_eligibility` で、既存の context・結び付き・窓の状態・表示先遷移をその都度読む。`:1123` の `run_script_slot_with_metrics` と `src/app/operation_script_runtime/events.rs:244` / `:367` の検出・各操作前に Slot/Event を渡す。新しい detached 用の保存状態はない。
+  - `src/ui_fullscreen.rs:29297` の `render_fs_body` 冒頭のローカル表示先と、`:35681` の `finish_fs_script_frame` で要求・pass開始・現在の表示先を照合する。既存の items/page 識別の比較も維持する。表示先の切り替え自体・述語・viewport 配送・窓の寿命は変更しない。
+  - `src/app/operation_script_runtime.rs:997` の `publish_script_feedback_on_surface`、`src/ui_fullscreen.rs:35649` / `:35654` の `notify_fs_script_frame` / `notify_fullscreen_script_feedback` が、通知時点で viewer が閉じていれば一覧へ出す。Text timing と Info/Warning を保つ。描画前の `run_fullscreen_script_slot_for_action` (`src/ui_fullscreen.rs:35563`) は通知をローカルな戻り値で渡し、ROOT 予備経路 (`:35456`) とリングの `apply_ring_script_slot` (`src/app/gamepad_input.rs:9431`) も既存の dispatcher の後で通知する。
+  - `src/app/operation_script_runtime.rs:767` の `collect_operation_script_snapshot` は F12 画像窓の `window.mode = "detached"` と `viewer_chrome_surface()` の `borderless_applied` を読む。一覧面の状態は変更しない。
+  - テスト: `src/app/operation_script_runtime/tests/script_927.rs:5`、`src/app/multiwindow_scenario_tests/script_927.rs:46` / `:222`、`src/ui_fullscreen/operation_script_owner_tests.rs:121` / `:173` / `:228` / `:287` / `:1086`、`src/ui_fullscreen/operation_script_merge_tests.rs:108`、`src/ui_fullscreen.rs:106724`、`src/app/gamepad_input.rs:16007` / `:16068`、`src/ui_dialogs/context_menu.rs:4861`。既存 detached テストの削除・アサーションの弱体化はしない。利用資格 API の引数更新と、runtime を作っていない拒否 fixture の名称訂正だけを既存テストへ反映した。
+  - 機能の所有範囲と同じ実行境界の事実を照合する §18 の実装であり、症状パッチではない、というのが実装担当の判断。独立レビューの合意記録は設計担当に委ねる。操作別の照合表・検証の限界は `operation-script-plan.md` §18.11。
+
 ### 2026-11-28: v5.9.0 の公開前の viewer_context_audit (A3・A4) の登録
 
 - master (`b34e61c0a`) で `viewer_context_audit` が 9 件の違反を出した。CI でしか流れない監査で、v5.9.0 の各ブランチの検証に入っていなかった (v5.6.0 と同じ経緯)。

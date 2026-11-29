@@ -251,7 +251,7 @@ impl App {
             return false;
         }
         if !matches!(
-            self.operation_script_eligibility(ctx, surface),
+            self.operation_script_eligibility(ctx, surface, ScriptInvocation::Event),
             ScriptEligibility::Available(_)
         ) {
             return false;
@@ -318,8 +318,11 @@ impl App {
         match self.operation_script_events.admit_execution(now) {
             EventAdmission::Drop { notify } => {
                 if notify {
-                    self.show_feedback_warning(
-                        "イベントの実行回数が多いためスクリプトを一時的に省略しました".into(),
+                    self.publish_script_feedback_on_surface(
+                        surface,
+                        ScriptFeedback::Warning(
+                            "イベントの実行回数が多いためスクリプトを一時的に省略しました".into(),
+                        ),
                     );
                 }
             }
@@ -381,7 +384,7 @@ impl App {
                 output,
                 ValidationContext {
                     context: snapshot.context,
-                    invocation: ScriptInvocation::Event(&events),
+                    invocation: ValidationInvocation::Event(&events),
                     navigation_already_accepted: false,
                 },
             )
@@ -390,37 +393,44 @@ impl App {
         let output = match result {
             Ok(output) => output,
             Err(error) => {
-                self.operation_script_event_failure(error);
+                self.operation_script_event_failure(surface, error);
                 return 0;
             }
         };
         let mut actions = 0;
         for operation in output.operations() {
-            if !matches!(self.operation_script_eligibility(ctx, surface), ScriptEligibility::Available(context) if context == snapshot.context)
+            if !matches!(self.operation_script_eligibility(ctx, surface, ScriptInvocation::Event), ScriptEligibility::Available(context) if context == snapshot.context)
             {
-                self.operation_script_event_failure("操作の対象が変わりました");
+                self.operation_script_event_failure(surface, "操作の対象が変わりました");
                 return actions;
             }
             actions += 1;
             let result =
                 self.execute_operation_script_action(ctx, surface, operation.action, native_video);
             if result.rejected() || result.needs_postprocessing() {
-                self.operation_script_event_failure(format!(
-                    "『{}』を実行できませんでした",
-                    operation.action.ini_name()
-                ));
+                self.operation_script_event_failure(
+                    surface,
+                    format!("『{}』を実行できませんでした", operation.action.ini_name()),
+                );
                 return actions;
             }
         }
         if let Some(notice) = output.notice() {
-            self.show_feedback_toast(notice.to_owned());
+            self.publish_script_feedback_on_surface(
+                surface,
+                ScriptFeedback::Notice(notice.to_owned()),
+            );
         }
         actions
     }
 
-    fn operation_script_event_failure(&mut self, reason: impl std::fmt::Display) {
+    fn operation_script_event_failure(
+        &mut self,
+        surface: ScriptInputSurface,
+        reason: impl std::fmt::Display,
+    ) {
         let message = format!("スクリプトのイベント: {reason}");
         crate::logger::log(&message);
-        self.show_feedback_warning(message);
+        self.publish_script_feedback_on_surface(surface, ScriptFeedback::Warning(message));
     }
 }
