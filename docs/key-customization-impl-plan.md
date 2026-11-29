@@ -5,6 +5,17 @@ ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs
 リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは
 ポインター位置と連続量を使うため固定入力。詳細は [キー仕様](keymap-spec.md#魚眼ズーム)。
 
+§1.939: `GridScriptSlot1..20` / `FsImageScriptSlot1..20` / `FsVideoScriptSlot1..20` を
+Grid / FsImage / FsVideo に追加する。いずれも Press、既定キーなし、表示名は同じ「スクリプト操作 N」で、
+同じ番号のスロットを実行する。Global の `ScriptSlot1..20` と保存済み設定は維持する。
+既存の3つのキー受付位置で、その画面の組 → Global の組の順に問い合わせる。別画面の組は消費しない。
+egui の動画・音楽は既存 `fs_video_key_context_active` で FsVideo を選び、native の転送も FsVideo を含む。
+同一画面内は Hard、Global と画面別の重複は ActiveOverlap の警告とし、設定の保存は妨げない。
+編集・ページ一覧・IME・自動繰り返し・利用資格と F12 の所有経路は従来どおり。
+リング等は既存の画面別 `RingActionId::ScriptSlotN` を使い、新しい RingActionId は足さない。
+MCP は表示名ではなく一意な ini_name で指定する。画面別の取得は既存の context から導出する。
+実装と未実施の検証は [操作スクリプト設計](operation-script-plan.md) §19 を参照。
+
 §1.363 段1〜5実装: `ScriptSlot1..20` はGlobal / Press / 既定キーなし。
 操作カスタマイズの表示名は固定の「スクリプト操作 N」とし、同じ番号の `RingActionId` とキー行を共用する。
 キー・リング等から共通の利用資格と実行経路へ接続する。キーの自動繰り返しでは起動しない。

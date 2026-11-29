@@ -60,7 +60,67 @@ fn key_entry(action: KeyAction) -> Entry {
         ScriptSlot1 | ScriptSlot2 | ScriptSlot3 | ScriptSlot4 | ScriptSlot5
         | ScriptSlot6 | ScriptSlot7 | ScriptSlot8 | ScriptSlot9 | ScriptSlot10
         | ScriptSlot11 | ScriptSlot12 | ScriptSlot13 | ScriptSlot14 | ScriptSlot15
-        | ScriptSlot16 | ScriptSlot17 | ScriptSlot18 | ScriptSlot19 | ScriptSlot20 => Entry::ScriptDispatch,
+        | ScriptSlot16 | ScriptSlot17 | ScriptSlot18 | ScriptSlot19 | ScriptSlot20
+        | GridScriptSlot1
+        | GridScriptSlot2
+        | GridScriptSlot3
+        | GridScriptSlot4
+        | GridScriptSlot5
+        | GridScriptSlot6
+        | GridScriptSlot7
+        | GridScriptSlot8
+        | GridScriptSlot9
+        | GridScriptSlot10
+        | GridScriptSlot11
+        | GridScriptSlot12
+        | GridScriptSlot13
+        | GridScriptSlot14
+        | GridScriptSlot15
+        | GridScriptSlot16
+        | GridScriptSlot17
+        | GridScriptSlot18
+        | GridScriptSlot19
+        | GridScriptSlot20
+        | FsImageScriptSlot1
+        | FsImageScriptSlot2
+        | FsImageScriptSlot3
+        | FsImageScriptSlot4
+        | FsImageScriptSlot5
+        | FsImageScriptSlot6
+        | FsImageScriptSlot7
+        | FsImageScriptSlot8
+        | FsImageScriptSlot9
+        | FsImageScriptSlot10
+        | FsImageScriptSlot11
+        | FsImageScriptSlot12
+        | FsImageScriptSlot13
+        | FsImageScriptSlot14
+        | FsImageScriptSlot15
+        | FsImageScriptSlot16
+        | FsImageScriptSlot17
+        | FsImageScriptSlot18
+        | FsImageScriptSlot19
+        | FsImageScriptSlot20
+        | FsVideoScriptSlot1
+        | FsVideoScriptSlot2
+        | FsVideoScriptSlot3
+        | FsVideoScriptSlot4
+        | FsVideoScriptSlot5
+        | FsVideoScriptSlot6
+        | FsVideoScriptSlot7
+        | FsVideoScriptSlot8
+        | FsVideoScriptSlot9
+        | FsVideoScriptSlot10
+        | FsVideoScriptSlot11
+        | FsVideoScriptSlot12
+        | FsVideoScriptSlot13
+        | FsVideoScriptSlot14
+        | FsVideoScriptSlot15
+        | FsVideoScriptSlot16
+        | FsVideoScriptSlot17
+        | FsVideoScriptSlot18
+        | FsVideoScriptSlot19
+        | FsVideoScriptSlot20 => Entry::ScriptDispatch,
         GridOpenDriveC
         | GridOpenDriveD
         | GridOpenDriveE
@@ -755,11 +815,21 @@ fn script_slot_search_navigation_policy_is_indirect() {
         .copied()
         .filter(|&action| key_entry(action) == Entry::ScriptDispatch)
         .collect();
-    assert_eq!(scripts.len(), 20);
-    for number in 1..=20 {
-        let action = KeyAction::from_ini_name(&format!("ScriptSlot{number}")).unwrap();
-        assert!(scripts.contains(&action));
-        assert!(crate::ring_shortcut::RingActionId::for_script_slot_key_action(action).is_some());
+    assert_eq!(scripts.len(), 80);
+    for prefix in [
+        "ScriptSlot",
+        "GridScriptSlot",
+        "FsImageScriptSlot",
+        "FsVideoScriptSlot",
+    ] {
+        for number in 1..=20 {
+            let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+            assert!(scripts.contains(&action));
+            assert_eq!(
+                crate::ring_shortcut::RingActionId::for_script_slot_key_action(action).is_some(),
+                prefix == "ScriptSlot"
+            );
+        }
     }
 }
 

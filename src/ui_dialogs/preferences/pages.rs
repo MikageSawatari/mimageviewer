@@ -13682,6 +13682,62 @@ mod tests {
     }
 
     #[test]
+    fn script_939_screen_slots_use_scoped_key_rows_and_preserve_global_ring_rows() {
+        let mut state = zoom_key_editor_state();
+        state.command_filter = "スクリプト操作".into();
+        state.command_key_filter.clear();
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = RingActionId::ScriptSlot1;
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let keymap = crate::keymap::Keymap::default();
+        for (context, prefix) in [
+            (crate::keymap::KeyContext::Grid, "GridScriptSlot"),
+            (crate::keymap::KeyContext::FsImage, "FsImageScriptSlot"),
+            (crate::keymap::KeyContext::FsVideo, "FsVideoScriptSlot"),
+        ] {
+            state.operation_keyboard_context = Some(context);
+            let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+            for number in 1..=20 {
+                let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+                let matching: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.target == super::OperationOverviewTarget::Key(action))
+                    .collect();
+                assert_eq!(matching.len(), 1);
+                assert_eq!(matching[0].label, format!("スクリプト操作 {number}"));
+                assert_eq!(
+                    matching[0].assignments,
+                    vec![("キー", Vec::<String>::new())]
+                );
+            }
+            for row in &rows {
+                if let super::OperationOverviewTarget::Key(action) = row.target {
+                    assert!(
+                        action.context() == context
+                            || action.context() == crate::keymap::KeyContext::Global
+                    );
+                }
+            }
+            let global = rows
+                .iter()
+                .find(|row| {
+                    row.target == super::OperationOverviewTarget::Key(KeyAction::ScriptSlot1)
+                })
+                .unwrap();
+            assert!(
+                global
+                    .assignments
+                    .iter()
+                    .any(|(kind, labels)| *kind == "リング" && labels.len() == 3)
+            );
+        }
+    }
+
+    #[test]
     fn script_slot_ring_assignments_share_global_key_rows_and_descriptions() {
         let mut state = zoom_key_editor_state();
         let keymap = crate::keymap::Keymap::default();

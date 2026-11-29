@@ -8,6 +8,32 @@ mod page_identity_perf;
 mod script_363;
 mod script_927;
 
+#[test]
+fn script_939_slot_numbers_and_screen_priority_cover_all_four_groups() {
+    for (context, group) in [
+        (crate::keymap::KeyContext::Grid, GRID_SCRIPT_SLOT_ACTIONS),
+        (
+            crate::keymap::KeyContext::FsImage,
+            FS_IMAGE_SCRIPT_SLOT_ACTIONS,
+        ),
+        (
+            crate::keymap::KeyContext::FsVideo,
+            FS_VIDEO_SCRIPT_SLOT_ACTIONS,
+        ),
+    ] {
+        let expected: Vec<_> = group.into_iter().chain(SCRIPT_SLOT_ACTIONS).collect();
+        assert_eq!(script_slot_actions(context).collect::<Vec<_>>(), expected);
+        for (index, action) in group.into_iter().enumerate() {
+            assert_eq!(script_slot_number(action), Some(index as u8 + 1));
+            assert_eq!(
+                script_slot_number(SCRIPT_SLOT_ACTIONS[index]),
+                Some(index as u8 + 1)
+            );
+        }
+    }
+    assert_eq!(script_slot_number(KeyAction::FsSlideshow), None);
+}
+
 fn ready(body: &str) -> OperationScriptState {
     let source = format!(
         "fn slots() {{ [#{{slot:1,label:\"test\",run:\"entry\"}}] }}\nfn entry(s) {{ {body} }}"

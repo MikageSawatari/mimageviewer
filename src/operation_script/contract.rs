@@ -555,6 +555,9 @@ mod tests {
             "ExternalTool1",
             "FsRotateCw",
             "ScriptSlot1",
+            "GridScriptSlot1",
+            "FsImageScriptSlot1",
+            "FsVideoScriptSlot1",
         ] {
             assert!(matches!(
                 validate_output(output(&[name]), scope(ScriptContext::Grid)),

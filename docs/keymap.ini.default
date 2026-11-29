@@ -93,6 +93,26 @@
 # ScriptSlot20 = none ; スクリプト操作 20
 
 [Grid] ; サムネイル一覧
+# GridScriptSlot1 = none ; スクリプト操作 1
+# GridScriptSlot2 = none ; スクリプト操作 2
+# GridScriptSlot3 = none ; スクリプト操作 3
+# GridScriptSlot4 = none ; スクリプト操作 4
+# GridScriptSlot5 = none ; スクリプト操作 5
+# GridScriptSlot6 = none ; スクリプト操作 6
+# GridScriptSlot7 = none ; スクリプト操作 7
+# GridScriptSlot8 = none ; スクリプト操作 8
+# GridScriptSlot9 = none ; スクリプト操作 9
+# GridScriptSlot10 = none ; スクリプト操作 10
+# GridScriptSlot11 = none ; スクリプト操作 11
+# GridScriptSlot12 = none ; スクリプト操作 12
+# GridScriptSlot13 = none ; スクリプト操作 13
+# GridScriptSlot14 = none ; スクリプト操作 14
+# GridScriptSlot15 = none ; スクリプト操作 15
+# GridScriptSlot16 = none ; スクリプト操作 16
+# GridScriptSlot17 = none ; スクリプト操作 17
+# GridScriptSlot18 = none ; スクリプト操作 18
+# GridScriptSlot19 = none ; スクリプト操作 19
+# GridScriptSlot20 = none ; スクリプト操作 20
 # GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する
 # GridFavoritePrev = none ; 前のお気に入りへ移動する
 # GridFavoriteNext = none ; 次のお気に入りへ移動する
@@ -428,6 +448,26 @@
 # RatingBookPreferredStepDown = none ; 評価を1段階下げる（本を優先）
 
 [FsImage] ; 画像フルスクリーン
+# FsImageScriptSlot1 = none ; スクリプト操作 1
+# FsImageScriptSlot2 = none ; スクリプト操作 2
+# FsImageScriptSlot3 = none ; スクリプト操作 3
+# FsImageScriptSlot4 = none ; スクリプト操作 4
+# FsImageScriptSlot5 = none ; スクリプト操作 5
+# FsImageScriptSlot6 = none ; スクリプト操作 6
+# FsImageScriptSlot7 = none ; スクリプト操作 7
+# FsImageScriptSlot8 = none ; スクリプト操作 8
+# FsImageScriptSlot9 = none ; スクリプト操作 9
+# FsImageScriptSlot10 = none ; スクリプト操作 10
+# FsImageScriptSlot11 = none ; スクリプト操作 11
+# FsImageScriptSlot12 = none ; スクリプト操作 12
+# FsImageScriptSlot13 = none ; スクリプト操作 13
+# FsImageScriptSlot14 = none ; スクリプト操作 14
+# FsImageScriptSlot15 = none ; スクリプト操作 15
+# FsImageScriptSlot16 = none ; スクリプト操作 16
+# FsImageScriptSlot17 = none ; スクリプト操作 17
+# FsImageScriptSlot18 = none ; スクリプト操作 18
+# FsImageScriptSlot19 = none ; スクリプト操作 19
+# FsImageScriptSlot20 = none ; スクリプト操作 20
 # FsClose = Enter ; 画像フルスクリーンを閉じる
 # FsPagePrev = none ; 前のページへ移動する
 # FsPageNext = none ; 次のページへ移動する
@@ -633,6 +673,26 @@
 # FsDeleteConcealMask.2 = Shift+F10 ; 現在ページの隠蔽マスクを削除する
 
 [FsVideo] ; 動画フルスクリーン
+# FsVideoScriptSlot1 = none ; スクリプト操作 1
+# FsVideoScriptSlot2 = none ; スクリプト操作 2
+# FsVideoScriptSlot3 = none ; スクリプト操作 3
+# FsVideoScriptSlot4 = none ; スクリプト操作 4
+# FsVideoScriptSlot5 = none ; スクリプト操作 5
+# FsVideoScriptSlot6 = none ; スクリプト操作 6
+# FsVideoScriptSlot7 = none ; スクリプト操作 7
+# FsVideoScriptSlot8 = none ; スクリプト操作 8
+# FsVideoScriptSlot9 = none ; スクリプト操作 9
+# FsVideoScriptSlot10 = none ; スクリプト操作 10
+# FsVideoScriptSlot11 = none ; スクリプト操作 11
+# FsVideoScriptSlot12 = none ; スクリプト操作 12
+# FsVideoScriptSlot13 = none ; スクリプト操作 13
+# FsVideoScriptSlot14 = none ; スクリプト操作 14
+# FsVideoScriptSlot15 = none ; スクリプト操作 15
+# FsVideoScriptSlot16 = none ; スクリプト操作 16
+# FsVideoScriptSlot17 = none ; スクリプト操作 17
+# FsVideoScriptSlot18 = none ; スクリプト操作 18
+# FsVideoScriptSlot19 = none ; スクリプト操作 19
+# FsVideoScriptSlot20 = none ; スクリプト操作 20
 # VideoExternalPlayer = Shift+Enter ; 現在の動画を外部プレイヤーで開く
 # VideoCloseFullscreen = none ; 動画フルスクリーンを閉じて一覧へ戻る
 # VideoPlayPause.1 = Space ; 動画の再生または一時停止を切り替える

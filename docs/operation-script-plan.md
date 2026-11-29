@@ -3214,3 +3214,107 @@ CLAUDE.md「設計の簡素化」との照合: C は実行時の状態を足さ�
 keymap-spec.md・key-customization-impl-plan.md・`docs/keymap.ini.default`・ring-keyaction-parity.md・spec.md の
 スクリプト操作の記述、マニュアル `operation-script.html` (画面を限るときは画面の欄の「スクリプト操作 N」を使う。
 全体の欄のキーは、どの画面でも画面の操作より先に受け付ける)、MCP の案内の文言。
+
+### 19.7 実装の記録 (2026-11-29、実装担当)
+
+以下はソースの照合・実装と軽量確認の記録。利用者の指示により cargo build/test/check/clippy、
+アプリの起動、git の commit・branch 操作は実行していない。Rust テストの合否・実機の結果は未確認。
+検証用バイナリもこの指示により作っていない。独立レビューと検収は別担当へ委ねる。
+
+#### 変更した場所 (整形後の file:line)
+
+| ファイル・場所 | 変更・確認 |
+| --- | --- |
+| `src/keymap.rs:1486` / `:2169` / `:4605` / `:5483` / `:6157` / `:6782` / `:7479` | 60 variant、ALL_ACTIONS、ini名、説明、文脈、Press、既定なし。登録数は630→690。既存Global20操作を維持 |
+| `src/app/operation_script_runtime.rs:45` / `:115` / `:128` | 画面別3配列、画面→Globalの列挙、4組80操作の番号を共通関数で解決。実行状態・設定項目は追加しない |
+| `src/app/update_phases.rs:989` | 一覧の既存位置でGrid→Global。既存のfocus・modal・main_viewer_blockedの条件を保持 |
+| `src/ui_fullscreen.rs:37643` | 既存 `fs_video_key_context_active` (`:15708`) で動画・音声・動画の音声モードはFsVideo、それ以外はFsImageを選択。その組→Global、同じscript_slot返却へ接続 |
+| `src/app/native_video.rs:13084` | ToggleAlwaysOnTopの位置でFsVideo→Global、既存のrepeat・先行操作の順序と後段dispatchを保持 |
+| `src/keymap.rs:8481` / `:10280` (既存コードの確認) | native転送対象は元からcontext=FsVideoを含む。追加60件中FsVideo20件だけがGlobal20件とともに実効chordへ入る。Grid/FsImageは入らないため、特別なallowlistの追記は不要 |
+| `src/app/search_nav_entry_inventory_tests.rs:60` / `:812` | exhaustiveな意味分類へ60件をScriptDispatchとして追加。件数を20→80にし、RingActionIdとの対応は従来のGlobal20件だけと検査 |
+| `src/operation_customize_agent/tests.rs:36` / `src/ui_dialogs/preferences/pages.rs:13685` | MCPの画面別取得・厳密IDでの編集、カスタマイズ一覧の画面別キー行と既存Globalリング行の回帰 |
+| `src/operation_script/contract.rs:551` | 新しい画面別スロットもスクリプトの戻り値としては実行不可であることを既存拒否テストへ追加 |
+| `src/keymap.rs:15438` / `:15528` / `src/app/operation_script_runtime/tests.rs:12` | 60操作の属性・保存/復元・旧設定・競合・画面集合・80番号と列挙順の回帰 |
+| `src/app/update_phases.rs:2790` / `:2844` / `src/ui_fullscreen.rs:107369` | 一覧とeguiの実キーhandlerで画面外のキー、画面優先、通常操作、repeatの回帰 |
+| `src/app/native_video.rs:17944` / `:17978` | nativeの実dispatchで画面優先・seek結果・repeat拒否・画像/一覧割当の非消費・従来prefixの優先を検査 |
+| `src/ui_fullscreen/operation_script_owner_tests.rs:147` / `src/ui_fullscreen/operation_script_media_tests.rs:122` | main/F12画像と動画の音声モード/音声の実描画owner末尾まで通す回帰 |
+| `src/agent_ipc/operation_script.rs:14` / `crates/mcp-server/src/schema.rs:509` | 希望する画面をget_operationsで調べ、返された一意のIDをset_operationsに指定する案内 |
+| `docs/keymap.ini.default:95` / `:450` / `:675` | 各節の先頭へ既定なしの20行ずつ。60行を除いた全文は変更前と一致 |
+| `docs/keymap-spec.md:107` / `docs/key-customization-impl-plan.md:8` / `docs/ring-keyaction-parity.md:14` / `docs/spec.md:237` | 画面別の組・優先順・保存互換とリング/MCPの境界 |
+| `htdocs/mimageviewer/manual/operation-script.html:137` / `:483` / `:518` / `:524` | 画面を限る割当、全体共通と通常操作の優先関係、同番号の意味、AI向けテンプレートの案内 |
+| `htdocs/mimageviewer/manual/ai-integration.html:295` / `htdocs/mimageviewer/index.html:1219` | AIからの割当手順と製品ページの説明を同期。版番号や内部構造の説明は追加しない |
+
+#### 入口の照合と設計との差
+
+- **パッド**: `gamepad_input.rs:8180` の `trigger_gamepad_ring_action` は現在の画面のprofileから命令を作り、
+  `execute_right_drag_command_before_fullscreen_render` に渡す。スクリプトは `:8790` の
+  `script_slot_key_action` → 共通 `script_slot_number` → `apply_ring_script_slot` (`:9431`) で番号を直接実行する。
+  §19.4の「キーの和音を経由する入口」という説明について、**Xリングのスクリプト割当自体は和音を合成・再解決せず、
+  新しい画面別KeyActionを経由しない**。元から画面別に保存されたRingActionIdで同じNへ届くため、追加配線は不要。
+  RingActionId・対応表・パッドの製品コードは変更していない。パッドの既存nativeキー転送
+  (`gamepad_input.rs:10637` の `dispatch_native_video_key`) は同じnative handlerを通り、そこではFsVideoの組も問い合わせる。
+- **MCP**: `operation_customize_agent.rs:16` の `action` は `parse_ini_name` 後に正規の `ini_name()` との完全一致を要求する。
+  表示名は識別に使用しない。`:788` / `:851` の画面フィルタとscreens列は `action_active_on_screen` → `context()` から導出する。
+  「スクリプト操作 1」だけのAPI指定は従来から拒否され、4組は各ini_nameで区別できる。曖昧な名前解決は見つからなかった。
+  同梱ヘルプとAI向けguideはマニュアル本文・テンプレートを更新し、tools/listの説明と本体応答の案内も同期した。
+- **F12**: 変更は共有キーhandler内の候補列挙だけ。§18の資格・要求の所有照合・viewport転送・窓の寿命・イベント検出は変更しない。
+  main画像とlinked/Normal/ActiveのF12画像が同じ画像組を使う成功側のheadless回帰を追加した。
+  ほかのcontext・メディア別窓・独立窓などの拒否範囲は従来の資格判定に従う。
+- **動画・音楽**: eguiではメニューの開閉で変動する `is_video_fs` を新設せず、既存の内容判定
+  `fs_video_key_context_active`を使用。動画・音声・動画の音声モードのhandler検査と、音声/動画の音声モードのowner末尾検査を用意した。
+  nativeではFsVideoだけを追加し、VideoPlayPauseなど既存prefixより前には移動しない。
+- 上記Xリングの経路の説明差を除き、仕様上の食い違い・追加の設計判断・範囲外の不具合はこの調査では見つからなかった。
+
+#### 追加したテストの全名 (12本、すべて未実行)
+
+```text
+keymap::tests::script_939_screen_slots_roundtrip_with_fixed_labels_empty_defaults_and_legacy_settings
+keymap::tests::script_939_screen_slots_report_hard_and_global_overlap_conflicts
+app::operation_script_runtime::tests::script_939_slot_numbers_and_screen_priority_cover_all_four_groups
+app::update_phases::operation_script_grid_key_tests::script_939_grid_foreign_screen_keys_preserve_grid_actions_and_local_slots_win_global
+app::update_phases::operation_script_grid_key_tests::script_939_grid_screen_slot_rejects_repeat_and_blocked_viewer
+ui_fullscreen::operation_script_fullscreen_tests::script_939_fullscreen_screen_slot_uses_current_media_and_precedes_global_and_image_action
+app::native_video::configurable_video_seek_dispatch_tests::script_939_native_screen_slot_precedes_global_runs_once_and_rejects_repeat
+app::native_video::configurable_video_seek_dispatch_tests::script_939_native_foreign_screen_slot_preserves_video_action_and_existing_prefix
+ui_fullscreen::operation_script_owner_tests::script_939_image_screen_slot_reaches_main_and_linked_f12_owner_tail
+ui_fullscreen::operation_script_media_tests::script_939_media_screen_slot_reaches_egui_video_audio_owner_tail_once
+operation_customize_agent::tests::operations_script_939_screen_slots_have_unambiguous_ids_and_scoped_queries
+ui_dialogs::preferences::pages::tests::script_939_screen_slots_use_scoped_key_rows_and_preserve_global_ring_rows
+```
+
+変更した既存テスト (いずれも既存の期待を保持し、新しい組の検査を追加):
+
+- `keymap::operation_script_slots_are_native_shortcuts_without_expanding_other_globals`: 新60件のうちFsVideo20件だけを転送対象と検査。
+- `app::search_nav_entry_inventory_tests::script_slot_search_navigation_policy_is_indirect`: 4組80件の意味分類と、GlobalだけがRingActionIdに対応することを検査。
+- `operation_script::contract::tests::validation_rejects_unlisted_actions`: 新しい3組も再帰的なスロット実行の許可表へ入らないことを検査。
+
+既存スナップショットとテストは削除・弱体化していない。操作カスタマイズのキー一覧snapshotはコピー操作へ検索を限定しており、
+今回の新行を含まない。新行の所属と表示名・割当列は上のUI行データ回帰で検査する。画像snapshotの更新は行っていない。
+
+#### ClaudeCode の run-heavy に渡す指定
+
+まず追加12件:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/script_939/)'
+```
+
+変更したモジュール、既存slot、MCP、パッド、F12の関連回帰:
+
+```powershell
+cargo nextest run -p mimageviewer --lib -E 'test(/keymap::/) | test(/operation_customize_agent::/) | test(/operation_script/) | test(/script_939/) | test(/script_slot/) | test(/script_linked_/) | test(/search_nav_entry_inventory_tests::/) | test(/ui_dialogs::preferences::pages::tests::/) | test(/native_video::configurable_video_seek_dispatch_tests::/)'
+cargo nextest run -p mimageviewer-mcp --lib -E 'test(/operation_script/) | test(/operations/) | test(/help/) | test(/always_list/) | test(/discovery/) | test(/tool_descriptions/)'
+```
+
+追加・変更した `tests/` の統合テストはない。すべてlibのテスト。共有変更の最終gateと検証用ビルドは設計担当の既存の方針で行う。
+MCPの説明文の増分を含むtools/list全体の最終envelopeと上限の確認は上のdiscovery回帰へ委ねる。
+
+実行した軽量確認:
+
+- 引数なし `cargo fmt`: exit 0。
+- `python scripts/check_ui_glyphs.py`: 危険なグリフ0件。
+- `python scripts/check_site_cards.py`: 56カード、上限超過0件。
+- `git diff --check`: exit 0 (改行変換の案内のみ)。
+- 一時Pythonスクリプトで静的照合: enumとALL_ACTIONSは630→690、新60件の登録・一意性・ini名・表示名、
+  4配列80番号、既定参照の3節60行を確認。追加60行を除く参照全文とRingActionIdソースはHEADと同一。
+  これはRustのコンパイルやテスト実行の代替ではない。一時スクリプトは成果物に含めない。

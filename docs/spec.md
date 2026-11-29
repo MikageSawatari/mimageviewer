@@ -234,7 +234,10 @@ Resetは子モーダルで確認してから既定本文へ置換し、自動rel
 Readyのスロット番号・label・関数名・on_eventの有無を毎frameメモリから写す。
 LoadとOpenは欠落時だけcreate_newで雛形を作り、既存本文・空ファイルを上書きしない。ファイル削除は停止手段にならず、停止はenabledをOFFにする。
 Load / Open / Reset / AI読み取り / AI書き込みはAppのloader所有の単一FIFOで直列化し、順序と世代照合は[非同期設計](async-architecture.md)に従う。
-手動のScriptSlot1〜20はGlobal / Press / 既定キーなし。操作カスタマイズ名は固定で、labelは環境設定と右クリックだけに表示する。
+手動のScriptSlot1〜20はGlobal / Press / 既定キーなし。
+§1.939ではGridScriptSlot1〜20・FsImageScriptSlot1〜20・FsVideoScriptSlot1〜20を各画面専用のキー操作として追加し、
+同じ番号のスロットを実行する。Press・既定なしで、その画面の組をGlobalより先に受け付け、ほかの画面では消費しない。
+eguiの動画・音楽とnative動画はFsVideoを使う。保存済みGlobalの意味とリング等の画面別設定は維持する。操作カスタマイズ名は固定で、labelは環境設定と右クリックだけに表示する。
 mainの一覧／画像／動画・音声と、main context に linked・Normal として結び付いた Active な F12 の画像窓で使える。
 F12 はスロットだけで、viewer面のイベントは検出せず、一覧の検出機会・基準を消費しない。
 独立窓・別context・BrowserView・動画／音声の別窓とF12の開閉中／切り替え中は対象外。

@@ -1483,6 +1483,66 @@ pub enum KeyAction {
     ScriptSlot18,
     ScriptSlot19,
     ScriptSlot20,
+    GridScriptSlot1,
+    GridScriptSlot2,
+    GridScriptSlot3,
+    GridScriptSlot4,
+    GridScriptSlot5,
+    GridScriptSlot6,
+    GridScriptSlot7,
+    GridScriptSlot8,
+    GridScriptSlot9,
+    GridScriptSlot10,
+    GridScriptSlot11,
+    GridScriptSlot12,
+    GridScriptSlot13,
+    GridScriptSlot14,
+    GridScriptSlot15,
+    GridScriptSlot16,
+    GridScriptSlot17,
+    GridScriptSlot18,
+    GridScriptSlot19,
+    GridScriptSlot20,
+    FsImageScriptSlot1,
+    FsImageScriptSlot2,
+    FsImageScriptSlot3,
+    FsImageScriptSlot4,
+    FsImageScriptSlot5,
+    FsImageScriptSlot6,
+    FsImageScriptSlot7,
+    FsImageScriptSlot8,
+    FsImageScriptSlot9,
+    FsImageScriptSlot10,
+    FsImageScriptSlot11,
+    FsImageScriptSlot12,
+    FsImageScriptSlot13,
+    FsImageScriptSlot14,
+    FsImageScriptSlot15,
+    FsImageScriptSlot16,
+    FsImageScriptSlot17,
+    FsImageScriptSlot18,
+    FsImageScriptSlot19,
+    FsImageScriptSlot20,
+    FsVideoScriptSlot1,
+    FsVideoScriptSlot2,
+    FsVideoScriptSlot3,
+    FsVideoScriptSlot4,
+    FsVideoScriptSlot5,
+    FsVideoScriptSlot6,
+    FsVideoScriptSlot7,
+    FsVideoScriptSlot8,
+    FsVideoScriptSlot9,
+    FsVideoScriptSlot10,
+    FsVideoScriptSlot11,
+    FsVideoScriptSlot12,
+    FsVideoScriptSlot13,
+    FsVideoScriptSlot14,
+    FsVideoScriptSlot15,
+    FsVideoScriptSlot16,
+    FsVideoScriptSlot17,
+    FsVideoScriptSlot18,
+    FsVideoScriptSlot19,
+    FsVideoScriptSlot20,
     GridFavoritePrev,
     GridFavoriteNext,
     GridManageFavorites,
@@ -2144,6 +2204,66 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::ScriptSlot18,
     KeyAction::ScriptSlot19,
     KeyAction::ScriptSlot20,
+    KeyAction::GridScriptSlot1,
+    KeyAction::GridScriptSlot2,
+    KeyAction::GridScriptSlot3,
+    KeyAction::GridScriptSlot4,
+    KeyAction::GridScriptSlot5,
+    KeyAction::GridScriptSlot6,
+    KeyAction::GridScriptSlot7,
+    KeyAction::GridScriptSlot8,
+    KeyAction::GridScriptSlot9,
+    KeyAction::GridScriptSlot10,
+    KeyAction::GridScriptSlot11,
+    KeyAction::GridScriptSlot12,
+    KeyAction::GridScriptSlot13,
+    KeyAction::GridScriptSlot14,
+    KeyAction::GridScriptSlot15,
+    KeyAction::GridScriptSlot16,
+    KeyAction::GridScriptSlot17,
+    KeyAction::GridScriptSlot18,
+    KeyAction::GridScriptSlot19,
+    KeyAction::GridScriptSlot20,
+    KeyAction::FsImageScriptSlot1,
+    KeyAction::FsImageScriptSlot2,
+    KeyAction::FsImageScriptSlot3,
+    KeyAction::FsImageScriptSlot4,
+    KeyAction::FsImageScriptSlot5,
+    KeyAction::FsImageScriptSlot6,
+    KeyAction::FsImageScriptSlot7,
+    KeyAction::FsImageScriptSlot8,
+    KeyAction::FsImageScriptSlot9,
+    KeyAction::FsImageScriptSlot10,
+    KeyAction::FsImageScriptSlot11,
+    KeyAction::FsImageScriptSlot12,
+    KeyAction::FsImageScriptSlot13,
+    KeyAction::FsImageScriptSlot14,
+    KeyAction::FsImageScriptSlot15,
+    KeyAction::FsImageScriptSlot16,
+    KeyAction::FsImageScriptSlot17,
+    KeyAction::FsImageScriptSlot18,
+    KeyAction::FsImageScriptSlot19,
+    KeyAction::FsImageScriptSlot20,
+    KeyAction::FsVideoScriptSlot1,
+    KeyAction::FsVideoScriptSlot2,
+    KeyAction::FsVideoScriptSlot3,
+    KeyAction::FsVideoScriptSlot4,
+    KeyAction::FsVideoScriptSlot5,
+    KeyAction::FsVideoScriptSlot6,
+    KeyAction::FsVideoScriptSlot7,
+    KeyAction::FsVideoScriptSlot8,
+    KeyAction::FsVideoScriptSlot9,
+    KeyAction::FsVideoScriptSlot10,
+    KeyAction::FsVideoScriptSlot11,
+    KeyAction::FsVideoScriptSlot12,
+    KeyAction::FsVideoScriptSlot13,
+    KeyAction::FsVideoScriptSlot14,
+    KeyAction::FsVideoScriptSlot15,
+    KeyAction::FsVideoScriptSlot16,
+    KeyAction::FsVideoScriptSlot17,
+    KeyAction::FsVideoScriptSlot18,
+    KeyAction::FsVideoScriptSlot19,
+    KeyAction::FsVideoScriptSlot20,
     KeyAction::GridFavoritePrev,
     KeyAction::GridFavoriteNext,
     KeyAction::GridManageFavorites,
@@ -4482,6 +4602,66 @@ impl KeyAction {
             ScriptSlot18 => "ScriptSlot18",
             ScriptSlot19 => "ScriptSlot19",
             ScriptSlot20 => "ScriptSlot20",
+            GridScriptSlot1 => "GridScriptSlot1",
+            GridScriptSlot2 => "GridScriptSlot2",
+            GridScriptSlot3 => "GridScriptSlot3",
+            GridScriptSlot4 => "GridScriptSlot4",
+            GridScriptSlot5 => "GridScriptSlot5",
+            GridScriptSlot6 => "GridScriptSlot6",
+            GridScriptSlot7 => "GridScriptSlot7",
+            GridScriptSlot8 => "GridScriptSlot8",
+            GridScriptSlot9 => "GridScriptSlot9",
+            GridScriptSlot10 => "GridScriptSlot10",
+            GridScriptSlot11 => "GridScriptSlot11",
+            GridScriptSlot12 => "GridScriptSlot12",
+            GridScriptSlot13 => "GridScriptSlot13",
+            GridScriptSlot14 => "GridScriptSlot14",
+            GridScriptSlot15 => "GridScriptSlot15",
+            GridScriptSlot16 => "GridScriptSlot16",
+            GridScriptSlot17 => "GridScriptSlot17",
+            GridScriptSlot18 => "GridScriptSlot18",
+            GridScriptSlot19 => "GridScriptSlot19",
+            GridScriptSlot20 => "GridScriptSlot20",
+            FsImageScriptSlot1 => "FsImageScriptSlot1",
+            FsImageScriptSlot2 => "FsImageScriptSlot2",
+            FsImageScriptSlot3 => "FsImageScriptSlot3",
+            FsImageScriptSlot4 => "FsImageScriptSlot4",
+            FsImageScriptSlot5 => "FsImageScriptSlot5",
+            FsImageScriptSlot6 => "FsImageScriptSlot6",
+            FsImageScriptSlot7 => "FsImageScriptSlot7",
+            FsImageScriptSlot8 => "FsImageScriptSlot8",
+            FsImageScriptSlot9 => "FsImageScriptSlot9",
+            FsImageScriptSlot10 => "FsImageScriptSlot10",
+            FsImageScriptSlot11 => "FsImageScriptSlot11",
+            FsImageScriptSlot12 => "FsImageScriptSlot12",
+            FsImageScriptSlot13 => "FsImageScriptSlot13",
+            FsImageScriptSlot14 => "FsImageScriptSlot14",
+            FsImageScriptSlot15 => "FsImageScriptSlot15",
+            FsImageScriptSlot16 => "FsImageScriptSlot16",
+            FsImageScriptSlot17 => "FsImageScriptSlot17",
+            FsImageScriptSlot18 => "FsImageScriptSlot18",
+            FsImageScriptSlot19 => "FsImageScriptSlot19",
+            FsImageScriptSlot20 => "FsImageScriptSlot20",
+            FsVideoScriptSlot1 => "FsVideoScriptSlot1",
+            FsVideoScriptSlot2 => "FsVideoScriptSlot2",
+            FsVideoScriptSlot3 => "FsVideoScriptSlot3",
+            FsVideoScriptSlot4 => "FsVideoScriptSlot4",
+            FsVideoScriptSlot5 => "FsVideoScriptSlot5",
+            FsVideoScriptSlot6 => "FsVideoScriptSlot6",
+            FsVideoScriptSlot7 => "FsVideoScriptSlot7",
+            FsVideoScriptSlot8 => "FsVideoScriptSlot8",
+            FsVideoScriptSlot9 => "FsVideoScriptSlot9",
+            FsVideoScriptSlot10 => "FsVideoScriptSlot10",
+            FsVideoScriptSlot11 => "FsVideoScriptSlot11",
+            FsVideoScriptSlot12 => "FsVideoScriptSlot12",
+            FsVideoScriptSlot13 => "FsVideoScriptSlot13",
+            FsVideoScriptSlot14 => "FsVideoScriptSlot14",
+            FsVideoScriptSlot15 => "FsVideoScriptSlot15",
+            FsVideoScriptSlot16 => "FsVideoScriptSlot16",
+            FsVideoScriptSlot17 => "FsVideoScriptSlot17",
+            FsVideoScriptSlot18 => "FsVideoScriptSlot18",
+            FsVideoScriptSlot19 => "FsVideoScriptSlot19",
+            FsVideoScriptSlot20 => "FsVideoScriptSlot20",
             GridOpenCurrentDriveRoot => "GridOpenCurrentDriveRoot",
             GridFavoritePrev => "GridFavoritePrev",
             GridFavoriteNext => "GridFavoriteNext",
@@ -5300,6 +5480,66 @@ impl KeyAction {
             ScriptSlot18 => "スクリプト操作 18",
             ScriptSlot19 => "スクリプト操作 19",
             ScriptSlot20 => "スクリプト操作 20",
+            GridScriptSlot1 => "スクリプト操作 1",
+            GridScriptSlot2 => "スクリプト操作 2",
+            GridScriptSlot3 => "スクリプト操作 3",
+            GridScriptSlot4 => "スクリプト操作 4",
+            GridScriptSlot5 => "スクリプト操作 5",
+            GridScriptSlot6 => "スクリプト操作 6",
+            GridScriptSlot7 => "スクリプト操作 7",
+            GridScriptSlot8 => "スクリプト操作 8",
+            GridScriptSlot9 => "スクリプト操作 9",
+            GridScriptSlot10 => "スクリプト操作 10",
+            GridScriptSlot11 => "スクリプト操作 11",
+            GridScriptSlot12 => "スクリプト操作 12",
+            GridScriptSlot13 => "スクリプト操作 13",
+            GridScriptSlot14 => "スクリプト操作 14",
+            GridScriptSlot15 => "スクリプト操作 15",
+            GridScriptSlot16 => "スクリプト操作 16",
+            GridScriptSlot17 => "スクリプト操作 17",
+            GridScriptSlot18 => "スクリプト操作 18",
+            GridScriptSlot19 => "スクリプト操作 19",
+            GridScriptSlot20 => "スクリプト操作 20",
+            FsImageScriptSlot1 => "スクリプト操作 1",
+            FsImageScriptSlot2 => "スクリプト操作 2",
+            FsImageScriptSlot3 => "スクリプト操作 3",
+            FsImageScriptSlot4 => "スクリプト操作 4",
+            FsImageScriptSlot5 => "スクリプト操作 5",
+            FsImageScriptSlot6 => "スクリプト操作 6",
+            FsImageScriptSlot7 => "スクリプト操作 7",
+            FsImageScriptSlot8 => "スクリプト操作 8",
+            FsImageScriptSlot9 => "スクリプト操作 9",
+            FsImageScriptSlot10 => "スクリプト操作 10",
+            FsImageScriptSlot11 => "スクリプト操作 11",
+            FsImageScriptSlot12 => "スクリプト操作 12",
+            FsImageScriptSlot13 => "スクリプト操作 13",
+            FsImageScriptSlot14 => "スクリプト操作 14",
+            FsImageScriptSlot15 => "スクリプト操作 15",
+            FsImageScriptSlot16 => "スクリプト操作 16",
+            FsImageScriptSlot17 => "スクリプト操作 17",
+            FsImageScriptSlot18 => "スクリプト操作 18",
+            FsImageScriptSlot19 => "スクリプト操作 19",
+            FsImageScriptSlot20 => "スクリプト操作 20",
+            FsVideoScriptSlot1 => "スクリプト操作 1",
+            FsVideoScriptSlot2 => "スクリプト操作 2",
+            FsVideoScriptSlot3 => "スクリプト操作 3",
+            FsVideoScriptSlot4 => "スクリプト操作 4",
+            FsVideoScriptSlot5 => "スクリプト操作 5",
+            FsVideoScriptSlot6 => "スクリプト操作 6",
+            FsVideoScriptSlot7 => "スクリプト操作 7",
+            FsVideoScriptSlot8 => "スクリプト操作 8",
+            FsVideoScriptSlot9 => "スクリプト操作 9",
+            FsVideoScriptSlot10 => "スクリプト操作 10",
+            FsVideoScriptSlot11 => "スクリプト操作 11",
+            FsVideoScriptSlot12 => "スクリプト操作 12",
+            FsVideoScriptSlot13 => "スクリプト操作 13",
+            FsVideoScriptSlot14 => "スクリプト操作 14",
+            FsVideoScriptSlot15 => "スクリプト操作 15",
+            FsVideoScriptSlot16 => "スクリプト操作 16",
+            FsVideoScriptSlot17 => "スクリプト操作 17",
+            FsVideoScriptSlot18 => "スクリプト操作 18",
+            FsVideoScriptSlot19 => "スクリプト操作 19",
+            FsVideoScriptSlot20 => "スクリプト操作 20",
             GridFavoritePrev => "前のお気に入りへ移動する",
             GridFavoriteNext => "次のお気に入りへ移動する",
             GridManageFavorites => "お気に入りの管理を開く",
@@ -5959,6 +6199,29 @@ impl KeyAction {
             | ScriptSlot18
             | ScriptSlot19
             | ScriptSlot20 => KeyContext::Global,
+            GridScriptSlot1 | GridScriptSlot2 | GridScriptSlot3 | GridScriptSlot4
+            | GridScriptSlot5 | GridScriptSlot6 | GridScriptSlot7 | GridScriptSlot8
+            | GridScriptSlot9 | GridScriptSlot10 | GridScriptSlot11 | GridScriptSlot12
+            | GridScriptSlot13 | GridScriptSlot14 | GridScriptSlot15 | GridScriptSlot16
+            | GridScriptSlot17 | GridScriptSlot18 | GridScriptSlot19 | GridScriptSlot20 => {
+                KeyContext::Grid
+            }
+            FsImageScriptSlot1 | FsImageScriptSlot2 | FsImageScriptSlot3 | FsImageScriptSlot4
+            | FsImageScriptSlot5 | FsImageScriptSlot6 | FsImageScriptSlot7 | FsImageScriptSlot8
+            | FsImageScriptSlot9 | FsImageScriptSlot10 | FsImageScriptSlot11
+            | FsImageScriptSlot12 | FsImageScriptSlot13 | FsImageScriptSlot14
+            | FsImageScriptSlot15 | FsImageScriptSlot16 | FsImageScriptSlot17
+            | FsImageScriptSlot18 | FsImageScriptSlot19 | FsImageScriptSlot20 => {
+                KeyContext::FsImage
+            }
+            FsVideoScriptSlot1 | FsVideoScriptSlot2 | FsVideoScriptSlot3 | FsVideoScriptSlot4
+            | FsVideoScriptSlot5 | FsVideoScriptSlot6 | FsVideoScriptSlot7 | FsVideoScriptSlot8
+            | FsVideoScriptSlot9 | FsVideoScriptSlot10 | FsVideoScriptSlot11
+            | FsVideoScriptSlot12 | FsVideoScriptSlot13 | FsVideoScriptSlot14
+            | FsVideoScriptSlot15 | FsVideoScriptSlot16 | FsVideoScriptSlot17
+            | FsVideoScriptSlot18 | FsVideoScriptSlot19 | FsVideoScriptSlot20 => {
+                KeyContext::FsVideo
+            }
             GlobalEverythingSearch
             | GridFavoritePrev
             | GridFavoriteNext
@@ -6562,6 +6825,66 @@ impl KeyAction {
             | ScriptSlot18
             | ScriptSlot19
             | ScriptSlot20
+            | GridScriptSlot1
+            | GridScriptSlot2
+            | GridScriptSlot3
+            | GridScriptSlot4
+            | GridScriptSlot5
+            | GridScriptSlot6
+            | GridScriptSlot7
+            | GridScriptSlot8
+            | GridScriptSlot9
+            | GridScriptSlot10
+            | GridScriptSlot11
+            | GridScriptSlot12
+            | GridScriptSlot13
+            | GridScriptSlot14
+            | GridScriptSlot15
+            | GridScriptSlot16
+            | GridScriptSlot17
+            | GridScriptSlot18
+            | GridScriptSlot19
+            | GridScriptSlot20
+            | FsImageScriptSlot1
+            | FsImageScriptSlot2
+            | FsImageScriptSlot3
+            | FsImageScriptSlot4
+            | FsImageScriptSlot5
+            | FsImageScriptSlot6
+            | FsImageScriptSlot7
+            | FsImageScriptSlot8
+            | FsImageScriptSlot9
+            | FsImageScriptSlot10
+            | FsImageScriptSlot11
+            | FsImageScriptSlot12
+            | FsImageScriptSlot13
+            | FsImageScriptSlot14
+            | FsImageScriptSlot15
+            | FsImageScriptSlot16
+            | FsImageScriptSlot17
+            | FsImageScriptSlot18
+            | FsImageScriptSlot19
+            | FsImageScriptSlot20
+            | FsVideoScriptSlot1
+            | FsVideoScriptSlot2
+            | FsVideoScriptSlot3
+            | FsVideoScriptSlot4
+            | FsVideoScriptSlot5
+            | FsVideoScriptSlot6
+            | FsVideoScriptSlot7
+            | FsVideoScriptSlot8
+            | FsVideoScriptSlot9
+            | FsVideoScriptSlot10
+            | FsVideoScriptSlot11
+            | FsVideoScriptSlot12
+            | FsVideoScriptSlot13
+            | FsVideoScriptSlot14
+            | FsVideoScriptSlot15
+            | FsVideoScriptSlot16
+            | FsVideoScriptSlot17
+            | FsVideoScriptSlot18
+            | FsVideoScriptSlot19
+            | FsVideoScriptSlot20
             | GlobalEverythingSearch
             | GridFavoritePrev
             | GridFavoriteNext
@@ -7191,7 +7514,67 @@ impl KeyAction {
             | ScriptSlot17
             | ScriptSlot18
             | ScriptSlot19
-            | ScriptSlot20 => ChordList::EMPTY,
+            | ScriptSlot20
+            | GridScriptSlot1
+            | GridScriptSlot2
+            | GridScriptSlot3
+            | GridScriptSlot4
+            | GridScriptSlot5
+            | GridScriptSlot6
+            | GridScriptSlot7
+            | GridScriptSlot8
+            | GridScriptSlot9
+            | GridScriptSlot10
+            | GridScriptSlot11
+            | GridScriptSlot12
+            | GridScriptSlot13
+            | GridScriptSlot14
+            | GridScriptSlot15
+            | GridScriptSlot16
+            | GridScriptSlot17
+            | GridScriptSlot18
+            | GridScriptSlot19
+            | GridScriptSlot20
+            | FsImageScriptSlot1
+            | FsImageScriptSlot2
+            | FsImageScriptSlot3
+            | FsImageScriptSlot4
+            | FsImageScriptSlot5
+            | FsImageScriptSlot6
+            | FsImageScriptSlot7
+            | FsImageScriptSlot8
+            | FsImageScriptSlot9
+            | FsImageScriptSlot10
+            | FsImageScriptSlot11
+            | FsImageScriptSlot12
+            | FsImageScriptSlot13
+            | FsImageScriptSlot14
+            | FsImageScriptSlot15
+            | FsImageScriptSlot16
+            | FsImageScriptSlot17
+            | FsImageScriptSlot18
+            | FsImageScriptSlot19
+            | FsImageScriptSlot20
+            | FsVideoScriptSlot1
+            | FsVideoScriptSlot2
+            | FsVideoScriptSlot3
+            | FsVideoScriptSlot4
+            | FsVideoScriptSlot5
+            | FsVideoScriptSlot6
+            | FsVideoScriptSlot7
+            | FsVideoScriptSlot8
+            | FsVideoScriptSlot9
+            | FsVideoScriptSlot10
+            | FsVideoScriptSlot11
+            | FsVideoScriptSlot12
+            | FsVideoScriptSlot13
+            | FsVideoScriptSlot14
+            | FsVideoScriptSlot15
+            | FsVideoScriptSlot16
+            | FsVideoScriptSlot17
+            | FsVideoScriptSlot18
+            | FsVideoScriptSlot19
+            | FsVideoScriptSlot20 => ChordList::EMPTY,
             UndoLastAction => ChordList::one(Chord::ctrl(Z)),
             HelpShowContextShortcuts => ChordList::one(Chord::shift(Slash)),
             GridFavoritePrev
@@ -8150,6 +8533,16 @@ fn operation_script_slots_are_native_shortcuts_without_expanding_other_globals()
     assert!(!native_video_shortcut_action(
         KeyAction::FsPageOverviewToggle
     ));
+    for (prefix, expected) in [
+        ("GridScriptSlot", false),
+        ("FsImageScriptSlot", false),
+        ("FsVideoScriptSlot", true),
+    ] {
+        for number in 1..=20 {
+            let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+            assert_eq!(native_video_shortcut_action(action), expected, "{action:?}");
+        }
+    }
 }
 
 fn is_overlay_edit_scope(scope: CommandScope) -> bool {
@@ -15039,6 +15432,131 @@ mod tests {
         for name in ["ScriptSlot0", "ScriptSlot21"] {
             assert_eq!(KeyAction::from_ini_name(name), None);
         }
+    }
+
+    #[test]
+    fn script_939_screen_slots_roundtrip_with_fixed_labels_empty_defaults_and_legacy_settings() {
+        let defaults = Keymap::default();
+        let legacy: KeymapSettings = serde_json::from_value(serde_json::json!({
+            "overrides": [{"action":"ScriptSlot20", "chords":["F15"]}],
+        }))
+        .unwrap();
+        let legacy = Keymap::from_settings(&legacy);
+        assert_eq!(
+            legacy.effective_chords(KeyAction::ScriptSlot20),
+            vec![Chord::key(KeyName::F15)]
+        );
+        let mut count = 0;
+        for (prefix, context, screen) in [
+            ("GridScriptSlot", KeyContext::Grid, "grid"),
+            ("FsImageScriptSlot", KeyContext::FsImage, "image_fullscreen"),
+            ("FsVideoScriptSlot", KeyContext::FsVideo, "video_fullscreen"),
+        ] {
+            let actions: Vec<_> = ALL_ACTIONS
+                .iter()
+                .copied()
+                .filter(|action| action.ini_name().starts_with(prefix))
+                .collect();
+            assert_eq!(actions.len(), 20);
+            for (index, action) in actions.into_iter().enumerate() {
+                count += 1;
+                assert_eq!(action.ini_name(), format!("{prefix}{}", index + 1));
+                assert_eq!(
+                    action.description(),
+                    format!("スクリプト操作 {}", index + 1)
+                );
+                assert_eq!(action.context(), context);
+                assert_eq!(action.trigger(), KeyTrigger::Press);
+                assert!(action.is_user_facing());
+                assert!(action.default_chords().is_empty());
+                assert!(defaults.effective_chords(action).is_empty());
+                assert!(legacy.effective_chords(action).is_empty());
+                assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+                for entry in OPERATION_SCREENS {
+                    assert_eq!(
+                        action_active_on_screen(action, entry.name),
+                        entry.name == screen
+                    );
+                }
+                let configured = Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n",
+                    context.ini_name(),
+                    action.ini_name()
+                ));
+                assert!(configured.warnings().is_empty(), "{action:?}");
+                let settings = KeymapSettings::from_keymap(&configured);
+                let restored: KeymapSettings =
+                    serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+                assert_eq!(
+                    Keymap::from_settings(&restored).effective_chords(action),
+                    vec![Chord::key(KeyName::F16)]
+                );
+                let disabled = Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = none\n",
+                    context.ini_name(),
+                    action.ini_name()
+                ));
+                assert!(disabled.warnings().is_empty());
+                assert!(disabled.effective_chords(action).is_empty());
+                let expected = format!(
+                    "# {} = none ; スクリプト操作 {}",
+                    action.ini_name(),
+                    index + 1
+                );
+                assert!(
+                    Keymap::default_reference_ini()
+                        .lines()
+                        .any(|line| line == expected)
+                );
+                assert!(
+                    include_str!("../docs/keymap.ini.default")
+                        .lines()
+                        .any(|line| line == expected)
+                );
+            }
+            for number in [0, 21] {
+                assert_eq!(
+                    KeyAction::parse_ini_name(&format!("{prefix}{number}")),
+                    None
+                );
+            }
+        }
+        assert_eq!(count, 60);
+    }
+
+    #[test]
+    fn script_939_screen_slots_report_hard_and_global_overlap_conflicts() {
+        let hard = Keymap::from_ini_str("[FsImage]\nFsImageScriptSlot1 = S\n");
+        let overlap = Keymap::from_ini_str(
+            "[Global]\nScriptSlot1 = F16\n[FsImage]\nFsImageScriptSlot2 = F16\n",
+        );
+        for (keymap, kind, first, second) in [
+            (
+                hard,
+                BindingConflictKind::Hard,
+                KeyAction::FsImageScriptSlot1,
+                KeyAction::FsSlideshow,
+            ),
+            (
+                overlap,
+                BindingConflictKind::ActiveOverlap,
+                KeyAction::ScriptSlot1,
+                KeyAction::FsImageScriptSlot2,
+            ),
+        ] {
+            assert!(
+                keymap
+                    .binding_conflicts()
+                    .iter()
+                    .any(|entry| entry.kind == kind
+                        && ((entry.action == first && entry.other_action == Some(second))
+                            || (entry.action == second && entry.other_action == Some(first))))
+            );
+        }
+        let separate = Keymap::from_ini_str(
+            "[Grid]\nGridScriptSlot1 = F16\n[FsImage]\nFsImageScriptSlot2 = F16\n[FsVideo]\nFsVideoScriptSlot3 = F16\n",
+        );
+        assert!(separate.binding_conflicts().is_empty());
     }
 
     #[test]
