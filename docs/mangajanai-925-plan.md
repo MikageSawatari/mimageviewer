@@ -1397,5 +1397,14 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   `mangajanai_selection_during_startup_keeps_preparing_dialog_path` (起動確認中の既存の画面経路)。
   UI 描画・文言は変えていないため更新が必要なスナップショットは無い。
   マニュアルの該当節は「未導入なら取得画面」であり、「初回使用時に確認する」旨の記述は無いため変更していない。
-- 指示により cargo のビルド・Rust テスト・検証バイナリの作成・製品起動・コミットは実施しない。
-  型検証・テストの実行と独立レビューは設計担当へ引き継ぐ。
+- `mangajanai_selection_during_startup_keeps_preparing_dialog_path` は、統括の依頼で、完了の段階の後に画面を閉じて選び直すと
+  画面が開かずに選択が入ることも確かめる。
+
+### 起動時の導入済みの判定の検証とレビュー (設計担当の記録、2026-11-30)
+
+- 検証 (run-heavy 経由): 関連 lib (`mangajanai|addon|upscale_selection|section1839`) 184/184 成功、integration `ui_snapshot::` 274/274 成功、
+  `cargo fmt --check` ok。最初の実行で App のテスト 2 件が `Box<MangaJaNaiAddon>` への代入の型不一致でコンパイルできなかった (e5ef1f160 で修正)。
+- 独立レビュー (gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P1 上のコンパイル不可、P2 下記) → 2 回目 ACCEPT。
+- P2 (先読みで失敗が確定したページへ移っても、通知が出ない) はコードを変えない。利用者の決定は「手動で消された等の場合は一度エラーが出てもよい」
+  (エラーを許容する意で、通知を必須にする要求ではない)。まれな失敗の割り切りの方針により、通知・回復の仕組みは足さない。失敗はログと
+  「AI 未適用」の失敗表示で見え、通常のモデルへ黙って切り替える経路でもない。先読みの失敗を通知しないのは、ほかのモデルと同じ既存の挙動。
