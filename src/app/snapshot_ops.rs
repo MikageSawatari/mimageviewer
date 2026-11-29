@@ -3336,6 +3336,10 @@ impl App {
 mod worker_913;
 
 #[cfg(test)]
+#[path = "tests/snapshot_zip_fullscreen_repro.rs"]
+mod zip_fullscreen_repro;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
