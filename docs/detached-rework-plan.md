@@ -1470,6 +1470,7 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
   - 変えないもの: detached の述語・viewport の生成と配送・窓の寿命の遷移・placement・HWND の捕捉・context の取り付けと bundle の構造・loading shell の入力処理の順序。App・bundle に detached 用の bool / Option は足していない。時間窓は使っていない。
 - 合意 (設計): 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22522-d4ee-7cf0-8fcd-68b512fa7430`) は r1〜r3 が REVISE、r4 (33b47392a) で ACCEPT。凍結ルールの主張には r1 から毎回合意があり、r4 でのレビュー担当の言葉:「私は、r4がroot openの行き先決定と要求の所有境界を補う構造的修正であり、症状パッチではないという§8の主張に合意します。入力順序やviewport生成を変更せず、既存の取消・mainへの復帰境界を利用する点も適切です。」設計担当 ClaudeCode も同意する。
 - 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22582-d391-7a12-b25b-578c991e30ed`、対象 `024a41782..5981a60d7`) の r1 は REVISE (P2 一般のモーダル中の消費、P3 本節の記録)。凍結ルールについてのレビュー担当の言葉:「この差分はroot openの行き先と権限の所有境界を補う構造的修正であり、guard／delay／retry／追加repaint／一括reset／silent fallbackによる症状パッチではありません。設計§8の範囲を超えるdetached述語、viewport生成・配送、窓の寿命遷移、placement、HWND捕捉、context attachmentの変更もありません。」
+  r2 (同じセッションの続き、対象 `5981a60d7..abc9b671f`: 一般のダイアログ中の消費を `grid_open_from_click_allowed()` で止める修正、本節の記録、マニュアルの 1 文) は ACCEPT WITH CHANGES (P3 マニュアルの条件の書き方のみ、反映済み)。レビュー担当の言葉:「凍結ルールへの合意は維持します。本修正は行き先と権限の所有境界を補う構造的修正であり、症状パッチではありません。」設計担当 ClaudeCode も同意する。
 
 ### 2026-11-29: 編集キャンバスの静止時の再描画と全画面の原因計装 (§1.921)
 
