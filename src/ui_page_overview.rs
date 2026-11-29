@@ -1,4 +1,4 @@
-//! Shared, side-effect-free overview drawing. The owning viewer applies returned stamped commands.
+//! Shared overview drawing and pass-local geometry. The owner applies returned stamped commands.
 //! Texture lookup visits only bounded layout cells; this module never creates/loads textures.
 
 use std::collections::HashMap;
@@ -651,6 +651,16 @@ fn draw_dark_page_overview(
         });
         actions.extend(wheel);
     }
+    // Active, readonly and passive projections all draw here. Use this pass's
+    // actual grid viewport, excluding both the header controls and the entire
+    // scrollbar (including its bottom arrow), without repeating route predicates.
+    crate::cvd_sim::publish_indicator_layout(
+        ui.ctx(),
+        crate::cvd_sim::IndicatorLayout {
+            free: layout.viewport().intersect(ui.clip_rect()),
+            obstacles: Vec::new(),
+        },
+    );
     ui.allocate_rect(surface, Sense::hover());
     PageOverviewRenderOutput {
         commands: actions
@@ -712,6 +722,133 @@ mod tests {
         .unwrap()
         .view()
         .clone()
+    }
+
+    #[derive(Default)]
+    struct CvdOverviewProbe {
+        layout: Option<crate::cvd_sim::IndicatorLayout>,
+        indicator: Option<Rect>,
+    }
+
+    struct CvdOverviewProbePlugin(Arc<std::sync::Mutex<CvdOverviewProbe>>);
+
+    impl egui::plugin::Plugin for CvdOverviewProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_page_overview_probe"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let mut probe = self.0.lock().unwrap();
+            probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+        }
+    }
+
+    #[test]
+    fn cvd_page_overview_plugin_avoids_actual_scrollbar_and_down_button_at_640pt() {
+        for input_enabled in [true, false] {
+            for direction in [
+                PageOverviewDirection::LeftToRight,
+                PageOverviewDirection::RightToLeft,
+            ] {
+                for pixels_per_point in [1.0, 1.5] {
+                    let ctx = egui::Context::default();
+                    ctx.set_pixels_per_point(pixels_per_point);
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
+                    ctx.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("miv_cvd_sim_state"),
+                            (true, crate::cvd_sim::CvdSimKind::Deutan, 50_u8),
+                        );
+                    });
+                    let probe = Arc::new(std::sync::Mutex::new(CvdOverviewProbe::default()));
+                    ctx.add_plugin(CvdOverviewProbePlugin(Arc::clone(&probe)));
+                    let view = view(400);
+                    let mut geometry = None;
+                    let mut indicator_rows = Vec::new();
+                    let mut down_arrow_drawn = false;
+                    for _ in 0..3 {
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(Rect::from_min_size(
+                                    Pos2::ZERO,
+                                    egui::vec2(640.0, 480.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |root_ui| {
+                                egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+                                    root_ui,
+                                    |ui| {
+                                        let drawn = draw_page_overview(
+                                            ui,
+                                            PageOverviewRenderInput {
+                                                view: &view,
+                                                title: "ページ一覧",
+                                                current_items_indices: &[0],
+                                                thumbnails: None,
+                                                direction,
+                                                input_enabled,
+                                            },
+                                        );
+                                        geometry = Some(page_overview_geometry(
+                                            drawn.surface_rect,
+                                            &view,
+                                            direction,
+                                        ));
+                                    },
+                                );
+                            },
+                        );
+                        indicator_rows.clear();
+                        down_arrow_drawn = false;
+                        let indicator = probe.lock().unwrap().indicator;
+                        for shape in &output.shapes {
+                            if let egui::Shape::Text(text) = &shape.shape {
+                                let text_rect = Rect::from_min_size(text.pos, text.galley.size());
+                                if text.galley.job.text == "↓" {
+                                    // The glyph's line box can exceed the 18pt lane; its center is in it.
+                                    assert!(
+                                        geometry.unwrap().scrollbar.contains(text_rect.center())
+                                    );
+                                    down_arrow_drawn = true;
+                                }
+                                if text.galley.job.text.starts_with("色覚") {
+                                    assert!(
+                                        indicator.is_some_and(|rect| rect.contains_rect(text_rect))
+                                    );
+                                    indicator_rows.push(text.galley.rows.len());
+                                }
+                            }
+                        }
+                        output.drop_without_applying_deltas();
+                    }
+                    let geometry = geometry.unwrap();
+                    let probe = probe.lock().unwrap();
+                    let layout = probe.layout.as_ref().unwrap();
+                    assert_eq!(layout.free, geometry.layout.viewport());
+                    assert_eq!(layout.free.right(), geometry.scrollbar.left());
+                    assert!(
+                        down_arrow_drawn,
+                        "the actual overview draws its bottom arrow"
+                    );
+                    let indicator = probe.indicator.expect("CVD label fits at 640pt");
+                    assert!(layout.free.contains_rect(indicator));
+                    assert!(!indicator.intersects(geometry.scrollbar));
+                    let arrow_height = 18.0_f32.min(geometry.scrollbar.height() / 2.0);
+                    let down_button = Rect::from_min_max(
+                        egui::pos2(
+                            geometry.scrollbar.left(),
+                            geometry.scrollbar.bottom() - arrow_height,
+                        ),
+                        geometry.scrollbar.max,
+                    );
+                    assert!(!indicator.intersects(down_button));
+                    assert_eq!(indicator_rows, vec![1], "CVD label stays on one row");
+                }
+            }
+        }
     }
 
     fn wheel(delta: f32, ctrl: bool) -> egui::Event {

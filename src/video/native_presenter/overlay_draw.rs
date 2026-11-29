@@ -52,6 +52,7 @@ pub(super) fn draw_native_perf_overlay(
             let panel_rect =
                 egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(width, 158.0));
             ui.set_min_size(panel_rect.size());
+            crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
             let painter = ui.painter().clone();
             painter.rect_filled(
                 panel_rect,
@@ -530,6 +531,9 @@ pub(super) fn draw_native_video_left_panel(
         .order(egui::Order::Foreground)
         .fixed_pos(panel_rect.min)
         .show(ctx, |ui| {
+            // This fixed panel supplies free.min.x to the overlay's layout. Do
+            // not expand it back into that free region as a floating obstacle.
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             ui.set_min_size(panel_rect.size());
             if let Some(out) = painted_rect_out {
                 *out = Some(panel_rect);
@@ -658,6 +662,17 @@ pub(super) fn draw_native_video_left_panel(
         transcript_state.reset();
     }
     close_clicked
+}
+
+fn register_native_combo_indicator_obstacle(combo: &egui::InnerResponse<Option<()>>) {
+    if combo.inner.is_some() {
+        // The vendored ComboBox stores its completed popup Area at button_id.with("popup").
+        // Read it only when show_ui drew that popup in this pass, never from old memory.
+        let ctx = &combo.response.ctx;
+        if let Some(rect) = ctx.memory(|memory| memory.area_rect(combo.response.id.with("popup"))) {
+            crate::cvd_sim::add_indicator_obstacle(ctx, rect);
+        }
+    }
 }
 
 fn draw_native_video_adjustment_body(
@@ -822,16 +837,16 @@ fn draw_native_video_adjustment_body(
                 NativeVideoAdjustmentTab::Filter => {
                     let filter_label = ui.label(egui::RichText::new("動画の拡大方法").strong());
                     let previous_filter = *scale_filter;
-                    egui::ComboBox::from_id_salt("native_video_scale_filter")
+                    let combo = egui::ComboBox::from_id_salt("native_video_scale_filter")
                         .selected_text(scale_filter.label())
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for filter in crate::settings::VideoScaleFilter::ALL {
                                 ui.selectable_value(scale_filter, filter, filter.label());
                             }
-                        })
-                        .response
-                        .labelled_by(filter_label.id);
+                        });
+                    register_native_combo_indicator_obstacle(&combo);
+                    let _ = combo.response.labelled_by(filter_label.id);
                     if *scale_filter != previous_filter {
                         commands.push(NativeOverlayCommand::RequestVideoScaleSettings {
                             filter: *scale_filter,
@@ -843,16 +858,16 @@ fn draw_native_video_adjustment_body(
                         ui.add_space(6.0);
                         let budget_label = ui.label(egui::RichText::new("品質の余裕").strong());
                         let previous_budget = *anime4k_budget;
-                        egui::ComboBox::from_id_salt("native_video_anime4k_budget")
+                        let combo = egui::ComboBox::from_id_salt("native_video_anime4k_budget")
                             .selected_text(anime4k_budget.label())
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
                                 for budget in crate::video::anime4k_policy::VideoAnime4kBudgetPreset::ALL {
                                     ui.selectable_value(anime4k_budget, budget, budget.label());
                                 }
-                            })
-                            .response
-                            .labelled_by(budget_label.id);
+                            });
+                        register_native_combo_indicator_obstacle(&combo);
+                        let _ = combo.response.labelled_by(budget_label.id);
                         if *anime4k_budget != previous_budget {
                             commands.push(NativeOverlayCommand::SetVideoAnime4kBudget {
                                 budget: *anime4k_budget,
@@ -963,7 +978,7 @@ fn draw_native_video_adjustment_body(
                             }
                         });
                     let before = adjustments.creative_lut.id;
-                    egui::ComboBox::from_id_salt("native_video_creative_lut")
+                    let combo = egui::ComboBox::from_id_salt("native_video_creative_lut")
                         .selected_text(selected_name)
                         .width(ui.available_width())
                         .height(420.0)
@@ -982,9 +997,9 @@ fn draw_native_video_adjustment_body(
                                 )
                                 .on_hover_text(&entry.path);
                             }
-                        })
-                        .response
-                        .labelled_by(lut_label.id);
+                        });
+                    register_native_combo_indicator_obstacle(&combo);
+                    let _ = combo.response.labelled_by(lut_label.id);
                     if adjustments.creative_lut.id != before {
                         changed = true;
                         persist = true;
@@ -1724,6 +1739,9 @@ fn paint_native_video_touch_first_run_help(
     full_rect: egui::Rect,
     show_scaling_hint: bool,
 ) {
+    // The dim and tap-zone diagram are the surface; its text registers precise
+    // obstacles below, rather than excluding the entire viewport.
+    crate::cvd_sim::mark_indicator_surface(painter.ctx(), painter.layer_id());
     let layout = native_video_touch_first_run_help_layout(full_rect);
     painter.rect_filled(
         layout.full_rect,
@@ -1768,47 +1786,52 @@ fn paint_native_video_touch_side_label(
     title: &str,
     detail: &str,
 ) {
-    painter.text(
+    let title_rect = painter.text(
         center - egui::vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
         title,
         egui::FontId::proportional(19.0),
         egui::Color32::WHITE,
     );
-    painter.text(
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), title_rect);
+    let detail_rect = painter.text(
         center + egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         detail,
         egui::FontId::proportional(14.0),
         egui::Color32::from_gray(224),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), detail_rect);
 }
 
 fn paint_native_video_touch_center_label(painter: &egui::Painter, center_rect: egui::Rect) {
-    painter.text(
+    let title_rect = painter.text(
         center_rect.center() - egui::vec2(0.0, 12.0),
         egui::Align2::CENTER_CENTER,
         "中央をタップ",
         egui::FontId::proportional(18.0),
         egui::Color32::WHITE,
     );
-    painter.text(
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), title_rect);
+    let detail_rect = painter.text(
         center_rect.center() + egui::vec2(0.0, 14.0),
         egui::Align2::CENTER_CENTER,
         "HUD を表示 / 非表示",
         egui::FontId::proportional(14.0),
         egui::Color32::from_gray(224),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), detail_rect);
 }
 
 fn paint_native_video_touch_scaling_hint(painter: &egui::Painter, full_rect: egui::Rect) {
-    painter.text(
+    let hint_rect = painter.text(
         full_rect.center_bottom() - egui::vec2(0.0, 16.0),
         egui::Align2::CENTER_BOTTOM,
         "UI が小さい場合はメニューの「スケーリング」から変更できます",
         egui::FontId::proportional(12.0),
         egui::Color32::from_gray(198),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), hint_rect);
 }
 
 pub(super) fn draw_native_video_touch_first_run_help(
@@ -2914,6 +2937,7 @@ pub(super) fn draw_native_panel_callout(
     .show(ctx, |ui| {
         ui.set_min_size(bar.size());
         let rect = egui::Rect::from_min_size(ui.min_rect().min, bar.size());
+        crate::cvd_sim::add_indicator_obstacle(ctx, rect);
         let response = ui.interact(
             rect,
             egui::Id::unique(if left {
@@ -2973,6 +2997,7 @@ pub(super) fn draw_native_touch_panel_handle(
     .show(ctx, |ui| {
         ui.set_min_size(rect.size());
         let local_rect = egui::Rect::from_min_size(ui.min_rect().min, rect.size());
+        crate::cvd_sim::add_indicator_obstacle(ctx, local_rect);
         let response = ui.interact(
             local_rect,
             egui::Id::unique(if left {
@@ -3431,6 +3456,9 @@ pub(super) fn draw_native_checkmark(ctx: &egui::Context, overlay_width_points: f
         .show(ctx, |ui| {
             let radius = 18.0;
             let rect = native_checkmark_rect(overlay_width_points, top);
+            // The Area starts at the origin; reserve the painted mark, not its
+            // large allocation extending from the origin to the mark.
+            crate::cvd_sim::add_indicator_obstacle(ctx, rect);
             let center = rect.center();
             ui.allocate_rect(rect, egui::Sense::hover());
             let painter = ui.painter();
@@ -3510,7 +3538,7 @@ pub(super) fn draw_native_center_status(
         title,
         body.is_some(),
     );
-    egui::Area::new(egui::Id::unique("native_video_center_status"))
+    let area = egui::Area::new(egui::Id::unique("native_video_center_status"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .interactable(false)
@@ -3559,6 +3587,7 @@ pub(super) fn draw_native_center_status(
                 );
             }
         });
+    crate::cvd_sim::add_indicator_obstacle(ctx, area.response.rect);
 }
 
 pub(super) fn draw_native_toast(
@@ -4363,6 +4392,7 @@ pub(super) fn draw_native_normalize_progress(
             .fixed_pos(shield.min)
             .movable(false)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 ui.set_min_size(shield.size());
                 ui.interact(
                     shield,
@@ -4377,6 +4407,9 @@ pub(super) fn draw_native_normalize_progress(
         .movable(false)
         .show(ctx, |ui| {
             ui.set_min_size(panel_rect.size());
+            // The shields and full-screen dim are background. Only the visible
+            // progress panel competes with the passive indicator for space.
+            crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
             let painter = ui.painter().clone();
             painter.rect_filled(
                 full_rect,
@@ -4502,6 +4535,8 @@ pub(super) struct NativeTopBarLayout {
     pub(super) subtitle_rect: Option<egui::Rect>,
     pub(super) title_galley: Option<std::sync::Arc<egui::Galley>>,
     pub(super) subtitle_galley: Option<std::sync::Arc<egui::Galley>>,
+    /// Tile mode reserves a header-only space for the passive CVD label.
+    pub(super) cvd_indicator_free: Option<egui::Rect>,
 }
 
 fn include_native_top_bar_control(bounds: &mut Option<egui::Rect>, rect: egui::Rect) {
@@ -4585,6 +4620,7 @@ pub(super) fn draw_top_bar_text_lines(
         subtitle_rect: subtitle.as_ref().map(|(rect, _)| *rect),
         title_galley: title.map(|(_, galley)| galley),
         subtitle_galley: subtitle.map(|(_, galley)| galley),
+        cvd_indicator_free: None,
     }
 }
 
@@ -5417,13 +5453,17 @@ pub(super) fn draw_native_top_bar_tile(
     overlay_width_points: f32,
     metadata: Option<&NativeOverlayMetadata>,
     tile_state: &NativeOverlayTileOverlay,
+    cvd_label: Option<&str>,
     dimmed: bool,
     commands: &mut Vec<NativeOverlayCommand>,
 ) -> NativeTopBarLayout {
     egui::Area::new(egui::Id::unique("native_video_tile_top_bar"))
-        .order(egui::Order::Foreground)
+        // Fixed chrome belongs above the Background grid and below floating
+        // Foreground popups. Its owner reserves CVD space inside this header.
+        .order(egui::Order::Middle)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(
@@ -5554,15 +5594,33 @@ pub(super) fn draw_native_top_bar_tile(
                 commands,
             );
             include_native_top_bar_control(&mut controls_rect, less_rect);
+            // Keep the grid and every header control at their existing positions. When CVD
+            // is enabled, reserve the right end of the already ellipsizable text region.
+            let text_rect = native_top_bar_text_rect(overlay_width_points, controls_rect);
+            let indicator_free = cvd_label.and_then(|text| {
+                let short = crate::cvd_sim::short_label(text);
+                [text, short.as_str()].into_iter().find_map(|candidate| {
+                    let size = crate::cvd_sim::indicator_label_size(ctx, candidate);
+                    crate::cvd_sim::indicator_rect(text_rect, &[], size).map(|rect| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(rect.left(), text_rect.top()),
+                            text_rect.max,
+                        )
+                    })
+                })
+            });
+            let text_controls = indicator_free.map_or(controls_rect, |rect| Some(rect));
             let mut layout = draw_top_bar_text_lines(
                 &painter,
                 overlay_width_points,
-                controls_rect,
+                text_controls,
                 title_text,
                 &sub_text,
                 70,
                 95,
             );
+            layout.controls_rect = controls_rect;
+            layout.cvd_indicator_free = indicator_free;
             if dimmed {
                 painter.rect_filled(rect, 0.0, native_hud_dim_color());
             }
@@ -5604,6 +5662,7 @@ pub(super) fn draw_native_navigation_preview(
         .order(egui::Order::Background)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let full_rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(overlay_width_points, overlay_height_points),
@@ -6054,14 +6113,16 @@ fn draw_native_tag_panel(
                     format!("クリックで `{with_hash}` を付与")
                 });
                 let clicked = resp.clicked();
-                resp.context_menu(|ui| {
+                if let Some(menu) = resp.context_menu(|ui| {
                     if ui.button("このタグで探す").clicked() {
                         commands.push(NativeOverlayCommand::OpenTagViewForTag {
                             name: def.name.clone(),
                         });
                         ui.close();
                     }
-                });
+                }) {
+                    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), menu.response.rect);
+                }
                 if clicked {
                     commands.push(NativeOverlayCommand::ToggleTag {
                         name: def.name.clone(),
@@ -6874,9 +6935,9 @@ pub(super) fn draw_native_tile_overlay(
     tile_texture_ids: &HashMap<usize, egui::TextureId>,
     commands: &mut Vec<NativeOverlayCommand>,
 ) {
-    // タイルグリッドは `Order::Background` で描く。chrome (上バー / toast = Foreground、
-    // perf overlay = Middle) より必ず下に置くため。
-    // grid を Foreground にすると、egui の `Area` は click されたレイヤを `move_to_top`
+    // タイルグリッドは `Order::Background` で描く。固定ヘッダー (Middle) と
+    // 浮動 UI (toast / popup = Foreground) より必ず下に置くため。
+    // grid をヘッダーと同じ Order にすると、egui の `Area` は click されたレイヤを `move_to_top`
     // するので、グリッド背景を 1 回クリックしただけで grid が上バーの上に昇格し、
     // grid 先頭の全画面不透明黒塗りが上バーを丸ごと隠してしまう (= 上バーのボタンも
     // 押せなくなる)。Order を分ければ描画順は固定で `move_to_top` の影響を受けない。
@@ -6884,6 +6945,7 @@ pub(super) fn draw_native_tile_overlay(
         .order(egui::Order::Background)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
+            crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
             let full_rect = egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(overlay_width_points, overlay_height_points),
@@ -7917,8 +7979,8 @@ pub(crate) fn draw_overlay_volume_slider(
 /// 返り値: 速度変更を発行すべきなら `Some(speed)` (呼び出し側が `SetPlaybackSpeed` /
 /// `player.set_playback_speed` へ翻訳)。x1 リセットは `Some(1.0)`、選択は clamp 済み速度。
 /// `popup_open` は helper が直接書き換える (frame 跨ぎ state、呼び出し側が所有)。popup を
-/// 描いた frame はその rect を `popup_rect_out` へ書く (native HWND の SetWindowRgn 用。
-/// 使わない呼び出し側 = 音楽は `&mut None` を渡して無視してよい)。
+/// 描いた frame はその rect を `popup_rect_out` へ書く。native HWND の入力領域
+/// (SetWindowRgn) と、動画・音楽の CVD 表示の配置に使う。
 ///
 /// popup の位置は `container_left`/`container_width` (= 描画コンテナの左端 + 幅) と
 /// `hud_top` (= HUD 上端 Y) から算出する。動画は overlay 座標 (left=0, width=overlay 幅)、
@@ -9130,6 +9192,127 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn native_cvd_tile_header_reservation_clears_controls_and_text() {
+        for width in [640.0, 1093.0] {
+            for pixels_per_point in [1.0, 1.5] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 614.0),
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(pixels_per_point);
+                let text = crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Deutan, 100);
+                let tiles = NativeOverlayTileOverlay::preparing_with_filename(
+                    "長い動画タイトル".repeat(30),
+                );
+                let mut commands = Vec::new();
+                let mut layout = None;
+                let mut indicator = None;
+                for frame in 0..5 {
+                    let mut input = input.clone();
+                    if matches!(frame, 2 | 3) {
+                        let pos = egui::pos2(300.0, 350.0);
+                        input.events = vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: frame == 2,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ];
+                    }
+                    let output = ctx.run_ui(input, |root_ui| {
+                    let ctx = root_ui.ctx();
+                    draw_native_tile_overlay(
+                        ctx, width, 614.0, &tiles, &HashMap::new(), &mut commands,
+                    );
+                    let top = draw_native_top_bar_tile(
+                        ctx,
+                        width,
+                        None,
+                        &tiles,
+                        Some(&text),
+                        false,
+                        &mut commands,
+                    );
+                    let free = top.cvd_indicator_free.expect("CVD reserves header space");
+                    let popup = egui::Area::new(egui::Id::unique("native_cvd_tile_test_popup"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::pos2(24.0, 80.0))
+                        .show(ctx, |ui| { ui.label("popup"); });
+                    let window = egui::Area::new(egui::Id::unique("native_cvd_tile_test_window"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(egui::pos2(24.0, 130.0))
+                        .show(ctx, |ui| { ui.label("window"); });
+                    let mut placement = crate::cvd_sim::IndicatorLayout {
+                        free,
+                        obstacles: Vec::new(),
+                    };
+                    crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut placement);
+                    if frame >= 2 {
+                        assert!(placement.obstacles.contains(&popup.response.rect));
+                        assert!(placement.obstacles.contains(&window.response.rect),
+                            "Middle UI without a surface declaration remains an obstacle");
+                        assert!(!placement.obstacles.contains(&top.painted_rect.unwrap()),
+                            "the real header owner declares its surface instead of excluding all Middle UI");
+                    }
+                    indicator = crate::cvd_sim::paint_indicator_label(
+                        ctx,
+                        &text,
+                        &crate::cvd_sim::short_label(&text),
+                        &placement,
+                    );
+                    layout = Some(top);
+                });
+                    crate::egui_output::discard_headless_output(output);
+                }
+                let header = ctx
+                    .read_response(egui::Id::unique("native_tile_top_close"))
+                    .expect("the real tile header close control is drawn")
+                    .layer_id;
+                let grid = ctx
+                    .read_response(egui::Id::unique("native_video_tile_overlay_bg"))
+                    .expect("the real tile grid background is drawn")
+                    .layer_id;
+                assert_eq!(header.order, egui::Order::Middle);
+                assert_eq!(grid.order, egui::Order::Background);
+                assert!(
+                    grid.order < header.order && header.order < egui::Order::Foreground,
+                    "clicking the grid keeps header above it and floating popups above the header"
+                );
+                let layout = layout.unwrap();
+                let indicator = indicator.expect("CVD fits the header reservation");
+                assert!(!indicator.intersects(layout.controls_rect.unwrap().expand(5.0)));
+                assert!(layout.title_rect.is_some(), "the title remains visible");
+                assert!(
+                    layout.subtitle_rect.is_some(),
+                    "the progress line remains visible"
+                );
+                for rect in [layout.title_rect, layout.subtitle_rect]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(!indicator.intersects(rect.expand(5.0)));
+                }
+                assert!(
+                    indicator.bottom() < 53.0,
+                    "the existing tile grid is not moved"
+                );
+                assert!(commands.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn native_top_bar_audio_tile_and_navigation_use_their_actual_control_extents() {
         let long_title = "長い動画ファイル名とタイトル".repeat(12);
         let audio =
@@ -9155,6 +9338,7 @@ pub(crate) mod tests {
                     900.0,
                     None,
                     &tile_state,
+                    None,
                     false,
                     &mut tile_commands,
                 ));

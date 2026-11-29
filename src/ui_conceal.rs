@@ -2425,11 +2425,12 @@ impl App {
         let sink_rect =
             egui::Rect::from_min_size(panel_pos, egui::vec2(PANEL_W + 4.0, panel_h + 8.0));
 
-        egui::Area::new(egui::Id::unique("conceal_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("conceal_panel"))
             .fixed_pos(panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.conceal_input_blocked() { ui.disable(); }
                 #[cfg(test)]
                 ctx.data_mut(|data| data.insert_temp(egui::Id::new("mask_detect_conceal_panel_enabled"), ui.is_enabled()));
@@ -3247,6 +3248,7 @@ impl App {
                 // 後追いで sink を足すと egui の hit test ルール (= 同じ rect の Response
                 // は後勝ち) で widget が click を受け取れなくなる。
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
         if let Some(target) = switch_to {
             self.switch_conceal_target_in_spread(ctx, target);
         }

@@ -8,6 +8,7 @@
 指定の型で ON にし、同じ型で ON ならオフにする。トグル以外の既定キーはなし。
 すべて Global / Press で、キーの繰り返しでは切り替えない。一覧・静止画と音楽の全画面・
 native 動画・ページ一覧で受け付け、IME・文字入力のフォーカス・モーダルでは抑止する。
+文字の clipboard 命令（X/C/V）は egui-winit・native とも Alt（AltGr を含む）付きでは発行しない。Shift は許可し、egui-winit の専用 Cut/Copy/Paste キーと Windows の Shift+Delete / Ctrl+Insert / Shift+Insert は Alt の有無によらず従来どおり扱う。
 起動時は必ずオフ。型と程度のみ保存し、画像の保存・書き出し・コピーには含めない。
 詳細は [色覚シミュレーション設計](cvd-simulation-plan.md) を参照。
 

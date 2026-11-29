@@ -6055,3 +6055,14 @@ fn avif_license_information_dark() {
         mimageviewer::ui_dialogs::draw_avif_license_snapshot_fixture,
     );
 }
+
+#[test]
+fn fullscreen_cvd_indicator_corner_dark() {
+    snapshot_with_theme_at_size(
+        "fullscreen_cvd_indicator_corner_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(420.0, 180.0),
+        None,
+        mimageviewer::draw_fullscreen_cvd_indicator_snapshot_fixture,
+    );
+}

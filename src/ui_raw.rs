@@ -57,13 +57,14 @@ pub(crate) fn draw_settings(ui: &mut egui::Ui, settings: &mut crate::settings::S
 }
 
 pub(crate) fn paint_loading_label(painter: &egui::Painter, rect: egui::Rect, label: &str) {
-    painter.text(
+    let text_rect = painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(18.0),
         egui::Color32::from_gray(150),
     );
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), text_rect);
 }
 
 pub(crate) fn paint_processing_status_overlay(
@@ -81,6 +82,7 @@ pub(crate) fn paint_processing_status_overlay(
     let bg = text_rect.expand(4.0);
     painter.rect_filled(bg, 4.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 200));
     painter.galley(text_rect.min, galley, egui::Color32::WHITE);
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), bg);
     bg
 }
 

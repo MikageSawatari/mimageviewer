@@ -449,6 +449,9 @@ pub(crate) fn draw_music_audio_track_selector(
             #[cfg(feature = "test-script")]
             None,
         );
+        if let Some(rect) = menu_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         // A popup above the HUD owns wheel input for the entire frame.
         let before = ui.ctx().input(|input| input.events.len());
         consume_music_popup_wheel(ui.ctx());
@@ -1370,6 +1373,7 @@ impl App {
         fs_idx: usize,
     ) {
         // 背景 + 左端区切り線。
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, panel_rect);
         ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
         ui.painter().line_segment(
             [panel_rect.left_top(), panel_rect.left_bottom()],
@@ -1678,10 +1682,11 @@ impl App {
         // ── 左端ホバー一覧パネル本体 ──
         if show_panel {
             let opts = music_jump_panel_options(has_chapters);
-            egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
+            let left_panel = egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(panel_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.set_min_size(panel_rect.size());
                     // ScrollArea スクロールバー等の ambient テーマ依存要素を、動画 overlay
                     // (既定ダーク ctx) と揃えてダーク描画する。メイン ctx が Light テーマでも
@@ -1752,6 +1757,7 @@ impl App {
                         close_left_requested = close_response.clicked();
                     }
                 });
+            crate::cvd_sim::exclude_indicator_left_panel(ctx, left_panel.response.rect);
         }
         if close_left_requested {
             self.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
@@ -1769,6 +1775,7 @@ impl App {
                 .order(egui::Order::Middle)
                 .fixed_pos(full_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.painter().rect_filled(
                         full_rect,
                         0.0,
@@ -1888,6 +1895,7 @@ impl App {
         // するが、モーダル仕様として HUD 側でも明示的に止める (Codex 5c-A P2、多層防御)。
         presentation: MusicHudPresentation,
     ) -> [egui::Rect; 2] {
+        crate::cvd_sim::add_indicator_obstacle(ui.ctx(), hud_rect);
         let interactive = presentation == MusicHudPresentation::Interactive;
         let pos = chrome.position_secs;
         let dur = chrome.duration_secs;
@@ -2779,14 +2787,14 @@ fn draw_music_playback_row(
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
     if let Some(spd_r) = layout.rects[MusicHudItem::Speed as usize] {
         // モーダル中 (`!interactive`) は popup 開閉 (自 state) を汚さないようダミーに逃がす
-        // (B1 の音量と同趣旨、多層防御)。popup rect は音楽では使わないので sink に捨てる。
+        // (B1 の音量と同趣旨、多層防御)。描いた popup の実矩形を表示の配置にも渡す。
         let mut dummy_speed_popup = false;
         let speed_popup_open = if interactive {
             &mut *speed_popup_state
         } else {
             &mut dummy_speed_popup
         };
-        let mut speed_popup_rect_sink = None;
+        let mut speed_popup_rect = None;
         let speed_id = ui.scope_id().with(("music_hud_speed", fs_idx));
         let speed_popup_id = ui.scope_id().with(("music_hud_speed_popup", fs_idx));
         set_speed = ui
@@ -2805,10 +2813,13 @@ fn draw_music_playback_row(
                     hud_rect.width(),
                     hud_rect.top(),
                     speed_popup_open,
-                    &mut speed_popup_rect_sink,
+                    &mut speed_popup_rect,
                 )
             })
             .inner;
+        if let Some(rect) = speed_popup_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         if *speed_popup_open {
             consume_music_popup_wheel(ui.ctx());
         }

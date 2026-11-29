@@ -11300,6 +11300,154 @@ fn draw_image_creative_lut_combo(
 mod creative_lut_ui_tests {
     use super::*;
 
+    #[derive(Default)]
+    struct CvdLargeLutPopupProbe {
+        popup: Option<egui::Rect>,
+        indicator: Option<egui::Rect>,
+        label_rows: Vec<usize>,
+    }
+
+    struct CvdLargeLutPopupProbePlugin(std::sync::Arc<std::sync::Mutex<CvdLargeLutPopupProbe>>);
+
+    impl egui::plugin::Plugin for CvdLargeLutPopupProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_large_creative_lut_popup_probe"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let ctx = ui.ctx();
+            let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
+            crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
+            let mut probe = self.0.lock().unwrap();
+            probe.popup = layout
+                .obstacles
+                .into_iter()
+                .max_by(|a, b| a.area().total_cmp(&b.area()));
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ctx);
+            let layer =
+                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+            probe.label_rows = ctx.graphics(|graphics| {
+                graphics
+                    .get(layer)
+                    .map(|list| {
+                        list.all_entries()
+                            .filter_map(|shape| {
+                                if let egui::Shape::Text(text) = &shape.shape {
+                                    Some(text.galley.rows.len())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    #[test]
+    fn cvd_indicator_avoids_real_creative_lut_popup_larger_than_half_the_viewport() {
+        use egui_kittest::kittest::Queryable;
+        let creative_luts: Vec<_> = (0..60)
+            .map(|index| crate::creative_lut::CreativeLutEntry {
+                id: uuid::Uuid::from_u128(index + 1),
+                name: format!(
+                    "LUT {index:02} {}",
+                    "Long descriptive colour preset name ".repeat(8)
+                ),
+                path: std::path::PathBuf::from("fixture.cube"),
+                builtin: None,
+            })
+            .collect();
+        let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdLargeLutPopupProbe::default()));
+        let probe_for_ui = std::sync::Arc::clone(&probe);
+        let mut fonts_ready = false;
+        let mut selected = None;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(640.0, 480.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = &root_ui.ctx().clone();
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
+                        ctx.add_plugin(CvdLargeLutPopupProbePlugin(std::sync::Arc::clone(
+                            &probe_for_ui,
+                        )));
+                        ctx.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("miv_cvd_sim_state"),
+                                (true, crate::cvd_sim::CvdSimKind::Deutan, 50_u8),
+                            )
+                        });
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root_ui, |ui| {
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(20.0, 30.0),
+                                    egui::vec2(300.0, 30.0),
+                                ),
+                            ));
+                            // The actual product ComboBox owner, with no test layout publisher.
+                            draw_image_creative_lut_combo(
+                                &mut child,
+                                &mut selected,
+                                &creative_luts,
+                            );
+                        });
+                });
+            });
+        harness.run();
+        {
+            let probe = probe.lock().unwrap();
+            assert!(
+                probe.indicator.is_some(),
+                "the ordinary surface draws the label"
+            );
+            assert_eq!(probe.label_rows, vec![1]);
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Creative LUT")
+            .click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let probe = probe.lock().unwrap();
+        let popup = probe
+            .popup
+            .expect("the real ComboBox popup is painted and collected");
+        assert!(
+            popup.intersect(viewport).area() >= viewport.area() * 0.5,
+            "{popup:?} {viewport:?}"
+        );
+        let old = crate::cvd_sim::indicator_rect(
+            viewport,
+            &[],
+            crate::cvd_sim::indicator_label_size(
+                &harness.ctx,
+                &crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Deutan, 50),
+            ),
+        )
+        .unwrap();
+        assert!(
+            old.intersects(popup),
+            "the unprotected corner overlaps the actual large popup"
+        );
+        if let Some(indicator) = probe.indicator {
+            assert!(!indicator.intersects(popup));
+            assert_eq!(probe.label_rows, vec![1]);
+        } else {
+            assert!(
+                probe.label_rows.is_empty(),
+                "no label is painted when it cannot fit"
+            );
+        }
+    }
+
     #[test]
     fn image_creative_lut_popup_is_dark_and_shows_builtin_presets_in_light_app() {
         use egui_kittest::kittest::Queryable;
@@ -15890,11 +16038,12 @@ impl App {
         let mut effect_requests = LocalEffectPanelRequests::default();
         let mut bitmap_mask_op = None;
 
-        egui::Area::new(egui::Id::unique("local_adjust_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_panel"))
             .fixed_pos(panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.local_adjust_mask_input_blocked() {
                     ui.disable();
                 }
@@ -16077,8 +16226,9 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
-        egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
             .fixed_pos(tool_panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
@@ -16195,6 +16345,7 @@ impl App {
                             });
                     });
             });
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, cvd_panel.response.rect);
 
         self.draw_local_adjust_add_layer_dialog(ctx, image_dims, &mut add_layer_mask);
         self.draw_local_adjust_change_mask_dialog(
@@ -16847,6 +16998,7 @@ impl App {
             self.adjust_scope_selection_idx = Some(fs_idx);
         }
 
+        crate::cvd_sim::exclude_indicator_left_panel(ui.ctx(), panel_rect);
         let painter = ui.painter_at(panel_rect);
         painter.rect_filled(
             panel_rect,

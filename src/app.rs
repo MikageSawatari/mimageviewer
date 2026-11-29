@@ -106492,8 +106492,9 @@ impl App {
 }
 
 /// The indicator follows the actual egui pass, including deferred viewports.
-/// It reads only the global snapshot; it never participates in viewport routing.
-struct CvdSimIndicatorPlugin;
+/// It consumes global proofing state and this surface's current-pass geometry;
+/// it never participates in viewport routing.
+pub(crate) struct CvdSimIndicatorPlugin;
 
 impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
     fn debug_name(&self) -> &'static str {
@@ -106507,7 +106508,10 @@ impl egui::plugin::Plugin for CvdSimIndicatorPlugin {
             ))
         });
         if let Some((true, kind, severity)) = snapshot {
-            crate::cvd_sim::paint_indicator(ui.ctx(), kind, severity);
+            let mut layout = crate::cvd_sim::current_indicator_layout(ui.ctx());
+            crate::cvd_sim::collect_floating_indicator_obstacles(ui.ctx(), &mut layout);
+            crate::cvd_sim::publish_indicator_layout(ui.ctx(), layout);
+            let _ = crate::cvd_sim::paint_indicator(ui.ctx(), kind, severity);
         }
     }
 }
@@ -106978,7 +106982,16 @@ mod cvd_sim_tests {
             .unwrap();
         assert!(bounds.contains_rect(indicator));
         assert!(
-            indicator.width() < bounds.width() / 2.0 && indicator.height() < 80.0,
+            indicator.width() < bounds.width() / 2.0
+                && indicator.height()
+                    <= crate::cvd_sim::indicator_label_size(
+                        &ctx,
+                        &crate::cvd_sim::label(
+                            app.settings.cvd_sim_kind,
+                            app.settings.cvd_sim_severity_percent
+                        ),
+                    )
+                    .y + 0.5,
             "{indicator:?}"
         );
         let pos = indicator.center();

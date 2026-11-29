@@ -933,10 +933,11 @@ impl App {
         let mut close = false;
         let mut export_requested = false;
 
-        egui::Area::new(egui::Id::unique("sns_split_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("sns_split_panel"))
             .order(egui::Order::Foreground)
             .fixed_pos(panel_pos)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 if self.book_structural_op.is_some() {
                     ui.disable();
                 }
@@ -1043,6 +1044,7 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
         if close {
             self.reset_sns_split_mode();

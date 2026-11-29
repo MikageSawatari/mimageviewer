@@ -4500,6 +4500,7 @@ fn paint_similar_preview_navigator_surface(
     corner: FullscreenNavigatorCorner,
     show_close: bool,
 ) {
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), layout.panel_rect);
     painter.rect_filled(
         layout.panel_rect,
         5.0,
@@ -6540,6 +6541,10 @@ fn paint_still_seek_preview(
         return;
     };
     let bubble_rect = layout.bubble_rect;
+    crate::cvd_sim::add_indicator_obstacle(
+        painter.ctx(),
+        bubble_rect.expand2(egui::vec2(0.0, 8.0)),
+    );
     let background = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 244);
     painter.rect_filled(bubble_rect, 6.0, background);
     painter.rect_stroke(
@@ -6610,6 +6615,63 @@ fn paint_still_seek_preview(
 const WHEEL_SENSITIVITY: f32 = 30.0;
 // Native egui projects one Line wheel notch to 40 logical points (InputOptions).
 const WHEEL_ZOOM_POINTS_PER_NOTCH: f32 = 40.0;
+
+fn paint_fullscreen_page_number_pill(
+    painter: &egui::Painter,
+    full_rect: egui::Rect,
+    label: String,
+    bottom_avoid: f32,
+) -> Option<egui::Rect> {
+    let font = egui::FontId::monospace(13.0);
+    let text_color = FULLSCREEN_PAGE_NUMBER_TEXT_COLOR;
+    let galley = painter.layout_no_wrap(label, font, text_color);
+    let padding = egui::vec2(8.0, 4.0);
+    let size = galley.size() + padding * 2.0;
+    let min = egui::pos2(
+        (full_rect.right() - 12.0 - size.x).max(full_rect.left() + 8.0),
+        (full_rect.bottom() - 12.0 - bottom_avoid - size.y).max(full_rect.top() + 8.0),
+    );
+    let rect = egui::Rect::from_min_size(min, size).intersect(full_rect);
+    if rect.width() < 12.0 || rect.height() < 8.0 {
+        return None;
+    }
+
+    painter.rect_filled(
+        rect,
+        5.0,
+        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+    );
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + padding, galley, text_color);
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), rect);
+    Some(rect)
+}
+
+/// Pure corner composition: the real page pill and passive CVD label.
+#[doc(hidden)]
+pub fn draw_fullscreen_cvd_indicator_snapshot_fixture(ui: &mut egui::Ui) {
+    let ctx = &ui.ctx().clone();
+    let full_rect = ui.max_rect();
+    ui.painter()
+        .rect_filled(full_rect, 0.0, egui::Color32::from_rgb(18, 22, 30));
+    crate::cvd_sim::publish_indicator_layout(
+        ctx,
+        crate::cvd_sim::IndicatorLayout {
+            free: full_rect,
+            obstacles: Vec::new(),
+        },
+    );
+    let _ = paint_fullscreen_page_number_pill(ui.painter(), full_rect, "4 / 6".into(), 0.0);
+    let _ = crate::cvd_sim::paint_indicator(ctx, crate::cvd_sim::CvdSimKind::Deutan, 50);
+}
 
 pub(crate) fn metadata_panel_rect_with_seek_height(
     full_rect: egui::Rect,
@@ -7151,6 +7213,7 @@ fn draw_fs_overflow_panel_surface(
     panel_rect: egui::Rect,
     view: &FsOverflowPanelView,
 ) -> Option<FsOverflowPanelAction> {
+    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), panel_rect);
     ui.painter().rect_filled(
         panel_rect,
         8.0,
@@ -24985,6 +25048,13 @@ impl App {
         info: &crate::app::ParkedLiveMusicWindowInfo,
         close_requested: &mut bool,
     ) {
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let painter = ui.painter_at(full_rect);
         let bg = crate::ui_music_timeline::MUSIC_VIEW_BG;
         painter.rect_filled(full_rect, 0.0, bg);
@@ -25960,6 +26030,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(view.margin_color))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
                         activation_surface = full_rect;
                         if first_callback {
@@ -26344,6 +26415,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
                         if let Some(info) = parked_live_music_info.as_ref() {
                             self.draw_parked_live_music_window(
@@ -26853,6 +26925,13 @@ impl App {
         chrome: FsNavigationChromeContinuation,
     ) {
         let full_rect = ui.max_rect();
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let layout = self.fs_navigation_gap_layout(full_rect, chrome);
         if let Some(unit) = unit {
             self.draw_fs_display_unit_holdover(ui, ctx, layout.media_rect, unit);
@@ -27126,41 +27205,12 @@ impl App {
             return;
         };
 
-        let painter = ui.painter();
-        let font = egui::FontId::monospace(13.0);
-        let text_color = FULLSCREEN_PAGE_NUMBER_TEXT_COLOR;
-        let galley = painter.layout_no_wrap(label, font, text_color);
-        let padding = egui::vec2(8.0, 4.0);
-        let size = galley.size() + padding * 2.0;
         let bottom_avoid = if self.fs_seek_overlay_visible {
             seek_geometry.total_height + 8.0
         } else {
             0.0
         };
-        let min = egui::pos2(
-            (full_rect.right() - 12.0 - size.x).max(full_rect.left() + 8.0),
-            (full_rect.bottom() - 12.0 - bottom_avoid - size.y).max(full_rect.top() + 8.0),
-        );
-        let rect = egui::Rect::from_min_size(min, size).intersect(full_rect);
-        if rect.width() < 12.0 || rect.height() < 8.0 {
-            return;
-        }
-
-        painter.rect_filled(
-            rect,
-            5.0,
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-        );
-        painter.rect_stroke(
-            rect,
-            5.0,
-            egui::Stroke::new(
-                1.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 32),
-            ),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(rect.min + padding, galley, text_color);
+        let _ = paint_fullscreen_page_number_pill(ui.painter(), full_rect, label, bottom_avoid);
     }
 
     #[cfg(test)]
@@ -27426,6 +27476,7 @@ impl App {
         };
 
         self.fs_seek_overlay_visible = true;
+        crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
         let panel_painter = ui.painter().with_clip_rect(panel_rect);
         panel_painter.rect_filled(
             panel_rect,
@@ -28266,6 +28317,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         paint_fullscreen_loading_placeholder(
                             ui,
                             ui.max_rect(),
@@ -28392,6 +28444,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         self.draw_fs_navigation_gap_surface(
                             ui,
                             ctx,
@@ -28728,7 +28781,15 @@ impl App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(canvas_color))
                 .show(vp_ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                     let full_rect = ui.max_rect();
+                    crate::cvd_sim::publish_indicator_layout(
+                        vp_ctx,
+                        crate::cvd_sim::IndicatorLayout {
+                            free: full_rect,
+                            obstacles: Vec::new(),
+                        },
+                    );
                     let layout = self.fs_navigation_gap_layout(full_rect, navigation_chrome);
                     if let Some(view) = overview_view.as_ref() {
                         self.draw_page_overview_readonly(ui, view);
@@ -28877,6 +28938,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(canvas_color))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 self.draw_fs_navigation_gap_surface(ui, ctx, holdover.as_ref(), navigation_chrome);
             });
         self.show_sidecar_restore_dialog(ctx);
@@ -28968,6 +29030,7 @@ impl App {
                 self.settings.fullscreen_image_margin_color,
             )))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 if let Some(unit) = holdover.as_ref() {
                     let image_rect = ui.max_rect();
                     self.draw_fs_display_unit_holdover(ui, ctx, image_rect, unit);
@@ -29705,8 +29768,15 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(root_ui, |ui| {
+                        // CentralPanel inherits its host layer. egui's viewport fallback
+                        // is a Middle-order Window, but this owner is the fixed canvas.
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         if self.viewer_mutation_modal_active() { ui.disable(); }
                         let full_rect = ui.max_rect();
+                        crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                            free: full_rect,
+                            obstacles: Vec::new(),
+                        });
                         // Physical stream lifetime belongs to this viewer pass, before keys
                         // can replace its surface. Keep the terminal frame's suppression
                         // decision even after the persistent owner has returned to Idle.
@@ -34608,7 +34678,9 @@ impl App {
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::BLACK))
-                .show(ctx_ui, |_ui| {});
+                .show(ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
+                });
             self.show_sidecar_restore_dialog(ctx);
         });
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()
@@ -42080,6 +42152,7 @@ impl App {
         };
         let interaction = self.fullscreen_navigator_interaction.panorama();
 
+        crate::cvd_sim::add_indicator_obstacle(ctx, layout.panel_rect);
         let painter = ui.painter();
         painter.rect_filled(
             layout.panel_rect,
@@ -42400,6 +42473,7 @@ impl App {
             ctx.request_repaint();
         }
 
+        crate::cvd_sim::add_indicator_obstacle(ctx, layout.panel_rect);
         let painter = ui.painter();
         painter.rect_filled(
             layout.panel_rect,
@@ -53880,6 +53954,7 @@ impl App {
             image_rect.bottom() - 10.0 - pill_size.y * 0.5,
         );
         let pill_rect = egui::Rect::from_center_size(pill_center, pill_size);
+        crate::cvd_sim::add_indicator_obstacle(ctx, pill_rect.expand(0.5));
         ui.painter().rect_filled(
             pill_rect,
             egui::CornerRadius::same(6),
@@ -54043,6 +54118,7 @@ impl App {
         );
 
         // 半透明背景
+        crate::cvd_sim::add_indicator_obstacle(ctx, banner_rect.expand(6.0));
         ui.painter().rect_filled(
             banner_rect.expand(6.0),
             egui::CornerRadius::same(8),
@@ -54459,6 +54535,7 @@ impl App {
             ),
             panel_size,
         );
+        crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
         ui.painter().rect_filled(
             panel_rect,
             4.0,
@@ -58931,7 +59008,7 @@ impl App {
             self.fs_loading_label_top,
             ctx.content_rect().bottom(),
         );
-        egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
+        let status_area = egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, bottom_offset))
             .show(&ctx, |ui| {
@@ -58956,6 +59033,8 @@ impl App {
                         }
                     });
             });
+
+        crate::cvd_sim::add_indicator_obstacle(&ctx, status_area.response.rect);
 
         // フェードアウト中のみ毎フレーム再描画。処理中の進捗更新は
         // poll_final_ai 側が完了時に repaint を要求するのでここでの busy-loop repaint は不要。
@@ -63860,6 +63939,13 @@ impl App {
         music_ctrl_wheel_key_gate_reached: bool,
         overflow_input: MusicOverflowFrameInput,
     ) -> MusicViewFrameUiState {
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let mut backing_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(MUSIC_VIEW_BACKING_UI_SALT)
@@ -65223,6 +65309,7 @@ mod music_full_width_hud_tests {
 #[cfg(test)]
 mod tests {
     include!("ui_fullscreen/spread_step_tests.rs");
+    include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");
 
     #[test]

@@ -26,6 +26,7 @@ README、Cargo.toml.orig、同梱Cargo.lockと、元のclipboard等の他ソー�
 | trace・文字秘匿 | (b) 保持 | `ime_key_trace.rs`の既定無効・共通時計・worker I/O・append範囲観測を維持。構造体PreeditとDeleteSurroundingへ適応。新版の印字キーIntlBackslashも他の文字キーと同じく秘匿。通常ログのlogical key全文とinvalid rangeのpreedit全文も出さず、入力文字と範囲を秘匿する |
 | 配送・State・網羅回帰 | (b) 保持 | `keyboard_input_tests.rs`へ既存17件を全移植。6入力×IME許可2通りの長さ1〜6全3,257,436列を省略しない |
 | egui-ime依存・clipboard共有 | (b) 保持 | 通常path依存は準備用`../egui-ime`。Key/Text/clipboardより前にProcess判定。共有winit条件でCtrl+Shiftを保持し、専用キー・Insert/Delete・論理優先/物理fallback・CRLF・空Paste・early returnも保持 |
+| §1.931 Alt付きclipboard文字 | (b・修正) | 共有egui-ime条件でAlt/AltGr付きX/C/Vをclipboard命令にせずKeyとして配送する。Ctrl+V / Ctrl+Shift+V、専用キーとInsert/Deleteは維持し、delivery回帰を追加（実装担当の内部確認、実行は設計担当） |
 | 新modifierとclipboard API | (a) 本家を土台 | Stateのmodifier owner・イベント順・runtime OS判定を維持。0.37のclipboard_shortcuts設定とimage paste fallbackも維持し追加回帰で確認。modifier変換をprivate helperへ挙動不変で抽出 |
 | 旧has_sent_ime_enabled・合成通知 | (c) 不要 | 新TextEditと正規化はPreedit/Commitを直接処理する。旧enable latchやCommit後の合成Disabledを戻さず、実OS通知だけを互換配送する。新Preeditのactive_range_chars・Noneを維持 |
 | 旧300ms補正 | (c) 撤去済み | 時間窓・pending boolを復活させない |

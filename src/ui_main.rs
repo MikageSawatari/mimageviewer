@@ -20791,6 +20791,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 });
             });
         ui.spacing_mut().scroll = previous_scroll_style;
+        // The solid vertical/horizontal lanes are outside these inner rectangles.
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: body_inner_rect.intersect(horizontal_output.inner_rect),
+                obstacles: Vec::new(),
+            },
+        );
         self.record_main_drop_grid_geometry(
             ui,
             body_inner_rect.intersect(horizontal_output.inner_rect),
@@ -20955,6 +20963,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         ctx.show_viewport_immediate(viewport_id, builder, move |vp_ctx_ui, _class| {
             let vp_ctx = &vp_ctx_ui.ctx().clone();
+            // This small mouse-pass-through preview is entirely image content.
+            crate::cvd_sim::publish_indicator_layout(
+                vp_ctx,
+                crate::cvd_sim::IndicatorLayout {
+                    free: egui::Rect::NOTHING,
+                    obstacles: Vec::new(),
+                },
+            );
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -22564,6 +22580,13 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         let nav = egui::CentralPanel::default()
             .show(root_ui, |ui| -> Option<AddressBarNav> {
+                // Bottom status/selection bars have already reserved their space.
+                // Publish even on an empty-list return; scroll paths refine this
+                // with the actual body rectangle and scrollbar lane below.
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: ui.max_rect(),
+                    obstacles: Vec::new(),
+                });
                 if self.detached_viewer_editing_blocks_grid_input() {
                     // Preserve the disabled list's extent for native drop hit-testing,
                     // including empty and filtered-empty early returns below.
@@ -23641,6 +23664,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 // 全体を背景として扱う。content Ui の `ui_contains_pointer()` だと、
                 // サムネイル総高さが viewport より低いときに最後の行より下の余白を
                 // 拾えないため、`scroll_output.inner_rect` を使う。
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
+                    obstacles: Vec::new(),
+                });
                 nav = nav.or_else(|| self.handle_grid_background_primary_click(
                     ctx, grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
                     primary_click_hit_cell, primary_press_hit_cell, suppress_primary_pointer,
@@ -39917,6 +39944,115 @@ mod pinned_search_review_tests {
                 "{kind:?}"
             );
             assert!(!app.borrow().settings.toolbar_section_drag_enabled);
+        }
+    }
+}
+
+#[cfg(test)]
+mod cvd_grid_indicator_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct IndicatorProbe {
+        layout: Option<crate::cvd_sim::IndicatorLayout>,
+        indicator: Option<egui::Rect>,
+    }
+
+    struct IndicatorProbePlugin(Arc<std::sync::Mutex<IndicatorProbe>>);
+
+    impl egui::plugin::Plugin for IndicatorProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_main_grid_probe"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let mut probe = self.0.lock().unwrap();
+            probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+        }
+    }
+
+    #[test]
+    fn cvd_actual_render_grid_keeps_indicator_visible_over_background_panels() {
+        for mode in [GridViewMode::Thumbnail, GridViewMode::Details] {
+            for item_count in [0, 80] {
+                for pixels_per_point in [1.0, 1.5] {
+                    let mut app = crate::app::setup_app_for_test();
+                    app.items = (0..item_count)
+                        .map(|idx| GridItem::Folder(app.tmp.path().join(format!("folder-{idx}"))))
+                        .collect();
+                    app.visible_indices = (0..item_count).collect();
+                    app.thumbnails = vec![ThumbnailState::Failed; item_count];
+                    app.image_metas = vec![None; item_count];
+                    app.items_are_drive_list = false;
+                    app.settings.grid_view_mode = mode;
+                    app.settings.grid_cols = 4;
+                    app.settings.details_column_order = vec![DetailsColumnId::Name];
+                    app.settings.details_selection_bar_mode = DetailsSelectionBarMode::Hidden;
+                    app.grid_scroll.set_reveal_requested(false);
+                    app.cvd_sim.enabled = true;
+                    app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Deutan;
+                    app.settings.cvd_sim_severity_percent = 50;
+
+                    let ctx = egui::Context::default();
+                    ctx.set_pixels_per_point(pixels_per_point);
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    app.sync_cvd_sim_display(&ctx);
+                    let probe = Arc::new(std::sync::Mutex::new(IndicatorProbe::default()));
+                    ctx.add_plugin(IndicatorProbePlugin(Arc::clone(&probe)));
+                    let mut indicator_rows = Vec::new();
+                    for _ in 0..3 {
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(640.0, 480.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |root_ui| {
+                                // render_grid creates the actual CentralPanel. It inherits
+                                // this Background layer and needs no surface exemption.
+                                assert_eq!(root_ui.layer_id().order, egui::Order::Background);
+                                let _ = app.render_grid(root_ui);
+                            },
+                        );
+                        indicator_rows.clear();
+                        let indicator = probe.lock().unwrap().indicator;
+                        for shape in &output.shapes {
+                            if let egui::Shape::Text(text) = &shape.shape {
+                                if text.galley.job.text.starts_with("色覚") {
+                                    let rect =
+                                        egui::Rect::from_min_size(text.pos, text.galley.size());
+                                    assert!(
+                                        indicator
+                                            .is_some_and(|indicator| indicator.contains_rect(rect))
+                                    );
+                                    indicator_rows.push(text.galley.rows.len());
+                                }
+                            }
+                        }
+                        output.drop_without_applying_deltas();
+                    }
+                    let probe = probe.lock().unwrap();
+                    let layout = probe.layout.as_ref().unwrap();
+                    let indicator = probe.indicator.unwrap_or_else(|| {
+                        panic!("grid indicator must remain visible: mode={mode:?}, count={item_count}, ppp={pixels_per_point}, layout={layout:?}")
+                    });
+                    assert!(layout.free.contains_rect(indicator));
+                    assert!(
+                        layout
+                            .obstacles
+                            .iter()
+                            .all(|rect| !rect.intersects(indicator))
+                    );
+                    assert_eq!(
+                        indicator_rows,
+                        vec![1],
+                        "actual indicator is painted on one row"
+                    );
+                }
+            }
         }
     }
 }
