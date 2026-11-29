@@ -833,6 +833,8 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
 #### 白黒漫画モデルの公開（初回・モデル更新時）
 
 `mangajanai-model-v1` は本体と独立したGitHub Release。prereleaseとし、**latestにしない**。
+
+- **公開済み (2026-11-29、利用者の了承を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/mangajanai-model-v1 (18 資産。公開後に空の場所へ取り直し、`--verify-assets` と全ファイルの sha256 の一致を確認。latest は v5.9.0 のまま)。
 版ごとの作業ではない。一度公開したモデルを残し、本体リリースごとに作り直さない。
 公開は利用者の了承を得て公開担当が行う。この手順で製品バイナリは起動しない。
 
