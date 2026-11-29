@@ -38380,6 +38380,62 @@ impl App {
             .set_history_navigation_transition(next);
     }
 
+    /// Existing staged owner that a new main page open can replace. A list-only
+    /// navigation still owns the ordinary LocationNavigation input gate.
+    fn main_fullscreen_reading_preparation(&self) -> Option<MainListRequestOwner> {
+        if !self.main_folder_history_available() {
+            return None;
+        }
+        if self.top_level_grid_view.open_path_classification().is_some_and(|request| {
+            matches!(request.continuation.as_deref(),
+                Some(ClassifiedOpenContinuation::Physical {
+                    dfs_continuation: Some(PhysicalHistoryDfsContinuation { fullscreen: true, .. }), ..
+                } | ClassifiedOpenContinuation::Physical {
+                    intent: PhysicalHistoryIntent::RequiredFullscreen { .. }, ..
+                }))
+                || matches!(request.continuation.as_deref(),
+                    Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
+        }) {
+            return Some(MainListRequestOwner::Classification);
+        }
+        if matches!(
+            self.top_level_grid_view.history_navigation_transition(),
+            Some(HistoryNavigationTransition::Physical(
+                PhysicalHistoryTransition {
+                    dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                        fullscreen: true,
+                        ..
+                    }),
+                    ..
+                } | PhysicalHistoryTransition {
+                    intent: PhysicalHistoryIntent::RequiredFullscreen { .. },
+                    ..
+                }
+            ))
+        ) {
+            return Some(MainListRequestOwner::Physical);
+        }
+        None
+    }
+
+    /// A newer accepted reader action supersedes staged main reading, including the
+    /// ordinary inner-book DFS and fixed archive routes. List-only preparations survive.
+    fn supersede_main_fullscreen_reading_preparation(&mut self) {
+        let Some(owner) = self.main_fullscreen_reading_preparation() else {
+            return;
+        };
+        self.finish_fs_navigation_sequence(FsNavigationSequenceFinish::Superseded);
+        match owner {
+            MainListRequestOwner::Classification => {
+                if let Some(request) = self.top_level_grid_view.take_open_path_classification() {
+                    self.finish_rejected_open_path_classification(&request);
+                }
+            }
+            MainListRequestOwner::Physical => self.replace_history_navigation_transition(None),
+            _ => unreachable!("only staged reading owners are returned"),
+        }
+    }
+
     /// An accepted staged request inherits the location before any unfinished direct book open.
     /// Retire an unfinished direct owner before admitting a staged request from its visible source.
     fn retire_direct_document_open_for_history_admission(&mut self) {
@@ -40077,7 +40133,7 @@ impl App {
             }
             _ => OpenRequestOwner::Navigation,
         };
-        // A pinned ZipImage authorizes its own container load, without admitting the
+        // A pinned archive/document page authorizes its own container load, without admitting the
         // container (or its other pages) as a new member of the fixed list.
         let snapshot_leaf_container = matches!(&request.navigation.source_proof,
             MainListSourceProof::Snapshot(proof)
@@ -47817,7 +47873,10 @@ impl App {
                             viewer_adoption: ViewerOpenAdoption::ContextContinuation,
                             history_trigger: continuation.history_trigger,
                             resume_slideshow: continuation.resume_slideshow,
-                            target: DeferredFsTarget::Preferred(target),
+                            // A pinned page is an exact destination. Required materializes
+                            // its archive level and reports a missing/hidden page without
+                            // falling back to an unrelated first page.
+                            target: DeferredFsTarget::Required(target),
                             resume_to_last_page: false.into(),
                             from_explicit_open: false,
                             preserve_after_password_prompt: false,
@@ -76053,10 +76112,17 @@ impl App {
             crate::logger::log("remote_ipc: rejected fullscreen open outside Local phase");
             return ActionAdmission::Rejected;
         }
-        if self.grid_item_input_block().is_some_and(|block| {
-            block != crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing
-        }) {
-            return ActionAdmission::Rejected;
+        if let Some(block) = self.grid_item_input_block() {
+            match block {
+                crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing => {}
+                crate::filename_stack_ui::GridItemInputBlock::LocationNavigation
+                    if self.main_fullscreen_reading_preparation().is_some()
+                        && self
+                            .rating_view_pending
+                            .as_ref()
+                            .is_none_or(|pending| pending.navigation.is_none()) => {}
+                _ => return ActionAdmission::Rejected,
+            }
         }
         if self.fullscreen_idx.is_some_and(|current| current != idx) {
             self.end_page_edit_tools_for_viewer_item_change("fullscreen_open");
@@ -76081,6 +76147,9 @@ impl App {
             landing,
         );
         if route.handled {
+            if route.admission == ActionAdmission::Accepted && self.fullscreen_idx != Some(idx) {
+                self.supersede_main_fullscreen_reading_preparation();
+            }
             return route.admission;
         }
         let route = self.defer_sidecar_restore_fullscreen_with_admission(
@@ -76094,6 +76163,9 @@ impl App {
             landing,
         );
         if route.handled {
+            if route.admission == ActionAdmission::Accepted && self.fullscreen_idx != Some(idx) {
+                self.supersede_main_fullscreen_reading_preparation();
+            }
             return route.admission;
         }
         let Some(item) = self.items.get(idx) else {
@@ -76162,6 +76234,7 @@ impl App {
         // same-item internal refreshes and invalid indices must leave that request untouched.
         if self.fullscreen_idx != Some(idx) && self.items.get(idx).is_some() {
             self.supersede_required_fullscreen_folder_open();
+            self.supersede_main_fullscreen_reading_preparation();
         }
         self.cancel_superseded_fs_navigation_display_target(idx);
 

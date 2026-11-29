@@ -105,9 +105,20 @@ impl SnapshotEntryOpenContinuation {
 
 impl SnapshotArchiveSourceProof {
     pub(super) fn allows_leaf_container_open(&self, app: &App, path: &Path) -> bool {
+        let container = match &self.target {
+            crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. } => Some(zip_path),
+            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. }
+                if pdf_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("epub")) =>
+            {
+                Some(pdf_path)
+            }
+            _ => None,
+        };
         self.is_current(app)
-            && matches!(&self.target, crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. }
-                if crate::path_key::eq_keep_drive(zip_path, path))
+            && container.is_some_and(|container| crate::path_key::eq_keep_drive(container, path))
     }
 
     pub(super) fn is_current(&self, app: &App) -> bool {
@@ -1592,6 +1603,7 @@ impl App {
         };
         // Unfixing explicitly chooses the retained/current list, before any restore branch.
         if self.main_folder_history_available() {
+            self.supersede_main_fullscreen_reading_preparation();
             self.cancel_unresolved_open_for_navigation(true);
         }
         // filter suppress も解除 (= snapshot 内 folder enter で発動していた可能性がある)
@@ -2466,6 +2478,16 @@ impl App {
                         self.slideshow_playing = true;
                     }
                     return SnapshotEntryOpen::OpenedHere;
+                }
+                if self.snapshot_book_uses_history(&pdf_path) {
+                    return SnapshotEntryOpen::handoff(self.start_snapshot_book_reading(
+                        entry_idx,
+                        pdf_path,
+                        Some(entry_target),
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
+                    ));
                 }
                 self.accept_snapshot_navigation(ctx, true);
                 return self.snapshot_load_and_open(

@@ -119,6 +119,324 @@ fn assert_preflighting(app: &mut App) {
     assert!(app.fs_nav_after_pdf_enumerate.is_none());
 }
 
+enum HeldBookReply {
+    Classification {
+        sender: mpsc::Sender<std::io::Result<ClassifiedOpenPath>>,
+        cancel: Arc<AtomicBool>,
+    },
+    Preflight {
+        sender:
+            mpsc::Sender<Result<collection_navigation::PhysicalHistoryPreflightPayload, String>>,
+        payload: collection_navigation::PhysicalHistoryPreflightPayload,
+    },
+}
+
+impl HeldBookReply {
+    fn complete_after_retirement(self) {
+        match self {
+            Self::Classification { sender, cancel } => {
+                assert!(cancel.load(Ordering::Acquire));
+                assert!(
+                    sender
+                        .send(Ok(ClassifiedOpenPath {
+                            kind: OpenPathKind::File,
+                            folder_scan: None,
+                            rar_volume_proof: None,
+                        }))
+                        .is_err(),
+                    "retired classification must not receive a late success"
+                );
+            }
+            Self::Preflight { sender, payload } => {
+                assert!(
+                    sender.send(Ok(payload)).is_err(),
+                    "retired preflight must not receive a late success"
+                );
+            }
+        }
+    }
+}
+
+fn hold_book_reply(app: &mut App, book: &Path, preflight: bool) -> HeldBookReply {
+    if preflight {
+        assert_preflighting(app);
+        let Some(HistoryNavigationTransition::Physical(request)) =
+            app.top_level_grid_view.history_navigation_transition_mut()
+        else {
+            panic!("reading preflight must exist");
+        };
+        assert_eq!(request.path, book);
+        let PhysicalHistoryPhase::Preflighting { preflight, .. } = &mut request.phase else {
+            panic!("reading must await preflight");
+        };
+        let (controlled, sender) =
+            collection_navigation::PhysicalHistoryPreflight::controlled_for_test();
+        *preflight = controlled;
+        HeldBookReply::Preflight {
+            sender,
+            payload: collection_navigation::PhysicalHistoryPreflightPayload::Zip(
+                crate::zip_loader::PreparedZipEnumeration::prepare(
+                    book.to_owned(),
+                    crate::zip_loader::enumerate_image_entries_detailed(book).unwrap(),
+                    app.settings.file_type_visibility.clone(),
+                ),
+            ),
+        }
+    } else {
+        let request = app
+            .top_level_grid_view
+            .open_path_classification_mut()
+            .expect("reading classification must exist");
+        let (sender, receiver) = mpsc::channel();
+        request.rx = receiver;
+        HeldBookReply::Classification {
+            sender,
+            cancel: Arc::clone(&request.cancel),
+        }
+    }
+}
+
+#[test]
+fn section1940_explicit_image_open_supersedes_classification_and_preflight() {
+    for preflight in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, book, folder) = fixture(&app);
+        pin_pair(
+            &mut app,
+            GridItem::Folder(folder.clone()),
+            GridItem::ZipFile(book.clone()),
+            false,
+        );
+        navigate(&mut app, false);
+        let reply = hold_book_reply(&mut app, &book, preflight);
+        assert_eq!(
+            app.handle_fullscreen_close_request(),
+            FullscreenCloseRequestOutcome::ClosedNow
+        );
+        let chosen = folder.join("a2.png");
+        let idx = app
+            .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(chosen.clone()))
+            .unwrap();
+        assert_eq!(
+            app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
+            ActionAdmission::Accepted
+        );
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        reply.complete_after_retirement();
+        drain_all(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        assert!(
+            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+            Some(GridItem::Image(path)) if path == &chosen),
+            "preflight={preflight}: {}",
+            state(&app)
+        );
+    }
+}
+
+#[test]
+fn section1940_invalid_open_and_same_page_refresh_keep_staged_reading() {
+    for preflight in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, book, folder) = fixture(&app);
+        pin_pair(
+            &mut app,
+            GridItem::Folder(folder),
+            GridItem::ZipFile(book.clone()),
+            false,
+        );
+        navigate(&mut app, false);
+        let reply = hold_book_reply(&mut app, &book, preflight);
+        assert_eq!(
+            app.open_fullscreen_with_admission(usize::MAX, HistoryTrigger::UserChosen),
+            ActionAdmission::Rejected
+        );
+        let idx = app.fullscreen_idx.unwrap();
+        assert_eq!(
+            app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
+            ActionAdmission::Accepted
+        );
+        assert!(app.main_fullscreen_reading_preparation().is_some());
+        app.deactivate_snapshot();
+        reply.complete_after_retirement();
+    }
+}
+
+#[test]
+fn section1940_explicit_image_open_keeps_list_only_navigation_blocked() {
+    let mut app = setup_app_for_test();
+    let (_, book, folder) = fixture(&app);
+    pin_pair(
+        &mut app,
+        GridItem::Folder(folder.clone()),
+        GridItem::ZipFile(book.clone()),
+        false,
+    );
+    app.close_fullscreen();
+    assert!(app.snapshot_navigate_grid(false));
+    app.settle_open_path_classification_for_test();
+    let Some(HistoryNavigationTransition::Physical(request)) =
+        app.top_level_grid_view.history_navigation_transition()
+    else {
+        panic!("grid navigation must stage its list");
+    };
+    assert!(request.dfs_continuation.is_none());
+    let request_id = request.request_id;
+    let idx = app
+        .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(folder.join("a2.png")))
+        .unwrap();
+    assert_eq!(
+        app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
+        ActionAdmission::Rejected
+    );
+    assert!(
+        matches!(app.top_level_grid_view.history_navigation_transition(),
+        Some(HistoryNavigationTransition::Physical(request)) if request.request_id == request_id)
+    );
+    drain_all(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&book));
+    assert!(app.fullscreen_idx.is_none());
+}
+
+#[test]
+fn section1940_pinned_archive_leaf_materializes_its_level_without_first_page_fallback() {
+    for missing in [false, true] {
+        for slideshow in [false, true] {
+            let mut app = setup_app_for_test();
+            let (_, book, folder) = fixture(&app);
+            write_zip(&book, &["root.png", "sub/target.png"]);
+            let target = if missing {
+                "sub/missing.png"
+            } else {
+                "sub/target.png"
+            };
+            pin_pair(
+                &mut app,
+                GridItem::Folder(folder),
+                GridItem::ZipImage {
+                    zip_path: book.clone(),
+                    entry_name: target.into(),
+                },
+                true,
+            );
+            app.slideshow_playing = slideshow;
+            if slideshow {
+                assert!(app.snapshot_advance_for_slideshow(&egui::Context::default(), true));
+            } else {
+                navigate(&mut app, true);
+            }
+            drain_all(&mut app);
+            assert_eq!(app.current_folder.as_ref(), Some(&book));
+            if missing {
+                assert!(
+                    app.fullscreen_idx.is_none(),
+                    "missing target must not open root.png"
+                );
+                assert!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .any(|(message, _)| message.contains("見つかりません"))
+                );
+            } else {
+                assert_zip_page(&app, &book, target);
+                assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["sub".to_owned()]);
+                assert_eq!(app.slideshow_playing, slideshow);
+            }
+            assert!(!app.snapshot_scope_allows_open(&book, &OpenRequestOwner::Navigation));
+        }
+    }
+}
+
+#[test]
+fn section1940_pinned_epub_page_keeps_exact_page_and_container_scope() {
+    for page_num in [1, 99] {
+        for slideshow in [false, true] {
+            let mut app = setup_app_for_test();
+            let (_, _, folder) = fixture(&app);
+            let epub = app.tmp.path().join("pages.epub");
+            let (_pin, _backend, _stamp) = real_cached_epub_history_fixture(&epub, app.tmp.path());
+            pin_pair(
+                &mut app,
+                GridItem::Folder(folder),
+                GridItem::PdfPage {
+                    pdf_path: epub.clone(),
+                    page_num,
+                    content_type: None,
+                },
+                true,
+            );
+            assert!(!app.snapshot_scope_allows_open(&epub, &OpenRequestOwner::Navigation));
+            app.slideshow_playing = slideshow;
+            if slideshow {
+                assert!(app.snapshot_advance_for_slideshow(&egui::Context::default(), true));
+            } else {
+                navigate(&mut app, true);
+            }
+            assert_preflighting(&mut app);
+            drain_all(&mut app);
+            assert_eq!(app.current_folder.as_ref(), Some(&epub));
+            if page_num == 99 {
+                assert!(
+                    app.fullscreen_idx.is_none(),
+                    "missing page must not open page 0"
+                );
+                assert!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .any(|(message, _)| message.contains("見つかりません"))
+                );
+            } else {
+                assert!(
+                    matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+                    Some(GridItem::PdfPage { pdf_path, page_num: 1, .. }) if pdf_path == &epub),
+                    "{}",
+                    state(&app)
+                );
+                assert_eq!(app.slideshow_playing, slideshow);
+            }
+            assert!(!app.snapshot_scope_allows_open(&epub, &OpenRequestOwner::Navigation));
+        }
+    }
+}
+
+#[test]
+fn section1940_pinned_plain_pdf_page_keeps_existing_enumerate_route() {
+    let mut app = setup_app_for_test();
+    let (_, _, folder) = fixture(&app);
+    let pdf = app.tmp.path().join("pages.pdf");
+    write_two_page_history_pdf(&pdf);
+    let _backend = crate::pdf_loader::RemotePdfTestBackend::for_path(&pdf);
+    pin_pair(
+        &mut app,
+        GridItem::Folder(folder),
+        GridItem::PdfPage {
+            pdf_path: pdf.clone(),
+            page_num: 1,
+            content_type: None,
+        },
+        true,
+    );
+    navigate(&mut app, true);
+    assert!(app.top_level_grid_view.open_path_classification().is_none());
+    assert!(
+        app.top_level_grid_view
+            .history_navigation_transition()
+            .is_none()
+    );
+    drain_all(&mut app);
+    assert!(
+        matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+        Some(GridItem::PdfPage { pdf_path, page_num: 1, .. }) if pdf_path == &pdf),
+        "{}",
+        state(&app)
+    );
+}
+
 fn assert_handoff_keeps_unbound_sequence(app: &App, generation: u64) {
     assert_eq!(app.fs_nav_locked_gen, Some(generation));
     assert!(
@@ -372,10 +690,8 @@ fn section1940_esc_during_rar_cache_preflight_keeps_existing_reopen() {
     assert_zip_page(&app, &backing, "page.png");
 }
 
-#[test]
-fn section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen() {
-    let mut app = setup_app_for_test();
-    let (_, _, source) = fixture(&app);
+fn start_ordinary_inner_book_preflight(app: &mut AppTestEnvForTest) -> (PathBuf, PathBuf) {
+    let (_, _, source) = fixture(app);
     let books = app.tmp.path().join("books-only");
     std::fs::create_dir(&books).unwrap();
     let inner = books.join("inner.zip");
@@ -423,12 +739,60 @@ fn section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen() 
     }
     assert_eq!(app.current_folder.as_ref(), Some(&books));
     assert!(app.fs_nav_is_locked());
+    (books, inner)
+}
+
+#[test]
+fn section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen() {
+    let mut app = setup_app_for_test();
+    let (_, inner) = start_ordinary_inner_book_preflight(&mut app);
     app.handle_fullscreen_close_request();
     assert!(!app.fs_nav_is_locked());
     assert!(app.fs_holdover_tex.is_none());
     assert_preflighting(&mut app);
     drain_all(&mut app);
     assert_zip_page(&app, &inner, "page.png");
+}
+
+#[test]
+fn section1940_explicit_image_open_supersedes_ordinary_inner_book_preflight() {
+    let mut app = setup_app_for_test();
+    let (books, inner) = start_ordinary_inner_book_preflight(&mut app);
+    let reply = hold_book_reply(&mut app, &inner, true);
+    app.handle_fullscreen_close_request();
+    // Model a later image row published in the same source list. A copied-destination
+    // navigation intentionally survives source-row generation changes until superseded.
+    let chosen = books.join("later.png");
+    image::RgbImage::new(2, 3).save(&chosen).unwrap();
+    app.install_new_items(
+        vec![GridItem::ZipFile(inner), GridItem::Image(chosen.clone())],
+        vec![None; 2],
+    );
+    app.visible_indices = vec![0, 1];
+    let Some(HistoryNavigationTransition::Physical(request)) =
+        app.top_level_grid_view.history_navigation_transition()
+    else {
+        panic!("ordinary inner-book request must still be owned");
+    };
+    assert!(app.physical_history_source_is_current(request));
+    assert_eq!(
+        app.open_fullscreen_with_admission(1, HistoryTrigger::UserChosen),
+        ActionAdmission::Accepted
+    );
+    assert!(
+        app.top_level_grid_view
+            .history_navigation_transition()
+            .is_none()
+    );
+    reply.complete_after_retirement();
+    drain_all(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&books));
+    assert!(
+        matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+        Some(GridItem::Image(path)) if path == &chosen),
+        "{}",
+        state(&app)
+    );
 }
 
 #[test]
@@ -597,14 +961,28 @@ fn section1940_unfix_during_classification_or_preflight_retires_reopen() {
         pin_pair(
             &mut app,
             GridItem::Folder(folder.clone()),
-            GridItem::ZipFile(book),
+            GridItem::ZipFile(book.clone()),
             false,
         );
         navigate(&mut app, false);
-        if preflight {
-            assert_preflighting(&mut app);
-        }
+        let reply = hold_book_reply(&mut app, &book, preflight);
         app.deactivate_snapshot();
+        assert!(
+            app.top_level_grid_view.open_path_classification().is_none(),
+            "preflight={preflight}"
+        );
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none(),
+            "preflight={preflight}"
+        );
+        assert!(
+            !app.fs_nav_is_locked(),
+            "unfix must retire the request immediately: preflight={preflight}"
+        );
+        assert!(app.fs_holdover_tex.is_none(), "preflight={preflight}");
+        reply.complete_after_retirement();
         drain_all(&mut app);
         assert_eq!(
             app.current_folder.as_ref(),
