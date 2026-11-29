@@ -3753,6 +3753,15 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<T>()
     }
     println!(
+        "MangaJaNai storage setup={} addon={}; payload MangaSetup={} MangaJaNaiAddon={}",
+        storage(|app| &app.mangajanai_setup),
+        storage(|app| &app.mangajanai_addon),
+        size_of::<crate::ui_dialogs::mangajanai_addon::MangaSetup>(),
+        size_of::<crate::mangajanai_addon::MangaJaNaiAddon>(),
+    );
+    assert_eq!(storage(|app| &app.mangajanai_setup), size_of::<usize>());
+    assert_eq!(storage(|app| &app.mangajanai_addon), size_of::<usize>());
+    println!(
         "sizes App={} FolderNavHistoryTarget={} OpenRequestOwner={} DirectPdfAdoption={} EpubOpenRestore={} PdfPasswordRequestOwner={} PdfPasswordRequest={} PdfEnumeratePending={} GpuLanczosCache={}",
         size_of::<App>(),
         size_of::<FolderNavHistoryTarget>(),
