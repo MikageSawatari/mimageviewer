@@ -104,6 +104,16 @@ impl SnapshotEntryOpenContinuation {
 }
 
 impl SnapshotArchiveSourceProof {
+    pub(super) fn allows_leaf_container_open(&self, app: &App, path: &Path) -> bool {
+        let container = match &self.target {
+            crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. } => Some(zip_path),
+            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. } => Some(pdf_path),
+            _ => None,
+        };
+        self.is_current(app)
+            && container.is_some_and(|container| crate::path_key::eq_keep_drive(container, path))
+    }
+
     pub(super) fn is_current(&self, app: &App) -> bool {
         app.snapshot.as_ref().is_some_and(|snapshot| {
             app.is_snapshot_active()
@@ -123,6 +133,13 @@ impl SnapshotArchiveCacheOpen {
     pub(super) fn source_proof(&self) -> SnapshotArchiveSourceProof {
         self.source.clone()
     }
+
+    pub(super) fn opens_entry(&self) -> bool {
+        matches!(
+            self.destination,
+            SnapshotArchiveCacheDestination::Entry { .. }
+        )
+    }
 }
 
 enum SnapshotArchiveCacheDestination {
@@ -133,7 +150,40 @@ enum SnapshotArchiveCacheDestination {
     Grid,
 }
 
+/// The producer states who owns completion; callers must not infer it from pending fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotEntryOpen {
+    Refused,
+    OpenedHere,
+    HandedOff,
+}
+
+impl SnapshotEntryOpen {
+    fn accepted(self) -> bool {
+        self != Self::Refused
+    }
+
+    fn handoff(accepted: bool) -> Self {
+        if accepted {
+            Self::HandedOff
+        } else {
+            Self::Refused
+        }
+    }
+}
+
 impl App {
+    fn snapshot_entry_source_proof(&self, entry_idx: usize) -> Option<SnapshotArchiveSourceProof> {
+        let snapshot = self.snapshot.as_ref()?;
+        let entry = snapshot.items.get(entry_idx)?;
+        Some(SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        })
+    }
+
     fn snapshot_entry_uses_worker_scan(&self, kind: crate::snapshot::SnapshotEntryKind) -> bool {
         use crate::snapshot::SnapshotEntryKind;
         self.main_folder_history_available()
@@ -1557,6 +1607,7 @@ impl App {
         };
         // Unfixing explicitly chooses the retained/current list, before any restore branch.
         if self.main_folder_history_available() {
+            self.retire_snapshot_reading_preparation();
             self.cancel_unresolved_open_for_navigation(true);
         }
         // filter suppress も解除 (= snapshot 内 folder enter で発動していた可能性がある)
@@ -2115,6 +2166,7 @@ impl App {
         history_trigger: crate::app::HistoryTrigger,
     ) -> bool {
         self.snapshot_open_entry_with_navigation(entry_idx, resume_slideshow, history_trigger, None)
+            .accepted()
     }
 
     fn begin_snapshot_archive_cache_open(
@@ -2168,6 +2220,9 @@ impl App {
             self.show_feedback_warning(
                 "変換対応アーカイブは★固定範囲内で開けません (解除してから開いてください)".into(),
             );
+            if request.opens_entry() {
+                self.release_fs_nav_lock();
+            }
             return;
         };
         if let Some(navigation) = navigation {
@@ -2177,6 +2232,7 @@ impl App {
                     history_trigger,
                 } if self.fullscreen_idx.is_some() || *resume_slideshow => {
                     Some(super::PhysicalHistoryDfsContinuation {
+                        target: None,
                         queued_steps: 0,
                         mode: if *resume_slideshow {
                             super::FolderNavMode::SlideshowNext
@@ -2192,10 +2248,12 @@ impl App {
                 _ => None,
             };
             let reading = dfs.is_some();
-            if self.start_snapshot_archive_cache_transition(path, cached, navigation, dfs)
-                && reading
-            {
-                self.accept_snapshot_navigation(Some(ctx), true);
+            if self.start_snapshot_archive_cache_transition(path, cached, navigation, dfs) {
+                if reading {
+                    self.accept_snapshot_navigation(Some(ctx), true);
+                }
+            } else if request.opens_entry() {
+                self.release_fs_nav_lock();
             }
             return;
         }
@@ -2222,20 +2280,135 @@ impl App {
         }
     }
 
+    fn snapshot_book_uses_history(&self, path: &Path) -> bool {
+        self.main_folder_history_available()
+            && !self.navigation_scope.is_detached_physical()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["zip", "cbz", "epub"]
+                        .iter()
+                        .any(|book| ext.eq_ignore_ascii_case(book))
+                })
+    }
+
+    /// Carry the reading intent into the book's existing preparation route. This request,
+    /// then its hydration owner, owns reopen and leaf selection until success or retirement.
+    fn start_snapshot_book_reading(
+        &mut self,
+        entry_idx: usize,
+        path: PathBuf,
+        target: Option<crate::snapshot::SnapshotTarget>,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+        ctx: Option<&egui::Context>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let Some(entry) = snapshot.items.get(entry_idx) else {
+            return false;
+        };
+        let proof = SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        };
+        // These fixed book/container-page entries identify a file. Bypassing the ordinary
+        // dispatcher must not bypass its format policy, even while the fixed rows persist.
+        if let Some(reason) =
+            self.physical_open_file_type_refusal(&path, Some(super::OpenPathKind::File))
+        {
+            self.show_open_admission_refusal(reason);
+            return false;
+        }
+        let Some(mut navigation) =
+            self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
+        else {
+            return false;
+        };
+        navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
+        let continuation = super::PhysicalHistoryDfsContinuation {
+            queued_steps: 0,
+            mode: if resume_slideshow {
+                super::FolderNavMode::SlideshowNext
+            } else {
+                super::FolderNavMode::Fullscreen
+            },
+            history_trigger,
+            restore_video_tile: false,
+            resume_slideshow,
+            fullscreen: true,
+            target,
+        };
+        let search_origin = self.capture_search_open_origin();
+        let intent = super::PhysicalHistoryIntent::Navigation {
+            replay: None,
+            auto_fullscreen: false,
+        };
+        if !Self::path_needs_open_classification(&path) {
+            // ZIP/CBZ entries already identify a file. Keep their released direct
+            // preflight route, whose LocationNavigation owner also gates grid input.
+            // Retain the modal admission that the classifier otherwise performs.
+            if self.document_open_modal_admission_blocked() {
+                self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+                return false;
+            }
+            let accepted = self.start_physical_history_transition_classified_with_search_origin(
+                intent,
+                path,
+                Some(continuation),
+                Some(super::OpenPathKind::File),
+                super::StartupListIntent::PageContinuation,
+                navigation,
+                None,
+                super::MainListRequestStage::Admission,
+                search_origin,
+            );
+            if accepted {
+                self.accept_snapshot_navigation(ctx, true);
+            }
+            return accepted;
+        }
+        match self.start_open_path_classification_with_navigation(
+            path,
+            super::ClassifiedOpenContinuation::Physical {
+                intent,
+                dfs_continuation: Some(continuation),
+                restore_intent: super::StartupListIntent::PageContinuation,
+                search_origin,
+            },
+            navigation,
+            super::MainListRequestStage::Admission,
+        ) {
+            super::OpenAdmission::Accepted => {
+                self.accept_snapshot_navigation(ctx, true);
+                true
+            }
+            super::OpenAdmission::Refused(reason) => {
+                self.show_open_admission_refusal(reason);
+                false
+            }
+            super::OpenAdmission::NotApplicable => unreachable!("explicit book classification"),
+        }
+    }
+
     fn snapshot_open_entry_with_navigation(
         &mut self,
         entry_idx: usize,
         resume_slideshow: bool,
         history_trigger: crate::app::HistoryTrigger,
         ctx: Option<&egui::Context>,
-    ) -> bool {
+    ) -> SnapshotEntryOpen {
         use crate::grid_item::GridItem;
         use crate::snapshot::{SnapshotEntryKind, SnapshotTarget};
         let Some(snap) = self.snapshot.as_ref() else {
-            return false;
+            return SnapshotEntryOpen::Refused;
         };
         let Some(entry) = snap.items.get(entry_idx) else {
-            return false;
+            return SnapshotEntryOpen::Refused;
         };
         let entry_kind = entry.kind;
         // 構造化 target を使う (Codex P1-1 fix): display 文字列の round-trip 破綻を回避
@@ -2243,7 +2416,7 @@ impl App {
         match entry_kind {
             SnapshotEntryKind::Image | SnapshotEntryKind::Video | SnapshotEntryKind::Audio => {
                 let SnapshotTarget::Fs(target_path) = entry_target.clone() else {
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 };
                 // 現在 items の中に同 path があれば直接 open (音声も Inc 3 で音楽ビューを開く)
                 if let Some(idx) = self.items.iter().position(|it| match it {
@@ -2257,31 +2430,30 @@ impl App {
                     if resume_slideshow {
                         self.slideshow_playing = true;
                     }
-                    return true;
+                    return SnapshotEntryOpen::OpenedHere;
                 }
                 // 該当 path が現在 items に無い → owner folder を load してから対象 leaf を open
                 // (Codex 3rd P2 fix: 旧版は target を渡していなかったので first playable に
                 // 着地していた)
                 if let Some(folder) = target_path.parent().map(|p| p.to_path_buf()) {
                     if self.snapshot_entry_uses_worker_scan(entry_kind) {
-                        return self.start_snapshot_entry_scan(
+                        return SnapshotEntryOpen::handoff(self.start_snapshot_entry_scan(
                             entry_idx,
                             folder,
                             false,
                             resume_slideshow,
                             history_trigger,
-                        );
+                        ));
                     }
                     self.accept_snapshot_navigation(ctx, true);
-                    self.snapshot_load_and_open(
+                    return self.snapshot_load_and_open(
                         folder,
                         resume_slideshow,
                         Some(entry_target),
                         history_trigger,
                     );
-                    return true;
                 }
-                false
+                SnapshotEntryOpen::Refused
             }
             SnapshotEntryKind::ZipImage => {
                 let SnapshotTarget::ZipImage {
@@ -2289,7 +2461,7 @@ impl App {
                     entry_name,
                 } = entry_target.clone()
                 else {
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 };
                 // 現在 items の中に同 zip/entry があれば直接 open
                 if let Some(idx) = self.items.iter().position(|it| match it {
@@ -2304,21 +2476,30 @@ impl App {
                     if resume_slideshow {
                         self.slideshow_playing = true;
                     }
-                    return true;
+                    return SnapshotEntryOpen::OpenedHere;
                 }
                 // 該当 zip が現在開かれていない → zip を load してから対象 entry を open
+                if self.snapshot_book_uses_history(&zip_path) {
+                    return SnapshotEntryOpen::handoff(self.start_snapshot_book_reading(
+                        entry_idx,
+                        zip_path,
+                        Some(entry_target),
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
+                    ));
+                }
                 self.accept_snapshot_navigation(ctx, true);
-                self.snapshot_load_and_open(
+                return self.snapshot_load_and_open(
                     zip_path,
                     resume_slideshow,
                     Some(entry_target),
                     history_trigger,
                 );
-                true
             }
             SnapshotEntryKind::PdfPage => {
                 let SnapshotTarget::PdfPage { pdf_path, page_num } = entry_target.clone() else {
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 };
                 if let Some(idx) = self.items.iter().position(|it| match it {
                     GridItem::PdfPage {
@@ -2333,62 +2514,98 @@ impl App {
                     if resume_slideshow {
                         self.slideshow_playing = true;
                     }
-                    return true;
+                    return SnapshotEntryOpen::OpenedHere;
+                }
+                if self.snapshot_book_uses_history(&pdf_path) {
+                    return SnapshotEntryOpen::handoff(self.start_snapshot_book_reading(
+                        entry_idx,
+                        pdf_path,
+                        Some(entry_target),
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
+                    ));
                 }
                 self.accept_snapshot_navigation(ctx, true);
-                self.snapshot_load_and_open(
+                let Some(proof) = self.snapshot_entry_source_proof(entry_idx) else {
+                    return SnapshotEntryOpen::Refused;
+                };
+                let navigation = self
+                    .capture_physical_open_navigation(
+                        &super::OpenRequestOwner::Navigation,
+                        &pdf_path,
+                    )
+                    .map(|mut navigation| {
+                        navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
+                        navigation
+                    });
+                // Plain PDF keeps direct enumeration (and its warm display), carrying
+                // the fixed-page authorization to the cold result's adoption boundary.
+                return self.snapshot_load_and_open_with_scan(
                     pdf_path,
                     resume_slideshow,
                     Some(entry_target),
                     history_trigger,
+                    None,
+                    navigation,
                 );
-                true
             }
             SnapshotEntryKind::Folder | SnapshotEntryKind::ZipFile | SnapshotEntryKind::PdfFile => {
                 let SnapshotTarget::Fs(container_path) = entry_target else {
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 };
                 // container 経路は target None (= first playable に着地)
                 if self.snapshot_entry_uses_worker_scan(entry_kind) {
-                    return self.start_snapshot_entry_scan(
+                    return SnapshotEntryOpen::handoff(self.start_snapshot_entry_scan(
                         entry_idx,
                         container_path,
                         false,
                         resume_slideshow,
                         history_trigger,
-                    );
+                    ));
+                }
+                if (self.fullscreen_idx.is_some() || resume_slideshow)
+                    && self.snapshot_book_uses_history(&container_path)
+                {
+                    return SnapshotEntryOpen::handoff(self.start_snapshot_book_reading(
+                        entry_idx,
+                        container_path,
+                        None,
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
+                    ));
                 }
                 self.accept_snapshot_navigation(ctx, true);
-                self.snapshot_load_and_open(
+                return self.snapshot_load_and_open(
                     container_path,
                     resume_slideshow,
                     None,
                     history_trigger,
                 );
-                true
             }
             SnapshotEntryKind::ConvertibleArchive => {
                 // ConvertibleArchive (= RAR/7z/LZH 等) は format を保持して別経路 (= 変換 cache
                 // 確認 + 必要なら変換 dialog) で開く。snapshot 中の自動 open は cache hit 時
                 // のみサポート (= dialog が出る case は snapshot scope を逸脱するため skip)。
                 let SnapshotTarget::ConvertibleArchive { path, format } = entry_target else {
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 };
                 let _ = format; // 変換 dialog は snapshot scope 外、cache hit 時のみ自動 open
                 if self.settings.archive_file_handling_ignores_convertible() {
                     self.show_feedback_warning(
                         "設定により RAR / 7z / LZH アーカイブを無視しています".into(),
                     );
-                    return false;
+                    return SnapshotEntryOpen::Refused;
                 }
-                self.begin_snapshot_archive_cache_open(
+                SnapshotEntryOpen::handoff(self.begin_snapshot_archive_cache_open(
                     entry_idx,
                     path,
                     SnapshotArchiveCacheDestination::Entry {
                         resume_slideshow,
                         history_trigger,
                     },
-                )
+                ))
             }
         }
     }
@@ -2408,7 +2625,7 @@ impl App {
         resume_slideshow: bool,
         target: Option<crate::snapshot::SnapshotTarget>,
         history_trigger: crate::app::HistoryTrigger,
-    ) {
+    ) -> SnapshotEntryOpen {
         self.snapshot_load_and_open_with_scan(
             folder_path,
             resume_slideshow,
@@ -2416,7 +2633,7 @@ impl App {
             history_trigger,
             None,
             None,
-        );
+        )
     }
 
     fn snapshot_load_grid_with_scan(
@@ -2435,9 +2652,16 @@ impl App {
             );
         } else {
             // Preserve the original dispatcher (including path classification) for ZIP/PDF
-            // and non-main contexts. Main physical entries must already have their scan.
-            debug_assert!(navigation.is_none());
-            self.load_folder_with_scan_route(folder_path, DirectoryScanRoute::MainWorker);
+            // and non-main contexts. A fixed PDF page supplies its native source proof.
+            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation(
+                folder_path,
+                false,
+                super::OpenRequestOwner::Navigation,
+                super::StartupListIntent::ExplicitList,
+                super::MainListRequestStage::Admission,
+                DirectoryScanRoute::MainWorker,
+                navigation,
+            );
         }
         self.snapshot_internal_nav = false;
         if self.rating_filter_suppressed_at.is_some() {
@@ -2453,7 +2677,7 @@ impl App {
         history_trigger: super::HistoryTrigger,
         pre_scan: Option<super::ScannedDir>,
         navigation: Option<super::MainListNavigation>,
-    ) {
+    ) -> SnapshotEntryOpen {
         let was_fs = self.fullscreen_idx.is_some();
         // 現在 fullscreen を閉じる (= items が入れ替わるので)
         if was_fs {
@@ -2470,7 +2694,7 @@ impl App {
         // Codex 4th P2 fix: `target.is_some()` も open 条件に含める (grid 経路の snapshot
         // leaf navigation でも target で指定された leaf を開く)。
         if !(was_fs || resume_slideshow || target.is_some()) {
-            return;
+            return SnapshotEntryOpen::HandedOff;
         }
         // ZIP/PDF は非同期列挙なので、この時点では items がまだ揃っていない。その場合は
         // target を deferred reopen に載せ、`poll_zip_enumerate` /
@@ -2490,7 +2714,7 @@ impl App {
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
-            return;
+            return SnapshotEntryOpen::HandedOff;
         }
         // 同期に items が揃った場合 (= 通常フォルダ / cache hit PDF placeholder 等) は即 open:
         // - target Some → items 内で対象 leaf を探す
@@ -2515,6 +2739,9 @@ impl App {
             if resume_slideshow {
                 self.slideshow_playing = true;
             }
+            SnapshotEntryOpen::OpenedHere
+        } else {
+            SnapshotEntryOpen::Refused
         }
     }
 
@@ -2977,21 +3204,8 @@ impl App {
         }
     }
 
-    /// `snapshot_open_entry` を呼び、その nav 試行が items reload も deferred reopen も
-    /// 起こさなかった場合 (= 直接 open / open 失敗のどちらでも、待つべき非同期変化が無い)
-    /// は `capture_fs_nav_holdover` で取得した nav lock を release する。
-    ///
-    /// fullscreen からの Ctrl+↑↓ / Ctrl+PageUp/Down (`snapshot_navigate`) も スライドショー
-    /// 自動送り (`snapshot_advance_for_slideshow`) も、open 前に `capture_fs_nav_holdover` で
-    /// lock を立てる。直接 open は `open_fullscreen` が items_generation を進めないため、
-    /// 解除しないと `poll_fs_nav_lock` の gen-check に到達せず lock が残り、次のナビが
-    /// `fs_nav_is_locked()` で永久 block される (= 末尾経路と同じ理由が成功経路でも起きる)。
-    ///
-    /// 除外される経路: reload (snapshot_load_and_open の sync open) は items_generation が進む
-    /// ので `poll_fs_nav_lock` が gen-check + 新 tex 用意で解除。deferred ZIP/PDF は
-    /// `fs_nav_after_pdf_enumerate` が立つので `poll_fs_nav_lock` が enumerate 完了まで lock を
-    /// 保持。どちらも gen 変化 / deferred 有無で自動的に除外される。
-    /// (grid nav 経路は holdover を取らないので release は idempotent な no-op。)
+    /// Only an immediate open may bind the display target here. An accepted worker/load
+    /// owns its lock until completion or refusal; pending flags are not an ownership proof.
     fn snapshot_open_entry_release_lock_if_direct(
         &mut self,
         entry_idx: usize,
@@ -2999,22 +3213,22 @@ impl App {
         history_trigger: crate::app::HistoryTrigger,
         ctx: Option<&egui::Context>,
     ) -> bool {
-        let gen_before = self.items_generation;
         let opened = self.snapshot_open_entry_with_navigation(
             entry_idx,
             resume_slideshow,
             history_trigger,
             ctx,
         );
-        if self.items_generation == gen_before
-            && self.fs_nav_after_pdf_enumerate.is_none()
-            && !self.fs_snapshot_entry_navigation_wait_active()
-        {
-            if !opened || !self.bind_fs_navigation_sequence_to_current_target() {
-                self.release_fs_nav_lock();
+        match opened {
+            SnapshotEntryOpen::OpenedHere => {
+                if !self.bind_fs_navigation_sequence_to_current_target() {
+                    self.release_fs_nav_lock();
+                }
             }
+            SnapshotEntryOpen::Refused => self.release_fs_nav_lock(),
+            SnapshotEntryOpen::HandedOff => {}
         }
-        opened
+        opened.accepted()
     }
 
     /// snapshot navigation のエントリポイント (Ctrl+↑↓ / Ctrl+PageUp/Down)。
@@ -3334,6 +3548,10 @@ impl App {
 #[cfg(test)]
 #[path = "tests/snapshot_entry_worker_913.rs"]
 mod worker_913;
+
+#[cfg(test)]
+#[path = "tests/snapshot_zip_fullscreen_repro.rs"]
+mod zip_fullscreen_repro;
 
 #[cfg(test)]
 mod tests {

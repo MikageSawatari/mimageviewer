@@ -1177,6 +1177,8 @@ pub(super) struct PhysicalHistoryDfsContinuation {
     restore_video_tile: bool,
     resume_slideshow: bool,
     fullscreen: bool,
+    /// Explicit pinned leaf, owned by this request through preflight and hydration.
+    target: Option<crate::snapshot::SnapshotTarget>,
 }
 
 struct PreparedReadingHistoryList {
@@ -31177,12 +31179,23 @@ impl App {
         };
         if Some(candidate.request_id) != request_id
             || candidate.context != self.projected_viewer_context_id()
-            || candidate.cancel.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if candidate.cancel.load(Ordering::Acquire)
             || candidate
                 .navigation
                 .as_ref()
                 .is_some_and(|navigation| !self.main_list_navigation_is_current(navigation))
         {
+            // This is still the mounted classification owner, but its fixed entry has
+            // been invalidated (for example by unfixing). Its caller handed off the
+            // sequence, so this terminal must finish it rather than bind the old page.
+            if candidate.navigation.as_ref().is_some_and(|navigation| {
+                matches!(navigation.source_proof, MainListSourceProof::Snapshot(_))
+            }) {
+                self.finish_rejected_open_path_classification(&candidate);
+            }
             return;
         }
         let Ok(ClassifiedOpenPath {
@@ -31227,6 +31240,18 @@ impl App {
                 }
                 _ => unreachable!("only typed refusal outcomes are returned"),
             }
+            return;
+        }
+        // A fixed-list handoff skips the ordinary dispatcher after classification.
+        // Re-admit its format under the current policy before moving the continuation,
+        // so refusal still uses the classifier's existing sequence/lock terminal.
+        if candidate.navigation.as_ref().is_some_and(|navigation| {
+            matches!(navigation.source_proof, MainListSourceProof::Snapshot(_))
+        }) && let Some(reason) =
+            self.physical_open_file_type_refusal(&candidate.path, Some(kind))
+        {
+            self.finish_rejected_open_path_classification(&candidate);
+            self.show_open_admission_refusal(reason);
             return;
         }
         let Some(continuation) = candidate.continuation.take() else {
@@ -31466,15 +31491,17 @@ impl App {
     }
 
     fn finish_rejected_open_path_classification(&mut self, candidate: &OpenPathClassification) {
-        // A DFS continuation owns the queued steps and lock for this candidate. A refused
-        // destination ends that DFS step without retiring an unrelated direct or staged owner.
+        // A DFS or pinned-entry classification owns its lock after handoff. A refused
+        // destination ends that request without retiring an unrelated direct or staged owner.
         if matches!(
             candidate.continuation.as_deref(),
             Some(ClassifiedOpenContinuation::Physical {
                 dfs_continuation: Some(_),
                 ..
             })
-        ) {
+        ) || matches!(candidate.continuation.as_deref(),
+            Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
+        {
             self.clear_pending_folder_nav_steps();
             self.release_fs_nav_lock();
         }
@@ -32101,6 +32128,37 @@ impl App {
         }
     }
 
+    /// Direct media opens keep their released behavior; container/page targets use the list
+    /// policy. Typed snapshot book opens use the same admission before starting their worker.
+    fn physical_open_file_type_refusal(
+        &self,
+        path: &Path,
+        classified_kind: Option<OpenPathKind>,
+    ) -> Option<OpenAdmissionRefusal> {
+        let visibility_source = self.physical_open_visibility_source(path);
+        (classified_kind != Some(OpenPathKind::Directory)
+            && crate::file_type_visibility::category_for_extension(
+                visibility_source
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(""),
+            )
+            .is_some_and(|category| {
+                !matches!(
+                    category,
+                    crate::file_type_visibility::FileTypeCategory::Image
+                        | crate::file_type_visibility::FileTypeCategory::Raw
+                        | crate::file_type_visibility::FileTypeCategory::Video
+                        | crate::file_type_visibility::FileTypeCategory::Audio
+                )
+            })
+            && !self
+                .settings
+                .file_type_visibility
+                .allows_physical_file(visibility_source))
+        .then_some(OpenAdmissionRefusal::FileTypeExcluded)
+    }
+
     fn load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation(
         &mut self,
         path: PathBuf,
@@ -32200,34 +32258,10 @@ impl App {
         scan_route: DirectoryScanRoute,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
-        let visibility_source = self.physical_open_visibility_source(&path);
-        // Direct media opens keep their released behavior; container/page targets use the list policy.
-        if classified_kind != Some(OpenPathKind::Directory)
-            && crate::file_type_visibility::category_for_extension(
-                visibility_source
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(""),
-            )
-            .is_some_and(|category| {
-                !matches!(
-                    category,
-                    crate::file_type_visibility::FileTypeCategory::Image
-                        | crate::file_type_visibility::FileTypeCategory::Raw
-                        | crate::file_type_visibility::FileTypeCategory::Video
-                        | crate::file_type_visibility::FileTypeCategory::Audio
-                )
-            })
-            && !self
-                .settings
-                .file_type_visibility
-                .allows_physical_file(visibility_source)
-        {
+        if let Some(reason) = self.physical_open_file_type_refusal(&path, classified_kind) {
             span.outcome(CloseNavOutcome::VisibilityRefused);
-            self.show_open_admission_refusal(OpenAdmissionRefusal::FileTypeExcluded);
-            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(
-                OpenAdmissionRefusal::FileTypeExcluded,
-            ));
+            self.show_open_admission_refusal(reason);
+            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
         }
         let navigation = {
             let _span = CloseNavSpan::new(CloseNavStage::CaptureNavigation);
@@ -38365,6 +38399,89 @@ impl App {
             .set_history_navigation_transition(next);
     }
 
+    /// Reading preparation owned by the fixed list that is being dismissed.
+    /// Ordinary main navigation and other viewer contexts are not retired here.
+    fn snapshot_reading_preparation_owner(&self) -> Option<MainListRequestKind> {
+        if !self.main_folder_history_available() {
+            return None;
+        }
+        if self.top_level_grid_view.open_path_classification().is_some_and(|request| {
+            matches!(request.navigation.as_ref().map(|navigation| &navigation.source_proof),
+                Some(MainListSourceProof::Snapshot(_)))
+                && (matches!(request.continuation.as_deref(),
+                Some(ClassifiedOpenContinuation::Physical {
+                    dfs_continuation: Some(PhysicalHistoryDfsContinuation { fullscreen: true, .. }), ..
+                } | ClassifiedOpenContinuation::Physical {
+                    intent: PhysicalHistoryIntent::RequiredFullscreen { .. }, ..
+                }))
+                || matches!(request.continuation.as_deref(),
+                    Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry()))
+        }) {
+            return Some(MainListRequestKind::Native(MainListRequestOwner::Classification));
+        }
+        if matches!(self.top_level_grid_view.history_navigation_transition(),
+            Some(HistoryNavigationTransition::Physical(request))
+                if matches!(&request.navigation.source_proof, MainListSourceProof::Snapshot(_)))
+            && matches!(
+                self.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(
+                    PhysicalHistoryTransition {
+                        dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                            fullscreen: true,
+                            ..
+                        }),
+                        ..
+                    } | PhysicalHistoryTransition {
+                        intent: PhysicalHistoryIntent::RequiredFullscreen { .. },
+                        ..
+                    }
+                ))
+            )
+        {
+            return Some(MainListRequestKind::Native(MainListRequestOwner::Physical));
+        }
+        if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
+            matches!(&pending.5, PdfOpenPhase::ColdCandidate { .. })
+                && pending
+                    .4
+                    .as_ref()
+                    .and_then(|restore| restore.adoption.as_ref())
+                    .is_some_and(|adoption| {
+                        matches!(
+                            &adoption.navigation.source_proof,
+                            MainListSourceProof::Snapshot(_)
+                        )
+                    })
+        }) {
+            return Some(MainListRequestKind::DirectDocument);
+        }
+        None
+    }
+
+    /// Explicit unfix retires its staged reader before take_return_origin can discard
+    /// the physical request. Reuse the native terminal paths to end the sequence too.
+    fn retire_snapshot_reading_preparation(&mut self) {
+        let Some(owner) = self.snapshot_reading_preparation_owner() else {
+            return;
+        };
+        self.finish_fs_navigation_sequence(FsNavigationSequenceFinish::Superseded);
+        match owner {
+            MainListRequestKind::Native(MainListRequestOwner::Classification) => {
+                if let Some(request) = self.top_level_grid_view.take_open_path_classification() {
+                    self.finish_rejected_open_path_classification(&request);
+                }
+            }
+            MainListRequestKind::Native(MainListRequestOwner::Physical) => {
+                self.replace_history_navigation_transition(None)
+            }
+            MainListRequestKind::DirectDocument => {
+                self.retire_direct_document_open_for_history_admission();
+                self.fs_nav_after_pdf_enumerate = None;
+            }
+            _ => unreachable!("only staged reading owners are returned"),
+        }
+    }
+
     /// An accepted staged request inherits the location before any unfinished direct book open.
     /// Retire an unfinished direct owner before admitting a staged request from its visible source.
     fn retire_direct_document_open_for_history_admission(&mut self) {
@@ -40062,7 +40179,12 @@ impl App {
             }
             _ => OpenRequestOwner::Navigation,
         };
-        if !self.snapshot_scope_allows_open(&request.path, &owner) {
+        // A pinned archive/document page authorizes its own container load, without admitting the
+        // container (or its other pages) as a new member of the fixed list.
+        let snapshot_leaf_container = matches!(&request.navigation.source_proof,
+            MainListSourceProof::Snapshot(proof)
+                if proof.allows_leaf_container_open(self, &request.path));
+        if !snapshot_leaf_container && !self.snapshot_scope_allows_open(&request.path, &owner) {
             return;
         }
         let restore_intent = self.capture_refresh_search(match &payload {
@@ -43961,9 +44083,19 @@ impl App {
         intent: StartupListIntent,
     ) -> bool {
         let intent = self.capture_refresh_search(intent);
-        if !self.open_request_owner_is_current(path, owner)
-            || !self.snapshot_scope_allows_open(path, owner)
-        {
+        // Cold enumeration returns after snapshot_internal_nav has ended. The copied
+        // fixed-page proof still authorizes this container, without widening membership.
+        let snapshot_leaf_container = matches!(owner, OpenRequestOwner::Navigation)
+            && adoption.as_ref().is_some_and(|adoption| {
+                matches!(&adoption.navigation.source_proof, MainListSourceProof::Snapshot(proof)
+                if proof.allows_leaf_container_open(self, path))
+            });
+        // Navigation has no additional owner identity beyond scope. Its typed leaf proof
+        // replaces that check here; prepare_main_list_adoption below still validates the
+        // captured context, source, history and fixed entry before any visible adoption.
+        // open_request_owner_is_current includes scope, so calling it unconditionally
+        // would reject the leaf's container again after snapshot_internal_nav ended.
+        if !snapshot_leaf_container && !self.open_request_owner_is_current(path, owner) {
             return false;
         }
         let token = match self.prepare_visible_install(path, &items, Some(path)) {
@@ -47792,12 +47924,27 @@ impl App {
             ),
             MainListAfterHydration::Dfs { continuation, ctx } => {
                 if continuation.fullscreen {
-                    let _ = self.reopen_fullscreen_after_folder_nav_load(
-                        &ctx,
-                        continuation.restore_video_tile,
-                        continuation.resume_slideshow,
-                        continuation.history_trigger,
-                    );
+                    if let Some(target) = continuation.target {
+                        self.complete_deferred_book_composition_open(DeferredFsReopen {
+                            viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+                            history_trigger: continuation.history_trigger,
+                            resume_slideshow: continuation.resume_slideshow,
+                            // A pinned page is an exact destination. Required materializes
+                            // its archive level and reports a missing/hidden page without
+                            // falling back to an unrelated first page.
+                            target: DeferredFsTarget::Required(target),
+                            resume_to_last_page: false.into(),
+                            from_explicit_open: false,
+                            preserve_after_password_prompt: false,
+                        });
+                    } else {
+                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                            &ctx,
+                            continuation.restore_video_tile,
+                            continuation.resume_slideshow,
+                            continuation.history_trigger,
+                        );
+                    }
                 }
                 self.chain_folder_nav_if_pending(continuation.queued_steps, continuation.mode);
             }
@@ -65474,6 +65621,7 @@ impl App {
                                 },
                                 next_path.clone(),
                                 Some(PhysicalHistoryDfsContinuation {
+                                    target: None,
                                     queued_steps: 0,
                                     mode: FolderNavMode::Favsearch {
                                         root: next_path,
@@ -65698,6 +65846,7 @@ impl App {
             #[cfg(not(windows))]
             let restore_video_tile = false;
             let continuation = PhysicalHistoryDfsContinuation {
+                target: None,
                 queued_steps,
                 mode: continuation_mode,
                 history_trigger,
@@ -65761,6 +65910,7 @@ impl App {
                 {
                     let completion = MainListAfterHydration::Dfs {
                         continuation: PhysicalHistoryDfsContinuation {
+                            target: None,
                             queued_steps: 0,
                             mode: continuation_mode.clone(),
                             history_trigger,
@@ -65964,6 +66114,7 @@ impl App {
                                 },
                                 next_path.clone(),
                                 Some(PhysicalHistoryDfsContinuation {
+                                    target: None,
                                     queued_steps: 0,
                                     mode: FolderNavMode::Favsearch {
                                         root: next_path,
@@ -66028,6 +66179,7 @@ impl App {
             return false;
         }
         let continuation = PhysicalHistoryDfsContinuation {
+            target: None,
             queued_steps: 0,
             mode: if resume_slideshow {
                 FolderNavMode::SlideshowNext

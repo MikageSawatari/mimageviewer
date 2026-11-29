@@ -366,6 +366,26 @@ Ctrl+↑↓・Ctrl+PageUp/Down・スライドショーの次の呼び出し元�
 別ウィンドウの context (navigation が無い分岐) では今も override を設定しない。detached リワークの範囲として残す。
 キャッシュの無い RAR (変換せずに直接読んだもの) へ★固定の中で Ctrl+↑↓ で入ると、既存の「変換対応アーカイブは★固定範囲内で開けません」の警告になる。これは変えていない。
 
+**本の項目を開くときの全画面の続き (§1.940、2026-11-29)。**
+メインの context では、PDF 以外の仮想フォルダ (ZIP・CBZ・EPUB) は同期では読まない。履歴の物理遷移 (worker の preflight) で読む (56c11e621 から)。
+以前の★固定の移動は、読み込みの関数が戻った時点の `zip_enumerate_pending` / `pdf_enumerate_pending` を見て、全画面の開き直しを登録していた。
+ZIP 系ではこの印が立たないので、全画面から移ると全画面が閉じていた (v5.9.0 からある既存の不具合)。
+今は、読み込みを始める側が、全画面の続きを型で物理遷移に渡す。
+- 続きは `PhysicalHistoryDfsContinuation` で、中身は全画面かスライドショーか、開くページ (`target`)。
+- ZIP・CBZ の項目は、直す前と同じく、分類を通らずに preflight へ直接入る。読み込み中は、既存の LocationNavigation のゲートが一覧の open を受け付けない。
+- EPUB の項目・ページは、すべての EPUB の open と同じく分類を通る。分類の間は、そのゲートが掛からない (既存の挙動)。
+- 固定したページ (ZipImage・EPUB の PdfPage) は、`DeferredFsTarget::Required` で階層を materialize してから開く。見つからなければ通知し、別のページへ fallback しない。
+- 範囲判定は、そのページの入れ物だけを許す。★固定の範囲は広げない。
+- 通常の PDF は今の経路のまま (同期で読み、列挙待ちで開き直す)。冷たい列挙結果の採用まで Snapshot の証明を渡す。
+- 別ウィンドウの context と、一覧からの移動は変えていない。
+
+`snapshot_open_entry_with_navigation` は `SnapshotEntryOpen` (`OpenedHere` / `HandedOff` / `Refused`) を返す。
+wrapper は、旗から「直接開いたか」を推測しない。`OpenedHere` のときだけ sequence を今の対象に結び付け、`Refused` のときだけ lock を解く。
+`HandedOff` では何もせず、続きの所有者 (worker の scan・分類・物理遷移・列挙待ち) が終わらせる。
+
+全画面を閉じた (Esc) 後の扱いは、通常の全画面の Ctrl+↓ で内側の本へ入る経路 (`attach_inner_book_reading_continuation`) と、RAR の経路にそろえた。
+preflight の途中で Esc を押すと sequence は終わるが、物理遷移の続きは残り、着地後に全画面が開き直る。これは既存の挙動と同じで、§1.940 では変えていない (コードの読み取り)。
+
 ```rust
 fn snapshot_owner_entry(app: &App, current_path: &Path) -> Option<usize> {
     let key = snapshot_key_from_path(current_path);

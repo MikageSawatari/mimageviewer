@@ -19282,6 +19282,47 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         false
     }
 
+    /// Drive the production cell handler with headless pointer events, including the
+    /// same grid gate and click-pair/touch correlation used by render_grid.
+    #[cfg(test)]
+    pub(crate) fn snapshot_grid_cell_input_for_test(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        rect: egui::Rect,
+    ) -> Option<AddressBarNav> {
+        let ctx = ui.ctx().clone();
+        self.begin_grid_click_input_frame(&ctx);
+        self.gate_main_grid_item_input_at(ui, std::time::Instant::now());
+        let suppress = self.begin_grid_right_drag_primary_frame(&ctx);
+        let previous = self.begin_grid_primary_click_frame(
+            &ctx,
+            !suppress && ctx.input(|input| input.pointer.primary_clicked()),
+        );
+        let touch = crate::touch_correlation::drive_egui_grid_touch_input(
+            &ctx,
+            crate::touch_input::TapZoneGeometry {
+                surface: ui.max_rect(),
+                excluded: Vec::new(),
+                behavior: crate::touch_input::TouchSurfaceBehavior::Grid,
+            },
+            self.grid_scroll_scope(),
+            true,
+        );
+        self.handle_cell_interaction(
+            ui,
+            &ctx,
+            rect,
+            idx,
+            &crate::thumb_overlay_layout::ThumbnailOverlayLayout::default(),
+            touch.has_touch_derived_pointer_activity(),
+            suppress,
+            &touch,
+            previous,
+            None,
+        )
+    }
+
     /// グリッドセルのクリック・ダブルクリック・右クリックを処理する。
     /// ダブルクリックでフォルダに入る場合はそのパスを返す。
     fn handle_cell_interaction(

@@ -54,10 +54,31 @@
 
 ### 1.940 ★固定の中で、全画面から Ctrl+↑↓ で ZIP・CBZ・EPUB の本へ移ると、全画面が閉じてページ一覧が出る — §1.937 のサブ PC 確認から (2026-11-29)
 
-- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29、公開は火曜の夜)、未着手**。再現テストだけがブランチ `pin-zip-fullscreen` (da941edf5、`#[ignore]`) にある。
+- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29、公開は火曜の夜)。実装済み (ブランチ `pin-zip-fullscreen`、master への取り込み・サブ PC の確認待ち)**。独立レビュー (GPT-6.1 Sol / xhigh、別の会話) は 7c5a35b7b まで 2 回 REJECT。新しいレビュー担当で 171f5c8e2・94e78323e が REJECT、f20eb3adb で ACCEPT。テストは、本体 lib 全件 (既定) が 94e78323e で 22323 件すべて成功 (共有の受付・分類を変えたため、ブランチで全件を流した)。f20eb3adb で関連 filter が既定 3762 件・test-script 3774 件とも成功 (run-heavy)。build-dev は成功。実機は未確認 (サブ PC の依頼文 `C:\home\mimageviewer-subpc\v5100-check\brief-940.md`、試験データ `testdata-940\root`)。
 - 観測 (サブ PC の Claude、master 2c5d82feb の build-dev、2026-11-29、記録は `C:\home\mimageviewer-subpc\v5100-check\results-937\` の項目 8): ★固定 [0-book.zip, A-small, …] で、A-small の A-1 の全画面から Ctrl+↑ → 全画面が閉じ、メインの窓に 0-book.zip のページ一覧が出た。ログに `zip: 5 recognized image entries` はあるが `open_fullscreen` が無い。PDF へ移る場合は全画面のまま。
 - 既存の不具合 (§1.937 の担当が確認): 同じ再現テストが master と v5.9.0 のタグの両方で失敗する。2026-10-08 の `56c11e621` から、ZIP・CBZ・EPUB はメインの窓で同期に読まず、履歴の移動として worker の事前確認に回す。★固定の移動は、読む関数が戻った時点の ZIP / PDF の読み込み中の印で全画面の開き直しを登録するので、印が立たない ZIP 系では登録されず、回した側も全画面の意図を持たない。
 - 直し方の案: 読み込みを始める側が全画面の続き (全画面かスライドショーか、開くページ) を型で持って履歴の移動に渡す。RAR の変換キャッシュの経路 (`PhysicalHistoryDfsContinuation`) にそろえる。戻った後に印から推測するやり方はやめる。
+- 実装 (設計の正本は [star-lock-snapshot-design.md](star-lock-snapshot-design.md) §4.6 の「本の項目を開くときの全画面の続き」):
+  - 続き: `PhysicalHistoryDfsContinuation` に開くページ (`target`) を足し、★固定の本の項目を全画面・スライドショーから開くときは、この型で物理遷移へ渡す。
+  - ZIP・CBZ は、直す前と同じく分類を通らずに preflight へ直接入る。既存の LocationNavigation のゲートが、読み込み中の一覧の open を止める。
+  - EPUB は、すべての EPUB の open と同じく分類を通る。
+  - 固定ページ (ZipImage・EPUB の PdfPage) は `DeferredFsTarget::Required` で階層を materialize して開く。見つからなければ通知し、別のページへ fallback しない。
+  - `snapshot_open_entry_with_navigation` は `SnapshotEntryOpen` (`OpenedHere` / `HandedOff` / `Refused`) を返し、wrapper は旗から推測しない。
+  - 受付: 新しい入口も dispatcher と同じファイル種類の判定 (`physical_open_file_type_refusal`) を通し、分類の完了後にも確かめ直す (Snapshot の証明を持つ要求だけ)。
+  - 通常の PDF の固定ページは、cold の列挙結果の採用まで Snapshot の証明を渡す。
+  - ★固定の解除のときは、Snapshot の証明を持つ要求を先に退役させる。
+- 途中で取り消したもの: 共通の `open_fullscreen` で読み込み準備を退役させる対応 (7c5a35b7b)。受理の順を壊す (許可チェック待ちの古い open が、後の ZIP の移動を破棄する) とレビューで指摘され、51c1e803b で取り消した。共有の境界は変えていない。
+- 仕様の判断 (レビューの指摘で記録を分けた):
+  - 固定ページから入った後に ←→ で同じ本の固定していないページへ移れるのは、既存のページ送りの規則 (§4.6 の表) のまま。
+  - ただし、入れ物も祖先も固定していない ZipImage の項目だけの場合、直す前はこの入口が非同期の採用で拒否されていた。この入口が開けるようになったのは今回の変更。
+- 見つかった既存の問題 (今回は直していない。コードの読み取り、実機は未確認)。別項目にするかは統括の判断。
+  1. 全画面から本へ移る読み込みの途中 (preflight 中) に Esc を押すと、着地後に全画面が開き直る。通常の全画面の Ctrl+↓ で内側の本へ入る経路 (`attach_inner_book_reading_continuation`) と、RAR の経路も同じ。
+  2. EPUB の分類の間は、一覧の open のゲートが掛からない (すべての EPUB の open で同じ)。
+  3. 通常の DFS の内側の EPUB は、分類の完了後にファイル種類を確かめ直さない。
+- テスト: `src/app/tests/snapshot_zip_fullscreen_repro.rs`。全画面と一覧のそれぞれで、次の移動を見ている。
+  - フォルダ → ZIP・CBZ、ZIP → ZIP、EPUB へ、固定ページ (別階層・EPUB) へ、スライドショーの次 (いずれも両方向)。
+  - ZIP → フォルダ・PDF・画像。
+  - 置き換え・解除・preflight の失敗・handler 単位の入力のゲート・ファイル種類の除外。
 
 ### 1.939 操作のスクリプトのキーを、一覧・画像の全画面・動画の全画面ごとに割り当てられるようにする — 利用者要望 (2026-11-29)
 

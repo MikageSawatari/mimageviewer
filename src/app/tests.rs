@@ -24195,6 +24195,7 @@ mod phase_c_folder_nav_history_tests {
             },
             path,
             Some(super::PhysicalHistoryDfsContinuation {
+                target: None,
                 queued_steps,
                 mode: super::FolderNavMode::Grid,
                 history_trigger: super::HistoryTrigger::UserChosen,
