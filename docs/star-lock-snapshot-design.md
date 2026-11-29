@@ -346,6 +346,7 @@ fn normalize_fs(path: &Path) -> String {
 | **inner path の例** | `e:\foo.zip\sub\image.png` → `Archive { container: "e:\\foo.zip", inner: "sub\\image.png" }` |
 
 `split_archive_path()` は既存の zip_loader / pdf_loader の path 判定ロジックを流用 (= 拡張子 `.zip` / `.pdf` の境界を path 中から検出)。
+container の正規化では、分割後のスラッシュ形 (`//?/UNC/` / `//?/`) もバックスラッシュ形の拡張プレフィックスと同じに扱う。
 
 #### `snapshot_owner_entry` (= P1-1 解決)
 

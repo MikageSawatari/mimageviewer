@@ -5514,6 +5514,45 @@ mod tests {
     }
 
     #[test]
+    fn owner_entry_container_exact_match_for_extended_drive_pdf_page() {
+        for book in [r"C:\book.pdf", r"\\?\C:\book.pdf"] {
+            let mut app = test_app_with_items(vec![GridItem::PdfFile(PathBuf::from(book))]);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            for page in [r"C:\book.pdf/p:3", r"\\?\C:\book.pdf/p:3"] {
+                assert_eq!(app.snapshot_owner_entry(Path::new(page)), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_for_epub_page() {
+        let mut app = test_app_with_items(vec![GridItem::PdfFile(PathBuf::from(r"E:\book.epub"))]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\book.epub/p:3")),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_precedes_parent_folder() {
+        let mut app = test_app_with_items(vec![
+            GridItem::Folder(PathBuf::from(r"E:\folderA")),
+            GridItem::PdfFile(PathBuf::from(r"E:\folderA\book.pdf")),
+            GridItem::ZipFile(PathBuf::from(r"E:\folderA\book.zip")),
+        ]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\folderA\book.pdf/p:3")),
+            Some(1)
+        );
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\folderA\book.zip/sub/img.png")),
+            Some(2)
+        );
+    }
+
+    #[test]
     fn owner_entry_container_exact_match_rejects_non_book_kind() {
         for item in [
             GridItem::Folder(PathBuf::from(r"E:\x.zip")),
