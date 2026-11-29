@@ -11,6 +11,7 @@ pub(crate) struct ArchiveBookTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DetachedZipTarget {
     RootBook,
+    RootGridOpen(Box<archive_root_list_fallback::RootListAuthority>),
     BookScope(ArchiveBookTarget),
     RequiredPage { entry_name: String },
 }
@@ -187,10 +188,7 @@ impl App {
         destination.choose_current_list(Some(self.selected_rows_below_view_top(idx)));
         destination.enter(&requested_prefix);
         let book_candidate = self.settings.effective_auto_fullscreen_zip_pdf()
-            && destination
-                .tree
-                .node_at(destination.current())
-                .is_some_and(|node| !node.images.is_empty());
+            && archive_root_list_fallback::archive_level_has_direct_pages(&destination);
         let intent = if book_candidate {
             let logical = self
                 .archive_source_override

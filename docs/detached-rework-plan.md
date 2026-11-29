@@ -1458,6 +1458,21 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-11-29: 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 (§1.936、ブランチ fix-936-zip-multi-root)
+
+- 正本: [設計 r4 と記録](archive-root-list-fallback-936-plan.md)。5ch >>928 の報告。サブ PC の確認 (観測者: サブ PC の Claude、公開済み v5.9.0) で、複数ウィンドウで一覧から開いた直下にページの無い ZIP は、別窓が作られ約 0.12 秒後に通知なしに閉じ、メインの一覧からは中を見る手段が無かった。
+- 原因と修正の主張: §1.675 S3 が書庫の中の `ZipDir` に決めた「直下ページの無い階層は main の一覧移動」が、書庫の root を一覧から開く入口に無かった。分類に列挙が要るため、行き先の決定を、別窓の context で ZIP の木を取り付けた直後 (`install_prepared_zip_grid`、変換提案・構成・hydration より前) に置き、§1.675 S3 と同じ述語 (`archive_level_has_direct_pages`) で決める。BA 番号に当たる壊れた前提は無い (行き先の決定の欠け)。
+- detached に触れる範囲:
+  - 一覧から開く ZIP 系 RootBook の plan で、main が非破壊に捕捉した権限 (`RootListAuthority`: main の書庫を開く出所と副作用、表示元の照合) を作り、`DetachedZipTarget::RootGridOpen` → 変換 owner (`DetachedGridArchiveOpenRequestOwner`、引き継ぎで移す) → `DeferredFsTarget::RootGridOpen` → 入れ子変換キャッシュの再入 (既存の dispatcher のまま権限だけを運ぶ) で運ぶ。行が見つからなければ権限を付けず、従来の挙動のまま。
+  - `DetachedWindowRuntime` に型付きの初回 open の終端 (`DetachedInitialOpenTerminal::ListInMain`) を置く (憲法 3 が認める置き場所)。判定では shell を閉じず Preparing のまま。既存の取消 (X / Escape・park・置換・Remote、Closing / Parked への遷移) が終端を明示的に捨てる。
+  - `update_active_viewer_context` の closure が戻った後に、処理した lease が Preparing のときだけ終端を 1 回取り出し、既存の `cancel_detached_loading_shell_from_main(lease, "root_list_in_main")` で shell を閉じる (フォルダの `GridFolderCandidate` の混在時と同じ順序)。その後、表示元の照合・未採用の main の一覧要求なし (既存の照会と `direct_navigation_scan_pending()` の論理和)・一覧から開く入口と同じ操作可否を満たすときだけ、main の既存の書庫を開く経路で一覧の意図で開く。満たさなければ main を動かさず通知。
+  - 初回の別窓 open が「表示できるページ 0」で実際に終了したときに通知を足す (`terminate_active_detached_open_before_viewport` が true のときだけ)。
+  - 変えないもの: detached の述語・viewport の生成と配送・窓の寿命の遷移・placement・HWND の捕捉・context の取り付けと bundle の構造・loading shell の入力処理の順序。App・bundle に detached 用の bool / Option は足していない。時間窓は使っていない。
+- 合意 (設計): 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22522-d4ee-7cf0-8fcd-68b512fa7430`) は r1〜r3 が REVISE、r4 (33b47392a) で ACCEPT。凍結ルールの主張には r1 から毎回合意があり、r4 でのレビュー担当の言葉:「私は、r4がroot openの行き先決定と要求の所有境界を補う構造的修正であり、症状パッチではないという§8の主張に合意します。入力順序やviewport生成を変更せず、既存の取消・mainへの復帰境界を利用する点も適切です。」設計担当 ClaudeCode も同意する。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22582-d391-7a12-b25b-578c991e30ed`、対象 `024a41782..5981a60d7`) の r1 は REVISE (P2 一般のモーダル中の消費、P3 本節の記録)。凍結ルールについてのレビュー担当の言葉:「この差分はroot openの行き先と権限の所有境界を補う構造的修正であり、guard／delay／retry／追加repaint／一括reset／silent fallbackによる症状パッチではありません。設計§8の範囲を超えるdetached述語、viewport生成・配送、窓の寿命遷移、placement、HWND捕捉、context attachmentの変更もありません。」
+  r2 (同じセッションの続き、対象 `5981a60d7..abc9b671f`: 一般のダイアログ中の消費を `grid_open_from_click_allowed()` で止める修正、本節の記録、マニュアルの 1 文) は ACCEPT WITH CHANGES (P3 マニュアルの条件の書き方のみ、反映済み)。レビュー担当の言葉:「凍結ルールへの合意は維持します。本修正は行き先と権限の所有境界を補う構造的修正であり、症状パッチではありません。」設計担当 ClaudeCode も同意する。
+  本体 lib 全件で、関連 filter の外の既存テスト `section1678_direct_independent_branch_zip_declares_initial_terminal` が旧挙動 (一覧から開いたフォルダだけの ZIP で準備中の窓が閉じる = §1.936 の症状) を期待していた。2 つの接頭辞の分岐だけを新しい契約 (閉じず Preparing のまま、同じ lease に対象 ZIP の `ListInMain` 終端) に合わせた (`375710c69`)。単一フォルダ (`wrapper/`) の分岐と、同じファイルの main / linked の Ctrl+↓・main の直開きの検査は変えていない。r3 (同じセッションの続き) は ACCEPT (指摘なし)。旧 assertion が守っていたのは §1.936 の場合だけで、直下ページのある本・内部の ZipDir の本・フル機能モードの検査は弱めていない、との確認あり。レビュー担当の言葉:「凍結ルールへの合意は維持します。今回は承認済みの構造的修正に合わせたテスト契約の更新であり、detachedテストの弱体化や症状パッチではありません。」設計担当 ClaudeCode も同意する。
+
 ### 2026-11-29: 編集キャンバスの静止時の再描画と全画面の原因計装 (§1.921)
 
 - `ui_fullscreen.rs` の隠蔽・消しゴムの通常描画分岐と `ui_erase.rs` のパネル末尾から、無条件の再描画要求を除去する。入力、worker 完了、bucket flash の既存の起床経路を使う。

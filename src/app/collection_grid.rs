@@ -1599,27 +1599,9 @@ impl App {
             _ => false,
         });
         if virtual_container {
-            let source = match self.collection_grid_physical_load_owner(index, &path) {
-                Some(owner) => super::GridVirtualOpenSource::Collection(owner),
-                None => match self.rating_view_physical_load_owner(&path) {
-                    Some(owner) => super::GridVirtualOpenSource::Rating(owner),
-                    None => super::GridVirtualOpenSource::Direct,
-                },
-            };
-            return crate::ui_main::AddressBarNav::GridVirtual(super::GridVirtualOpenIntent {
-                path: path.clone(),
-                source,
-                effects: super::GridVirtualOpenEffects {
-                    reading_history_return_from: self
-                        .capture_reading_history_book_return(&path)
-                        .map(Box::new),
-                    suppress_rating_filter: true,
-                    rating_suppression: None,
-                    // Grid activation only exposes rows accepted by the current facet filter.
-                    suppress_facet_filter: self.facet_filter_active(),
-                    auto_fullscreen,
-                },
-            });
+            return crate::ui_main::AddressBarNav::GridVirtual(
+                self.capture_grid_virtual_open_intent(index, path, auto_fullscreen),
+            );
         }
         let source = match self.collection_grid_physical_load_owner(index, &path) {
             Some(owner) => super::GridVirtualOpenSource::Collection(owner),
@@ -1634,6 +1616,34 @@ impl App {
             source,
             effects,
         })
+    }
+
+    pub(super) fn capture_grid_virtual_open_intent(
+        &self,
+        index: usize,
+        path: std::path::PathBuf,
+        auto_fullscreen: bool,
+    ) -> super::GridVirtualOpenIntent {
+        let source = match self.collection_grid_physical_load_owner(index, &path) {
+            Some(owner) => super::GridVirtualOpenSource::Collection(owner),
+            None => match self.rating_view_physical_load_owner(&path) {
+                Some(owner) => super::GridVirtualOpenSource::Rating(owner),
+                None => super::GridVirtualOpenSource::Direct,
+            },
+        };
+        super::GridVirtualOpenIntent {
+            effects: super::GridVirtualOpenEffects {
+                reading_history_return_from: self
+                    .capture_reading_history_book_return(&path)
+                    .map(Box::new),
+                suppress_rating_filter: true,
+                rating_suppression: None,
+                suppress_facet_filter: self.facet_filter_active(),
+                auto_fullscreen,
+            },
+            path,
+            source,
+        }
     }
 
     pub(crate) fn collection_grid_physical_load_owner_is_current(

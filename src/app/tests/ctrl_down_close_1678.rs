@@ -149,7 +149,16 @@ fn section1678_direct_independent_branch_zip_declares_initial_terminal() {
             settle(active, &ctx);
             if prefixes.len() == 2 {
                 assert_branch_list(active, &book);
-                assert!(active.active_detached_window_is_closing());
+                // §1.936: a list-open branch ZIP waits in Preparing for main to take ListInMain.
+                assert!(!active.active_detached_window_is_closing());
+                let session = active.active_detached_session.unwrap();
+                assert_eq!(session.content_phase, DetachedSessionContentPhase::Preparing);
+                let lease = App::detached_session_lease(session.window_id);
+                assert!(matches!(
+                    active.detached_window_manager.take_initial_open_terminal(lease),
+                    Some(crate::app::detached_window_manager::DetachedInitialOpenTerminal::ListInMain { path, .. })
+                        if path == book
+                ));
             } else {
                 assert!(active.fullscreen_idx.is_some());
                 assert!(!active.active_detached_window_is_closing());
