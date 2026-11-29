@@ -2293,8 +2293,8 @@ impl App {
                 })
     }
 
-    /// Carry the reading intent before classification starts. This request, then its
-    /// hydration owner, owns both reopen and leaf selection until success or retirement.
+    /// Carry the reading intent into the book's existing preparation route. This request,
+    /// then its hydration owner, owns reopen and leaf selection until success or retirement.
     fn start_snapshot_book_reading(
         &mut self,
         entry_idx: usize,
@@ -2336,13 +2336,38 @@ impl App {
             target,
         };
         let search_origin = self.capture_search_open_origin();
+        let intent = super::PhysicalHistoryIntent::Navigation {
+            replay: None,
+            auto_fullscreen: false,
+        };
+        if !Self::path_needs_open_classification(&path) {
+            // ZIP/CBZ entries already identify a file. Keep their released direct
+            // preflight route, whose LocationNavigation owner also gates grid input.
+            // Retain the modal admission that the classifier otherwise performs.
+            if self.document_open_modal_admission_blocked() {
+                self.show_open_admission_refusal(super::OpenAdmissionRefusal::DocumentOpenBusy);
+                return false;
+            }
+            let accepted = self.start_physical_history_transition_classified_with_search_origin(
+                intent,
+                path,
+                Some(continuation),
+                Some(super::OpenPathKind::File),
+                super::StartupListIntent::PageContinuation,
+                navigation,
+                None,
+                super::MainListRequestStage::Admission,
+                search_origin,
+            );
+            if accepted {
+                self.accept_snapshot_navigation(ctx, true);
+            }
+            return accepted;
+        }
         match self.start_open_path_classification_with_navigation(
             path,
             super::ClassifiedOpenContinuation::Physical {
-                intent: super::PhysicalHistoryIntent::Navigation {
-                    replay: None,
-                    auto_fullscreen: false,
-                },
+                intent,
                 dfs_continuation: Some(continuation),
                 restore_intent: super::StartupListIntent::PageContinuation,
                 search_origin,

@@ -119,6 +119,20 @@ fn assert_preflighting(app: &mut App) {
     assert!(app.fs_nav_after_pdf_enumerate.is_none());
 }
 
+fn assert_direct_book_preflighting(app: &mut App) {
+    assert!(
+        app.top_level_grid_view.open_path_classification().is_none(),
+        "ZIP/CBZ must enter preflight without a classification interval"
+    );
+    assert_preflighting(app);
+    let Some(HistoryNavigationTransition::Physical(request)) =
+        app.top_level_grid_view.history_navigation_transition()
+    else {
+        unreachable!();
+    };
+    assert_eq!(request.classified_kind, Some(OpenPathKind::File));
+}
+
 enum HeldBookReply {
     Classification {
         sender: mpsc::Sender<std::io::Result<ClassifiedOpenPath>>,
@@ -214,9 +228,11 @@ fn hold_book_reply(app: &mut App, book: &Path, preflight: bool) -> HeldBookReply
     }
 }
 
-fn drive_pending_grid_open_handler(preflight: bool, enter: bool) {
+fn drive_pending_grid_open_handler(extension: &str, enter: bool) {
     let mut app = setup_app_for_test();
-    let (_, book, folder) = fixture(&app);
+    let (_, _, folder) = fixture(&app);
+    let book = app.tmp.path().join(format!("destination.{extension}"));
+    write_zip(&book, &["p1.png", "p2.png"]);
     pin_pair(
         &mut app,
         GridItem::Folder(folder.clone()),
@@ -224,11 +240,16 @@ fn drive_pending_grid_open_handler(preflight: bool, enter: bool) {
         false,
     );
     navigate(&mut app, false);
-    let reply = hold_book_reply(&mut app, &book, preflight);
+    assert_direct_book_preflighting(&mut app);
+    let reply = hold_book_reply(&mut app, &book, true);
     assert_eq!(
         app.handle_fullscreen_close_request(),
         FullscreenCloseRequestOutcome::ClosedNow
     );
+    assert!(matches!(
+        app.grid_item_input_block(),
+        Some(crate::filename_stack_ui::GridItemInputBlock::LocationNavigation)
+    ));
     let chosen = folder.join("a2.png");
     let idx = app
         .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(chosen.clone()))
@@ -277,59 +298,24 @@ fn drive_pending_grid_open_handler(preflight: bool, enter: bool) {
         }
     }
     let app = harness.state_mut();
-    // Settle only the accepted page's permission check. Keep the held classification
-    // unread until the handler's result has been observed.
-    let ctx = egui::Context::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !preflight && app.fullscreen_idx.is_none() && app.book_deferred_open_wait_active() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "page permission did not settle"
-        );
-        app.poll_book_composition_service_for_test(&ctx);
-        app.poll_book_composition_read(&ctx);
-        app.poll_book_presentation_permission(&ctx);
-        std::thread::yield_now();
-    }
-    if preflight {
-        assert!(!app.grid_item_input_allowed());
-        assert!(
-            app.fullscreen_idx.is_none(),
-            "preflight must block the actual list handler"
-        );
-        assert!(
-            app.top_level_grid_view
-                .history_navigation_transition()
-                .is_some()
-        );
-    } else {
-        // Existing exception reported to the design owner: classification is absent
-        // from LocationNavigation, so Enter and double-click can still open a page.
-        assert!(app.grid_item_input_allowed());
-        assert!(
-            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-            Some(GridItem::Image(path)) if path == &chosen),
-            "{}",
-            state(app)
-        );
-        assert!(app.top_level_grid_view.open_path_classification().is_some());
-    }
+    assert!(!app.grid_item_input_allowed());
+    assert!(
+        app.fullscreen_idx.is_none(),
+        "preflight must block the actual list handler: {extension}, enter={enter}"
+    );
+    assert!(!app.book_deferred_open_wait_active());
+    assert_direct_book_preflighting(app);
     reply.complete();
     drain_all(app);
     assert_zip_page(app, &book, "p1.png");
 }
 
 #[test]
-fn section1940_preflight_grid_enter_and_double_click_are_blocked_by_handlers() {
-    for enter in [false, true] {
-        drive_pending_grid_open_handler(true, enter);
-    }
-}
-
-#[test]
-fn section1940_classification_grid_enter_and_double_click_expose_existing_gate_gap() {
-    for enter in [false, true] {
-        drive_pending_grid_open_handler(false, enter);
+fn section1940_zip_cbz_skip_classification_and_block_grid_enter_and_double_click() {
+    for extension in ["zip", "cbz"] {
+        for enter in [false, true] {
+            drive_pending_grid_open_handler(extension, enter);
+        }
     }
 }
 
@@ -360,6 +346,7 @@ fn section1940_pinned_archive_leaf_materializes_its_level_without_first_page_fal
             } else {
                 navigate(&mut app, true);
             }
+            assert_direct_book_preflighting(&mut app);
             drain_all(&mut app);
             assert_eq!(app.current_folder.as_ref(), Some(&book));
             if missing {
@@ -407,6 +394,7 @@ fn section1940_pinned_epub_page_keeps_exact_page_and_container_scope() {
             } else {
                 navigate(&mut app, true);
             }
+            assert!(app.top_level_grid_view.open_path_classification().is_some());
             assert_preflighting(&mut app);
             drain_all(&mut app);
             assert_eq!(app.current_folder.as_ref(), Some(&epub));
@@ -875,7 +863,7 @@ fn section1940_fullscreen_folder_to_zip_and_cbz_both_directions() {
                 forward,
             );
             navigate(&mut app, forward);
-            assert_preflighting(&mut app);
+            assert_direct_book_preflighting(&mut app);
             assert_eq!(app.current_folder.as_ref(), Some(&folder));
             assert!(
                 app.fullscreen_idx.is_some(),
@@ -923,7 +911,7 @@ fn section1940_fullscreen_pinned_zip_leaf_keeps_selected_page() {
             forward,
         );
         navigate(&mut app, forward);
-        assert_preflighting(&mut app);
+        assert_direct_book_preflighting(&mut app);
         drain_all(&mut app);
         assert_zip_page(&app, &book, "p2.png");
         assert_eq!(app.fullscreen_idx, Some(1));
@@ -949,6 +937,7 @@ fn section1940_slideshow_next_zip_and_pinned_leaf_keep_playing() {
             pin_pair(&mut app, GridItem::Folder(folder), destination, forward);
             app.slideshow_playing = true;
             assert!(app.snapshot_advance_for_slideshow(&egui::Context::default(), forward));
+            assert_direct_book_preflighting(&mut app);
             drain_all(&mut app);
             assert_zip_page(&app, &book, if leaf { "p2.png" } else { "p1.png" });
             assert!(app.slideshow_playing, "{}", state(&app));
@@ -1020,31 +1009,47 @@ fn section1940_zip_to_folder_and_image_preserves_fullscreen() {
 
 #[test]
 fn section1940_unfix_during_classification_or_preflight_retires_reopen() {
-    for preflight in [false, true] {
+    // EPUB retains its existing classifier. ZIP/CBZ must retire directly from preflight.
+    for (extension, preflight) in [("epub", false), ("zip", true), ("cbz", true)] {
         let mut app = setup_app_for_test();
-        let (_, book, folder) = fixture(&app);
+        let (_, _, folder) = fixture(&app);
+        let book = app.tmp.path().join(format!("destination.{extension}"));
+        let _epub_fixture = if extension == "epub" {
+            Some(real_cached_epub_history_fixture(&book, app.tmp.path()))
+        } else {
+            write_zip(&book, &["p1.png", "p2.png"]);
+            None
+        };
+        let destination = if extension == "epub" {
+            GridItem::PdfFile(book.clone())
+        } else {
+            GridItem::ZipFile(book.clone())
+        };
         pin_pair(
             &mut app,
             GridItem::Folder(folder.clone()),
-            GridItem::ZipFile(book.clone()),
+            destination,
             false,
         );
         navigate(&mut app, false);
+        if preflight {
+            assert_direct_book_preflighting(&mut app);
+        }
         let reply = hold_book_reply(&mut app, &book, preflight);
         app.deactivate_snapshot();
         assert!(
             app.top_level_grid_view.open_path_classification().is_none(),
-            "preflight={preflight}"
+            "{extension}: preflight={preflight}"
         );
         assert!(
             app.top_level_grid_view
                 .history_navigation_transition()
                 .is_none(),
-            "preflight={preflight}"
+            "{extension}: preflight={preflight}"
         );
         assert!(
             !app.fs_nav_is_locked(),
-            "unfix must retire the request immediately: preflight={preflight}"
+            "unfix must retire the request immediately: {extension}, preflight={preflight}"
         );
         assert!(app.fs_holdover_tex.is_none(), "preflight={preflight}");
         reply.complete_after_retirement();
@@ -1104,63 +1109,74 @@ fn section1940_grid_zip_to_folder_stays_grid() {
 
 #[test]
 fn section1940_opposite_navigation_replaces_old_leaf_continuation() {
-    let mut app = setup_app_for_test();
-    let (_, old_book, folder) = fixture(&app);
-    let new_book = app.tmp.path().join("new.zip");
-    write_zip(&new_book, &["new.png"]);
-    pin_rows(
-        &mut app,
-        vec![
-            GridItem::ZipImage {
-                zip_path: old_book,
-                entry_name: "p2.png".into(),
-            },
-            GridItem::Folder(folder.clone()),
-            GridItem::ZipFile(new_book.clone()),
-        ],
-    );
-    enter_reader(&mut app, 1);
-    navigate(&mut app, false);
-    assert_preflighting(&mut app);
-    navigate(&mut app, true);
-    assert_eq!(app.current_folder.as_ref(), Some(&folder));
-    drain_all(&mut app);
-    assert_zip_page(&app, &new_book, "new.png");
-    app.close_fullscreen();
-    drain_all(&mut app);
-    assert!(
-        app.fullscreen_idx.is_none(),
-        "retired leaf must never reopen"
-    );
+    for extension in ["zip", "cbz"] {
+        let mut app = setup_app_for_test();
+        let (_, _, folder) = fixture(&app);
+        let old_book = app.tmp.path().join(format!("old.{extension}"));
+        write_zip(&old_book, &["p1.png", "p2.png"]);
+        let new_book = app.tmp.path().join(format!("new.{extension}"));
+        write_zip(&new_book, &["new.png"]);
+        pin_rows(
+            &mut app,
+            vec![
+                GridItem::ZipImage {
+                    zip_path: old_book.clone(),
+                    entry_name: "p2.png".into(),
+                },
+                GridItem::Folder(folder.clone()),
+                GridItem::ZipFile(new_book.clone()),
+            ],
+        );
+        enter_reader(&mut app, 1);
+        navigate(&mut app, false);
+        assert_direct_book_preflighting(&mut app);
+        let reply = hold_book_reply(&mut app, &old_book, true);
+        navigate(&mut app, true);
+        assert_direct_book_preflighting(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        reply.complete_after_retirement();
+        drain_all(&mut app);
+        assert_zip_page(&app, &new_book, "new.png");
+        app.close_fullscreen();
+        drain_all(&mut app);
+        assert!(
+            app.fullscreen_idx.is_none(),
+            "retired leaf must never reopen"
+        );
+    }
 }
 
 #[test]
 fn section1940_failed_preflight_does_not_leave_reopen_for_grid_load() {
-    let mut app = setup_app_for_test();
-    let (_, book, folder) = fixture(&app);
-    std::fs::write(&book, b"invalid ZIP fixture").unwrap();
-    pin_pair(
-        &mut app,
-        GridItem::Folder(folder.clone()),
-        GridItem::ZipFile(book),
-        false,
-    );
-    navigate(&mut app, false);
-    drain_all(&mut app);
-    assert_eq!(app.current_folder.as_ref(), Some(&folder));
-    assert!(
-        app.fullscreen_idx.is_some(),
-        "failed preflight retains source reader"
-    );
-    assert!(app.fs_nav_after_pdf_enumerate.is_none());
-    app.close_fullscreen();
-    let other = app.tmp.path().join("later.zip");
-    write_zip(&other, &["later.png"]);
-    app.deactivate_snapshot();
-    app.load_folder(other.clone());
-    drain_all(&mut app);
-    assert_eq!(app.current_folder.as_ref(), Some(&other));
-    assert!(app.fullscreen_idx.is_none(), "{}", state(&app));
+    for extension in ["zip", "cbz"] {
+        let mut app = setup_app_for_test();
+        let (_, _, folder) = fixture(&app);
+        let book = app.tmp.path().join(format!("invalid.{extension}"));
+        std::fs::write(&book, b"invalid ZIP fixture").unwrap();
+        pin_pair(
+            &mut app,
+            GridItem::Folder(folder.clone()),
+            GridItem::ZipFile(book),
+            false,
+        );
+        navigate(&mut app, false);
+        assert_direct_book_preflighting(&mut app);
+        drain_all(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        assert!(
+            app.fullscreen_idx.is_some(),
+            "failed preflight retains source reader"
+        );
+        assert!(app.fs_nav_after_pdf_enumerate.is_none());
+        app.close_fullscreen();
+        let other = app.tmp.path().join("later.zip");
+        write_zip(&other, &["later.png"]);
+        app.deactivate_snapshot();
+        app.load_folder(other.clone());
+        drain_all(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&other));
+        assert!(app.fullscreen_idx.is_none(), "{}", state(&app));
+    }
 }
 
 #[test]
@@ -1177,6 +1193,7 @@ fn section1940_fullscreen_folder_to_epub_both_directions() {
             forward,
         );
         navigate(&mut app, forward);
+        assert!(app.top_level_grid_view.open_path_classification().is_some());
         assert_preflighting(&mut app);
         drain_all(&mut app);
         assert_eq!(app.current_folder.as_ref(), Some(&epub), "{}", state(&app));
