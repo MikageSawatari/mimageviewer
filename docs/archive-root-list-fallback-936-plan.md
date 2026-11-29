@@ -1,6 +1,6 @@
 # §1.936 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 — 設計
 
-- 状態: 設計 r3 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b、r2 = a501273ff への独立レビューの指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
+- 状態: 設計 r4 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b、r2 = a501273ff、r3 = 5f130cc3c への独立レビューの指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.936
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§2.3 自動 1 ページ目フルスクリーン)、
   [detached-rework-plan.md](detached-rework-plan.md) §2 (憲法) と §11 (リワーク外からの変更記録)
@@ -54,6 +54,9 @@
 - 起動引数・起動中への受け渡し・F12・ブックマーク・履歴・コレクションの「続きから」・Ctrl+↑↓ の本またぎ・
   書庫の中の `ZipDir` (§1.675 S3) の挙動は変えない。
 - 一覧から開いた本の別窓の中身 (ページ構成・続きから・★) は変えない。
+- 例外として変える点は 1 つ: 初回の別窓 open が「表示できるページが 0」で実際に終了したとき、今の
+  通知なしの終了に通知を足す (§5.4)。PDF / EPUB や一覧から開く以外の入口でも、初回の別窓 open が実際に
+  終了した場合に限り同じ通知が出る。
 
 ## 4. 検討した案
 
@@ -92,10 +95,10 @@ B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
 - main へ返す権限は、捕捉した表示元の照合と、既存の「main の未採用の一覧要求」の照会 (§5.3) で失効させる。新しい世代は足さない。追いかける・やり直す・待つ仕組みは作らない。
   失効していれば main を動かさず通知して終わる。
 - main は列挙結果を別窓から受け取らず、既存の main の書庫を開く経路で開き直す。
-- 準備中の別窓は既存の lease 単位の取消 (`cancel_detached_initial_open_for_lease`) で閉じる。閉じる専用の
-  処理は作らない。
+- 準備中の別窓は、main が受け取ってから既存の `cancel_detached_loading_shell_from_main` で閉じる (フォルダの
+  `GridFolderCandidate` の混在時と同じ順序)。閉じる専用の処理は作らない。
 
-## 5. 設計 (案 A、r3)
+## 5. 設計 (案 A、r4)
 
 ### 5.1 判定の述語と判定の時点
 
@@ -148,34 +151,42 @@ B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
 r1 の P2: 別窓の context の poll は `with_active_viewer_context` の中 (履歴抑止中、
 `main_folder_history_available()` が偽) で動くので、その中で main の照合・移動はできない。
 
-r3 (レビュー r2 の P2): runtime の有無は取消の有無を表さない。closure の中で poll の後に
-`keep_fullscreen_viewport_alive` (src/app.rs:72435 付近) が走り、表示済みの shell を Closing にすると、
-**正常な引き渡しでも同じ pass の中で** session 終了 → viewport identity 退役 → runtime 削除まで進む
-(src/ui_fullscreen.rs:28549、src/app.rs:4099)。逆に lease 単位の取消は Closing にするだけなので、runtime が
-残っていることも取消なしの証拠にならない。そこで終端の種類を型で区別し、順序を次に固定する。
+r4 (レビュー r2・r3 の P2): 判定の時点で別窓を閉じると、(i) 表示済みの shell は同じ pass の
+`keep_fullscreen_viewport_alive` (src/app.rs:72435 付近) の中で session 終了 → runtime 削除まで進み
+(src/ui_fullscreen.rs:28549、src/app.rs:4099)、(ii) 同じ pass に届いている shell の X / Escape は、その
+viewport callback の中 (src/ui_fullscreen.rs:28439・28517) で読まれるので、判定より後に裁定される。
+そこで **判定の時点では別窓を閉じず、main が受け取ってから閉じる**。これはフォルダの `GridFolderCandidate`
+が混在フォルダと分かったとき、main が `cancel_detached_loading_shell_from_main` で shell を閉じてから main の
+移動へ戻すのと同じ順序で、新しい閉じ方を作らない。
 
 1. 判定 (別窓の context、§5.1 の時点): `DeferredFsReopen` から権限を取り出し、その窓の
-   `DetachedWindowRuntime` に**初回 open の終端**を型付きで置く。終端は少なくとも
-   `ListInMain { authority, path }` と、取消 (`Cancelled(User | Replaced | Remote | …)`、理由は既存の取消理由に
-   対応させる) を区別する。置き場所は憲法 3 が認める runtime / 状態 enum。ListInMain の後の hydration は
-   始めない (`install_prepared_zip_grid` から `MainListHydration` を返さない)。続けて、その窓の lease で
-   既存の初回 open の取消 (`cancel_detached_initial_open_for_lease` と同じ producer の退役) を、
-   **引き渡しによる終了という理由**で行う。兄弟の窓・main には触れない。
-2. 取消の上書き: 同じ lease に対して、判定の後・取り出しの前に利用者の X / Escape・別の open による park や
-   置換・Remote の失効が来たら、終端を `Cancelled(...)` に置き換える (引き渡しは捨てる)。park は runtime を
-   残す場合があるので、runtime の削除だけには頼らない。
-3. 取り出し: `update_active_viewer_context` の closure の中で、**poll の後・`keep_fullscreen_viewport_alive`
-   (teardown) の前**に、その窓の runtime から終端を取り出して closure のローカル戻り値へ移す。取り出しは
-   1 回だけで、取り出した時点で runtime 側は空になる。runtime の寿命は延ばさない。
-4. 消費: closure が戻り main が mount された後 (履歴抑止の外、src/app.rs:72458 付近) で、戻り値が
-   `ListInMain` のときだけ次の条件を確かめる。`Cancelled` は捨てるだけ (ログのみ)。
-5. 消費の条件: (a) 表示元の照合が今も真、(b) `main_list_request_blocks_grid_list_order()` が偽
-   (= main に受理済み・未採用の一覧要求が無い。r1 の P1 の例、フォルダペインで B への移動を開始し B の
-   走査完了前に A が ListInMain になる場合は、`Pane` の項目で偽にならない)、(c) 一覧から開く入口と同じ
-   ローカル操作の可否 (`remote_session_blocks_local_control`、`document_open_modal_admission_blocked` など)。
-   実装担当は、レビュー r2 が挙げた入口 (Ctrl+↑↓・書庫の中の一覧移動・★固定の有効化と解除・PDF の直開き) が、
-   未採用の間は (b) の一覧表のどれかで真になるか、同期で採用されて (a) を偽にするかを確かめる。どちらでも
-   ない入口があれば、実装前に設計担当へ返す。
+   `DetachedWindowRuntime` に**初回 open の終端** `ListInMain { authority, path }` を型付きで置く (憲法 3 が
+   認める runtime / 状態 enum)。ListInMain の後の hydration・構成・先頭ページの処理は始めない
+   (`install_prepared_zip_grid` から `MainListHydration` を返さない)。**別窓は閉じず、session は Preparing の
+   まま**にする (loading shell の表示を続ける)。兄弟の窓・main には触れない。
+2. 取消: 判定の後に同じ lease へ利用者の X / Escape・別の open による park や置換・Remote の失効が来たら、
+   既存の取消がそのまま shell を閉じ、終端も捨てる (runtime の削除に頼らず、取消の処理で終端を明示的に
+   捨てる。park は runtime を残す場合があるため)。同じ pass の X / Escape は `keep_fullscreen_viewport_alive`
+   の中で裁定されるので、下の取り出しより必ず先になる。
+3. 取り出し: `update_active_viewer_context` の closure が戻り、main が mount された後 (履歴抑止の外、
+   src/app.rs:72458 付近) に、その窓の runtime から終端を 1 回だけ取り出す。取り出しの前に取消が裁定されて
+   いれば終端は無い。shell が Preparing のまま残っていることを取り出しの条件にする (
+   `detached_loading_lease_is_preparing` と同じ事実)。
+4. 閉じる: 取り出した main が、既存の `cancel_detached_loading_shell_from_main(lease, "root_list_in_main")`
+   で shell を閉じる (フォルダの混在時と同じ)。これは消費の条件を満たすかどうかに関係なく行う
+   (一覧から開いた要求はここで終わる)。
+5. 消費の条件: (a) 表示元の照合が今も真、(b) **main に受理済み・未採用の一覧要求が無い**、
+   (c) 一覧から開く入口と同じローカル操作の可否 (`remote_session_blocks_local_control`、
+   `document_open_modal_admission_blocked` など)。
+   (b) は既存の読み取り専用の照会 `main_list_request_blocks_grid_list_order()` と
+   `direct_navigation_scan_pending()` の論理和で判定する。既存の照会は ListOrder の用途のために
+   `Pane` から `DirectNavigation` と `SnapshotEntryOpen` の grid 移動の走査 (`direct_navigation_scan_pending()`、
+   src/app.rs:32113・38054) を除いているが、通常の main のフォルダ移動はこの走査を始めて採用まで元の一覧を
+   保つ (src/app.rs:33569・33582・32127) ので、ここでは除けない (レビュー r3 の P1)。ListOrder 用の除外は
+   変えない。共通の照会に用途を渡す形にするか、論理和の helper を 1 つ足すかは実装で決める (新しい状態は
+   足さない)。実装担当は、レビュー r2 が挙げた入口 (Ctrl+↑↓ の `start_folder_nav`・書庫の中の
+   `accept_zip_level_navigation`・★固定の有効化と解除・PDF の直開き) が、未採用の間は (b) で真になるか、
+   同期で採用されて (a) を偽にするかを確かめる。どちらでもない入口があれば、実装前に設計担当へ返す。
    - 満たす → 権限の出所と副作用の値を使い、既存の main の書庫を開く経路 (full-feature モードの一覧からの
      open と同じ pipeline、変換書庫は変換キャッシュの経路) で、**一覧の意図 (`StartupListIntent::ExplicitList`
      相当、auto fullscreen の予約なし)** で開く。結果は起動引数の経路 (M1-S-01) と同じく、メインの一覧が
@@ -216,19 +227,22 @@ F12・ブックマーク・履歴・Ctrl+↑↓ の本またぎ・起動引数�
 | plan の受理 | main で 1 回だけ権限を作り、ZIP 系 RootBook の要求だけへ渡す |
 | 変換 (RAR 等) | `DetachedGridArchiveOpenRequestOwner` が持ち、Zip descriptor への引き継ぎで移す。取消・失敗は owner と一緒に消える |
 | 列挙中の X / Escape | 既存の lease 単位の取消で context ごと破棄 (権限は `DeferredFsReopen` と一緒に消える) |
-| 判定と取消が同じ pass | 取り出しの前に来た取消は終端を `Cancelled` に置き換える。取り出しは teardown の前、消費は closure の後 (§5.3) |
-| 2 件目の一覧 open・別窓の切り替え | 旧 context の取消・park・置換で、旧窓の終端を `Cancelled(Replaced)` にする (park は runtime を残す場合があるので削除に頼らない)。新しい open は新しい権限 |
-| Remote | 取得時の既存の失効処理で終端を `Cancelled(Remote)` にする。消費時にも admission を確かめる |
+| 判定の後・取り出しの前の X / Escape | 判定では shell を閉じないので、同じ pass の `keep_fullscreen_viewport_alive` の中で既存の取消が裁定され、終端も捨てる。取り出しは closure の後 |
+| 2 件目の一覧 open・別窓の切り替え | 旧 context の取消・park・置換の処理で旧窓の終端を捨てる (park は runtime を残す場合があるので削除に頼らない)。新しい open は新しい権限 |
+| Remote | 取得時の既存の失効処理で shell と終端を捨てる。消費時にも admission を確かめる |
 | モーダル | 消費できなければ通知して終わる。待たない |
-| main の移動 | 採用済みは表示元の照合で、受理済み・未採用は `main_list_request_blocks_grid_list_order()` で失効 |
+| main の移動 | 採用済みは表示元の照合で、受理済み・未採用は §5.3 の 5 (b) で失効 (どちらも shell は閉じ、通知) |
 | 兄弟の別窓 | lease / window_id を指定して閉じ、兄弟の items・session・queue・世代を変えない |
 | 列挙・変換のエラー | 一覧への終端を出さず既存の終了へ。追加の回復処理は作らない |
+| worker を起動できず列挙を同期で終える既存の経路 (src/app.rs:42024・42050、closure の外) | まれな失敗の既存経路。終端は runtime に残り、次の pass の closure の後に同じ取り出しで扱われる。専用の配送は作らない |
 
 ## 6. テスト
 
 - 状態遷移: 権限の寿命 (作成 → 変換 owner → Zip descriptor → `DeferredFsReopen` → runtime の終端 → 消費)。
   未採用の main の一覧要求がある場合・表示元が変わった場合の失効と main 不変。判定と X / Escape が同じ pass に来る
-  場合 (引き渡しを捨てる) と、取消なしで同じ pass の teardown が runtime を消す場合 (引き渡しは届く) の両方。
+  場合 (実際の shell の入力経路を通し、引き渡しを捨てて main 不変) と、取消なしの場合 (closure の後に main が
+  shell を閉じて一覧へ移る) の両方。main の `DirectNavigation` の走査中・★固定の grid 走査中に ListInMain が
+  来る場合 (main はその移動のまま、shell は閉じ、通知)。
 - handler-level (複数ウィンドウ、一覧から Enter / ダブルクリック / パッド決定の共通入口):
   - 直下が `ZipDir` だけの ZIP → 別窓は閉じ、メインの一覧が書庫の root の `ZipDir` 一覧。通知なし。
   - 1 つのフォルダの中に複数フォルダ → collapse 後の階層がメインの一覧。
@@ -257,9 +271,14 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
 
 ## 8. 凍結ルール (detached リワーク) との関係
 
-- 触れる範囲: 一覧から開く RootBook の plan に navigation を載せる、別窓の context の `NoPlayableItem`
-  の分類、main での受け取り、既存の終了処理の呼び出し。detached の述語・viewport の生成と配送・
-  窓の寿命の遷移・placement・HWND・context の取り付けと bundle の構造は変えない。
+- 触れる範囲 (r4): 一覧から開く ZIP 系 RootBook の plan で権限を作る、変換 owner・`DeferredFsReopen`・
+  入れ子変換キャッシュの再入で権限を運ぶ、別窓の context の木の取り付け直後の判定、
+  `DetachedWindowRuntime` に置く型付きの初回 open の終端と、既存の取消 (X / Escape・park・置換・Remote) が
+  それを捨てる処理、`update_active_viewer_context` の closure の後の取り出しと、既存の
+  `cancel_detached_loading_shell_from_main` による shell の終了、main の消費の条件 (既存の照会の論理和)、
+  初回の別窓 open が 0 ページで終了したときの通知。loading shell の入力処理 (X / Escape の裁定) の順序は
+  変えない (判定で shell を閉じないことで、既存の順序のまま裁定が先になる)。detached の述語・viewport の
+  生成と配送・窓の寿命の遷移・placement・HWND・context の取り付けと bundle の構造は変えない。
 - 主張: 本修正は、§1.675 S3 で書庫の中の `ZipDir` に決めた「子本だけの分岐は main の一覧移動」を、
   書庫の root を開く入口にも同じ述語で与える**行き先の決定の構造的修正**であり、guard / delay / retry /
   追加 repaint / 一括 reset / silent fallback による症状パッチではない。BA 番号に当たる壊れた前提は無い
@@ -292,3 +311,11 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
 - r3 の対応: P1 → 世代をやめ、既存の読み取り専用の照会 `main_list_request_blocks_grid_list_order()` を消費の条件に使う (§5.2 の 3、§5.3 の 5)。
   P2 → 終端を `ListInMain` と `Cancelled(...)` に型で分け、poll の後・teardown の前に closure のローカル戻り値へ取り出し、closure の後で消費 (§5.3)。
   あわせて判定の接点 (`install_prepared_zip_grid`) と入れ子変換キャッシュの再入での権限の受け渡しを §5.1 に明記。
+- 設計レビュー r3 (同じセッションの続き、対象 5f130cc3c): **REVISE**。P1 `main_list_request_blocks_grid_list_order()` は
+  `Pane` から `direct_navigation_scan_pending()` (通常のフォルダ移動・★固定の grid 走査) を除いているので、未採用の要求の全件照会にならない /
+  P2 「poll の後・keep-alive の前」の取り出しは、同じ pass の shell の X / Escape の裁定 (viewport callback の中) より前になる。
+  元の open 自身が消費を恒常的に拒否させる経路は無く、対象の RootBook が passive のまま列挙される経路も無い、との確認あり。
+  凍結ルールについてのレビュー担当の言葉:「私は、案Aがroot openの行き先決定と要求の所有境界を補う構造的修正であり、症状パッチではないという§8の主張に合意します。」
+- r4 の対応: P1 → (b) を既存の照会と `direct_navigation_scan_pending()` の論理和に (§5.3 の 5)。
+  P2 → 判定では shell を閉じず Preparing のまま、closure の後に main が終端を取り出して `cancel_detached_loading_shell_from_main` で閉じる
+  (フォルダの混在時と同じ順序。同じ pass の X / Escape は既存の順序のまま先に裁定される)。§3 に 0 ページの通知の例外を明記。
