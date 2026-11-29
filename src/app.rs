@@ -1177,6 +1177,8 @@ pub(super) struct PhysicalHistoryDfsContinuation {
     restore_video_tile: bool,
     resume_slideshow: bool,
     fullscreen: bool,
+    /// Explicit pinned leaf, owned by this request through preflight and hydration.
+    target: Option<crate::snapshot::SnapshotTarget>,
 }
 
 struct PreparedReadingHistoryList {
@@ -40062,7 +40064,12 @@ impl App {
             }
             _ => OpenRequestOwner::Navigation,
         };
-        if !self.snapshot_scope_allows_open(&request.path, &owner) {
+        // A pinned ZipImage authorizes its own container load, without admitting the
+        // container (or its other pages) as a new member of the fixed list.
+        let snapshot_leaf_container = matches!(&request.navigation.source_proof,
+            MainListSourceProof::Snapshot(proof)
+                if proof.allows_leaf_container_open(self, &request.path));
+        if !snapshot_leaf_container && !self.snapshot_scope_allows_open(&request.path, &owner) {
             return;
         }
         let restore_intent = self.capture_refresh_search(match &payload {
@@ -47792,12 +47799,24 @@ impl App {
             ),
             MainListAfterHydration::Dfs { continuation, ctx } => {
                 if continuation.fullscreen {
-                    let _ = self.reopen_fullscreen_after_folder_nav_load(
-                        &ctx,
-                        continuation.restore_video_tile,
-                        continuation.resume_slideshow,
-                        continuation.history_trigger,
-                    );
+                    if let Some(target) = continuation.target {
+                        self.complete_deferred_book_composition_open(DeferredFsReopen {
+                            viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+                            history_trigger: continuation.history_trigger,
+                            resume_slideshow: continuation.resume_slideshow,
+                            target: DeferredFsTarget::Preferred(target),
+                            resume_to_last_page: false.into(),
+                            from_explicit_open: false,
+                            preserve_after_password_prompt: false,
+                        });
+                    } else {
+                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                            &ctx,
+                            continuation.restore_video_tile,
+                            continuation.resume_slideshow,
+                            continuation.history_trigger,
+                        );
+                    }
                 }
                 self.chain_folder_nav_if_pending(continuation.queued_steps, continuation.mode);
             }
@@ -65474,6 +65493,7 @@ impl App {
                                 },
                                 next_path.clone(),
                                 Some(PhysicalHistoryDfsContinuation {
+                                    target: None,
                                     queued_steps: 0,
                                     mode: FolderNavMode::Favsearch {
                                         root: next_path,
@@ -65698,6 +65718,7 @@ impl App {
             #[cfg(not(windows))]
             let restore_video_tile = false;
             let continuation = PhysicalHistoryDfsContinuation {
+                target: None,
                 queued_steps,
                 mode: continuation_mode,
                 history_trigger,
@@ -65761,6 +65782,7 @@ impl App {
                 {
                     let completion = MainListAfterHydration::Dfs {
                         continuation: PhysicalHistoryDfsContinuation {
+                            target: None,
                             queued_steps: 0,
                             mode: continuation_mode.clone(),
                             history_trigger,
@@ -65964,6 +65986,7 @@ impl App {
                                 },
                                 next_path.clone(),
                                 Some(PhysicalHistoryDfsContinuation {
+                                    target: None,
                                     queued_steps: 0,
                                     mode: FolderNavMode::Favsearch {
                                         root: next_path,
@@ -66028,6 +66051,7 @@ impl App {
             return false;
         }
         let continuation = PhysicalHistoryDfsContinuation {
+            target: None,
             queued_steps: 0,
             mode: if resume_slideshow {
                 FolderNavMode::SlideshowNext

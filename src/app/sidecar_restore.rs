@@ -6070,6 +6070,7 @@ mod tests {
             } else {
                 MainListAfterHydration::Dfs {
                     continuation: super::super::PhysicalHistoryDfsContinuation {
+                        target: None,
                         queued_steps: 0,
                         mode: super::super::FolderNavMode::Fullscreen,
                         history_trigger: HistoryTrigger::UserChosen,

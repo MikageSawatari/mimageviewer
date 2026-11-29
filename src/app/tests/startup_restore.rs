@@ -312,6 +312,7 @@ fn section1335_typed_dfs_false_auto_fullscreen_reopens_page_without_adopting_zip
         },
         book.clone(),
         Some(PhysicalHistoryDfsContinuation {
+            target: None,
             queued_steps: 0,
             mode: FolderNavMode::SlideshowNext,
             history_trigger: HistoryTrigger::UserChosen,
@@ -1968,6 +1969,7 @@ fn section1335_reading_empty_normal_folder_then_inner_zip_keeps_restore_at_each_
                 .and_then(|request| request.continuation.as_deref()),
             Some(ClassifiedOpenContinuation::Physical {
                 dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                    target: None,
                     queued_steps: 0,
                     mode: FolderNavMode::SlideshowNext,
                     history_trigger: HistoryTrigger::UserChosen,
@@ -1983,6 +1985,7 @@ fn section1335_reading_empty_normal_folder_then_inner_zip_keeps_restore_at_each_
             Some(HistoryNavigationTransition::Physical(
                 PhysicalHistoryTransition {
                     dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                        target: None,
                         queued_steps: 0,
                         mode: FolderNavMode::SlideshowNext,
                         history_trigger: HistoryTrigger::UserChosen,
@@ -2006,6 +2009,7 @@ fn section1335_reading_empty_normal_folder_then_inner_zip_keeps_restore_at_each_
             Some(HistoryNavigationTransition::Physical(
                 PhysicalHistoryTransition {
                     dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                        target: None,
                         queued_steps: 0,
                         mode: FolderNavMode::SlideshowNext,
                         history_trigger: HistoryTrigger::UserChosen,

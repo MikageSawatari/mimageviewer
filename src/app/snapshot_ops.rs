@@ -104,6 +104,12 @@ impl SnapshotEntryOpenContinuation {
 }
 
 impl SnapshotArchiveSourceProof {
+    pub(super) fn allows_leaf_container_open(&self, app: &App, path: &Path) -> bool {
+        self.is_current(app)
+            && matches!(&self.target, crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. }
+                if crate::path_key::eq_keep_drive(zip_path, path))
+    }
+
     pub(super) fn is_current(&self, app: &App) -> bool {
         app.snapshot.as_ref().is_some_and(|snapshot| {
             app.is_snapshot_active()
@@ -2177,6 +2183,7 @@ impl App {
                     history_trigger,
                 } if self.fullscreen_idx.is_some() || *resume_slideshow => {
                     Some(super::PhysicalHistoryDfsContinuation {
+                        target: None,
                         queued_steps: 0,
                         mode: if *resume_slideshow {
                             super::FolderNavMode::SlideshowNext
@@ -2219,6 +2226,88 @@ impl App {
         };
         if reload {
             self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+        }
+    }
+
+    fn snapshot_book_uses_history(&self, path: &Path) -> bool {
+        self.main_folder_history_available()
+            && !self.navigation_scope.is_detached_physical()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["zip", "cbz", "epub"]
+                        .iter()
+                        .any(|book| ext.eq_ignore_ascii_case(book))
+                })
+    }
+
+    /// Carry the reading intent before classification starts. This request, then its
+    /// hydration owner, owns both reopen and leaf selection until success or retirement.
+    fn start_snapshot_book_reading(
+        &mut self,
+        entry_idx: usize,
+        path: PathBuf,
+        target: Option<crate::snapshot::SnapshotTarget>,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+        ctx: Option<&egui::Context>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let Some(entry) = snapshot.items.get(entry_idx) else {
+            return false;
+        };
+        let proof = SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        };
+        let Some(mut navigation) =
+            self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
+        else {
+            return false;
+        };
+        navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
+        let continuation = super::PhysicalHistoryDfsContinuation {
+            queued_steps: 0,
+            mode: if resume_slideshow {
+                super::FolderNavMode::SlideshowNext
+            } else {
+                super::FolderNavMode::Fullscreen
+            },
+            history_trigger,
+            restore_video_tile: false,
+            resume_slideshow,
+            fullscreen: true,
+            target,
+        };
+        let search_origin = self.capture_search_open_origin();
+        match self.start_open_path_classification_with_navigation(
+            path,
+            super::ClassifiedOpenContinuation::Physical {
+                intent: super::PhysicalHistoryIntent::Navigation {
+                    replay: None,
+                    auto_fullscreen: false,
+                },
+                dfs_continuation: Some(continuation),
+                restore_intent: super::StartupListIntent::PageContinuation,
+                search_origin,
+            },
+            navigation,
+            super::MainListRequestStage::Admission,
+        ) {
+            super::OpenAdmission::Accepted => {
+                self.accept_snapshot_navigation(ctx, true);
+                true
+            }
+            super::OpenAdmission::Refused(reason) => {
+                self.show_open_admission_refusal(reason);
+                false
+            }
+            super::OpenAdmission::NotApplicable => unreachable!("explicit book classification"),
         }
     }
 
@@ -2307,6 +2396,16 @@ impl App {
                     return true;
                 }
                 // 該当 zip が現在開かれていない → zip を load してから対象 entry を open
+                if self.snapshot_book_uses_history(&zip_path) {
+                    return self.start_snapshot_book_reading(
+                        entry_idx,
+                        zip_path,
+                        Some(entry_target),
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
+                    );
+                }
                 self.accept_snapshot_navigation(ctx, true);
                 self.snapshot_load_and_open(
                     zip_path,
@@ -2356,6 +2455,18 @@ impl App {
                         false,
                         resume_slideshow,
                         history_trigger,
+                    );
+                }
+                if (self.fullscreen_idx.is_some() || resume_slideshow)
+                    && self.snapshot_book_uses_history(&container_path)
+                {
+                    return self.start_snapshot_book_reading(
+                        entry_idx,
+                        container_path,
+                        None,
+                        resume_slideshow,
+                        history_trigger,
+                        ctx,
                     );
                 }
                 self.accept_snapshot_navigation(ctx, true);
