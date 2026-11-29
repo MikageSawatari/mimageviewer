@@ -9,6 +9,9 @@ ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs
 Grid / FsImage / FsVideo に追加する。いずれも Press、既定キーなし、表示名は同じ「スクリプト操作 N」で、
 同じ番号のスロットを実行する。Global の `ScriptSlot1..20` と保存済み設定は維持する。
 既存の3つのキー受付位置で、その画面の組 → Global の組の順に問い合わせる。別画面の組は消費しない。
+スクリプト同士の順序であり、nativeのVideoPlayPauseなど既存の前段の操作への優先は保証しない。
+ほかの操作と重ならないキーを選ぶよう案内する。候補が複数の場所にまたがるときと競合の操作名には実際の場所名を添える。
+一覧の場所欄も個々の編集モード名を示し、絞り込みの「編集モード」は従来どおり複数モードをまとめる。
 egui の動画・音楽は既存 `fs_video_key_context_active` で FsVideo を選び、native の転送も FsVideo を含む。
 同一画面内は Hard、Global と画面別の重複は ActiveOverlap の警告とし、設定の保存は妨げない。
 編集・ページ一覧・IME・自動繰り返し・利用資格と F12 の所有経路は従来どおり。

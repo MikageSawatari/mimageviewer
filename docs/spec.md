@@ -237,6 +237,8 @@ Load / Open / Reset / AI読み取り / AI書き込みはAppのloader所有の単
 手動のScriptSlot1〜20はGlobal / Press / 既定キーなし。
 §1.939ではGridScriptSlot1〜20・FsImageScriptSlot1〜20・FsVideoScriptSlot1〜20を各画面専用のキー操作として追加し、
 同じ番号のスロットを実行する。Press・既定なしで、その画面の組をGlobalより先に受け付け、ほかの画面では消費しない。
+ほかの操作との優先順は画面・既存の処理位置に従い、nativeのVideoPlayPauseなど既存の前段の操作を優先する。
+同じキーの競合では一律にスクリプト優先とはならないため、重ならないキーを選ぶよう案内する。
 eguiの動画・音楽とnative動画はFsVideoを使う。保存済みGlobalの意味とリング等の画面別設定は維持する。操作カスタマイズ名は固定で、labelは環境設定と右クリックだけに表示する。
 mainの一覧／画像／動画・音声と、main context に linked・Normal として結び付いた Active な F12 の画像窓で使える。
 F12 はスロットだけで、viewer面のイベントは検出せず、一覧の検出機会・基準を消費しない。
