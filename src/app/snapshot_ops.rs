@@ -2381,29 +2381,14 @@ impl App {
                     );
                     return false;
                 }
-                if crate::rar_loader::is_rar_path(&path) {
-                    return self.begin_snapshot_archive_cache_open(
-                        entry_idx,
-                        path,
-                        SnapshotArchiveCacheDestination::Entry {
-                            resume_slideshow,
-                            history_trigger,
-                        },
-                    );
-                }
-                if let Some(cached) = self.try_archive_cache_lookup(&path) {
-                    self.accept_snapshot_navigation(ctx, true);
-                    self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger);
-                    true
-                } else {
-                    // cache 無し: snapshot 中は変換 dialog を出さず skip (= 次 entry に進む
-                    // 想定だが、ユーザーの代表 use case ではないので MVP として false)
-                    self.show_feedback_warning(
-                        "変換対応アーカイブは★固定範囲内で開けません (解除してから開いてください)"
-                            .into(),
-                    );
-                    false
-                }
+                self.begin_snapshot_archive_cache_open(
+                    entry_idx,
+                    path,
+                    SnapshotArchiveCacheDestination::Entry {
+                        resume_slideshow,
+                        history_trigger,
+                    },
+                )
             }
         }
     }
@@ -3078,7 +3063,7 @@ impl App {
     fn snapshot_next_fullscreen_entry(&self, forward: bool, page_only: bool) -> Option<usize> {
         let current_owner = self
             .snapshot_current_fullscreen_path()
-            .and_then(|p| self.snapshot_owner_entry(&p));
+            .and_then(|p| self.snapshot_navigation_owner_entry(&p));
         if page_only {
             self.snapshot_next_playable_entry(current_owner, forward)
         } else {
@@ -3149,7 +3134,7 @@ impl App {
         let current_owner = self
             .current_folder
             .clone()
-            .and_then(|p| self.snapshot_owner_entry(&p));
+            .and_then(|p| self.snapshot_navigation_owner_entry(&p));
         let next_idx = if page_only {
             self.snapshot_next_playable_entry(current_owner, forward)
         } else {
@@ -3198,21 +3183,11 @@ impl App {
                         );
                         return false;
                     }
-                    if crate::rar_loader::is_rar_path(path) {
-                        return self.begin_snapshot_archive_cache_open(
-                            next_idx,
-                            path.clone(),
-                            SnapshotArchiveCacheDestination::Grid,
-                        );
-                    }
-                    if let Some(cached) = self.try_archive_cache_lookup(path) {
-                        cached
-                    } else {
-                        self.show_feedback_warning(
-                            "変換対応アーカイブは★固定範囲内で開けません".into(),
-                        );
-                        return false;
-                    }
+                    return self.begin_snapshot_archive_cache_open(
+                        next_idx,
+                        path.clone(),
+                        SnapshotArchiveCacheDestination::Grid,
+                    );
                 }
                 _ => return false,
             };
@@ -3255,11 +3230,11 @@ impl App {
         }
         let current_owner = self
             .snapshot_current_fullscreen_path()
-            .and_then(|p| self.snapshot_owner_entry(&p))
+            .and_then(|p| self.snapshot_navigation_owner_entry(&p))
             .or_else(|| {
                 self.current_folder
                     .clone()
-                    .and_then(|p| self.snapshot_owner_entry(&p))
+                    .and_then(|p| self.snapshot_navigation_owner_entry(&p))
             });
         // P2-2 fix: 全 entry を対象に巡回 (= Ctrl+↑↓ と同じ semantics)
         let next = self.snapshot_next_arrow_entry(current_owner, forward);
@@ -3292,11 +3267,30 @@ impl App {
         }
     }
 
+    /// 表示中の変換 ZIP の所属先だけ、元書庫の identity でナビゲーションする。
+    /// 範囲判定には使わない。条件成立時は元書庫だけを照合し、cache path へ再照合しない。
+    fn snapshot_navigation_owner_entry(&self, path: &Path) -> Option<usize> {
+        let query = if let (Some(source), Some(nav), Some(current)) = (
+            self.archive_source_override.as_deref(),
+            self.zip_nav.as_ref(),
+            self.current_folder.as_deref(),
+        ) && crate::path_key::eq_keep_drive(&nav.tree.zip_path, current)
+            && (crate::path_key::eq_keep_drive(path, current)
+                || crate::snapshot::split_archive_path(path).is_some_and(|(container, _)| {
+                    crate::path_key::eq_keep_drive(&container, current)
+                })) {
+            source
+        } else {
+            path
+        };
+        self.snapshot_owner_entry(query)
+    }
+
     /// snapshot 範囲内のどの entry が `path` を own するか。
     ///
     /// - 完全一致 (= image/video/zipimage/pdfpage entry を直接 fullscreen で開いた場合) → O(1)
     /// - Archive の container 完全一致 (= ZipFile/PdfFile entry の中の画像/ページ) → O(1)
-    /// - prefix 一致 (= Folder/Zip/Pdf entry の中の image を fullscreen で開いた場合) → linear scan
+    /// - prefix 一致 (= container 内の画像。本やフォルダが重なるときは最深を優先) → linear scan
     /// - 範囲外 → None
     ///
     /// 設計: docs/star-lock-snapshot-design.md §4.6 owner-entry lookup (P1-1)
@@ -3320,24 +3314,20 @@ impl App {
                 }
             }
         }
-        // 3. prefix 一致 (Folder / Zip / Pdf entry のみ対象)
-        for (idx, entry) in snap.items.iter().enumerate() {
-            if !entry.kind.is_container() {
-                continue;
-            }
-            match &entry.key {
-                SnapshotKey::Fs(fs_path) => {
-                    if is_inside_fs(&key, fs_path) {
-                        return Some(idx);
-                    }
+        // 3. prefix 一致: 正規化済み Fs キーが最長の container を所属先にする。
+        snap.items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| match &entry.key {
+                SnapshotKey::Fs(fs_path)
+                    if entry.kind.is_container() && is_inside_fs(&key, fs_path) =>
+                {
+                    Some((idx, fs_path.len()))
                 }
-                SnapshotKey::Archive { .. } => {
-                    // Archive 型を container 扱いすることはないので skip
-                    // (= ZipImage / PdfPage は always leaf)
-                }
-            }
-        }
-        None
+                _ => None,
+            })
+            .max_by_key(|(_, len)| *len)
+            .map(|(idx, _)| idx)
     }
 }
 
@@ -3897,6 +3887,374 @@ mod tests {
             app.poll_sidecar_restore(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    fn snapshot_convertible_cache_fixture(
+        app: &AppTestEnvForTest,
+        format: crate::archive_converter::ArchiveFormat,
+    ) -> (PathBuf, PathBuf) {
+        snapshot_convertible_cache_fixture_with_pages(app, format, &["page.png"])
+    }
+
+    fn snapshot_convertible_cache_fixture_with_pages(
+        app: &AppTestEnvForTest,
+        format: crate::archive_converter::ArchiveFormat,
+        entry_names: &[&str],
+    ) -> (PathBuf, PathBuf) {
+        use std::io::Write;
+        let (rar, cached) = legacy_standalone_rar_cache_fixture(app);
+        let source = match format {
+            crate::archive_converter::ArchiveFormat::Rar => rar,
+            crate::archive_converter::ArchiveFormat::SevenZ => rar.with_extension("7z"),
+            crate::archive_converter::ArchiveFormat::Lzh => rar.with_extension("lzh"),
+            _ => unreachable!("convertible cache fixture only"),
+        };
+        // Only source classification and DB lookup run; no source decompression is needed.
+        if format != crate::archive_converter::ArchiveFormat::Rar {
+            std::fs::write(&source, b"cached convertible archive").unwrap();
+        }
+        let page = app.tmp.path().join("fixture-page.png");
+        image::RgbImage::new(2, 3).save(&page).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&cached).unwrap());
+        let pixels = std::fs::read(page).unwrap();
+        for entry_name in entry_names {
+            // Conversion flattens expanded inner archives into literal member names,
+            // e.g. "inner.zip/page.png", rather than retaining an inner ZIP payload.
+            zip.start_file(*entry_name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&pixels).unwrap();
+        }
+        zip.finish().unwrap();
+        let metadata = std::fs::metadata(&source).unwrap();
+        app.archive_cache_db
+            .as_ref()
+            .unwrap()
+            .record(
+                &source,
+                crate::ui_helpers::mtime_secs(&metadata),
+                metadata.len() as i64,
+                format,
+                &cached,
+                std::fs::metadata(&cached).unwrap().len() as i64,
+                entry_names.len() as u32,
+                false,
+            )
+            .unwrap();
+        (source, cached)
+    }
+
+    fn assert_snapshot_navigation_from_converted_cache(
+        format: crate::archive_converter::ArchiveFormat,
+    ) {
+        assert_snapshot_navigation_from_converted_cache_at_level(format, None);
+    }
+
+    fn assert_snapshot_navigation_from_converted_cache_at_level(
+        format: crate::archive_converter::ArchiveFormat,
+        level: Option<(&str, bool)>,
+    ) {
+        let navigation_cases: &[(bool, bool)] = if level.is_some() {
+            &[(false, false)] // Ctrl+↑↓ from an explicitly entered cache level.
+        } else {
+            &[(false, false), (true, false), (false, true)]
+        };
+        for grid in [false, true] {
+            // Arrow, page-only and slideshow each start from a newly adopted cached book.
+            for &(page_only, slideshow) in navigation_cases {
+                for forward in [false, true] {
+                    let mut app = setup_app_for_test();
+                    let level_page = level.map(|(prefix, _)| format!("{prefix}page.png"));
+                    let (source, cached) = if let Some(entry_name) = level_page.as_deref() {
+                        // A root page prevents wrapper collapse from entering the child
+                        // before the test explicitly traverses its ZipDir.
+                        snapshot_convertible_cache_fixture_with_pages(
+                            &app,
+                            format,
+                            &["page.png", entry_name],
+                        )
+                    } else {
+                        snapshot_convertible_cache_fixture(&app, format)
+                    };
+                    let root = app.tmp.path().to_path_buf();
+                    let before = root.join("before");
+                    let after = root.join("after");
+                    for folder in [&before, &after] {
+                        std::fs::create_dir(folder).unwrap();
+                        image::RgbImage::new(2, 3)
+                            .save(folder.join("page.png"))
+                            .unwrap();
+                    }
+                    let previous_image = root.join("previous.png");
+                    let next_image = root.join("next.png");
+                    let first = root.join("first.png");
+                    let last = root.join("last.png");
+                    for path in [&previous_image, &next_image, &first, &last] {
+                        image::RgbImage::new(2, 3).save(path).unwrap();
+                    }
+                    app.current_folder = Some(root);
+                    app.items = vec![
+                        GridItem::Image(first),
+                        GridItem::Image(previous_image.clone()),
+                        GridItem::Folder(before.clone()),
+                        GridItem::ConvertibleArchive {
+                            path: source.clone(),
+                            format,
+                        },
+                        GridItem::Folder(after.clone()),
+                        GridItem::Image(next_image.clone()),
+                        GridItem::Image(last),
+                    ];
+                    app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+                    app.visible_indices = (0..app.items.len()).collect();
+                    app.activate_snapshot(SnapshotSourceLabel::Mixed);
+                    drain_snapshot_identity_preparation(&mut app);
+                    if grid || level.is_some() {
+                        // Model the preceding pinned folder's grid, then enter the book
+                        // through the production ConvertibleArchive grid branch.
+                        app.current_folder = Some(before.clone());
+                        assert!(app.snapshot_navigate_grid(true));
+                    } else {
+                        app.fullscreen_idx = Some(1);
+                        assert!(app.snapshot_open_entry(
+                            3,
+                            false,
+                            crate::app::HistoryTrigger::UserChosen,
+                        ));
+                    }
+                    app.finish_snapshot_entry_scan_for_test();
+                    drain_snapshot_archive_classification(&mut app);
+                    drain_snapshot_archive_adoption(&mut app);
+                    assert_eq!(app.current_folder.as_ref(), Some(&cached));
+                    assert_eq!(app.archive_source_override.as_ref(), Some(&source));
+                    assert_eq!(app.effective_folder().as_ref(), Some(&source));
+                    if let Some((prefix, is_archive)) = level {
+                        assert_eq!(app.fullscreen_idx, None);
+                        assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
+                        assert!(app.items.iter().any(|item| matches!(item,
+                            GridItem::ZipDir { zip_path, dir_prefix, is_archive: actual, .. }
+                            if zip_path == &cached && dir_prefix == prefix && *actual == is_archive
+                        )));
+                        assert_eq!(app.zip_nav.as_ref().unwrap().tree.zip_path, cached);
+                        app.zip_nav_enter(prefix);
+                        drain_snapshot_identity_preparation(&mut app);
+                        let nav = app.zip_nav.as_ref().unwrap();
+                        assert_eq!(nav.tree.zip_path, cached);
+                        assert_eq!(format!("{}/", nav.current().join("/")), prefix);
+                        assert_eq!(app.current_folder.as_ref(), Some(&cached));
+                        assert_eq!(app.archive_source_override.as_ref(), Some(&source));
+                        let entry_name = level_page.as_ref().unwrap();
+                        assert!(matches!(app.items.as_slice(),
+                            [GridItem::ZipImage { zip_path, entry_name: actual }]
+                            if zip_path == &cached && actual == entry_name
+                        ));
+                        let page = cached.join(entry_name);
+                        let (outer, inner) = crate::snapshot::split_archive_path(&page).unwrap();
+                        assert!(crate::path_key::eq_keep_drive(&outer, &cached));
+                        assert_eq!(&inner, entry_name);
+                        assert_eq!(app.snapshot_navigation_owner_entry(&cached), Some(3));
+                        assert_eq!(app.snapshot_navigation_owner_entry(&page), Some(3));
+                        if !grid {
+                            app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+                            assert_eq!(app.snapshot_current_fullscreen_path(), Some(page));
+                        }
+                    } else {
+                        assert!(
+                            matches!(app.items.as_slice(), [GridItem::ZipImage { zip_path, .. }]
+                            if zip_path == &cached)
+                        );
+                    }
+                    assert_eq!(app.fullscreen_idx, if grid { None } else { Some(0) });
+
+                    let ctx = egui::Context::default();
+                    if slideshow {
+                        // The no-fullscreen case checks the folder-lookup destination;
+                        // the fullscreen case models an already playing slideshow.
+                        app.slideshow_playing = !grid;
+                        assert!(app.snapshot_advance_for_slideshow(&ctx, forward));
+                    } else if grid {
+                        assert!(if page_only {
+                            app.snapshot_navigate_grid_page(forward)
+                        } else {
+                            app.snapshot_navigate_grid(forward)
+                        });
+                    } else {
+                        assert_eq!(
+                            app.snapshot_next_fullscreen_entry(forward, page_only),
+                            Some(match (page_only, forward) {
+                                (false, false) => 2,
+                                (false, true) => 4,
+                                (true, false) => 1,
+                                (true, true) => 5,
+                            }),
+                        );
+                        assert!(app.snapshot_navigate(
+                            &ctx,
+                            forward,
+                            page_only,
+                            false,
+                            crate::app::HistoryTrigger::UserChosen,
+                        ));
+                    }
+                    app.finish_snapshot_entry_scan_for_test();
+                    drain_snapshot_archive_adoption(&mut app);
+                    if page_only {
+                        assert_eq!(
+                            app.snapshot_current_fullscreen_path(),
+                            Some(if forward { next_image } else { previous_image }),
+                        );
+                    } else {
+                        let expected = if forward { after } else { before };
+                        assert_eq!(app.current_folder.as_ref(), Some(&expected));
+                        if grid {
+                            assert_eq!(app.fullscreen_idx, None);
+                        } else {
+                            assert_eq!(
+                                app.snapshot_current_fullscreen_path(),
+                                Some(expected.join("page.png")),
+                            );
+                        }
+                    }
+                    if slideshow && !grid {
+                        assert!(app.slideshow_playing);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_navigation_from_rar_cache_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache(
+            crate::archive_converter::ArchiveFormat::Rar,
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_rar_cache_subfolder_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache_at_level(
+            crate::archive_converter::ArchiveFormat::Rar,
+            Some(("sub/", false)),
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_rar_cache_expanded_inner_archive_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache_at_level(
+            crate::archive_converter::ArchiveFormat::Rar,
+            Some(("inner.zip/", true)),
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_sevenz_cache_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache(
+            crate::archive_converter::ArchiveFormat::SevenZ,
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_lzh_cache_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache(
+            crate::archive_converter::ArchiveFormat::Lzh,
+        );
+    }
+
+    #[test]
+    fn snapshot_cache_only_sevenz_lzh_miss_keeps_current_book_and_warns() {
+        use crate::archive_converter::ArchiveFormat;
+        for (extension, format) in [("7z", ArchiveFormat::SevenZ), ("lzh", ArchiveFormat::Lzh)] {
+            for grid in [false, true] {
+                let mut app = setup_app_for_test();
+                let origin = app.tmp.path().to_path_buf();
+                let source = origin.join(format!("uncached.{extension}"));
+                std::fs::write(&source, b"uncached convertible archive").unwrap();
+                app.current_folder = Some(origin.clone());
+                app.items = vec![GridItem::ConvertibleArchive {
+                    path: source,
+                    format,
+                }];
+                app.thumbnails = vec![ThumbnailState::Pending];
+                app.visible_indices = vec![0];
+                app.activate_snapshot(SnapshotSourceLabel::Mixed);
+                drain_snapshot_identity_preparation(&mut app);
+                let generation = app.items_generation;
+                assert!(if grid {
+                    app.snapshot_navigate_grid(true)
+                } else {
+                    app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen)
+                });
+                drain_snapshot_archive_classification(&mut app);
+                assert_eq!(app.current_folder, Some(origin));
+                assert_eq!(app.items_generation, generation);
+                assert!(app.archive_convert.is_none());
+                assert!(app.zip_enumerate_pending.is_none());
+                assert!(
+                    app.fs_feedback_toast
+                        .as_ref()
+                        .unwrap()
+                        .0
+                        .contains("変換対応アーカイブは★固定範囲内で開けません")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_scope_navigation_rejects_cache_alias_with_source_override() {
+        let mut app = setup_app_for_test();
+        let (source, cached) = legacy_standalone_rar_cache_fixture(&app);
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        activate_single_archive_snapshot(&mut app, source.clone());
+        assert!(app.snapshot_navigate_grid(true));
+        drain_snapshot_archive_adoption(&mut app);
+        assert_eq!(app.archive_source_override.as_ref(), Some(&source));
+        let owner = crate::app::OpenRequestOwner::Navigation;
+        assert!(app.snapshot_scope_allows_open(&source, &owner));
+        for path in [&cached, &cached.join("page.png")] {
+            assert_eq!(app.snapshot_navigation_owner_entry(path), Some(0));
+            assert!(!app.snapshot_scope_allows_open(path, &owner));
+        }
+    }
+
+    #[test]
+    fn snapshot_navigation_owner_uses_only_the_active_archive_alias() {
+        let mut app = setup_app_for_test();
+        let (source, cached) = legacy_standalone_rar_cache_fixture(&app);
+        let other = app.tmp.path().join("other.zip");
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        app.items = vec![
+            GridItem::ConvertibleArchive {
+                path: source.clone(),
+                format: crate::archive_converter::ArchiveFormat::Rar,
+            },
+            GridItem::ZipFile(cached.clone()),
+            GridItem::ZipFile(other.clone()),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 3];
+        app.visible_indices = vec![0, 1, 2];
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+        drain_snapshot_archive_adoption(&mut app);
+        let page = cached.join("page.png");
+        for path in [&cached, &page] {
+            assert_eq!(app.snapshot_navigation_owner_entry(path), Some(0));
+        }
+        for path in [&other, &other.join("page.png")] {
+            assert_eq!(app.snapshot_navigation_owner_entry(path), Some(2));
+        }
+        app.archive_source_override = None;
+        assert_eq!(app.snapshot_navigation_owner_entry(&page), Some(1));
+        app.archive_source_override = Some(source.clone());
+        app.current_folder = Some(other);
+        assert_eq!(app.snapshot_navigation_owner_entry(&page), Some(1));
+        app.current_folder = Some(cached);
+        let nav = app.zip_nav.take();
+        assert_eq!(app.snapshot_navigation_owner_entry(&page), Some(1));
+        app.zip_nav = nav;
+        // Even a pinned cache ZIP cannot be a fallback when the alias condition holds.
+        app.archive_source_override = Some(app.tmp.path().join("unpinned.rar"));
+        assert_eq!(app.snapshot_navigation_owner_entry(&page), None);
     }
 
     fn snapshot_cover_rotation_zip(app: &AppTestEnvForTest) -> (PathBuf, PathBuf, String) {
@@ -5549,6 +5907,54 @@ mod tests {
         assert_eq!(
             app.snapshot_owner_entry(Path::new(r"E:\folderA\book.zip/sub/img.png")),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn owner_entry_direct_rar_page_uses_deeper_archive_before_parent_folder() {
+        let mut app = setup_app_for_test();
+        let parent = app.tmp.path().join("shelf");
+        let rar = parent.join("book.rar");
+        app.items = vec![
+            GridItem::Folder(parent),
+            GridItem::ConvertibleArchive {
+                path: rar.clone(),
+                format: crate::archive_converter::ArchiveFormat::Rar,
+            },
+        ];
+        app.visible_indices = vec![0, 1];
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        app.items = vec![GridItem::ZipImage {
+            zip_path: rar,
+            entry_name: "sub/page.png".into(),
+        }];
+        app.fullscreen_idx = Some(0);
+        let page = app.snapshot_current_fullscreen_path().unwrap();
+        assert!(crate::snapshot::split_archive_path(&page).is_none());
+        assert_eq!(app.snapshot_owner_entry(&page), Some(1));
+    }
+
+    #[test]
+    fn owner_entry_nested_folder_prefers_deepest_normalized_fs_key() {
+        let mut app = setup_app_for_test();
+        let parent = app.tmp.path().join("shelf");
+        let child = parent.join("child");
+        let deepest = child.join("deepest");
+        // Put the middle ancestor last: neither first nor last match is sufficient.
+        app.items = vec![
+            GridItem::Folder(parent),
+            GridItem::Folder(deepest.clone()),
+            GridItem::Folder(child.clone()),
+        ];
+        app.visible_indices = vec![0, 1, 2];
+        app.thumbnails = vec![ThumbnailState::Pending; 3];
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        assert_eq!(app.snapshot_owner_entry(&child.join("page.png")), Some(2));
+        assert_eq!(app.snapshot_owner_entry(&deepest.join("page.png")), Some(1));
+        assert_eq!(
+            app.snapshot_owner_entry(&deepest.join("book.zip/sub/page.png")),
+            Some(1)
         );
     }
 
