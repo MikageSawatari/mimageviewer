@@ -1822,6 +1822,8 @@ mod tests {
         let result = current_result(commit(data, prepared, cancel));
         assert!(matches!(result.edits, ImportFamilyOutcome::Applied(_)));
         assert!(matches!(result.tags, ImportFamilyOutcome::Applied(_)));
+        // Callers may remove the tag store after establishing this fixture.
+        crate::tags_db::backup_test_support::wait(&data.join("tags.db"));
     }
 
     #[test]

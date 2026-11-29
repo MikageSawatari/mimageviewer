@@ -139,6 +139,9 @@ fn physical_ratings_tags_and_filters_match_info_without_writes() {
     let key = crate::tags_db::item_key_for_path(&path.join("a.png"));
     tags.set_item_tags(&key, ["cat", "photo"], "fixture")
         .unwrap();
+    // Finish the fixture write's backup before observing read-only persistence.
+    let tags_db_path = crate::tags_db::TagsDb::db_path();
+    crate::tags_db::backup_test_support::wait(&tags_db_path);
     let before = persistent_files(f._dir.path());
     let page = list(&f, &path, None, None, None).unwrap();
     for row in rows(&page) {
