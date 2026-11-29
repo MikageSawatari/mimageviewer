@@ -2316,6 +2316,14 @@ impl App {
             kind: entry.kind,
             target: entry.target.clone(),
         };
+        // These fixed book/container-page entries identify a file. Bypassing the ordinary
+        // dispatcher must not bypass its format policy, even while the fixed rows persist.
+        if let Some(reason) =
+            self.physical_open_file_type_refusal(&path, Some(super::OpenPathKind::File))
+        {
+            self.show_open_admission_refusal(reason);
+            return false;
+        }
         let Some(mut navigation) =
             self.capture_physical_open_navigation(&super::OpenRequestOwner::Navigation, &path)
         else {

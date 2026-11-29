@@ -32116,6 +32116,37 @@ impl App {
         }
     }
 
+    /// Direct media opens keep their released behavior; container/page targets use the list
+    /// policy. Typed snapshot book opens use the same admission before starting their worker.
+    fn physical_open_file_type_refusal(
+        &self,
+        path: &Path,
+        classified_kind: Option<OpenPathKind>,
+    ) -> Option<OpenAdmissionRefusal> {
+        let visibility_source = self.physical_open_visibility_source(path);
+        (classified_kind != Some(OpenPathKind::Directory)
+            && crate::file_type_visibility::category_for_extension(
+                visibility_source
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(""),
+            )
+            .is_some_and(|category| {
+                !matches!(
+                    category,
+                    crate::file_type_visibility::FileTypeCategory::Image
+                        | crate::file_type_visibility::FileTypeCategory::Raw
+                        | crate::file_type_visibility::FileTypeCategory::Video
+                        | crate::file_type_visibility::FileTypeCategory::Audio
+                )
+            })
+            && !self
+                .settings
+                .file_type_visibility
+                .allows_physical_file(visibility_source))
+        .then_some(OpenAdmissionRefusal::FileTypeExcluded)
+    }
+
     fn load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation(
         &mut self,
         path: PathBuf,
@@ -32215,34 +32246,10 @@ impl App {
         scan_route: DirectoryScanRoute,
     ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::OpenClassified);
-        let visibility_source = self.physical_open_visibility_source(&path);
-        // Direct media opens keep their released behavior; container/page targets use the list policy.
-        if classified_kind != Some(OpenPathKind::Directory)
-            && crate::file_type_visibility::category_for_extension(
-                visibility_source
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(""),
-            )
-            .is_some_and(|category| {
-                !matches!(
-                    category,
-                    crate::file_type_visibility::FileTypeCategory::Image
-                        | crate::file_type_visibility::FileTypeCategory::Raw
-                        | crate::file_type_visibility::FileTypeCategory::Video
-                        | crate::file_type_visibility::FileTypeCategory::Audio
-                )
-            })
-            && !self
-                .settings
-                .file_type_visibility
-                .allows_physical_file(visibility_source)
-        {
+        if let Some(reason) = self.physical_open_file_type_refusal(&path, classified_kind) {
             span.outcome(CloseNavOutcome::VisibilityRefused);
-            self.show_open_admission_refusal(OpenAdmissionRefusal::FileTypeExcluded);
-            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(
-                OpenAdmissionRefusal::FileTypeExcluded,
-            ));
+            self.show_open_admission_refusal(reason);
+            return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
         }
         let navigation = {
             let _span = CloseNavSpan::new(CloseNavStage::CaptureNavigation);
@@ -44066,13 +44073,17 @@ impl App {
         let intent = self.capture_refresh_search(intent);
         // Cold enumeration returns after snapshot_internal_nav has ended. The copied
         // fixed-page proof still authorizes this container, without widening membership.
-        let snapshot_leaf_container = adoption.as_ref().is_some_and(|adoption| {
-            matches!(&adoption.navigation.source_proof, MainListSourceProof::Snapshot(proof)
+        let snapshot_leaf_container = matches!(owner, OpenRequestOwner::Navigation)
+            && adoption.as_ref().is_some_and(|adoption| {
+                matches!(&adoption.navigation.source_proof, MainListSourceProof::Snapshot(proof)
                 if proof.allows_leaf_container_open(self, path))
-        });
-        if !self.open_request_owner_is_current(path, owner)
-            || (!snapshot_leaf_container && !self.snapshot_scope_allows_open(path, owner))
-        {
+            });
+        // Navigation has no additional owner identity beyond scope. Its typed leaf proof
+        // replaces that check here; prepare_main_list_adoption below still validates the
+        // captured context, source, history and fixed entry before any visible adoption.
+        // open_request_owner_is_current includes scope, so calling it unconditionally
+        // would reject the leaf's container again after snapshot_internal_nav ended.
+        if !snapshot_leaf_container && !self.open_request_owner_is_current(path, owner) {
             return false;
         }
         let token = match self.prepare_visible_install(path, &items, Some(path)) {

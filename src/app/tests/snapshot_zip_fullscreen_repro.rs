@@ -320,6 +320,172 @@ fn section1940_zip_cbz_skip_classification_and_block_grid_enter_and_double_click
 }
 
 #[test]
+fn section1940_fullscreen_visibility_change_refuses_pinned_books_like_dispatcher() {
+    use crate::file_type_visibility::FileTypeCategory;
+
+    for extension in ["zip", "cbz", "epub"] {
+        for category in [false, true] {
+            for leaf in [false, true] {
+                for forward in [false, true] {
+                    let mut app = setup_app_for_test();
+                    let (_, _, folder) = fixture(&app);
+                    let book = app.tmp.path().join(format!("excluded.{extension}"));
+                    let _epub_fixture = if extension == "epub" {
+                        Some(real_cached_epub_history_fixture(&book, app.tmp.path()))
+                    } else {
+                        write_zip(&book, &["p1.png", "p2.png"]);
+                        None
+                    };
+                    let destination = match (extension, leaf) {
+                        ("epub", true) => GridItem::PdfPage {
+                            pdf_path: book.clone(),
+                            page_num: 1,
+                            content_type: None,
+                        },
+                        ("epub", false) => GridItem::PdfFile(book.clone()),
+                        (_, true) => GridItem::ZipImage {
+                            zip_path: book.clone(),
+                            entry_name: "p2.png".into(),
+                        },
+                        (_, false) => GridItem::ZipFile(book.clone()),
+                    };
+                    pin_pair(
+                        &mut app,
+                        GridItem::Folder(folder.clone()),
+                        destination,
+                        forward,
+                    );
+                    let fixed_generation = app.snapshot.as_ref().unwrap().generation_id;
+                    let generation = app.items_generation;
+                    let source_idx = app.fullscreen_idx.unwrap();
+                    if category {
+                        app.settings
+                            .file_type_visibility
+                            .excluded_categories
+                            .insert(if extension == "epub" {
+                                FileTypeCategory::Epub
+                            } else {
+                                FileTypeCategory::Zip
+                            });
+                    } else {
+                        app.settings
+                            .file_type_visibility
+                            .excluded_extensions
+                            .insert(extension.into());
+                    }
+                    let ctx = egui::Context::default();
+                    app.apply_file_type_visibility_change(&ctx);
+                    assert!(app.pending_reload, "fullscreen keeps its reload pending");
+                    assert_eq!(
+                        app.snapshot.as_ref().unwrap().generation_id,
+                        fixed_generation
+                    );
+                    app.capture_fs_nav_holdover(source_idx);
+                    app.feedback_toasts_for_test.clear();
+                    assert!(
+                        !app.snapshot_navigate(
+                            &ctx,
+                            forward,
+                            false,
+                            false,
+                            HistoryTrigger::UserChosen
+                        ),
+                        "{extension}, category={category}, leaf={leaf}, forward={forward}"
+                    );
+                    assert_eq!(app.fullscreen_idx, Some(source_idx));
+                    assert_eq!(app.items_generation, generation);
+                    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+                    assert!(app.top_level_grid_view.open_path_classification().is_none());
+                    assert!(
+                        app.top_level_grid_view
+                            .history_navigation_transition()
+                            .is_none()
+                    );
+                    assert!(app.zip_enumerate_pending.is_none());
+                    assert!(app.pdf_enumerate_pending.is_none());
+                    assert!(!app.fs_nav_is_locked());
+                    assert!(
+                        app.feedback_toasts_for_test
+                            .iter()
+                            .any(|(message, _)| message
+                                == OpenAdmissionRefusal::FileTypeExcluded.message())
+                    );
+
+                    // Compare with the dispatcher used by the old snapshot loader. Its
+                    // temporary scope authorization is independent of format admission.
+                    app.feedback_toasts_for_test.clear();
+                    app.snapshot_internal_nav = true;
+                    let outcome = app.load_folder_or_convert_archive(book.clone());
+                    app.snapshot_internal_nav = false;
+                    assert_eq!(
+                        outcome,
+                        if extension == "epub" {
+                            FolderOpenOutcome::Classifying
+                        } else {
+                            FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(
+                                OpenAdmissionRefusal::FileTypeExcluded,
+                            ))
+                        }
+                    );
+                    drain_all(&mut app);
+                    assert_eq!(app.fullscreen_idx, Some(source_idx));
+                    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+                    assert!(
+                        app.feedback_toasts_for_test
+                            .iter()
+                            .any(|(message, _)| message
+                                == OpenAdmissionRefusal::FileTypeExcluded.message())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn section1940_epub_ignore_setting_keeps_existing_classifier_refusal() {
+    for leaf in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, _, folder) = fixture(&app);
+        let epub = app.tmp.path().join("ignored.epub");
+        let (_pin, _backend, _stamp) = real_cached_epub_history_fixture(&epub, app.tmp.path());
+        let destination = if leaf {
+            GridItem::PdfPage {
+                pdf_path: epub.clone(),
+                page_num: 1,
+                content_type: None,
+            }
+        } else {
+            GridItem::PdfFile(epub.clone())
+        };
+        pin_pair(
+            &mut app,
+            GridItem::Folder(folder.clone()),
+            destination,
+            true,
+        );
+        let source_idx = app.fullscreen_idx;
+        app.settings.epub_file_handling = crate::settings::EpubFileHandling::Ignore;
+        navigate(&mut app, true);
+        assert!(app.top_level_grid_view.open_path_classification().is_some());
+        drain_all(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        assert_eq!(app.fullscreen_idx, source_idx);
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert!(!app.fs_nav_is_locked());
+        assert!(
+            app.feedback_toasts_for_test
+                .iter()
+                .any(|(message, _)| message == "設定により EPUB を無視しています")
+        );
+    }
+}
+
+#[test]
 fn section1940_pinned_archive_leaf_materializes_its_level_without_first_page_fallback() {
     for missing in [false, true] {
         for slideshow in [false, true] {
@@ -491,12 +657,18 @@ fn section1940_pinned_plain_pdf_page_keeps_existing_enumerate_route() {
         }
         pool.take().complete(2);
         drain_all(&mut app);
+        assert_eq!(
+            app.current_folder.as_ref(),
+            Some(&pdf),
+            "warm={warm}: fixed-page authorization must reach visible adoption"
+        );
         assert!(
             matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
             Some(GridItem::PdfPage { pdf_path, page_num: 1, .. }) if pdf_path == &pdf),
             "warm={warm}: {}",
             state(&app)
         );
+        assert!(app.fs_nav_after_pdf_enumerate.is_none());
         assert!(!app.snapshot_scope_allows_open(&pdf, &OpenRequestOwner::Navigation));
     }
 }
