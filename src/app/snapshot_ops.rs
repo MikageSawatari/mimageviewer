@@ -3893,6 +3893,14 @@ mod tests {
         app: &AppTestEnvForTest,
         format: crate::archive_converter::ArchiveFormat,
     ) -> (PathBuf, PathBuf) {
+        snapshot_convertible_cache_fixture_with_pages(app, format, &["page.png"])
+    }
+
+    fn snapshot_convertible_cache_fixture_with_pages(
+        app: &AppTestEnvForTest,
+        format: crate::archive_converter::ArchiveFormat,
+        entry_names: &[&str],
+    ) -> (PathBuf, PathBuf) {
         use std::io::Write;
         let (rar, cached) = legacy_standalone_rar_cache_fixture(app);
         let source = match format {
@@ -3908,9 +3916,14 @@ mod tests {
         let page = app.tmp.path().join("fixture-page.png");
         image::RgbImage::new(2, 3).save(&page).unwrap();
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&cached).unwrap());
-        zip.start_file("page.png", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(&std::fs::read(page).unwrap()).unwrap();
+        let pixels = std::fs::read(page).unwrap();
+        for entry_name in entry_names {
+            // Conversion flattens expanded inner archives into literal member names,
+            // e.g. "inner.zip/page.png", rather than retaining an inner ZIP payload.
+            zip.start_file(*entry_name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&pixels).unwrap();
+        }
         zip.finish().unwrap();
         let metadata = std::fs::metadata(&source).unwrap();
         app.archive_cache_db
@@ -3923,7 +3936,7 @@ mod tests {
                 format,
                 &cached,
                 std::fs::metadata(&cached).unwrap().len() as i64,
-                1,
+                entry_names.len() as u32,
                 false,
             )
             .unwrap();
@@ -3933,12 +3946,35 @@ mod tests {
     fn assert_snapshot_navigation_from_converted_cache(
         format: crate::archive_converter::ArchiveFormat,
     ) {
+        assert_snapshot_navigation_from_converted_cache_at_level(format, None);
+    }
+
+    fn assert_snapshot_navigation_from_converted_cache_at_level(
+        format: crate::archive_converter::ArchiveFormat,
+        level: Option<(&str, bool)>,
+    ) {
+        let navigation_cases: &[(bool, bool)] = if level.is_some() {
+            &[(false, false)] // Ctrl+↑↓ from an explicitly entered cache level.
+        } else {
+            &[(false, false), (true, false), (false, true)]
+        };
         for grid in [false, true] {
             // Arrow, page-only and slideshow each start from a newly adopted cached book.
-            for (page_only, slideshow) in [(false, false), (true, false), (false, true)] {
+            for &(page_only, slideshow) in navigation_cases {
                 for forward in [false, true] {
                     let mut app = setup_app_for_test();
-                    let (source, cached) = snapshot_convertible_cache_fixture(&app, format);
+                    let level_page = level.map(|(prefix, _)| format!("{prefix}page.png"));
+                    let (source, cached) = if let Some(entry_name) = level_page.as_deref() {
+                        // A root page prevents wrapper collapse from entering the child
+                        // before the test explicitly traverses its ZipDir.
+                        snapshot_convertible_cache_fixture_with_pages(
+                            &app,
+                            format,
+                            &["page.png", entry_name],
+                        )
+                    } else {
+                        snapshot_convertible_cache_fixture(&app, format)
+                    };
                     let root = app.tmp.path().to_path_buf();
                     let before = root.join("before");
                     let after = root.join("after");
@@ -3972,7 +4008,7 @@ mod tests {
                     app.visible_indices = (0..app.items.len()).collect();
                     app.activate_snapshot(SnapshotSourceLabel::Mixed);
                     drain_snapshot_identity_preparation(&mut app);
-                    if grid {
+                    if grid || level.is_some() {
                         // Model the preceding pinned folder's grid, then enter the book
                         // through the production ConvertibleArchive grid branch.
                         app.current_folder = Some(before.clone());
@@ -3991,11 +4027,43 @@ mod tests {
                     assert_eq!(app.current_folder.as_ref(), Some(&cached));
                     assert_eq!(app.archive_source_override.as_ref(), Some(&source));
                     assert_eq!(app.effective_folder().as_ref(), Some(&source));
+                    if let Some((prefix, is_archive)) = level {
+                        assert_eq!(app.fullscreen_idx, None);
+                        assert!(app.zip_nav.as_ref().unwrap().current().is_empty());
+                        assert!(app.items.iter().any(|item| matches!(item,
+                            GridItem::ZipDir { zip_path, dir_prefix, is_archive: actual, .. }
+                            if zip_path == &cached && dir_prefix == prefix && *actual == is_archive
+                        )));
+                        assert_eq!(app.zip_nav.as_ref().unwrap().tree.zip_path, cached);
+                        app.zip_nav_enter(prefix);
+                        drain_snapshot_identity_preparation(&mut app);
+                        let nav = app.zip_nav.as_ref().unwrap();
+                        assert_eq!(nav.tree.zip_path, cached);
+                        assert_eq!(format!("{}/", nav.current().join("/")), prefix);
+                        assert_eq!(app.current_folder.as_ref(), Some(&cached));
+                        assert_eq!(app.archive_source_override.as_ref(), Some(&source));
+                        let entry_name = level_page.as_ref().unwrap();
+                        assert!(matches!(app.items.as_slice(),
+                            [GridItem::ZipImage { zip_path, entry_name: actual }]
+                            if zip_path == &cached && actual == entry_name
+                        ));
+                        let page = cached.join(entry_name);
+                        let (outer, inner) = crate::snapshot::split_archive_path(&page).unwrap();
+                        assert!(crate::path_key::eq_keep_drive(&outer, &cached));
+                        assert_eq!(&inner, entry_name);
+                        assert_eq!(app.snapshot_navigation_owner_entry(&cached), Some(3));
+                        assert_eq!(app.snapshot_navigation_owner_entry(&page), Some(3));
+                        if !grid {
+                            app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+                            assert_eq!(app.snapshot_current_fullscreen_path(), Some(page));
+                        }
+                    } else {
+                        assert!(
+                            matches!(app.items.as_slice(), [GridItem::ZipImage { zip_path, .. }]
+                            if zip_path == &cached)
+                        );
+                    }
                     assert_eq!(app.fullscreen_idx, if grid { None } else { Some(0) });
-                    assert!(
-                        matches!(app.items.as_slice(), [GridItem::ZipImage { zip_path, .. }]
-                        if zip_path == &cached)
-                    );
 
                     let ctx = egui::Context::default();
                     if slideshow {
@@ -4058,6 +4126,22 @@ mod tests {
     fn snapshot_navigation_from_rar_cache_selects_adjacent_entries() {
         assert_snapshot_navigation_from_converted_cache(
             crate::archive_converter::ArchiveFormat::Rar,
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_rar_cache_subfolder_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache_at_level(
+            crate::archive_converter::ArchiveFormat::Rar,
+            Some(("sub/", false)),
+        );
+    }
+
+    #[test]
+    fn snapshot_navigation_from_rar_cache_expanded_inner_archive_selects_adjacent_entries() {
+        assert_snapshot_navigation_from_converted_cache_at_level(
+            crate::archive_converter::ArchiveFormat::Rar,
+            Some(("inner.zip/", true)),
         );
     }
 
