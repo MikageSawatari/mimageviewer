@@ -1325,18 +1325,24 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   すべてのページは「MangaJaNai」、モノクロだけは通常の要求がある場合「MangaJaNai / 通常の名前」。
   それ以外の導入状態・モードでは通常の要求だけを表示し、要求がなければ拡大の名前を出さない。
   通常の要求は `effective_base_upscale_request`、名前は既存 `ai_request_label` から作り、自動は分類があれば「自動: 分類」とする。
-  左下の処理中と上部バーのProcessing/Waitingは `ai_overlay_request_label` 経由で同じ純粋関数を使う。
+  左下の処理中と上部バーのProcessing/Waitingは `ai_overlay_pending_label` 経由で同じ純粋関数を使う。
+  同helperが `final_ai_prefetch_input_size` → `final_ai_stages_in_range` から対象の段を求め、ノイズ除去・拡大を各段の上限で絞る。
+  入力寸法が不明なら両表示とも要求した全段を候補にする。上部バーのNotAppliedは従来どおり要求した段を表示する。
   左下の完成結果がない場合のfallbackも同じ規則。空名では左下の括弧と上部のコロンを出さない。
   重ね選択なしの要求経路とAppliedの結果モデル名は維持する。admit/resolve・所有・鍵・保存・Remote・viewport経路は変更しない。
+  重ね選択なしの出力で唯一変わるのは、名前が空のときの `: ` と `()` を出さないことだけ（以前は `(AI 処理待ち: )` のように空の名前が出ていた）。
 - adjustment に処理中の候補名と完成後の実モデル名の違いを1文追記した。
   snapshotの更新対象は `mangajanai_download_small_light` と `mangajanai_preferences_dark` の2枚。
-- 追加テスト（いずれも未実行、共有runnerへ引き継ぐ）:
+- 追加テスト:
   `ui_mangajanai::tests::mangajanai_pending_upscale_label_selection_mode_installation_matrix`、
   `ui_dialogs::mangajanai_addon::tests::mangajanai_dialog_title_is_neutral_in_every_phase`、
   `ui_dialogs::mangajanai_addon::tests::mangajanai_preferences_buttons_follow_installation_state`、
   `ui_dialogs::mangajanai_addon::tests::mangajanai_pending_top_bar_label_tracks_installation_without_changing_selection`、
-  `ui_fullscreen::tests::mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names`。
+  `ui_fullscreen::tests::mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names`、
+  `ui_fullscreen::tests::mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range`。
   純粋関数は選択3種×導入状態4種×モード3種×通常名4種を検査する。AppはWaiting/Processing、
   実効paramsと古いruntime値の差、下部の実描画、空名の上部表示を検査する。既存の重ね選択なしのテストと完成結果のテストは変更していない。
-- ビルド・Rustテスト・PNG生成・製品起動・コミットは依頼の制約により実施しない。
+  段別上限の回帰は1200×1600・Installed・all:2xで拡大の上限1024／ノイズ除去4096とその逆を使い、
+  上部バー名と左下の実描画が一致し、対象外の段のモデル名を含まないことを検査する。
+- ビルド・Rustテスト・PNG更新・コミットとそれらの結果の記録は設計担当が行う。
   `cargo fmt`、UIグリフ検査（違反0件）、`git diff --check` は成功。

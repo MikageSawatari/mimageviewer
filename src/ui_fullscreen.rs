@@ -34365,6 +34365,11 @@ impl App {
             return None;
         }
         let params = self.effective_params(idx);
+        if params.manga_overlay().is_some()
+            && !matches!(state, crate::app::DisplayedFinalAiState::Applied { .. })
+        {
+            return Some((self.ai_overlay_pending_label(idx, params, state), state));
+        }
         let stages = match state {
             crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
             crate::app::DisplayedFinalAiState::Processing
@@ -34384,19 +34389,7 @@ impl App {
                 .effective_upscale_request(params)
                 .filter(|_| stages.is_none_or(|stages| stages.upscale)),
         };
-        let label = if params.manga_overlay().is_some()
-            && !matches!(state, crate::app::DisplayedFinalAiState::Applied { .. })
-        {
-            self.ai_overlay_request_label(
-                idx,
-                params,
-                denoise,
-                stages.is_none_or(|stages| stages.upscale),
-            )
-        } else {
-            self.ai_request_label(idx, denoise, upscale, false)
-        };
-        Some((label, state))
+        Some((self.ai_request_label(idx, denoise, upscale, false), state))
     }
 
     /// フルスクリーンビューポートの ViewportBuilder を構築する。
@@ -58874,11 +58867,10 @@ impl App {
     fn ai_model_label(&self, fs_idx: usize, show_auto_prefix: bool) -> String {
         let params = self.effective_params(fs_idx);
         if params.manga_overlay().is_some() {
-            return self.ai_overlay_request_label(
+            return self.ai_overlay_pending_label(
                 fs_idx,
                 params,
-                self.effective_denoise_request(params),
-                true,
+                crate::app::DisplayedFinalAiState::Processing,
             );
         }
         self.ai_request_label(
@@ -58890,18 +58882,29 @@ impl App {
         )
     }
 
-    fn ai_overlay_request_label(
+    fn ai_overlay_pending_label(
         &self,
         idx: usize,
         params: &crate::adjustment::AdjustParams,
-        denoise: Option<crate::ai::ModelKind>,
-        include_upscale: bool,
+        state: crate::app::DisplayedFinalAiState,
     ) -> String {
+        // Pending labels share the same size limits on both surfaces. Without an
+        // input size, list all requested stages; NotApplied also lists requests.
+        let stages = match state {
+            crate::app::DisplayedFinalAiState::Processing
+            | crate::app::DisplayedFinalAiState::Waiting => self
+                .final_ai_prefetch_input_size(idx, params)
+                .map(|size| self.final_ai_stages_in_range(params, size)),
+            _ => None,
+        };
         let mut labels = Vec::new();
-        if let Some(kind) = denoise {
+        if let Some(kind) = self
+            .effective_denoise_request(params)
+            .filter(|_| stages.is_none_or(|stages| stages.denoise))
+        {
             labels.push(kind.display_label().to_owned());
         }
-        if include_upscale {
+        if stages.is_none_or(|stages| stages.upscale) {
             let mode = self.settings.ai_feature_mode;
             let base_label =
                 crate::ai::final_pipeline::effective_base_upscale_request(mode, params)
@@ -99203,21 +99206,22 @@ mod tests {
         assert!(stages.info.note().unwrap().contains(base.display_label()));
     }
 
+    fn ai_status_text_lines(shape: &egui::Shape, lines: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    ai_status_text_lines(shape, lines);
+                }
+            }
+            egui::Shape::Text(text) => lines.push(text.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+
     #[test]
     fn mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names() {
         use crate::app::DisplayedFinalAiState as D;
         use crate::mangajanai_addon::{InstallationState, Snapshot};
-        fn text_lines(shape: &egui::Shape, lines: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        text_lines(shape, lines);
-                    }
-                }
-                egui::Shape::Text(text) => lines.push(text.galley.job.text.clone()),
-                _ => {}
-            }
-        }
         for (overlay, installation, base, expected) in [
             (
                 "all:2x",
@@ -99275,8 +99279,10 @@ mod tests {
             // The no-result completion fallback follows the same selection rule.
             assert_eq!(app.ai_model_label(0, false), expected);
             let denoise = ModelKind::DenoiseRealplksr;
+            let mut with_denoise = app.effective_params(0).clone();
+            with_denoise.denoise_model = Some(denoise.as_str().into());
             assert_eq!(
-                app.ai_overlay_request_label(0, app.effective_params(0), Some(denoise), true),
+                app.ai_overlay_pending_label(0, &with_denoise, D::Processing),
                 if expected.is_empty() {
                     denoise.display_label().to_owned()
                 } else {
@@ -99307,7 +99313,7 @@ mod tests {
             });
             let mut lines = Vec::new();
             for shape in &output.shapes {
-                text_lines(&shape.shape, &mut lines);
+                ai_status_text_lines(&shape.shape, &mut lines);
             }
             assert!(lines.contains(&status), "{lines:?}");
             output.drop_without_applying_deltas();
@@ -99328,6 +99334,111 @@ mod tests {
                 build_info_text(None, None, false, Some(("", state)), None),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range() {
+        use crate::ai::upscale::AiProcessSizeLimit;
+        use crate::app::DisplayedFinalAiState as D;
+        let denoise = ModelKind::DenoiseRealplksr;
+        for (upscale_limit, denoise_limit, expected, used_upscale) in [
+            (1024, 4096, denoise.display_label(), false),
+            (4096, 1024, "MangaJaNai", true),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut app = setup_navigation_readiness_app(1);
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            app.settings.global_preset = Default::default();
+            app.settings.global_preset.manga_upscale = Some("all:2x".into());
+            app.settings.global_preset.denoise_model = Some(denoise.as_str().into());
+            app.settings.ai_upscale_size_limit = Some(AiProcessSizeLimit::square(upscale_limit));
+            app.settings.ai_denoise_size_limit = Some(AiProcessSizeLimit::square(denoise_limit));
+            app.mangajanai_addon
+                .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+
+            // Unknown input dimensions list both requested stages on either surface.
+            let all_requested = format!("{} + MangaJaNai", denoise.display_label());
+            assert_eq!(app.ai_model_label(0, true), all_requested);
+            assert_eq!(
+                app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
+                Some((all_requested, D::Waiting))
+            );
+
+            let size = [1200, 1600];
+            let pixels = Arc::new(egui::ColorImage::filled(size, egui::Color32::WHITE));
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Static {
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    tex: ctx.load_texture(
+                        "manga-size-limits",
+                        pixels.clone(),
+                        egui::TextureOptions::LINEAR,
+                    ),
+                    pixels,
+                    source_dims: Some(size),
+                    load_seq: 1,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+            assert_eq!(
+                app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
+                Some((expected.to_owned(), D::Waiting))
+            );
+            let key = app
+                .final_ai_key_for_pixels(
+                    app.current_edit_result_key(0),
+                    size,
+                    app.effective_params(0),
+                )
+                .unwrap();
+            // A ready AI result awaiting the final composite is displayed as Processing.
+            app.final_ai_cache.insert(
+                key,
+                crate::app::FinalAiEntry {
+                    info: Default::default(),
+                    diagnostic_metadata: None,
+                    canonical_dims: None,
+                    source_size: size,
+                    pixels: Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)),
+                    used_upscale,
+                },
+            );
+            let (label, state) = app
+                .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+                .unwrap();
+            assert_eq!(state, D::Processing);
+            assert_eq!(label, expected);
+            assert_eq!(app.ai_model_label(0, true), label);
+            assert_eq!(app.ai_model_label(0, false), label);
+            assert_eq!(label.contains("MangaJaNai"), used_upscale);
+
+            app.settings.fullscreen_processing_status_visible = true;
+            app.settings.fullscreen_prefetch_status_visible = false;
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                })
+                .drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+            });
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut lines);
+            }
+            assert!(lines.contains(&format!("AI 処理中 ({label})")), "{lines:?}");
+            if !used_upscale {
+                assert!(
+                    lines.iter().all(|line| !line.contains("MangaJaNai")),
+                    "{lines:?}"
+                );
+            }
+            output.drop_without_applying_deltas();
         }
     }
 
