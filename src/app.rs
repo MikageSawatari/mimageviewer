@@ -38380,58 +38380,85 @@ impl App {
             .set_history_navigation_transition(next);
     }
 
-    /// Existing staged owner that a new main page open can replace. A list-only
-    /// navigation still owns the ordinary LocationNavigation input gate.
-    fn main_fullscreen_reading_preparation(&self) -> Option<MainListRequestOwner> {
+    /// Reading preparation owned by the fixed list that is being dismissed.
+    /// Ordinary main navigation and other viewer contexts are not retired here.
+    fn snapshot_reading_preparation_owner(&self) -> Option<MainListRequestKind> {
         if !self.main_folder_history_available() {
             return None;
         }
         if self.top_level_grid_view.open_path_classification().is_some_and(|request| {
-            matches!(request.continuation.as_deref(),
+            matches!(request.navigation.as_ref().map(|navigation| &navigation.source_proof),
+                Some(MainListSourceProof::Snapshot(_)))
+                && (matches!(request.continuation.as_deref(),
                 Some(ClassifiedOpenContinuation::Physical {
                     dfs_continuation: Some(PhysicalHistoryDfsContinuation { fullscreen: true, .. }), ..
                 } | ClassifiedOpenContinuation::Physical {
                     intent: PhysicalHistoryIntent::RequiredFullscreen { .. }, ..
                 }))
                 || matches!(request.continuation.as_deref(),
-                    Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
+                    Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry()))
         }) {
-            return Some(MainListRequestOwner::Classification);
+            return Some(MainListRequestKind::Native(MainListRequestOwner::Classification));
         }
-        if matches!(
-            self.top_level_grid_view.history_navigation_transition(),
-            Some(HistoryNavigationTransition::Physical(
-                PhysicalHistoryTransition {
-                    dfs_continuation: Some(PhysicalHistoryDfsContinuation {
-                        fullscreen: true,
+        if matches!(self.top_level_grid_view.history_navigation_transition(),
+            Some(HistoryNavigationTransition::Physical(request))
+                if matches!(&request.navigation.source_proof, MainListSourceProof::Snapshot(_)))
+            && matches!(
+                self.top_level_grid_view.history_navigation_transition(),
+                Some(HistoryNavigationTransition::Physical(
+                    PhysicalHistoryTransition {
+                        dfs_continuation: Some(PhysicalHistoryDfsContinuation {
+                            fullscreen: true,
+                            ..
+                        }),
                         ..
-                    }),
-                    ..
-                } | PhysicalHistoryTransition {
-                    intent: PhysicalHistoryIntent::RequiredFullscreen { .. },
-                    ..
-                }
-            ))
-        ) {
-            return Some(MainListRequestOwner::Physical);
+                    } | PhysicalHistoryTransition {
+                        intent: PhysicalHistoryIntent::RequiredFullscreen { .. },
+                        ..
+                    }
+                ))
+            )
+        {
+            return Some(MainListRequestKind::Native(MainListRequestOwner::Physical));
+        }
+        if self.pdf_enumerate_pending.as_ref().is_some_and(|pending| {
+            matches!(&pending.5, PdfOpenPhase::ColdCandidate { .. })
+                && pending
+                    .4
+                    .as_ref()
+                    .and_then(|restore| restore.adoption.as_ref())
+                    .is_some_and(|adoption| {
+                        matches!(
+                            &adoption.navigation.source_proof,
+                            MainListSourceProof::Snapshot(_)
+                        )
+                    })
+        }) {
+            return Some(MainListRequestKind::DirectDocument);
         }
         None
     }
 
-    /// A newer accepted reader action supersedes staged main reading, including the
-    /// ordinary inner-book DFS and fixed archive routes. List-only preparations survive.
-    fn supersede_main_fullscreen_reading_preparation(&mut self) {
-        let Some(owner) = self.main_fullscreen_reading_preparation() else {
+    /// Explicit unfix retires its staged reader before take_return_origin can discard
+    /// the physical request. Reuse the native terminal paths to end the sequence too.
+    fn retire_snapshot_reading_preparation(&mut self) {
+        let Some(owner) = self.snapshot_reading_preparation_owner() else {
             return;
         };
         self.finish_fs_navigation_sequence(FsNavigationSequenceFinish::Superseded);
         match owner {
-            MainListRequestOwner::Classification => {
+            MainListRequestKind::Native(MainListRequestOwner::Classification) => {
                 if let Some(request) = self.top_level_grid_view.take_open_path_classification() {
                     self.finish_rejected_open_path_classification(&request);
                 }
             }
-            MainListRequestOwner::Physical => self.replace_history_navigation_transition(None),
+            MainListRequestKind::Native(MainListRequestOwner::Physical) => {
+                self.replace_history_navigation_transition(None)
+            }
+            MainListRequestKind::DirectDocument => {
+                self.retire_direct_document_open_for_history_admission();
+                self.fs_nav_after_pdf_enumerate = None;
+            }
             _ => unreachable!("only staged reading owners are returned"),
         }
     }
@@ -44037,8 +44064,14 @@ impl App {
         intent: StartupListIntent,
     ) -> bool {
         let intent = self.capture_refresh_search(intent);
+        // Cold enumeration returns after snapshot_internal_nav has ended. The copied
+        // fixed-page proof still authorizes this container, without widening membership.
+        let snapshot_leaf_container = adoption.as_ref().is_some_and(|adoption| {
+            matches!(&adoption.navigation.source_proof, MainListSourceProof::Snapshot(proof)
+                if proof.allows_leaf_container_open(self, path))
+        });
         if !self.open_request_owner_is_current(path, owner)
-            || !self.snapshot_scope_allows_open(path, owner)
+            || (!snapshot_leaf_container && !self.snapshot_scope_allows_open(path, owner))
         {
             return false;
         }
@@ -76112,17 +76145,10 @@ impl App {
             crate::logger::log("remote_ipc: rejected fullscreen open outside Local phase");
             return ActionAdmission::Rejected;
         }
-        if let Some(block) = self.grid_item_input_block() {
-            match block {
-                crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing => {}
-                crate::filename_stack_ui::GridItemInputBlock::LocationNavigation
-                    if self.main_fullscreen_reading_preparation().is_some()
-                        && self
-                            .rating_view_pending
-                            .as_ref()
-                            .is_none_or(|pending| pending.navigation.is_none()) => {}
-                _ => return ActionAdmission::Rejected,
-            }
+        if self.grid_item_input_block().is_some_and(|block| {
+            block != crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing
+        }) {
+            return ActionAdmission::Rejected;
         }
         if self.fullscreen_idx.is_some_and(|current| current != idx) {
             self.end_page_edit_tools_for_viewer_item_change("fullscreen_open");
@@ -76147,9 +76173,6 @@ impl App {
             landing,
         );
         if route.handled {
-            if route.admission == ActionAdmission::Accepted && self.fullscreen_idx != Some(idx) {
-                self.supersede_main_fullscreen_reading_preparation();
-            }
             return route.admission;
         }
         let route = self.defer_sidecar_restore_fullscreen_with_admission(
@@ -76163,9 +76186,6 @@ impl App {
             landing,
         );
         if route.handled {
-            if route.admission == ActionAdmission::Accepted && self.fullscreen_idx != Some(idx) {
-                self.supersede_main_fullscreen_reading_preparation();
-            }
             return route.admission;
         }
         let Some(item) = self.items.get(idx) else {
@@ -76234,7 +76254,6 @@ impl App {
         // same-item internal refreshes and invalid indices must leave that request untouched.
         if self.fullscreen_idx != Some(idx) && self.items.get(idx).is_some() {
             self.supersede_required_fullscreen_folder_open();
-            self.supersede_main_fullscreen_reading_preparation();
         }
         self.cancel_superseded_fs_navigation_display_target(idx);
 

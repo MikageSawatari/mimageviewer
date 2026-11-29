@@ -107,14 +107,7 @@ impl SnapshotArchiveSourceProof {
     pub(super) fn allows_leaf_container_open(&self, app: &App, path: &Path) -> bool {
         let container = match &self.target {
             crate::snapshot::SnapshotTarget::ZipImage { zip_path, .. } => Some(zip_path),
-            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. }
-                if pdf_path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("epub")) =>
-            {
-                Some(pdf_path)
-            }
+            crate::snapshot::SnapshotTarget::PdfPage { pdf_path, .. } => Some(pdf_path),
             _ => None,
         };
         self.is_current(app)
@@ -180,6 +173,17 @@ impl SnapshotEntryOpen {
 }
 
 impl App {
+    fn snapshot_entry_source_proof(&self, entry_idx: usize) -> Option<SnapshotArchiveSourceProof> {
+        let snapshot = self.snapshot.as_ref()?;
+        let entry = snapshot.items.get(entry_idx)?;
+        Some(SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        })
+    }
+
     fn snapshot_entry_uses_worker_scan(&self, kind: crate::snapshot::SnapshotEntryKind) -> bool {
         use crate::snapshot::SnapshotEntryKind;
         self.main_folder_history_available()
@@ -1603,7 +1607,7 @@ impl App {
         };
         // Unfixing explicitly chooses the retained/current list, before any restore branch.
         if self.main_folder_history_available() {
-            self.supersede_main_fullscreen_reading_preparation();
+            self.retire_snapshot_reading_preparation();
             self.cancel_unresolved_open_for_navigation(true);
         }
         // filter suppress も解除 (= snapshot 内 folder enter で発動していた可能性がある)
@@ -2490,11 +2494,27 @@ impl App {
                     ));
                 }
                 self.accept_snapshot_navigation(ctx, true);
-                return self.snapshot_load_and_open(
+                let Some(proof) = self.snapshot_entry_source_proof(entry_idx) else {
+                    return SnapshotEntryOpen::Refused;
+                };
+                let navigation = self
+                    .capture_physical_open_navigation(
+                        &super::OpenRequestOwner::Navigation,
+                        &pdf_path,
+                    )
+                    .map(|mut navigation| {
+                        navigation.source_proof = super::MainListSourceProof::Snapshot(proof);
+                        navigation
+                    });
+                // Plain PDF keeps direct enumeration (and its warm display), carrying
+                // the fixed-page authorization to the cold result's adoption boundary.
+                return self.snapshot_load_and_open_with_scan(
                     pdf_path,
                     resume_slideshow,
                     Some(entry_target),
                     history_trigger,
+                    None,
+                    navigation,
                 );
             }
             SnapshotEntryKind::Folder | SnapshotEntryKind::ZipFile | SnapshotEntryKind::PdfFile => {
@@ -2599,9 +2619,16 @@ impl App {
             );
         } else {
             // Preserve the original dispatcher (including path classification) for ZIP/PDF
-            // and non-main contexts. Main physical entries must already have their scan.
-            debug_assert!(navigation.is_none());
-            self.load_folder_with_scan_route(folder_path, DirectoryScanRoute::MainWorker);
+            // and non-main contexts. A fixed PDF page supplies its native source proof.
+            self.load_folder_or_convert_archive_with_auto_fullscreen_owned_with_navigation(
+                folder_path,
+                false,
+                super::OpenRequestOwner::Navigation,
+                super::StartupListIntent::ExplicitList,
+                super::MainListRequestStage::Admission,
+                DirectoryScanRoute::MainWorker,
+                navigation,
+            );
         }
         self.snapshot_internal_nav = false;
         if self.rating_filter_suppressed_at.is_some() {

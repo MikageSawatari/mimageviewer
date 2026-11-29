@@ -132,6 +132,24 @@ enum HeldBookReply {
 }
 
 impl HeldBookReply {
+    fn complete(self) {
+        match self {
+            Self::Classification { sender, cancel } => {
+                assert!(!cancel.load(Ordering::Acquire));
+                assert!(
+                    sender
+                        .send(Ok(ClassifiedOpenPath {
+                            kind: OpenPathKind::File,
+                            folder_scan: None,
+                            rar_volume_proof: None,
+                        }))
+                        .is_ok()
+                );
+            }
+            Self::Preflight { sender, payload } => assert!(sender.send(Ok(payload)).is_ok()),
+        }
+    }
+
     fn complete_after_retirement(self) {
         match self {
             Self::Classification { sender, cancel } => {
@@ -196,79 +214,7 @@ fn hold_book_reply(app: &mut App, book: &Path, preflight: bool) -> HeldBookReply
     }
 }
 
-#[test]
-fn section1940_explicit_image_open_supersedes_classification_and_preflight() {
-    for preflight in [false, true] {
-        let mut app = setup_app_for_test();
-        let (_, book, folder) = fixture(&app);
-        pin_pair(
-            &mut app,
-            GridItem::Folder(folder.clone()),
-            GridItem::ZipFile(book.clone()),
-            false,
-        );
-        navigate(&mut app, false);
-        let reply = hold_book_reply(&mut app, &book, preflight);
-        assert_eq!(
-            app.handle_fullscreen_close_request(),
-            FullscreenCloseRequestOutcome::ClosedNow
-        );
-        let chosen = folder.join("a2.png");
-        let idx = app
-            .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(chosen.clone()))
-            .unwrap();
-        assert_eq!(
-            app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
-            ActionAdmission::Accepted
-        );
-        assert!(app.top_level_grid_view.open_path_classification().is_none());
-        assert!(
-            app.top_level_grid_view
-                .history_navigation_transition()
-                .is_none()
-        );
-        reply.complete_after_retirement();
-        drain_all(&mut app);
-        assert_eq!(app.current_folder.as_ref(), Some(&folder));
-        assert!(
-            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-            Some(GridItem::Image(path)) if path == &chosen),
-            "preflight={preflight}: {}",
-            state(&app)
-        );
-    }
-}
-
-#[test]
-fn section1940_invalid_open_and_same_page_refresh_keep_staged_reading() {
-    for preflight in [false, true] {
-        let mut app = setup_app_for_test();
-        let (_, book, folder) = fixture(&app);
-        pin_pair(
-            &mut app,
-            GridItem::Folder(folder),
-            GridItem::ZipFile(book.clone()),
-            false,
-        );
-        navigate(&mut app, false);
-        let reply = hold_book_reply(&mut app, &book, preflight);
-        assert_eq!(
-            app.open_fullscreen_with_admission(usize::MAX, HistoryTrigger::UserChosen),
-            ActionAdmission::Rejected
-        );
-        let idx = app.fullscreen_idx.unwrap();
-        assert_eq!(
-            app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
-            ActionAdmission::Accepted
-        );
-        assert!(app.main_fullscreen_reading_preparation().is_some());
-        app.deactivate_snapshot();
-        reply.complete_after_retirement();
-    }
-}
-
-#[test]
-fn section1940_explicit_image_open_keeps_list_only_navigation_blocked() {
+fn drive_pending_grid_open_handler(preflight: bool, enter: bool) {
     let mut app = setup_app_for_test();
     let (_, book, folder) = fixture(&app);
     pin_pair(
@@ -277,30 +223,114 @@ fn section1940_explicit_image_open_keeps_list_only_navigation_blocked() {
         GridItem::ZipFile(book.clone()),
         false,
     );
-    app.close_fullscreen();
-    assert!(app.snapshot_navigate_grid(false));
-    app.settle_open_path_classification_for_test();
-    let Some(HistoryNavigationTransition::Physical(request)) =
-        app.top_level_grid_view.history_navigation_transition()
-    else {
-        panic!("grid navigation must stage its list");
-    };
-    assert!(request.dfs_continuation.is_none());
-    let request_id = request.request_id;
-    let idx = app
-        .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(folder.join("a2.png")))
-        .unwrap();
+    navigate(&mut app, false);
+    let reply = hold_book_reply(&mut app, &book, preflight);
     assert_eq!(
-        app.open_fullscreen_with_admission(idx, HistoryTrigger::UserChosen),
-        ActionAdmission::Rejected
+        app.handle_fullscreen_close_request(),
+        FullscreenCloseRequestOutcome::ClosedNow
     );
-    assert!(
-        matches!(app.top_level_grid_view.history_navigation_transition(),
-        Some(HistoryNavigationTransition::Physical(request)) if request.request_id == request_id)
-    );
-    drain_all(&mut app);
-    assert_eq!(app.current_folder.as_ref(), Some(&book));
-    assert!(app.fullscreen_idx.is_none());
+    let chosen = folder.join("a2.png");
+    let idx = app
+        .resolve_snapshot_target_idx(&crate::snapshot::SnapshotTarget::Fs(chosen.clone()))
+        .unwrap();
+    app.selected = Some(idx);
+    app.folder_pane.set_focus_grid();
+    app.settings.grid_click_selection_mode = crate::settings::GridClickSelectionMode::Explorer;
+    app.settings.grid_open_selected_item_on_click = false;
+    app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridOpenSelected = Enter\n");
+    let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(120.0, 120.0));
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(200.0, 200.0))
+        .with_step_dt(0.01)
+        .build_ui_state(
+            move |root_ui, app: &mut AppTestEnvForTest| {
+                let ctx = root_ui.ctx().clone();
+                assert!(app.handle_keyboard(&ctx).is_none());
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    assert!(
+                        app.snapshot_grid_cell_input_for_test(ui, idx, rect)
+                            .is_none()
+                    );
+                });
+            },
+            app,
+        );
+    harness.run();
+    if enter {
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    } else {
+        for _ in 0..2 {
+            harness.hover_at(rect.center());
+            for pressed in [true, false] {
+                harness.event_modifiers(
+                    egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Modifiers::NONE,
+                );
+            }
+            harness.run();
+        }
+    }
+    let app = harness.state_mut();
+    // Settle only the accepted page's permission check. Keep the held classification
+    // unread until the handler's result has been observed.
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !preflight && app.fullscreen_idx.is_none() && app.book_deferred_open_wait_active() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "page permission did not settle"
+        );
+        app.poll_book_composition_service_for_test(&ctx);
+        app.poll_book_composition_read(&ctx);
+        app.poll_book_presentation_permission(&ctx);
+        std::thread::yield_now();
+    }
+    if preflight {
+        assert!(!app.grid_item_input_allowed());
+        assert!(
+            app.fullscreen_idx.is_none(),
+            "preflight must block the actual list handler"
+        );
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_some()
+        );
+    } else {
+        // Existing exception reported to the design owner: classification is absent
+        // from LocationNavigation, so Enter and double-click can still open a page.
+        assert!(app.grid_item_input_allowed());
+        assert!(
+            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+            Some(GridItem::Image(path)) if path == &chosen),
+            "{}",
+            state(app)
+        );
+        assert!(app.top_level_grid_view.open_path_classification().is_some());
+    }
+    reply.complete();
+    drain_all(app);
+    assert_zip_page(app, &book, "p1.png");
+}
+
+#[test]
+fn section1940_preflight_grid_enter_and_double_click_are_blocked_by_handlers() {
+    for enter in [false, true] {
+        drive_pending_grid_open_handler(true, enter);
+    }
+}
+
+#[test]
+fn section1940_classification_grid_enter_and_double_click_expose_existing_gate_gap() {
+    for enter in [false, true] {
+        drive_pending_grid_open_handler(false, enter);
+    }
 }
 
 #[test]
@@ -406,14 +436,93 @@ fn section1940_pinned_epub_page_keeps_exact_page_and_container_scope() {
 
 #[test]
 fn section1940_pinned_plain_pdf_page_keeps_existing_enumerate_route() {
+    for warm in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, _, folder) = fixture(&app);
+        let pdf = app.tmp.path().join("pages.pdf");
+        write_two_page_history_pdf(&pdf);
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        pin_pair(
+            &mut app,
+            GridItem::Folder(folder.clone()),
+            GridItem::PdfPage {
+                pdf_path: pdf.clone(),
+                page_num: 1,
+                content_type: None,
+            },
+            true,
+        );
+        if warm {
+            let metadata = std::fs::metadata(&pdf).unwrap();
+            app.get_or_open_catalog(pdf.parent().unwrap())
+                .unwrap()
+                .set_pdf_meta(
+                    "pages.pdf",
+                    crate::ui_helpers::mtime_secs(&metadata),
+                    metadata.len() as i64,
+                    2,
+                    false,
+                )
+                .unwrap();
+        }
+        navigate(&mut app, true);
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        let pending = app
+            .pdf_enumerate_pending
+            .as_ref()
+            .expect("plain PDF keeps direct enumeration");
+        assert_eq!(
+            matches!(pending.5, PdfOpenPhase::CommittedVerification { .. }),
+            warm
+        );
+        if warm {
+            assert_eq!(app.current_folder.as_ref(), Some(&pdf));
+            assert_eq!(app.items.len(), 2, "warm rows must precede verification");
+        } else {
+            assert_eq!(app.current_folder.as_ref(), Some(&folder));
+            assert!(
+                matches!(
+                    &pending
+                        .4
+                        .as_ref()
+                        .unwrap()
+                        .adoption
+                        .as_ref()
+                        .unwrap()
+                        .navigation
+                        .source_proof,
+                    MainListSourceProof::Snapshot(_)
+                ),
+                "cold adoption must retain the fixed-page proof"
+            );
+        }
+        pool.take().complete(2);
+        drain_all(&mut app);
+        assert!(
+            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+            Some(GridItem::PdfPage { pdf_path, page_num: 1, .. }) if pdf_path == &pdf),
+            "warm={warm}: {}",
+            state(&app)
+        );
+        assert!(!app.snapshot_scope_allows_open(&pdf, &OpenRequestOwner::Navigation));
+    }
+}
+
+#[test]
+fn section1940_unfix_retires_cold_plain_pdf_page_adoption() {
     let mut app = setup_app_for_test();
     let (_, _, folder) = fixture(&app);
-    let pdf = app.tmp.path().join("pages.pdf");
+    let pdf = app.tmp.path().join("cold-page.pdf");
     write_two_page_history_pdf(&pdf);
-    let _backend = crate::pdf_loader::RemotePdfTestBackend::for_path(&pdf);
+    let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
     pin_pair(
         &mut app,
-        GridItem::Folder(folder),
+        GridItem::Folder(folder.clone()),
         GridItem::PdfPage {
             pdf_path: pdf.clone(),
             page_num: 1,
@@ -422,19 +531,16 @@ fn section1940_pinned_plain_pdf_page_keeps_existing_enumerate_route() {
         true,
     );
     navigate(&mut app, true);
-    assert!(app.top_level_grid_view.open_path_classification().is_none());
-    assert!(
-        app.top_level_grid_view
-            .history_navigation_transition()
-            .is_none()
-    );
+    let job = pool.take();
+    app.deactivate_snapshot();
+    assert!(job.cancelled());
+    assert!(app.pdf_enumerate_pending.is_none());
+    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+    assert!(!app.fs_nav_is_locked());
+    job.complete(2);
     drain_all(&mut app);
-    assert!(
-        matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-        Some(GridItem::PdfPage { pdf_path, page_num: 1, .. }) if pdf_path == &pdf),
-        "{}",
-        state(&app)
-    );
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert!(app.fullscreen_idx.is_none());
 }
 
 fn assert_handoff_keeps_unbound_sequence(app: &App, generation: u64) {
@@ -752,47 +858,6 @@ fn section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen() 
     assert_preflighting(&mut app);
     drain_all(&mut app);
     assert_zip_page(&app, &inner, "page.png");
-}
-
-#[test]
-fn section1940_explicit_image_open_supersedes_ordinary_inner_book_preflight() {
-    let mut app = setup_app_for_test();
-    let (books, inner) = start_ordinary_inner_book_preflight(&mut app);
-    let reply = hold_book_reply(&mut app, &inner, true);
-    app.handle_fullscreen_close_request();
-    // Model a later image row published in the same source list. A copied-destination
-    // navigation intentionally survives source-row generation changes until superseded.
-    let chosen = books.join("later.png");
-    image::RgbImage::new(2, 3).save(&chosen).unwrap();
-    app.install_new_items(
-        vec![GridItem::ZipFile(inner), GridItem::Image(chosen.clone())],
-        vec![None; 2],
-    );
-    app.visible_indices = vec![0, 1];
-    let Some(HistoryNavigationTransition::Physical(request)) =
-        app.top_level_grid_view.history_navigation_transition()
-    else {
-        panic!("ordinary inner-book request must still be owned");
-    };
-    assert!(app.physical_history_source_is_current(request));
-    assert_eq!(
-        app.open_fullscreen_with_admission(1, HistoryTrigger::UserChosen),
-        ActionAdmission::Accepted
-    );
-    assert!(
-        app.top_level_grid_view
-            .history_navigation_transition()
-            .is_none()
-    );
-    reply.complete_after_retirement();
-    drain_all(&mut app);
-    assert_eq!(app.current_folder.as_ref(), Some(&books));
-    assert!(
-        matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-        Some(GridItem::Image(path)) if path == &chosen),
-        "{}",
-        state(&app)
-    );
 }
 
 #[test]
