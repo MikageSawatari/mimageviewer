@@ -1088,6 +1088,23 @@ pub(crate) fn scan_verified_pack(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<(ModelIndex, PathBuf)>, String> {
+    scan_pack(kind, root, cancel, PackVerification::Sha256)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PackVerification {
+    FileSizes,
+    Sha256,
+}
+
+/// Worker-only pack validation. FileSizes trusts the install markers and does
+/// not read indexed file contents; Sha256 also verifies every file's digest.
+pub(crate) fn scan_pack(
+    kind: AddonKind,
+    root: &Path,
+    cancel: &AtomicBool,
+    verification: PackVerification,
+) -> Result<Option<(ModelIndex, PathBuf)>, String> {
     let label = kind.label();
     reject_links_for_kind(kind, root)?;
     let pointer_path = root.join("active.json");
@@ -1127,7 +1144,9 @@ pub(crate) fn scan_verified_pack(
         let metadata = fs::metadata(&path).map_err(|e| format!("{label} file missing: {e}"))?;
         if !metadata.is_file()
             || metadata.len() != file.bytes
-            || !http::sha256_file_for_kind(kind, &path, cancel)?.eq_ignore_ascii_case(&file.sha256)
+            || (matches!(verification, PackVerification::Sha256)
+                && !http::sha256_file_for_kind(kind, &path, cancel)?
+                    .eq_ignore_ascii_case(&file.sha256))
         {
             return Err(format!("{label} file is corrupt: {}", file.name));
         }

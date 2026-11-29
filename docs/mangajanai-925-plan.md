@@ -557,10 +557,20 @@ Release の資産・取得の画面・ライセンス一覧のすべてに揃え
     - リモート: 選択なしは `NotApplicable` で完成結果がなければ終わる (`remote_ipc/container.rs:5713`・`:5941`・`:5951`) ので、確認中は
       `NotApplicable` にせず、既存の準備中の段階 (モデルの準備待ち) として扱い、走査の完了後にその時点の snapshot で受付を確定する。
     - どれも既存の準備判定・完了通知に「準備中」を足すだけにし、専用の保留キューは作らない。確認中は走査が終わるまでの準備の段階で、
-      起動直後・初回の要求・環境設定から始めた走査のどれでも起きる (通常の利用の条件なので、まれな失敗として割り切らない)。
-  - 走査を始める時点: 起動時にアドオンの worker が**削除予約の印の有無だけ**を見る (ファイル 1 つの確認)。印があればパックを消してから
-    「未導入」を公開する。印が無ければ、全ハッシュの走査は MangaJaNai が初めて要求されたとき・環境設定の AI のページを開いたときに
-    行う (使わない人の起動時に全モデルを読まない)。
+      起動直後の軽い判定中や明示の再確認中に起きる (通常の利用の条件なので、まれな失敗として割り切らない)。
+  - **走査を始める時点 (2026-11-30、利用者の決定)**: 起動時にアドオンの worker が削除予約の印を先に見る。印があれば今までどおり
+    パックを消してから「未導入」を公開する。印が無ければ `active.json` と `packs/<model_id>/INSTALL_OK` を導入完了の印として使い、
+    配置済みの index を `validate_for` と model_id の一致で検証し、各ファイルの有無・通常ファイルか・大きさを metadata だけで確かめる。
+    ファイルの内容を読まず、sha256 は取らない。そろっていれば起動の worker が「導入済み」、印が無ければ「未導入」を公開する。
+    それ以外の食い違いはログ 1 行と「未導入」で終え、起動時の通知は出さない。新しい印・設定項目・保存データの移行は不要。
+    旧規則は「削除予約の印だけを起動時に確認し、初めて要求されたとき・環境設定の AI のページを開いたときに全ハッシュを走査」だったが、
+    導入済みでも再起動のたびに初回の選択で取得画面が開き、もう一度選ぶ必要があったため置き換えた。
+    `request_scan` は確定済みの「導入済み / 未導入」では何もしない。起動の worker 中に呼ばれても、その軽い判定の完了で状態が確定する。
+    起動直後の「確認中」で選択した場合だけは、既存の準備中の画面を通る (選択は保留しない)。
+    **全ファイルの sha256 確認は取得完了後・削除予約の取り消しからの再追加・明示の `rescan()` に残す**。
+    調査時点では `rescan()` の製品コードの呼び出し元は無く、環境設定は `refresh_manga_preferences` から `request_scan` を呼ぶだけ。
+    手動削除・同じ大きさでの破損など、軽い判定後にモデルを使えないまれな失敗は既定で割り切る。セッション作成失敗は既存のログ・
+    失敗表示・現役表示要求への通知で扱い、再試行・自動の再確認・印の変更や回復経路は足さない。
   - 削除の owner は**通常の GUI の App が持つ MangaJaNai アドオンの worker だけ**。`ModelManager::new()` (`model_manager.rs:213`) や汎用の
     走査に削除を混ぜない。TensorRT の子プロセス (`trt_worker_runtime.rs:85`) と `--tensorrt-build` は MangaJaNai を拒否し (§5.5)、
     アドオンのフォルダに触らない。`bench_ai` (`bin/bench_ai.rs:248`) のような headless の道具は App の走査を通らないので、MangaJaNai の
@@ -1019,6 +1029,8 @@ workerのLoadModelと対象5種の表の維持は `/mangajanai/` に含まれる
 
 ### 段AのP2対応 (2026-11-29)
 
+起動処理についての以下の記録は当時の方式。現行は末尾の「起動時の導入済みの判定 (2026-11-30)」で置き換えた。
+
 - 起動確認中に受けた走査要求を、同じowner内の実行中タスクを `StartupAndScan` へ更新して保持する。
   予約印のない起動確認の完了が `Checking` を返した場合、pollが後続の走査を開始する。
   専用の保留フィールドや再試行は追加しない。要求を1回だけ出し、その後pollだけで導入済み／未導入に確定する回帰テストを追加した。
@@ -1360,3 +1372,39 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   出す、P2: スナップショットが未更新、P3: 重ね選択なしでも空の名前の書式が変わる)。対応 (`c9ace6eb7`・`9f9e2cf61`、P3 は改善として残して記録)
   の後、2 回目 ACCEPT-WITH-CHANGES (P3: 上の記録の書き方の誤り、コードの修正は不要)。記録を直した。
 - detached の述語・viewport の経路には触れていない。
+
+### 起動時の導入済みの判定 (2026-11-30)
+
+- 利用者の決定に従い、起動時は削除予約の処理後、既存の `active.json`・`INSTALL_OK`、検証済み index、
+  各ファイルの metadata で導入状態を確定する。`addon::scan_pack` の `PackVerification` で大きさまで／sha256 までを選び、
+  pointer・sentinel・index の検証を共有する。汎用の Depth / Vlm / Asr は既存の `scan_verified_pack` で全ハッシュを確認する。
+- `StartupAndScan` を削除した。起動中の要求は `Startup` の結果をそのまま待ち、起動後の `request_scan` は確定した状態を再走査しない。
+  取得完了後の `scan`、`Readd`、`rescan()` の全ハッシュ検証は維持する。受付・解決・detached・Remote の規則は変更していない。
+- モデル読込失敗は `load_requested_model` の詳細ログから `FinalAiExecutionError::Failed` へ届き、通常モデルへの黙った切り替えはしない。
+  App は失敗キーを記録し、現役の表示要求では既存の `notify_final_ai_failure` が「AI処理に失敗（モデル読込）」を通知する。
+  同じ失敗キーで通知を繰り返さず、「AI 未適用」の理由も失敗になる。先読み・古い要求は既存どおり通知対象外。
+  新しい通知・自動再確認・印の変更・回復処理は追加していない。
+- 追加テスト (`mangajanai_addon::tests::`):
+  `mangajanai_startup_accepts_same_size_hash_mismatches_without_scanning_again`、
+  `mangajanai_startup_requires_active_pointer_and_install_sentinel`、
+  `mangajanai_startup_rejects_missing_or_wrong_size_files_without_notification`、
+  `mangajanai_startup_validates_index_and_pointer_without_notification`、
+  `mangajanai_explicit_rescan_rehashes_after_lightweight_startup`。
+  既存の起動中の要求・削除予約／次回起動・再追加の回帰を更新し、再追加は同じ大きさの破損でも拒否する。
+  取得完了後の全17ファイルのハッシュ確認は既存 `mangajanai_install_and_scan_rehash_all_seventeen_files` で扱う。
+- App の追加テスト (`ui_dialogs::mangajanai_addon::tests::`):
+  `mangajanai_installed_startup_first_panel_selection_applies_without_dialog` (実パックの起動完了後に実radioを初回選択)、
+  `mangajanai_selection_during_startup_keeps_preparing_dialog_path` (起動確認中の既存の画面経路)。
+  UI 描画・文言は変えていないため更新が必要なスナップショットは無い。
+  マニュアルの該当節は「未導入なら取得画面」であり、「初回使用時に確認する」旨の記述は無いため変更していない。
+- `mangajanai_selection_during_startup_keeps_preparing_dialog_path` は、統括の依頼で、完了の段階の後に画面を閉じて選び直すと
+  画面が開かずに選択が入ることも確かめる。
+
+### 起動時の導入済みの判定の検証とレビュー (設計担当の記録、2026-11-30)
+
+- 検証 (run-heavy 経由): 関連 lib (`mangajanai|addon|upscale_selection|section1839`) 184/184 成功、integration `ui_snapshot::` 274/274 成功、
+  `cargo fmt --check` ok。最初の実行で App のテスト 2 件が `Box<MangaJaNaiAddon>` への代入の型不一致でコンパイルできなかった (e5ef1f160 で修正)。
+- 独立レビュー (gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P1 上のコンパイル不可、P2 下記) → 2 回目 ACCEPT。
+- P2 (先読みで失敗が確定したページへ移っても、通知が出ない) はコードを変えない。利用者の決定は「手動で消された等の場合は一度エラーが出てもよい」
+  (エラーを許容する意で、通知を必須にする要求ではない)。まれな失敗の割り切りの方針により、通知・回復の仕組みは足さない。失敗はログと
+  「AI 未適用」の失敗表示で見え、通常のモデルへ黙って切り替える経路でもない。先読みの失敗を通知しないのは、ほかのモデルと同じ既存の挙動。

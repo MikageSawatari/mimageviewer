@@ -142,7 +142,7 @@ pub fn validate_index(index: &ModelIndex) -> Result<(), String> {
     Ok(())
 }
 
-/// Only constructed after every indexed file has been rehashed by the shared scanner.
+/// Constructed from a validated pack: sizes at startup, full hashes after install/re-add.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledModels {
     pub model_id: String,
@@ -294,7 +294,15 @@ impl SnapshotSource {
 
 /// Read-only worker scan. Never consumes a removal marker (headless callers cannot delete).
 fn scan(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> {
-    match crate::addon::scan_verified_pack(AddonKind::MangaJaNai, root, cancel)? {
+    scan_with_verification(root, cancel, crate::addon::PackVerification::Sha256)
+}
+
+fn scan_with_verification(
+    root: &Path,
+    cancel: &AtomicBool,
+    verification: crate::addon::PackVerification,
+) -> Result<InstallationState, String> {
+    match crate::addon::scan_pack(AddonKind::MangaJaNai, root, cancel, verification)? {
         None => Ok(InstallationState::Missing),
         Some((index, pack)) => Ok(InstallationState::Installed(InstalledModels {
             model_id: index.model_id,
@@ -313,14 +321,24 @@ fn marker(root: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// GUI startup worker only. Do not hash models when there is no marker.
+/// GUI startup worker only. Consume removal first; otherwise check markers,
+/// index and file sizes without reading model contents.
 fn startup(root: &Path) -> Result<InstallationState, String> {
     let pending = marker(root)?;
     if !pending
         .try_exists()
         .map_err(|e| format!("Check MangaJaNai removal: {e}"))?
     {
-        return Ok(InstallationState::Checking);
+        return Ok(scan_with_verification(
+            root,
+            &AtomicBool::new(false),
+            crate::addon::PackVerification::FileSizes,
+        )
+        .unwrap_or_else(|message| {
+            // Startup inconsistencies are logged once, without a UI notification.
+            crate::logger::log(format!("[MangaJaNai addon] Startup pack check: {message}"));
+            InstallationState::Missing
+        }));
     }
     // Keep the marker until all other files have been removed successfully.
     // A failed deletion stays reserved for the next startup; no recovery loop.
@@ -358,7 +376,6 @@ fn readd(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> 
 #[derive(Clone, Copy)]
 enum Task {
     Startup,
-    StartupAndScan,
     Scan,
     Install,
     ReserveRemoval,
@@ -382,7 +399,7 @@ enum Worker {
     Running(Running),
 }
 
-/// App owns exactly one of these. All I/O, including the startup marker check,
+/// App owns exactly one of these. All I/O, including the startup pack check,
 /// runs on its exclusive addon worker. UI methods only publish/capture values.
 pub struct MangaJaNaiAddon {
     root: PathBuf,
@@ -490,23 +507,18 @@ impl MangaJaNaiAddon {
         }
     }
 
-    /// Lazy full verification, requested by first use or the AI settings page.
-    /// Repeated draws do not repeat a completed scan. Explicit rescan uses rescan().
+    /// Await startup readiness when requested by first use or the AI settings page.
+    /// A settled state never starts verification here. Explicit rescan uses rescan().
     pub fn request_scan(&mut self) -> Result<(), String> {
         if !matches!(self.snapshot().state, InstallationState::Checking) {
             return Ok(());
         }
-        let result = match &mut self.worker {
-            Worker::Unstarted => self.start(Task::StartupAndScan),
+        let result = match &self.worker {
+            Worker::Unstarted => self.start(Task::Startup),
             Worker::Idle => self.start(Task::Scan),
-            Worker::Running(running) => {
-                if matches!(running.task, Task::Startup) {
-                    // The running startup only checks the removal marker. Keep
-                    // this demand until its completion can start full verification.
-                    running.task = Task::StartupAndScan;
-                }
-                Ok(())
-            }
+            // Startup now always settles readiness itself. A demand during it
+            // needs no follow-up scan, including one already queued by a worker.
+            Worker::Running(_) => Ok(()),
         };
         if result.is_err() {
             self.publish(InstallationState::Missing);
@@ -591,7 +603,7 @@ impl MangaJaNaiAddon {
         }
         Ok(())
     }
-    /// Nonblocking GUI poll; starting up checks only the removal marker.
+    /// Nonblocking GUI poll; startup checks removal, install markers and sizes.
     pub fn poll(&mut self) -> Option<AddonEvent> {
         if self.demand_rx.try_recv().is_ok() {
             if let Err(message) = self.request_scan() {
@@ -613,25 +625,14 @@ impl MangaJaNaiAddon {
             match running.rx.try_recv() {
                 Ok(Message::Progress(progress)) => self.progress = progress,
                 Ok(Message::Complete { state, event }) => {
-                    let scan_after_startup = matches!(running.task, Task::StartupAndScan)
-                        && matches!(state, InstallationState::Checking);
                     self.publish(state);
                     self.worker = Worker::Idle;
                     self.progress = InstallProgress::Idle;
-                    if scan_after_startup {
-                        if let Err(message) = self.start(Task::Scan) {
-                            self.publish(InstallationState::Missing);
-                            return Some(log_error(message));
-                        }
-                    }
                     return Some(event);
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let state = if matches!(
-                        running.task,
-                        Task::Startup | Task::StartupAndScan | Task::ReserveRemoval
-                    ) {
+                    let state = if matches!(running.task, Task::Startup | Task::ReserveRemoval) {
                         InstallationState::RemovalPending
                     } else {
                         InstallationState::Missing
@@ -667,13 +668,6 @@ fn run_task(
 ) -> (InstallationState, AddonEvent) {
     let result = match task {
         Task::Startup => startup(root),
-        Task::StartupAndScan => startup(root).and_then(|state| {
-            if matches!(state, InstallationState::Checking) {
-                scan(root, cancel)
-            } else {
-                Ok(state)
-            }
-        }),
         Task::Scan => scan(root, cancel),
         Task::ReserveRemoval => reserve_removal(root),
         Task::Readd => readd(root, cancel),
@@ -700,10 +694,7 @@ fn run_task(
             (state, event)
         }
         Err(message) => {
-            let state = if matches!(
-                task,
-                Task::Startup | Task::StartupAndScan | Task::ReserveRemoval
-            ) {
+            let state = if matches!(task, Task::Startup | Task::ReserveRemoval) {
                 InstallationState::RemovalPending
             } else {
                 InstallationState::Missing
@@ -718,4 +709,4 @@ fn run_task(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
