@@ -93,6 +93,7 @@
 # ScriptSlot20 = none ; スクリプト操作 20
 
 [Grid] ; サムネイル一覧
+# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する
 # GridScriptSlot1 = none ; スクリプト操作 1
 # GridScriptSlot2 = none ; スクリプト操作 2
 # GridScriptSlot3 = none ; スクリプト操作 3
@@ -113,7 +114,6 @@
 # GridScriptSlot18 = none ; スクリプト操作 18
 # GridScriptSlot19 = none ; スクリプト操作 19
 # GridScriptSlot20 = none ; スクリプト操作 20
-# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する
 # GridFavoritePrev = none ; 前のお気に入りへ移動する
 # GridFavoriteNext = none ; 次のお気に入りへ移動する
 # GridManageFavorites = none ; お気に入りの管理を開く
