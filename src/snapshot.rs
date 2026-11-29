@@ -168,20 +168,23 @@ impl FilterState {
 ///
 /// - `\\?\C:\foo` → `C:\foo`
 /// - `\\?\UNC\server\share\file` → `\\server\share\file` (= 通常 UNC 表現)
+/// - スラッシュ形 (`//?/UNC/` / `//?/`) も同じに扱う (`split_archive_path` の出力を含む)
 /// - 通常 path はそのまま (= Borrowed)
 ///
 /// UNC 復元のため `Cow<str>` を返す (= owned 版が必要なケース)。旧版は
 /// `\\?\UNC\` を剥がすだけで先頭 `\\` を失っていたため、通常 UNC `\\server\share`
 /// と extended UNC `\\?\UNC\server\share` が別 key に正規化されるバグがあった。
 fn strip_extended_prefix(s: &str) -> Cow<'_, str> {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) else {
+        return Cow::Borrowed(s);
+    };
+    if rest.get(..4).is_some_and(|prefix| {
+        prefix.eq_ignore_ascii_case(r"UNC\") || prefix.eq_ignore_ascii_case("UNC/")
+    }) {
         // 通常 UNC `\\server\share\...` 形式に復元 (= 先頭 `\\` を再構築)
-        return Cow::Owned(format!(r"\\{rest}"));
+        return Cow::Owned(format!(r"\\{}", &rest[4..]));
     }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        return Cow::Borrowed(rest);
-    }
-    Cow::Borrowed(s)
+    Cow::Borrowed(rest)
 }
 
 /// 通常 filesystem path を normalize して `SnapshotKey::Fs` の中身となる文字列にする。
@@ -228,6 +231,62 @@ mod unc_tests {
         let extended = normalize_fs(Path::new(r"\\?\C:\foo"));
         assert_eq!(normal, extended);
         assert_eq!(normal, "c:/foo");
+    }
+
+    #[test]
+    fn slash_extended_unc_collapses_to_normal_key() {
+        let normal = snapshot_key_from_path(Path::new(r"\\server\share\file.png"));
+        for extended in [
+            "//?/UNC/server/share/file.png",
+            "//?/unc/server/share/file.png",
+            r"\\?\unc\server\share\file.png",
+        ] {
+            assert_eq!(snapshot_key_from_path(Path::new(extended)), normal);
+        }
+    }
+
+    #[test]
+    fn slash_extended_drive_collapses_to_normal_key() {
+        assert_eq!(
+            snapshot_key_from_path(Path::new("//?/C:/foo")),
+            snapshot_key_from_path(Path::new(r"C:\foo"))
+        );
+    }
+
+    #[test]
+    fn extended_archive_inner_paths_collapse_to_normal_keys() {
+        for (normal, extended, slash_extended) in [
+            (
+                r"\\server\share\book.pdf/p:3",
+                r"\\?\UNC\server\share\book.pdf/p:3",
+                "//?/UNC/server/share/book.pdf/p:3",
+            ),
+            (
+                r"C:\book.pdf/p:3",
+                r"\\?\C:\book.pdf/p:3",
+                "//?/C:/book.pdf/p:3",
+            ),
+            (
+                r"C:\book.epub/p:3",
+                r"\\?\C:\book.epub/p:3",
+                "//?/C:/book.epub/p:3",
+            ),
+            (
+                r"\\server\share\book.zip/sub/img.png",
+                r"\\?\UNC\server\share\book.zip/sub/img.png",
+                "//?/UNC/server/share/book.zip/sub/img.png",
+            ),
+            (
+                r"C:\book.zip/sub/img.png",
+                r"\\?\C:\book.zip/sub/img.png",
+                "//?/C:/book.zip/sub/img.png",
+            ),
+        ] {
+            let key = snapshot_key_from_path(Path::new(normal));
+            assert!(matches!(&key, SnapshotKey::Archive { .. }));
+            assert_eq!(snapshot_key_from_path(Path::new(extended)), key);
+            assert_eq!(snapshot_key_from_path(Path::new(slash_extended)), key);
+        }
     }
 }
 
