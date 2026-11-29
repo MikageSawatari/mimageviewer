@@ -10164,26 +10164,10 @@ fn draw_colorize_settings(
         // で判定するとカラー化を切った瞬間にこの行だけ消えて、下のパネル内容が動く。
         // チェックが入って見えている以上、その設定行は出したまま無効化するのが筋。
         if only_monochrome {
-            ui.horizontal(|ui| {
-                ui.label("色味の許容量");
-                if params.colorize.mono_tolerance != 12
-                    && ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                {
-                    params.colorize.mono_tolerance = 12;
-                    changed = true;
-                }
-            });
-            let mut tolerance = params.colorize.mono_tolerance as f32;
-            let response = ui.add(egui::Slider::new(&mut tolerance, 1.0..=64.0).step_by(1.0));
-            crate::ui_helpers::set_accessibility_label(&response, "色味の許容量");
-            if response.changed() {
-                params.colorize.mono_tolerance = tolerance as u8;
-                changed = true;
-            }
-            dragging |= response.dragged();
+            let (edited, dragged) =
+                crate::ui_helpers::mono_tolerance_slider(ui, &mut params.colorize.mono_tolerance);
+            changed |= edited;
+            dragging |= dragged;
         }
 
         ui.add_space(8.0);
@@ -10811,6 +10795,9 @@ fn draw_sliders(
         *manga_request = crate::ui_mangajanai::draw_controls(
             ui,
             params.manga_overlay(),
+            &mut params.manga_mono_tolerance,
+            &mut changed,
+            &mut dragging,
             ai_feature_mode,
             manga_result,
         );
@@ -18062,6 +18049,117 @@ mod page_edit_switch_audit {
             ),
             offenders.join(", ")
         );
+    }
+}
+
+#[cfg(test)]
+mod mangajanai_panel_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn final_ai_key(app: &App) -> crate::app::FinalAiKey {
+        app.final_ai_key_for_pixels(
+            app.current_edit_result_key(0),
+            [100, 100],
+            app.effective_params(0),
+        )
+        .expect("monochrome-only overlay is an upscale candidate")
+    }
+
+    #[test]
+    fn mangajanai_panel_tolerance_drag_release_saves_and_undo_restores_final_ai_key() {
+        let mut app = crate::app::setup_app_for_test();
+        let page = app.tmp.path().join("mangajanai-panel-page.png");
+        let page_key = crate::adjustment_db::normalize_path(&page);
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.settings.fullscreen_left_panel_tab =
+            crate::settings::FullscreenLeftPanelTab::Adjustment;
+        app.settings.adjustment_settings_tab = crate::settings::AdjustmentSettingsTab::Ai;
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        let before = AdjustParams {
+            manga_upscale: Some("mono:2x".into()),
+            ..Default::default()
+        };
+        app.set_page_params(0, before.clone());
+        let saved = |app: &App| {
+            app.adjustment_db
+                .as_ref()
+                .unwrap()
+                .get_page_params_checked(&page_key)
+                .unwrap()
+                .expect("page override must be persisted")
+        };
+        assert_eq!(saved(&app), before);
+        let key_before = final_ai_key(&app);
+        let undo_before = app.meta_undo.undo_len();
+
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1000.0, 1600.0))
+            .build_ui_state(
+                |root_ui, app| {
+                    crate::test_ui::full_viewport_ui(root_ui, |ui| {
+                        app.draw_adjustment_panel(
+                            ui,
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1500.0)),
+                            Some((100, 100)),
+                            Default::default(),
+                        );
+                    });
+                },
+                app,
+            );
+        harness.run_steps(3);
+        assert_eq!(harness.state().effective_params(0), &before);
+        assert_eq!(final_ai_key(harness.state()), key_before);
+        let slider = harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "色味の許容量")
+            .rect();
+        let start = slider.center();
+        // The left end clamps to exactly 1 without depending on the handle radius.
+        let end = egui::pos2(slider.left() + 1.0, slider.center().y);
+        harness.hover_at(start);
+        harness.run_steps(2);
+        harness.drag_at(start);
+        harness.run_steps(2);
+        harness.hover_at(end);
+        harness.run_steps(3);
+
+        // This is the real panel's in-memory draft; release has not saved it yet.
+        assert!(harness.state().adjustment_dragging);
+        assert!(harness.state().adjustment_drag_session.is_some());
+        assert_eq!(harness.state().effective_params(0).manga_mono_tolerance, 1);
+        assert_eq!(saved(harness.state()), before);
+        assert_eq!(harness.state().meta_undo.undo_len(), undo_before);
+
+        // The panel commits on pointer release, including a frame with no new value.
+        harness.drop_at(end);
+        harness.run_steps(3);
+        assert!(!harness.state().adjustment_dragging);
+        assert!(harness.state().adjustment_drag_session.is_none());
+        let after = harness.state().effective_params(0).clone();
+        assert_eq!(after.manga_mono_tolerance, 1);
+        assert_eq!(after.manga_upscale, before.manga_upscale);
+        assert_eq!(after.colorize, before.colorize);
+        assert_eq!(saved(harness.state()), after);
+        assert_eq!(harness.state().meta_undo.undo_len(), undo_before + 1);
+        assert_ne!(final_ai_key(harness.state()), key_before);
+
+        // Use the same App handler as Ctrl+Z; no parameter is rewritten by the test.
+        harness.state_mut().apply_meta_undo();
+        harness.run_steps(3);
+        assert_eq!(harness.state().effective_params(0), &before);
+        assert_eq!(harness.state().effective_params(0).manga_mono_tolerance, 12);
+        assert_eq!(saved(harness.state()), before);
+        assert_eq!(final_ai_key(harness.state()), key_before);
+        assert_eq!(harness.state().meta_undo.undo_len(), undo_before);
+        assert_eq!(harness.state().meta_undo.redo_len(), 1);
     }
 }
 

@@ -5323,10 +5323,12 @@ mod tests {
         app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
         app.settings.global_preset = AdjustParams {
             manga_upscale: Some("mono:2x".into()),
+            manga_mono_tolerance: 36,
             ..Default::default()
         };
         let page = AdjustParams {
             manga_upscale: Some("all:4x".into()),
+            manga_mono_tolerance: 28,
             ..Default::default()
         };
         app.set_page_params(0, page.clone());
@@ -5348,6 +5350,7 @@ mod tests {
         );
         assert_eq!(previewed.manga_upscale.as_deref(), Some("all:4x"));
         assert_eq!(previewed.brightness, 17.0);
+        assert_eq!(previewed.manga_mono_tolerance, 28);
         assert!(matches!(
             app.persist_remote_adjustment(&address, RemoteAdjustmentScope::Page, &values),
             RemoteWriteResponse::Success(_)
@@ -5377,6 +5380,7 @@ mod tests {
             &standard_preview,
         );
         assert_eq!(previewed.manga_upscale.as_deref(), Some("mono:2x"));
+        assert_eq!(previewed.manga_mono_tolerance, 36);
         assert!(matches!(
             app.persist_remote_adjustment(
                 &address,

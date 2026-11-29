@@ -50,6 +50,9 @@ fn mangajanai_panel_dark() {
             let _ = mimageviewer::ui_mangajanai::draw_controls(
                 ui,
                 Some(MangaOverlay { scope: MangaScope::Mono, scale: MangaScale::Auto }),
+                &mut params.manga_mono_tolerance,
+                &mut false,
+                &mut false,
                 mimageviewer::settings::AiFeatureMode::HighQuality,
                 Some(AiResultInfo {
                     upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
@@ -57,6 +60,68 @@ fn mangajanai_panel_dark() {
                 }),
             );
         },
+    );
+}
+
+#[test]
+fn mangajanai_tolerance_slider_visibility_edit_and_reset() {
+    use mimageviewer::adjustment::AdjustParams;
+    use mimageviewer::settings::AiFeatureMode;
+    let mut harness = test_ui::builder()
+        .with_context_setup(mimageviewer::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(360.0, 440.0))
+        .build_ui_state(
+            |ui, state: &mut (AdjustParams, bool, bool)| {
+                let (params, changed, dragging) = state;
+                if let Some(request) = mimageviewer::ui_mangajanai::draw_controls(
+                    ui,
+                    params.manga_overlay(),
+                    &mut params.manga_mono_tolerance,
+                    changed,
+                    dragging,
+                    AiFeatureMode::HighQuality,
+                    None,
+                ) {
+                    params.manga_upscale = request.map(|overlay| overlay.as_str().to_owned());
+                }
+            },
+            (AdjustParams::default(), false, false),
+        );
+    harness.run();
+    let role = egui::accesskit::Role::Slider;
+    assert!(
+        harness.query_by_role_and_label(role, "色味の許容量").is_none()
+    );
+    harness.get_by_label("モノクロのページだけ").click();
+    harness.run();
+    assert!(
+        harness.query_by_role_and_label(role, "色味の許容量").is_some()
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "色味の許容量")
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.event(egui::Event::Text("28".into()));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().0.manga_mono_tolerance, 28);
+    assert!(harness.state().1);
+    assert_eq!(harness.state().0.colorize.mono_tolerance, 12);
+    harness.get_by_label("↩").click();
+    harness.run();
+    assert_eq!(harness.state().0.manga_mono_tolerance, 12);
+    harness
+        .get_by_label("すべてのページ (カラーも白黒になる)")
+        .click();
+    harness.run();
+    assert!(
+        harness.query_by_role_and_label(role, "色味の許容量").is_none()
+    );
+    harness.get_by_label("使わない").click();
+    harness.run();
+    assert!(
+        harness.query_by_role_and_label(role, "色味の許容量").is_none()
     );
 }
 

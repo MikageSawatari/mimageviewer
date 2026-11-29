@@ -1370,7 +1370,7 @@ impl App {
         if input.key.edit_key != self.current_edit_result_key(idx) {
             return Err(PreparedEditReject::EditGeneration);
         }
-        if input.params != *self.effective_params(idx) {
+        if !input.params.output_settings_eq(self.effective_params(idx)) {
             return Err(PreparedEditReject::Params);
         }
         if self.page_path_key(idx).as_ref() != Some(&input.page_key) {

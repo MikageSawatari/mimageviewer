@@ -171,28 +171,35 @@ fn mangajanai_two_phase_resolution_uses_adjusted_pixels_before_denoise_and_backg
 }
 
 #[test]
-fn mangajanai_fixed_tolerance_matches_colorize_and_ignores_its_user_setting() {
+fn mangajanai_user_tolerance_controls_resolution_independently_of_colorize() {
     let mut choice = selection(
         Some("mono:2x"),
         AiFeatureMode::HighQuality,
         Snapshot::installed_for_test(1),
     );
-    for rgb in [
-        [128, 128, 128],
-        [130, 128, 125],
-        [160, 128, 100],
-        [255, 0, 0],
-    ] {
-        let image =
-            egui::ColorImage::filled([2, 3], egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-        let expected = crate::colorize::is_near_monochrome(&image, 12);
-        for tolerance in [0, 12, 100] {
-            choice.params.colorize.mono_tolerance = tolerance;
+    // Colorize's tinted-paper ramp with a faint alternating scan tint.
+    // A perfectly straight color axis would pass even at tolerance 1.
+    let mut image = egui::ColorImage::filled([64, 64], egui::Color32::BLACK);
+    for y in 0..64 {
+        for x in 0..64 {
+            let v = ((x + y) * 2) as u8;
+            image.pixels[y * 64 + x] = egui::Color32::from_rgb(
+                v.saturating_add((x % 2) as u8 * 4),
+                v.saturating_add(18),
+                v.saturating_add(28),
+            );
+        }
+    }
+    for (tolerance, expected) in [(1, false), (12, true), (64, true)] {
+        choice.params.manga_mono_tolerance = tolerance;
+        for colorize_tolerance in [1, 12, 64] {
+            choice.params.colorize.mono_tolerance = colorize_tolerance;
             assert_eq!(
                 resolve_upscale(&image, &choice, None)
                     .upscale_model
-                    .is_some(),
-                expected
+                    .is_some_and(ModelKind::is_mangajanai),
+                expected,
+                "manga={tolerance} colorize={colorize_tolerance}",
             );
         }
     }

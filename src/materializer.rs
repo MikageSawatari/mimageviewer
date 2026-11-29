@@ -1716,7 +1716,10 @@ fn edit_fingerprint(
 ) -> Result<[u8; 32], String> {
     let mut digest = sha2::Sha256::new();
     for (domain, value) in [
-        ("params", serde_json::to_vec(params)),
+        (
+            "params",
+            serde_json::to_vec(params.output_cache_params().as_ref()),
+        ),
         ("rotation", serde_json::to_vec(&rotation.degrees())),
         ("erase", serde_json::to_vec(&erase)),
         ("local_adjust", serde_json::to_vec(&local_adjust)),
@@ -2030,6 +2033,41 @@ mod tests {
         let reused = session.materialize(&request, &cancel, generation).unwrap();
         assert_eq!(reused.path(), path);
         assert_eq!(reused.ai_results, vec![info]);
+    }
+
+    #[test]
+    fn mangajanai_tolerance_materializer_fingerprint_changes_only_for_mono() {
+        let snapshot = crate::mangajanai_addon::Snapshot::installed_for_test(1);
+        let fingerprint = |params: &crate::adjustment::AdjustParams| {
+            edit_fingerprint(
+                params,
+                crate::rotation_db::Rotation::None,
+                None,
+                None,
+                None,
+                &crate::conceal::ConcealPreset::default(),
+                None,
+                None,
+                0,
+                None,
+                crate::bake_stage::BakeStage::Ai,
+                None,
+                Some(&snapshot),
+            )
+            .unwrap()
+        };
+        for overlay in [None, Some("all:2x"), Some("mono:2x")] {
+            let before = crate::adjustment::AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let mut after = before.clone();
+            after.manga_mono_tolerance = 28;
+            assert_eq!(
+                fingerprint(&before) == fingerprint(&after),
+                overlay != Some("mono:2x")
+            );
+        }
     }
 
     use super::*;

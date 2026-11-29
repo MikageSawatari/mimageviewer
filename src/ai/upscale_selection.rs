@@ -187,7 +187,10 @@ pub(crate) fn resolve_upscale(
             MangaScope::All => true,
             MangaScope::Mono => {
                 let started = std::time::Instant::now();
-                let mono = crate::colorize::is_near_monochrome(image, 12);
+                let mono = crate::colorize::is_near_monochrome(
+                    image,
+                    params.manga_mono_tolerance.clamp(1, 64),
+                );
                 crate::perf::event(
                     "ai",
                     "mangajanai_monochrome",

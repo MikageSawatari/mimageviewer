@@ -788,3 +788,27 @@ fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
             .is_some()
     );
 }
+
+#[test]
+fn mangajanai_tolerance_display_and_prefetch_hash_changes_only_for_mono() {
+    let snapshot = crate::mangajanai_addon::Snapshot::installed_for_test(1);
+    let mode = crate::settings::AiFeatureMode::HighQuality;
+    for overlay in [None, Some("all:2x"), Some("mono:2x")] {
+        let before = crate::adjustment::AdjustParams {
+            manga_upscale: overlay.map(str::to_owned),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.manga_mono_tolerance = 28;
+        assert_eq!(
+            hash_adjust_color_ai_params(&before, mode, &snapshot)
+                == hash_adjust_color_ai_params(&after, mode, &snapshot),
+            overlay != Some("mono:2x"),
+        );
+        assert_eq!(
+            hash_adjust_final_params(&before, mode, false, &snapshot)
+                == hash_adjust_final_params(&after, mode, false, &snapshot),
+            overlay != Some("mono:2x"),
+        );
+    }
+}

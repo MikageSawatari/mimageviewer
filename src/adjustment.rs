@@ -426,8 +426,8 @@ pub fn color_log_summary(p: &AdjustParams) -> String {
 }
 
 /// 画像補正パラメータ。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "AdjustParamsWire")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "AdjustParamsWire", into = "AdjustParamsWire")]
 pub struct AdjustParams {
     pub brightness: f32,  // -100..+100
     pub contrast: f32,    // -100..+100
@@ -443,6 +443,9 @@ pub struct AdjustParams {
     /// MangaJaNai overlay. Unknown values are retained but do not enable it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manga_upscale: Option<String>,
+    /// Monochrome admission tolerance, independent of colorize (1..=64).
+    #[serde(default = "default_manga_mono_tolerance")]
+    pub manga_mono_tolerance: u8,
     /// AI デノイズモデル。None = off
     #[serde(default)]
     pub denoise_model: Option<String>,
@@ -488,6 +491,7 @@ impl Default for AdjustParams {
             auto_mode: None,
             upscale_model: None,
             manga_upscale: None,
+            manga_mono_tolerance: default_manga_mono_tolerance(),
             denoise_model: None,
             post_filter: PostFilter::None,
             creative_lut: crate::creative_lut::CreativeLutSelection::default(),
@@ -501,7 +505,7 @@ impl Default for AdjustParams {
 ///
 /// 旧 `post_filter = pseudo_color*` は新しいカラー化へ正規化する。旧設定の見た目を
 /// 変えないため、移行時だけ適用対象を「すべての画像」にする。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct AdjustParamsWire {
     brightness: f32,
@@ -514,12 +518,77 @@ struct AdjustParamsWire {
     midtone: f32,
     auto_mode: Option<AutoMode>,
     upscale_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     manga_upscale: Option<String>,
+    #[serde(skip_serializing_if = "is_default_manga_mono_tolerance")]
+    manga_mono_tolerance: u8,
     denoise_model: Option<String>,
     post_filter: PostFilter,
     creative_lut: crate::creative_lut::CreativeLutSelection,
     colorize: crate::colorize::ColorizeParams,
     smart_sharpen: u8,
+}
+
+pub const fn default_manga_mono_tolerance() -> u8 {
+    12
+}
+
+fn is_default_manga_mono_tolerance(value: &u8) -> bool {
+    *value == default_manga_mono_tolerance()
+}
+
+// Inactive manga settings must not turn an unchanged page into an override.
+impl PartialEq for AdjustParams {
+    fn eq(&self, other: &Self) -> bool {
+        self.brightness == other.brightness
+            && self.contrast == other.contrast
+            && self.gamma == other.gamma
+            && self.saturation == other.saturation
+            && self.temperature == other.temperature
+            && self.black_point == other.black_point
+            && self.white_point == other.white_point
+            && self.midtone == other.midtone
+            && self.auto_mode == other.auto_mode
+            && self.upscale_model == other.upscale_model
+            && self.manga_upscale == other.manga_upscale
+            && self.denoise_model == other.denoise_model
+            && self.post_filter == other.post_filter
+            && self.creative_lut == other.creative_lut
+            && self.colorize == other.colorize
+            && self.smart_sharpen == other.smart_sharpen
+            && (self.manga_upscale.is_none()
+                || self.manga_mono_tolerance == other.manga_mono_tolerance)
+    }
+}
+
+impl From<AdjustParams> for AdjustParamsWire {
+    fn from(params: AdjustParams) -> Self {
+        let manga_mono_tolerance = if params.manga_upscale.is_some() {
+            params.manga_mono_tolerance.clamp(1, 64)
+        } else {
+            default_manga_mono_tolerance()
+        };
+        Self {
+            brightness: params.brightness,
+            contrast: params.contrast,
+            gamma: params.gamma,
+            saturation: params.saturation,
+            temperature: params.temperature,
+            black_point: params.black_point,
+            white_point: params.white_point,
+            midtone: params.midtone,
+            auto_mode: params.auto_mode,
+            upscale_model: params.upscale_model,
+            manga_upscale: params.manga_upscale,
+            denoise_model: params.denoise_model,
+            post_filter: params.post_filter,
+            creative_lut: params.creative_lut,
+            colorize: params.colorize,
+            smart_sharpen: params.smart_sharpen,
+            // Keep the exact released JSON stream when no overlay is selected.
+            manga_mono_tolerance,
+        }
+    }
 }
 
 impl Default for AdjustParamsWire {
@@ -536,6 +605,7 @@ impl Default for AdjustParamsWire {
             midtone: params.midtone,
             auto_mode: params.auto_mode,
             upscale_model: params.upscale_model,
+            manga_mono_tolerance: params.manga_mono_tolerance,
             manga_upscale: params.manga_upscale,
             denoise_model: params.denoise_model,
             post_filter: params.post_filter,
@@ -583,6 +653,7 @@ impl From<AdjustParamsWire> for AdjustParams {
             auto_mode: wire.auto_mode,
             upscale_model: wire.upscale_model,
             manga_upscale: wire.manga_upscale,
+            manga_mono_tolerance: wire.manga_mono_tolerance.clamp(1, 64),
             denoise_model: wire.denoise_model,
             post_filter,
             creative_lut,
@@ -625,6 +696,30 @@ impl AdjustParams {
             .as_deref()
             .and_then(crate::ai::upscale_selection::MangaOverlay::parse)
     }
+    /// Only Mono admission consumes this setting. Cache keys ignore dormant values.
+    pub(crate) fn effective_manga_mono_tolerance(&self) -> Option<u8> {
+        self.manga_overlay()
+            .filter(|overlay| overlay.scope == crate::ai::upscale_selection::MangaScope::Mono)
+            .map(|_| self.manga_mono_tolerance.clamp(1, 64))
+    }
+
+    pub(crate) fn output_cache_params(&self) -> std::borrow::Cow<'_, Self> {
+        let tolerance = self
+            .effective_manga_mono_tolerance()
+            .unwrap_or_else(default_manga_mono_tolerance);
+        if tolerance == self.manga_mono_tolerance {
+            std::borrow::Cow::Borrowed(self)
+        } else {
+            let mut params = self.clone();
+            params.manga_mono_tolerance = tolerance;
+            std::borrow::Cow::Owned(params)
+        }
+    }
+
+    pub(crate) fn output_settings_eq(&self, other: &Self) -> bool {
+        self.output_cache_params().as_ref() == other.output_cache_params().as_ref()
+    }
+
     pub fn needs_denoise(&self) -> bool {
         self.denoise_model.is_some()
     }
@@ -643,6 +738,7 @@ impl AdjustParams {
     pub fn ai_settings_eq(&self, other: &Self) -> bool {
         self.upscale_model == other.upscale_model
             && self.manga_upscale == other.manga_upscale
+            && self.effective_manga_mono_tolerance() == other.effective_manga_mono_tolerance()
             && self.denoise_model == other.denoise_model
     }
 
@@ -674,7 +770,7 @@ impl AdjustParams {
         probe.creative_lut = other.creative_lut.clone();
         probe.colorize = other.colorize.clone();
         probe.smart_sharpen = other.smart_sharpen;
-        probe == *other
+        probe.output_settings_eq(other)
     }
 
     /// 最終合成で実際に使うシャープ化強度を解決する。
@@ -1180,6 +1276,73 @@ mod tests {
                 assert!(loaded.needs_upscale());
             }
             assert!(!loaded.ai_settings_eq(&AdjustParams::default()));
+        }
+    }
+
+    #[test]
+    fn mangajanai_tolerance_json_roundtrip_defaults_clamps_and_absent_overlay_compatibility() {
+        let old: AdjustParams = serde_json::from_str(r#"{"manga_upscale":"mono:2x"}"#).unwrap();
+        assert_eq!(old.manga_mono_tolerance, 12);
+        for (input, expected) in [(0, 1), (1, 1), (28, 28), (64, 64), (255, 64)] {
+            let value =
+                serde_json::json!({"manga_upscale":"mono:2x", "manga_mono_tolerance": input});
+            let params: AdjustParams = serde_json::from_value(value).unwrap();
+            assert_eq!(params.manga_mono_tolerance, expected);
+            let loaded: AdjustParams =
+                serde_json::from_slice(&serde_json::to_vec(&params).unwrap()).unwrap();
+            assert_eq!(loaded.manga_mono_tolerance, expected);
+        }
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("manga_mono_tolerance")
+                .is_none()
+        );
+        // Freeze the pre-change byte stream, including field order and float encoding.
+        let legacy = concat!(
+            r#"{"brightness":0.0,"contrast":0.0,"gamma":1.0,"saturation":0.0,"temperature":0.0,"black_point":0,"white_point":255,"midtone":1.0,"auto_mode":null,"upscale_model":null,"denoise_model":null,"post_filter":"none","creative_lut":{"id":null,"strength":1.0},"colorize":"#,
+        );
+        let base = AdjustParams::default();
+        let baseline = serde_json::to_string(&base).unwrap();
+        assert_eq!(
+            baseline,
+            [
+                legacy,
+                &serde_json::to_string(&base.colorize).unwrap(),
+                r#","smart_sharpen":0}"#
+            ]
+            .concat()
+        );
+        for tolerance in [1, 12, 64] {
+            let mut absent = base.clone();
+            absent.manga_mono_tolerance = tolerance;
+            assert_eq!(serde_json::to_string(&absent).unwrap(), baseline);
+            assert_eq!(absent, base);
+            assert!(absent.is_removable());
+            assert!(absent.ai_settings_eq(&base));
+        }
+    }
+
+    #[test]
+    fn mangajanai_tolerance_affects_ai_settings_and_output_cache_only_for_mono() {
+        for overlay in [None, Some("all:2x"), Some("mono:2x"), Some("future:8x")] {
+            let mut before = AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let mut after = before.clone();
+            after.manga_mono_tolerance = 28;
+            let mono = overlay == Some("mono:2x");
+            assert_eq!(before.ai_settings_eq(&after), !mono);
+            assert_eq!(before.output_settings_eq(&after), !mono);
+            assert_eq!(before.differs_only_in_final_stage(&after), !mono);
+            assert_eq!(
+                serde_json::to_vec(before.output_cache_params().as_ref()).unwrap()
+                    == serde_json::to_vec(after.output_cache_params().as_ref()).unwrap(),
+                !mono,
+            );
+            before.manga_mono_tolerance = 28;
+            assert!(before.ai_settings_eq(&after));
         }
     }
 

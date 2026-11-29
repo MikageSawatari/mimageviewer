@@ -4754,3 +4754,29 @@ mod tests {
 #[cfg(test)]
 #[path = "ui_helpers/mask_bucket_1673_tests.rs"]
 mod mask_bucket_1673_tests;
+
+/// Shared monochrome admission control for colorize and manga upscaling.
+/// Returns (changed, dragging), matching adjustment-panel slider bookkeeping.
+pub fn mono_tolerance_slider(ui: &mut egui::Ui, value: &mut u8) -> (bool, bool) {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("色味の許容量");
+        if *value != 12
+            && ui
+                .small_button("↩")
+                .on_hover_text("デフォルトに戻す")
+                .clicked()
+        {
+            *value = 12;
+            changed = true;
+        }
+    });
+    let mut tolerance = *value as f32;
+    let response = ui.add(egui::Slider::new(&mut tolerance, 1.0..=64.0).step_by(1.0));
+    set_accessibility_label(&response, "色味の許容量");
+    if response.changed() {
+        *value = tolerance as u8;
+        changed = true;
+    }
+    (changed, response.dragged())
+}
