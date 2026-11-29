@@ -42,7 +42,7 @@
 
 ### 1.937 ★固定の中で PDF のページ・ZIP の中の画像を全画面で見ているとき、Ctrl+↑↓ が前後のフォルダではなく★固定の末尾 / 先頭の項目へ移る — §1.913 のサブ PC 確認から (2026-11-29)
 
-- 状態: **実装済み (ブランチ pin-owner-937、テスト・レビュー待ち)**。§1.913 の退行ではなく、★固定の初版からある既存の不具合 (コードの読み取り。v5.9.0 での実機の確認は未実施)。
+- 状態: **実装済み (ブランチ pin-owner-937、master への取り込み・サブ PC の確認待ち)**。独立レビュー (GPT-6.1 Sol / xhigh) は 5c512ef3d で REJECT (P2: `\?\` の拡張パスのページで所属先が None。`split_archive_path` が区切りを `/` にした後で `strip_extended_prefix` が剥がせなかった)、修正 0cb911c1e で ACCEPT。関連 filter (`snapshot::`・`app::snapshot_ops::`・`section1913_`・名前に snapshot を含むもの) は既定 707 件・test-script 714 件とも成功 (run-heavy)。変換キャッシュ ZIP で開く本 (ConvertibleArchive) は、全画面の項目が変換キャッシュの ZIP を指すので今回の範囲外 (同じ症状が残る、コードの読み取り)。§1.913 の退行ではなく、★固定の初版からある既存の不具合 (コードの読み取り。v5.9.0 での実機の確認は未実施)。
 - 観測 (サブ PC の Claude、master b91a14e01 の build-dev、2026-11-29、記録は `C:\home\mimageviewer-subpc\v5100-check\results-913\` の R6): ★固定のリストで Z-book.pdf → ページ一覧 → p1 の全画面から Ctrl+↑ を 1 回 → 1 つ前のフォルダ (G-slow) ではなく、末尾の項目 leaf-2.png の全画面になった。ログは `ctrl_nav_back fs_idx=0` → `folder_open_scan snapshot-entry` (★固定の元のフォルダ、media=2) → `open_fullscreen idx=9`。
 - 原因 (コードから、§1.913 の担当): `snapshot_ops.rs` の `snapshot_owner_entry` が、全画面の項目が★固定のどの項目に属するかを探す。PDF のページは `SnapshotKey::Archive{container=pdf, inner=p:n}` になり、★固定の項目の PDF は `Fs(pdf)` なので完全一致しない。`is_inside_fs` も container が項目と同じ場合を「中」と扱わない。所属先が None になり、`snapshot_next_arrow_entry(None, 後ろへ)` が末尾の項目を返す。ZIP の中の画像からの Ctrl+↑↓ も同じ理由で先頭か末尾へ移るはず (未確認)。
 - 直し方の案: `snapshot_owner_entry` で、Archive のキーなら container と同じ Fs のキーを持つ ZipFile・PdfFile の項目を所属先にする。PDF のページ・ZIP の中の画像・UNC のパスの単体テストを足す。規模は小さい。
