@@ -1,6 +1,6 @@
 # §1.936 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 — 設計
 
-- 状態: 設計 r1 (2026-11-29、設計担当 ClaudeCode Opus 5.5)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
+- 状態: 設計 r2 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b への独立レビュー r1 の指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.936
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§2.3 自動 1 ページ目フルスクリーン)、
   [detached-rework-plan.md](detached-rework-plan.md) §2 (憲法) と §11 (リワーク外からの変更記録)
@@ -59,110 +59,168 @@
 
 | 案 | 内容 | 判断 |
 | --- | --- | --- |
-| A | 別窓の context で列挙した後、root が「直下ページなし」なら、一覧から開いた要求を **main の一覧移動へ返す** (起動引数の経路と同じ結果)。準備中の別窓は既存の終了処理で閉じる | **採用** |
-| B | 複数ウィンドウの書庫も、フォルダ (`FolderCandidate`) と同じく main が先に列挙して分類し、本と確定してから別窓へ移す | 不採用。すべての書庫の open が「列挙を待ってから窓を作る」に変わり、別窓の出る時点が遅れる (リリース済みの挙動の退行)。ZIP の列挙結果・PDF・パスワード・変換の状態を context 間で移す仕組みも新しく要り、状態の組み合わせが大きく増える |
-| C | 閉じるときに通知を出すだけ | 不採用 (単独では)。中を見る手段が無いままで、報告の用途 (複数話入りの ZIP を読む) に届かない。A でも「本候補なのに表示ページが 0」の場合の終了には通知を足す (§5.4) |
-| D | 別窓の中で ZIP のフォルダ一覧を見せる | 不採用。複数ウィンドウの別窓は一覧を持たない設計で、一覧を足すのは新しい表示モードの追加になる |
+| A | 一覧から開いた ZIP 系の RootBook を今までどおり別窓の context で列挙し、**ZIP の木を取り付けた直後**に root が「直下ページなし」なら、一覧から開いた要求を **main の一覧移動へ返す** (起動引数の経路と同じ結果)。準備中の別窓は既存の lease 単位の取消で閉じる | **採用** |
+| B | フォルダの `FolderCandidate` と同じく、main が先に列挙して分類し、本と確定してから本の context を作る (PDF を含むすべての書庫) | 不採用。PDF のキャッシュ済みページのすぐの表示 (`peek_pdf_meta_cache`) やパスワードの状態を context 間で移す必要が出る |
+| B′ | loading shell は今までどおりすぐ作り、ZIP 系だけ main-owned worker で `PreparedZipEnumeration` を作って分類し、完成した列挙結果を一度だけ行き先 (本の context か main) へ渡す。PDF/EPUB は現行のまま | 不採用 (比較の結果)。下記 |
+| C | 閉じるときに通知を出すだけ | 不採用 (単独では)。中を見る手段が無いままで、報告の用途に届かない |
+| D | 別窓の中で書庫のフォルダ一覧を見せる | 不採用。別窓は一覧を持たない設計で、新しい表示モードの追加になる |
 
-A は「判定の時点」が別窓の作成より後になる。これは避けない: 分類には列挙が要り、列挙を先にするのは
-B の退行になるため。代わりに、**判定の結果を、一覧から開いた要求そのものの終端として型で表し**、
-main がそれを既存の main の一覧移動で受け取る。新しい待ち状態・再試行・時間窓は作らない。
+B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
+
+- B′ の利点: 判定が main の段で起きるので、context の外への配送 (§5.3) が要らない。list の場合に列挙を
+  やり直さない。
+- B′ の費用: (1) **直下にページがある本 (大半の open) の経路が変わる**。本の context の作成が列挙の後へ
+  移り、ZIP の列挙・木の取り付け・続きから・構成待ちが、今の「別窓の context の中で列挙する」経路から
+  「main が列挙して渡す」経路へ移る。§3 で守る経路そのものを作り直すことになる。(2) RootBook だけ
+  main-owned 列挙、BookScope (§1.675 S3) と変換後の Zip descriptor は別窓の context の列挙、という
+  2 本立てになり、ZIP 系の detached open の組み合わせが増える。(3) main-owned 列挙は main list request
+  ではない (本の open を main の移動で取り消さないため) ので、§5.2 の「一覧へ返す権限」の失効は B′ でも
+  同じく要る。
+- A の費用: list の場合だけ main で列挙をやり直す (中央ディレクトリの再読込。変換書庫は変換キャッシュに
+  当たる)。context の外への配送を 1 つ型付きで足す (§5.3)。
+- 結論: 変わるのが「直下ページなし」の終端だけで済む A を採る。リリース済みの本の経路を作り直す B′ は、
+  今回の欠け (root の行き先の決定が無い) に対して範囲が広すぎる。
 
 ### 状態の組み合わせを減らす検討 (CLAUDE.md「設計の簡素化」)
 
-- 行き先の決定は 1 か所 (`open_deferred_fullscreen_after_enumerate` の既存の終端) だけで行う。
-  別窓を作る前の段 (plan・変換・cache 確認) には新しい分岐を足さない。
-- 返す先の照合は、既存の `MainListNavigation` と `main_list_navigation_is_current` を使う
-  (フォルダの `GridFolderCandidate` が混在フォルダで main へ戻るときと同じ所有の考え方)。
-  main が既に別の場所へ移っていれば、main を動かさず通知して閉じる。追いかける・やり直す仕組みは作らない。
-- main は列挙結果を別窓から受け取らず、**既存の main の書庫一覧の開き方で開き直す** (列挙をもう一度行う)。
-  context 間で ZIP ツリーを移す仕組みを作らないため。ZIP は中央ディレクトリの再読込、変換書庫は
-  変換キャッシュが当たるので、費用は小さい。
-- 準備中の別窓は、既存の `terminate_active_detached_open_before_viewport` (または同じ所有の既存の
-  shell 取消) で閉じる。閉じる専用の処理は作らない。
+- 行き先の決定は 1 か所 (ZIP の木を別窓の context に取り付けた直後) だけで行う。述語は木だけで決まるので、
+  構成の読み込み・hydration・入れ子の変換提案を待たずに決まる。したがって、構成待ちや変換提案の途中から
+  一覧へ返す経路は作らない (r1 の P2「hydration・構成待ちからの合流」と P2「入れ子の変換提案」を、
+  決定の時点を前へ寄せることで消す)。
+- 対象を ZIP 系 (ZIP / CBZ / 直読み RAR / 変換後の ZIP) の RootBook に絞る。PDF / EPUB は一覧へ返す
+  ことが無いので、新しい要求を持たせない。
+- main へ返す権限は、捕捉した値の照合 2 つ (§5.2) で失効させる。追いかける・やり直す・待つ仕組みは作らない。
+  失効していれば main を動かさず通知して終わる。
+- main は列挙結果を別窓から受け取らず、既存の main の書庫を開く経路で開き直す。
+- 準備中の別窓は既存の lease 単位の取消 (`cancel_detached_initial_open_for_lease`) で閉じる。閉じる専用の
+  処理は作らない。
 
-## 5. 設計 (案 A)
+## 5. 設計 (案 A、r2)
 
-### 5.1 判定の述語
+### 5.1 判定の述語と判定の時点
 
-一覧から開いた RootBook の要求で、別窓の context の列挙後に開くページが見つからない
-(`NoPlayableItem`) とき、次で分ける。
+- 時点: 一覧から開いた ZIP 系の RootBook の別窓の context で、列挙が終わり ZIP の木 (`zip_nav`) を
+  取り付けた直後。`finish_installed_zip_first_display` で `DeferredFsReopen` を取り出す前
+  (入れ子の RAR/7z/LZH の変換提案、構成の読み込み、hydration より前)。正確な位置は実装担当が確かめる。
+- 述語: collapse 後の root ノードに直下のページが無い (`node.images.is_empty()`)。§1.675 S3 の
+  `activate_main_zipdir_with_admission` の `book_candidate` と同じ述語で、共通の helper にする
+  (root 用の別の述語を作らない)。子フォルダ・入れ子書庫の有無は問わない (空の ZIP もフル機能モードと同じく
+  一覧になる)。直読み RAR も `PreparedZipEnumeration::prepare` に合流して ZIP の木を持つ (レビュー r1 で確認)。
+- 述語が真 → **ListInMain** (§5.3)。偽 → 今までどおり先頭ページ・続きから・構成へ進む。その後
+  `NoPlayableItem` になった場合 (直下ページはあるが構成・表示の制限で 0 ページ) は §5.4。
 
-- **一覧へ (ListInMain)**: その書庫が ZIP ツリーを持ち (`zip_nav` が今の書庫の木)、collapse 後の root
-  ノードに直下のページが無い (`node.images.is_empty()`)。§1.675 S3 の本候補判定と同じ述語を root に
-  当てたもの。子フォルダ・入れ子書庫の有無は問わない (空の ZIP もフル機能モードと同じく一覧になる)。
-- **終了 + 通知 (Terminal)**: それ以外 (直下ページはあるが本の構成・表示の制限で 0 ページ、PDF/EPUB
-  の 0 ページ等)。今の通知なしの終了に、通知「この本には表示できるページがありません」(文言は
-  既存の `finalize_archive_book_open_outcome` の言い回しに揃える) を足す。
+### 5.2 要求の形 (一覧へ返す権限)
 
-`images` に動画など何が入るか、直読み RAR が ZIP ツリーを持つかは、実装担当がコードで確かめる。
-述語は「§1.675 S3 と同じ」を守り、root 用の別の述語を作らない (共通の helper にする)。
+一覧から開く ZIP 系の RootBook の plan を受理した時点 (main context、admission の後) で、
+**`RootListAuthority`** (名前は実装で決める) を 1 つ作る。中身:
 
-### 5.2 要求の形
+1. main で同じ書庫を full-feature モードの一覧から開くときに使う既存の出所と副作用の値
+   (`MainGridArchiveTransitionIntent` / `GridVirtualOpenIntent` 相当。履歴・検索結果・スマートフォルダ・
+   コレクション・★フィルタの一時解除・閲覧履歴の帰り道)。
+2. 表示元の照合: 既存の `MainListNavigation` の source proof に相当する値。ただし
+   `capture_main_list_navigation` は `select_after_load.take()` で main を変えるので、**main を変えない
+   捕捉**にする (別窓で本が正常に開いた場合も main は不変、§3)。
+3. **main の受理の世代**: main の list request が受理されるたびに進む u64 を、受理の境界
+   (`retire_replaced_main_list_requests_with_startup_intent`、main の admission の後に必ず通る所) で
+   1 つ進める。捕捉時の値を持ち、消費時に一致を求める。r1 の P1 (後から受理されたがまだ採用されていない
+   main の移動、例: フォルダペインで B へ移動を開始し、B の走査完了前に A が ListInMain になる) を
+   これで失効させる。世代は main の list の事実で、detached 用の状態ではない (憲法 3 の対象外)。時間窓では
+   ない (憲法 5 の「同じ所有境界の事実」)。この世代を置く場所と、すべての main の受理がこの境界を通ること
+   は実装担当が確かめる。通らない受理があれば実装前に設計担当へ返す。権限の捕捉は、その open 自身の受理で
+   世代が進んだ**後**に行う。
 
-- 一覧から開く書庫の plan (`Descriptor` の Zip/Pdf RootBook と、`ConvertibleArchiveCandidate` の
-  RootBook) を作る時点 (main context) で、`MainListNavigation` を 1 つ捕捉し、その要求の既存の owner に
-  載せる (Descriptor 経路は別窓へ渡す既存の開く要求、変換経路は `DetachedGridArchiveOpenRequestOwner`
-  から detached `Zip` context への受け渡し)。**App や bundle に新しい detached 用の bool / Option を
-  足さない** (憲法 3)。置き場所は、要求の寿命と一致する既存の型 (例: 別窓の context の
-  `DeferredFsReopen` / `DeferredFsTarget` の RootBook 用の値) に typed に持たせる。実装担当は既存の型の
-  どれが要求の寿命と一致するかを確かめ、合わなければ実装前に設計担当へ返す。
-- 捕捉は、full-feature モードで同じ書庫を一覧から開いたときに main が作る navigation と同じ値にする
-  (履歴・検索結果・スマートフォルダ・コレクションからの帰り道が full-feature と同じになるように)。
-- 別窓の context は `NoPlayableItem` を §5.1 で分け、ListInMain なら捕捉した navigation を持つ型付きの
-  終端を、**既存の poll / outcome の seam** で main へ返す。返し方 (戻り値・既存の context 間の配送) は
-  実装担当がコードで選ぶ。新しい queue や時間窓は作らない。
+運び方 (憲法 3: App・bundle に新しい detached 用の bool / Option を足さない):
 
-### 5.3 main での受け取り
+- 変換前 (RAR 等): `DetachedGridArchiveOpenRequestOwner` に持たせる。この owner は Zip descriptor への
+  引き継ぎで失効するので、引き継ぎで権限を次へ移し、旧 request sequence を引き継ぎ後に照合しない。
+- 別窓の context の中: `DeferredFsReopen.target` の専用 variant (例 `DeferredFsTarget::RootGridOpen(authority)`)。
+  resume・`FirstInBook`・`from_explicit_open` などの扱いは従来の `None` と同じにする。
+- ZIP 系以外 (PDF / EPUB) と、一覧から開く以外の入口 (§5.6) は、この variant を作らない。
 
-1. 準備中の別窓を既存の終了処理で閉じる (理由の文字列は新しくする。例
-   `deferred_open_root_list_in_main`)。兄弟の別窓・ほかの context には触れない。
-2. `main_list_navigation_is_current(&navigation)` と、ローカル操作の可否 (`remote_session_blocks_local_control`、
-   `document_open_modal_admission_blocked` など一覧から開く入口と同じ admission) を確かめる。
-   - 満たす → 既存の main の書庫を開く経路 (full-feature モードの一覧からの open と同じ pipeline) で、
-     **一覧の意図 (`StartupListIntent::ExplicitList` 相当、auto fullscreen の予約なし)** で開く。
-     結果は起動引数の経路 (M1-S-01) と同じく、メインの一覧が書庫の中の collapse 後の階層になる。
-     そこから `ZipDir` を開くと §1.675 S3 で別窓 (M1-S-01-c と同じ)。
-   - 満たさない (main が既に移った・Remote 中・モーダル中) → main は動かさず、ログと通知
-     「書庫の中のフォルダ一覧を開けませんでした。もう一度開いてください」(文言は実装時に既存に揃える)。
-3. 閲覧履歴・アドレス・選択・★フィルタの一時解除などの副作用は、full-feature モードで同じ書庫を
-   一覧から開いたときと同じにする。別窓の open で既に記録した分が二重にならないか、実装担当が確かめる。
+### 5.3 main への配送と受け取り
+
+r1 の P2: 別窓の context の poll は `with_active_viewer_context` の中 (履歴抑止中、
+`main_folder_history_available()` が偽) で動くので、その中で main の照合・移動はできない。
+
+1. 別窓の context で §5.1 の述語が真のとき、`DeferredFsReopen` から権限を取り出し、**その窓の
+   `DetachedWindowRuntime` に型付きの初回 open の終端** (例 `DetachedInitialOpenHandoff::ListInMain { authority, path }`)
+   を置く。置き場所は憲法 3 が認める runtime / 状態 enum。続けて、その窓の lease で
+   `cancel_detached_initial_open_for_lease` を呼び、別窓の context の producer (列挙・構成・hydration・
+   変換) を退役させて session を閉じる。兄弟の窓・main には触れない。
+2. **受け取りは main が復元された後**: `update_active_viewer_context` の closure が戻った後
+   (src/app.rs:72458 付近) で、その窓の runtime から終端を 1 回だけ取り出す。runtime が既に除去されて
+   いれば (利用者の X / Escape、別の open による park・置換) 終端も一緒に消えている。実装担当は、同じ pass の
+   中で runtime の除去が受け取りより先に起きないかを確かめ、起きるなら除去の時点で取り出す形にする
+   (どちらでも「main が mount されて履歴抑止の外」「1 回だけ」を守る)。
+3. 消費の条件: (a) 世代が一致、(b) 表示元の照合が今も真、(c) 一覧から開く入口と同じローカル操作の可否
+   (`remote_session_blocks_local_control`、`document_open_modal_admission_blocked` など) を満たす。
+   - 満たす → 権限の出所と副作用の値を使い、既存の main の書庫を開く経路 (full-feature モードの一覧からの
+     open と同じ pipeline、変換書庫は変換キャッシュの経路) で、**一覧の意図 (`StartupListIntent::ExplicitList`
+     相当、auto fullscreen の予約なし)** で開く。結果は起動引数の経路 (M1-S-01) と同じく、メインの一覧が
+     書庫の中の collapse 後の階層になる。入れ子の RAR 等の変換提案は、main の既存の経路がそのまま出す。
+   - 満たさない → main は動かさず、ログと通知 (例「書庫の中のフォルダ一覧を開けませんでした。もう一度
+     開いてください」、文言は実装時に既存に揃える)。待ち状態や再実行は作らない。
+4. 閲覧履歴・アドレス・選択・★フィルタの一時解除などは、full-feature モードで同じ書庫を一覧から開いた
+   ときと同じ結果にする。別窓の open の受理で既に記録したものが二重にならないかを実装担当が確かめる。
 
 ### 5.4 本候補なのに表示ページが 0 の場合
 
-§5.1 の Terminal。別窓は今までどおり閉じ、通知を出す。main の一覧は動かさない
-(§1.675 S3 の「表示ページなしは通知して初回 open を終了」と同じ)。
+直下ページはあるが、本の構成・表示の制限で表示できるページが 0 → 今までどおり `NoPlayableItem` で別窓を
+閉じ、通知「この本には表示できるページがありません」(既存の `finalize_archive_book_open_outcome` の言い回しに
+揃える) を足す。通知は **`terminate_active_detached_open_before_viewport` が実際に初回の別窓 open を終了した
+とき (true を返したとき) だけ**出す。main で開いていて終了しない場合 (起動引数の経路など) は出さない。
+main の一覧は動かさない (§1.675 S3 の「表示ページなしは通知して初回 open を終了」と同じ)。
 
 ### 5.5 形式ごとの扱い
 
 | 形式 | 扱い |
 | --- | --- |
-| ZIP / CBZ | §5.1 の述語で ListInMain / Terminal |
-| RAR / 7z / LZH (変換) | main が変換を持ち、変換後の ZIP を detached `Zip` context で列挙するので、ZIP と同じ終端に合流する。main の開き直しは変換キャッシュに当たる |
-| 直読み RAR | ZIP ツリーを持てば ZIP と同じ。持たなければ Terminal。実装担当が確かめる |
-| PDF / EPUB | ツリーが無い。0 ページなら Terminal (通知あり)。それ以外は変更なし |
+| ZIP / CBZ | §5.1 の述語で ListInMain / 従来どおり |
+| 直読み RAR | ZIP の木を持つので ZIP と同じ |
+| RAR / 7z / LZH (変換) | main が probe / 変換を持ち、権限は `DetachedGridArchiveOpenRequestOwner` → 変換後の Zip descriptor の context へ移る。その後は ZIP と同じ。main の開き直しは変換キャッシュに当たる。変換の取消・失敗は既存の owner の終了だけ (権限も一緒に消える) |
+| ZIP の中に RAR 等を含む ZIP | root に直下ページが無ければ、変換提案より前に ListInMain。main の開き直しで main の既存の変換提案が出る (full-feature と同じ)。root に直下ページがあれば従来どおり |
+| PDF / EPUB | 権限を持たない。0 ページなら §5.4 の通知 + 終了。それ以外は変更なし (パスワード PDF も従来どおり) |
 
 ### 5.6 対象外の入口
 
-F12・ブックマーク・履歴・Ctrl+↑↓ の本またぎ・起動引数・受け渡し・コレクションの続きからなど、一覧から
-開く以外で RootBook を作る入口は、捕捉した navigation を持たない。これらの `NoPlayableItem` は今までどおり
-終了し、§5.4 の通知だけが増える (main で開いていて終了しない場合は通知しない)。
+F12・ブックマーク・履歴・Ctrl+↑↓ の本またぎ・起動引数・受け渡し・コレクションの続きから・書庫の中の
+`ZipDir` (§1.675 S3 の BookScope) など、一覧から開く以外で別窓の本を作る入口は権限を持たない。挙動は
+変わらない (§5.4 の通知だけが、実際に初回の別窓 open を終了したときに増える)。
+
+### 5.7 要求の寿命 (r1 の質問 4)
+
+| 経路 | 扱い |
+| --- | --- |
+| plan の受理 | main で 1 回だけ権限を作り、ZIP 系 RootBook の要求だけへ渡す |
+| 変換 (RAR 等) | `DetachedGridArchiveOpenRequestOwner` が持ち、Zip descriptor への引き継ぎで移す。取消・失敗は owner と一緒に消える |
+| 列挙中の X / Escape | 既存の lease 単位の取消で context ごと破棄 (権限は `DeferredFsReopen` と一緒に消える) |
+| 判定と取消が同じ pass | 終端を runtime に置いた後に取消が来ても、runtime が除去されれば終端も消える。受け取りは runtime が残っているときだけ |
+| 2 件目の一覧 open・別窓の切り替え | 旧 context の取消・park・置換で破棄 (旧権限は旧 runtime と一緒に消える)。新しい open は新しい権限 |
+| Remote | 取得時の既存の失効処理で破棄。消費時にも admission を確かめる |
+| モーダル | 消費できなければ通知して終わる。待たない |
+| main の移動 | 採用済みは表示元の照合で、受理済み・未採用は世代で失効 |
+| 兄弟の別窓 | lease / window_id を指定して閉じ、兄弟の items・session・queue・世代を変えない |
 
 ## 6. テスト
 
-- 状態遷移: 一覧から開く要求の終端 (Opened / ListInMain / Terminal) と、ListInMain の受け取りで
-  `main_list_navigation_is_current` が偽になる場合 (main が移った) の main 不変。
-- handler-level (複数ウィンドウ、一覧から Enter / ダブルクリック):
+- 状態遷移: 権限の寿命 (作成 → 変換 owner → Zip descriptor → `DeferredFsReopen` → runtime の終端 → 消費)。
+  世代が進んだ場合・表示元が変わった場合の失効と main 不変。
+- handler-level (複数ウィンドウ、一覧から Enter / ダブルクリック / パッド決定の共通入口):
   - 直下が `ZipDir` だけの ZIP → 別窓は閉じ、メインの一覧が書庫の root の `ZipDir` 一覧。通知なし。
+  - 1 つのフォルダの中に複数フォルダ → collapse 後の階層がメインの一覧。
   - 入れ子 ZIP (直下が `vol1.zip`・`vol2.zip`) → 同上。
   - 単一フォルダの ZIP → 今までどおり別窓でページ。メインは親のまま。
   - 直下に画像がある ZIP (画像 + フォルダ) → 今までどおり別窓で直下の画像。メインは親のまま。
-  - 変換書庫 (cache hit で足りる) の直下が `ZipDir` だけ → ZIP と同じ。
+  - 変換書庫の直下が `ZipDir` だけ → ZIP と同じ (cache hit と、変換を経る経路の両方を可能な範囲で)。
+  - ZIP の中に RAR を含み直下ページなし → 別窓の変換提案は出ず、main の経路へ。
   - 本候補なのに表示ページ 0 → 別窓は閉じ、通知あり、メインは親のまま。
-  - ListInMain の前に main が別のフォルダへ移った → main は移った先のまま、通知あり。
-- 兄弟 context 不変: 別の別窓が開いている状態で上の ListInMain を起こし、その別窓の items・session・
-  window state が変わらないこと。
-- フル機能モードの既存テストが変わらないこと。
+  - ListInMain の前に main が採用済みの移動をした / 受理済み・未採用の移動 (フォルダペインの走査中) を
+    持っている → main はその移動のまま、通知あり。
+  - 列挙中に X / Escape → main 不変、終端なし。
+- 兄弟 context 不変: 別の別窓が開いている状態で ListInMain を起こし、その別窓の items・session・
+  window state・queue が変わらないこと。
+- フル機能モード・起動引数の経路の既存テストが変わらないこと。PDF の 0 ページの通知が、main で開いた
+  場合に出ないこと。
 
 ## 7. 副次の「直下に画像 1 枚とフォルダ」(ZIP 04) — 本項目の対象外
 
@@ -194,3 +252,12 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
 ## 10. レビュー記録
 
 (設計レビュー・実装レビューの判定と、凍結ルールへの合意をここに記録する)
+
+- 設計レビュー r1 (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22522-d4ee-7cf0-8fcd-68b512fa7430`、対象 4312a0a8b): **REVISE**。
+  原因分析と案 A の方向性には合意。指摘: P1 後から受理されたが未採用の main 移動を `MainListNavigation` の照合だけでは守れない /
+  P2 main への配送を `with_active_viewer_context` の外で行う必要 / P2 ZIP 内の RAR 等の変換提案で要求が失われる /
+  P2 B の棄却理由が FolderCandidate の実装と合わず、B′ との比較が要る。§7 を対象外とすることに同意。
+  凍結ルールについてのレビュー担当の言葉:「案Aは症状パッチではなく、root open の行き先決定と要求の所有境界を補う構造的修正である、という§8の主張に合意します。」
+  (この合意は r1 を実装可能な設計として承認することとは別、とも明記)。
+- r2 の対応: P1 → §5.2 の main の受理の世代。P2 配送 → §5.3 (runtime の型付き終端、closure の外で 1 回だけ消費)。
+  P2 変換提案 → §5.1 で判定の時点を木の取り付け直後 (変換提案・構成・hydration より前) に寄せる。P2 B′ → §4 に比較を追加し不採用の理由を記載。
