@@ -3049,15 +3049,7 @@ impl App {
         if !self.is_snapshot_active() {
             return false;
         }
-        // 現在 fullscreen path → owner_entry idx を解決
-        let current_owner = self
-            .snapshot_current_fullscreen_path()
-            .and_then(|p| self.snapshot_owner_entry(&p));
-        let next = if page_only {
-            self.snapshot_next_playable_entry(current_owner, forward)
-        } else {
-            self.snapshot_next_arrow_entry(current_owner, forward)
-        };
+        let next = self.snapshot_next_fullscreen_entry(forward, page_only);
         if let Some(idx) = next {
             // 直接 open 後の nav lock 解除を含めて wrapper に委譲 (= スライドショー経路と共有、
             // 経路漏れ防止)。
@@ -3079,6 +3071,18 @@ impl App {
             });
             ctx.request_repaint();
             false
+        }
+    }
+
+    /// fullscreen の所属先から次の snapshot entry を計算する (open は行わない)。
+    fn snapshot_next_fullscreen_entry(&self, forward: bool, page_only: bool) -> Option<usize> {
+        let current_owner = self
+            .snapshot_current_fullscreen_path()
+            .and_then(|p| self.snapshot_owner_entry(&p));
+        if page_only {
+            self.snapshot_next_playable_entry(current_owner, forward)
+        } else {
+            self.snapshot_next_arrow_entry(current_owner, forward)
         }
     }
 
@@ -3291,18 +3295,32 @@ impl App {
     /// snapshot 範囲内のどの entry が `path` を own するか。
     ///
     /// - 完全一致 (= image/video/zipimage/pdfpage entry を直接 fullscreen で開いた場合) → O(1)
+    /// - Archive の container 完全一致 (= ZipFile/PdfFile entry の中の画像/ページ) → O(1)
     /// - prefix 一致 (= Folder/Zip/Pdf entry の中の image を fullscreen で開いた場合) → linear scan
     /// - 範囲外 → None
     ///
     /// 設計: docs/star-lock-snapshot-design.md §4.6 owner-entry lookup (P1-1)
     pub(crate) fn snapshot_owner_entry(&self, path: &Path) -> Option<usize> {
+        use crate::snapshot::SnapshotEntryKind;
+
         let snap = self.snapshot.as_ref()?;
         let key = snapshot_key_from_path(path);
         // 1. 完全一致 (HashMap O(1))
         if let Some(&idx) = snap.membership.get(&key) {
             return Some(idx);
         }
-        // 2. prefix 一致 (Folder / Zip / Pdf entry のみ対象)
+        // 2. 本の中の画像/ページは container 本体の完全一致で所属先を解決する。
+        if let SnapshotKey::Archive { container, .. } = &key {
+            if let Some(&idx) = snap.membership.get(&SnapshotKey::Fs(container.clone())) {
+                if matches!(
+                    snap.items[idx].kind,
+                    SnapshotEntryKind::ZipFile | SnapshotEntryKind::PdfFile
+                ) {
+                    return Some(idx);
+                }
+            }
+        }
+        // 3. prefix 一致 (Folder / Zip / Pdf entry のみ対象)
         for (idx, entry) in snap.items.iter().enumerate() {
             if !entry.kind.is_container() {
                 continue;
@@ -5450,6 +5468,162 @@ mod tests {
         assert_eq!(app.snapshot_owner_entry(Path::new(r"E:\b.png")), Some(1));
         // case-only 差 (Windows) でも owner 解決できる
         assert_eq!(app.snapshot_owner_entry(Path::new(r"e:\A.PNG")), Some(0));
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_for_pdf_page() {
+        let book = PathBuf::from(r"E:\book.pdf");
+        let mut app = test_app_with_items(vec![GridItem::PdfFile(book.clone())]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        app.items = vec![GridItem::PdfPage {
+            pdf_path: book,
+            page_num: 3,
+            content_type: None,
+        }];
+        app.fullscreen_idx = Some(0);
+        let path = app.snapshot_current_fullscreen_path().unwrap();
+        assert_eq!(path, PathBuf::from(r"E:\book.pdf/p:3"));
+        assert_eq!(app.snapshot_owner_entry(&path), Some(0));
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_for_zip_image() {
+        let mut app = test_app_with_items(vec![GridItem::ZipFile(PathBuf::from(r"E:\book.zip"))]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\book.zip/sub/img.png")),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_for_unc_pdf_page() {
+        for book in [
+            r"\\server\share\dir\book.pdf",
+            r"\\?\UNC\server\share\dir\book.pdf",
+        ] {
+            let mut app = test_app_with_items(vec![GridItem::PdfFile(PathBuf::from(book))]);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            for page in [
+                r"\\server\share\dir\book.pdf/p:3",
+                r"\\?\UNC\server\share\dir\book.pdf/p:3",
+            ] {
+                assert_eq!(app.snapshot_owner_entry(Path::new(page)), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn owner_entry_container_exact_match_rejects_non_book_kind() {
+        for item in [
+            GridItem::Folder(PathBuf::from(r"E:\x.zip")),
+            GridItem::Image(PathBuf::from(r"E:\x.zip")),
+        ] {
+            let mut app = test_app_with_items(vec![item]);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            assert_eq!(
+                app.snapshot_owner_entry(Path::new(r"E:\x.zip/sub/img.png")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn owner_entry_container_sibling_false_positive_blocked() {
+        let mut app = test_app_with_items(vec![
+            GridItem::PdfFile(PathBuf::from(r"E:\book.pdf")),
+            GridItem::ZipFile(PathBuf::from(r"E:\book.zip")),
+        ]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        for path in [
+            r"E:\book.pdf2\img.png",
+            r"E:\book.pdfx/p:1",
+            r"E:\book.zip2\img.png",
+            r"E:\book.zipx/sub/img.png",
+        ] {
+            assert_eq!(app.snapshot_owner_entry(Path::new(path)), None);
+        }
+    }
+
+    #[test]
+    fn owner_entry_exact_page_or_image_precedes_container_match() {
+        let mut app = test_app_with_items(vec![
+            GridItem::PdfFile(PathBuf::from(r"E:\book.pdf")),
+            GridItem::PdfPage {
+                pdf_path: PathBuf::from(r"E:\book.pdf"),
+                page_num: 3,
+                content_type: None,
+            },
+            GridItem::ZipFile(PathBuf::from(r"E:\book.zip")),
+            GridItem::ZipImage {
+                zip_path: PathBuf::from(r"E:\book.zip"),
+                entry_name: "sub/img.png".into(),
+            },
+        ]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\book.pdf/p:3")),
+            Some(1)
+        );
+        assert_eq!(
+            app.snapshot_owner_entry(Path::new(r"E:\book.zip/sub/img.png")),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn owner_entry_prefix_match_for_folder_inner_book() {
+        let mut app = test_app_with_items(vec![GridItem::Folder(PathBuf::from(r"E:\folderA"))]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        for path in [
+            r"E:\folderA\book.pdf/p:3",
+            r"E:\folderA\book.zip/sub/img.png",
+        ] {
+            assert_eq!(app.snapshot_owner_entry(Path::new(path)), Some(0));
+        }
+    }
+
+    /// snapshot_navigate が使う計算だけを駆動し、実際の open/scan は起動しない。
+    fn assert_snapshot_navigation_from_book_inner(book: GridItem, page: GridItem) {
+        let mut app = test_app_with_items(vec![
+            GridItem::Folder(PathBuf::from(r"E:\folderA")),
+            book,
+            GridItem::Image(PathBuf::from(r"E:\imageC.png")),
+        ]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        app.items = vec![page];
+        app.fullscreen_idx = Some(0);
+        // Ctrl+↑↓: 本 B の前後の A / C へ移る。
+        assert_eq!(app.snapshot_next_fullscreen_entry(false, false), Some(0));
+        assert_eq!(app.snapshot_next_fullscreen_entry(true, false), Some(2));
+        // Ctrl+PageUp/Down: Folder A は skip し、後方には leaf がない。
+        assert_eq!(app.snapshot_next_fullscreen_entry(false, true), None);
+        assert_eq!(app.snapshot_next_fullscreen_entry(true, true), Some(2));
+    }
+
+    #[test]
+    fn snapshot_navigate_from_pdf_page_selects_adjacent_entries() {
+        let book = PathBuf::from(r"E:\bookB.pdf");
+        assert_snapshot_navigation_from_book_inner(
+            GridItem::PdfFile(book.clone()),
+            GridItem::PdfPage {
+                pdf_path: book,
+                page_num: 3,
+                content_type: None,
+            },
+        );
+    }
+
+    #[test]
+    fn snapshot_navigate_from_zip_image_selects_adjacent_entries() {
+        let book = PathBuf::from(r"E:\bookB.zip");
+        assert_snapshot_navigation_from_book_inner(
+            GridItem::ZipFile(book.clone()),
+            GridItem::ZipImage {
+                zip_path: book,
+                entry_name: "sub/img.png".into(),
+            },
+        );
     }
 
     #[test]

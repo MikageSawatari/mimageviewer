@@ -351,6 +351,9 @@ fn normalize_fs(path: &Path) -> String {
 
 snapshot は **Folder/Zip/Pdf の path** を持つが、fullscreen で開かれるのは **その中の image path** (= snapshot に直接含まれない)。よって「現在の path が snapshot 内のどの entry に属するか」を判定する必要がある:
 
+ページ・画像そのものの完全一致を優先し、次に `Archive` の container と `Fs(container)` の完全一致で `ZipFile` / `PdfFile` の所属先を決める。
+Folder 内の本は従来の前方一致で所属先を決める。変換キャッシュ ZIP から元の `ConvertibleArchive` への対応付けはこの判定の対象外。
+
 ```rust
 fn snapshot_owner_entry(app: &App, current_path: &Path) -> Option<usize> {
     let key = snapshot_key_from_path(current_path);
