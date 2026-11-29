@@ -443,6 +443,104 @@ fn section1940_fullscreen_visibility_change_refuses_pinned_books_like_dispatcher
 }
 
 #[test]
+fn section1940_epub_classification_completion_rechecks_visibility_and_finishes_refusal() {
+    for policy in ["unchanged", "extension", "category"] {
+        for leaf in [false, true] {
+            for forward in [false, true] {
+                let mut app = setup_app_for_test();
+                let (_, _, folder) = fixture(&app);
+                let epub = app.tmp.path().join("classifying.epub");
+                let (_pin, _backend, _stamp) =
+                    real_cached_epub_history_fixture(&epub, app.tmp.path());
+                let destination = if leaf {
+                    GridItem::PdfPage {
+                        pdf_path: epub.clone(),
+                        page_num: 1,
+                        content_type: None,
+                    }
+                } else {
+                    GridItem::PdfFile(epub.clone())
+                };
+                pin_pair(
+                    &mut app,
+                    GridItem::Folder(folder.clone()),
+                    destination,
+                    forward,
+                );
+                let source_idx = app.fullscreen_idx;
+                let source_generation = app.items_generation;
+                let fixed_generation = app.snapshot.as_ref().unwrap().generation_id;
+                navigate(&mut app, forward);
+                let reply = hold_book_reply(&mut app, &epub, false);
+                assert_handoff_keeps_unbound_sequence(&app, source_generation);
+                let ctx = egui::Context::default();
+                match policy {
+                    "extension" => {
+                        app.settings
+                            .file_type_visibility
+                            .excluded_extensions
+                            .insert("epub".into());
+                    }
+                    "category" => {
+                        app.settings
+                            .file_type_visibility
+                            .excluded_categories
+                            .insert(crate::file_type_visibility::FileTypeCategory::Epub);
+                    }
+                    _ => {}
+                }
+                if policy != "unchanged" {
+                    app.apply_file_type_visibility_change(&ctx);
+                    assert!(app.pending_reload);
+                }
+                assert_eq!(
+                    app.snapshot.as_ref().unwrap().generation_id,
+                    fixed_generation
+                );
+                assert!(app.top_level_grid_view.open_path_classification().is_some());
+                app.feedback_toasts_for_test.clear();
+                reply.complete();
+                app.poll_open_path_classification(&ctx);
+                assert!(app.top_level_grid_view.open_path_classification().is_none());
+                if policy == "unchanged" {
+                    assert_preflighting(&mut app);
+                    drain_all(&mut app);
+                    assert!(
+                        matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+                            Some(GridItem::PdfPage { pdf_path, page_num, .. })
+                                if pdf_path == &epub && *page_num == u32::from(leaf)),
+                        "{}",
+                        state(&app)
+                    );
+                } else {
+                    // Refusal must finish the classifier's sequence before any preflight
+                    // owner is created. Draining later work must not resurrect that intent.
+                    assert!(
+                        app.top_level_grid_view
+                            .history_navigation_transition()
+                            .is_none()
+                    );
+                    assert!(!app.fs_nav_is_locked());
+                    assert!(app.fs_holdover_tex.is_none());
+                    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+                    assert!(
+                        app.feedback_toasts_for_test
+                            .iter()
+                            .any(|(message, _)| message
+                                == OpenAdmissionRefusal::FileTypeExcluded.message())
+                    );
+                    drain_all(&mut app);
+                    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+                    assert_eq!(app.fullscreen_idx, source_idx);
+                    assert_eq!(app.items_generation, source_generation);
+                    assert!(!app.fs_nav_is_locked());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn section1940_epub_ignore_setting_keeps_existing_classifier_refusal() {
     for leaf in [false, true] {
         let mut app = setup_app_for_test();

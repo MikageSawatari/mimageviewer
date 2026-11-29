@@ -31242,6 +31242,18 @@ impl App {
             }
             return;
         }
+        // A fixed-list handoff skips the ordinary dispatcher after classification.
+        // Re-admit its format under the current policy before moving the continuation,
+        // so refusal still uses the classifier's existing sequence/lock terminal.
+        if candidate.navigation.as_ref().is_some_and(|navigation| {
+            matches!(navigation.source_proof, MainListSourceProof::Snapshot(_))
+        }) && let Some(reason) =
+            self.physical_open_file_type_refusal(&candidate.path, Some(kind))
+        {
+            self.finish_rejected_open_path_classification(&candidate);
+            self.show_open_admission_refusal(reason);
+            return;
+        }
         let Some(continuation) = candidate.continuation.take() else {
             return;
         };
