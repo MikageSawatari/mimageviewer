@@ -424,6 +424,10 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
   - 11-14: `ui_fullscreen::continuous_quality_tests::section1674_paged_continuous_round_trip_refreshes_pdf_geometry_and_visible_quality` (1 回だけ。単独 9 件は全成功)。同日の `page_turn` と `wheel_frame_tests` の 21 件は、実機のキー状態を読む問題で (g) により解消。
   - 11-16: `ui_crop::tests::export_crop_and_sns_split_numeric_escape_runs_fullscreen_handler_before_panels` (再描画の要求元は `src/ui_fullscreen.rs` の 1 か所)、`ui_fullscreen::crop_order_tests::crop_z_aim_frame_and_dim_paint_after_aim_overlay_once` (Z の照準 (長押し) の判定が実時間に依存している見込み、未確定)。
   - 方針: 上限を延ばして隠さず、テストが待つ対象を決定的にする (別スレッドの完了を明示的に待つ・テスト内で同期実行する)。原因が分かるまでは、全件で落ちたテストを単独で流し直して切り分ける。
+- (i) **未対応 (2026-11-30、v5.10.0 の取り込み後の全件で発見)**: 負荷で 1 回だけ落ち、単独では通ったテスト 2 件。製品のコードではなく、テストの待ちの前提の問題と見ている (未調査)。
+  - 11-29: `video::tests::real_decoder_eof_partial_tail_drains_during_quiet_before_loop_seek` (10-15 からある動画の EOF のテスト) が既定の本体 lib 全件で失敗。test-script 版の全件と、単独の 5 回連続はすべて成功 (統括が確認)。
+  - 11-30: `auto_aspect_cache::tests::collection_cache_clear_orders_get_and_rejects_old_epoch` が master fbfac96a5 の既定の本体 lib 全件で `src/auto_aspect_cache.rs:686` の unwrap で失敗 (`get_bounded` の 1 秒の待ちが負荷で切れたと見ている)。test-script 版の全件と、単独の 5 回連続はすべて成功 (統括が確認)。
+  - 方針は (h) と同じ。待ちの上限を延ばして隠さず、テストが何を待っているかを見直す。
 
 ### 1.809 UI 全般のマウス移動に伴う GPU 負荷を減らせるか確認する — 5ch >>805・810 (2026-11-18)
 
