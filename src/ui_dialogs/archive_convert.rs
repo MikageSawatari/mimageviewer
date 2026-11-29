@@ -441,6 +441,43 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> bool {
+        self.open_archive_via_cache_owned_with_root_grid_authority(
+            src,
+            cached_zip,
+            auto_fullscreen,
+            owner,
+            restore_intent,
+            None,
+        )
+    }
+
+    pub(crate) fn open_archive_via_cache_with_root_grid_authority(
+        &mut self,
+        src: PathBuf,
+        cached_zip: PathBuf,
+        auto_fullscreen: bool,
+        restore_intent: crate::app::StartupListIntent,
+        authority: Option<Box<crate::app::archive_root_list_fallback::RootListAuthority>>,
+    ) -> bool {
+        self.open_archive_via_cache_owned_with_root_grid_authority(
+            src,
+            cached_zip,
+            auto_fullscreen,
+            crate::app::OpenRequestOwner::Navigation,
+            restore_intent,
+            authority,
+        )
+    }
+
+    fn open_archive_via_cache_owned_with_root_grid_authority(
+        &mut self,
+        src: PathBuf,
+        cached_zip: PathBuf,
+        auto_fullscreen: bool,
+        owner: crate::app::OpenRequestOwner,
+        restore_intent: crate::app::StartupListIntent,
+        authority: Option<Box<crate::app::archive_root_list_fallback::RootListAuthority>>,
+    ) -> bool {
         if let crate::app::OpenRequestOwner::DetachedGridArchive(detached_owner) = &owner {
             crate::logger::log(format!(
                 "[detached-grid-archive] reject main cache navigation id={} source={} cache={}",
@@ -484,12 +521,31 @@ impl App {
             })
             .cloned();
         self.transition_favorite_view_for_path(Some(&src));
-        let load_accepted = self.load_folder_with_scan_owned(
-            cached_zip.clone(),
-            None,
-            owner,
-            crate::app::StartupListIntent::InternalHydration(Box::new(restore_intent.clone())),
-        );
+        let load_accepted = if let Some(authority) = authority {
+            // This is a proven ZIP backing in an initial detached context. Keep its
+            // typed first-open authority across cache re-entry, including sync enumeration.
+            self.load_zip_as_folder_with_root_grid_authority(
+                cached_zip.clone(),
+                self.input_seq,
+                None,
+                crate::app::ZipCacheRouting::ProvenBacking,
+                Some(&src),
+                crate::app::ZipEnumerationPresentation::Existing(
+                    crate::app::StartupListIntent::InternalHydration(Box::new(
+                        restore_intent.clone(),
+                    )),
+                ),
+                Some(authority),
+            );
+            true
+        } else {
+            self.load_folder_with_scan_owned(
+                cached_zip.clone(),
+                None,
+                owner,
+                crate::app::StartupListIntent::InternalHydration(Box::new(restore_intent.clone())),
+            )
+        };
         if !load_accepted {
             self.abort_smart_archive_open_for_owner(&transition_owner);
             let current = self.effective_folder();
@@ -1015,7 +1071,7 @@ impl App {
             let input_seq = state.input_seq;
             let auto_fs = state.auto_fullscreen;
             let deferred = state.deferred_fullscreen.take();
-            let completion = state.completion.clone();
+            let mut completion = state.completion.clone();
             let restore_intent = state.restore_intent.clone();
             drop(state);
             if let ArchiveConvertCompletionPolicy::StagedHistory(request_id) = &completion {
@@ -1033,7 +1089,7 @@ impl App {
                     &[],
                 );
             }
-            if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &completion {
+            if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &mut completion {
                 #[cfg(windows)]
                 let outcome =
                     self.open_converted_grid_archive_in_detached_context(ctx, src.clone(), owner);
@@ -1240,7 +1296,7 @@ impl App {
                     .as_ref()
                     .map(|s| s.auto_fullscreen)
                     .unwrap_or(false);
-                let completion = self
+                let mut completion = self
                     .archive_convert
                     .as_ref()
                     .map(|s| s.completion.clone())
@@ -1273,7 +1329,8 @@ impl App {
                     }
                     return;
                 }
-                if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &completion {
+                if let ArchiveConvertCompletionPolicy::DetachedGridArchive(owner) = &mut completion
+                {
                     #[cfg(windows)]
                     let outcome = self.open_converted_grid_archive_in_detached_context(
                         ctx,

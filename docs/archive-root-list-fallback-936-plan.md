@@ -324,3 +324,60 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
   closure の後で到達でき終端が取り残されないこと、を確認。
   凍結ルールについてのレビュー担当の言葉:「私は、r4がroot openの行き先決定と要求の所有境界を補う構造的修正であり、症状パッチではないという§8の主張に合意します。入力順序やviewport生成を変更せず、既存の取消・mainへの復帰境界を利用する点も適切です。」
   設計担当 ClaudeCode も、本修正が行き先の決定と要求の所有境界の構造的修正であり、症状パッチではないことに同意する。
+
+## §11 実装の記録
+
+2026-11-29、`fix-936-zip-multi-root`、基点 `024a41782`。実装と回帰テストを追加。
+依頼に従いコンパイル・cargo check/test/nextest/clippy・検証ビルド・アプリ起動は実施していない。
+テストの実行結果は設計担当の共有 heavy-job runner による検証待ち。コミット・ブランチ変更は行っていない。
+
+### 11.1 変更したファイルと接点
+
+| ファイル・関数 | 実装した内容 |
+| --- | --- |
+| `src/app/archive_root_list_fallback.rs:27` `capture_root_grid_list_authority` / `:67` `attach_root_grid_list_authority` | admission 後の ZIP 系 RootBook plan にだけ権限を作る。既存の main archive owner または共用の GridVirtualOpenIntent と、非破壊の MainListNavigation source proof を保持する |
+| `src/app.rs:26422` `capture_main_list_navigation_read_only` | `select_after_load` を take せず source proof を捕捉。従来の破壊的 capture はこの共通処理の後で従来どおり take する |
+| `src/app/collection_grid.rs:1621` `capture_grid_virtual_open_intent` | 通常の main ZIP/PDF 一覧 open と root 権限で出所・副作用の捕捉を共用する。捕捉時には ListOrder や suppression を変更しない |
+| `src/app/archive_inner_book.rs` `DetachedZipTarget::RootGridOpen` / `activate_main_zipdir_with_admission` | RootBook の初回要求に型付き権限を載せる。ZipDir の book_candidate と root 分類は `archive_level_has_direct_pages` を共用する |
+| `src/app.rs:71740` `execute_detached_grid_item_open_plan_with_admission` / `:72041` `open_converted_grid_archive_in_detached_context` | main で plan に権限を付ける。変換中は `DetachedGridArchiveOpenRequestOwner.target` が保持し、handoff 時は target を descriptor へ move する。旧 request sequence は main での消費には使わない |
+| `src/app.rs:71073` `load_detached_book_descriptor` / `:41817` `load_zip_as_folder_with_root_grid_authority` | descriptor の権限を `DeferredFsTarget::RootGridOpen` へ移す。resume・FirstInBook・from_explicit_open は既存の None と同じ扱い |
+| `src/ui_dialogs/archive_convert.rs:454` `open_archive_via_cache_with_root_grid_authority` / `:472` `open_archive_via_cache_owned_with_root_grid_authority` | 入れ子変換キャッシュへの再入でも権限を明示的に渡す。権限付きの初回 detached ZIP は proven backing を ZIP loader へ渡し、既存の cache source/address/recent/override の共通後処理へ合流する。権限なしの既存経路は従来の folder dispatcher を通る |
+| `src/app.rs:42623` `install_prepared_zip_grid` / `:42662` 判定の呼出し、`src/app/archive_root_list_fallback.rs:100` `deliver_root_grid_list_terminal` | install_loading_items_inner の直後に判定する。ListInMain は hydration を返さず、構成・先頭表示・入れ子変換提案へ進まない。session は Preparing のまま |
+| `src/app/detached_window_manager.rs:233` `DetachedInitialOpenTerminal` / `:257` runtime の terminal / `:328` delivery / `:339` take / `:349` discard / `:826` transition_state | 型付きの初回終端を窓の runtime が所有する。Closing/Parked/ParkedLive は終端を明示的に捨てる。App や bundle に新しい detached bool/Option は追加しない |
+| `src/app.rs:67870` `cancel_detached_initial_open_for_lease` | X/Escape の既存取消で、同じ lease の終端を明示的に捨てる。Remote の既存 close-all と置換・park も runtime 遷移で捨てる |
+| `src/app.rs:72348` `update_active_viewer_context` / `:72528` main での受取り、`src/app/archive_root_list_fallback.rs:134` blocker 照会 / `:140` `consume_root_grid_list_terminal` | closure が処理した lease だけを main mount 後に照合し、Preparing の終端を一度だけ take。既存 shell 取消で閉じてから、source proof・未採用 main 要求・ローカル admission を照合する。成功は既存 main pipeline の ExplicitList、失効はログ＋通知で終了 |
+| `src/app.rs:44531` `handle_deferred_fs_open_outcome` の NoPlayableItem | terminate_active_detached_open_before_viewport が true の場合だけ 0 ページの通知を出す |
+| `src/app/archive_inner_book_s3.rs` / `src/app/archive_root_list_fallback_tests.rs` | 既存 S3 fixture を再利用する子テスト module を追加。既存テストの削除・弱体化・期待値変更は行っていない |
+| `docs/virtual-folders.md` | §1.675/§1.676 の段落と §2.3 に root の行き先・要求の所有・取消・0 ページ通知を追記 |
+
+### 11.2 main 移動と副作用のソース照合
+
+- `start_folder_nav` (`src/app.rs:62770`) は未採用中に `folder_nav_pending` を所有し、既存照会の GridTraversal で検出する。
+- `accept_zip_level_navigation` (`src/app.rs:43349`) の呼出し元は同じ操作内で nav を変更し、`zip_nav_show_current_level` で一覧を採用する。source の階層・items 世代の照合が失効する。
+- ★固定の有効化は `activate_snapshot` (`src/app/snapshot_ops.rs:1111`、世代更新 `:1373`)、解除は `deactivate_snapshot` (`:1547`、直接復元 `:1739` / `:1935`) が同期採用する。走査が必要な grid 移動は SnapshotEntryOpen の既存 owner を持ち、`direct_navigation_scan_pending()` が検出する。ListOrder 用の除外は変更していない。
+- 既知パス PDF の直開きは、未採用中は既存 DirectDocument（PDF enumerate/password 等）が検出し、warm/cold の可視採用は `adopt_direct_pdf_rows` (`src/app.rs:43821`) と既存 installer が source を変える。
+- ZIP の main open は通常一覧と同じ `GridVirtualOpenIntent`、変換書庫は同じ `MainGridArchiveTransitionIntent` を使う。Smart は既存の Smart grid admission から staged owner を作る。Collection/Rating/検索・閲覧履歴の出所、★/facet suppression は既存 pipeline に任せ、捕捉時には適用しない。
+- ListInMain の detached 側では first display を開始しないので `record_reading_history` (`src/app.rs:66901`、表示時の呼出し `:76159` 付近) に到達しない。main の一覧移動は一度だけで、アドレス・選択・履歴・suppression はその採用で処理する。全機能モードとの同結果・履歴が一回だけのテストを追加した（未実行）。
+- ソース調査では設計前提の不一致は見つかっていない。runtime の実測・コンパイル結果は未確認。
+
+### 11.3 追加したテスト
+
+module は `app::archive_inner_book_s3::root_list_fallback`。いずれも未実行。
+
+- `app::archive_inner_book_s3::root_list_fallback::section1936_root_grid_list_inputs_and_collapsed_formats` — Enter/パッド/実グリッドのダブルクリック × 複数フォルダ/単一ラッパー/入れ子 ZIP/CBZ/空 ZIP。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_root_pages_keep_detached_destination_and_main_source` — 単一フォルダと直下画像＋フォルダは別窓、main は親のまま。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_cache_owner_handoff_and_nested_cache_reentry` — 7z cache hit の旧 owner 失効後の配送と、ZIP の入れ子変換キャッシュ再入。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_nested_rar_decides_before_detached_conversion_proposal` — ZIP 内 RAR を detached の提案より先に main へ返す。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_same_pass_shell_x_escape_and_no_cancel` — worker reply と X/Escape が同じ update pass。既存の immediate viewport fixture で本物の shell callback を通す。取消なしも対照に含む。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_main_adopted_move_and_pending_direct_scan_win` — 採用済み main 移動と未採用 DirectNavigation の保護、shell close と失効通知。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_zero_visible_pages_notice_is_initial_detached_only` — 構成で全ページ非表示の root 本と main の PDF 0 ページ成功ハンドラ（worker result を注入、PDFium 起動なし）。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_main_list_matches_full_feature_effects_once` — main の行・選択・アドレス・戻り先・★状態の対照と、main history の採用一回。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_real_conversion_retains_root_authority` — 使い捨て 7z を作り、実変換して main の root 一覧へ返す。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_main_pending_pane_traversal_and_star_grid_win` — Pane/FolderNav/★固定 grid 走査/★固定有効化・解除の保護。ListOrder の例外を維持。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_cancel_park_replace_and_remote_discard_terminal` — 明示取消・runtime を残す park・置換・Remote で終端を破棄。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_sibling_items_session_runtime_and_queues_are_unchanged` — 兄弟窓の items/世代/選択/表示位置/window state/placement/独立属性/cancel token/reload queue/heavy-I/O queue/decode pending/upload backlog を照合。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_authority_capture_does_not_take_main_selection_or_record_history` — 権限捕捉で main の select_after_load・世代・選択・履歴を変えない。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_enumerating_shell_cancel_rejects_late_result` — 列挙中の本物の X/Escape 入力で receiver を落とし、遅い結果と終端を捨てる。
+
+自動整形は引数なしの `cargo fmt`、軽量検査は `git diff --check` と
+`python scripts/check_ui_glyphs.py`（dangerous glyph 0 件）。ビルド・テスト・実機確認は依頼どおり残している。

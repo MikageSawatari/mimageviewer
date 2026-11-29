@@ -12,6 +12,9 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(30);
 
+#[path = "archive_root_list_fallback_tests.rs"]
+mod root_list_fallback;
+
 fn png() -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(8, 12)

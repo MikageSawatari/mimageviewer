@@ -230,6 +230,15 @@ impl DetachedNativeHost {
 
 #[cfg(windows)]
 #[derive(Debug, Clone)]
+pub(crate) enum DetachedInitialOpenTerminal {
+    ListInMain {
+        authority: Box<super::archive_root_list_fallback::RootListAuthority>,
+        path: std::path::PathBuf,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone)]
 pub(crate) struct DetachedWindowRuntime {
     pub(crate) window_id: u64,
     purpose: DetachedWindowPurpose,
@@ -245,6 +254,7 @@ pub(crate) struct DetachedWindowRuntime {
     pub(crate) trim_bboxes: std::collections::HashMap<usize, DetachedTrimBBoxEntry>,
     pub(crate) linked: bool,
     pub(crate) activation_intent: Option<DetachedActivationIntent>,
+    initial_open_terminal: Option<DetachedInitialOpenTerminal>,
 }
 
 #[cfg(windows)]
@@ -277,6 +287,7 @@ impl DetachedWindowRuntime {
             trim_bboxes: std::collections::HashMap::new(),
             linked,
             activation_intent: None,
+            initial_open_terminal: None,
         }
     }
 }
@@ -314,6 +325,33 @@ pub(super) struct RuntimeTransition {
 }
 
 impl DetachedWindowManager {
+    pub(super) fn deliver_initial_open_terminal(
+        &mut self,
+        lease: DetachedSessionLease,
+        terminal: DetachedInitialOpenTerminal,
+    ) {
+        self.runtimes
+            .get_mut(&lease.window_id)
+            .expect("initial open owns a window runtime")
+            .initial_open_terminal = Some(terminal);
+    }
+
+    pub(super) fn take_initial_open_terminal(
+        &mut self,
+        lease: DetachedSessionLease,
+    ) -> Option<DetachedInitialOpenTerminal> {
+        self.runtimes
+            .get_mut(&lease.window_id)?
+            .initial_open_terminal
+            .take()
+    }
+
+    pub(super) fn discard_initial_open_terminal(&mut self, window_id: u64) {
+        if let Some(runtime) = self.runtimes.get_mut(&window_id) {
+            runtime.initial_open_terminal = None;
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             runtimes: HashMap::new(),
@@ -792,6 +830,14 @@ impl DetachedWindowManager {
         default_linked: bool,
     ) -> RuntimeTransition {
         let runtime = self.entry_mut(window_id, default_linked);
+        if matches!(
+            new_state,
+            DetachedWindowState::Closing
+                | DetachedWindowState::Parked
+                | DetachedWindowState::ParkedLive
+        ) {
+            runtime.initial_open_terminal = None;
+        }
         let transition = RuntimeTransition {
             window_id: runtime.window_id,
             from: runtime.state,

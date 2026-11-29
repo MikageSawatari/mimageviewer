@@ -534,6 +534,13 @@ root の既存キーは変更しない。fence の保存済み／未保存結果
 Chosen を維持し、理由のログと情報通知を 1 回出す。OFF／分岐等の非本候補は scope 検証しない。
 履歴・アドレス・Backspace・refresh・ブックマーク・Required leaf・一覧の Ctrl+↑↓ はこの直接表示入口を使わない。
 
+§1.936 は、この「直下ページなしの分岐は main の一覧」という行き先を、一覧から開く ZIP 系の
+root にも適用する。ZIP/CBZ・直読み RAR・変換後の ZIP の木を取り付けた直後に同じ述語で分類し、
+collapse 後の階層に直下ページがなければ、準備中の別窓を閉じて main でその階層の一覧を開く。
+空の書庫も一覧になる。直下ページがあれば、単一フォルダの書庫や画像とフォルダが混在する書庫も
+従来どおり別窓で開き、main は親一覧のまま。構成などで表示ページが 0 になり初回の別窓 open を
+実際に終了した場合は「この本には表示できるページがありません」と通知する。
+
 main が ZipDir を選んで main 内を移動する分岐の出発階層だけに `ZipListChoice::Chosen { rows_above }` を記録する。
 独立ビューアへ渡す分岐では記録を作らず、新 bundle の全階層は `Unseen`。独立 close は main の帰還を発行しない。
 記録は同じツリー内の DFS とソート・ピン再表示では維持し、refresh・履歴復元・同一書庫内への
@@ -940,6 +947,9 @@ ON のとき、**grid から ZIP/PDF を Enter / ダブルクリックで開く�
 同じくページ一覧をスキップして開く。MangaMeeya 風の「本棚 → 本を開く → 読む → 閉じて本棚」
 フロー。開く位置は `book_open_resume` (続きから / 先頭から) に従う。
 複数ウィンドウモードでは `auto_fullscreen_zip_pdf` の保存値は書き換えず、実効値だけを ON として扱う。
+ただし一覧から ZIP 系の書庫を開き、collapse 後の直下ページがない場合は、別窓を閉じて main の
+書庫内一覧へ進む（§1.936）。root の `ZipDir` だけの一覧、単一ラッパーの中の複数フォルダ、入れ子 ZIP、
+変換済み書庫も同じ。PDF/EPUB・起動引数・受け渡し・履歴・ブックマーク・F12・本またぎの行き先は変えない。
 このモードではメイン一覧をページ一覧へ切り替える明示コマンド「ページを開く」/「一覧を開く」は
 利用しない。キー、右クリックメニュー、リング、マウスジェスチャのいずれから発火しても、共通の
 `open_grid_container_with_mode` 入口で理由をトースト表示して no-op とし、RAR 変換開始や閲覧履歴更新を
@@ -952,6 +962,16 @@ ON のとき、**grid から ZIP/PDF を Enter / ダブルクリックで開く�
 - 複数ウィンドウモードのFolderは、Enter / ダブルクリック / gamepadが共通のtyped open planを
   通り、main-owned worker scanで先に分類する。画像本と確定したcompleted scanだけをdetachedへ
   一度だけ移譲し、混在Folderはsession/runtimeを作らず通常のmain navigationへ戻す。
+- 複数ウィンドウの ZIP 系 RootBook の一覧 open は、main の出所・副作用と非破壊の source proof を
+  `DetachedZipTarget::RootGridOpen`（変換中は `DetachedGridArchiveOpenRequestOwner.target`）から
+  `DeferredFsTarget::RootGridOpen` へ渡す。入れ子変換キャッシュへの再入でも明示的に引き継ぐ。
+  `install_prepared_zip_grid` は木の取り付け直後・構成/hydration/変換提案より前に判定し、直下ページなしなら
+  `DetachedWindowRuntime` に `ListInMain` を置く。shell は Preparing のまま維持する。
+  `update_active_viewer_context` の closure が戻った後、同じ lease がまだ Preparing の場合だけ取り出し、
+  既存の loading-shell 取消で閉じる。main の source proof・未採用要求（DirectNavigation/★固定 grid 走査も含む）・
+  ローカル操作の可否を照合し、既存の main archive pipeline へ `ExplicitList` で戻す。
+  同じ pass の X/Escape は取り出しより先に既存の shell 入力で裁定され、park/置換/Remote を含む取消は終端を捨てる。
+  main が既に移動していれば、その移動を維持して通知する。兄弟の別窓には触れない。
 - 起動パス / 既存インスタンス転送 (`open_startup_path`) は、解決後の openable が
   ZIP/CBZ/PDF または RAR/CBR/7z/CB7/LZH/LHA、または追加設定 ON の Directory のときだけ
   同じ明示オープン意図を渡す。
@@ -979,7 +999,7 @@ ON のとき、**grid から ZIP/PDF を Enter / ダブルクリックで開く�
   completed scanを新しいdetached bundleへ移す。
 - **仕様として確定 (旧 §1.459、利用者決定 2026-11-17)**: 複数ウィンドウ + 「画像のみのフォルダは本として扱う」ON で、
   一覧から画像だけのフォルダをダブルクリックしても、メインの一覧はそのフォルダへ入らない (中の画像は一覧に出ない)。
-  一覧から開いた ZIP / PDF / 対応アーカイブが常に別窓へ直開きされ、メインが親一覧のままなのと同じ契約で、漏れではない
+  一覧から開いた直下ページのある ZIP / 対応アーカイブや PDF が別窓へ直開きされ、メインが親一覧のままなのと同じ契約で、漏れではない
   (`FolderOpenScanPurpose::GridFolderCandidate` の `should_detach`、`open_grid_container_with_mode`)。
   フォルダツリーで選ぶ操作は「一覧を移す」なので、メインがそのフォルダへ入る (ZIP も同じ)。
   経緯: X の報告 (2026-10-24、v4.7.1) は「一覧で不要な画像を消しながら見開きで読みたい」という用途だった。
