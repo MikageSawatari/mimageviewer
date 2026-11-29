@@ -3131,3 +3131,86 @@ cargo nextest run -p mimageviewer --lib -E 'test(script_927) | test(operation_sc
 変更箇所は `src/feedback.rs:184` の発行時の配送型、`src/app.rs:97655` の共通 publisher、
 `src/app/operation_script_runtime.rs:997` のスクリプト用の指定と、新規3件のテスト (`tests/script_927.rs:339` / `:411` / `:468`)。
 引数なしの `cargo fmt` は exit 0。ビルド・テストは未実行であり、修正後の合否は未確認。
+
+## 19. スクリプト操作のキーを画面ごとに割り当てる (§1.939、次の版、設計担当 ClaudeCode 2026-11-29)
+
+### 19.1 要望と利用者の決定
+
+- 要望 (利用者、2026-11-29): 「3D 表示にしてスライドショーを開始する」スクリプト (`slots()` に
+  `#{ slot: 1, label: "3Dでスライドショー", run: "start_3d_slideshow" }`、`s.context != "fs_image"` なら何もせず、
+  `FsDepthParallax` と `FsSlideshow` を返す) を、画像の全画面でだけ使うキーに割り当てたい。
+  操作カスタマイズではスクリプト操作が「全体共通」の欄にしかなく、画面を限れなかった。
+- 決定 (利用者、2026-11-29): 下の案 C (画面ごとのキー用の操作を足す)。v5.10.0 には入れず、次の版の候補。
+
+### 19.2 今の仕組みの事実 (コードから)
+
+- `ScriptSlot1..20` は Global / Press / 既定なし (§3.1)。保存は `KeymapSettings.overrides` の
+  `{action: ini_name, chords}` で、1 つの操作は 1 つの文脈 (`KeyAction::context()`) だけを持つ。
+  同じ操作に画面ごとの別キーを付ける仕組みは無い。前例は文脈ごとに別の `KeyAction` を作る形
+  (`FsScrubZoomHold` / `EraseScrubZoomHold` / `ConcealScrubZoomHold` / `CropScrubZoomHold` /
+  `TextScrubZoomHold` / `LaScrubZoomHold`。表示名は同じで、操作カスタマイズの欄で区別する)。
+- リング・ジェスチャー・マウスの戻る/進む/中ボタン・パッドの X リングは、もとから一覧・画像・動画で別々に
+  保存される (`mouse_buttons_grid` / `mouse_buttons_image` など)。全体なのはキーだけ。
+- スクリプト操作のキーは、各画面の操作より先に受け付ける:
+  一覧は `input_main_grid_shortcuts` の `ToggleAlwaysOnTop` の直後 (一覧の操作より前)、
+  画像の全画面は `handle_fs_key_input_with_operation` の `ToggleAlwaysOnTop` の直後 (`FsSlideshow`・`FsDepthParallax` より前)、
+  native 動画は `native_video_shortcut_action` の最初の組の `ToggleAlwaysOnTop` の位置。
+  スクリプトが `s.context` を見て何もしなくても、キーは消費済みで元の操作には戻らない。
+  このため、全体のスロットでは「一覧ではそのキーを一覧の意味で使う」ことができない。
+
+### 19.3 比べた案
+
+| 案 | 採否と理由 |
+| --- | --- |
+| A `slots()` で画面を宣言 | 不採用。キーの文脈がスクリプトの読み込み結果に依存し、競合の検出・MCP・操作カスタマイズが読み込み状態で変わる (§3.1「読み込み結果に依存させない」に反する。状態の組み合わせが増える) |
+| B 操作カスタマイズでスロットに画面を選ばせる | 不採用。`context()` が設定に依存し、ini の節・競合の検出・MCP の画面別の調べ・ヘルプのすべてへ設定を渡す改修になる |
+| **C 画面ごとのキー用の操作を足す** | **採用**。文脈が静的なまま、既存の競合検出・保存・MCP がそのまま働く。足すだけなので移行が要らない |
+| D 全体のまま `s.context` で分ける | 今の形。ほかで使っていないキーなら今も使えるが、要望 (一覧では同じキーを別の意味で使う) は満たせない |
+
+CLAUDE.md「設計の簡素化」との照合: C は実行時の状態を足さない。文脈は `KeyAction` ごとに固定で、
+新しい設定項目・pending・読み込み結果への依存を作らない。今の使い方が不便になる点は無い (既存の全体のスロットは残る)。
+
+### 19.4 変更
+
+- `KeyAction` を 60 足す。どれも Press / 既定なし / 「スロット N を実行」:
+  - `GridScriptSlot1..20` (文脈 `Grid`)
+  - `FsImageScriptSlot1..20` (文脈 `FsImage`)
+  - `FsVideoScriptSlot1..20` (文脈 `FsVideo`。egui の動画・音楽の表示と native 動画の両方)
+  表示名はどれも「スクリプト操作 N」(操作カスタマイズの各画面の欄に出る。前例どおり)。
+  `ini_name()` / `context()` / `trigger()` / `default_chords()` / `ALL_ACTIONS` / `docs/keymap.ini.default` を揃える。
+- 既存の `ScriptSlot1..20` (Global) は残す。保存済みの割り当ては同じ意味のまま有効 (移行不要)。
+- スロット番号の解決は 1 つの関数にまとめる (4 つの組のどれでも N を返す)。`script_slot_number` を広げるか置き換える。
+- 受け付ける場所は今の 3 か所だけ。同じ位置で、**その画面の組を先に、全体の組を後に**問い合わせる
+  (同じキーが両方にあれば画面のほうが勝つ。競合の警告は既存の ActiveOverlap が出す)。
+  1. 一覧: `GridScriptSlotN` → `ScriptSlotN`
+  2. 画像の全画面・egui の動画/音楽: 表示中の内容が画像なら `FsImageScriptSlotN`、動画・音楽なら `FsVideoScriptSlotN` → `ScriptSlotN`
+     (どちらの表示かの判定は、その関数で `FsImage` / `FsVideo` の操作を振り分けている既存の判定を使う)
+  3. native 動画: `FsVideoScriptSlotN` → `ScriptSlotN`。native の窓が転送する和音
+     (`install_global_native_video_shortcuts`) にも `FsVideoScriptSlot*` を入れる
+  受けた後は今と同じ `run_script_slot` / `script_slot` の返却 / native の実行へ渡す。自動繰り返しで起動しない点、
+  編集モード中・ページ一覧・IME 入力中に受け付けない点、利用資格 (§3.2・§18) は全体のスロットと同じ。
+- その画面の組のキーは、ほかの画面では問い合わせない。だから一覧に `FsImageScriptSlot1 = S` があっても、
+  一覧の S は一覧の操作のまま。
+- 画面の組のスロットが、同じ画面の既存の操作と同じキーなら、スクリプトのほうが先に受け付ける (全体のスロットと同じ位置のため)。
+  これは同じ文脈の Hard の競合として既存の警告が出る。
+- `RingActionId` は足さない (リング等はもとから画面ごと)。パッドの X リングなど、キーの和音を経由する入口は、
+  和音がどの `KeyAction` に解決されるかで自然に画面の組にも届く (実装時にコードで確かめる)。
+- F12 の別ウィンドウ表示 (§18): 同じ関数を通るので、全体のスロットと同じ利用資格で動く。
+  detached の述語・viewport の経路は変えない。
+- MCP: 操作は ini_name で指定され、画面別の調べ (`action_active_on_screen`) は `context()` から出るので、
+  新しい操作は自動で正しい画面に出る。案内の文言に「スクリプト操作 N」を画面の欄から選ぶ旨を足す。
+
+### 19.5 テスト (実装時)
+
+- keymap: 60 操作の文脈・trigger・既定なし・ini の往復・表示名。`FsImageScriptSlot1 = S` が `FsSlideshow` と Hard、
+  `ScriptSlot1` と `FsImageScriptSlot2` が同じキーなら ActiveOverlap。`action_active_on_screen` が画面ごとに正しい。
+- 入力: 一覧で `FsImageScriptSlot1` のキーを押してもスロットが動かず一覧の操作が動く。画像の全画面で動く。
+  動画の全画面 (egui / native) で `FsVideoScriptSlot1` が動き、`FsImageScriptSlot1` は動かない。同じキーが全体と画面の両方にあれば
+  画面のほうのスロット番号で動く。自動繰り返しで起動しない。
+- 保存: 既存の `ScriptSlotN` の保存済み設定が同じ意味のまま読める。
+
+### 19.6 文書 (実装時)
+
+keymap-spec.md・key-customization-impl-plan.md・`docs/keymap.ini.default`・ring-keyaction-parity.md・spec.md の
+スクリプト操作の記述、マニュアル `operation-script.html` (画面を限るときは画面の欄の「スクリプト操作 N」を使う。
+全体の欄のキーは、どの画面でも画面の操作より先に受け付ける)、MCP の案内の文言。
