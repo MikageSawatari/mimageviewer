@@ -28,22 +28,25 @@ impl App {
         &mut self,
         path: &Path,
         convertible: bool,
-    ) -> Box<RootListAuthority> {
+    ) -> Option<Box<RootListAuthority>> {
+        let matches_source = |item: &GridItem| match (convertible, item) {
+            (false, GridItem::ZipFile(source))
+            | (true, GridItem::ConvertibleArchive { path: source, .. }) => {
+                crate::folder_tree::path_eq(source, path)
+            }
+            _ => false,
+        };
         let index = self
             .selected
-            .filter(|index| {
-                self.items
-                    .get(*index)
-                    .and_then(GridItem::drag_source_path)
-                    .is_some_and(|source| crate::folder_tree::path_eq(source, path))
-            })
-            .or_else(|| {
-                self.items.iter().position(|item| {
-                    item.drag_source_path()
-                        .is_some_and(|source| crate::folder_tree::path_eq(source, path))
-                })
-            })
-            .expect("a root grid plan retains its source archive row");
+            .filter(|index| self.items.get(*index).is_some_and(&matches_source))
+            .or_else(|| self.items.iter().position(matches_source));
+        let Some(index) = index else {
+            crate::logger::log(format!(
+                "[root-grid-list] authority unavailable: source row not found path={} convertible={convertible}",
+                path.display()
+            ));
+            return None;
+        };
         let source = self.capture_main_list_navigation_read_only(
             MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
             MainListSourceProof::Row,
@@ -57,11 +60,11 @@ impl App {
                 false,
             ))
         };
-        Box::new(RootListAuthority {
+        Some(Box::new(RootListAuthority {
             source,
             index,
             intent,
-        })
+        }))
     }
 
     pub(super) fn attach_root_grid_list_authority(
@@ -78,17 +81,19 @@ impl App {
                     },
                 ..
             } if matches!(target, DetachedZipTarget::RootBook) => {
-                *target = DetachedZipTarget::RootGridOpen(self.capture_root_grid_list_authority(
+                if let Some(authority) = self.capture_root_grid_list_authority(
                     archive_source_override.as_deref().unwrap_or(path),
                     false,
-                ));
+                ) {
+                    *target = DetachedZipTarget::RootGridOpen(authority);
+                }
             }
             DetachedGridItemOpenPlan::ConvertibleArchiveCandidate { path, target, .. }
                 if matches!(target, DetachedZipTarget::RootBook) =>
             {
-                *target = DetachedZipTarget::RootGridOpen(
-                    self.capture_root_grid_list_authority(path, true),
-                );
+                if let Some(authority) = self.capture_root_grid_list_authority(path, true) {
+                    *target = DetachedZipTarget::RootGridOpen(authority);
+                }
             }
             _ => {}
         }

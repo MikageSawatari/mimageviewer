@@ -28,6 +28,13 @@ fn decision(app: &mut App, ctx: &egui::Context) -> DetachedSessionLease {
     app.poll_open_path_classification(ctx);
     let deadline = Instant::now() + WAIT;
     while app.active_detached_session.is_none() {
+        assert!(
+            app.top_level_grid_view.open_path_classification().is_some(),
+            "root open was not admitted: snapshot={} hydration={} input_block={:?}",
+            app.is_snapshot_active(),
+            app.sidecar_restore_active(),
+            app.grid_item_input_block()
+        );
         app.poll_open_path_classification(ctx);
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -117,44 +124,26 @@ fn section1936_root_grid_list_inputs_and_collapsed_formats() {
             );
             let notice = app.feedback_toasts_for_test.len();
             if input == "double_click" {
-                // The established grid renderer feeds the same detached plan as Enter/pad.
-                let mut harness = crate::test_ui::builder()
-                    .with_size(egui::vec2(1000.0, 600.0))
-                    .with_step_dt(0.01)
-                    .build_ui_state(
-                        |ui, app: &mut AppTestEnv| {
-                            app.begin_grid_click_input_frame(ui.ctx());
-                            assert!(app.render_grid(ui).is_none());
-                        },
-                        app,
-                    );
-                harness.run_steps(6);
-                let pos = egui::pos2(25.0, 25.0);
-                harness.hover_at(pos);
-                for _ in 0..2 {
-                    for pressed in [true, false] {
-                        harness.event(egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        });
-                    }
-                    harness.step();
-                }
-                let app = harness.state_mut();
-                let lease = decision(app, &ctx);
-                finish_return(app, &ctx, lease);
-                assert_eq!(app.effective_folder(), Some(book));
-                assert_eq!(app.feedback_toasts_for_test.len(), notice);
-                assert!(
-                    app.items
-                        .iter()
-                        .all(|item| matches!(item, GridItem::ZipDir { .. }))
-                );
-                assert_eq!(
-                    app.zip_nav.as_ref().unwrap().current().join("/"),
-                    if kind == "wrapper" { "wrapper" } else { "" }
+                // Reuse S3's real grid input fixture, including font installation
+                // and the rendered grid origin. This source is a physical list.
+                double_click_with_snapshot(
+                    app,
+                    |_| (),
+                    |app, ctx, ()| {
+                        let lease = decision(app, ctx);
+                        finish_return(app, ctx, lease);
+                        assert_eq!(app.effective_folder(), Some(book));
+                        assert_eq!(app.feedback_toasts_for_test.len(), notice);
+                        assert!(
+                            app.items
+                                .iter()
+                                .all(|item| matches!(item, GridItem::ZipDir { .. }))
+                        );
+                        assert_eq!(
+                            app.zip_nav.as_ref().unwrap().current().join("/"),
+                            if kind == "wrapper" { "wrapper" } else { "" }
+                        );
+                    },
                 );
             } else {
                 if input == "enter" {
@@ -278,6 +267,113 @@ fn section1936_cache_owner_handoff_and_nested_cache_reentry() {
                 .all(|item| matches!(item, GridItem::ZipDir { .. }))
         );
     }
+}
+
+#[test]
+fn section1936_nested_cache_with_direct_pages_preserves_detached_book() {
+    let mut app = setup_app();
+    let ctx = egui::Context::default();
+    let source = library(
+        &mut app,
+        &ctx,
+        "nested.zip",
+        zip_bytes(&[("part.rar", b"RAR fixture".to_vec())]),
+    );
+    let backing = app.tmp.path().join("direct-pages-cache.zip");
+    write_pages(&backing, &["001.png", "002.png"]);
+    let stamp = std::fs::metadata(&source).unwrap();
+    app.archive_cache_db
+        .as_ref()
+        .unwrap()
+        .record(
+            &source,
+            crate::ui_helpers::mtime_secs(&stamp),
+            stamp.len() as i64,
+            crate::archive_converter::ArchiveFormat::Zip,
+            &backing,
+            std::fs::metadata(&backing).unwrap().len() as i64,
+            2,
+            false,
+        )
+        .unwrap();
+    let before = (
+        app.items.clone(),
+        app.items_generation,
+        app.current_folder.clone(),
+        app.address.clone(),
+        app.selected,
+    );
+    send_enter(&mut app, &ctx);
+    settle_detached(&mut app, &ctx);
+    app.with_active_viewer_context(|viewer| {
+        assert_eq!(entry(viewer), "001.png");
+        assert_eq!(viewer.effective_folder(), Some(source));
+        assert_eq!(viewer.current_folder, Some(backing));
+    })
+    .unwrap();
+    assert_eq!(
+        (
+            app.items.clone(),
+            app.items_generation,
+            app.current_folder.clone(),
+            app.address.clone(),
+            app.selected
+        ),
+        before
+    );
+}
+
+#[test]
+fn section1936_unmatched_source_keeps_root_book_without_authority() {
+    let mut app = setup_app();
+    let ctx = egui::Context::default();
+    let backing = library(
+        &mut app,
+        &ctx,
+        "backing.zip",
+        zip_bytes(&[("001.png", png())]),
+    );
+    let logical = app.tmp.path().join("original.7z");
+    std::fs::write(&logical, b"converted source fixture").unwrap();
+    let plan = app.attach_root_grid_list_authority(DetachedGridItemOpenPlan::Descriptor {
+        descriptor: ViewerContextDescriptor::Zip {
+            path: backing,
+            target: DetachedZipTarget::RootBook,
+            archive_source_override: Some(logical.clone()),
+        },
+        collection_restore: None,
+    });
+    let DetachedGridItemOpenPlan::Descriptor { descriptor, .. } = plan else {
+        unreachable!()
+    };
+    assert!(matches!(
+        &descriptor,
+        ViewerContextDescriptor::Zip {
+            target: DetachedZipTarget::RootBook,
+            ..
+        }
+    ));
+    assert!(app.start_active_detached_book_context(descriptor, &ctx, None, None));
+    settle_detached(&mut app, &ctx);
+    app.with_active_viewer_context(|viewer| {
+        assert_eq!(entry(viewer), "001.png");
+        assert_eq!(viewer.effective_folder(), Some(logical.clone()));
+    })
+    .unwrap();
+    let plan = app.attach_root_grid_list_authority(
+        DetachedGridItemOpenPlan::ConvertibleArchiveCandidate {
+            path: logical,
+            target: DetachedZipTarget::RootBook,
+            collection_restore: None,
+        },
+    );
+    assert!(matches!(
+        plan,
+        DetachedGridItemOpenPlan::ConvertibleArchiveCandidate {
+            target: DetachedZipTarget::RootBook,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -547,7 +643,8 @@ fn section1936_main_list_matches_full_feature_effects_once() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let book = library(&mut app, &ctx, "branches.zip", branch_bytes());
-        let history_before = app.folder_nav_back_stack.len();
+        let source = app.folder_nav_current_entry().unwrap();
+        let history_before = app.active_folder_history_vectors().0.len();
         if detached {
             send_enter(&mut app, &ctx);
             let lease = decision(&mut app, &ctx);
@@ -566,10 +663,11 @@ fn section1936_main_list_matches_full_feature_effects_once() {
         }
         assert_eq!(app.effective_folder(), Some(book));
         assert_eq!(
-            app.folder_nav_back_stack.len(),
+            app.active_folder_history_vectors().0.len(),
             history_before + 1,
             "record only the main adoption"
         );
+        assert_eq!(app.folder_history_back_entry(), Some(&source));
         assert!(!app.pending_auto_fs_open);
         assert!(app.fullscreen_idx.is_none());
         results.push((
@@ -655,7 +753,23 @@ fn section1936_main_pending_pane_traversal_and_star_grid_win() {
         app.finish_page_identity_preparation_for_test();
         if matches!(movement, "star_grid" | "deactivate") {
             app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+            assert!(app.sidecar_restore_blocks_projected_context());
+            assert!(
+                app.any_dialog_open(),
+                "snapshot preparation owns the input gate"
+            );
+            // Activation starts a fresh immutable page-index preparation. The real
+            // input gate rejects Enter until that owner has published the snapshot.
+            app.finish_page_identity_preparation_for_test();
         }
+        assert!(
+            !app.sidecar_restore_active(),
+            "{movement}: source must admit input"
+        );
+        assert!(
+            app.grid_item_input_allowed(),
+            "{movement}: source must admit input"
+        );
         app.selected = Some(
             app.items
                 .iter()
@@ -824,7 +938,7 @@ fn section1936_sibling_items_session_runtime_and_queues_are_unchanged() {
                 std::sync::Condvar::new(),
             )));
             (
-                main_state(viewer),
+                sibling_context_state(viewer),
                 viewer.fullscreen_idx,
                 Arc::clone(&viewer.cancel_token),
                 viewer.reload_queue.clone().unwrap(),
@@ -863,7 +977,7 @@ fn section1936_sibling_items_session_runtime_and_queues_are_unchanged() {
         runtime_before
     );
     app.with_viewer_context(sibling, |viewer| {
-        assert_eq!(main_state(viewer), before.0);
+        assert_eq!(sibling_context_state(viewer), before.0);
         assert_eq!(viewer.fullscreen_idx, before.1);
         assert!(Arc::ptr_eq(&viewer.cancel_token, &before.2));
         assert!(Arc::ptr_eq(
@@ -893,6 +1007,38 @@ fn section1936_sibling_items_session_runtime_and_queues_are_unchanged() {
         app.locate_window_context(window),
         Some((sibling, ContextResidence::AtRest))
     );
+}
+
+/// Unlike S3's main-list snapshot, this reads only bundle-owned state.
+/// facet_navigation and Settings are App-global main owners, not mounted siblings.
+#[derive(Debug, PartialEq)]
+struct SiblingContextState {
+    items: Vec<GridItem>,
+    generation: u64,
+    prefix: Vec<String>,
+    raw: Vec<String>,
+    selected: Option<usize>,
+    scroll: f32,
+    folder: Option<PathBuf>,
+    address: String,
+    visible: Vec<usize>,
+    has_chosen_return: bool,
+}
+
+fn sibling_context_state(viewer: &App) -> SiblingContextState {
+    let nav = viewer.zip_nav.as_ref().unwrap();
+    SiblingContextState {
+        items: viewer.items.clone(),
+        generation: viewer.items_generation,
+        prefix: nav.current().to_vec(),
+        raw: nav.current_raw().to_vec(),
+        selected: viewer.selected,
+        scroll: viewer.grid_scroll.offset(),
+        folder: viewer.current_folder.clone(),
+        address: viewer.address.clone(),
+        visible: viewer.visible_indices.clone(),
+        has_chosen_return: nav.chosen_list_return_plan().is_some(),
+    }
 }
 
 #[test]

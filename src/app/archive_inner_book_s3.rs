@@ -297,7 +297,15 @@ fn send_enter(app: &mut App, ctx: &egui::Context) {
     ctx.end_pass().drop_without_applying_deltas();
 }
 
-fn double_click(mut app: AppTestEnv, check: impl FnOnce(&mut App, &egui::Context, MainState)) {
+fn double_click(app: AppTestEnv, check: impl FnOnce(&mut App, &egui::Context, MainState)) {
+    double_click_with_snapshot(app, main_state, check);
+}
+
+fn double_click_with_snapshot<S>(
+    mut app: AppTestEnv,
+    snapshot: impl FnOnce(&App) -> S,
+    check: impl FnOnce(&mut App, &egui::Context, S),
+) {
     struct State {
         app: AppTestEnv,
         origin: egui::Pos2,
@@ -328,7 +336,7 @@ fn double_click(mut app: AppTestEnv, check: impl FnOnce(&mut App, &egui::Context
             },
         );
     harness.run_steps(6);
-    let before = main_state(&harness.state().app);
+    let before = snapshot(&harness.state().app);
     let pos = harness.state().origin + egui::vec2(25.0, 25.0);
     harness.hover_at(pos);
     for _ in 0..2 {

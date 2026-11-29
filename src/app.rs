@@ -1344,6 +1344,7 @@ enum ClassifiedOpenContinuation {
         owner: OpenRequestOwner,
         grid_effects: Option<GridVirtualOpenEffects>,
         restore_intent: StartupListIntent,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     },
     Physical {
         intent: PhysicalHistoryIntent,
@@ -31357,6 +31358,7 @@ impl App {
                 grid_effects,
 
                 restore_intent,
+                root_grid_authority,
             } => {
                 let bookmark_owner = match &owner {
                     OpenRequestOwner::Bookmark(bookmark) => Some(bookmark.clone()),
@@ -31366,7 +31368,7 @@ impl App {
                     .then(|| folder_scan.take().or(pre_scan))
                     .flatten();
                 let outcome = self
-                    .load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+                    .load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
                         path,
                         pre_scan,
                         owner,
@@ -31375,6 +31377,7 @@ impl App {
                         restore_intent.clone(),
                         candidate.navigation.take(),
             MainListRequestStage::Continuation,
+            root_grid_authority,
         );
                 if matches!(outcome, FolderOpenOutcome::Loaded)
                     && !self.main_folder_history_available()
@@ -32480,6 +32483,24 @@ impl App {
         )
     }
 
+    /// Keep the ordinary folder dispatcher, including admission, claim and return
+    /// semantics, while carrying a typed initial ZIP open across cache re-entry.
+    pub(crate) fn load_folder_with_scan_owned_and_root_grid_authority(
+        &mut self,
+        path: PathBuf,
+        pre_scan: Option<ScannedDir>,
+        owner: OpenRequestOwner,
+        restore_intent: StartupListIntent,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+    ) -> bool {
+        if root_grid_authority.is_none() {
+            return self.load_folder_with_scan_owned(path, pre_scan, owner, restore_intent);
+        }
+        matches!(self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
+            path, pre_scan, owner, None, restore_intent, None, MainListRequestStage::Admission, root_grid_authority,
+        ), FolderOpenOutcome::Loaded | FolderOpenOutcome::Classifying)
+    }
+
     fn load_folder_with_scan_owned_outcome(
         &mut self,
         path: PathBuf,
@@ -32568,6 +32589,20 @@ impl App {
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
     ) -> FolderOpenOutcome {
+        self.load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(path, pre_scan, owner, grid_effects, restore_intent, navigation, stage, None)
+    }
+
+    fn load_folder_with_scan_owned_outcome_and_effects_at_stage_with_navigation_with_root_grid_authority(
+        &mut self,
+        path: PathBuf,
+        pre_scan: Option<ScannedDir>,
+        owner: OpenRequestOwner,
+        grid_effects: Option<GridVirtualOpenEffects>,
+        restore_intent: StartupListIntent,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+    ) -> FolderOpenOutcome {
         if restore_intent
             .book_append_refresh()
             .is_some_and(|refresh| !self.book_append_refresh_is_current(refresh))
@@ -32594,7 +32629,7 @@ impl App {
             return FolderOpenOutcome::Ignored;
         }
         if pre_scan.is_some() {
-            return self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+            return self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
                 path,
                 pre_scan,
                 owner,
@@ -32603,6 +32638,7 @@ impl App {
                 restore_intent.clone(),
             navigation,
             stage,
+            root_grid_authority,
         );
         }
         if Self::path_needs_open_classification(&path) {
@@ -32611,6 +32647,7 @@ impl App {
                 owner,
                 grid_effects,
                 restore_intent: restore_intent.clone(),
+                root_grid_authority,
             };
             let admission = if let Some(navigation) = navigation {
                 self.start_open_path_classification_with_navigation(
@@ -32633,7 +32670,7 @@ impl App {
                 }
             };
         }
-        self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage(
+        self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
             path,
             pre_scan,
             owner,
@@ -32642,6 +32679,7 @@ impl App {
             restore_intent.clone(),
             navigation,
             stage,
+            root_grid_authority,
         )
     }
 
@@ -32699,8 +32737,23 @@ impl App {
         navigation: Option<MainListNavigation>,
         stage: MainListRequestStage,
     ) -> FolderOpenOutcome {
+        self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(path, pre_scan, owner, grid_effects, classified_kind, restore_intent, navigation, stage, None)
+    }
+
+    fn load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation_at_stage_with_root_grid_authority(
+        &mut self,
+        path: PathBuf,
+        pre_scan: Option<ScannedDir>,
+        owner: OpenRequestOwner,
+        grid_effects: Option<GridVirtualOpenEffects>,
+        classified_kind: Option<OpenPathKind>,
+        restore_intent: crate::app::StartupListIntent,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+    ) -> FolderOpenOutcome {
         let search_origin = self.capture_search_open_origin();
-        self.load_folder_with_scan_owned_with_search_origin(
+        self.load_folder_with_scan_owned_with_search_origin_with_root_grid_authority(
             path,
             pre_scan,
             owner,
@@ -32711,6 +32764,7 @@ impl App {
             stage,
             search_origin,
             self.tag_view.active.then_some(TagViewNavAdmission::Descend),
+            root_grid_authority,
         )
     }
 
@@ -32726,6 +32780,35 @@ impl App {
         stage: MainListRequestStage,
         search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
         tag_admission: Option<TagViewNavAdmission>,
+    ) -> FolderOpenOutcome {
+        self.load_folder_with_scan_owned_with_search_origin_with_root_grid_authority(
+            path,
+            pre_scan,
+            owner,
+            grid_effects,
+            classified_kind,
+            restore_intent,
+            navigation,
+            stage,
+            search_origin,
+            tag_admission,
+            None,
+        )
+    }
+
+    fn load_folder_with_scan_owned_with_search_origin_with_root_grid_authority(
+        &mut self,
+        path: PathBuf,
+        pre_scan: Option<ScannedDir>,
+        owner: OpenRequestOwner,
+        grid_effects: Option<GridVirtualOpenEffects>,
+        classified_kind: Option<OpenPathKind>,
+        restore_intent: StartupListIntent,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+        search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
+        tag_admission: Option<TagViewNavAdmission>,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
     ) -> FolderOpenOutcome {
         if !self.snapshot_scope_allows_open(&path, &owner) {
             self.reject_snapshot_out_of_scope_open();
@@ -32777,7 +32860,7 @@ impl App {
         ) {
             return FolderOpenOutcome::Ignored;
         }
-        self.load_folder_with_scan_claimed_with_search_origin(
+        self.load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority(
             path,
             pre_scan,
             owner,
@@ -32790,6 +32873,7 @@ impl App {
             search_origin,
             tag_admission,
             DirectoryScanRoute::MainWorker,
+            root_grid_authority,
         )
     }
 
@@ -33446,6 +33530,39 @@ impl App {
         tag_admission: Option<TagViewNavAdmission>,
         scan_route: DirectoryScanRoute,
     ) -> FolderOpenOutcome {
+        self.load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority(
+            path,
+            pre_scan,
+            owner,
+            authority,
+            grid_effects,
+            classified_kind,
+            restore_intent,
+            navigation,
+            stage,
+            search_origin,
+            tag_admission,
+            scan_route,
+            None,
+        )
+    }
+
+    fn load_folder_with_scan_claimed_with_search_origin_with_root_grid_authority(
+        &mut self,
+        path: PathBuf,
+        pre_scan: Option<ScannedDir>,
+        owner: OpenRequestOwner,
+        authority: VisibleInstallAuthority<'_>,
+        grid_effects: Option<GridVirtualOpenEffects>,
+        classified_kind: Option<OpenPathKind>,
+        restore_intent: StartupListIntent,
+        navigation: Option<MainListNavigation>,
+        stage: MainListRequestStage,
+        search_origin: Option<crate::global_search_ui::SearchOpenOrigin>,
+        tag_admission: Option<TagViewNavAdmission>,
+        scan_route: DirectoryScanRoute,
+        root_grid_authority: Option<Box<archive_root_list_fallback::RootListAuthority>>,
+    ) -> FolderOpenOutcome {
         let mut span = CloseNavSpan::new(CloseNavStage::LoadClaimed);
         let detached_physical = self.navigation_scope.is_detached_physical();
         if classified_kind != Some(OpenPathKind::Directory)
@@ -33529,7 +33646,19 @@ impl App {
             && !self.visible_grid_item_is_folder(&path)
         {
             // Native detached archive navigation does not own the main facet or history.
-            self.load_zip_as_folder(path, restore_intent);
+            if root_grid_authority.is_some() {
+                self.load_zip_as_folder_with_root_grid_authority(
+                    path,
+                    self.input_seq,
+                    None,
+                    ZipCacheRouting::Lookup,
+                    None,
+                    ZipEnumerationPresentation::Existing(restore_intent),
+                    root_grid_authority,
+                );
+            } else {
+                self.load_zip_as_folder(path, restore_intent);
+            }
             return FolderOpenOutcome::Loaded;
         }
         let sort_surface =
@@ -33636,6 +33765,7 @@ impl App {
                         owner,
                         grid_effects,
                         restore_intent,
+                        root_grid_authority,
                     },
                     navigation,
                     stage,

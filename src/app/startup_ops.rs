@@ -5054,6 +5054,7 @@ mod tests {
                     owner: OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: StartupListIntent::ExplicitList,
+                    root_grid_authority: None,
                 },
                 "navigation" => ClassifiedOpenContinuation::DirectNavigation {
                     pre_scan: None,

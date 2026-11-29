@@ -521,31 +521,13 @@ impl App {
             })
             .cloned();
         self.transition_favorite_view_for_path(Some(&src));
-        let load_accepted = if let Some(authority) = authority {
-            // This is a proven ZIP backing in an initial detached context. Keep its
-            // typed first-open authority across cache re-entry, including sync enumeration.
-            self.load_zip_as_folder_with_root_grid_authority(
-                cached_zip.clone(),
-                self.input_seq,
-                None,
-                crate::app::ZipCacheRouting::ProvenBacking,
-                Some(&src),
-                crate::app::ZipEnumerationPresentation::Existing(
-                    crate::app::StartupListIntent::InternalHydration(Box::new(
-                        restore_intent.clone(),
-                    )),
-                ),
-                Some(authority),
-            );
-            true
-        } else {
-            self.load_folder_with_scan_owned(
-                cached_zip.clone(),
-                None,
-                owner,
-                crate::app::StartupListIntent::InternalHydration(Box::new(restore_intent.clone())),
-            )
-        };
+        let load_accepted = self.load_folder_with_scan_owned_and_root_grid_authority(
+            cached_zip.clone(),
+            None,
+            owner,
+            crate::app::StartupListIntent::InternalHydration(Box::new(restore_intent.clone())),
+            authority,
+        );
         if !load_accepted {
             self.abort_smart_archive_open_for_owner(&transition_owner);
             let current = self.effective_folder();

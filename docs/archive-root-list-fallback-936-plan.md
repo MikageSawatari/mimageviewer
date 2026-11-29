@@ -331,7 +331,9 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
 依頼に従いコンパイル・cargo check/test/nextest/clippy・検証ビルド・アプリ起動は実施していない。
 テストの実行結果は設計担当の共有 heavy-job runner による検証待ち。コミット・ブランチ変更は行っていない。
 
-### 11.1 変更したファイルと接点
+### 11.1 初回実装のファイルと接点（r1）
+
+以下の行番号とキャッシュ再入の記述は r1 時点の記録。追加修正は §11.4 を参照。
 
 | ファイル・関数 | 実装した内容 |
 | --- | --- |
@@ -381,3 +383,48 @@ module は `app::archive_inner_book_s3::root_list_fallback`。いずれも未実
 
 自動整形は引数なしの `cargo fmt`、軽量検査は `git diff --check` と
 `python scripts/check_ui_glyphs.py`（dangerous glyph 0 件）。ビルド・テスト・実機確認は依頼どおり残している。
+
+### 11.4 r2 の追加修正
+
+2026-11-29、基点 `26ac37575`。この追加修正のコンパイル・テスト実行は依頼に従い未実施。
+
+- 履歴の対照テストは通常の `folder_nav_back_stack` を読んでいたが、クイックフォルダ選択中の正本は
+  `active_folder_history_vectors` (`src/app.rs:26111`) と `push_active_folder_nav_back_stack` (`:26952`) の
+  workspace 側。テストの観測先を正本へ直し、「一件だけ増える」を維持し、戻り先が元の entry そのものかも検査する。
+- 兄弟窓のテストが使った S3 の `main_state` は `facet_navigation` と Settings も読む main 用の snapshot。
+  `facet_navigation` は App の main 専用 owner (`src/app.rs:78996`)、`ViewerContextBundle`
+  (`src/app/viewer_context_registry.rs:1975`) に含まれず、mount で切り替わらない。
+  main の正しい一覧採用が route を変更するのを兄弟の変更として読んでいた。
+  新しい `sibling_context_state` は bundle 所有の値だけを捕捉し、既存の items/世代/nav/選択/位置/表示集合・
+  session/window/queue の不変検査を保持する。製品の facet owner は変更しない。
+- ダブルクリックのテストはフォントを入れずに描画していた。既存 S3 の `double_click` の本体を
+  `double_click_with_snapshot` (`src/app/archive_inner_book_s3.rs:304`) として共用し、既存どおりフォント設定・
+  grid origin の採取・本物の pointer 入力を通す。既存 S3 テストの snapshot と検査は維持する。
+- タイムアウト箇所は `decision` の「初期 detached session が存在するまで」の待機で、列挙完了の待機ではない。
+  ★固定の activation は `prepare_snapshot_page_identity_index` (`src/app/snapshot_ops.rs:1379` →
+  `src/app/sidecar_restore.rs:2081`) から新しい index-only hydration を開始する。fixture が完了を poll せず
+  Enter を送り、入力の準備ゲートで拒否される経路を修正し、既存の準備完了 helper を待ってから入力する。
+  また session も classifier もない場合は待機せず、snapshot/hydration/input blocker を付けてテストを失敗させる。
+- `capture_root_grid_list_authority` (`src/app/archive_root_list_fallback.rs:27`) を Option にし、該当する
+  ZipFile/ConvertibleArchive 行が無ければログを出して RootBook を保持する。異なる行種別を
+  convertible owner factory へ渡さない。通常の root plan は `detached_grid_descriptor` の ZipFile と
+  `detached_grid_item_open_plan` の ConvertibleArchive から行のパスをそのまま持つため一致する。
+  SearchContainer はこの root plan を作らず、ZipImage/ZipDir の override は RequiredPage/BookScope で対象外。
+  Collection/検索の具体的な ZipFile/ConvertibleArchive 行も同じ生成経路を通る。現在の通常生成経路で
+  欠ける行は見つかっていないが、override を持つ直接構築 plan や将来の呼出し元は非パニックで扱う。
+- r1 のキャッシュ再入は ZIP loader を直接呼び、folder dispatcher の admission/owner claim/戻り値を省いていた。
+  同等とは扱わず、`load_folder_with_scan_owned_and_root_grid_authority` (`src/app.rs:32488`) から既存の
+  dispatcher 本体を共用する形へ変更した。権限なしは既存 `load_folder_with_scan_owned` そのものを使い、
+  権限ありも同じ正規化・admission・分類・claim・ZIP 分岐と Loaded/Classifying の戻り値判定を通る。
+  `InternalHydration` の startup intent、Navigation owner、ZIP の Lookup routing と論理 source 採用の時点も
+  従来に揃える。分類が非同期になる場合は既存 DirectScan continuation の typed payload で権限を運び、
+  App/bundle に新しい detached フラグは追加しない。`startup_ops.rs` と `tests.rs` の既存 fixture は新しい
+  payload に None を指定するだけで、検査は変更しない。
+
+追加テスト（未実行、module は §11.3 と同じ）:
+
+- `app::archive_inner_book_s3::root_list_fallback::section1936_nested_cache_with_direct_pages_preserves_detached_book`
+  — 入れ子変換キャッシュに直下ページがある場合、main を動かさず従来の detached 本として開く。
+- `app::archive_inner_book_s3::root_list_fallback::section1936_unmatched_source_keeps_root_book_without_authority`
+  — override の論理 source に対応する行が無い ZIP descriptor と、行が無い convertible plan に権限を付けず、
+  前者は既存の detached descriptor open を維持する。

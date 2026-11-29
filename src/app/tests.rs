@@ -30861,6 +30861,7 @@ mod phase_c_folder_nav_history_tests {
                     owner: crate::app::OpenRequestOwner::Navigation,
                     grid_effects: None,
                     restore_intent: crate::app::StartupListIntent::ExplicitList,
+                    root_grid_authority: None,
                 },
             ),
             crate::app::OpenAdmission::Accepted
