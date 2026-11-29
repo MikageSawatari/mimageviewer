@@ -332,6 +332,7 @@ fn sort_worker_849_snapshot_child_zip_return_unpin_keeps_directory_reload() {
     app.finish_page_identity_preparation_for_test();
     assert!(app.is_snapshot_active());
     assert!(app.snapshot_navigate_grid(true));
+    app.finish_snapshot_entry_scan_for_test();
     let ctx = egui::Context::default();
     let deadline = Instant::now() + DEADLINE;
     loop {

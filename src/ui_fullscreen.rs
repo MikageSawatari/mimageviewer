@@ -14307,6 +14307,66 @@ impl App {
         }
     }
 
+    /// Snapshot moves reuse the captured drawing payload, but never the close-return policy.
+    pub(crate) fn begin_snapshot_entry_navigation_sequence(
+        &mut self,
+        presentation: &FsCloseReturnPresentation,
+    ) {
+        self.begin_close_return_navigation_sequence(presentation);
+        self.fs_holdover_tex
+            .as_mut()
+            .and_then(FsHoldover::navigation_sequence_mut)
+            .unwrap()
+            .purpose = FsNavigationPurpose::SnapshotEntry {
+            request_id: presentation.request_id,
+        };
+    }
+
+    pub(crate) fn snapshot_entry_navigation_sequence_is_current(&self, request_id: u64) -> bool {
+        self.fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose,
+                FsNavigationPurpose::SnapshotEntry { request_id: owner } if owner == request_id)
+            })
+    }
+
+    pub(crate) fn fs_snapshot_entry_navigation_wait_active(&self) -> bool {
+        self.fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose, FsNavigationPurpose::SnapshotEntry { .. })
+            })
+    }
+
+    pub(crate) fn finish_snapshot_entry_navigation_sequence(
+        &mut self,
+        request_id: u64,
+        finish: crate::app::FsNavigationSequenceFinish,
+    ) {
+        if self.snapshot_entry_navigation_sequence_is_current(request_id) {
+            self.finish_fs_navigation_sequence(finish);
+        }
+    }
+
+    pub(crate) fn adopt_snapshot_entry_navigation_sequence(&mut self, request_id: u64) {
+        if !self.snapshot_entry_navigation_sequence_is_current(request_id) {
+            return;
+        }
+        let sequence = self
+            .fs_holdover_tex
+            .as_mut()
+            .and_then(FsHoldover::navigation_sequence_mut)
+            .unwrap();
+        sequence.purpose = FsNavigationPurpose::Ordinary;
+        sequence.target = FsNavigationSequenceTarget::FolderItems {
+            accepted_generation: self.items_generation,
+        };
+        self.fs_nav_locked_gen = Some(self.items_generation);
+    }
+
     pub(crate) fn fs_close_return_navigation_wait_active(&self) -> bool {
         self.fs_holdover_tex
             .as_ref()
@@ -14456,6 +14516,7 @@ impl App {
     pub(crate) fn finish_visible_container_fs_nav_failed(&mut self) {
         if !self.fs_navigation_sequence_owned_by_smart_folder()
             && !self.fs_close_return_navigation_wait_active()
+            && !self.fs_snapshot_entry_navigation_wait_active()
         {
             self.finish_fs_navigation_sequence(
                 crate::app::FsNavigationSequenceFinish::RequestFailed,
@@ -14567,7 +14628,9 @@ impl App {
     }
 
     pub(crate) fn bind_fs_navigation_sequence_to_current_target(&mut self) -> bool {
-        if self.fs_close_return_navigation_wait_active() {
+        if self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
+        {
             return false;
         }
         let Some(idx) = self.fullscreen_idx else {
@@ -15196,6 +15259,8 @@ impl App {
         &mut self,
         finish: crate::app::FsNavigationSequenceFinish,
     ) {
+        #[cfg(test)]
+        self.record_snapshot_entry_finish_for_test(finish);
         let had_navigation_owner = matches!(
             self.fs_holdover_tex.as_ref(),
             Some(FsHoldover::FolderNavigation(_, _) | FsHoldover::NavigationSequence(_))
@@ -15254,6 +15319,7 @@ impl App {
     pub(crate) fn suspend_fs_navigation_sequence_for_password(&mut self) -> bool {
         if self.fs_navigation_sequence_owned_by_smart_folder()
             || self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
         {
             return false;
         }
@@ -15399,6 +15465,7 @@ impl App {
         // target; only the staged request's visible adoption may satisfy this holdover.
         if self.fs_navigation_sequence_owned_by_smart_folder()
             || self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
         {
             return;
         }
@@ -33264,7 +33331,9 @@ impl App {
                     self.similar_panel.observe_ordinary_book_page(location);
                 }
             }
-            FsNavigationPurpose::CloseReturn { .. } => return,
+            FsNavigationPurpose::CloseReturn { .. } | FsNavigationPurpose::SnapshotEntry { .. } => {
+                return;
+            }
         }
         self.fs_nav_locked_gen = None;
         self.fs_holdover_tex = None;
@@ -45979,7 +46048,7 @@ impl App {
         // ★固定 中は snapshot 内の次 playable image-like entry に遷移して slideshow 継続 (= §4.6)。
         if self.is_snapshot_active() {
             self.capture_fs_nav_holdover(fs_idx);
-            return self.snapshot_advance_for_slideshow(/*forward=*/ true);
+            return self.snapshot_advance_for_slideshow(ctx, /*forward=*/ true);
         }
         // タグビューも検索結果と同じ扱い: 合成結果ビューに「次のフォルダ」は無いので
         // false を返し、呼び出し側のループ fallback (先頭へ戻る) に任せる。ゲートから

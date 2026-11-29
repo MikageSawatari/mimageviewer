@@ -39,9 +39,10 @@ main の既定を worker へ反転した。フォルダを開く・親移動・�
 全画面から親へ戻る C5 は同じ worker を使い、全画面のまま `CloseReturn` sequence で待つ。
 読み込み中の表示は出さず、ページ送り・ジャンプ・スクロールは断る。拡大・回転・★は現在のページへ適用する。
 完了は通常の末尾に加え embedded／native の全画面の合流点でも回収する。
-同期の例外は理由付きの TrayClose・変換キャッシュの読直し・SnapshotLeafOpen・PlayTest・ReleaseCheck。
-main 以外の context は従来の同期経路を維持する。★固定の葉を開いて再開する続きは別項目で、
-C5・検索の戻り・合成一覧の退出は今回の対象である。
+同期の例外は理由付きの TrayClose・変換キャッシュの読直し・PlayTest・ReleaseCheck。
+★固定の物理フォルダ移動は §1.913 で worker 化し、`SnapshotLeafOpen` を撤去した（自動検証は未実施）。
+main 以外の context は従来の同期経路を維持する。★固定の葉を開いて再開する続きは後継の §1.913 で実装した。
+C5・検索の戻り・合成一覧の退出は §1.853 の対象である。
 `nav/startup_resolve_scan` に解決・走査時間と件数・source/outcome を記録する。Rust 検証・実機計測は未実施。
 詳細は [設計書 §1・§3・§6](ui-sync-853-plan.md)。C・D・E のコンパイル・自動テスト・実機計測は未実施。
 貼り付け (§1.859) の worker 化は本書 §4 と同設計書 §2 を参照。
@@ -175,6 +176,20 @@ Anime4K の取得は `resampler_create_ms`、NIS は `pipeline_create_ms` に含
 `lf_scan.ms` はloader入口からの時間ではなく、`load_folder_end.ms` の開始点も実走査直前である。
 AIの `upscale_end` も画素正規化・結果送信の前なので、UI再開時刻だけで推論lock待ちと断定しない。
 候補の到達表、計装条件、headless検証と限界は [調査記録](section801-close-navigation-investigation.md)。原因修正は未実装。
+
+## ★固定の次のフォルダの事前走査（§1.913、実装・検証待ち）
+
+main の物理フォルダ entry は、既存 pane pending の `SnapshotEntryOpen` が source proof と
+`SnapshotEntryMove` を所有して worker へ渡す。完了は通常 nav の末尾・embedded の early return・native の背景で回収する。
+全画面は採用まで前の表示単位を保持し、要求 ID 付き `SnapshotEntry` sequence で対象変更を止める。
+採用時だけ Ordinary の FolderItems に戻し、同じ読込本体へ `Some(scan)` を渡す。一覧の待ちは既存の場所移動の入力制限と 500 ms の表示を使う。
+採用では modal・main navigation・snapshot の世代と entry・sequence の鍵・走査 policy を照合し、policy 不一致だけ同じ要求で再走査する。
+移動元の PDF の CommittedVerification は、この要求または C5 が移動元を保持する間だけ保留する。
+true close は worker を退役して ViewerExited、失敗・取消・置換は鍵の一致する sequence だけ Superseded で終える。
+失敗・異常切断はログと既存の通知で終え、再試行や UI 同期走査への fallback は行わない。
+受付で ROOT Focus を出さず、main focus guard の keep 条件は変えない。main 以外・ZIP/PDF・現在 items の直接 open は従来どおり。
+計測は `nav/folder_open_scan` の `purpose=snapshot-entry` と `origin/after/slideshow/rescan`、採用は `nav/lf_scan` の `pre_scanned=true`。
+詳細と静的確認・未実施の検証は [設計書 §7](snapshot-move-worker-scan-913-plan.md#7-記録) を参照。
 
 ## 直接移動のフォルダ事前走査（§1.805）
 

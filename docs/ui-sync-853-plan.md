@@ -1041,6 +1041,10 @@ P2-2 `InvokeCommand` の戻りは Shell の画面の役目が終わった証拠�
 
 ### 6.2 対象と対象外 (コードの棚卸し、master `451ad09db`)
 
+追補（§1.913、2026-11-29）: 下表の対象外だった★固定の物理フォルダ移動は、
+`SnapshotEntryOpen` が続きを所有する worker に移した。`SnapshotLeafOpen` は撤去した。
+本節の棚卸しは §1.853 の時点の記録として残す。[後継設計と実装記録](snapshot-move-worker-scan-913-plan.md)。
+
 同期走査点は 1 つ: `load_folder_with_scan_claimed_with_search_origin` (`src/app.rs` 32692 付近) の
 `pre_scan = None` → `scan_directory_with_settings`。そこへ届く入口は 2 つ
 (`load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage` 31658 付近と
@@ -1130,6 +1134,7 @@ main の context で同期走査に届く入口 (今回の対象):
    (届く場合だけ)・`SnapshotLeafOpen`・`PlayTest`・`ReleaseCheck`)。今の
    `DirectoryScanRoute::UiThread` の 12 か所と `load_folder` 系の wrapper は既定になり、§6.2 の対象外の入口だけが理由を渡す。
    理由は「この入口はまだ続きを運べない」の印で、別項目で続きを運べるようにしたら外す。理由は 2 つの入口から同期走査点まで引数で運ぶ (App の flag で運ばない)。
+   追補（§1.913）: `SnapshotLeafOpen` は撤去済み。main の snapshot の物理フォルダは worker の `pre_scan` を持つ。
    main 以外の context は経路の型にかかわらず従来どおり同期 (1 の述語で決まる)。
 5. **§1.805 の分岐を 1 つにまとめる**: `direct_navigation_uses_worker_scan` の早い分岐と `DirectoryScanRoute::Worker` の
    印は、1 の判定に吸収して撤去する (同じ意味を 2 か所に書かない)。お気に入り・アドレス欄 Enter・最近開いたフォルダの
