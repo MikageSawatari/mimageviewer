@@ -43,7 +43,7 @@
 ### 1.937 ★固定の中で PDF のページ・ZIP の中の画像を全画面で見ているとき、Ctrl+↑↓ が前後のフォルダではなく★固定の末尾 / 先頭の項目へ移る — §1.913 のサブ PC 確認から (2026-11-29)
 
 - 状態: **未着手**。§1.913 の退行ではなく、★固定の初版からある既存の不具合 (コードの読み取り。v5.9.0 での実機の確認は未実施)。
-- 観測 (サブ PC の Claude、master b91a14e01 の build-dev、2026-11-29、記録は `C:\home\mimageviewer-subpc5100-checkesults-913\` の R6): ★固定のリストで Z-book.pdf → ページ一覧 → p1 の全画面から Ctrl+↑ を 1 回 → 1 つ前のフォルダ (G-slow) ではなく、末尾の項目 leaf-2.png の全画面になった。ログは `ctrl_nav_back fs_idx=0` → `folder_open_scan snapshot-entry` (★固定の元のフォルダ、media=2) → `open_fullscreen idx=9`。
+- 観測 (サブ PC の Claude、master b91a14e01 の build-dev、2026-11-29、記録は `C:\home\mimageviewer-subpc\v5100-check\results-913\` の R6): ★固定のリストで Z-book.pdf → ページ一覧 → p1 の全画面から Ctrl+↑ を 1 回 → 1 つ前のフォルダ (G-slow) ではなく、末尾の項目 leaf-2.png の全画面になった。ログは `ctrl_nav_back fs_idx=0` → `folder_open_scan snapshot-entry` (★固定の元のフォルダ、media=2) → `open_fullscreen idx=9`。
 - 原因 (コードから、§1.913 の担当): `snapshot_ops.rs` の `snapshot_owner_entry` が、全画面の項目が★固定のどの項目に属するかを探す。PDF のページは `SnapshotKey::Archive{container=pdf, inner=p:n}` になり、★固定の項目の PDF は `Fs(pdf)` なので完全一致しない。`is_inside_fs` も container が項目と同じ場合を「中」と扱わない。所属先が None になり、`snapshot_next_arrow_entry(None, 後ろへ)` が末尾の項目を返す。ZIP の中の画像からの Ctrl+↑↓ も同じ理由で先頭か末尾へ移るはず (未確認)。
 - 直し方の案: `snapshot_owner_entry` で、Archive のキーなら container と同じ Fs のキーを持つ ZipFile・PdfFile の項目を所属先にする。PDF のページ・ZIP の中の画像・UNC のパスの単体テストを足す。規模は小さい。
 
@@ -51,8 +51,7 @@
 
 - 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)**。原因をコードで特定し、サブ PC で再現済み。修正は未着手。
 - 報告 (5ch >>928、v5.9.0 と思われる): ZIP の中に複数のフォルダがあり、それぞれに画像が入っている ZIP を開くと、ビューの窓が一瞬出て消える。単一フォルダの ZIP は普通に見られる。
-- 再現 (サブ PC の Claude、公開済み v5.9.0 ポータブル、2026-11-29、記録は `C:\home\mimageviewer-subpc\zipmultiesults
-otes.md`):
+- 再現 (サブ PC の Claude、公開済み v5.9.0 ポータブル、2026-11-29、記録は `C:\home\mimageviewer-subpc\zipmulti\results\notes.md`):
   - 複数ウィンドウ (M1) で一覧からダブルクリック / Enter → 直下に画像が無い ZIP (直下に複数フォルダ・1 つのフォルダの中に複数フォルダ・2 段・Shift-JIS 名・ZIP の中の ZIP) はすべて、別窓が作られ約 0.12 秒後に閉じた。画面写真には写らず、通知も写っていない。メインの一覧は親フォルダのまま。
   - 同じ M1 でも、ZIP を引数にした起動と起動中への受け渡しでは、メインの一覧が ZIP の中のフォルダ一覧になり、そこから各フォルダを別窓で読めた。
   - M1 で直下に画像とフォルダがある ZIP は、別窓が直下の画像 1/1 だけで開き、フォルダの中は見られない。
