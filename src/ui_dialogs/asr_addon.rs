@@ -354,7 +354,8 @@ mod tests {
                             let result = draw_dialog(
                                 ui.ctx(),
                                 &dialog,
-                                &InstallProgress::Downloading {
+                                &InstallProgress::Transfer {
+                                    stage: crate::addon::InstallStage::Downloading,
                                     bytes_done: 100,
                                     bytes_total: 200,
                                 },

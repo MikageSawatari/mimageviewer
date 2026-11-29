@@ -979,7 +979,8 @@ mod tests {
                                 ui.ctx(),
                                 &dialog,
                                 true,
-                                &InstallProgress::Downloading {
+                                &InstallProgress::Transfer {
+                                    stage: crate::addon::InstallStage::Downloading,
                                     bytes_done: 500,
                                     bytes_total: 1000,
                                 },

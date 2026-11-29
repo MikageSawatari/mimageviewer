@@ -100,6 +100,7 @@ filter = '''
     | test(=transcript_panel::tests::transcript_panel_snapshots)
     | test(=ui_dialogs::about::tests::ai_worker_credits_snapshot_light_and_dark)
     | test(=ui_dialogs::asr_addon::tests::asr_setup_confirm_snapshot)
+    | test(=ui_dialogs::model_addon::tests::model_addon_transfer_stages_snapshot)
     | test(=ui_dialogs::transcript_delete::tests::transcript_delete_confirm_snapshot)
     | test(=ui_dialogs::transcript_job::tests::transcript_progress_snapshot)
     | test(/^ui_music_panels::transcript_session_tests::music_transcript_panels_(dark|light)_snapshot$/)
