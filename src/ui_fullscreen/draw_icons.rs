@@ -1494,7 +1494,9 @@ pub(super) fn build_info_text(
         let ai = match state {
             D::NotRequested => String::new(),
             D::Applied { width, height, .. } => format!("(AI 処理済み: {label} {width}×{height})"),
+            D::Processing if label.is_empty() => "(AI 処理中)".to_owned(),
             D::Processing => format!("(AI 処理中: {label})"),
+            D::Waiting if label.is_empty() => "(AI 処理待ち)".to_owned(),
             D::Waiting => format!("(AI 処理待ち: {label})"),
             D::NotApplied(reason) => {
                 let reason = match reason {
@@ -1505,7 +1507,11 @@ pub(super) fn build_info_text(
                     R::OriginalShown => "、元画像を表示中",
                     R::EditingShown => "、編集中",
                 };
-                format!("(AI 未適用: {label}{reason})")
+                if label.is_empty() {
+                    format!("(AI 未適用{reason})")
+                } else {
+                    format!("(AI 未適用: {label}{reason})")
+                }
             }
         };
         if !ai.is_empty() {

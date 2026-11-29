@@ -3,6 +3,30 @@ use crate::ai::upscale_selection::{AiResultInfo, MangaOverlay, MangaScale, Manga
 use crate::settings::AiFeatureMode;
 use eframe::egui;
 
+/// Pending names describe the selection, before the worker classifies the pixels.
+pub(crate) fn pending_upscale_label(
+    overlay: Option<MangaOverlay>,
+    mode: AiFeatureMode,
+    installation: &crate::mangajanai_addon::InstallationState,
+    base_label: Option<String>,
+) -> Option<String> {
+    let Some(overlay) = overlay else {
+        return base_label;
+    };
+    if mode != AiFeatureMode::HighQuality
+        || !matches!(
+            installation,
+            crate::mangajanai_addon::InstallationState::Installed(_)
+        )
+    {
+        return base_label;
+    }
+    Some(match (overlay.scope, base_label) {
+        (MangaScope::Mono, Some(base)) => format!("MangaJaNai / {base}"),
+        _ => "MangaJaNai".to_owned(),
+    })
+}
+
 pub fn draw_base_models(
     ui: &mut egui::Ui,
     params: &mut crate::adjustment::AdjustParams,
@@ -123,4 +147,64 @@ pub fn draw_credits(ui: &mut egui::Ui) {
         "入手元を開く (リリース 1.0.0)",
         "https://github.com/the-database/MangaJaNai/releases/tag/1.0.0",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mangajanai_addon::{InstallationState, Snapshot};
+
+    #[test]
+    fn mangajanai_pending_upscale_label_selection_mode_installation_matrix() {
+        for overlay in [
+            None,
+            MangaOverlay::parse("mono:auto"),
+            MangaOverlay::parse("all:4x"),
+        ] {
+            for installation in [
+                Snapshot::installed_for_test(1).state,
+                InstallationState::Missing,
+                InstallationState::RemovalPending,
+                InstallationState::Checking,
+            ] {
+                for mode in [
+                    AiFeatureMode::HighQuality,
+                    AiFeatureMode::Light,
+                    AiFeatureMode::Disabled,
+                ] {
+                    for base in [
+                        None,
+                        Some("自動"),
+                        Some("自動: 漫画"),
+                        Some("漫画 (トーン保持)"),
+                    ] {
+                        let expected = match overlay {
+                            Some(value)
+                                if mode == AiFeatureMode::HighQuality
+                                    && matches!(installation, InstallationState::Installed(_)) =>
+                            {
+                                match (value.scope, base) {
+                                    (MangaScope::Mono, Some(base)) => {
+                                        Some(format!("MangaJaNai / {base}"))
+                                    }
+                                    _ => Some("MangaJaNai".to_owned()),
+                                }
+                            }
+                            _ => base.map(str::to_owned),
+                        };
+                        assert_eq!(
+                            pending_upscale_label(
+                                overlay,
+                                mode,
+                                &installation,
+                                base.map(str::to_owned)
+                            ),
+                            expected,
+                            "overlay={overlay:?}, mode={mode:?}, installation={installation:?}, base={base:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

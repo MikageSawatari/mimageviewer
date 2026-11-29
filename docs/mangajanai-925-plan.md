@@ -1315,3 +1315,48 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   記録 (`548caa670`) の確認で ACCEPT。
 - detached: 取得の画面を開いた viewer に描く接続が構造的な変更であることに合意 (記録は detached-rework-plan.md §11、`548caa670`)。
 - Release の資産は手元で作成・検査済み (`target\mangajanai-addon`、18 ファイル、公開はしていない)。
+
+### 表示の不足の修正 (2026-11-29)
+
+- 取得・削除の画面の見出しを共通定数「白黒漫画モデル」にした。Window ID と操作経路は維持する。
+  環境設定は公開Snapshotの `RemovalPending` を表示用の欄へ写し、削除予約中だけ「削除を取り消す」を出す。
+  ReaddConfirm の「追加する」は維持する。settings の説明と削除予約のsnapshot fixtureを揃えた。
+- `ui_mangajanai::pending_upscale_label` が表示だけを判定する。重ね選択あり・高画質・Installedなら、
+  すべてのページは「MangaJaNai」、モノクロだけは通常の要求がある場合「MangaJaNai / 通常の名前」。
+  それ以外の導入状態・モードでは通常の要求だけを表示し、要求がなければ拡大の名前を出さない。
+  通常の要求は `effective_base_upscale_request`、名前は既存 `ai_request_label` から作り、自動は分類があれば「自動: 分類」とする。
+  左下の処理中と上部バーのProcessing/Waitingは `ai_overlay_pending_label` 経由で同じ純粋関数を使う。
+  同helperが `final_ai_prefetch_input_size` → `final_ai_stages_in_range` から対象の段を求め、ノイズ除去・拡大を各段の上限で絞る。
+  入力寸法が不明なら両表示とも要求した全段を候補にする。上部バーのNotAppliedは従来どおり要求した段を表示する。
+  左下の完成結果がない場合のfallbackも同じ規則。空名では左下の括弧と上部のコロンを出さない。
+  重ね選択なしの要求経路とAppliedの結果モデル名は維持する。admit/resolve・所有・鍵・保存・Remote・viewport経路は変更しない。
+  重ね選択なしの出力で唯一変わるのは、上部バーで名前が空のときに `: ` を出さないことだけ（以前は `(AI 処理待ち: )` のように空の名前が出ていた）。
+  左下の括弧の省略は重ね選択があるときだけ。
+- adjustment に処理中の候補名と完成後の実モデル名の違いを1文追記した。
+  snapshotの更新対象は `mangajanai_download_small_light` と `mangajanai_preferences_dark` の2枚。
+- 追加テスト:
+  `ui_mangajanai::tests::mangajanai_pending_upscale_label_selection_mode_installation_matrix`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_dialog_title_is_neutral_in_every_phase`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_preferences_buttons_follow_installation_state`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_pending_top_bar_label_tracks_installation_without_changing_selection`、
+  `ui_fullscreen::tests::mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names`、
+  `ui_fullscreen::tests::mangajanai_pending_status_labels_match_top_bar_when_only_one_stage_is_in_range`。
+  純粋関数は選択3種×導入状態4種×モード3種×通常名4種を検査する。AppはWaiting/Processing、
+  実効paramsと古いruntime値の差、下部の実描画、空名の上部表示を検査する。既存の重ね選択なしのテストと完成結果のテストは変更していない。
+  段別上限の回帰は1200×1600・Installed・all:2xで拡大の上限1024／ノイズ除去4096とその逆を使い、
+  上部バー名と左下の実描画が一致し、対象外の段のモデル名を含まないことを検査する。
+- ビルド・Rustテスト・PNG更新・コミットとそれらの結果の記録は設計担当が行う。
+  `cargo fmt`、UIグリフ検査（違反0件）、`git diff --check` は成功。
+
+### 表示の不足の修正の検証とレビュー (設計担当の記録、2026-11-29)
+
+- きっかけ: サブ PC2 の確認 (brief-925、観測者はサブ PC の Claude) の手順 13〜14 で見つかった表示の不足 3 件。統括の依頼で v5.10.0 の前に直した。
+- 最初の実行で、複数ウィンドウのテスト `mangajanai_dialog_owner_surface_and_sibling_remain_independent` が古い見出しで画面を探していて
+  失敗した。見出しの定数 `DIALOG_TITLE` を探すように直した (`6bb6bf738`)。
+- テスト (共有 runner): 関連の lib filter (`mangajanai`・`top_bar`・`build_info_text`・`ai_status`・`compare_original`・`ai_model_label`・
+  `section1839`) 124 件、統合テストの `ui_snapshot` 274 件、UI 文字の検査が成功。
+- UI スナップショット 2 枚 (`mangajanai_download_small_light`・`mangajanai_preferences_dark`) は設計担当が目で確かめて更新した (`9f9e2cf61`)。
+- 独立レビュー (Codex gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 REVISE (P2: 左下が大きさの上限で外れる段の名前を
+  出す、P2: スナップショットが未更新、P3: 重ね選択なしでも空の名前の書式が変わる)。対応 (`c9ace6eb7`・`9f9e2cf61`、P3 は改善として残して記録)
+  の後、2 回目 ACCEPT-WITH-CHANGES (P3: 上の記録の書き方の誤り、コードの修正は不要)。記録を直した。
+- detached の述語・viewport の経路には触れていない。

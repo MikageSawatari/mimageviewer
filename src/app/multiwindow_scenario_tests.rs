@@ -4892,7 +4892,11 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
                 let surfaces: Vec<_> = frame
                     .labels
                     .iter()
-                    .filter(|(_, labels)| labels.iter().any(|s| s == "白黒漫画モデルの追加"))
+                    .filter(|(_, labels)| {
+                        labels
+                            .iter()
+                            .any(|s| s == crate::ui_dialogs::mangajanai_addon::DIALOG_TITLE)
+                    })
                     .map(|(id, _)| *id)
                     .collect();
                 assert_eq!(
@@ -4930,7 +4934,11 @@ fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
         let surfaces: Vec<_> = frame
             .labels
             .iter()
-            .filter(|(_, labels)| labels.iter().any(|s| s == "白黒漫画モデルの追加"))
+            .filter(|(_, labels)| {
+                labels
+                    .iter()
+                    .any(|s| s == crate::ui_dialogs::mangajanai_addon::DIALOG_TITLE)
+            })
             .map(|(id, _)| *id)
             .collect();
         assert_eq!(surfaces, vec![egui::ViewportId::ROOT]);
