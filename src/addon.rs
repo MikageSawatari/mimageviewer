@@ -711,18 +711,24 @@ pub enum AddonOperation {
     Removing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStage {
+    Downloading,
+    Verifying,
+    Concatenating,
+    Installing,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum InstallProgress {
     #[default]
     Idle,
     FetchingIndex,
-    Downloading {
+    Transfer {
+        stage: InstallStage,
         bytes_done: u64,
         bytes_total: u64,
     },
-    Verifying,
-    Concatenating,
-    Installing,
 }
 
 #[derive(Debug, Clone)]
@@ -1221,11 +1227,19 @@ pub(crate) fn install_with_progress_for_kind(
             }
         }
     }
+    let bytes_total = index.total_bytes();
+    let report_progress = |stage, bytes_done| {
+        progress(InstallProgress::Transfer {
+            stage,
+            bytes_done,
+            bytes_total,
+        });
+    };
     let mut done = 0;
     for file in &index.files {
         let staged_file = staging.join(&file.name);
         reject_links_for_kind(kind, &staged_file)?;
-        progress(InstallProgress::Verifying);
+        report_progress(InstallStage::Verifying, done);
         match fs::metadata(&staged_file) {
             Ok(metadata) if metadata.is_file() && metadata.len() == file.bytes => {
                 if http::sha256_file_for_kind(kind, &staged_file, cancel)?
@@ -1251,10 +1265,7 @@ pub(crate) fn install_with_progress_for_kind(
                         }
                     }
                     done += file.bytes;
-                    progress(InstallProgress::Downloading {
-                        bytes_done: done,
-                        bytes_total: index.total_bytes(),
-                    });
+                    report_progress(InstallStage::Downloading, done);
                     continue;
                 }
             }
@@ -1277,6 +1288,7 @@ pub(crate) fn install_with_progress_for_kind(
         for (name, bytes, hash) in assets {
             let partial = downloads.join(format!("{name}.partial"));
             let mut last_progress = std::time::Instant::now();
+            let mut current_done = 0;
             http::download_for_kind(
                 kind,
                 &format!("{base}/{name}"),
@@ -1285,13 +1297,13 @@ pub(crate) fn install_with_progress_for_kind(
                 hash,
                 cancel,
                 |current| {
+                    // A retry can restart at zero when the server ignores Range.
+                    // Keep the reported amount monotonic without changing transfer I/O.
+                    current_done = current_done.max(current);
                     if current == bytes
                         || last_progress.elapsed() >= std::time::Duration::from_millis(50)
                     {
-                        progress(InstallProgress::Downloading {
-                            bytes_done: done + current,
-                            bytes_total: index.total_bytes(),
-                        });
+                        report_progress(InstallStage::Downloading, done + current_done);
                         last_progress = std::time::Instant::now();
                     }
                 },
@@ -1299,7 +1311,7 @@ pub(crate) fn install_with_progress_for_kind(
             done += bytes;
             sources.push(partial);
         }
-        progress(InstallProgress::Concatenating);
+        report_progress(InstallStage::Concatenating, done);
         concatenate_for_kind(kind, &sources, &staged_file, file, cancel)?;
         // Verified source assets can be removed only after the whole file matches.
         for source in sources {
@@ -1319,7 +1331,7 @@ pub(crate) fn install_with_progress_for_kind(
     // Commit boundary: once replacing the destination starts, finish publishing
     // rather than allowing cancellation to leave the old pointer without a pack.
     remove_tree(kind, &destination)?;
-    progress(InstallProgress::Installing);
+    report_progress(InstallStage::Installing, bytes_total);
     fs::rename(&staging, &destination).map_err(|e| format!("Publish {label} model: {e}"))?;
     fs::write(destination.join("INSTALL_OK"), b"1\n")
         .map_err(|e| format!("Write {label} sentinel: {e}"))?;
@@ -1458,6 +1470,64 @@ mod tests {
             },
             bodies,
         )
+    }
+
+    fn assert_transfer_progress(
+        index: &ModelIndex,
+        progress: &[InstallProgress],
+        staged_files: usize,
+    ) {
+        let mut previous = 0;
+        let mut verifying = Vec::new();
+        let mut downloading = Vec::new();
+        let mut concatenating = Vec::new();
+        let mut installing = Vec::new();
+        for event in progress {
+            let InstallProgress::Transfer {
+                stage,
+                bytes_done,
+                bytes_total,
+            } = event
+            else {
+                panic!("expected transfer progress: {event:?}");
+            };
+            assert_eq!(*bytes_total, index.total_bytes());
+            assert!(
+                *bytes_done >= previous,
+                "progress went backwards: {event:?}"
+            );
+            assert!(*bytes_done <= *bytes_total);
+            previous = *bytes_done;
+            match stage {
+                InstallStage::Verifying => verifying.push(*bytes_done),
+                InstallStage::Downloading => downloading.push(*bytes_done),
+                InstallStage::Concatenating => concatenating.push(*bytes_done),
+                InstallStage::Installing => installing.push(*bytes_done),
+            }
+        }
+        let mut done = 0;
+        let mut expected_verifying = Vec::new();
+        let mut expected_concatenating = Vec::new();
+        for (i, file) in index.files.iter().enumerate() {
+            expected_verifying.push(done);
+            if i < staged_files || file.parts.is_empty() {
+                done += file.bytes;
+                assert!(downloading.contains(&done));
+            } else {
+                for part in &file.parts {
+                    done += part.bytes;
+                    assert!(downloading.contains(&done));
+                }
+            }
+            if i >= staged_files {
+                expected_concatenating.push(done);
+            }
+        }
+        assert!(index.files.len() >= 2);
+        assert_eq!(verifying, expected_verifying);
+        assert_eq!(concatenating, expected_concatenating);
+        assert_eq!(installing, [index.total_bytes()]);
+        assert_eq!(previous, index.total_bytes());
     }
 
     fn write_pack(root: &Path) -> ModelIndex {
@@ -1639,12 +1709,20 @@ mod tests {
         ];
         responses.extend(bodies[1..].iter().map(|body| ok(body)));
         let (base, requests, join) = server(responses);
-        let (tx, _rx) = mpsc::sync_channel(8);
+        let progress = std::cell::RefCell::new(Vec::new());
         assert_eq!(
-            install(&root, &base, &AtomicBool::new(false), &tx).unwrap(),
+            install_with_progress_for_kind(
+                AddonKind::Vlm,
+                &root,
+                &base,
+                &AtomicBool::new(false),
+                &|event| progress.borrow_mut().push(event),
+            )
+            .unwrap(),
             index.model_id
         );
         join.join().unwrap();
+        assert_transfer_progress(&index, &progress.into_inner(), 0);
         let paths: Vec<_> = requests
             .try_iter()
             .map(|r| r.lines().next().unwrap().to_string())
@@ -1763,9 +1841,17 @@ mod tests {
         let mut responses = vec![ok(&serde_json::to_vec(&index).unwrap())];
         responses.extend(bodies[1..].iter().map(|body| ok(body)));
         let (base, requests, join) = server(responses);
-        let (tx, _rx) = mpsc::sync_channel(8);
-        install(dir.path(), &base, &AtomicBool::new(false), &tx).unwrap();
+        let progress = std::cell::RefCell::new(Vec::new());
+        install_with_progress_for_kind(
+            AddonKind::Vlm,
+            dir.path(),
+            &base,
+            &AtomicBool::new(false),
+            &|event| progress.borrow_mut().push(event),
+        )
+        .unwrap();
         join.join().unwrap();
+        assert_transfer_progress(&index, &progress.into_inner(), 1);
         assert_eq!(requests.try_iter().count(), 4);
         assert!(!downloads.join("model.part01.partial").exists());
         assert!(!downloads.join("model.part02.partial").exists());

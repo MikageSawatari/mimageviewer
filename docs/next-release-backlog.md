@@ -42,10 +42,12 @@
 
 ### 1.943 モデルの取得の画面で、ファイルごとに進み具合のバーが「検証中」などの文字と入れ替わり、見づらい — 利用者の観測 (2026-11-29)
 
-- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)、未着手**。
+- 状態: **v5.10.0 に収録予定 (利用者決定 2026-11-29)、実装済み、検証待ち** (ブランチ `claude/addon-progress-943`)。
 - 観測 (利用者、master 2c5d82feb の build-dev、白黒漫画モデルの取得): 取得中、バー (「0.21 / 0.48 GB」) と検証中などの文字が、しょっちゅう交互に表示されて見づらい。
 - 原因 (コードから): `src/addon.rs` の取得は、ファイルごとに `InstallProgress::Verifying` → `Downloading` → `Concatenating` を送る。白黒漫画モデルは 14 ファイルなので、それが 14 回くり返される。`src/ui_dialogs/model_addon.rs` の `draw_progress` は `Downloading` のときだけバーを描き、ほかの段階は文字だけにする。この表示は 3D 写真・ローカル AI の説明文・文字起こしのモデルの取得と共通 (ファイルが少ないので目立たないと見ている、未確認)。
-- 直し方の案: 段階が変わっても、取得済みの量のバーを出し続け、段階はバーの文字か下の小さな文字で出す。段階の値に取得済みの量を持たせ、表示側で値を覚えない。
+- 変更: 量が分かった後は `InstallProgress::Transfer { stage: InstallStage, bytes_done, bytes_total }` で段階と量を一緒に通知する。各ファイルの検証は直前までの量、連結は部品の取得後の量、配置は合計を持つ。HTTP 再試行で取り直す場合も通知量は減らさず、表示側に前の値を記憶させない。取得・検証・連結・配置の順序、取り消し、導入状態の所有は変更しない。
+- 出荷済みの見え方の変化: 白黒漫画モデルだけでなく、3D 写真・ローカル AI の説明文・文字起こしのモデルの取得でも、検証・まとめ・配置の間もバーと「取得済み / 合計 GB」を残し、段階を下の小さな 1 行に出す。取得中もバーの下に「ダウンロード中」の行が増える。狭い幅では段階を折り返さず省略表示し、ホバーで全文を読める。配布一覧を取得中の文字だけの表示は従来どおり。
+- テスト (追加・拡張、未実行): `model_addon_transfer_stages_keep_bar_amount_and_height` (4 段階・通常幅/狭幅の実描画)、`model_addon_index_progress_remains_text_only`、`model_addon_transfer_stages_snapshot`。既存の `split_install_downloads_and_publishes_only_verified_files` と `resumed_complete_staging_reclaims_its_declared_source_parts` に、複数ファイルと分割部品・再開時の量の単調性、検証/連結の境界の量、配置時の合計の検査を追加。新規 PNG `tests/snapshots/model_addon_transfer_stages_dark.png` の生成・目視・通常比較は設計担当の共有 runner へ引き継ぐ (既存 PNG の更新対象なし)。マニュアルにモデル取得のバー・段階表示の説明は無いため追記しない。利用者の負荷規則により cargo のビルド・テストは実行しない。
 
 ### 1.940 ★固定の中で、全画面から Ctrl+↑↓ で ZIP・CBZ・EPUB の本へ移ると、全画面が閉じてページ一覧が出る — §1.937 のサブ PC 確認から (2026-11-29)
 
