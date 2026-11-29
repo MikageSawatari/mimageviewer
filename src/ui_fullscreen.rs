@@ -22314,6 +22314,24 @@ impl App {
         )
     }
 
+    #[cfg(all(windows, feature = "test-script"))]
+    pub(crate) fn test_script_demand_key(&self) -> Option<String> {
+        // Use the composition's read-only resolver, including its installed-token checks
+        // (landscape epoch, navigation, pairing overrides and endpoint policy). An invalid
+        // topology is unknown, never a key shared by two unresolved page sets. S2a compares
+        // page membership, not the rotation/fit geometry of an otherwise unchanged set.
+        let composition = self.peek_spread_display_composition_for_anchor(self.fullscreen_idx?)?;
+        Some(format!(
+            "{}:{:?}:{:?}:{:?}:{:?}:{:?}",
+            self.items_generation,
+            self.fullscreen_idx,
+            self.spread_mode,
+            self.reading_flow,
+            self.reading_direction,
+            composition.pages_in_reading_order()
+        ))
+    }
+
     /// A currently shown page may outlive a temporary facet. Keep that one real
     /// page without importing excluded neighbors or automatic endpoint companions.
     fn facet_outside_unit(&self, idx: usize) -> SpreadDisplayUnit {
@@ -30334,12 +30352,14 @@ impl App {
                         {
                             if !continuous {
                                 crate::test_script::observation::begin_draw(ctx);
-                                crate::test_script::observation::record_demand(
-                                    self.test_script_surface_identity(ctx.viewport_id()),
-                                    display_demand_key.clone(),
-                                    display_composition.pages_in_reading_order().iter()
-                                        .filter_map(|p| self.test_script_page_identity(p.idx)).collect(),
-                                );
+                                if let Some(key) = display_demand_key.as_ref() {
+                                    crate::test_script::observation::record_demand(
+                                        self.test_script_surface_identity(ctx.viewport_id()),
+                                        key.clone(),
+                                        display_composition.pages_in_reading_order().iter()
+                                            .filter_map(|p| self.test_script_page_identity(p.idx)).collect(),
+                                    );
+                                }
                             }
                         }
                         let similar_preview_presentation =
@@ -36221,6 +36241,70 @@ impl App {
     #[cfg(all(test, windows, feature = "test-script"))]
     pub(crate) fn test_script_draw_spread_loading_for_test(&self, ui: &egui::Ui, idx: usize) {
         self.paint_fs_spread_loading(ui.painter(), ui.max_rect(), idx, "fixture");
+    }
+
+    #[cfg(all(test, windows, feature = "test-script"))]
+    pub(crate) fn test_script_draw_stored_crop_spread_for_test(&mut self, ui: &egui::Ui) {
+        // Exercise the spread submission boundary with the actual last-drawn layout and
+        // normal prepared image resources. Ordinary spread preparation currently sets crop
+        // to None; bind stored crops explicitly in this fixture so the regression cannot
+        // pass without ever painting a crop frame. This does not change product propagation.
+        let composition = self.spread_display_composition_for_anchor(self.fullscreen_idx.unwrap());
+        let screen = composition.pages_in_screen_order(self.spread_mode);
+        assert_eq!(screen.len(), 2);
+        let mut pages = Vec::new();
+        let mut image_textures = Vec::new();
+        for occurrence in screen {
+            let idx = occurrence.idx;
+            let transform = self
+                .fullscreen_page_layout
+                .page_by_idx(idx)
+                .unwrap()
+                .transform;
+            let resource = self.resolve_fs_processed_material(ui.ctx(), idx, false);
+            let payload = self
+                .fullscreen_paint_payload_for_page(idx, resource, false)
+                .unwrap();
+            let underlay = self.fs_bg_style(ui.ctx());
+            let resource = self
+                .prepare_fs_paged_paint_payload(
+                    &payload,
+                    &transform,
+                    ui.painter(),
+                    &underlay,
+                    FsPageLayoutSource::CurrentItem,
+                    false,
+                )
+                .unwrap();
+            image_textures.push(resource.paint_texture_id());
+            pages.push(PreparedPagedPage {
+                crop: Some(self.resident_export_crop_for_idx(idx).unwrap()),
+                occurrence,
+                transform,
+                resource,
+                painter: ui.painter().clone(),
+                underlay,
+                spine: None,
+                live: false,
+            });
+        }
+        let right = pages.pop().unwrap();
+        let left = pages.pop().unwrap();
+        self.submit_fs_spread_prepared(ui.ctx(), [Some(left), Some(right)], false, true);
+        let last = ui.ctx().graphics(|graphics| {
+            graphics
+                .get(ui.painter().layer_id())
+                .unwrap()
+                .all_entries()
+                .last()
+                .cloned()
+                .unwrap()
+        });
+        let egui::Shape::Mesh(mesh) = last.shape else {
+            panic!("stored crop must submit a real frame mesh after the image");
+        };
+        assert!(!mesh.indices.is_empty());
+        assert!(!image_textures.contains(&mesh.texture_id));
     }
 
     #[cfg(all(windows, feature = "test-script"))]

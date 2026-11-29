@@ -68,17 +68,6 @@ impl App {
         })
     }
 
-    pub(crate) fn test_script_demand_key(&self) -> String {
-        format!(
-            "{}:{:?}:{:?}:{:?}:{:?}",
-            self.items_generation,
-            self.fullscreen_idx,
-            self.spread_mode,
-            self.reading_flow,
-            self.reading_direction
-        )
-    }
-
     pub(crate) fn test_script_surface_pages(&self) -> Vec<PageIdentity> {
         if self.mounted_viewer_context_id() != Some(self.viewer_context_main()) {
             return Vec::new();
@@ -91,7 +80,8 @@ impl App {
         }
         if let Some(surface) =
             self.test_script_surface_identity(self.test_script_display_viewport())
-            && let Some(pages) = observation::demand_pages(&surface, &self.test_script_demand_key())
+            && let Some(key) = self.test_script_demand_key()
+            && let Some(pages) = observation::demand_pages(&surface, &key)
             && pages
                 .iter()
                 .all(|p| self.test_script_page_identity(p.page_index).as_ref() == Some(p))

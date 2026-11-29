@@ -425,6 +425,33 @@ pub(crate) fn input_released(op: u64) {
     }
 }
 
+#[cfg(all(test, windows, feature = "test-script"))]
+pub(crate) fn with_input_release_observer_for_test(run: impl FnOnce(&dyn Fn() -> Vec<u64>)) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            runtime().lock().unwrap().take();
+        }
+    }
+    assert!(
+        runtime()
+            .lock()
+            .unwrap()
+            .replace(super::tests::local_runtime())
+            .is_none()
+    );
+    let _reset = Reset;
+    run(&|| {
+        runtime()
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .input_ops_at_tail
+            .clone()
+    });
+}
+
 pub(crate) fn input_idle() -> bool {
     crate::key_input::synthetic_input_is_idle() && !widget_click_in_progress()
 }

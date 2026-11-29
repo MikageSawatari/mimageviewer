@@ -172,7 +172,6 @@ fn proves_current(snapshot: &TestScriptSnapshot, op: u64) -> bool {
 #[test]
 fn test_script_mode_key_change_cannot_certify_pre_key_composition() {
     let _serial = crate::key_input::lock_test_input();
-    let mut falsely_certified = Vec::new();
     for (old_mode, action, new_mode, expected) in [
         (
             SpreadMode::Ltr,
@@ -224,6 +223,11 @@ fn test_script_mode_key_change_cannot_certify_pre_key_composition() {
         assert_eq!(worker.join().unwrap().kind, ScriptOutcomeKind::Success);
         assert_eq!(app.spread_mode, new_mode, "real consumer must change mode");
         assert_eq!(after.ops_done, 1);
+        // Master's apply_fullscreen_shared_spread_actions returns Rebased when the
+        // mode/composition changes. render_fullscreen_viewport then prepares the new
+        // composition before painting, also refreshing its observation demand key.
+        // Unlike rotation, these mode switches now draw the post-key unit in this pass.
+        assert_eq!(page_indices(&after), expected);
         let drawn = after.observation.draw.as_ref().unwrap();
         assert_eq!(
             drawn
@@ -231,12 +235,13 @@ fn test_script_mode_key_change_cannot_certify_pre_key_composition() {
                 .iter()
                 .map(|p| p.identity.page_index)
                 .collect::<std::collections::BTreeSet<_>>(),
-            old_pages.into_iter().collect(),
-            "the product intentionally paints the pre-key composition in this pass"
+            expected.iter().copied().collect(),
+            "the rebased draw must contain exactly the post-key pages: {action:?}"
         );
-        if proves_current(&after, 1) {
-            falsely_certified.push(action);
-        }
+        assert!(
+            proves_current(&after, 1),
+            "only the complete post-key composition may certify this op: {action:?} {after:?}"
+        );
         let next = frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
         assert_eq!(page_indices(&next), expected);
         assert!(
@@ -244,10 +249,128 @@ fn test_script_mode_key_change_cannot_certify_pre_key_composition() {
             "next pass must certify the new mode: {action:?} {next:?}"
         );
     }
-    assert!(
-        falsely_certified.is_empty(),
-        "old pages falsely certified mode changes: {falsely_certified:?}"
-    );
+}
+
+#[test]
+fn test_script_rotation_from_landscape_alone_requires_new_spread_pair_draw() {
+    let _serial = crate::key_input::lock_test_input();
+    for action in [KeyAction::FsRotateCw, KeyAction::FsRotateCcw] {
+        let ctx = egui::Context::default();
+        let backend = WindowWitnessFixture::new();
+        let mut app = ready_viewer(&ctx, SpreadMode::Ltr, true);
+        let image = egui::ColorImage::filled([120, 80], egui::Color32::WHITE);
+        let tex = ctx.load_texture("landscape-page", image.clone(), Default::default());
+        app.fs_cache.insert(
+            0,
+            crate::fs_animation::FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex,
+                pixels: Arc::new(image),
+                source_dims: Some([120, 80]),
+                load_seq: 1,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        app.record_page_dims_for_spread(0, (120, 80));
+        let (bridge, sends) = install_worker();
+        let _reset = ResetRuntime;
+        crate::key_input::arm_test_synthetic_input(ROOT_HWND, egui::ViewportId::ROOT);
+        let before = frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
+        assert_eq!(page_indices(&before), vec![0]);
+        assert!(
+            proves_current(&before, 0),
+            "fixture must draw the landscape alone"
+        );
+        let worker = worker_action(&bridge, &sends, action);
+        let after = frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
+        assert_eq!(worker.join().unwrap().kind, ScriptOutcomeKind::Success);
+        assert_eq!(after.ops_done, 1);
+        assert_ne!(app.rotation_cache[&0], crate::rotation_db::Rotation::None);
+        let drawn = after.observation.draw.as_ref().unwrap();
+        assert_eq!(drawn.pages.len(), 1);
+        assert_eq!(drawn.pages[0].identity.page_index, 0);
+        assert!(drawn.ops_done_at_draw >= 1);
+        assert!(
+            !proves_current(&after, 1),
+            "the pre-key singleton cannot certify the post-rotation pair: {action:?} {after:?}"
+        );
+        let next = frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
+        assert_eq!(page_indices(&next), vec![0, 1]);
+        assert!(
+            proves_current(&next, 1),
+            "new pair must be drawn: {action:?} {next:?}"
+        );
+    }
+}
+
+#[test]
+fn test_script_stored_crop_spread_records_both_content_pages() {
+    use crate::export_crop::{CropAspectMode, CropRect, CropSettings};
+    let _serial = crate::key_input::lock_test_input();
+    for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+        let ctx = egui::Context::default();
+        let backend = WindowWitnessFixture::new();
+        let mut app = ready_viewer(&ctx, mode, true);
+        app.settings.sidecar_backup_enabled = false;
+        let crop = CropSettings::authored(
+            CropRect {
+                min_x: 10.0,
+                min_y: 15.0,
+                max_x: 65.0,
+                max_y: 100.0,
+            },
+            CropAspectMode::Free,
+            [80, 120],
+        );
+        for idx in [0, 1] {
+            app.set_export_crop_for_idx(idx, Some(crop), [80, 120]);
+            let key = app.page_path_key(idx).unwrap();
+            assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(crop));
+            assert_eq!(app.resident_export_crop_for_idx(idx), Some(crop));
+        }
+        assert!(
+            !app.export_crop_mode,
+            "draw stored crops outside the editing overlay"
+        );
+        let (bridge, sends) = install_worker();
+        let _reset = ResetRuntime;
+        crate::key_input::arm_test_synthetic_input(ROOT_HWND, egui::ViewportId::ROOT);
+        frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
+        let worker = worker_action(&bridge, &sends, KeyAction::FsZoomIn);
+        frame(&mut app, &ctx, &backend, &bridge, |_, _| {});
+        assert_eq!(worker.join().unwrap().kind, ScriptOutcomeKind::Success);
+        let _scope = backend.enter(&ctx, egui::ViewportId::ROOT, ROOT_HWND);
+        ctx.run_ui(
+            raw_input(egui::ViewportId::ROOT, egui::ViewportId::ROOT),
+            |ui| {
+                begin_draw(ui.ctx());
+                app.test_script_draw_stored_crop_spread_for_test(ui);
+                finish_draw(
+                    ui.ctx(),
+                    app.test_script_surface_identity(egui::ViewportId::ROOT),
+                    false,
+                );
+                publish_tail(ui.ctx(), app.test_script_snapshot(ui.ctx()));
+            },
+        )
+        .drop_without_applying_deltas();
+        let after = published(&bridge);
+        assert_eq!(after.ops_done, 1);
+        assert_eq!(page_indices(&after), vec![0, 1]);
+        let drawn = after.observation.draw.as_ref().unwrap();
+        assert_eq!(drawn.pages.len(), 2);
+        assert!(
+            drawn
+                .pages
+                .iter()
+                .all(|page| matches!(page.kind, DrawKind::Content(_)))
+        );
+        assert!(
+            proves_current(&after, 1),
+            "stored crop must not hide image evidence: {after:?}"
+        );
+    }
 }
 
 #[test]

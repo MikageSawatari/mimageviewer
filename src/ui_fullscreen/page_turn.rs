@@ -3596,6 +3596,12 @@ pub(super) fn paint_flat_page_at_crop_phase(
     );
     page.resource
         .paint_texture(&page.transform, &page.painter, egui::Color32::WHITE);
+    #[cfg(all(windows, feature = "test-script"))]
+    crate::test_script::record_drawn_paint(
+        &page.painter,
+        &page.resource,
+        format!("{:?}", page.transform.placement),
+    );
     if let Some(crop) = page.crop {
         match phase {
             FlatCropPaint::WithPage => paint_flat_crop(&page.painter, &page.transform, crop),
@@ -3608,12 +3614,6 @@ pub(super) fn paint_flat_page_at_crop_phase(
             }
         }
     }
-    #[cfg(all(windows, feature = "test-script"))]
-    crate::test_script::record_drawn_paint(
-        &page.painter,
-        &page.resource,
-        format!("{:?}", page.transform.placement),
-    );
     page.resource.retain_native_output_for_paint(&page.painter);
 }
 
