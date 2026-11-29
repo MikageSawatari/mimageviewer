@@ -353,7 +353,18 @@ container の正規化では、分割後のスラッシュ形 (`//?/UNC/` / `//?
 snapshot は **Folder/Zip/Pdf の path** を持つが、fullscreen で開かれるのは **その中の image path** (= snapshot に直接含まれない)。よって「現在の path が snapshot 内のどの entry に属するか」を判定する必要がある:
 
 ページ・画像そのものの完全一致を優先し、次に `Archive` の container と `Fs(container)` の完全一致で `ZipFile` / `PdfFile` の所属先を決める。
-Folder 内の本は従来の前方一致で所属先を決める。変換キャッシュ ZIP から元の `ConvertibleArchive` への対応付けはこの判定の対象外。
+Folder 内の本は前方一致で所属先を決める。前方一致に当たる入れ物が複数あるとき (親フォルダとその中の本・子フォルダを両方固定したとき) は、
+並び順の最初ではなく、正規化した Fs キーがいちばん長い (いちばん深い) 入れ物を選ぶ。候補が有るか無いかは変わらないので、範囲判定は広がらない。
+
+変換して開く書庫 (RAR・7z・LZH = `ConvertibleArchive`) の対応付けは、この判定の中では行わない (§1.937、2026-11-29)。
+表示中の実体はキャッシュ ZIP (`current_folder`) で、元の書庫は `archive_source_override` にある。
+Ctrl+↑↓・Ctrl+PageUp/Down・スライドショーの次の呼び出し元だけが `snapshot_navigation_owner_entry` を使う。
+これは、override があり、`zip_nav.tree.zip_path` が `current_folder` と一致し、照合するパスがそのキャッシュ ZIP 自身かその中のときだけ、元の書庫のパスで引き直す。
+`snapshot_scope_allows_open` はこの読み替えを使わない。キャッシュ ZIP と元の書庫を OR すると★固定の範囲が広がるため。
+★固定の中から変換書庫を開く経路は、RAR・7z・LZH とも分類 worker を通るキャッシュだけの経路 (`begin_snapshot_archive_cache_open`) にそろえた。
+これで元の書庫が override に残る。7z・LZH は以前、logical source を渡さずにキャッシュ ZIP を開いていたので、override が消えていた。
+別ウィンドウの context (navigation が無い分岐) では今も override を設定しない。detached リワークの範囲として残す。
+キャッシュの無い RAR (変換せずに直接読んだもの) へ★固定の中で Ctrl+↑↓ で入ると、既存の「変換対応アーカイブは★固定範囲内で開けません」の警告になる。これは変えていない。
 
 ```rust
 fn snapshot_owner_entry(app: &App, current_path: &Path) -> Option<usize> {
