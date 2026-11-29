@@ -1,6 +1,6 @@
 # §1.936 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 — 設計
 
-- 状態: 設計 r2 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b への独立レビュー r1 の指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
+- 状態: 設計 r3 (2026-11-29、設計担当 ClaudeCode Opus 5.5。r1 = 4312a0a8b、r2 = a501273ff への独立レビューの指摘を反映)。v5.10.0 に収録予定 (利用者決定 2026-11-29)。
 - 正本のバックログ: [next-release-backlog.md](next-release-backlog.md) §1.936
 - 関連: [virtual-folders.md](virtual-folders.md) (§1.675/§1.676 S1〜S3、§2.3 自動 1 ページ目フルスクリーン)、
   [detached-rework-plan.md](detached-rework-plan.md) §2 (憲法) と §11 (リワーク外からの変更記録)
@@ -89,19 +89,26 @@ B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
   決定の時点を前へ寄せることで消す)。
 - 対象を ZIP 系 (ZIP / CBZ / 直読み RAR / 変換後の ZIP) の RootBook に絞る。PDF / EPUB は一覧へ返す
   ことが無いので、新しい要求を持たせない。
-- main へ返す権限は、捕捉した値の照合 2 つ (§5.2) で失効させる。追いかける・やり直す・待つ仕組みは作らない。
+- main へ返す権限は、捕捉した表示元の照合と、既存の「main の未採用の一覧要求」の照会 (§5.3) で失効させる。新しい世代は足さない。追いかける・やり直す・待つ仕組みは作らない。
   失効していれば main を動かさず通知して終わる。
 - main は列挙結果を別窓から受け取らず、既存の main の書庫を開く経路で開き直す。
 - 準備中の別窓は既存の lease 単位の取消 (`cancel_detached_initial_open_for_lease`) で閉じる。閉じる専用の
   処理は作らない。
 
-## 5. 設計 (案 A、r2)
+## 5. 設計 (案 A、r3)
 
 ### 5.1 判定の述語と判定の時点
 
 - 時点: 一覧から開いた ZIP 系の RootBook の別窓の context で、列挙が終わり ZIP の木 (`zip_nav`) を
   取り付けた直後。`finish_installed_zip_first_display` で `DeferredFsReopen` を取り出す前
-  (入れ子の RAR/7z/LZH の変換提案、構成の読み込み、hydration より前)。正確な位置は実装担当が確かめる。
+  (入れ子の RAR/7z/LZH の変換提案、構成の読み込み、hydration より前)。レビュー r2 で確かめた接点:
+  `install_prepared_zip_grid` が `install_loading_items_inner` から戻った直後、`adopt_archive_recipe` より前
+  (src/app.rs:42605 付近)。この時点で `zip_nav` は採用済みで、`fs_nav_after_pdf_enumerate` はまだ取り出されて
+  いない。plain ZIP / CBZ・直読み RAR・変換後の ZIP・入れ子変換キャッシュ付き ZIP はすべてこの採用点に合流する
+  ので、判定を形式ごとに複製しない。
+- 入れ子変換キャッシュ付き ZIP は、deferred を作る前に `open_archive_via_cache` へ再入し、その後 deferred を
+  作り直す (src/app.rs:41830・41879 付近)。**権限はこの再入を越えて最終の deferred へ明示的に渡す** (既存の
+  コードは自動では保持しない)。
 - 述語: collapse 後の root ノードに直下のページが無い (`node.images.is_empty()`)。§1.675 S3 の
   `activate_main_zipdir_with_admission` の `book_candidate` と同じ述語で、共通の helper にする
   (root 用の別の述語を作らない)。子フォルダ・入れ子書庫の有無は問わない (空の ZIP もフル機能モードと同じく
@@ -120,14 +127,13 @@ B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
 2. 表示元の照合: 既存の `MainListNavigation` の source proof に相当する値。ただし
    `capture_main_list_navigation` は `select_after_load.take()` で main を変えるので、**main を変えない
    捕捉**にする (別窓で本が正常に開いた場合も main は不変、§3)。
-3. **main の受理の世代**: main の list request が受理されるたびに進む u64 を、受理の境界
-   (`retire_replaced_main_list_requests_with_startup_intent`、main の admission の後に必ず通る所) で
-   1 つ進める。捕捉時の値を持ち、消費時に一致を求める。r1 の P1 (後から受理されたがまだ採用されていない
-   main の移動、例: フォルダペインで B へ移動を開始し、B の走査完了前に A が ListInMain になる) を
-   これで失効させる。世代は main の list の事実で、detached 用の状態ではない (憲法 3 の対象外)。時間窓では
-   ない (憲法 5 の「同じ所有境界の事実」)。この世代を置く場所と、すべての main の受理がこの境界を通ること
-   は実装担当が確かめる。通らない受理があれば実装前に設計担当へ返す。権限の捕捉は、その open 自身の受理で
-   世代が進んだ**後**に行う。
+3. (r3 で削除) r2 の「main の受理の世代」は採らない。レビュー r2 の P1 のとおり、
+   `retire_replaced_main_list_requests_with_startup_intent` は main の移動の受理を全部は通らない
+   (Ctrl+↑↓ の `start_folder_nav`、書庫の中の `accept_zip_level_navigation`、★固定の有効化・解除、
+   既知パスの PDF の直開き) うえ、Continuation や Refresh でも呼ばれる。新しい世代を足して入口を全部つなぐ
+   代わりに、消費時に**既存の読み取り専用の一覧表** `main_list_request_blocks_grid_list_order()`
+   (main の未採用の一覧要求の全種類を `MainListRequestKind::ALL` で見る照会) を使う (§5.3 の 3)。
+   新しい状態は足さない。
 
 運び方 (憲法 3: App・bundle に新しい detached 用の bool / Option を足さない):
 
@@ -142,25 +148,41 @@ B′ と A の比較 (独立設計レビュー r1 の P2 指摘で追加):
 r1 の P2: 別窓の context の poll は `with_active_viewer_context` の中 (履歴抑止中、
 `main_folder_history_available()` が偽) で動くので、その中で main の照合・移動はできない。
 
-1. 別窓の context で §5.1 の述語が真のとき、`DeferredFsReopen` から権限を取り出し、**その窓の
-   `DetachedWindowRuntime` に型付きの初回 open の終端** (例 `DetachedInitialOpenHandoff::ListInMain { authority, path }`)
-   を置く。置き場所は憲法 3 が認める runtime / 状態 enum。続けて、その窓の lease で
-   `cancel_detached_initial_open_for_lease` を呼び、別窓の context の producer (列挙・構成・hydration・
-   変換) を退役させて session を閉じる。兄弟の窓・main には触れない。
-2. **受け取りは main が復元された後**: `update_active_viewer_context` の closure が戻った後
-   (src/app.rs:72458 付近) で、その窓の runtime から終端を 1 回だけ取り出す。runtime が既に除去されて
-   いれば (利用者の X / Escape、別の open による park・置換) 終端も一緒に消えている。実装担当は、同じ pass の
-   中で runtime の除去が受け取りより先に起きないかを確かめ、起きるなら除去の時点で取り出す形にする
-   (どちらでも「main が mount されて履歴抑止の外」「1 回だけ」を守る)。
-3. 消費の条件: (a) 世代が一致、(b) 表示元の照合が今も真、(c) 一覧から開く入口と同じローカル操作の可否
-   (`remote_session_blocks_local_control`、`document_open_modal_admission_blocked` など) を満たす。
+r3 (レビュー r2 の P2): runtime の有無は取消の有無を表さない。closure の中で poll の後に
+`keep_fullscreen_viewport_alive` (src/app.rs:72435 付近) が走り、表示済みの shell を Closing にすると、
+**正常な引き渡しでも同じ pass の中で** session 終了 → viewport identity 退役 → runtime 削除まで進む
+(src/ui_fullscreen.rs:28549、src/app.rs:4099)。逆に lease 単位の取消は Closing にするだけなので、runtime が
+残っていることも取消なしの証拠にならない。そこで終端の種類を型で区別し、順序を次に固定する。
+
+1. 判定 (別窓の context、§5.1 の時点): `DeferredFsReopen` から権限を取り出し、その窓の
+   `DetachedWindowRuntime` に**初回 open の終端**を型付きで置く。終端は少なくとも
+   `ListInMain { authority, path }` と、取消 (`Cancelled(User | Replaced | Remote | …)`、理由は既存の取消理由に
+   対応させる) を区別する。置き場所は憲法 3 が認める runtime / 状態 enum。ListInMain の後の hydration は
+   始めない (`install_prepared_zip_grid` から `MainListHydration` を返さない)。続けて、その窓の lease で
+   既存の初回 open の取消 (`cancel_detached_initial_open_for_lease` と同じ producer の退役) を、
+   **引き渡しによる終了という理由**で行う。兄弟の窓・main には触れない。
+2. 取消の上書き: 同じ lease に対して、判定の後・取り出しの前に利用者の X / Escape・別の open による park や
+   置換・Remote の失効が来たら、終端を `Cancelled(...)` に置き換える (引き渡しは捨てる)。park は runtime を
+   残す場合があるので、runtime の削除だけには頼らない。
+3. 取り出し: `update_active_viewer_context` の closure の中で、**poll の後・`keep_fullscreen_viewport_alive`
+   (teardown) の前**に、その窓の runtime から終端を取り出して closure のローカル戻り値へ移す。取り出しは
+   1 回だけで、取り出した時点で runtime 側は空になる。runtime の寿命は延ばさない。
+4. 消費: closure が戻り main が mount された後 (履歴抑止の外、src/app.rs:72458 付近) で、戻り値が
+   `ListInMain` のときだけ次の条件を確かめる。`Cancelled` は捨てるだけ (ログのみ)。
+5. 消費の条件: (a) 表示元の照合が今も真、(b) `main_list_request_blocks_grid_list_order()` が偽
+   (= main に受理済み・未採用の一覧要求が無い。r1 の P1 の例、フォルダペインで B への移動を開始し B の
+   走査完了前に A が ListInMain になる場合は、`Pane` の項目で偽にならない)、(c) 一覧から開く入口と同じ
+   ローカル操作の可否 (`remote_session_blocks_local_control`、`document_open_modal_admission_blocked` など)。
+   実装担当は、レビュー r2 が挙げた入口 (Ctrl+↑↓・書庫の中の一覧移動・★固定の有効化と解除・PDF の直開き) が、
+   未採用の間は (b) の一覧表のどれかで真になるか、同期で採用されて (a) を偽にするかを確かめる。どちらでも
+   ない入口があれば、実装前に設計担当へ返す。
    - 満たす → 権限の出所と副作用の値を使い、既存の main の書庫を開く経路 (full-feature モードの一覧からの
      open と同じ pipeline、変換書庫は変換キャッシュの経路) で、**一覧の意図 (`StartupListIntent::ExplicitList`
      相当、auto fullscreen の予約なし)** で開く。結果は起動引数の経路 (M1-S-01) と同じく、メインの一覧が
      書庫の中の collapse 後の階層になる。入れ子の RAR 等の変換提案は、main の既存の経路がそのまま出す。
    - 満たさない → main は動かさず、ログと通知 (例「書庫の中のフォルダ一覧を開けませんでした。もう一度
      開いてください」、文言は実装時に既存に揃える)。待ち状態や再実行は作らない。
-4. 閲覧履歴・アドレス・選択・★フィルタの一時解除などは、full-feature モードで同じ書庫を一覧から開いた
+6. 閲覧履歴・アドレス・選択・★フィルタの一時解除などは、full-feature モードで同じ書庫を一覧から開いた
    ときと同じ結果にする。別窓の open の受理で既に記録したものが二重にならないかを実装担当が確かめる。
 
 ### 5.4 本候補なのに表示ページが 0 の場合
@@ -194,17 +216,19 @@ F12・ブックマーク・履歴・Ctrl+↑↓ の本またぎ・起動引数�
 | plan の受理 | main で 1 回だけ権限を作り、ZIP 系 RootBook の要求だけへ渡す |
 | 変換 (RAR 等) | `DetachedGridArchiveOpenRequestOwner` が持ち、Zip descriptor への引き継ぎで移す。取消・失敗は owner と一緒に消える |
 | 列挙中の X / Escape | 既存の lease 単位の取消で context ごと破棄 (権限は `DeferredFsReopen` と一緒に消える) |
-| 判定と取消が同じ pass | 終端を runtime に置いた後に取消が来ても、runtime が除去されれば終端も消える。受け取りは runtime が残っているときだけ |
-| 2 件目の一覧 open・別窓の切り替え | 旧 context の取消・park・置換で破棄 (旧権限は旧 runtime と一緒に消える)。新しい open は新しい権限 |
-| Remote | 取得時の既存の失効処理で破棄。消費時にも admission を確かめる |
+| 判定と取消が同じ pass | 取り出しの前に来た取消は終端を `Cancelled` に置き換える。取り出しは teardown の前、消費は closure の後 (§5.3) |
+| 2 件目の一覧 open・別窓の切り替え | 旧 context の取消・park・置換で、旧窓の終端を `Cancelled(Replaced)` にする (park は runtime を残す場合があるので削除に頼らない)。新しい open は新しい権限 |
+| Remote | 取得時の既存の失効処理で終端を `Cancelled(Remote)` にする。消費時にも admission を確かめる |
 | モーダル | 消費できなければ通知して終わる。待たない |
-| main の移動 | 採用済みは表示元の照合で、受理済み・未採用は世代で失効 |
+| main の移動 | 採用済みは表示元の照合で、受理済み・未採用は `main_list_request_blocks_grid_list_order()` で失効 |
 | 兄弟の別窓 | lease / window_id を指定して閉じ、兄弟の items・session・queue・世代を変えない |
+| 列挙・変換のエラー | 一覧への終端を出さず既存の終了へ。追加の回復処理は作らない |
 
 ## 6. テスト
 
 - 状態遷移: 権限の寿命 (作成 → 変換 owner → Zip descriptor → `DeferredFsReopen` → runtime の終端 → 消費)。
-  世代が進んだ場合・表示元が変わった場合の失効と main 不変。
+  未採用の main の一覧要求がある場合・表示元が変わった場合の失効と main 不変。判定と X / Escape が同じ pass に来る
+  場合 (引き渡しを捨てる) と、取消なしで同じ pass の teardown が runtime を消す場合 (引き渡しは届く) の両方。
 - handler-level (複数ウィンドウ、一覧から Enter / ダブルクリック / パッド決定の共通入口):
   - 直下が `ZipDir` だけの ZIP → 別窓は閉じ、メインの一覧が書庫の root の `ZipDir` 一覧。通知なし。
   - 1 つのフォルダの中に複数フォルダ → collapse 後の階層がメインの一覧。
@@ -261,3 +285,10 @@ M1 で 04 を開くと別窓が直下の画像 1/1 だけで開き、フォル�
   (この合意は r1 を実装可能な設計として承認することとは別、とも明記)。
 - r2 の対応: P1 → §5.2 の main の受理の世代。P2 配送 → §5.3 (runtime の型付き終端、closure の外で 1 回だけ消費)。
   P2 変換提案 → §5.1 で判定の時点を木の取り付け直後 (変換提案・構成・hydration より前) に寄せる。P2 B′ → §4 に比較を追加し不採用の理由を記載。
+- 設計レビュー r2 (同じセッションの続き、対象 a501273ff): **REVISE**。P1 提案した `retire_replaced_main_list_requests_with_startup_intent` は
+  main の移動の受理を全部は通らない (Ctrl+↑↓・書庫の中の一覧移動・★固定・PDF の直開き) / P2 runtime の消失は取消を意味せず、
+  正常な引き渡しでも同じ pass の teardown で runtime が消える。B′ の比較は十分、§7 対象外に同意。
+  凍結ルールについてのレビュー担当の言葉:「r2の修正方針は症状パッチではなく、root openの行き先と要求の所有境界を補う構造的修正である、という主張に合意します。」
+- r3 の対応: P1 → 世代をやめ、既存の読み取り専用の照会 `main_list_request_blocks_grid_list_order()` を消費の条件に使う (§5.2 の 3、§5.3 の 5)。
+  P2 → 終端を `ListInMain` と `Cancelled(...)` に型で分け、poll の後・teardown の前に closure のローカル戻り値へ取り出し、closure の後で消費 (§5.3)。
+  あわせて判定の接点 (`install_prepared_zip_grid`) と入れ子変換キャッシュの再入での権限の受け渡しを §5.1 に明記。
