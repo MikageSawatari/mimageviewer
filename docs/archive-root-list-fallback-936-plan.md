@@ -428,3 +428,5 @@ module は `app::archive_inner_book_s3::root_list_fallback`。いずれも未実
 - `app::archive_inner_book_s3::root_list_fallback::section1936_unmatched_source_keeps_root_book_without_authority`
   — override の論理 source に対応する行が無い ZIP descriptor と、行が無い convertible plan に権限を付けず、
   前者は既存の detached descriptor open を維持する。
+
+- 追加修正: main の take 時にも一覧クリック入口の `grid_open_from_click_allowed()` を再利用し、設定等の一般ダイアログ中は shell/終端を終了して main・履歴を維持する。`section1936_settings_dialog_at_take_preserves_main_and_history` を追加（未実行）。

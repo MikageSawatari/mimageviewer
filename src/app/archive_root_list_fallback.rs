@@ -160,6 +160,7 @@ impl App {
         let pending = self.main_list_request_blocks_root_grid_return();
         let blocked = self.remote_session_blocks_local_control()
             || self.document_open_modal_admission_blocked()
+            || !self.grid_open_from_click_allowed()
             || !self.grid_item_input_allowed();
         if !current || pending || blocked {
             crate::logger::log(format!(

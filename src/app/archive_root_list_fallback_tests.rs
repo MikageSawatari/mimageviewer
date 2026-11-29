@@ -557,6 +557,72 @@ fn section1936_main_adopted_move_and_pending_direct_scan_win() {
 }
 
 #[test]
+fn section1936_settings_dialog_at_take_preserves_main_and_history() {
+    let mut app = setup_app();
+    let ctx = egui::Context::default();
+    let book = library(&mut app, &ctx, "branches.zip", branch_bytes());
+    send_enter(&mut app, &ctx);
+    app.settle_open_path_classification_for_test();
+    let lease = App::detached_session_lease(app.active_detached_window_id().unwrap());
+    let tx = hold_root_enumeration(&mut app);
+    let main_state = |app: &App| {
+        (
+            app.items.clone(),
+            app.items_generation,
+            app.current_folder.clone(),
+            app.address.clone(),
+            app.selected,
+            app.visible_indices.clone(),
+            app.grid_scroll.offset(),
+            app.grid_scroll.session(),
+            app.select_after_load.clone(),
+            app.folder_nav_history_snapshot(),
+            format!("{:?}", app.facet_navigation),
+        )
+    };
+    let before = main_state(&app);
+    let notices = app.feedback_toasts_for_test.len();
+
+    // Settings opens while enumeration is outstanding. This is a general dialog,
+    // outside the document-specific modal and pending-list input predicates.
+    app.show_preferences = true;
+    assert!(!app.document_open_modal_admission_blocked());
+    assert!(app.grid_item_input_allowed());
+    assert!(!app.grid_open_from_click_allowed());
+    tx.send(Ok(prepared(&app, &book))).unwrap();
+    // The real update polls the ZIP, delivers its terminal, then takes it in main.
+    frame(&mut app, &ctx);
+    assert_eq!(
+        app.detached_window_state(lease.window_id),
+        Some(DetachedWindowState::Closing)
+    );
+    assert!(
+        app.detached_window_manager
+            .take_initial_open_terminal(lease)
+            .is_none()
+    );
+    assert_eq!(main_state(&app), before);
+    assert!(app.show_preferences);
+    assert!(
+        app.top_level_grid_view
+            .history_navigation_transition()
+            .is_none()
+    );
+    assert_eq!(app.feedback_toasts_for_test.len(), notices + 1);
+    assert_eq!(
+        app.feedback_toasts_for_test[notices].0,
+        "書庫の中のフォルダ一覧を開けませんでした。もう一度開いてください"
+    );
+
+    app.show_preferences = false;
+    frame(&mut app, &ctx);
+    assert!(app.locate_window_context(lease.window_id).is_none());
+    app.consume_root_grid_list_terminal(lease);
+    assert_eq!(main_state(&app), before);
+    assert_eq!(app.feedback_toasts_for_test.len(), notices + 1);
+}
+
+#[test]
 fn section1936_zero_visible_pages_notice_is_initial_detached_only() {
     use crate::book_composition::{
         BookComposition, BookCompositionService, CompositionPageRef, PageDomain, ReadingDirection,
