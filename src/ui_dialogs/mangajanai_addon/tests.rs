@@ -15,6 +15,157 @@ fn app() -> crate::app::AppTestEnvForTest {
         .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
     app
 }
+
+#[test]
+fn mangajanai_dialog_title_is_neutral_in_every_phase() {
+    let (_tx, rx) = mpsc::channel();
+    for phase in [
+        Phase::Checking,
+        Phase::Index {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+        Phase::Confirm { bytes: 17 },
+        Phase::RemoveConfirm,
+        Phase::ReaddConfirm,
+        Phase::Running,
+        Phase::Done,
+        Phase::Cancelled,
+        Phase::Error("error".into()),
+    ] {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, phase| {
+                    draw_dialog(
+                        ui.ctx(),
+                        phase,
+                        &InstallProgress::Idle,
+                        AddonOperation::None,
+                        Path::new("C:/disposable/addons/mangajanai"),
+                    );
+                },
+                phase,
+            );
+        harness.run_steps(3);
+        assert_eq!(DIALOG_TITLE, "白黒漫画モデル");
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::Window, DIALOG_TITLE)
+                .is_some()
+        );
+        assert!(harness.query_by_label("白黒漫画モデルの追加").is_none());
+    }
+}
+
+#[test]
+fn mangajanai_preferences_buttons_follow_installation_state() {
+    let mut app = app();
+    for (state, expected, can_remove) in [
+        (
+            InstallationState::RemovalPending,
+            Some("削除を取り消す"),
+            false,
+        ),
+        (InstallationState::Missing, Some("ダウンロード"), false),
+        (
+            crate::mangajanai_addon::Snapshot::installed_for_test(1).state,
+            None,
+            true,
+        ),
+    ] {
+        app.mangajanai_addon.set_state_for_test(state);
+        let view = app.manga_preferences_view();
+        assert_eq!(view.removal_pending, expected == Some("削除を取り消す"));
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(680.0, 700.0))
+            .build_ui(move |ui| {
+                let _ = draw_preferences(ui, &view);
+            });
+        harness.run();
+        for label in ["削除を取り消す", "ダウンロード"] {
+            assert_eq!(
+                harness.query_by_label(label).is_some(),
+                expected == Some(label)
+            );
+        }
+        assert_eq!(
+            harness.get_by_label("削除").accesskit_node().is_disabled(),
+            !can_remove
+        );
+    }
+}
+
+#[test]
+fn mangajanai_pending_top_bar_label_tracks_installation_without_changing_selection() {
+    use crate::app::{DisplayedFinalAiState, FinalAiEntry};
+    use crate::fs_animation::FsCacheEntry;
+    use crate::ui_fullscreen::FsDisplayStage;
+    let mut app = app();
+    let ctx = egui::Context::default();
+    let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+    app.fs_cache.insert(
+        0,
+        FsCacheEntry::Static {
+            pdf_rerender_failures: Vec::new(),
+            pdf_metadata: None,
+            tex: ctx.load_texture(
+                "manga-pending",
+                pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            ),
+            pixels: pixels.clone(),
+            source_dims: Some([2, 2]),
+            load_seq: 1,
+            animation: crate::fs_animation::StaticAnimationState::Still,
+        },
+    );
+    app.settings.global_preset.upscale_model = Some("realcugan_4x".into());
+    app.settings.global_preset.manga_upscale = Some("all:2x".into());
+    let before = app.effective_params(0).clone();
+    for (state, expected) in [
+        (
+            crate::mangajanai_addon::Snapshot::installed_for_test(1).state,
+            "MangaJaNai",
+        ),
+        (
+            InstallationState::RemovalPending,
+            crate::ai::ModelKind::UpscaleRealCugan4x.display_label(),
+        ),
+    ] {
+        app.mangajanai_addon.set_state_for_test(state);
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
+            Some((expected.to_owned(), DisplayedFinalAiState::Waiting))
+        );
+        let key = app
+            .final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [2, 2],
+                app.effective_params(0),
+            )
+            .unwrap();
+        app.final_ai_cache.insert(
+            key,
+            FinalAiEntry {
+                info: Default::default(),
+                diagnostic_metadata: None,
+                canonical_dims: None,
+                source_size: [2, 2],
+                pixels: pixels.clone(),
+                used_upscale: true,
+            },
+        );
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, FsDisplayStage::Final),
+            Some((expected.to_owned(), DisplayedFinalAiState::Processing))
+        );
+        assert_eq!(app.effective_params(0), &before);
+    }
+}
+
 fn key(app: &mut App, ctx: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(

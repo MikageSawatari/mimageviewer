@@ -13,6 +13,7 @@ use std::sync::{
 };
 
 const COMPLETED: &str = "白黒漫画モデルを選べるようになりました。もう一度選んでください。";
+pub(crate) const DIALOG_TITLE: &str = "白黒漫画モデル";
 
 pub(crate) enum Phase {
     Checking,
@@ -96,6 +97,7 @@ pub(crate) struct PreferencesView {
     pub path: PathBuf,
     pub busy: bool,
     pub installed: bool,
+    pub removal_pending: bool,
     pub can_remove: bool,
 }
 
@@ -300,6 +302,7 @@ impl App {
             status: status.into(),
             size,
             installed,
+            removal_pending: matches!(snapshot.state, InstallationState::RemovalPending),
             can_remove,
             path: self.mangajanai_addon.root().into(),
             busy: self.mangajanai_addon.is_busy(),
@@ -514,7 +517,7 @@ pub(crate) fn draw_dialog(
     let mut action = Action::None;
     let mut open = true;
     let screen = ctx.content_rect();
-    egui::Window::new("白黒漫画モデルの追加")
+    egui::Window::new(DIALOG_TITLE)
         .id(egui::Id::new("mangajanai_addon_dialog"))
         .order(egui::Order::Foreground).open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min + egui::vec2(16.0, 16.0))
@@ -581,7 +584,14 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bo
         ui.horizontal_wrapped(|ui| {
             if !view.installed {
                 result.0 = ui
-                    .add_enabled(!view.busy, egui::Button::new("ダウンロード"))
+                    .add_enabled(
+                        !view.busy,
+                        egui::Button::new(if view.removal_pending {
+                            "削除を取り消す"
+                        } else {
+                            "ダウンロード"
+                        }),
+                    )
                     .clicked();
             }
             result.1 = ui
@@ -608,6 +618,7 @@ pub fn draw_preferences_snapshot_fixture(ui: &mut egui::Ui) {
         ui,
         &PreferencesView {
             status: "次回起動時に削除します".into(),
+            removal_pending: true,
             path: PathBuf::from(r"C:\Users\reader\AppData\Roaming\mimageviewer\addons\mangajanai"),
             ..Default::default()
         },

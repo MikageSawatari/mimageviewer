@@ -1315,3 +1315,28 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
   記録 (`548caa670`) の確認で ACCEPT。
 - detached: 取得の画面を開いた viewer に描く接続が構造的な変更であることに合意 (記録は detached-rework-plan.md §11、`548caa670`)。
 - Release の資産は手元で作成・検査済み (`target\mangajanai-addon`、18 ファイル、公開はしていない)。
+
+### 表示の不足の修正 (2026-11-29)
+
+- 取得・削除の画面の見出しを共通定数「白黒漫画モデル」にした。Window ID と操作経路は維持する。
+  環境設定は公開Snapshotの `RemovalPending` を表示用の欄へ写し、削除予約中だけ「削除を取り消す」を出す。
+  ReaddConfirm の「追加する」は維持する。settings の説明と削除予約のsnapshot fixtureを揃えた。
+- `ui_mangajanai::pending_upscale_label` が表示だけを判定する。重ね選択あり・高画質・Installedなら、
+  すべてのページは「MangaJaNai」、モノクロだけは通常の要求がある場合「MangaJaNai / 通常の名前」。
+  それ以外の導入状態・モードでは通常の要求だけを表示し、要求がなければ拡大の名前を出さない。
+  通常の要求は `effective_base_upscale_request`、名前は既存 `ai_request_label` から作り、自動は分類があれば「自動: 分類」とする。
+  左下の処理中と上部バーのProcessing/Waitingは `ai_overlay_request_label` 経由で同じ純粋関数を使う。
+  左下の完成結果がない場合のfallbackも同じ規則。空名では左下の括弧と上部のコロンを出さない。
+  重ね選択なしの要求経路とAppliedの結果モデル名は維持する。admit/resolve・所有・鍵・保存・Remote・viewport経路は変更しない。
+- adjustment に処理中の候補名と完成後の実モデル名の違いを1文追記した。
+  snapshotの更新対象は `mangajanai_download_small_light` と `mangajanai_preferences_dark` の2枚。
+- 追加テスト（いずれも未実行、共有runnerへ引き継ぐ）:
+  `ui_mangajanai::tests::mangajanai_pending_upscale_label_selection_mode_installation_matrix`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_dialog_title_is_neutral_in_every_phase`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_preferences_buttons_follow_installation_state`、
+  `ui_dialogs::mangajanai_addon::tests::mangajanai_pending_top_bar_label_tracks_installation_without_changing_selection`、
+  `ui_fullscreen::tests::mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names`。
+  純粋関数は選択3種×導入状態4種×モード3種×通常名4種を検査する。AppはWaiting/Processing、
+  実効paramsと古いruntime値の差、下部の実描画、空名の上部表示を検査する。既存の重ね選択なしのテストと完成結果のテストは変更していない。
+- ビルド・Rustテスト・PNG生成・製品起動・コミットは依頼の制約により実施しない。
+  `cargo fmt`、UIグリフ検査（違反0件）、`git diff --check` は成功。

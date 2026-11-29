@@ -34355,7 +34355,7 @@ impl App {
     /// 上部 HUD に出す AI 名称と処理後サイズをページ単位で解決する。
     /// `ai_upscale_enabled` 等の current-page runtime 値には依存せず、有効 preset と
     /// idx 別 cache を使うことで見開きの左右を同じ規則で扱う。
-    fn top_bar_ai_upscale_info(
+    pub(crate) fn top_bar_ai_upscale_info(
         &self,
         idx: usize,
         display_stage: FsDisplayStage,
@@ -34384,7 +34384,19 @@ impl App {
                 .effective_upscale_request(params)
                 .filter(|_| stages.is_none_or(|stages| stages.upscale)),
         };
-        Some((self.ai_request_label(idx, denoise, upscale, false), state))
+        let label = if params.manga_overlay().is_some()
+            && !matches!(state, crate::app::DisplayedFinalAiState::Applied { .. })
+        {
+            self.ai_overlay_request_label(
+                idx,
+                params,
+                denoise,
+                stages.is_none_or(|stages| stages.upscale),
+            )
+        } else {
+            self.ai_request_label(idx, denoise, upscale, false)
+        };
+        Some((label, state))
     }
 
     /// フルスクリーンビューポートの ViewportBuilder を構築する。
@@ -58857,8 +58869,18 @@ pub fn draw_fs_prefetch_indicator_snapshot_fixture(ui: &mut egui::Ui) {
 
 impl App {
     /// 現在有効な AI 処理のモデル名を結合して返す。
-    /// `show_auto_prefix` が true の場合、自動選択時に「自動: 」プレフィックスを付ける。
+    /// 重ね選択なしでは `show_auto_prefix` が true の場合、自動選択時に「自動: 」を付ける。
+    /// 重ね選択ありでは未確定の候補名として、自動選択であることを常に明記する。
     fn ai_model_label(&self, fs_idx: usize, show_auto_prefix: bool) -> String {
+        let params = self.effective_params(fs_idx);
+        if params.manga_overlay().is_some() {
+            return self.ai_overlay_request_label(
+                fs_idx,
+                params,
+                self.effective_denoise_request(params),
+                true,
+            );
+        }
         self.ai_request_label(
             fs_idx,
             self.ai_denoise_model,
@@ -58866,6 +58888,34 @@ impl App {
                 .then_some(self.ai_upscale_model_override),
             show_auto_prefix,
         )
+    }
+
+    fn ai_overlay_request_label(
+        &self,
+        idx: usize,
+        params: &crate::adjustment::AdjustParams,
+        denoise: Option<crate::ai::ModelKind>,
+        include_upscale: bool,
+    ) -> String {
+        let mut labels = Vec::new();
+        if let Some(kind) = denoise {
+            labels.push(kind.display_label().to_owned());
+        }
+        if include_upscale {
+            let mode = self.settings.ai_feature_mode;
+            let base_label =
+                crate::ai::final_pipeline::effective_base_upscale_request(mode, params)
+                    .map(|request| self.ai_request_label(idx, None, Some(request), true));
+            if let Some(label) = crate::ui_mangajanai::pending_upscale_label(
+                params.manga_overlay(),
+                mode,
+                &self.mangajanai_addon.snapshot().state,
+                base_label,
+            ) {
+                labels.push(label);
+            }
+        }
+        labels.join(" + ")
     }
 
     fn ai_request_label(
@@ -58955,7 +59005,11 @@ impl App {
         if content.lines.contains(&FsAiStatusLine::Processing) {
             let label = self.ai_model_label(fs_idx, true);
             lines.push((
-                format!("AI 処理中 ({})", label),
+                if label.is_empty() && self.effective_params(fs_idx).manga_overlay().is_some() {
+                    "AI 処理中".to_owned()
+                } else {
+                    format!("AI 処理中 ({})", label)
+                },
                 egui::Color32::from_rgb(255, 200, 80),
             ));
         } else if content.lines.contains(&FsAiStatusLine::Prefetching) {
@@ -58968,7 +59022,14 @@ impl App {
                 .top_bar_ai_upscale_info(fs_idx, display_stage)
                 .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
-                format!("AI 処理完了 ({})", label),
+                if label.is_empty()
+                    && self.effective_params(fs_idx).manga_overlay().is_some()
+                    && !matches!(displayed, crate::app::DisplayedFinalAiState::Applied { .. })
+                {
+                    "AI 処理完了".to_owned()
+                } else {
+                    format!("AI 処理完了 ({})", label)
+                },
                 egui::Color32::from_rgb(80, 220, 80),
             ));
         }
@@ -99140,6 +99201,134 @@ mod tests {
             panic!("completed result");
         };
         assert!(stages.info.note().unwrap().contains(base.display_label()));
+    }
+
+    #[test]
+    fn mangajanai_pending_status_labels_use_effective_params_and_omit_empty_names() {
+        use crate::app::DisplayedFinalAiState as D;
+        use crate::mangajanai_addon::{InstallationState, Snapshot};
+        fn text_lines(shape: &egui::Shape, lines: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        text_lines(shape, lines);
+                    }
+                }
+                egui::Shape::Text(text) => lines.push(text.galley.job.text.clone()),
+                _ => {}
+            }
+        }
+        for (overlay, installation, base, expected) in [
+            (
+                "all:2x",
+                Snapshot::installed_for_test(1).state,
+                Some("auto"),
+                "MangaJaNai",
+            ),
+            (
+                "mono:auto",
+                Snapshot::installed_for_test(1).state,
+                Some("auto"),
+                "MangaJaNai / 自動: 漫画",
+            ),
+            (
+                "mono:auto",
+                InstallationState::Missing,
+                Some("auto"),
+                "自動: 漫画",
+            ),
+            ("all:2x", InstallationState::RemovalPending, None, ""),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut app = setup_navigation_readiness_app(1);
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            app.settings.global_preset = Default::default();
+            app.settings.global_preset.manga_upscale = Some(overlay.into());
+            app.settings.global_preset.upscale_model = base.map(str::to_owned);
+            app.mangajanai_addon.set_state_for_test(installation);
+            app.ai_classify_cache
+                .insert(0, crate::ai::ImageCategory::Comic);
+            // Deliberately stale runtime values must not override the effective overlay.
+            app.ai_upscale_enabled = true;
+            app.ai_upscale_model_override = Some(ModelKind::UpscaleRealCugan4x);
+            insert_navigation_original_page(&mut app, &ctx, 0);
+            let key = app
+                .final_ai_key_for_pixels(
+                    app.current_edit_result_key(0),
+                    [2, 2],
+                    app.effective_params(0),
+                )
+                .unwrap();
+            app.final_ai_cache.insert(
+                key,
+                crate::app::FinalAiEntry {
+                    info: Default::default(),
+                    diagnostic_metadata: None,
+                    canonical_dims: None,
+                    source_size: [2, 2],
+                    pixels: Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)),
+                    used_upscale: true,
+                },
+            );
+            assert_eq!(app.ai_model_label(0, true), expected);
+            // The no-result completion fallback follows the same selection rule.
+            assert_eq!(app.ai_model_label(0, false), expected);
+            let denoise = ModelKind::DenoiseRealplksr;
+            assert_eq!(
+                app.ai_overlay_request_label(0, app.effective_params(0), Some(denoise), true),
+                if expected.is_empty() {
+                    denoise.display_label().to_owned()
+                } else {
+                    format!("{} + {expected}", denoise.display_label())
+                }
+            );
+            let (label, state) = app
+                .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+                .unwrap();
+            assert_eq!(state, D::Processing);
+            assert_eq!(label, expected);
+            let status = if expected.is_empty() {
+                "AI 処理中".to_owned()
+            } else {
+                format!("AI 処理中 ({expected})")
+            };
+            app.settings.fullscreen_processing_status_visible = true;
+            app.settings.fullscreen_prefetch_status_visible = false;
+            // Let the anchored Area finish its initial sizing passes before reading paint.
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+                })
+                .drop_without_applying_deltas();
+            }
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.draw_fs_ai_status(ui, 0, FsDisplayStage::Final);
+            });
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                text_lines(&shape.shape, &mut lines);
+            }
+            assert!(lines.contains(&status), "{lines:?}");
+            output.drop_without_applying_deltas();
+        }
+        for (state, expected) in [
+            (D::Processing, "(AI 処理中)"),
+            (D::Waiting, "(AI 処理待ち)"),
+            (
+                D::NotApplied(crate::app::NotAppliedReason::Unavailable),
+                "(AI 未適用)",
+            ),
+            (
+                D::NotApplied(crate::app::NotAppliedReason::SizeLimit),
+                "(AI 未適用、大きさの上限)",
+            ),
+        ] {
+            assert_eq!(
+                build_info_text(None, None, false, Some(("", state)), None),
+                expected
+            );
+        }
     }
 
     #[test]
