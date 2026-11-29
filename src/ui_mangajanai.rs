@@ -68,6 +68,9 @@ pub fn draw_base_models(
 pub fn draw_controls(
     ui: &mut egui::Ui,
     value: Option<MangaOverlay>,
+    tolerance: &mut u8,
+    changed: &mut bool,
+    dragging: &mut bool,
     mode: AiFeatureMode,
     result: Option<AiResultInfo>,
 ) -> Option<Option<MangaOverlay>> {
@@ -93,6 +96,11 @@ pub fn draw_controls(
             }
             if scope == MangaScope::Mono {
                 ui.label(egui::RichText::new("(それ以外のページは上のモデル)").weak());
+                if value.is_some_and(|v| v.scope == MangaScope::Mono) {
+                    let (edited, dragged) = crate::ui_helpers::mono_tolerance_slider(ui, tolerance);
+                    *changed |= edited;
+                    *dragging |= dragged;
+                }
             }
         }
         if let Some(value) = value {

@@ -35,6 +35,7 @@ impl AdjustmentParameterEdit {
             auto_mode: _,
             upscale_model: _,
             manga_upscale: _,
+            manga_mono_tolerance: _,
             denoise_model: _,
             post_filter: _,
             creative_lut: _,
@@ -44,7 +45,7 @@ impl AdjustmentParameterEdit {
         // Model/filter selections are explicit choices when they change.
         changed_fields!(before, after, latest;
             brightness, contrast, gamma, saturation, temperature, black_point,
-            white_point, midtone, auto_mode, upscale_model, manga_upscale, denoise_model,
+            white_point, midtone, auto_mode, upscale_model, manga_upscale, manga_mono_tolerance, denoise_model,
             post_filter, smart_sharpen
         );
         let crate::creative_lut::CreativeLutSelection { id: _, strength: _ } = &after.creative_lut;
@@ -121,6 +122,40 @@ mod tests {
         AdjustmentParameterEdit { before, after }.apply(&mut latest);
         assert_eq!(latest.brightness, 25.0);
         assert_eq!(latest.manga_upscale.as_deref(), Some("all:4x"));
+    }
+
+    #[test]
+    fn mangajanai_tolerance_parameter_edit_roundtrip_preserves_unedited_fields() {
+        let before = AdjustParams {
+            manga_upscale: Some("mono:2x".into()),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.manga_mono_tolerance = 28;
+        let mut latest = before.clone();
+        latest.manga_upscale = Some("mono:4x".into());
+        latest.colorize.mono_tolerance = 48;
+        AdjustmentParameterEdit {
+            before: before.clone(),
+            after: after.clone(),
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.manga_mono_tolerance, 28);
+        assert_eq!(latest.manga_upscale.as_deref(), Some("mono:4x"));
+        assert_eq!(latest.colorize.mono_tolerance, 48);
+        AdjustmentParameterEdit {
+            before: after,
+            after: before,
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.manga_mono_tolerance, 12);
+        assert_eq!(latest.colorize.mono_tolerance, 48);
+        let before = latest.clone();
+        let mut after = before.clone();
+        after.brightness = 25.0;
+        latest.manga_mono_tolerance = 36;
+        AdjustmentParameterEdit { before, after }.apply(&mut latest);
+        assert_eq!(latest.manga_mono_tolerance, 36);
     }
 
     use super::*;

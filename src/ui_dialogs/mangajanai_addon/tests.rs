@@ -385,6 +385,9 @@ fn mangajanai_installed_startup_first_panel_selection_applies_without_dialog() {
                 if let Some(request) = crate::ui_mangajanai::draw_controls(
                     ui,
                     app.effective_params(0).manga_overlay(),
+                    &mut 12,
+                    &mut false,
+                    &mut false,
                     app.settings.ai_feature_mode,
                     None,
                 ) {
@@ -468,6 +471,9 @@ fn mangajanai_panel_controls_use_admission_and_hide_unused_scale() {
                 if let Some(request) = crate::ui_mangajanai::draw_controls(
                     ui,
                     value,
+                    &mut 12,
+                    &mut false,
+                    &mut false,
                     app.settings.ai_feature_mode,
                     None,
                 ) {
@@ -672,7 +678,9 @@ fn mangajanai_panel_restricted_controls_and_installed_preferences() {
             .build_ui(|ui| {
                 let value = MangaOverlay::parse("all:4x");
                 assert_eq!(
-                    crate::ui_mangajanai::draw_controls(ui, value, mode, None),
+                    crate::ui_mangajanai::draw_controls(
+                        ui, value, &mut 12, &mut false, &mut false, mode, None
+                    ),
                     None
                 );
             });

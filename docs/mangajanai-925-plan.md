@@ -402,11 +402,15 @@ Release の資産・取得の画面・ライセンス一覧のすべてに揃え
     失敗ではない。
   - リモートの補正の状態 (`remote_adjustment_state_for_target`、`remote_ipc/ui.rs:3516`) は画素を持たないので、**設定上の適用予定** (候補) と
     **実際の結果** (下の結果情報) を分けて表示する。
-- **モノクロ判定**: 疑似カラーの「モノクロ系画像だけに適用」と同じ `colorize::is_near_monochrome` (`colorize.rs:465`) を、
-  **固定の許容値 (疑似カラーの既定値 12、`colorize.rs:141`)** で使う。新しい設定は足さない。判定する画像は確定の段で定めた
-  「色調補正の後・デノイズと背景合成の前の `ColorImage`」で、worker 上で行う (UI スレッドで画素を走査しない)。結果は画素と固定の許容値で決まるので、
-  結果の鍵に別に入れる必要は無い (鍵は既に画像と補正を含む)。費用は `perf::event` で測り、大きければ縮小した画像で判定する
-  (判定の入力を変えるなら本書に記録する)。疑似カラーの許容値を利用者が変えても、こちらの判定は変わらない。
+- **モノクロ判定** (2026-11-30 利用者決定): カラー化で許容量を調整したくなる場面があったため、白黒漫画モデルにも
+  「色味の許容量」を追加する。`AdjustParams.manga_mono_tolerance` として補正ごとに持ち、カラー化の値とは共有しない。
+  既定 12、範囲 1〜64。欠けた保存値は 12、読み込み時は範囲内に丸める。重ね方の文字列には混ぜない。
+  「モノクロのページだけ」を選んでいるときだけ、カラー化と共通のスライダー・既定へ戻す操作を表示する。
+  判定は同じ `colorize::is_near_monochrome` を使い、確定の段で定めた「色調補正の後・デノイズと背景合成の前の
+  `ColorImage`」を worker 上で調べる。費用は引き続き `perf::event` に記録する。
+  許容量を結果の鍵に含めるのは scope Mono だけ。表示・先読み・保持 AI、実体化、リモートの native / 合成 / 完了照合で
+  同じ規則を使う。scope All・重ね方なし・未知の重ね方では鍵用の値を既定へ正規化し、無効な設定差で結果を分けない。
+  保存は既定 12 を省略し、重ね方なしでは許容量を出力しない。未選択時の比較・既定判定・保存 JSON・鍵は従来と同じ。
 - **候補の判定に重ね方を入れる** (Codex R7 の P1-2)。通常のモデルが「なし」で重ね方だけが有効な場合も拡大の候補がある。
   今は次の入口が `upscale_model` だけを見ており、解決関数に届かない: `AdjustParams::needs_upscale` (`adjustment.rs:612`。本の
   `page_requires_full_composite`、`books.rs:656`・`:673` と実体化、`materializer.rs:801` が使う。false なら合成せず元のバイト列を複製する)、
@@ -620,6 +624,7 @@ Release の資産・取得の画面・ライセンス一覧のすべてに揃え
 - **通常のモデルの一覧・循環・直接選ぶキーは変えない** (R7)。MangaJaNai を一覧に入れないので、R2〜R4 で設計した「現在値が未導入の
   MangaJaNai のときの U キー・ゲームパッドの循環の規則」と、一覧の `selectable` の扱いは**要らなくなった**。
 - **白黒漫画モデルの欄** (補正パネル、§6.1 の見本): 適用範囲 (使わない / モノクロのページだけ / すべてのページ) と倍率 (自動 / 2 倍 / 4 倍)。
+  「モノクロのページだけ」の下には「色味の許容量」(既定 12、1〜64) を表示する (2026-11-30 利用者決定)。
   倍率は「使わない」以外のときだけ表示する。フルスクリーンの AI モデルの選択 (`apply_fullscreen_ai_model_selection`、
   `ui_fullscreen.rs:35774`) にも同じ 2 つを置く。値を変える入口 (補正パネル・フルスクリーン・下のキー) は共通の「重ね方の受付」を通す。
   MangaJaNai が未導入のときに「使わない」以外を選んだら §5.2 の取得の画面を出し、値は導入が終わるまで変えない (取り消したら元のまま)。
@@ -656,7 +661,7 @@ Release の資産・取得の画面・ライセンス一覧のすべてに揃え
 | 場所 | 変更 |
 | --- | --- |
 | `src/ai/mod.rs` | 具体モデル (`ModelKind`) の追加、`as_str` / `from_str` / `display_label`、選択の型 |
-| `src/adjustment.rs`、`src/ai/final_pipeline.rs`、`src/settings.rs`、`src/colorize.rs` | 重ね方の新しい項目 (`AdjustParams` と `AdjustParamsWire`) と型、解決関数、モード判定、モノクロ判定の呼び出し (許容値は固定) |
+| `src/adjustment.rs`、`src/ai/final_pipeline.rs`、`src/settings.rs`、`src/colorize.rs` | 重ね方と独立した許容量 (`AdjustParams` と `AdjustParamsWire`)、解決関数、モード判定、モノクロ判定の呼び出し |
 | `src/app.rs` (`maybe_start_final_ai`・旧経路・先読み・`hash_adjust_color_ai_params`・保持の LRU)、`src/ai/final_pipeline.rs`、`src/books.rs`、`src/materializer.rs`、`src/adjustment_parameter_edit.rs` | 2 段の解決 (§5.1)、ジョブに論理的な選択と snapshot を渡す、`needs_upscale`・`ai_settings_eq`・補正の変更の適用への重ね方、鍵と指紋への導入状態の種別 (§5.6)、結果情報 (実際のモデルと注記の理由) |
 | `src/ai/model_manager.rs` | MangaJaNai のパスを導入状態の対応表から返す (UI スレッドではファイルを見ない) |
 | `src/ai/upscale.rs`、`src/ai/runtime.rs` | fp16 の入出力の変換 (F2 で必須と確定)。入力の型をセッションと一緒に持つ |
@@ -693,6 +698,7 @@ AI アップスケール [U: 次 / Shift+U: 前 / Alt+U: リセット]
   ( ) 使わない
   (*) モノクロのページだけ
       (それ以外のページは上のモデル)
+      色味の許容量 [------12------] 12
   ( ) すべてのページ (カラーも白黒になる)
   倍率: (*) 自動  ( ) 2 倍  ( ) 4 倍
 ```
@@ -771,7 +777,7 @@ CLAUDE.md の 2 つの方針で検討した結果。
 | リモートからは導入させない | **採用** | 取得の画面を PC 側だけに置く。リモート接続中は PC がモーダルで止まっている前提 ([web-remote-ai-plan.md](web-remote-ai-plan.md) §1.1) も崩さない |
 | 通常のモデルの一覧を変えず、白黒漫画モデルを重ねる (R7) | **採用** | 一覧・循環・直接選ぶキー・リモートの一覧が今のまま残り、R2〜R4 の「現在値が未導入の MangaJaNai のときの循環の規則」と `selectable` の扱いが要らなくなる (§5.7) |
 | 重ね方を 1 つの値で持ち、「使わない」では倍率を保存しない (R7) | **採用** | 意味のない倍率の値が残らない (シャープ化で撤回した形を避ける、§5.1) |
-| モノクロ判定の許容値を固定にする (R7) | **採用** | 新しい設定と、疑似カラーの許容値との連動を作らない (§5.1) |
+| モノクロ判定の許容値を固定にする (R7) | **2026-11-30 利用者決定で変更** | カラー化で調整したくなる場面があったため、補正ごとに独立した「色味の許容量」を持つ。カラー化とは共有しない。既定 12・範囲 1〜64、結果の鍵に含めるのは scope Mono だけ (§5.1) |
 | 使えないとき、MangaJaNai を掛けるはずのページは通常のモデルで拡大する (R7、利用者決定) | **採用** | 動くのは利用者自身が選んだ通常のモデルで、注記を出す。R5 までは「別モデルへ切り替えない、実行しない」だったが、重ねる形では通常のモデルが利用者の選択として常にある (§5.6) |
 
 まれな失敗は割り切り (ログ + 通知 [+ やり直しの入口])。取得の失敗・ディスクフル・sha256 の不一致は、既存のアドオンと同じくログと通知を出し、
@@ -831,7 +837,8 @@ CLAUDE.md の 2 つの方針で検討した結果。
   適用 (スロット・お気に入り・別の context への反映を含む) が拡大の候補として扱うこと。確定の段の「拡大なし」が失敗にならないこと。
 - 結果情報: 実際のモデルと注記の理由が、live・保持の LRU・PDF の保持結果・1 回で終わる操作・本の結果へ引き継がれ、保持から再表示しても
   同じ注記になること。注記の文が実際の結果 (通常のモデルで拡大 / 拡大なし) と一致すること。
-- モノクロ判定: 固定の許容値で疑似カラーの判定と同じ結果になること、判定が worker で行われ、費用が `perf::event` に出ること。
+- モノクロ判定: 白黒漫画モデルの許容量で結果が変わり、カラー化の許容量には影響されないこと。scope Mono のときだけ結果の鍵が変わること。
+  判定は worker で行い、費用は `perf::event` に出す。
 - 使えないときの注記、白黒漫画モデルの欄 (倍率は「使わない」以外のときだけ表示)、重ね方の受付の共通化 (補正パネル・フルスクリーン・
   2 つの `KeyAction` で、未導入なら取得の画面が出て値は変わらない)、リセット (`FsAiModelReset`) のモード別の結果 (高画質では通常のモデルと
   重ね方の両方が戻り、通常のモデルが既に「なし」でも重ね方が戻る。低負荷では重ね方を保持。無効では変えない)、倍率の切り替えが「使わない」
@@ -938,6 +945,10 @@ R5 の #1〜#3 と、表示の保持の確認 (§3.1) は解消・適切と判�
 確認された点: モノクロ判定の結果を鍵の別の成分にしない方針 (判定の入力の段をそろえれば画素と固定の許容値で決まる)、判定関数が
 `ColorImage` を受けること、新しい項目の無い旧データを「使わない」と読めること、利用者が承認した「通常のモデル + 注記」は無断の切り替えとは
 区別できること、確認中を通常のモデルで先に完成させない規則の維持、fp16 の変換・3 チャンネル・倍率の自動の境界の整合。
+
+許容値固定の決定は 2026-11-30 の利用者決定で変更した。カラー化で調整したくなる場面があったため、補正ごとに独立した許容量
+(既定 12・範囲 1〜64、カラー化とは共有しない) を追加する。判定結果そのものは引き続き鍵の別成分にせず、判定に効く scope Mono の
+ときだけ許容量を入力として鍵に含める。上記のレビューは当時の記録であり、この変更へのレビュー判定ではない。
 
 | # | 重さ | 指摘 (要約) | 確認 | 対応 (R8、本書の現在の版) |
 | --- | --- | --- | --- | --- |
@@ -1408,3 +1419,77 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - P2 (先読みで失敗が確定したページへ移っても、通知が出ない) はコードを変えない。利用者の決定は「手動で消された等の場合は一度エラーが出てもよい」
   (エラーを許容する意で、通知を必須にする要求ではない)。まれな失敗の割り切りの方針により、通知・回復の仕組みは足さない。失敗はログと
   「AI 未適用」の失敗表示で見え、通常のモデルへ黙って切り替える経路でもない。先読みの失敗を通知しないのは、ほかのモデルと同じ既存の挙動。
+
+### 色味の許容量 (2026-11-30)
+
+利用者決定に従い、補正ごとの `manga_mono_tolerance: u8` (既定 12、1〜64) を追加した。カラー化の値とは独立し、
+`resolve_upscale` が worker 上でこの値を使う。既存のカラー化のスライダーを `ui_helpers::mono_tolerance_slider` に切り出し、
+白黒漫画モデルでは「モノクロのページだけ」のときだけ表示する。変更・ドラッグは既存の `draw_sliders` の戻り値から
+`AdjustmentParameterEdit` へ流し、取り消し・範囲適用・キャッシュ破棄の新しい書き込み経路は作らない。
+
+経路の確認と扱い:
+
+- 保存・既定・比較: `AdjustParams` / `AdjustParamsWire`、`adjustment_db` のページ・お気に入り標準、`settings` / `settings_db` の
+  全体標準・保存スロットは完全な params の serde を使う。欠損は 12、読み込みは clamp。既定値を省略し、重ね方なしでは
+  非既定の許容量も出力しない。重ね方なしの `PartialEq` / `is_removable` / `ai_settings_eq` は休眠値を無視する。
+- 編集・受け渡し: `adjustment_parameter_edit.rs` の網羅パターンと差分コピーへ追加。`app.rs` の標準・ページ・全ページ・選択範囲・
+  保存スロットの適用、見開きコピー、`edit_bundle` のコピー・貼り付け、`undo_ops` / `undo_stack` の記録・復帰、
+  `sidecar` / `sidecar_import` は params 全体を clone / serde するため、新しい欄も同じ所有者へ渡る。
+  `ui_dialogs/mangajanai_addon.rs` の適用範囲・倍率のキー操作・リセットは選択文字列だけを変え、許容量を上書きしない。
+  使わなくしたときの休眠値は保存・比較・鍵に影響しない。detached の述語・viewport 経路は変更していない。
+- 操作スクリプト: `operation_script` の公開操作は KeyAction 経由。補正の欄ごとの別コピーはなく、選択やスロットの操作は
+  既存 handler へ渡る。MCP の設定 (`app/agent_settings.rs` → `settings_transfer`) は `global_preset` / `preset_slots` を公開対象外に
+  しているため、この値の設定項目も追加しない。
+- 本・書き出し・実体化: `books::book_ai_snapshot`、`PageEditContext`、`FinalAiSelection`、prepared edit、外部ツールは params 全体を
+  保持して共通の確定処理へ渡す。別のモノクロ判定は追加しない。
+- リモート IPC: 既存の `RemoteAdjustmentValues` / `RemoteAiAdjustmentValues` は重ね方を公開していない。許容量も非公開のまま、
+  `apply_remote_adjustment_values` が元の params 内の値を保持する。保存 JSON の読取時の clamp を共用する。
+  カラー化の許容量は Web UI にあるが、白黒漫画モデルの選択 UI がないため新しいスライダーは足さず、IPC の型・版も変えない。
+  保存・プレビュー・再読み込み・「標準」切り替えは既存の経路で値を保持／標準から解決する。
+
+鍵の確認と変更:
+
+- `app::hash_adjust_color_ai_params` は欄ごとのハッシュ。scope Mono だけ許容量を追加し、これを含む `FinalAiKey`・
+  `RetainedFinalAiKey`・先読み／共有キュー／pending／完成 AI、`hash_adjust_final_params` へ伝える。
+  `prepared_edit` の完成待ちの params 照合と `differs_only_in_final_stage` も結果用の比較を使い、All の休眠値だけが違っても
+  同じ結果を捨てたり AI キャッシュを破棄したりしない。保存用の比較は All の値を区別し、スロット・undo に保持する。
+- `materializer::edit_fingerprint` は params の JSON 全体を SHA-256 に入れる。`output_cache_params()` で Mono 以外の許容量を
+  既定へ正規化してからシリアライズする (保存用の値は変えない)。
+- リモートの `RemoteCompositeCacheKey.params` と `remote_ai_pre_params` → `RemoteAiNativeCacheKey.pre_ai_params` は params の
+  `PartialEq` を使うため、同じ正規化を行う。`RemoteAiResultIdentity` は合成の鍵を含み、Mono の変更で既存の supersession が働く。
+  `remote_ai_model_epoch` は具体モデルの資産の世代であり、許容量は上記 params の鍵が担当する。
+
+追加・置換テスト (未実行。共有 runner 用の nextest filter に使える名前):
+
+- `mangajanai_user_tolerance_controls_resolution_independently_of_colorize`
+  (旧 `mangajanai_fixed_tolerance_matches_colorize_and_ignores_its_user_setting` を置換)。紙色の ramp にごく薄い色むらを加え、1 では対象外・12 では対象。
+- `mangajanai_tolerance_json_roundtrip_defaults_clamps_and_absent_overlay_compatibility`
+- `mangajanai_tolerance_affects_ai_settings_and_output_cache_only_for_mono`
+- `mangajanai_tolerance_parameter_edit_roundtrip_preserves_unedited_fields`
+- `mangajanai_tolerance_display_and_prefetch_hash_changes_only_for_mono`
+- `mangajanai_tolerance_materializer_fingerprint_changes_only_for_mono`
+- `mangajanai_tolerance_remote_native_composite_and_result_keys_change_only_for_mono`
+- `mangajanai_remote_saved_tolerance_clamps_and_public_values_preserve_it`
+- `ui_snapshot::mangajanai_tolerance_slider_visibility_edit_and_reset`
+- 既存 `remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields` と
+  `mangajanai_remote_value_save_preview_reload_and_standard_scope` に非既定の許容量の保持検査を追加。
+  `ui_dialogs/mangajanai_addon/tests.rs` の既存 controls 呼び出しも新しい引数へ追従。
+
+既存 snapshot `ui_snapshot::mangajanai_panel_dark` (`tests/snapshots/mangajanai_panel_dark.png`) は Mono の見本なので更新対象。
+画像の生成・目視・通常比較は設計担当へ引き継ぐ。新しい snapshot は追加せず、新規 UI テストも既存の
+`.config/nextest.toml` の integration `ui_snapshot::` の GPU グループに含まれるため登録変更は不要。
+
+`docs/spec.md`、`docs/preset-and-adjustment.md` とマニュアルの白黒漫画モデル・カラー化の許容量の説明を更新した。CHANGELOG は未編集。
+既存の MangaJaNai の行へ追記する案: 「モノクロのページだけに適用する際の色味の許容量を調整できます。」
+検証は利用者の負荷規則に従い cargo のビルド・テストを実行せず、`cargo fmt` と UI グリフ検査のみ。
+レビュー判定はこの記録に含めない。
+
+変更ファイル (20):
+
+- 値・判定・鍵: `src/adjustment.rs`、`src/adjustment_parameter_edit.rs`、`src/ai/upscale_selection.rs`、`src/app.rs`、
+  `src/app/prepared_edit.rs`、`src/materializer.rs`、`src/remote_ipc/container.rs`。
+- UI とその呼び出し: `src/ui_mangajanai.rs`、`src/ui_helpers.rs`、`src/ui_adjustment_panel.rs`、
+  `src/ui_dialogs/mangajanai_addon/tests.rs`、`tests/ui_snapshot.rs`。
+- 回帰・既存検査への追記: `src/ai/upscale_selection/tests.rs`、`src/app/final_ai_status_tests.rs`、
+  `src/remote_ipc/mod.rs`、`src/remote_ipc/ui.rs` (ほかの新規テストは上記の実装ファイル内)。
+- 文書: `docs/mangajanai-925-plan.md`、`docs/preset-and-adjustment.md`、`docs/spec.md`、`htdocs/mimageviewer/manual/adjustment.html`。

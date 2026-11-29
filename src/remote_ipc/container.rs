@@ -3204,7 +3204,7 @@ impl ContainerEngine {
             raw_brightness,
             target_px,
             rotation,
-            params: params.clone(),
+            params: params.output_cache_params().into_owned(),
             lut_entry: lut_entry.clone(),
             edit_fingerprint: edits.fingerprint,
         };
@@ -9330,7 +9330,7 @@ fn check_remote_ai_cancel(cancel: &AtomicBool) -> Result<(), RemoteAiRunError> {
 fn remote_ai_pre_params(
     params: &crate::adjustment::AdjustParams,
 ) -> crate::adjustment::AdjustParams {
-    let mut result = params.clone();
+    let mut result = params.output_cache_params().into_owned();
     result.post_filter = crate::adjustment::PostFilter::None;
     result.creative_lut = crate::creative_lut::CreativeLutSelection::default();
     result.colorize = crate::colorize::ColorizeParams::default();
@@ -17773,6 +17773,54 @@ pub(super) mod tests {
             validate_remote_ai_result_identity(None, &expected),
             Err(RemoteAiRunError::Superseded(_))
         ));
+    }
+
+    #[test]
+    fn mangajanai_tolerance_remote_native_composite_and_result_keys_change_only_for_mono() {
+        for overlay in [None, Some("all:2x"), Some("mono:2x")] {
+            let params = crate::adjustment::AdjustParams {
+                manga_upscale: overlay.map(str::to_owned),
+                ..Default::default()
+            };
+            let mut changed = params.clone();
+            changed.manga_mono_tolerance = 28;
+            let mut native = remote_ai_cache_key("manga");
+            native.pre_ai_params = remote_ai_pre_params(&params);
+            let mut next_native = native.clone();
+            next_native.pre_ai_params = remote_ai_pre_params(&changed);
+            assert_eq!(native == next_native, overlay != Some("mono:2x"));
+            let key = RemoteCompositeCacheKey {
+                page_key: "manga".into(),
+                mtime: 1,
+                file_size: 1,
+                raw_brightness: None,
+                target_px: 1024,
+                rotation: crate::rotation_db::Rotation::None,
+                params: params.output_cache_params().into_owned(),
+                lut_entry: None,
+                edit_fingerprint: [0; 32],
+            };
+            let mut next_key = key.clone();
+            next_key.params = changed.output_cache_params().into_owned();
+            assert_eq!(key == next_key, overlay != Some("mono:2x"));
+            let identity = RemoteAiResultIdentity {
+                manga_snapshot: None,
+                composite: key,
+                ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+                ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                ai_backend: None,
+                retained_max_entries: 2,
+                retained_max_mib: 8,
+                background_mode: 0,
+            };
+            let mut next_identity = identity.clone();
+            next_identity.composite = next_key;
+            assert_eq!(
+                validate_remote_ai_result_identity(Some(&next_identity), &identity).is_ok(),
+                overlay != Some("mono:2x"),
+            );
+        }
     }
 
     fn remote_ai_cache_key(page_key: &str) -> RemoteAiNativeCacheKey {

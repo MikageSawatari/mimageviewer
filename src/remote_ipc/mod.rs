@@ -773,6 +773,7 @@ mod adjustment_value_tests {
     fn remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields() {
         let base = crate::adjustment::AdjustParams {
             manga_upscale: Some("future:8x".to_owned()),
+            manga_mono_tolerance: 28,
             upscale_model: Some("auto".to_owned()),
             denoise_model: Some("denoise_realplksr".to_owned()),
             post_filter: crate::adjustment::PostFilter::CrtFull,
@@ -805,6 +806,7 @@ mod adjustment_value_tests {
 
         let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
         assert_eq!(applied.manga_upscale.as_deref(), Some("future:8x"));
+        assert_eq!(applied.manga_mono_tolerance, 28);
 
         assert_eq!(
             applied.upscale_model,
@@ -818,6 +820,27 @@ mod adjustment_value_tests {
         assert_eq!(applied.post_filter, crate::adjustment::PostFilter::Sepia);
         assert_eq!(applied.smart_sharpen, base.smart_sharpen);
         assert_eq!(remote_adjustment_values(&applied), values);
+    }
+
+    #[test]
+    fn mangajanai_remote_saved_tolerance_clamps_and_public_values_preserve_it() {
+        for (input, expected) in [(0, 1), (1, 1), (12, 12), (64, 64), (255, 64)] {
+            let base: crate::adjustment::AdjustParams = serde_json::from_value(serde_json::json!({
+                "manga_upscale": "mono:2x", "manga_mono_tolerance": input,
+            }))
+            .unwrap();
+            let values = remote_adjustment_values(&base);
+            let wire = serde_json::to_value(&values).unwrap();
+            assert!(wire.get("manga_mono_tolerance").is_none());
+            assert!(wire["ai"].get("manga_mono_tolerance").is_none());
+            let applied = apply_remote_adjustment_values(base, &values).unwrap();
+            assert_eq!(applied.manga_mono_tolerance, expected);
+        }
+        let mut values = remote_adjustment_values(&Default::default());
+        for invalid in [0, 65, 255] {
+            values.colorize.mono_tolerance = invalid;
+            assert!(apply_remote_adjustment_values(Default::default(), &values).is_err());
+        }
     }
 
     #[test]

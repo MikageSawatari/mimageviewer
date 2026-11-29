@@ -10164,26 +10164,10 @@ fn draw_colorize_settings(
         // で判定するとカラー化を切った瞬間にこの行だけ消えて、下のパネル内容が動く。
         // チェックが入って見えている以上、その設定行は出したまま無効化するのが筋。
         if only_monochrome {
-            ui.horizontal(|ui| {
-                ui.label("色味の許容量");
-                if params.colorize.mono_tolerance != 12
-                    && ui
-                        .small_button("↩")
-                        .on_hover_text("デフォルトに戻す")
-                        .clicked()
-                {
-                    params.colorize.mono_tolerance = 12;
-                    changed = true;
-                }
-            });
-            let mut tolerance = params.colorize.mono_tolerance as f32;
-            let response = ui.add(egui::Slider::new(&mut tolerance, 1.0..=64.0).step_by(1.0));
-            crate::ui_helpers::set_accessibility_label(&response, "色味の許容量");
-            if response.changed() {
-                params.colorize.mono_tolerance = tolerance as u8;
-                changed = true;
-            }
-            dragging |= response.dragged();
+            let (edited, dragged) =
+                crate::ui_helpers::mono_tolerance_slider(ui, &mut params.colorize.mono_tolerance);
+            changed |= edited;
+            dragging |= dragged;
         }
 
         ui.add_space(8.0);
@@ -10811,6 +10795,9 @@ fn draw_sliders(
         *manga_request = crate::ui_mangajanai::draw_controls(
             ui,
             params.manga_overlay(),
+            &mut params.manga_mono_tolerance,
+            &mut changed,
+            &mut dragging,
             ai_feature_mode,
             manga_result,
         );

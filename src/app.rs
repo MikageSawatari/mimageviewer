@@ -8331,6 +8331,9 @@ fn hash_adjust_color_ai_params(
         // Preserve the released hash stream when the overlay is absent/unknown.
         if params.manga_overlay().is_some() {
             params.manga_upscale.hash(h);
+            if let Some(tolerance) = params.effective_manga_mono_tolerance() {
+                tolerance.hash(h);
+            }
             crate::ai::upscale_selection::availability(manga_snapshot).hash(h);
         }
     })
