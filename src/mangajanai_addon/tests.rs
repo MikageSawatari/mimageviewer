@@ -38,7 +38,7 @@ fn fixture() -> (ModelIndex, Vec<Vec<u8>>) {
     )
 }
 
-fn installed_fixture(root: &Path) -> (ModelIndex, Vec<Vec<u8>>) {
+pub(crate) fn installed_fixture(root: &Path) -> (ModelIndex, Vec<Vec<u8>>) {
     let (index, bodies) = fixture();
     let pack = root.join("packs").join(MODEL_ID);
     fs::create_dir_all(&pack).unwrap();
@@ -321,6 +321,152 @@ fn mangajanai_cancel_and_resume_uses_verified_partial_bytes() {
 }
 
 #[test]
+fn mangajanai_startup_accepts_same_size_hash_mismatches_without_scanning_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (index, _) = installed_fixture(temp.path());
+    let pack = temp.path().join("packs").join(MODEL_ID);
+    for file in &index.files {
+        fs::write(pack.join(&file.name), vec![b'x'; file.bytes as usize]).unwrap();
+    }
+    let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+    assert!(matches!(wait(&mut owner), AddonEvent::StatusChanged));
+    let snapshot = owner.snapshot();
+    let InstallationState::Installed(models) = &snapshot.state else {
+        panic!("startup must trust install markers and matching sizes")
+    };
+    assert_eq!(models.model_id, MODEL_ID);
+    assert_eq!(models.bytes, index.total_bytes());
+    assert_eq!(models.paths.len(), MODELS.len());
+    for entry in MODELS {
+        assert_eq!(
+            models.path(entry.kind),
+            Some(pack.join(entry.filename).as_path())
+        );
+    }
+    owner.request_scan().unwrap();
+    assert!(!owner.is_busy());
+    // The asynchronous demand channel used by consumers is also a no-op once ready.
+    owner.snapshot_source().request_scan();
+    assert!(owner.poll().is_none());
+    assert!(!owner.is_busy());
+    assert!(Arc::ptr_eq(&snapshot, &owner.snapshot()));
+}
+
+#[test]
+fn mangajanai_startup_requires_active_pointer_and_install_sentinel() {
+    for missing in ["active.json", "INSTALL_OK"] {
+        let temp = tempfile::tempdir().unwrap();
+        installed_fixture(temp.path());
+        let path = if missing == "active.json" {
+            temp.path().join(missing)
+        } else {
+            temp.path().join("packs").join(MODEL_ID).join(missing)
+        };
+        fs::remove_file(path).unwrap();
+        let (state, event) = run_task(Task::Startup, temp.path(), &AtomicBool::new(false), &|_| {});
+        assert_eq!(state, InstallationState::Missing, "{missing}");
+        assert!(matches!(event, AddonEvent::StatusChanged));
+    }
+}
+
+#[test]
+fn mangajanai_startup_rejects_missing_or_wrong_size_files_without_notification() {
+    for missing in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (index, _) = installed_fixture(temp.path());
+        let pack = temp.path().join("packs").join(MODEL_ID);
+        // Check all indexed files, including licenses and notice.
+        for file in &index.files {
+            let path = pack.join(&file.name);
+            if missing {
+                fs::remove_file(&path).unwrap();
+            } else {
+                fs::write(&path, b"x").unwrap();
+            }
+            let (state, event) =
+                run_task(Task::Startup, temp.path(), &AtomicBool::new(false), &|_| {});
+            assert_eq!(
+                state,
+                InstallationState::Missing,
+                "{} missing={missing}",
+                file.name
+            );
+            assert!(matches!(event, AddonEvent::StatusChanged));
+            fs::write(&path, vec![b'x'; file.bytes as usize]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn mangajanai_startup_validates_index_and_pointer_without_notification() {
+    for case in 0..5 {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut index, _) = installed_fixture(temp.path());
+        let pack = temp.path().join("packs").join(MODEL_ID);
+        match case {
+            0 => fs::remove_file(pack.join(AddonKind::MangaJaNai.index_name())).unwrap(),
+            1 => fs::write(
+                pack.join(AddonKind::MangaJaNai.index_name()),
+                b"invalid json",
+            )
+            .unwrap(),
+            2 | 3 => {
+                if case == 2 {
+                    index.schema = 2;
+                } else {
+                    index.model_id = "other-model".into();
+                }
+                fs::write(
+                    pack.join(AddonKind::MangaJaNai.index_name()),
+                    serde_json::to_vec(&index).unwrap(),
+                )
+                .unwrap();
+            }
+            _ => {
+                // The index is valid for MangaJaNai but does not match the pointer.
+                let other = temp.path().join("packs/other-model");
+                fs::rename(&pack, other).unwrap();
+                fs::write(
+                    temp.path().join("active.json"),
+                    br#"{"schema":1,"model_id":"other-model"}"#,
+                )
+                .unwrap();
+            }
+        }
+        let (state, event) = run_task(Task::Startup, temp.path(), &AtomicBool::new(false), &|_| {});
+        assert_eq!(state, InstallationState::Missing, "case {case}");
+        assert!(matches!(event, AddonEvent::StatusChanged));
+    }
+}
+
+#[test]
+fn mangajanai_explicit_rescan_rehashes_after_lightweight_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let (index, _) = installed_fixture(temp.path());
+    fs::write(
+        temp.path()
+            .join("packs")
+            .join(MODEL_ID)
+            .join(&index.files[0].name),
+        vec![b'x'; index.files[0].bytes as usize],
+    )
+    .unwrap();
+    let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
+    wait(&mut owner);
+    assert!(matches!(
+        owner.snapshot().state,
+        InstallationState::Installed(_)
+    ));
+    owner.rescan().unwrap();
+    assert!(matches!(
+        owner.snapshot().state,
+        InstallationState::Checking
+    ));
+    assert!(matches!(wait(&mut owner), AddonEvent::Error { .. }));
+    assert_eq!(owner.snapshot().state, InstallationState::Missing);
+}
+
+#[test]
 fn mangajanai_owner_snapshot_reservation_readd_and_next_startup() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("mangajanai");
@@ -331,13 +477,11 @@ fn mangajanai_owner_snapshot_reservation_readd_and_next_startup() {
         InstallationState::Checking
     ));
     assert!(matches!(wait(&mut owner), AddonEvent::StatusChanged));
-    // Startup checks the marker only; a full scan must be requested explicitly.
+    // Startup publishes installed paths without waiting for first use.
     assert!(matches!(
         owner.snapshot().state,
-        InstallationState::Checking
+        InstallationState::Installed(_)
     ));
-    owner.request_scan().unwrap();
-    wait(&mut owner);
     let admitted = owner.snapshot();
     let kind = MODELS[0].kind;
     let path = admitted.path(kind).unwrap().to_owned();
@@ -392,12 +536,21 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
     for installed in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         if installed {
-            installed_fixture(temp.path());
+            let (index, _) = installed_fixture(temp.path());
+            // A demand during startup must not upgrade it to a hash scan.
+            fs::write(
+                temp.path()
+                    .join("packs")
+                    .join(MODEL_ID)
+                    .join(&index.files[0].name),
+                vec![b'x'; index.files[0].bytes as usize],
+            )
+            .unwrap();
         }
         let mut owner = MangaJaNaiAddon::new(temp.path().to_owned());
         owner.start(Task::Startup).unwrap();
         // Do not poll before admission: the owner still has Startup running,
-        // even if its marker-only completion has already reached the channel.
+        // even if its lightweight completion has already reached the channel.
         assert!(
             matches!(&owner.worker, Worker::Running(running) if matches!(running.task, Task::Startup))
         );
@@ -424,12 +577,12 @@ fn mangajanai_scan_requested_once_during_startup_settles_by_polling_only() {
 }
 
 #[test]
-fn mangajanai_startup_does_not_hash_unrequested_models_or_touch_siblings() {
+fn mangajanai_startup_removal_failure_preserves_marker_and_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("addons/mangajanai");
     installed_fixture(&root);
     fs::write(root.join("active.json"), b"unreadable json").unwrap();
-    assert_eq!(startup(&root).unwrap(), InstallationState::Checking);
+    assert_eq!(startup(&root).unwrap(), InstallationState::Missing);
     let depth = temp.path().join("addons/depth");
     fs::create_dir_all(&depth).unwrap();
     fs::write(depth.join("active.json"), b"sibling").unwrap();
@@ -454,20 +607,21 @@ fn mangajanai_startup_does_not_hash_unrequested_models_or_touch_siblings() {
 #[test]
 fn mangajanai_readd_only_rescans_even_when_the_pack_is_broken() {
     let temp = tempfile::tempdir().unwrap();
-    installed_fixture(temp.path());
+    let (index, _) = installed_fixture(temp.path());
     reserve_removal(temp.path()).unwrap();
     let path = temp
         .path()
         .join("packs")
         .join(MODEL_ID)
         .join(MODELS[13].filename);
-    fs::write(&path, b"broken").unwrap();
+    let broken = vec![b'x'; index.files[13].bytes as usize];
+    fs::write(&path, &broken).unwrap();
     let (state, event) = run_task(Task::Readd, temp.path(), &AtomicBool::new(false), &|_| {
         panic!("must not download")
     });
     assert_eq!(state, InstallationState::Missing);
     assert!(matches!(event, AddonEvent::Error { .. }));
-    assert_eq!(fs::read(path).unwrap(), b"broken");
+    assert_eq!(fs::read(path).unwrap(), broken);
     assert!(!temp.path().join(REMOVE_PENDING).exists());
 }
 

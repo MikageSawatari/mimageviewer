@@ -356,6 +356,104 @@ fn mangajanai_missing_admission_and_install_completion_do_not_apply_first_operat
 }
 
 #[test]
+fn mangajanai_installed_startup_first_panel_selection_applies_without_dialog() {
+    let mut app = app();
+    let root = app.tmp.path().join("installed-mangajanai");
+    crate::mangajanai_addon::tests::installed_fixture(&root);
+    app.mangajanai_addon = crate::mangajanai_addon::MangaJaNaiAddon::new(root);
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.mangajanai_addon.is_busy() {
+        app.poll_manga_setup(&ctx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(matches!(
+        app.mangajanai_addon.snapshot().state,
+        InstallationState::Installed(_)
+    ));
+    assert!(app.mangajanai_setup.dialog.is_none());
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(360.0, 400.0))
+        .build_ui_state(
+            |ui, app: &mut crate::app::AppTestEnvForTest| {
+                let ctx = ui.ctx().clone();
+                if let Some(request) = crate::ui_mangajanai::draw_controls(
+                    ui,
+                    app.effective_params(0).manga_overlay(),
+                    app.settings.ai_feature_mode,
+                    None,
+                ) {
+                    app.apply_manga_selection(&ctx, 0, request);
+                }
+            },
+            app,
+        );
+    harness.run();
+    harness
+        .get_by_label("モノクロのページだけ")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(
+        harness.state().effective_params(0).manga_upscale.as_deref(),
+        Some("mono:auto")
+    );
+    assert!(harness.state().mangajanai_setup.dialog.is_none());
+    assert!(!harness.state().mangajanai_addon.is_busy());
+}
+
+#[test]
+fn mangajanai_selection_during_startup_keeps_preparing_dialog_path() {
+    let mut app = app();
+    let root = app.tmp.path().join("starting-mangajanai");
+    crate::mangajanai_addon::tests::installed_fixture(&root);
+    app.mangajanai_addon = crate::mangajanai_addon::MangaJaNaiAddon::new(root);
+    let ctx = egui::Context::default();
+    app.apply_manga_selection(
+        &ctx,
+        0,
+        Some(MangaOverlay {
+            scope: MangaScope::Mono,
+            scale: MangaScale::Auto,
+        }),
+    );
+    assert!(app.mangajanai_setup.modal_open());
+    assert_eq!(app.effective_params(0).manga_upscale, None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.mangajanai_addon.is_busy() {
+        app.poll_manga_setup(&ctx);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(matches!(
+        app.mangajanai_setup.dialog.as_ref().unwrap().phase,
+        Phase::Done
+    ));
+    assert_eq!(app.effective_params(0).manga_upscale, None);
+    app.mangajanai_setup.close();
+    app.apply_manga_selection(
+        &ctx,
+        0,
+        Some(MangaOverlay {
+            scope: MangaScope::Mono,
+            scale: MangaScale::Auto,
+        }),
+    );
+    assert!(app.mangajanai_setup.dialog.is_none());
+    assert_eq!(
+        app.effective_params(0).manga_upscale.as_deref(),
+        Some("mono:auto")
+    );
+}
+
+#[test]
 fn mangajanai_panel_controls_use_admission_and_hide_unused_scale() {
     let mut app = app();
     app.mangajanai_addon

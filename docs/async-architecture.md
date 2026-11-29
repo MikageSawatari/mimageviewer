@@ -12,6 +12,9 @@ settings.db / collection.db は同期のまま。詳細は [正本の設計](db-
 ## 白黒漫画モデルの取得画面 (§1.925)
 
 取得・走査・削除予約は既存 `MangaJaNaiAddon` のworkerが直列に所有する。
+起動時は削除予約を先に処理し、予約が無ければ既存の導入完了の印・index・ファイルの有無と大きさだけで導入状態を確定する。
+初回要求や環境設定の `request_scan` は起動中ならその完了を待つだけで、確定済みなら走査しない。
+全ハッシュの確認は取得完了後・再追加・明示の `rescan()` に限る (2026-11-30 利用者決定)。
 `MangaSetup` は画面と開いたviewer contextを保持する。未導入の確認画面に出す容量は、
 別workerで共通 `addon::fetch_validated_index_for_kind` を呼び、検証済みindexの合計bytesだけをchannelで受け取る。
 UIでHTTP・ファイルI/O・ハッシュ・パス確認をしない。閉じると取消を通知して受け口を捨て、完了を待たない。
