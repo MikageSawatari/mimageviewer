@@ -1485,6 +1485,15 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 検証は利用者の負荷規則に従い cargo のビルド・テストを実行せず、`cargo fmt` と UI グリフ検査のみ。
 レビュー判定はこの記録に含めない。
 
+### 色味の許容量の検証とレビュー (設計担当の記録、2026-11-30)
+
+- 検証 (run-heavy 経由): 関連 lib (`mangajanai|adjustment|upscale_selection|materializer|remote_ipc|final_ai|prepared_edit|colorize|parameter_edit|section1839|addon`)
+  1634/1634 成功 → 通しのテスト追加後 1635/1635 成功、integration `ui_snapshot::` 275/275 成功、`cargo fmt --check` ok。
+  `mangajanai_panel_dark` は設計担当が目視してから更新した (「モノクロのページだけ」の下に「色味の許容量」と 12 のスライダー、欠け・重なりなし)。
+- 通しのテスト `mangajanai_panel_tolerance_drag_release_saves_and_undo_restores_final_ai_key` は統括の必須の依頼で追加した。
+- 独立レビュー (gpt-6.1-sol / xhigh、実装担当とは別のセッション): 1 回目 ACCEPT (指摘なし、通しのテストが無い点に言及)、
+  通しのテストの差分の確認も ACCEPT。
+
 変更ファイル (20):
 
 - 値・判定・鍵: `src/adjustment.rs`、`src/adjustment_parameter_edit.rs`、`src/ai/upscale_selection.rs`、`src/app.rs`、
