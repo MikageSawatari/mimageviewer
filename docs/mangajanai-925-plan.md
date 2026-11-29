@@ -1471,6 +1471,7 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - `mangajanai_tolerance_remote_native_composite_and_result_keys_change_only_for_mono`
 - `mangajanai_remote_saved_tolerance_clamps_and_public_values_preserve_it`
 - `ui_snapshot::mangajanai_tolerance_slider_visibility_edit_and_reset`
+- `ui_adjustment_panel::mangajanai_panel_tests::mangajanai_panel_tolerance_drag_release_saves_and_undo_restores_final_ai_key`：実パネルでドラッグ→release確定→DB保存→AppのUndoを通し、下書き中の未保存、許容量12→1→12、最終AI要求の鍵の変更・復元を検査（追加分は未実行）。
 - 既存 `remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields` と
   `mangajanai_remote_value_save_preview_reload_and_standard_scope` に非既定の許容量の保持検査を追加。
   `ui_dialogs/mangajanai_addon/tests.rs` の既存 controls 呼び出しも新しい引数へ追従。
