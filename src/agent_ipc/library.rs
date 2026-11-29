@@ -1,20 +1,31 @@
 //! Read projections only: borrow the shared readers/actor and preserve source ordering.
 use super::*;
 
+#[cfg(test)]
+#[path = "library_tests.rs"]
+mod filter_tests;
+
 impl Handlers {
     pub(super) fn library(
         &self,
         kind: LibraryKind,
         stars: Option<u8>,
+        max_stars: Option<u8>,
         limit: Option<u32>,
         cursor: Option<String>,
         ctx: &ReadContext,
     ) -> Result<LibraryPage, AgentError> {
         ctx.checkpoint()?;
-        if stars.is_some_and(|value| value > 5) {
+        if stars.is_some_and(|value| value > 5) || max_stars.is_some_and(|value| value > 5) {
             return Err(error(ErrorCode::BadRequest, "★は0～5で指定してください"));
         }
         let threshold = stars.unwrap_or(1).clamp(1, 5);
+        if max_stars.is_some_and(|max| kind != LibraryKind::Rated || max < threshold) {
+            return Err(error(
+                ErrorCode::BadRequest,
+                "★の上限は評価済みの範囲で指定してください",
+            ));
+        }
         let args = serde_json::json!([
             kind,
             if kind == LibraryKind::Rated {
@@ -22,6 +33,7 @@ impl Handlers {
             } else {
                 None
             },
+            max_stars,
             "source_order"
         ]);
         let offset = decode_cursor(cursor.as_deref(), "list_library", &args, ctx.granted.1)?;
@@ -38,6 +50,8 @@ impl Handlers {
                     }
                     row.name = favorite.name.clone();
                     row.id = Some(favorite.id.to_string());
+                    row.item_index = Some(favorite.auto_index_metadata);
+                    row.container_index = Some(favorite.auto_index_structure);
                     Ok(row)
                 });
             }
@@ -107,7 +121,9 @@ impl Handlers {
                     ctx.checkpoint()?;
                     for rating in rated {
                         ctx.checkpoint()?;
-                        rows.push(rated_row(rating));
+                        if max_stars.is_none_or(|max| rating.stars <= max) {
+                            rows.push(rated_row(rating));
+                        }
                     }
                 }
             }
@@ -317,6 +333,8 @@ fn library_row(path: String) -> LibraryItem {
         last_read_at: None,
         rated_at: None,
         rating: None,
+        item_index: None,
+        container_index: None,
     }
 }
 
@@ -467,6 +485,7 @@ mod tests {
                 &connection,
                 1,
                 Command::ListLibrary {
+                    max_stars: None,
                     kind,
                     stars,
                     limit,
@@ -505,8 +524,22 @@ mod tests {
         assert_eq!(value(&favorites.items[0]).name, "live favorite");
         assert_eq!(value(&favorites.items[0]).id, Some(favorite.id.to_string()));
         assert_eq!(value(&favorites.items[0]).kind, ItemKind::Folder);
+        assert_eq!(value(&favorites.items[0]).item_index, Some(false));
+        assert_eq!(value(&favorites.items[0]).container_index, Some(false));
+        crate::settings_db::with_db_result(|db| {
+            let mut settings = db.load_into_settings()?;
+            settings.favorites[0].auto_index_metadata = true;
+            settings.favorites[0].auto_index_structure = true;
+            db.save_full(&settings)
+        })
+        .unwrap();
+        let enabled = list(&f, LibraryKind::Favorites, None, None, None);
+        assert_eq!(value(&enabled.items[0]).item_index, Some(true));
+        assert_eq!(value(&enabled.items[0]).container_index, Some(true));
         let shelf_page = list(&f, LibraryKind::Bookshelf, None, Some(1), None);
         assert_eq!(value(&shelf_page.items[0]).name, "Alpha");
+        assert_eq!(value(&shelf_page.items[0]).item_index, None);
+        assert_eq!(value(&shelf_page.items[0]).container_index, None);
         let shelf_next = list(&f, LibraryKind::Bookshelf, None, Some(1), shelf_page.cursor);
         assert_eq!(value(&shelf_next.items[0]).name, "Zulu");
         assert!(shelf_next.cursor.is_none());
@@ -559,6 +592,7 @@ mod tests {
             execute: Box::new(move |command, ctx| match command {
                 Command::Hello { version, .. } => Ok(Payload::Hello { version }),
                 Command::ListLibrary {
+                    max_stars: None,
                     kind: LibraryKind::Favorites,
                     ..
                 } => {
@@ -583,6 +617,7 @@ mod tests {
                 Request {
                     id: 1,
                     command: Command::ListLibrary {
+                        max_stars: None,
                         kind: LibraryKind::Favorites,
                         stars: None,
                         limit: None,
@@ -660,6 +695,7 @@ mod tests {
                 &connection,
                 2,
                 Command::ListLibrary {
+                    max_stars: None,
                     kind: LibraryKind::Rated,
                     stars: Some(255),
                     limit: None,

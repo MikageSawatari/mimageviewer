@@ -29,6 +29,7 @@ pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame
 
     let mut input = ffmpeg::format::input(path)
         .map_err(|e| format!("open input failed: {}: {e}", path.display()))?;
+    let timeline = crate::video::media_timeline::MediaTimeline::from_input(&input);
     let video_stream = input
         .streams()
         .best(MediaType::Video)
@@ -57,48 +58,43 @@ pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame
     // する。HW frame は `prepare_frame_for_swscale` で SW download してから渡す。
     // (詳細は `src/video/swscale_helpers.rs`)
 
-    let target_pts = (target_secs * 1_000_000.0) as i64;
-    let seek_ok = unsafe {
-        use ffmpeg::ffi::{AVSEEK_FLAG_BACKWARD, av_seek_frame};
-        av_seek_frame(
-            input.as_mut_ptr(),
-            -1,
-            target_pts,
-            AVSEEK_FLAG_BACKWARD as i32,
-        ) >= 0
-    };
-    if !seek_ok {
-        return Err(format!("seek failed: target={target_secs:.3}s"));
-    }
+    let target_pts = timeline.media_to_av_time_base(target_secs);
+    let mut reader = crate::video::keyframe_seek::PacketReader::default();
+    reader
+        .seek(&mut input, -1, target_pts, Some(stream_idx), || false)
+        .map_err(|e| format!("seek failed: target={target_secs:.3}s: {e}"))?;
     decoder.flush();
 
     let mut got_frame: Option<(Video, f64)> = None;
     let mut before_frame: Option<(Video, f64)> = None;
-    let mut video_packets_seen = 0;
-    let mut frames_seen = 0;
-    for item in input.packets() {
-        let (stream, packet) = match item {
-            Ok(sp) => sp,
-            Err(e) => return Err(format!("read packet failed: {e}")),
+    // Normal preroll can exceed 240 packets/frames for a long GOP. Finish only
+    // after reaching the target or draining EOF; a read error is not an EOF.
+    loop {
+        let draining = match reader.next(&mut input) {
+            Some(Ok((packet_stream_idx, packet))) => {
+                if packet_stream_idx != stream_idx {
+                    continue;
+                }
+                if decoder.send_packet(&packet).is_err() {
+                    continue;
+                }
+                false
+            }
+            Some(Err(e)) => return Err(format!("read packet failed: {e}")),
+            None => {
+                decoder
+                    .send_eof()
+                    .map_err(|e| format!("screenshot decoder drain failed: {e}"))?;
+                true
+            }
         };
-        if stream.index() != stream_idx {
-            continue;
-        }
-        video_packets_seen += 1;
-        if video_packets_seen > 240 {
-            break;
-        }
-        if decoder.send_packet(&packet).is_err() {
-            continue;
-        }
         let mut frame = Video::empty();
         while decoder.receive_frame(&mut frame).is_ok() {
-            frames_seen += 1;
             let Some(raw_pts) = crate::video::decoder::video_frame_timestamp(&frame) else {
                 frame = Video::empty();
                 continue;
             };
-            let pts_secs = raw_pts as f64 * tb_num / tb_den;
+            let pts_secs = timeline.raw_to_media_secs(raw_pts as f64 * tb_num / tb_den);
             if (pts_secs - target_secs).abs() <= timestamp_epsilon_secs {
                 got_frame = Some((frame, pts_secs));
                 break;
@@ -119,13 +115,9 @@ pub fn capture_frame(path: &Path, target_secs: f64) -> Result<CapturedVideoFrame
                 };
                 break;
             }
-            if frames_seen >= 240 {
-                got_frame = before_frame.take();
-                break;
-            }
             frame = Video::empty();
         }
-        if got_frame.is_some() {
+        if got_frame.is_some() || draining {
             break;
         }
     }
@@ -187,7 +179,107 @@ fn timestamp_epsilon_secs(tb_num: f64, tb_den: f64) -> f64 {
 }
 
 #[cfg(test)]
+pub(crate) mod timeline_test_support {
+    use std::path::{Path, PathBuf};
+
+    /// Second item is the content's start on the media axis, not container start_time.
+    pub(crate) const VIDEO_FIXTURES: &[(&str, f64)] = &[
+        ("small-origin.ts", 0.0),
+        ("large-origin.ts", 0.0),
+        ("wrap-origin.ts", 0.0),
+        ("interlaced-origin.ts", 0.0),
+        ("late-audio-origin.ts", 0.0),
+        ("large-origin.mpg", 0.0),
+        ("positive-origin.mkv", 10.0),
+    ];
+
+    pub(crate) fn fixture(name: &str) -> PathBuf {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/timeline-origin")
+            .join(name);
+        assert!(path.is_file(), "missing fixture {}", path.display());
+        path
+    }
+
+    pub(crate) fn assert_colour(rgba: &[u8], width: u32, height: u32, second: usize) {
+        const RGB: [[u8; 3]; 12] = [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+            [255, 0, 255],
+            [0, 255, 255],
+            [255, 255, 255],
+            [0, 0, 0],
+            [255, 128, 0],
+            [128, 0, 255],
+            [0, 128, 128],
+            [128, 128, 128],
+        ];
+        let offset = ((height / 2 * width + width / 2) * 4) as usize;
+        let pixel = &rgba[offset..offset + 3];
+        for (actual, expected) in pixel.iter().zip(RGB[second]) {
+            assert!(
+                actual.abs_diff(expected) <= 5,
+                "second={second} RGB={pixel:?}, expected={:?}",
+                RGB[second]
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn mpeg_keyframe_seek_screenshot_matches_frame_oracle_and_drains_eof() {
+        use crate::video::keyframe_seek_test_support::{Fixture, WORKER_FIXTURES, assert_frame_id};
+        for name in WORKER_FIXTURES {
+            let fixture = Fixture::load(name);
+            let mut targets = fixture.targets();
+            if *name == "long-gop.ts" {
+                // 60 fps, six-second GOP: over 240 video packets precede 5.4s.
+                targets.push(5.4);
+            }
+            for target in targets {
+                let expected = fixture.nearest(target);
+                let image = super::capture_frame(&fixture.path, target)
+                    .unwrap_or_else(|e| panic!("{name} target={target}: {e}"));
+                assert_frame_id(
+                    &image.rgba,
+                    image.width,
+                    image.height,
+                    expected.frame_id,
+                    &format!("{name} screenshot target={target}"),
+                );
+                assert!(
+                    (image.target_secs - expected.media_secs).abs() < 1.0e-6,
+                    "{name} target={target}: actual={}, expected={}",
+                    image.target_secs,
+                    expected.media_secs,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn timeline_origin_screenshot_returns_requested_colour() {
+        use super::timeline_test_support::{VIDEO_FIXTURES, assert_colour, fixture};
+        for &(name, content_start) in VIDEO_FIXTURES {
+            let path = fixture(name);
+            for second in [0, 4, 11] {
+                let target = content_start + second as f64 + 0.5;
+                let image =
+                    super::capture_frame(&path, target).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert!(
+                    (image.target_secs - target).abs() < 0.08,
+                    "{name}: {} != {target}",
+                    image.target_secs
+                );
+                assert_colour(&image.rgba, image.width, image.height, second);
+            }
+        }
+    }
+
     #[test]
     fn timestamp_epsilon_is_tiny_even_for_millisecond_timebase() {
         let eps = super::timestamp_epsilon_secs(1.0, 1000.0);

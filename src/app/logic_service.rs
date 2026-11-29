@@ -7,6 +7,7 @@ impl App {
         let lifecycle = self.accept_root_lifecycle_before_frame(ctx);
         self.diagnostics_export.poll();
         self.edit_preview_repaint_ctx = Some(ctx.clone());
+        self.poll_cover_rotation_cache(ctx);
         self.service_capture_main_window(ctx, frame);
         if self.settings.minimize_to_tray_on_close || self.tray_controller.is_some() {
             self.service_tray_requests(ctx);
@@ -19,6 +20,7 @@ impl App {
         self.poll_composition_editor_save_receipts(ctx);
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);
+        self.poll_browser_integration(ctx);
         self.service_image_folder_zip_exit(ctx);
         self.service_discarded_sidecar_restore(ctx);
         self.poll_spread_shift_service();
@@ -26,8 +28,6 @@ impl App {
         self.poll_book_bookmark_service_responses();
         self.service_cancelled_ai_terminals();
         self.service_remote_session(ctx);
-        #[cfg(windows)]
-        self.service_detached_watcher_close_requests(ctx);
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);
         self.drain_gamepad_physical_input(ctx, std::time::Instant::now());

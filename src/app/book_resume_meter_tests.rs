@@ -85,10 +85,11 @@ fn legacy_document_resume_deferred_opens_saved_raw_with_exclusions() {
     let mut app = legacy_resume_fixture(true, false);
     assert_eq!(
         app.open_deferred_fullscreen_after_enumerate(super::DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: super::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::DeferredFsTarget::None,
-            resume_to_last_page: true,
+            resume_to_last_page: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         }),
@@ -112,10 +113,11 @@ fn resume_refusal_deferred_opens_first_page_with_notice(hidden: bool) {
     let mut app = legacy_resume_fixture(false, hidden);
     assert_eq!(
         app.open_deferred_fullscreen_after_enumerate(super::DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: super::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: super::DeferredFsTarget::None,
-            resume_to_last_page: true,
+            resume_to_last_page: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         }),
@@ -186,10 +188,11 @@ fn resume_refusal_deferred_warning_survives_first_page_adjustment_notice() {
             .insert(0, crate::adjustment::AdjustParams::default());
         assert_eq!(
             app.open_deferred_fullscreen_after_enumerate(super::DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: super::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: super::DeferredFsTarget::None,
-                resume_to_last_page: true,
+                resume_to_last_page: (true).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
             }),
@@ -263,10 +266,11 @@ fn resume_refusal_open_warning_survives_cached_panorama_hint() {
             } else {
                 assert_eq!(
                     app.open_deferred_fullscreen_after_enumerate(super::DeferredFsReopen {
+                        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                         history_trigger: super::HistoryTrigger::UserChosen,
                         resume_slideshow: false,
                         target: super::DeferredFsTarget::None,
-                        resume_to_last_page: true,
+                        resume_to_last_page: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: true,
                     }),
@@ -345,9 +349,10 @@ fn stored_row(data_dir: &Path, path: &Path) -> Option<(i64, Option<i64>, Option<
 fn seed_saved_media(app: &mut AppTestEnv) {
     for name in ["one.mp4", "two.mp3"] {
         let key = crate::adjustment_db::normalize_path(&app.tmp.path().join(name));
-        app.settings
-            .video_resume_positions
-            .insert(key.clone(), 18.0);
+        app.settings.video_resume_positions.insert(
+            key.clone(),
+            crate::settings::VideoResumePosition::Media(18.0),
+        );
         app.settings.video_watched_to_end.insert(key.clone());
         app.settings.video_audio_track_choices.insert(
             key,
@@ -460,7 +465,13 @@ fn saved_position_media_clear_preserves_books_and_other_settings_then_saves_and_
         at_eof: false,
         audio_track_choice: None,
     }]);
-    assert_eq!(app.settings.video_resume_positions.get(&key), Some(&23.0));
+    assert_eq!(
+        app.settings
+            .video_resume_positions
+            .get(&key)
+            .map(crate::settings::VideoResumePosition::stored_secs),
+        Some(&23.0)
+    );
 }
 
 #[test]
@@ -614,6 +625,8 @@ fn saved_position_book_clear_rejects_duplicate_command_and_preferences_requests(
 #[cfg(windows)]
 #[test]
 fn saved_position_clear_music_normalize_modal_blocks_both_commands_like_native() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     use crate::keyboard_input::{KeyboardOwner, ShortcutScope, ShortcutSurface};
     for video_audio_mode in [false, true] {
         for action in ["ClearVideoMediaMemory", "ClearBookResumePositions"] {
@@ -777,12 +790,21 @@ fn saved_position_media_clear_poll_video_discards_pre_key_capture_then_records_a
                     .any(|(text, _)| text.contains("クリアしました"))
             );
         } else {
-            assert_eq!(app.settings.video_resume_positions.get(&key), Some(&23.0));
+            assert_eq!(
+                app.settings
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
+                Some(&23.0)
+            );
         }
         app.video_resume_last_save = None;
         app.poll_video(&ctx);
         assert_eq!(
-            app.settings.video_resume_positions.get(&key),
+            app.settings
+                .video_resume_positions
+                .get(&key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&23.0),
             "a post-clear sample remains recordable"
         );
@@ -844,7 +866,13 @@ fn saved_position_media_clear_fences_teardown_and_track_updates_but_keeps_histor
         Some(23_000)
     );
     app.apply_remote_media_resume_update(path, 31.0, 120.0, false, true);
-    assert_eq!(app.settings.video_resume_positions.get(&key), Some(&31.0));
+    assert_eq!(
+        app.settings
+            .video_resume_positions
+            .get(&key)
+            .map(crate::settings::VideoResumePosition::stored_secs),
+        Some(&31.0)
+    );
 }
 
 #[cfg(windows)]
@@ -899,6 +927,8 @@ fn saved_position_book_clear_completion_returns_to_native_origin_after_main_rest
 
 #[test]
 fn saved_position_clear_egui_image_and_audio_handlers_respect_keyboard_ownership() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     use crate::keyboard_input::{KeyboardOwner, ShortcutScope, ShortcutSurface, TextInputPhase};
     for audio in [false, true] {
         for blocked in [
@@ -920,9 +950,10 @@ fn saved_position_clear_egui_image_and_audio_handlers_respect_keyboard_ownership
                     GridItem::Image(path.clone())
                 }];
                 app.fullscreen_idx = Some(0);
-                app.settings
-                    .video_resume_positions
-                    .insert("keep".into(), 18.0);
+                app.settings.video_resume_positions.insert(
+                    "keep".into(),
+                    crate::settings::VideoResumePosition::Media(18.0),
+                );
                 app.keymap =
                     crate::keymap::Keymap::from_ini_str("[Global]\nClearVideoMediaMemory = F16\n");
                 let ctx = egui::Context::default();
@@ -998,21 +1029,23 @@ fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
         app.record_book_resume(idx);
         assert_eq!(
             app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
+                path.storage_key(),
                 *page,
                 *meter
             )),
-            Some((book.clone(), idx, meter(ordinal, 3)))
+            Some((crate::path_key::normalize(&book), idx, meter(ordinal, 3)))
         );
         assert_eq!(app.book_resume_meters.get(&book), meter(ordinal, 3));
     }
     app.record_book_resume(1);
     app.record_book_resume(2);
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
-        Some((book.clone(), 4, meter(3, 3)))
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
+        Some((crate::path_key::normalize(&book), 4, meter(3, 3)))
     );
     settle(&mut app);
     assert_eq!(
@@ -1042,10 +1075,12 @@ fn book_resume_meter_uses_hud_rtl_reading_order_and_spread_anchor() {
     );
     app.record_book_resume(1);
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
-        Some((book.clone(), 1, meter(2, 4)))
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
+        Some((crate::path_key::normalize(&book), 1, meter(2, 4)))
     );
 
     app.spread_mode = SpreadMode::Rtl;
@@ -1055,10 +1090,12 @@ fn book_resume_meter_uses_hud_rtl_reading_order_and_spread_anchor() {
     );
     app.record_book_resume(1);
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
-        Some((book.clone(), 1, meter(2, 4)))
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
+        Some((crate::path_key::normalize(&book), 1, meter(2, 4)))
     );
     assert_eq!(app.book_resume_meters.get(&book), meter(2, 4));
 }
@@ -1140,9 +1177,11 @@ fn book_resume_meter_pending_snapshot_replays_record_remove_and_clear() {
     writer_ack(app.book_resume_writer.as_ref().unwrap());
     app.clear_book_resume_async();
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
         None
     );
     app.persist_book_resume(keep.clone(), 1, meter(2, 3));
@@ -1183,12 +1222,14 @@ fn book_resume_meter_reload_preserves_latest_pending_resume_source() {
     let resume = app.book_resume_writer.as_ref().unwrap().pause_for_test();
     let value = meter(8, 10);
     app.persist_book_resume(book.clone(), 7, value);
-    let latest = Some((book.clone(), 7, value));
+    let latest = Some((crate::path_key::normalize(&book), 7, value));
     app.reload_book_resume_meters();
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
         latest,
         "Remoteの直近raw位置は再読込で失わない"
     );
@@ -1197,9 +1238,11 @@ fn book_resume_meter_reload_preserves_latest_pending_resume_source() {
     resume.send(()).unwrap();
     settle(&mut app);
     assert_eq!(
-        app.last_book_resume
-            .as_ref()
-            .map(|(path, page, meter, _)| (path.clone(), *page, *meter)),
+        app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
+            path.storage_key(),
+            *page,
+            *meter
+        )),
         latest
     );
     assert_eq!(app.book_resume_meters.get(&book), value);
@@ -1773,6 +1816,7 @@ fn book_resume_meter_archive_cache_deletion_completion_rechecks_sources() {
             );
             std::thread::yield_now();
         }
+        app.poll_converted_archive_cache_paths(&egui::Context::default());
         assert!(
             !cached.exists(),
             "{action}: the real deletion worker must remove the ZIP"
@@ -1989,7 +2033,7 @@ fn book_resume_meter_smart_parent_cache_delete_backspace_rechecks_stashed_source
 }
 
 #[test]
-fn book_resume_meter_cache_delete_invalidates_parked_source_owner_without_mounting() {
+fn book_resume_meter_cache_delete_catches_up_parked_source_owner_on_mount() {
     use super::ConvertedArchiveSourceState as Source;
     use super::{ConvertedArchiveCachePathsMsg, ConvertedArchiveCachePathsPending};
     use crate::cache_maintenance::{ArchiveMaintTask, spawn_archive};
@@ -2008,6 +2052,21 @@ fn book_resume_meter_cache_delete_invalidates_parked_source_owner_without_mounti
     let direct_key = crate::path_key::normalize_keep_drive(&direct);
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
+    std::fs::write(&cached, b"cached archive").unwrap();
+    app.archive_cache_db
+        .as_ref()
+        .unwrap()
+        .record(
+            &source,
+            1,
+            2,
+            crate::archive_converter::ArchiveFormat::SevenZ,
+            &cached,
+            14,
+            1,
+            false,
+        )
+        .unwrap();
     let parked = app.build_window_context_for_test(1350, |owner| {
         owner.converted_archive_cache_paths.insert(
             key.clone(),
@@ -2055,11 +2114,12 @@ fn book_resume_meter_cache_delete_invalidates_parked_source_owner_without_mounti
     assert_eq!(app.mounted_viewer_context_id(), mounted);
     assert_eq!(app.items_generation, generation);
     assert!(
-        cancel.load(Ordering::Relaxed),
-        "parked batch is cancelled at deletion"
+        !cancel.load(Ordering::Relaxed),
+        "parked source owner stays passive until mount"
     );
     app.with_window_context_for_test(parked, |owner| {
         owner.poll_converted_archive_cache_paths(&egui::Context::default());
+        assert!(cancel.load(Ordering::Relaxed), "mount cancels old replies");
         assert_eq!(
             owner.converted_archive_cache_paths.get(&key),
             Some(&Source::Pending)
@@ -2149,6 +2209,8 @@ fn book_resume_identity_write_retains_exact_page_and_raw_record_together() {
     );
 }
 fn refresh_converted_source(app: &mut AppTestEnv, idx: usize) {
+    // Production polls the source owner before range admission in the same frame.
+    app.poll_converted_archive_cache_paths(&egui::Context::default());
     let scope = std::collections::HashSet::from([idx]);
     app.start_converted_archive_cache_paths_refresh(&scope, (idx, idx + 1), (idx, idx + 1));
     let deadline = Instant::now() + WORKER_TIMEOUT;
@@ -2174,6 +2236,7 @@ fn delete_converted_cache(app: &mut AppTestEnv, source: &Path) {
         assert!(Instant::now() < deadline, "cache deletion did not finish");
         std::thread::yield_now();
     }
+    app.poll_converted_archive_cache_paths(&egui::Context::default());
 }
 
 fn convert_and_record_cache(
@@ -2290,7 +2353,7 @@ fn book_resume_meter_copied_data_dir_uses_existing_cache_save_restore_key() {
         Some(cached.clone())
     );
 
-    app.load_folder(source.parent().unwrap().to_path_buf());
+    app.load_folder_and_finish_for_test(source.parent().unwrap().to_path_buf());
     let idx = app
         .items
         .iter()
@@ -2308,7 +2371,7 @@ fn book_resume_meter_copied_data_dir_uses_existing_cache_save_restore_key() {
     );
     assert_eq!(stored_row(app.tmp.path(), &computed), None);
 
-    app.load_folder(source.parent().unwrap().to_path_buf());
+    app.load_folder_and_finish_for_test(source.parent().unwrap().to_path_buf());
     let idx = app
         .items
         .iter()
@@ -2356,7 +2419,7 @@ fn book_resume_meter_deleted_cache_reconversion_and_source_change_resume_same_ke
         Some((1, Some(2), Some(3)))
     );
 
-    app.load_folder(source.parent().unwrap().to_path_buf());
+    app.load_folder_and_finish_for_test(source.parent().unwrap().to_path_buf());
     let idx = app
         .items
         .iter()

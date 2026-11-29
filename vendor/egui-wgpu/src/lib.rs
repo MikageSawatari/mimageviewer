@@ -18,10 +18,25 @@
 
 pub use wgpu;
 
+#[cfg(test)]
+#[path = "../../../tests/support/gpu_test_group.rs"]
+mod test_gpu_group;
+
 mod adapter_candidates;
+mod display_color;
+#[cfg(feature = "capture")]
+pub use display_color::{
+    DisplayColorEvent, DisplayColorEventKind, display_color_transform,
+    install_display_color_observer, mark_display_color_failure, set_display_color_transform,
+    take_display_color_failure,
+};
+pub use display_color::{DisplayColorPass, DisplayColorTransform};
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 pub mod atlas_diag;
+pub mod frame_diag;
 mod mipmap;
+#[cfg(feature = "winit")]
+mod presented_pass;
 mod renderer;
 mod startup_diagnostics;
 mod texture_delivery;
@@ -29,6 +44,8 @@ mod texture_delivery;
 mod setup;
 
 pub use mipmap::{MipmapGenerator, mip_chain_texel_count, mip_level_count};
+#[cfg(feature = "winit")]
+pub use presented_pass::last_presented_pass;
 pub use renderer::*;
 pub use setup::{
     EguiDisplayHandle, NativeAdapterCandidatesMethod, NativeAdapterSelectorMethod, WgpuSetup,
@@ -301,6 +318,8 @@ impl RenderState {
                     |adapter: wgpu::Adapter| {
                         let descriptor = (*device_descriptor)(&adapter);
                         async move {
+                            #[cfg(test)]
+                            crate::test_gpu_group::assert_gpu_test_group();
                             profiling::scope!("request_device");
                             adapter.request_device(&descriptor).await
                         }

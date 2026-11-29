@@ -80,6 +80,36 @@ worker 側の `LoadModel` は idempotent だが、毎 tile 送ると JSON IPC �
 1 回増えるため、特に 1 tile/frame の低解像度動画で相対的な負荷が大きい。
 ```
 
+### §1.926 段 0: 計装と診断の隔離
+
+- `TrtWorkerPool` / endpoint / route の `infer` は出力 shape・`Vec<f32>` とともに
+  `TrtInferenceTimings` を返す。親の `model_load_ms` (route の準備、未ロード時の LoadModel 往復も含む)・
+  `shm_write_ms`・`ipc_roundtrip_ms` (Infer コマンドの送信から応答受信だけ)・`shm_read_ms` と、
+  応答にある worker の `WorkerInferBreakdown` を別に保持する。worker 内訳は IPC 往復に含まれるので、
+  全体時間へ二重加算しない。失敗でも `(error, timings)` を返し、DirectML へ落ちたタイルの失敗した往復を残す。
+  モデルのロードで失敗した場合も `model_load_ms` を返し、未実行の Infer 往復とは分けて保持する。
+  計装の指定が無い呼出しでは親の追加時計を読まない。従来の sampled breakdown ログは変更しない。
+- 親が `--data-dir` を明示した場合だけ、その解決済み絶対パスを worker に渡す。
+  通常版・portable 版とも未指定時の引数・保存先・portable の書込不可時の停止方針は維持する。
+  portable の明示 `--data-dir` による読取専用媒体からの起動も維持する。
+- 起動成功の応答に省略可能な `data_dir` を加え、worker が実際に使った保存先を親へ返す。
+  明示の `--data-dir` があるとき、または親子の保存先が不一致 (worker の未報告も含む) のときだけ、
+  親の起動ログに親子両方の保存先を記録する。通常利用では古い worker の省略も受け入れるが、
+  `diagnostic_data_dir()` は未報告をエラーにする。bench は起動待ちのあと、この値を隔離先と照合し、
+  合致を確かめてからモデルのロードと GPU 計測を始める。起動ハンドシェイクまでに ORT の初期化は行うが、
+  モデルはロードしない。推論のコマンド・テンソルの転送形式・エンジンは変えない。
+- CPU 回帰テストは `upscale_926_` filter で、引数の伝播・未指定時の維持・古い応答との互換・
+  計装有無の出力一致・失敗時の timing 保持を対象とする。実行結果は実施担当の記録を参照。
+
+### §1.926 段 1: request の受け取りバッファ
+
+段 1 以降の `infer(kind, input, output: &mut Vec<f32>, measure_timings)` は、出力 Vec を返す代わりに
+呼出し側のバッファへ共有メモリからコピーし、`(shape, timings)` を返す。容量があれば確保し直さず、
+長さも保持して再利用する。容量の検査・`shm_read_ms` の範囲・成功 / 失敗の lifecycle 通知は維持する。
+失敗時は従来どおり `(error, timings)` で、バッファの内容は推論結果として使わない。
+raw buffer の持ち主は各 request の推論スレッド、上限は 4 本。blender が変換・合成した後に待たずに返す。
+worker の IPC コマンド・応答・共有メモリの形式・エンジン・設定には変更がない。
+
 ### 共有メモリ管理
 
 各 (model, input_shape) で固定サイズの shm 領域を 2 個 (in/out) を pre-allocate。

@@ -55,6 +55,7 @@ pub(crate) fn followup_fixture(
             source_context: append.source_context,
             accepted_revision: append.accepted_revision,
             target_folder: append.files.folder.clone(),
+            skipped_containers: 0,
             observations: Default::default(),
         }),
         "undo" => Some(BookOpIntent::UndoAppend {
@@ -93,6 +94,7 @@ pub(crate) fn assert_followup_terminal(
             worker
                 .unwrap()
                 .send(Ok(BookOpResult::Append(crate::books::BookAppendSummary {
+                    ai_notes: Default::default(),
                     shelf: None,
                     book_name: "book".into(),
                     folder: append.files.folder.clone(),
@@ -144,7 +146,7 @@ fn section1373_zip_representative_pin_set_and_remove_admit_before_dirty_is_consu
                     .set(&zip, &source)
                     .unwrap();
                 let key = crate::path_key::normalize_keep_drive(&zip);
-                app.folder_pin_map.insert(key, source.clone());
+                app.folder_pin_map.insert(key, source.clone().into());
             }
             let generation = app.items_generation;
             app.toggle_folder_pin_for_idx(0);
@@ -374,7 +376,12 @@ fn section1373_explicit_view_and_resume_resets_gate_before_clearing_live_state()
             let id = uuid::Uuid::new_v4();
             let state = crate::settings::FavoriteViewState::from_settings(&app.settings);
             app.favorite_view_states.insert(id, state.clone());
-            let resume = (app.tmp.path().join("book.zip"), 2, None, None);
+            let resume = (
+                crate::book_resume_key::BookResumeKey::legacy(&app.tmp.path().join("book.zip")),
+                2,
+                None,
+                None,
+            );
             app.last_book_resume = Some(resume.clone());
             match action {
                 "favorite_remove" => {

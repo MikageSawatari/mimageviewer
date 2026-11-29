@@ -674,7 +674,9 @@ impl App {
                     pending.cancel_with_diagnostic("folder_zip_close");
                     op.success()
                 } else {
-                    match pending.rx.try_recv() {
+                    // This modal owns a PaneNavigation scan, not DirectNavigation's
+                    // policy-admission continuation. Consume its existing I/O outcome.
+                    match pending.rx.try_recv().map(|result| result.scan) {
                         Ok(Ok(scan)) => self.adopt_image_zip_parent_scan(&op, pending, scan),
                         Ok(Err(error)) => op.failed(format!("親一覧の読取: {error}")),
                         Err(mpsc::TryRecvError::Empty) => Phase::ParentScan(pending),
@@ -940,6 +942,8 @@ impl App {
         // A successful directory scan is the classification proof. Suffixes such as .epub
         // do not create a second classifier whose poll would be blocked by this modal.
         let now = std::time::Instant::now();
+        let sort_surface =
+            self.physical_duration_sort_surface(&path, None, Some(&adoption.navigation));
         let prepared = self.prepare_scanned_folder_listing_with_cache_keys(
             path.clone(),
             scan,
@@ -952,20 +956,23 @@ impl App {
             },
             StartupListIntent::ExplicitList,
             use_full_path_cache_keys_for_folder(&path),
+            sort_surface,
         );
         let token = match self.prepare_visible_install(&path, &prepared.items, None) {
             Ok(token) => token,
             Err(reason) => return op.failed(format!("親一覧の採用: {reason:?}")),
         };
         let (completed, receipt) = mpsc::channel();
+        let boundary_plan = self.physical_main_list_boundary_plan(&token);
         self.adopt_main_list_navigation_with_completion(
             adoption,
-            move |app| {
+            boundary_plan,
+            move |app, boundary| {
                 app.install_admitted_physical_surface(&path, &OpenRequestOwner::Navigation, None);
                 app.install_prepared_scanned_folder_listing(
                     prepared,
                     VisibleInstallAuthority::Ordinary,
-                    token,
+                    token.with_install_boundary(boundary),
                 )
             },
             Some(MainListAfterHydration::ImageFolderZip {
@@ -1317,8 +1324,8 @@ mod tests {
     fn caption_folder_zip_refresh_poll_clears_shared_display() {
         let mut app = setup_app_for_test();
         let index_data = app.tmp.path().join("caption-index");
-        let caption_epoch = app.caption_epoch_for_test(&index_data);
-        let before = caption_epoch.load(std::sync::atomic::Ordering::Acquire);
+        let derived_text_epoch = app.derived_text_epoch_for_test(&index_data);
+        let before = derived_text_epoch.load(std::sync::atomic::Ordering::Acquire);
         let source = app.tmp.path().join("photos");
         app.image_folder_zip_operation = Some(Box::new(Operation {
             owner: app.projected_viewer_context_id(),
@@ -1371,7 +1378,7 @@ mod tests {
         );
         assert_ne!(app.caption_display.epoch_for_test(), epoch);
         assert_eq!(
-            caption_epoch.load(std::sync::atomic::Ordering::Acquire),
+            derived_text_epoch.load(std::sync::atomic::Ordering::Acquire),
             before
         );
     }
@@ -1887,6 +1894,65 @@ mod tests {
             .unwrap();
         assert_eq!(copied.name, "私の本 (ZIP)");
         assert_ne!(copied.id, old_id);
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_image_folder_zip_actual_copy_preserves_preference() {
+        use crate::cover_auto_crop::{AutoCropIdentity, CoverAutoCropScope};
+        use crate::settings::{
+            FavoriteCoverAutoCropPreference as Preference, FavoriteEntry, ReadingDirection,
+        };
+
+        for preference in [Preference::On, Preference::Off] {
+            let mut app = setup_app_for_test();
+            let source = app.tmp.path().join("book");
+            let destination = source.with_extension("zip");
+            std::fs::create_dir(&source).unwrap();
+            std::fs::write(source.join("a.jpg"), b"image").unwrap();
+            let mut favorite = FavoriteEntry::new("私の本".into(), source.clone());
+            favorite.cover_auto_crop = preference;
+            let old_id = favorite.id;
+            app.settings.thumb_cover_auto_crop = preference == Preference::Off;
+            app.settings.thumb_cover_auto_crop_binding = ReadingDirection::Ltr;
+            app.settings.thumb_cover_auto_crop_folders = true;
+            app.settings.favorites.push(favorite);
+            crate::settings_db::with_db_result(|db| db.save_full(&app.settings)).unwrap();
+
+            let ctx = egui::Context::default();
+            finish_actual_worker(&mut app, &ctx, source.clone(), false);
+            app.poll_image_folder_zip(&ctx);
+            let copied = app
+                .settings
+                .favorites
+                .iter()
+                .find(|favorite| favorite.path == destination)
+                .unwrap();
+            assert_ne!(copied.id, old_id);
+            assert_eq!(copied.cover_auto_crop, preference);
+            let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+            let stored_copy = loaded
+                .favorites
+                .iter()
+                .find(|favorite| favorite.id == copied.id)
+                .unwrap();
+            assert_eq!(stored_copy.path, destination);
+            assert_eq!(stored_copy.cover_auto_crop, preference);
+            assert_eq!(
+                loaded.favorite_by_id(old_id).unwrap().cover_auto_crop,
+                preference
+            );
+            let expected = (preference == Preference::On).then_some(AutoCropIdentity {
+                binding: ReadingDirection::Ltr,
+                folders: true,
+            });
+            for scope in [
+                CoverAutoCropScope::from_settings(&app.settings),
+                CoverAutoCropScope::from_settings(&loaded),
+            ] {
+                assert_eq!(scope.identity_for(&source), expected);
+                assert_eq!(scope.identity_for(&destination), expected);
+            }
+        }
     }
 
     #[test]

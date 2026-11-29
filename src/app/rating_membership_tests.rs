@@ -2240,6 +2240,7 @@ fn rating_deferred_hydration_supersedes_auto_and_required_first_display_once() {
                 sidecar_restore::FirstDisplayAction::None
             },
             Some(MainListAfterHydration::RequiredFullscreen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 target: old_target,
                 history_trigger: HistoryTrigger::UserChosen,
             }),
@@ -2266,10 +2267,11 @@ fn rating_deferred_zip_hydration_consumes_the_older_bundled_enumeration_reopen()
         None,
     );
     app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: true,
         preserve_after_password_prompt: false,
     });
@@ -2304,6 +2306,7 @@ fn rating_deferred_live_close_redo_and_empty_do_not_revive_superseded_first_disp
                     sidecar_restore::FirstDisplayAction::None
                 },
                 Some(MainListAfterHydration::RequiredFullscreen {
+                    viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     target: old_target,
                     history_trigger: HistoryTrigger::UserChosen,
                 }),
@@ -2409,10 +2412,11 @@ fn rating_deferred_warm_pdf_verification_keeps_chosen_endpoint_after_close_or_re
             crate::pdf_loader::LeasedEpubPath::try_new(pdf.clone()).unwrap(),
         ));
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: false,
         });

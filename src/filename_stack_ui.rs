@@ -15,6 +15,32 @@
 //! 分割して収集し、grouping と集約/flat の materialize・ページ編集投影は worker で行う。
 //! 受理時に bundle identity、items generation、request sequence、write stamps を照合する。
 
+/// The owner which blocks grid item input. Physical scan waits also suppress legacy stack keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GridItemInputBlock {
+    DetachedViewerEditing,
+    BookStructuralOperation,
+    ImageFolderZip,
+    LocationNavigation,
+    DirectNavigationScan,
+    ViewOrderRefreshScan,
+    StackRefresh,
+}
+
+pub(crate) const DETACHED_VIEWER_EDITING_GRID_NOTICE: &str =
+    "別ウィンドウで編集中です。別ウィンドウで Esc を押して編集を終えると、一覧を使えます";
+
+impl GridItemInputBlock {
+    /// Refreshing the order keeps the current location's non-item controls usable.
+    /// Other owners retain their existing restrictions.
+    pub(crate) fn item_independent_controls_allowed(self) -> bool {
+        matches!(self, Self::ViewOrderRefreshScan)
+    }
+}
+
+pub(crate) const DIRECT_NAVIGATION_WAIT_GRACE: std::time::Duration =
+    std::time::Duration::from_millis(500);
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,8 +55,23 @@ use crate::settings::SortOrder;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StackSelectionTarget {
+    /// A media member, or a physical passthrough row (folder/archive/document).
     MemberPath(PathBuf),
     GroupKey(String),
+    /// An explicit deselection, distinct from no pending selection request.
+    Clear,
+}
+
+/// Why the caller is capturing the provisional cursor, independently of its value.
+pub(crate) enum StackSelectionIntent {
+    Current,
+    ExplicitClear,
+}
+
+/// Selection resolved against the exact aggregate candidate being installed.
+pub(crate) enum StackSelection {
+    Select(usize),
+    Clear,
 }
 
 /// ユーザー定義スクリプトによるグループ分けを **ワーカーで** 実行する際の保留状態
@@ -374,12 +415,14 @@ pub(crate) fn extract_stack_parts(
                 path: path.clone(),
                 mtime,
                 size: sort_meta.file_size,
+                sort_meta,
                 is_video: false,
             }),
             GridItem::Video(path) => media.push(StackMember {
                 path: path.clone(),
                 mtime,
                 size: sort_meta.file_size,
+                sort_meta,
                 is_video: true,
             }),
             // 想定外種別は素通し (build_stack_aggregated と同じ防御)。
@@ -1392,6 +1435,9 @@ impl crate::app::App {
             rule,
             error,
         } = ready;
+        // Finishing an outgoing draft advances page-edit stamps. Do this before
+        // validating the candidate, so a pre-save projection is prepared again.
+        self.end_page_edit_tools_for_viewer_item_change("stack_grouping");
         let valid = read
             .result
             .as_ref()
@@ -1478,10 +1524,20 @@ impl crate::app::App {
             .stack_selection_target
             .take()
             .and_then(|target| match target {
-                StackSelectionTarget::MemberPath(path) => {
-                    view.aggregated_index_for_member_path(&path)
-                }
-                StackSelectionTarget::GroupKey(key) => view.aggregated_index_for_group_key(&key),
+                StackSelectionTarget::MemberPath(path) => view
+                    .aggregated_index_for_member_path(&path)
+                    .or_else(|| {
+                        prepared.items.iter().position(|item| {
+                            item.drag_source_path().is_some_and(|candidate| {
+                                crate::folder_tree::path_eq(candidate, &path)
+                            })
+                        })
+                    })
+                    .map(StackSelection::Select),
+                StackSelectionTarget::GroupKey(key) => view
+                    .aggregated_index_for_group_key(&key)
+                    .map(StackSelection::Select),
+                StackSelectionTarget::Clear => Some(StackSelection::Clear),
             });
         self.start_loading_stack_items(
             folder,
@@ -1958,6 +2014,28 @@ impl crate::app::App {
         self.stack_view.is_some() && !self.stack_showing_flat
     }
 
+    /// An explicit cursor or load hint on provisional rows supersedes entry positioning.
+    /// Keep identity, never a raw index: grouping can remove rows before this item.
+    pub(crate) fn remember_pending_stack_selection(&mut self, intent: StackSelectionIntent) {
+        if !self.stack_mode_requested
+            || self.stack_view.is_some()
+            || self.stack_script_pending.is_none()
+        {
+            return;
+        }
+        self.stack_selection_target = match intent {
+            StackSelectionIntent::ExplicitClear => Some(StackSelectionTarget::Clear),
+            // Empty visibility or a hidden load hint can leave no cursor without a
+            // deselection request. Only the caller's explicit intent can create Clear.
+            StackSelectionIntent::Current => self.selected.and_then(|index| {
+                self.items
+                    .get(index)
+                    .and_then(GridItem::drag_source_path)
+                    .map(|path| StackSelectionTarget::MemberPath(path.to_path_buf()))
+            }),
+        };
+    }
+
     /// 現在カーソル位置 (selected) のセルの代表画像/動画パス。スタックトグルで被写体を保つため。
     /// 通常セル (Image/Video) はそのパス、スタックセルは代表画像、コンテナは `None`。
     fn current_selected_representative_path(&self) -> Option<std::path::PathBuf> {
@@ -1983,6 +2061,14 @@ impl crate::app::App {
         if self.current_folder.is_none() {
             return;
         }
+        self.prepare_stack_mode_for_reload(!self.stack_mode_requested);
+        self.reload_current_folder_preserving_override();
+        self.show_stack_toggle_feedback();
+    }
+
+    /// Shared by the stack toggle and manual-order entry. The caller owns the
+    /// reload, so a sort transition does not start a second listing replacement.
+    pub(crate) fn prepare_stack_mode_for_reload(&mut self, requested: bool) {
         // トグル前のカーソル画像 (代表パス) を捕まえ、トグル後も同じ被写体に留まるようにする。
         let target = self.current_selected_representative_path();
         // 通常フォルダでの選択は名前ベースの select_after_load で復元する (ON 時の計算中の
@@ -1993,15 +2079,17 @@ impl crate::app::App {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
         {
-            self.select_after_load = Some(name.to_string());
+            self.select_after_load = Some(name.to_string().into());
         }
-        self.stack_mode_requested = !self.stack_mode_requested;
+        self.stack_mode_requested = requested;
         self.stack_selection_target = if self.stack_mode_requested {
             target.map(StackSelectionTarget::MemberPath)
         } else {
             None
         };
-        self.reload_current_folder_preserving_override();
+    }
+
+    fn show_stack_toggle_feedback(&mut self) {
         // スクリプトをワーカーで計算中 (async) のときは、ここではトーストしない。完了時に
         // poll_stack_script が採用ルール / 失敗 / 非該当のトーストを出す。
         if self.stack_mode_requested && self.stack_script_pending.is_none() {
@@ -2116,11 +2204,24 @@ impl crate::app::App {
         agg_idx: usize,
         from_double_click: bool,
     ) -> bool {
+        self.stack_try_open_from_grid_with_admission(ctx, agg_idx, from_double_click)
+            .handled
+    }
+
+    pub(crate) fn stack_try_open_from_grid_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        agg_idx: usize,
+        from_double_click: bool,
+    ) -> crate::app::ActionRouteResult {
         if !self.grid_item_input_allowed() {
-            return true;
+            return crate::app::ActionRouteResult::new(true, crate::app::ActionAdmission::Rejected);
         }
         if !self.stack_mode_aggregated() {
-            return false;
+            return crate::app::ActionRouteResult::new(
+                false,
+                crate::app::ActionAdmission::Rejected,
+            );
         }
         let flat_idx = self
             .stack_view
@@ -2128,7 +2229,10 @@ impl crate::app::App {
             .and_then(|sv| sv.flat_index_for_aggregated(agg_idx));
         let Some(flat_idx) = flat_idx else {
             // passthrough コンテナ → フルスクリーンでなく通常ナビへ。
-            return false;
+            return crate::app::ActionRouteResult::new(
+                false,
+                crate::app::ActionAdmission::Rejected,
+            );
         };
         #[cfg(not(windows))]
         let _ = ctx;
@@ -2136,8 +2240,10 @@ impl crate::app::App {
         // 判定する。別 media/still のときだけ現 active context を先に park する。
         // (review-v2.3.0 追補4: stack flat grid open)
         #[cfg(windows)]
-        if !self.prepare_detached_context_for_grid_open(ctx, agg_idx) {
-            return true;
+        if let std::ops::ControlFlow::Break(admission) =
+            self.prepare_detached_context_for_grid_open_with_admission(ctx, agg_idx)
+        {
+            return crate::app::ActionRouteResult::new(true, admission);
         }
         // 開幕ガード (通常の grid open 経路と同じ):
         // - Enter で開いた同フレームに fullscreen 側が同じ Enter を拾って即 close するのを防ぐ
@@ -2147,11 +2253,14 @@ impl crate::app::App {
         // - ダブルクリックで動画を開いたとき、2 打目クリックが fullscreen の動画 play/pause を
         //   トグルしないよう抑制する (静止画は open_fullscreen の focus-regain グレースで足りる)。
         if from_double_click && matches!(self.items.get(agg_idx), Some(GridItem::Video(_))) {
-            self.fs_primary_suppression.arm_pointer_stream();
+            let _ = self.arm_fs_primary_suppression(
+                ctx,
+                crate::ui_fullscreen::FullscreenPrimarySuppressionReason::Other,
+            );
         }
         self.capture_main_list_restore_cursor();
         self.stack_enter_flat_fullscreen(ctx, flat_idx);
-        true
+        crate::app::ActionRouteResult::new(true, crate::app::ActionAdmission::Accepted)
     }
 
     /// フラット読書ビュー (全画像を展開した並び) へ `self.items` を差し替え、`flat_idx` を
@@ -2253,7 +2362,7 @@ impl crate::app::App {
         }
     }
 
-    pub(crate) fn location_navigation_pending(&self) -> bool {
+    fn other_location_navigation_pending(&self) -> bool {
         self.rating_view_pending
             .as_ref()
             .is_some_and(|pending| pending.navigation.is_some())
@@ -2263,18 +2372,126 @@ impl crate::app::App {
                 .is_some()
     }
 
-    /// The mounted bundle and staged location owner determine whether grid items accept input.
-    /// All grid input owners (key, pointer, touch, ring, gamepad, and menu) use this gate.
-    pub(crate) fn grid_item_input_allowed(&self) -> bool {
-        self.book_structural_op.is_none()
-            && self.image_folder_zip_operation.is_none()
-            && !self.location_navigation_pending()
-            && !matches!(self.stack_return_state.as_ref(),
-            Some(StackReturnState::Refreshing { view })
-                if self.stack_view.as_ref().is_some_and(|current| Arc::ptr_eq(current, view)))
+    pub(crate) fn location_navigation_pending(&self) -> bool {
+        self.other_location_navigation_pending()
+            || self.direct_navigation_scan_pending()
+            || self.drive_jump_pending()
+            || self.main_startup_scan_elapsed().is_some()
     }
 
-    /// 集約/フラット間の in-memory ビュー切替の共通後始末。`select` を選択し scroll する。
+    /// Grace is visual only: item input is blocked immediately. Existing history/rating
+    /// waits keep their immediate indicator, even if a physical scan is also pending.
+    #[cfg(test)]
+    pub(crate) fn direct_navigation_wait_overlay_delay(&self) -> Option<std::time::Duration> {
+        self.direct_navigation_wait_overlay_delay_at(std::time::Instant::now())
+    }
+
+    pub(crate) fn direct_navigation_wait_overlay_delay_at(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        if self.other_location_navigation_pending() {
+            return None;
+        }
+        let elapsed = self
+            .direct_navigation_scan_elapsed_at(now)
+            .or_else(|| self.drive_jump_elapsed())
+            .or_else(|| self.main_startup_scan_elapsed_at(now))
+            .or_else(|| self.view_order_refresh_scan_elapsed_at(now))?;
+        (elapsed < DIRECT_NAVIGATION_WAIT_GRACE).then(|| DIRECT_NAVIGATION_WAIT_GRACE - elapsed)
+    }
+
+    pub(crate) fn grid_item_input_block(&self) -> Option<GridItemInputBlock> {
+        if self.direct_navigation_scan_pending()
+            || self.drive_jump_pending()
+            || self.main_startup_scan_elapsed().is_some()
+        {
+            Some(GridItemInputBlock::DirectNavigationScan)
+        } else if self.view_order_refresh_scan_pending() {
+            Some(GridItemInputBlock::ViewOrderRefreshScan)
+        } else if self.book_structural_op.is_some() {
+            Some(GridItemInputBlock::BookStructuralOperation)
+        } else if self.image_folder_zip_operation.is_some() {
+            Some(GridItemInputBlock::ImageFolderZip)
+        } else if self.location_navigation_pending() {
+            Some(GridItemInputBlock::LocationNavigation)
+        } else if matches!(self.stack_return_state.as_ref(), Some(StackReturnState::Refreshing { view })
+            if self.stack_view.as_ref().is_some_and(|current| Arc::ptr_eq(current, view)))
+        {
+            Some(GridItemInputBlock::StackRefresh)
+        } else if self.detached_viewer_editing_blocks_grid_input() {
+            // The open boundary exempts only this reason. Existing ownership
+            // barriers must keep precedence when editing overlaps their wait.
+            Some(GridItemInputBlock::DetachedViewerEditing)
+        } else {
+            None
+        }
+    }
+
+    /// All item input (key, pointer, touch, ring, gamepad and menu) shares this gate.
+    pub(crate) fn grid_item_input_allowed(&self) -> bool {
+        self.grid_item_input_block().is_none()
+    }
+
+    /// The App-wide draft belongs to the foreground context, never a temporarily mounted sibling.
+    pub(crate) fn detached_viewer_editing_blocks_grid_input(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.page_edit_tools_owned_by_projected_context()
+                && self.current_viewer_session_is_detached_or_switching()
+                && !self.detached_viewer_independent_active
+                && self.is_overlay_edit_mode_active()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Called only when an input was rejected. Merely querying the gate must stay silent.
+    pub(crate) fn notify_detached_viewer_editing_grid_input_blocked(
+        &mut self,
+        ctx: &eframe::egui::Context,
+    ) {
+        let frame = ctx.cumulative_frame_nr();
+        let already_notified = ctx.data_mut(|data| {
+            let id = eframe::egui::Id::unique("detached_viewer_editing_grid_notice_frame");
+            let already = data.get_temp::<u64>(id) == Some(frame);
+            data.insert_temp(id, frame);
+            already
+        });
+        if already_notified {
+            return;
+        }
+        self.show_feedback_toast_on(
+            DETACHED_VIEWER_EDITING_GRID_NOTICE.to_owned(),
+            crate::app::ActionSurface::MainWindow,
+        );
+    }
+
+    pub(crate) fn notify_detached_viewer_editing_grid_key_input(
+        &mut self,
+        ctx: &eframe::egui::Context,
+    ) {
+        if !self.shortcuts_blocked_by_text_input(ctx)
+            && !self.ime_input_active(ctx)
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        eframe::egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            })
+        {
+            self.notify_detached_viewer_editing_grid_input_blocked(ctx);
+        }
+    }
+
     fn swap_stack_view_items(
         &mut self,
         prepared: StackPreparedItems,
@@ -2400,7 +2617,7 @@ mod tests {
             image::RgbImage::new(1, 1)
                 .save(folder.join("b_1.jpg"))
                 .unwrap();
-            app.load_folder(folder.clone());
+            app.load_folder_and_finish_for_test(folder.clone());
             app.finish_page_identity_preparation_for_test();
             app.stack_mode_requested = true;
             app.spawn_stack_script_worker(
@@ -2477,10 +2694,10 @@ mod tests {
         StackGroupReady,
         std::sync::mpsc::Sender<Result<Option<StackGroupReady>, String>>,
     ) {
-        app.load_folder_with_scan(folder.clone(), None);
+        app.load_folder_and_finish_for_test(folder.clone());
         finish_list_hydration_for_test(app, ctx);
         app.stack_mode_requested = true;
-        app.load_folder_with_scan(folder, None);
+        app.load_folder_and_finish_for_test(folder);
         finish_list_hydration_for_test(app, ctx);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !matches!(
@@ -2508,6 +2725,78 @@ mod tests {
         pending.rx = rx;
         app.stack_script_pending = Some(StackPreparePending::Grouping(pending));
         (ready, deliver)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_edit_920_stack_grouping_saves_old_key_before_stamp_check_and_same_index_replacement() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("page-edit-stack-group");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["111_p0.png", "111_p1.png", "222_p0.png", "222_p1.png"] {
+            image::RgbImage::new(2, 2).save(folder.join(name)).unwrap();
+        }
+        app.settings.stack_separator = '_';
+        app.settings.stack_script_enabled = false;
+        let (ready, deliver) = hold_stack_grouping_completion(&mut app, &ctx, folder);
+        let old_item = app.items[0].clone();
+        let old_key = app.page_path_key(0).unwrap();
+        assert_ne!(
+            ready.read.order.items[0], old_item,
+            "the producer replaces the same index"
+        );
+        assert!(
+            ready
+                .read
+                .result
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .stamps_current()
+        );
+        app.fullscreen_idx = Some(0);
+        app.selected = Some(0);
+        app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = false;
+        app.conceal_mode = true;
+        app.conceal_mask_size = [2, 2];
+        app.conceal_mask = Some(vec![true, false, true, false]);
+        app.conceal_shapes.clear();
+        deliver.send(Ok(Some(ready))).unwrap();
+        app.poll_stack_script(&ctx);
+        assert!(!app.conceal_mode);
+        assert_eq!(
+            app.items[0], old_item,
+            "stale pre-save edits must not be installed"
+        );
+        assert!(matches!(
+            app.stack_script_pending,
+            Some(StackPreparePending::Retry(_))
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.stack_script_pending.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "saved stack projection did not settle"
+            );
+            app.poll_stack_script(&ctx);
+            std::thread::yield_now();
+        }
+        assert!(app.stack_view.is_some());
+        assert_ne!(app.items[0], old_item);
+        let (mask, _, dimensions) = app
+            .conceal_db
+            .as_ref()
+            .unwrap()
+            .get_full_checked(&old_key)
+            .unwrap()
+            .expect("old item owns the saved draft");
+        assert_eq!(dimensions, [2, 2]);
+        assert_eq!(mask, vec![true, false, true, false]);
+        assert!(!app.conceal_mode);
     }
 
     #[test]
@@ -2611,10 +2900,11 @@ mod tests {
             let cancel = Arc::clone(&handle.cancel);
             app.pdf_enumerate_pending.as_mut().expect("cold PDF open").2 = handle;
             app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -2760,7 +3050,7 @@ mod tests {
         app.settings.default_spread_mode = crate::settings::SpreadMode::RtlCover;
         app.settings.default_reading_flow = crate::settings::ReadingFlow::Vertical;
         app.settings.default_reading_direction = crate::settings::ReadingDirection::Rtl;
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         app.settle_open_path_classification_for_test();
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.reading_flow, crate::settings::ReadingFlow::Vertical);
@@ -2880,6 +3170,8 @@ mod tests {
         app.stack_reconcile_after_fullscreen_close(&ctx);
         app.exit_subfolder_expansion_view();
         app.settle_open_path_classification_for_test();
+        // §1.853 D3: the original Book returns only when its directory scan is adopted.
+        app.finish_direct_navigation_scan_for_test();
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
         assert!(app.extracted_result_surface().is_none());
@@ -3002,10 +3294,10 @@ mod tests {
                     .unwrap();
             }
             app.settings.sort_order = initial;
-            app.load_folder_with_scan(folder.clone(), None);
+            app.load_folder_and_finish_for_test(folder.clone());
             finish_list_hydration_for_test(&mut app, &ctx);
             app.stack_mode_requested = true;
-            app.load_folder_with_scan(folder, None);
+            app.load_folder_and_finish_for_test(folder);
             finish_list_hydration_for_test(&mut app, &ctx);
             let Some(StackPreparePending::Extracting(pending)) = app.stack_script_pending.as_ref()
             else {
@@ -3075,7 +3367,7 @@ mod tests {
                 .set_user_rating(&crate::adjustment_db::normalize_path(&path), stars, None)
                 .unwrap();
         }
-        app.load_folder_with_scan(folder.clone(), None);
+        app.load_folder_and_finish_for_test(folder.clone());
         finish_list_hydration_for_test(&mut app, &ctx);
         app.stack_mode_requested = true;
         let spec = crate::rating_sort::RatingSortSpec {
@@ -3083,7 +3375,7 @@ mod tests {
             unrated_position: crate::rating_sort::RatingSortUnratedPosition::BelowAll,
         };
         crate::rating_sort::with_test_rating_order(spec, || {
-            app.load_folder_with_scan(folder.clone(), None)
+            app.load_folder_and_finish_for_test(folder.clone())
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while (app.stack_view.is_none() || app.sidecar_restore_active())
@@ -3175,7 +3467,7 @@ mod tests {
         );
 
         crate::rating_sort::with_test_rating_order(spec, || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while (app.stack_view.is_none() || app.sidecar_restore_active())
@@ -3210,7 +3502,7 @@ mod tests {
         for name in ["a_1.jpg", "a_2.jpg", "b_1.jpg", "b_2.jpg"] {
             std::fs::write(folder.join(name), b"image").unwrap();
         }
-        app.load_folder_with_scan(folder.clone(), None);
+        app.load_folder_and_finish_for_test(folder.clone());
         finish_list_hydration_for_test(&mut app, &ctx);
         let db_path = app.tmp.path().join("stack-failed-rating.db");
         app.rating_db = Some(crate::rating_db::RatingDb::open_at(&db_path).unwrap());
@@ -3224,7 +3516,7 @@ mod tests {
             unrated_position: crate::rating_sort::RatingSortUnratedPosition::BelowAll,
         };
         crate::rating_sort::with_test_rating_order(spec, || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while (app.stack_view.is_none() || app.sidecar_restore_active())
@@ -3266,7 +3558,7 @@ mod tests {
             std::fs::write(folder.join(name), b"image").unwrap();
         }
         app.settings.sort_order = SortOrder::FileNameDesc;
-        app.load_folder_with_scan(folder.clone(), None);
+        app.load_folder_and_finish_for_test(folder.clone());
         finish_list_hydration_for_test(&mut app, &ctx);
         let db_path = app.tmp.path().join("rating-stack-name-fallback.db");
         app.rating_db = Some(crate::rating_db::RatingDb::open_at(&db_path).unwrap());
@@ -3280,7 +3572,7 @@ mod tests {
             unrated_position: crate::rating_sort::RatingSortUnratedPosition::BelowAll,
         };
         crate::rating_sort::with_test_rating_order(spec, || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         finish_list_hydration_for_test(&mut app, &ctx);
         let names = |items: &[GridItem]| {
@@ -3355,6 +3647,7 @@ mod tests {
                 path: path.clone(),
                 mtime: 0,
                 size: Some(1),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                 is_video: false,
             })
             .collect();
@@ -3738,6 +4031,7 @@ mod tests {
                         path: path.clone(),
                         mtime: 0,
                         size: Some(1),
+                        sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                         is_video: false,
                     })
                     .collect(),
@@ -4178,6 +4472,7 @@ mod tests {
             path: PathBuf::from(path),
             mtime: 0,
             size: Some(0),
+            sort_meta: crate::settings::ListingSortMetadata::new(0, Some(0)),
             is_video: false,
         }
     }
@@ -4189,6 +4484,54 @@ mod tests {
         let image_metas = vec![Some((1, 1))];
         let listing_sort_metas = Vec::new();
         let _ = extract_stack_parts(&items, &image_metas, &listing_sort_metas);
+    }
+
+    #[test]
+    fn extract_stack_parts_preserves_video_and_audio_duration_snapshots() {
+        use crate::settings::ListingDuration;
+        let items = vec![
+            GridItem::Video(PathBuf::from(r"C:\root\movie.mp4")),
+            GridItem::Audio(PathBuf::from(r"C:\root\song.mp3")),
+        ];
+        let mut video_meta = ListingSortMetadata::new(7, Some(10));
+        video_meta.duration = ListingDuration::Known(1234);
+        let mut audio_meta = ListingSortMetadata::new(8, Some(11));
+        audio_meta.duration = ListingDuration::Unavailable;
+        let (passthrough, _, passthrough_metas, media) = extract_stack_parts(
+            &items,
+            &[Some((7, 10)), Some((8, 11))],
+            &[video_meta, audio_meta],
+        );
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].sort_meta, video_meta);
+        assert!(media[0].is_video);
+        assert!(matches!(passthrough[0], GridItem::Audio(_)));
+        assert_eq!(passthrough_metas, [audio_meta]);
+    }
+
+    #[test]
+    fn page_sort_883_extract_stack_parts_preserves_book_page_counts_and_folder_size() {
+        use crate::settings::ListingPageCount;
+        let items = vec![
+            GridItem::Folder(PathBuf::from(r"C:\root\photos")),
+            GridItem::ZipFile(PathBuf::from(r"C:\root\book.zip")),
+            GridItem::Image(PathBuf::from(r"C:\root\post_1.jpg")),
+        ];
+        let mut folder = ListingSortMetadata::new(7, None);
+        folder.page_count = ListingPageCount::Known(12);
+        let mut book = ListingSortMetadata::new(8, Some(30));
+        book.page_count = ListingPageCount::Known(24);
+        let image = ListingSortMetadata::new(9, Some(40));
+        let (passthrough, metas, sort_metas, media) = extract_stack_parts(
+            &items,
+            &[Some((7, 0)), Some((8, 30)), Some((9, 40))],
+            &[folder, book, image],
+        );
+        assert_eq!(passthrough.len(), 2);
+        assert_eq!(metas, [Some((7, 0)), Some((8, 30))]);
+        assert_eq!(sort_metas, [folder, book]);
+        assert_eq!(media[0].sort_meta, image);
+        assert_eq!(media[0].sort_meta.page_count, ListingPageCount::Missing);
     }
 
     #[test]

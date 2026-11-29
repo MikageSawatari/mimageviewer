@@ -7,6 +7,19 @@
 
 ## 実装サマリ (v2.0.0 で実装された最終形)
 
+- **フォルダ手動順との排他（§1.911）**: スタック ON の間は物理フォルダの手動順を適用しない。
+  記録・active・inventory は同じ物理一覧の owner に保持し、初回グループ化の install でも退役させない。
+  手動順を選ぶと既存の stack toggle 準備処理で OFF にし、共通 sort refresh で再表示する。
+  スタックの ON/OFF だけでは手動記録を DB へ書かない。サムネイルの並べ替えドラッグも抑制し、
+  スタック中のドラッグは既存の native drag の受付と制限に従う。対象判定は
+  [フォルダ手動順の設計](folder-manual-order-plan.md) §5〜§7 と共有する。
+
+- **長さ順 (§1.762)**: 物理フォルダの `StackMember` は materialize 済みの完全な
+  `ListingSortMetadata` を保持し、group 比較・集約・flat の各経路へ渡す。mtime / size だけから
+  組み立て直して長さを落とさない。単独の動画・音声は長さ順に並び、集約スタックセル自身と
+  画像は `ListingDuration::Missing`。代表を長さ順で選び直さず、不明は両方向で末尾、同値は名前昇順。
+  非対応のサブ展開などでは共通 capabilities の判定に従い長さ順を使わない。
+
 - **モジュール**: 純ロジック [src/filename_stack.rs](../src/filename_stack.rs) (lib+bin、`StackMember` /
   `StackGroup` / `StackView` + `prefix_of` / `group_media` / `materialize_aggregated` /
   `materialize_flat` / flat-index 写像 / `stack_jump_target`)、App グルー
@@ -27,6 +40,25 @@
   返されたキーに親フォルダスコープを付ける。これにより同名 prefix / 先頭連番が別フォルダ間で
   誤結合しない。OFF 時は保持済み `SubfolderExpansionSnapshot` を再インストールして元の
   フラットなサブ展開一覧へ戻す。
+- **集約待ちのカーソル**: 通常フォルダへの入場意図は `InternalHydration` で最終の集約一覧まで
+  引き継ぐ。再訪時の復元を OFF にした入場は、集約・絞り込み後の可視先頭を選ぶ。
+  待っている間の明示カーソル操作、読み込みの選択ヒント（起動・親戻り・操作結果等）、
+  全画面から同一覧への着地は、既存の `stack_selection_target` に実パスで保持して優先する。
+  集約後の番号は採用する候補から解決し、最終の可視性も再確認する。別の明示入場を採用したら
+  前の要求の選択は退役する。
+  §1.804: 通常フォルダへ入った仮の一覧から集約結果への置き換えは、同じ読み込みの続きとして
+  扱い、`folder_history` と session 位置の離脱記録を行わない。ON は入場前の記録を集約後へ適用し、
+  記録も他の復元対象も無ければ集約・絞り込み後の可視先頭を選ぶ。待機中の明示の選択解除も
+  `StackSelectionTarget::Clear` で「指定なし」と区別し、集約後に引き継ぐ。`Clear` は cursor owner が
+  `Explicit(_)` と `target=None` を受理した場合だけ、呼び出し側の意図から作る。`ExplicitKeep`・
+  読み込みヒント・全画面からの戻り等では、可視0件などで選択が無ければ「指定なし」にする。
+  Explorer の余白クリックは、既に選択が無い場合も handler で明示の解除として分類する。
+  ON の入場では install 前の仮一覧のスクロール位置を既存の hydration 継続へ載せ、
+  履歴復元後に適用する（選択の reveal は維持）。
+  仮一覧の自動選択番号は記録せず、手動スクロールを含む現在の表示位置は出荷済みの動きどおり保つ。
+  OFF の可視先頭・スクロールの扱いは変更しない。更新は仮の一覧の位置記録を集約後にも使うため、
+  この変更は入場意図に限定し、切替・`InternalInstall`・サブ展開の記録は維持する。
+  前回スタックなしで離れた記録が集約後の別項目に当たる場合は、番号で記録する既存の性質として残す。
 - **v4.1.0 A2 の切替**: 10 万件級の入力は UI で 2,048 件ずつ複製し、スクリプト・既定への
   fallback・grouping・集約/flat の materialize・ページ編集の exact-key snapshot と投影を worker で
   行う。UI は context / items generation / subfolder snapshot / request sequence とページ編集・★・タグ

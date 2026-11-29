@@ -77,6 +77,7 @@
       font-size: 0.95rem; color: #444; position: relative; }
     .pink-list li::before { content: "\2666"; position: absolute; left: 0; color: #ff60c0; font-size: 0.65rem; top: 0.7rem; }
     .pink-list li:last-child { border-bottom: none; }
+    .browser-integration-list code { overflow-wrap: anywhere; }
 
     .info-box { background: #fff; border: 1px solid #ffe0ec; border-left: 4px solid #ff60c0;
       border-radius: 8px; padding: 0.85rem 1.1rem; font-size: 0.9rem; color: #666; margin-top: 0.75rem; }
@@ -119,7 +120,7 @@
       本アプリは利用者の PC 上で動作するデスクトップアプリケーションです。
       <strong>開発者が利用者の個人情報を収集・送信・販売することはありません。</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年11月3日</p>
+    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年11月27日</p>
   </section>
 
   <section>
@@ -129,16 +130,38 @@
       アカウント登録やログインも不要です。<strong>開発者が利用者の情報や利用状況を受け取ることはありません</strong>。
       ファイルの場所や閲覧位置など利用に必要な情報は利用者の PC に保存されます。リモート閲覧の機能では、利用者の端末と PC の間でやり取りします。
       AI アプリとの連携では、AI アプリが情報を受け取り、その提供元へ送ります（「ネットワーク通信」を参照）。
+      ブラウザ拡張機能では、拡張機能が取得した画像と URL を、PC の中で mImageViewer に渡します。
     </p>
   </section>
 
   <section>
     <h2>端末内に保存されるデータ</h2>
+    <h3 id="image-combine-data">画像の結合の構成</h3>
+    <p>画像を結合して書き出すと、元の画像の絶対パス（ZIP・PDF は本体の場所と画像名・ページ番号）、並び、ラベルの文字、配置や出力の設定を、mImageViewer のデータフォルダの <code>combine.db</code> だけに保存します。「結合をやり直す」で読み直すための記録です。結合した画像そのものやフォルダの <code>mimageviewer.dat</code> にはこの構成を書かず、元の画像の EXIF・AI プロンプトなども出力へ転記しません。見た目として描いたラベルは出力画像に残ります。</p>
+    <p>mImageViewer 内で結合した画像を改名・移動すると記録を引き継ぎ、削除すると構成の記録も削除します。構成は設定の持ち運び・メタ情報の移行には含みません。元の画像を改名・移動しても構成内のパスは変えません。<a href="manual/image-combine.html#reopen">結合のやり直しの使い方</a>もご覧ください。</p>
+    <h3 id="browser-integration-data">ブラウザ連携の登録と保存先</h3>
+    <p>環境設定の「起動と連携 → ブラウザ連携」で「ブラウザ連携を使う」をオンにすると、
+      Chrome と Edge が同じ PC の mIV を見つけるために、現在の Windows アカウントへ次の登録を作ります。
+      登録を変更できるのは、既定のデータフォルダを使う通常版だけです。ポータブル版や別のデータフォルダを指定した起動では変更しません。</p>
+    <ul class="pink-list browser-integration-list">
+      <li><code>HKCU\Software\Google\Chrome\NativeMessagingHosts\to.mikage.mimageviewer</code></li>
+      <li><code>HKCU\Software\Microsoft\Edge\NativeMessagingHosts\to.mikage.mimageviewer</code></li>
+      <li><code>%APPDATA%\mimageviewer\browser-host</code>：画像を受け渡す中継プログラム、mIV の起動用ファイルと画像の保存先の絶対パスを記録した設定、ブラウザが中継プログラムを見つけるための案内ファイル（manifest）</li>
+    </ul>
+    <p>受け取った画像は、既定では <code>ピクチャ\mimageviewer\browser</code> の月ごとのフォルダへ保存します。保存先は環境設定で変更できます。
+      画像には出どころの記録（Windows の Mark of the Web）としてページの URL と最後の画像の URL を書き込み、ユーザー名・パスワードとフラグメントは除きます。
+      保存後に記録や mIV への受け渡しが失敗しても、保存した画像は残ります。ネットワーク共有や同期フォルダを保存先に選んだ場合は、その保存先や同期ソフトの動作に従います。</p>
+    <p>「連携を解除」では、上のキーのうち mIV 自身の案内ファイルを指すものと、案内ファイル・中継プログラム・その設定を削除します。
+      使用中で削除できない中継プログラムと設定は残す場合があります。保存した画像とブラウザ拡張は削除しません。
+      インストーラ版のアンインストールでも、実行した Windows アカウントの登録と <code>browser-host</code> を削除します。
+      別の管理者アカウントで実行すると、使っていたアカウントの登録は残るため、<strong>アンインストールの前に mIV の環境設定で連携を解除してください</strong>。
+      保存先を <code>%APPDATA%\mimageviewer</code> の中に変更し、アンインストール時に設定とキャッシュの削除を選んだ場合は、その中の画像も削除対象になります。
+      <a href="manual/browser-integration.html">登録・解除と拡張機能の入れ方</a>もご覧ください。</p>
     <p>音楽ビデオエディタは、利用者が選んだ保存先にプロジェクト（<code>.mivmv.json</code>）、MP4、LRC、連番 PNG を保存します。
       プロジェクトには編集内容と音声・画像の保存場所を記録し、素材そのものは埋め込みません。
       ネットワーク共有や同期フォルダを保存先に選ぶ場合は、その保存先や同期ソフトの動作に従います。</p>
     <p>Everything ファイル名検索は、利用者が送信した検索語を同じ PC で起動中の Everything へローカル IPC で渡し、
-      結果のファイルの場所を受け取ります。mImageViewer はこの検索語と結果一覧を履歴や診断ログへ保存せず、
+      結果のファイルの場所を受け取ります。mImageViewer は結果一覧を保存しません。検索語は入力履歴の保存がオンなら PC 内の入力履歴に保存し、診断ログには保存しません。
       Everything 自身の検索履歴設定も変更しません。結果から開いたファイルの閲覧履歴、付けたタグや★、
       サムネイルキャッシュなどは通常どおり PC 内に保存します。検索のために外部へ検索語や結果を送信することはなく、
       リモート閲覧へ検索語や結果一覧を共有する機能もありません。詳しくは <a href="manual/search.html#ctrl-r">検索機能</a>をご覧ください。</p>
@@ -149,17 +172,29 @@
     <p>本アプリは、動作に必要な次のデータを利用者の PC に保存します。リモート閲覧を有効にした場合、再生位置などは利用者の端末から PC へ送られます。開発者のサーバーへ送信されることはありません。外出先との暗号化された通信は Tailscale の中継サーバーを経由することがあります。</p>
     <ul class="pink-list">
       <li>アプリの設定・表示状態、動画・音声の再生位置とファイルごとに選んだ音声トラック</li>
-      <li>AI 連携の許可の範囲、縮小画像・撮影位置・AI 説明文を AI に見せるかの設定</li>
+      <li>一括エクスポートの前回の設定と名前付きプリセット（保存先とロゴ画像の場所、透かしの文字を含みます）。環境設定の書き出し・読み込みには含まれません</li>
+      <li>検索欄の入力履歴（既定で保存がオン）。コンテナ検索・現在地の絞り込み・アイテム検索・Everything 検索の種類ごとに、最近の検索語を 20 件まで設定と同じ <code>settings.db</code> に保存します。検索を確定したときと、実行済みの語のまま入力欄から通常に離れたときに記録します。環境設定の「ライブラリ → 履歴と復元 → 検索欄の入力履歴」でオフ・全件消去ができます。オフで「OK」を押すと現在の入力履歴も消去しますが、どちらの消去でも設定の自動バックアップにはしばらく残ります。履歴の内容を診断ログ・リモート閲覧・AI 連携には渡しません。リモート閲覧や AI 連携からの検索は、この入力履歴に記録しません</li>
+      <li>AI 連携の許可の範囲、縮小画像・撮影位置・AI 説明文・文字起こし・今開いている場所を AI に見せるか、設定の確認と変更を AI に任せるかの設定</li>
+      <li>キー・リング・マウスボタン・ジェスチャーなどの操作カスタマイズの割り当て。AI に変更を許可した場合も、既存の設定と同じ場所に保存します</li>
+      <li>操作の組み合わせを記したスクリプト（データフォルダ内の <code>operation_scripts.rhai</code>）。AI に変更を許可した場合も、このファイルに保存します。実行の有効・無効と初回説明の確認記録は設定に保存し、利用者だけが変更できます。スクリプト自身は通信できません</li>
+      <li>スタック表示の分け方を変更するカスタムスクリプト（データフォルダ内の <code>stack_rules.rhai</code>）。AI に変更を許可した場合も、このファイルに保存します</li>
       <li>本ごとの見開き1ページずらしの調整（記憶をOFFにしても保存済み調整は保持し、明示的に解除できます。メタ情報の移行で持ち運べます）</li>
-      <li>音響調整 (mIV Sound) の調整状態、プリセット、設定、取り込んだ IR ファイル・測定データ、ビジュアライザーのレイアウト・背景画像</li>
+      <li>音響調整 (mIV Sound) の調整状態、プリセット、設定、取り込んだ IR ファイル・測定データ、ビジュアライザーのレイアウト・背景画像。AI に許可した並びの変更と「MCP: 」で始まるプリセットの保存も、同じ音響調整の保存先に残ります。編集のロックと AI の取り消し用の状態は保存せず、解除時に消えます。Headphone EQ でダウンロードまたは読み込んだ測定カーブとターゲットカーブは、エフェクトの保存済み状態やプリセットに含まれます</li>
       <li>登録した SFZ 音源の名前と保存場所。サンプルファイルはコピーしません</li>
       <li>サムネイルキャッシュ（コレクションの一覧用も元フォルダ単位で保存・共有します。登録解除では削除せず、キャッシュ管理から削除できます。動画・音声の長さ、解像度、形式、読取可否の情報、動画の場面と音声波形の解析結果を含みます）</li>
       <li>EPUB を変換した閲覧用 PDF（キャッシュ管理画面でその場で削除できます。表示中など使用中の本は削除されず、理由が表示されます）</li>
       <li>タグ・レーティング・回転情報・読み込み履歴</li>
+      <li>フォルダや本の代表サムネイルに固定した画像と、手動で指定した表紙の範囲</li>
       <li>製本したページ画像と本棚の本の並び順（並び順は本棚ルートの <code>mimageviewer.book-order.json</code> に保存）</li>
+      <li>フォルダごとの手動の並び順と、対象のフォルダ・ファイルの保存場所（<code>folder_order.db</code>）。順番は mIV のデータフォルダに保存し、閲覧するフォルダには書き込みません</li>
 
       <li>画像や本の表紙について作成・取り込み済みの AI 説明文、画像内の文字の書き写し、検索語（<code>ai_caption.db</code>）。写っている氏名や連絡先なども含むことがあります。アイテム索引を有効にしたお気に入りでは、画像・PDF・EPUB と説明文がある書庫・フォルダの本の保存済み説明文を、PC 内の全文索引にも保存します。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。保存済みの説明文は、一覧の右クリックの「AI 説明文を削除」で消せます</li>
       <li>追加取得した AI 説明文のモデル（<code>addons\vlm\</code>）と、通常版で利用時に展開する実行用ファイル（<code>vlm\workers\</code>）。モデルを削除しても保存済みの説明文は残ります</li>
+      <li>動画・音声ファイルについて作成・取り込み済みの文字起こし（<code>transcript.db</code>）。話された言葉をそのまま文字にするため、氏名や私的な会話も含むことがあります。アイテム索引を有効にしたお気に入りでは、保存済みの文字起こしをPC内の全文索引にも保存します。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。保存済みの文字起こしは、一覧の右クリックの「文字起こしを削除」で消せます</li>
+      <li>追加取得した文字起こしのモデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\asr\</code>、ポータブル版では <code>data\addons\asr\</code>）。実行用ファイルは AI 説明文と共通です。文字起こしは PC 内で行い、そのために音声を外部へ送信しません</li>
+      <li>追加取得した白黒漫画モデル MangaJaNai と、その LICENSE・LICENSE-1.0.0・NOTICE（データフォルダ内の <code>addons\mangajanai\</code>、ポータブル版では <code>data\addons\mangajanai\</code>）。処理は PC 内で行います。環境設定から削除を選ぶと次回起動時に削除します</li>
+      <li>追加取得した 3D 写真用の深度モデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\depth\</code>、ポータブル版では <code>data\addons\depth\</code>）。奥行きの計算は PC 内で行い、そのために画像を外部へ送信しません</li>
+      <li>マスクの自動検出のために利用者が置いた検出器（データフォルダ内の <code>detectors\</code>、ポータブル版では <code>data\detectors\</code>）。mIV は読み込むだけで書き換えません。顔などの検出は PC 内で行い、そのために画像を外部へ送信しません。検出したマスクは、各ツールで加えたマスクと同じ場所に保存します</li>
       <li>コレクションの名前・並び順・登録した元ファイルやフォルダのパス（<code>collection.db</code>）と、その世代バックアップ</li>
       <li>別バージョンを探すための索引（画像の保存場所・形式・大きさ・見た目を照合するための情報）</li>
       <li>PDF のパスワード（Windows の暗号化機能で暗号化して保存）</li>
@@ -256,13 +291,18 @@
       AI 連携の要求の記録には、ツール名・所要時間・件数・結果やエラーの種類が残ります。
       AI からの検索語や読み取り結果は、mImageViewer の履歴・診断ログへ保存しません。
       AI にタグや★の変更を許可した場合は、通常の操作と共通の動作記録に、変更したファイルの場所やタグ名などが残ります。
+      AI による設定の変更では、変えた項目と変更前後の値（場所・外部ツールの実行ファイルと引数を含む）、お気に入りへの登録では場所も通常のログに残ります。
+      スタック用・操作スクリプトの変更は、通知・「AI による変更」・通常のログに変更前後の行数だけを残し、本文は記録しません。
+      mIV Sound の変更では、ロックと解除、変更前後のエフェクトの種類と段数、使う側、プリセット名などを記録し、各つまみの設定値はログへ記録しません。
       「AI による変更」と「最近使った AI アプリ」の表示用の記録はメモリ内に持ち、本アプリを終了すると消えます。
-      変更済みのタグ・★・コレクションや、通常の動作記録はこの表示用の記録とは別に保存されます。
+      変更済みのタグ・★・コレクション・設定・お気に入りや、通常の動作記録はこの表示用の記録とは別に保存されます。
     </div>
     <div class="info-box">
       AI アプリへの登録・登録解除は、その AI アプリの設定ファイルを書き換えます。
-      既存の設定ファイルを書き換える前に、同じ場所へファイル名の末尾が <code>.mimageviewer.bak</code> のバックアップを 1 つ保存し、次の書き換え時には上書きします。
-      mIV のアンインストールやポータブル版のフォルダ削除では、AI アプリ側の登録やバックアップは削除しません。不要なら先に「登録を外す」を使い、バックアップは手動で削除してください。
+      書き換える前に、同じ場所へ 2 つのバックアップを保存します。ファイル名の末尾が <code>.mimageviewer.bak</code> のものは直前の書き換えの前の内容で、次の書き換え時には上書きします。
+      末尾が <code>.mimageviewer.orig.bak</code> のものは mIV が残した最も古い控えで、mIV は上書きも削除もしません。
+      以前の版の mIV で登録や解除をしていた場合は、そのとき残った控えを引き継ぐため、登録前の内容とは限りません。
+      mIV のアンインストールやポータブル版のフォルダ削除では、AI アプリ側の登録やバックアップは削除しません。不要なら先に「登録を外す」を使い、2 つのバックアップは手動で削除してください。
       AI アプリ側の会話履歴・ログ・保存した結果は、そのアプリと提供元の設定・方針に従って扱われます。
     </div>
     <div class="info-box">
@@ -277,25 +317,53 @@
   <section>
     <h2>ネットワーク通信</h2>
     <p>本アプリでは、次のような通信が発生します。</p>
+    <p>ブラウザ連携のために、mIV 本体が画像サイトへ接続することはありません。画像はブラウザの中の拡張機能が取得し、同じ PC の中継プログラムが保存した画像ファイルを mIV が受け取って開きます。
+      拡張機能の通信と取り扱う情報は、下の「<a href="#browser-extension">ブラウザ拡張機能「mIV で見る」</a>」をご覧ください。</p>
     <ul class="pink-list">
       <li><strong>更新確認</strong>: 新しいバージョンの有無を確認するため、配布元（GitHub）の公開リリース情報を取得します。通常の HTTP リクエストのみで、個人を特定する情報は送信しません。</li>
-      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。AI 説明文のモデルは、確認画面でダウンロードを選んだときだけ mImageViewer の GitHub Releases から取得します。説明文の作成のために画像や画像内の文字を送信しません。</li>
+      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai の追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶとモデルを取得します。AI 説明文・文字起こし・3D 写真のモデルも確認画面から取得します。画像の拡大・説明文の作成・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
+      <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
+      <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
+        取得先は GitHub の AutoEQ プロジェクトのファイル配信用ホスト（<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>）です。他のリポジトリやサイトへのリンクは使えません。
+        通信は本文のない GET 要求です。入力した検索語は PC 内で照合し、送信しません。音声、設定、PC 内のファイル名や内容も送信しません。
+        通信先には IP アドレスと、ブラウザーの通常の要求情報（User-Agent、音響調整の PC 内ページを示す Origin / Referer）が伝わります。
+        この検索・リンク読込を使ったときだけ取得し、端末内の測定ファイルを読み込むだけなら通信しません。</li>
       <li><strong>音響調整の画面表示</strong>: 音響調整を開いている間、画面表示に使う Windows の機能 (WebView2) が、Microsoft に自身の更新を確認することがあります。曲名や画像は送信しません。</li>
-      <li><strong>AI アプリとの連携（既定では無効）</strong>: 有効にすると、mImageViewer は同じ PC に登録した AI アプリへ PC 内で情報を渡します。
+      <li><strong>AI で調べる（ヘルプメニュー）</strong>: 選んだときだけ、AI アプリまたは既定のブラウザーが開きます。AI アプリでは、入力欄に mIV の MCP ツールでマニュアルを調べるよう頼む固定の案内の文が入ります。
+        Web の AI では、mIV の版と公式マニュアルの場所を含む固定の案内の文をクリップボードに入れ、各サービスの入口のページを開きます。案内の文に利用者のファイル・場所・設定は含めません。
+        mIV は質問を送信しません。入力欄の文を送ると、AI アプリやサービスの提供元へ渡り、その扱いは各社のプライバシーポリシーに従います。mIV の開発者には送られません。</li>
+      <li><strong>AI アプリとの連携（既定では無効）</strong>: 許可がオフでも、mIV の機能の名前と説明は登録した AI アプリに見えます。連携が無効の間は、ファイルやライブラリの情報は渡しません。
+        使い方の説明は連携が無効でも、mIV を起動していなくても渡します。公開のマニュアルと同じ内容で、利用者の情報は含みません。
+        有効にすると、mImageViewer は同じ PC に登録した AI アプリへ PC 内で以下の情報を渡します。
         <strong>受け取った情報を AI アプリがその提供元へ送ります。</strong>
-        ファイルの場所（絶対パス）・名前・種類・大きさ・寸法・日時、タグ・★、コレクションと登録内容、本棚・閲覧履歴・ブックマーク・検索結果、
+        ファイルの場所（絶対パス）・名前・種類・大きさ・寸法・日時、タグ・★、コレクションと登録内容、本棚・お気に入りと索引の有無・閲覧履歴・ブックマーク・検索結果、
         撮影日時や機種などの EXIF、AI 生成画像のプロンプト・モデル名・生成条件などが対象です。
-        状態確認では、連携の許可設定・検索の準備状態・リモート閲覧中かどうか・アプリの版も渡します。
-        縮小画像・EXIF の撮影位置（GPS）欄・AI 説明文は、それぞれの設定を有効にした場合に渡します（いずれも既定では無効）。
+        状態確認では、連携の許可設定・検索の準備状態・検索の対象の場所（お気に入りのうちアイテム索引を有効にした場所）・リモート閲覧中かどうか・アプリの版も渡します。
+        縮小画像・EXIF の撮影位置（GPS）欄・AI 説明文・文字起こしは、それぞれの設定を有効にした場合に渡します（いずれも既定では無効）。
+        縮小画像は長辺 1568 ピクセルまでで、本のページや画像内の小さな文字も読める大きさで渡ることがあります。
         AI 説明文を許可すると、保存済みの説明文・画像内の文字・検索語で検索でき、ファイルや本の情報として内容も AI アプリへ渡ります。表紙に固定した本文のページや ZIP 内の画像から読み取った文字、氏名・連絡先なども含むことがあります。
         許可しない場合はその内容で検索せず、内容も渡しません。ただし、説明文のある書庫・フォルダの本が名前での検索結果に出るため、説明文があることは推測できます。
+        文字起こしを許可すると、動画・音声の文字起こしの本文を時刻つきで、ファイルの情報としてその作成日などの状態も AI アプリへ渡します。話された氏名や私的な会話もそのまま含むことがあります。許可しない場合は渡しません。
         GPS 欄を無効にしても、ファイル名やプロンプトなどの文章に書かれた場所の情報を取り除くものではありません。
-        <strong>この連携では、mImageViewer 自身がインターネットへ情報を送信せず、連携で渡す情報が mImageViewer の開発者へ送られることもありません。</strong>
+        「今開いている場所を AI に見せる」を有効にすると、開いている場所と表示中の項目の場所を渡します。
+        「設定の確認と変更を AI に任せる」（既定ではオフ）を有効にすると、環境設定の項目と値（起動時のフォルダや保存先などの場所、外部ツールの実行ファイルと引数を含む）に加え、操作カスタマイズの割り当てとスタック用・操作スクリプトの本文、mIV Sound の A / B のエフェクトの並びと設定値・使う側・全体のオン / オフ・遅延・編集のロック状態を渡します。設定値には IR や測定データなどの選択情報が含まれる場合があります。これらも AI アプリの提供元へ送られます。
+        AI アプリからの指示で環境設定やキー・リング・マウスボタン・ジェスチャーの割り当ての変更、外部ツールの登録・変更・削除、スタック用・操作スクリプトの書き換え、お気に入りへの登録と索引の切り替えを確認なしで行います。
+        mIV Sound の編集のロックと解除、並び・使う側・全体のオン / オフの変更、同じロック内での直前の変更の取り消し、「MCP: 」で始まるプリセットの保存も確認なしで行います。窓の帯から利用者がロックを解除できます。
+        スタック用スクリプトのオン・オフも変えられます。操作スクリプトの有効化と初回説明の確認は利用者だけが行い、AI は変更できません。
+        操作スクリプトが有効なら AI が書いた内容を自動で反映するため、自動で行う表示操作や 1 回の入力で行う操作の組み合わせも変わります。無効なら保存だけを行います。外部ツールの起動はこの連携では行いません。
+        AI 連携の許可の状態は渡しますが、AI からは変えられません。保存した PDF のパスワードとリモート接続の暗証番号は渡しません。
+        AI が更新の確認をオンにすると、起動時とその後 24 時間ごとに GitHub へ新しい版を問い合わせます。
+        リモート端末への動画配信をオンにすると、リモート閲覧が有効な場合に端末から求められた動画を配信します。リモート接続そのものの有効化は AI からはできません。
+        <strong>AI アプリとの受け渡しは同じ PC 内で行い、連携で渡す情報が mImageViewer の開発者へ送られることはありません。</strong>
         AI アプリと提供元による情報の扱いは、各社のプライバシーポリシーに従います。
         <a href="manual/ai-integration.html">使い方と渡る情報を見る</a></li>
-      <li><strong>クリップボード取り込み</strong>: クリップボードの取り込み監視は、環境設定のチェックを ON にしたときだけ動きます。コピーしたページの画像は、選択ダイアログを開いたときに、画像の URL へ GET を送って取得します。User-Agent は <code>mImageViewer/&lt;版&gt;</code> です。<br>
+      <li><strong>クリップボード取り込み</strong>: クリップボードの取り込み監視は、環境設定のチェックが ON の間だけ動きます。コピーしたページの画像は、選択ダイアログを開いたときに、画像の URL へ GET を送って取得します。User-Agent は <code>mImageViewer/&lt;版&gt;</code> です。<br>
         参照元はブラウザの既定と同じ規則（strict-origin-when-cross-origin）で送ります。同じオリジン（通信方式・ホスト名・ポート）にはページの URL、別のオリジンにはオリジンだけを送り、HTTPS から HTTP へは送りません。ページの URL から認証情報と「#」以降を除きます。Cookie やブラウザのログイン情報は使わず、送信もしません。この機能では、画像取得のための通信以外に、コピー内容や画像を送信・収集しません。<a href="manual/clipboard-capture.html">使い方を見る</a></li>
+      <li><strong>ブラウザ拡張機能「mIV で見る」（使う場合のみ）</strong>: 画像を右クリックして「mIV で見る」を選んだときだけ、ブラウザの中の拡張機能がその画像を取得します。
+        画像が、画像ファイルの名前（拡張子）で終わるリンクで包まれているときは、先にリンク先を取得します。リンク先が正常に応答しても、サイトから画像として返されなかったとき（画像の種類が示されていないときを含みます）は、ページに表示されている画像を取得します。リンク先を取得できなかったときは、切り替えずに失敗として知らせます。別のアドレスへ転送されるときは、転送先にも要求します。
+        要求には、ブラウザの規則に従って、そのサイトの Cookie が付くことがあります。取得する画像ごとの最初の要求には、ページや画像の参照元の設定に関係なく、参照元としてページのオリジン（通信方式・ホスト名・ポート）を送り、パスや検索語は送りません。転送先への要求の参照元は、ブラウザの通常の動作に従います。
+        取得の前に、取得するサイトへのアクセスの許可を Chrome（または Edge）の確認で求めます。取得した画像と URL は同じ PC の中で mImageViewer に渡し、開発者へは送りません。<a href="#browser-extension">詳しく見る</a></li>
       <li><strong>リモート閲覧（既定では無効）</strong>: 利用者が自ら有効にした場合に限り、
         PC 内で待ち受けを始め、利用者自身のスマートフォンやタブレットのブラウザへ画像・動画・音声を送ります。
         複数の音声トラックがある動画では、トラックの番号と表示名の一覧、および選んだトラックの音声が端末へ渡ります。
@@ -311,20 +379,38 @@
     <p>音楽ビデオエディタはネットワーク通信を行いません。音声の解析・プレビュー・動画の作成は PC 内で処理します。</p>
     <p>EPUB は PC 内で PDF に変換し、本に含まれる外部サイトへの要求を遮断します。Windows または Edge WebView2 に管理者や利用者がポリシーを設定している場合は、その設定に従います。</p>
     <p>
-      これらの通信先（GitHub / mikage.to、Microsoft、リモート閲覧を使う場合の Tailscale、クリップボード取り込みで画像を取得するサイト、AI アプリの提供元等）は、各社のプライバシーポリシーに従って
+      これらの通信先（GitHub / mikage.to、Microsoft、撮影地点を地図で開く場合の Google、リモート閲覧を使う場合の Tailscale、クリップボード取り込みやブラウザ拡張機能で画像を取得するサイト、AI アプリの提供元等）は、各社のプライバシーポリシーに従って
       通常のアクセスログ（IP アドレス等）を記録する場合がありますが、
       <strong>開発者がそれらの情報を取得・利用することはありません。</strong>
     </p>
   </section>
 
+  <section id="browser-extension">
+    <h2>ブラウザ拡張機能「mIV で見る」</h2>
+    <p>ブラウザで見ている画像を mImageViewer で開くための拡張機能です（Chrome ウェブストアと Microsoft Edge アドオンで配布します）。拡張機能を入れていない場合、以下の動作は起きません。画像の取得と、mImageViewer への受け渡しは、「mIV で見る」を選んだときだけ行います。</p>
+    <ul class="pink-list">
+      <li><strong>取り扱う情報</strong>: 「mIV で見る」を選んだ画像と、その画像の URL・ページの URL です。窓の位置を合わせるために、そのタブの窓の位置と大きさ、ページの拡大率、直前の右クリックの位置も読みます。ページの文章や入力内容は読みません。</li>
+      <li><strong>サイトへのアクセスの許可</strong>: インストールしたときには、どのサイトへのアクセスも求めません。「mIV で見る」を選んだときに、まだ許可していなければ、取得の候補になる画像のサイト（リンク先を先に取得するときは、そのサイトも）とページのサイトへのアクセスを、Chrome（または Edge）の確認で求めます。
+        許可したサイトのページでは、「mIV で見る」を選ぶかどうかに関係なく、右クリックのたびに、直前の右クリックの位置を覚える小さなスクリプトが動きます。この記録はそのページの中に置くだけで、「mIV で見る」を選んだときだけ、窓の位置を決めるために PC の中の中継プログラムへ渡します。許可はブラウザの拡張機能の設定で取り消せます。</li>
+      <li><strong>通信</strong>: 選んだ画像を取得するときだけ通信します（「ネットワーク通信」を参照）。参照元をページのオリジンにする一時的な設定は、取得する画像のアドレスだけに効き、その取得が終わると消します。転送先への要求とほかの通信は変えません。</li>
+      <li><strong>PC の中での受け渡し</strong>: 拡張機能は、画像と、選んだ画像の URL・転送を追った後の URL・ページの URL、窓と右クリックの位置の値を、同じ PC にある mImageViewer の中継プログラムへ渡します。中継プログラムが画像を保存し、mImageViewer で開きます。保存先と出どころの記録は「<a href="#browser-integration-data">ブラウザ連携の登録と保存先</a>」をご覧ください。</li>
+      <li><strong>拡張機能が覚えること</strong>: 処理中の 1 件について、タブの番号、最初に取得する画像の URL、ページの URL を、ブラウザを閉じると消える領域に置きます。画像そのものは置きません。処理が終わると消し、途中で止まったときは、次に拡張機能が動き出したときに消します。閲覧の履歴は記録しません。</li>
+      <li><strong>削除</strong>: 拡張機能はブラウザの拡張機能の設定から削除できます。mImageViewer の連携の解除やアンインストールでは、拡張機能は削除されません。</li>
+    </ul>
+    <p>この拡張機能も mImageViewer も、取得した画像・URL・右クリックの位置を開発者へ送ることはなく、販売や広告にも使いません。
+      画像を取得するときは、取得先のサイトへ要求を送ります（上の「通信」）。保存先にネットワーク共有や同期フォルダを選んだ場合は、その保存先や同期ソフトの動作に従います。</p>
+    <p>この拡張機能による利用者データの使用と移転は、Limited Use（限定的な使用）の要件を含む Chrome Web Store User Data Policy（Chrome ウェブストアのユーザーデータに関するポリシー）に従います。</p>
+  </section>
+
   <section>
     <h2>AI 機能について</h2>
     <p>
-      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 説明文の作成などの処理は、
-      <strong>すべて利用者の PC 内（GPU）で実行</strong>されます。
+      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 説明文の作成・3D 写真の奥行き計算などの処理は、
+      <strong>すべて利用者の PC 内で実行</strong>されます。
       これらの本体の画像 AI 処理のために、画像を外部のサーバーへアップロードすることはありません。
     </p>
     <p>AI 説明文は画像や本の表紙の内容と写っている文字を AI が文章にしたもので、正確とは限りません。利用者が明示的に作成を始めた対象だけを PC 内で処理し、説明文も PC 内に保存します。作成のために本の表紙を外部へ送信しません。<a href="manual/grid.html#ai-captions">作成方法を見る</a></p>
+    <p>文字起こしは、動画・音声ファイルの話し言葉を PC 内の AI が日本語の文字にしたもので、聞き違いや抜けがあります。利用者が明示的に作成を始めた対象だけを PC 内で処理し、文字起こしも PC 内に保存します。作成のために音声を外部へ送信しません。<a href="manual/grid.html#transcripts">作成方法を見る</a></p>
     <p>AI アプリとの連携は別の機能です。有効にすると、上の「ネットワーク通信」に記載した情報が AI アプリの提供元へ送られます。</p>
   </section>
 
@@ -376,7 +462,7 @@
       mImageViewer ("the App") respects your privacy. The App is a desktop application that
       runs on your PC. <strong>The developer does not collect, transmit, or sell your personal information.</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">Last updated: November 3, 2026</p>
+    <p style="font-size:0.85rem; color:#888;">Last updated: November 26, 2026</p>
   </section>
 
   <section>
@@ -388,11 +474,36 @@
       and viewing positions, is stored on your PC. For remote viewing, this information travels between your
       device and your PC.
       With AI integration, the AI app receives information and sends it to its provider; see "Network communication" below.
+      With the browser extension, the extension passes the images and URLs it fetches to mImageViewer within your PC.
     </p>
   </section>
 
   <section>
     <h2>Data stored on your device</h2>
+    <h3 id="image-combine-data-en">Image combine layouts</h3>
+    <p>When you combine images and save the result, the App saves the absolute paths of the source images (for ZIP and PDF, the location of the file plus the image name or page number), their order, the label text, and the layout and output settings only in <code>combine.db</code> in the App's data folder. This record lets you reopen the layout with "Redo combine" (結合をやり直す). The layout is not written into the combined image itself or into the folder's <code>mimageviewer.dat</code>, and EXIF, AI prompts and similar information from the source images are not copied to the output. Labels drawn as part of the picture remain in the output image.</p>
+    <p>Renaming or moving a combined image within mImageViewer carries the record over; deleting it also deletes the layout record. Layouts are not included in settings portability or metadata transfer. Renaming or moving the source images does not change the paths stored in the layout. See also <a href="manual/image-combine.html#reopen">how to redo a combine</a>.</p>
+    <h3 id="browser-integration-data-en">Browser integration registration and saved images</h3>
+    <p>Turning on browser integration under Preferences → Startup and Integration (起動と連携) → Browser Integration (ブラウザ連携) creates the following entries for your current Windows account so Chrome and Edge can find mIV on this PC.
+      Only a regular installation using the default data folder can change registration. Portable installations and launches with a separately specified data folder leave it unchanged.</p>
+    <ul class="pink-list browser-integration-list">
+      <li><code>HKCU\Software\Google\Chrome\NativeMessagingHosts\to.mikage.mimageviewer</code></li>
+      <li><code>HKCU\Software\Microsoft\Edge\NativeMessagingHosts\to.mikage.mimageviewer</code></li>
+      <li><code>%APPDATA%\mimageviewer\browser-host</code>: the local image handoff program, settings containing the absolute paths of the mIV launcher and image destination, and the file that tells the browser where to find the handoff program (manifest)</li>
+    </ul>
+    <p>Received images are saved in monthly folders under <code>Pictures\mimageviewer\browser</code> by default. You can change the destination in Preferences.
+      The page URL and final image URL are written to the image as Windows Mark of the Web information, excluding usernames, passwords, and fragments.
+      An image that has been saved remains even if writing this information or handing it to mIV subsequently fails. Network shares and synchronized destinations follow the behavior of that destination or synchronization software.</p>
+    <p>Unregistering removes the registry entries above only when they point to mIV's own manifest, along with the manifest, handoff program, and its settings.
+      A program and its settings may remain if they are in use and cannot be deleted. Saved images and the browser extension are not removed.
+      The installer uninstaller also removes registration and <code>browser-host</code> for the Windows account running it.
+      If you uninstall using a different administrator account, the original account's registration remains. <strong>Unregister browser integration in mIV Preferences before uninstalling.</strong>
+      If you changed the image destination to a folder inside <code>%APPDATA%\mimageviewer</code> and choose to delete settings and cache during uninstall, those images are also included in that deletion.
+      See the <a href="manual/browser-integration.html">manual for registration, removal, and installing the extension</a>.</p>
+    <p>Everything filename search sends your query to Everything running on the same PC and receives file locations locally.
+      mImageViewer does not save the result list. If search input history is enabled, queries are saved in that history on your PC, but not in diagnostic logs.
+      The App does not change Everything's own search history settings. Viewing history, tags, ratings and thumbnail caches for files you open are saved as usual.
+      Queries and results are not sent to an external search service or shared with remote viewing.</p>
     <p>The music video editor saves projects (<code>.mivmv.json</code>), MP4 videos, LRC lyrics, and PNG sequences to locations you choose.
       Projects record your edits and the locations of audio and images; they do not embed the source files.
       If you choose a network share or synced folder, access and syncing follow that location's or sync application's behavior.</p>
@@ -403,15 +514,25 @@
     <p>The App stores the following data on your PC. When you enable remote viewing, playback progress and related information travel from your device to your PC. They are not sent to the developer's server. Encrypted traffic may pass through a Tailscale relay server when you connect from outside your home.</p>
     <ul class="pink-list">
       <li>Application settings and view state, video and audio playback positions, and the audio track selected for each file</li>
-      <li>The permission level for AI integration, and settings for showing reduced images, shooting locations, and AI captions to AI</li>
+      <li>Per-folder manual ordering and the paths of the folders and files it refers to (<code>folder_order.db</code>). The order is saved in the App's data folder, not in the folders being viewed</li>
+      <li>Search input history, enabled by default: up to 20 recent queries for each of container search, current-location filtering, item search, and Everything search, saved with settings in <code>settings.db</code>. Queries are recorded when you submit a search, or when you normally leave an input field whose current query has already been run. You can disable or clear this history in Preferences → Library → History and Restore → Search Input History. Turning saving off and selecting OK also clears the current history. After either clearing operation, earlier history may remain in automatic settings backups for a while. History contents are not passed to diagnostic logs, remote viewing, or AI integration. Searches made through remote viewing or AI integration are not recorded in this history</li>
+      <li>The permission level for AI integration; settings for showing reduced images, shooting locations, AI captions, transcripts, and the current location to AI; and permission for AI to inspect and change settings</li>
+      <li>A script for combining viewer operations (<code>operation_scripts.rhai</code> in the data folder). Changes made with AI permission are saved to the same file. Whether scripts are enabled and whether the initial explanation was confirmed are saved in settings and can be changed only by the user. The script itself cannot communicate over a network</li>
+      <li>A custom script for grouping images in stack view (<code>stack_rules.rhai</code> in the data folder). Changes made with AI permission are saved to the same file</li>
       <li>Per-book spread-pairing adjustments (saved adjustments remain when remembering is turned off and can be explicitly cleared or moved using metadata transfer)</li>
-      <li>mIV Sound adjustment state, presets, configuration, imported IR files and measurements, and visualizer layouts and background images</li>
+      <li>mIV Sound adjustment state, presets, configuration, imported IR files and measurements, and visualizer layouts and background images. Authorized AI changes to effect chains and presets whose names start with "MCP: " are saved in the same audio-adjustment storage. The editing lock and the state for AI undo are not saved and are cleared when the lock is released. Measurement and target curves downloaded or loaded in Headphone EQ are included in the effect's saved state and presets</li>
       <li>Registered SFZ instrument names and locations. Sample files are not copied</li>
       <li>Thumbnail cache (including video frames and audio waveform analysis)</li>
       <li>PDFs converted from EPUBs for reading (you can delete them in the cache manager immediately; books in use remain and the App shows why they could not be deleted)</li>
       <li>Tags, ratings, rotation info, and reading history</li>
+      <li>The images pinned as folder or book thumbnails, and manually selected cover regions</li>
       <li>Created or imported AI captions for images and book covers, transcribed visible text, and keywords (<code>ai_caption.db</code>). These may include names and contact details visible in images. For images, PDFs, EPUBs, and archive or folder books with saved captions in favorites with item indexing enabled, this content is also stored in the full-text index on your PC. Metadata exports also save this information in the selected folders</li>
       <li>Downloaded AI caption models (<code>addons\vlm\</code>) and execution files extracted on use in the installer and single-exe editions (<code>vlm\workers\</code>). Removing a model does not delete saved captions</li>
+      <li>Created or imported transcripts of video and audio files (<code>transcript.db</code>). Because spoken words are written down as they are, transcripts may include names and private conversations. For favorites with item indexing enabled, saved transcripts are also stored in the full-text index on your PC. Metadata exports also save them in the selected folders. You can delete saved transcripts with "文字起こしを削除" (Delete transcripts) in the list's right-click menu</li>
+      <li>The downloaded transcription model, with its LICENSE and NOTICE (<code>addons\asr\</code> within the data folder, or <code>data\addons\asr\</code> in the portable edition). It shares its execution files with AI captions. Transcription runs on your PC; audio is not sent externally for it</li>
+      <li>The optional MangaJaNai monochrome manga models, with LICENSE, LICENSE-1.0.0 and NOTICE (<code>addons\mangajanai\</code> within the data folder, or <code>data\addons\mangajanai\</code> in the portable edition). Processing runs on your PC. Removal requested in Preferences takes place on the next start</li>
+      <li>The downloaded depth model for 3D photos, with its LICENSE and NOTICE (<code>addons\depth\</code> within the data folder, or <code>data\addons\depth\</code> in the portable edition). Depth is calculated on your PC; images are not sent externally for this calculation</li>
+      <li>Detectors you place for automatic mask detection (<code>detectors\</code> within the data folder, or <code>data\detectors\</code> in the portable edition). mIV only reads them and does not modify them. Face and other detection runs on your PC; images are not sent externally for detection. Detected masks are saved in the same place as masks added with each tool</li>
       <li>Collections (list names, ordering, and the locations of the files and folders you add), and their rolling backups</li>
       <li>An index for finding alternate versions (image locations, formats, dimensions, and information used to compare their appearance)</li>
       <li>PDF passwords (encrypted using the Windows data-protection API)</li>
@@ -486,15 +607,20 @@
       mImageViewer does not save AI search queries or read results in its history or diagnostic logs.
       If you allow AI to change tags or ratings, the operation logs shared with normal user actions
       contain information such as the locations of changed files and tag names.
+      AI settings changes also leave the changed settings and their old and new values (including paths and external-tool executables and arguments) in normal logs. Favorite registration also logs the location.
+      Stack and operation script changes show only the old and new line counts in notifications, "AI changes", and normal logs; the script body is not recorded there.
+      mIV Sound changes record locks and releases, effect types and counts before and after changes, the selected side, and preset names; individual parameter values are not recorded in logs.
       The display records for "AI changes" and "Recent AI apps" are held in memory and cleared when the App exits.
-      Saved changes to tags, ratings, and collections, and normal operation logs, are stored separately from these display records.
+      Saved changes to tags, ratings, collections, settings, and favorites, and normal operation logs, are stored separately from these display records.
     </div>
     <div class="info-box">
       Registering or unregistering an AI app changes that app's settings file.
-      Before changing an existing file, the App saves one backup alongside it with <code>.mimageviewer.bak</code>
-      appended to the filename. The next change overwrites that backup.
-      Uninstalling mIV or deleting its portable folder does not remove the registration or backup in the AI app's settings folder.
-      If you no longer need them, use the unregister button first and delete the backup manually.
+      Before each change, the App saves two backups alongside it. The file with <code>.mimageviewer.bak</code> appended holds the
+      content before the latest change, and the next change overwrites it. The file with <code>.mimageviewer.orig.bak</code> appended
+      is the oldest copy the App has kept, and the App never overwrites or deletes it. If an earlier version of the App registered or
+      unregistered before, this file takes over the backup that version left, so it may not be the content from before registration.
+      Uninstalling mIV or deleting its portable folder does not remove the registration or backups in the AI app's settings folder.
+      If you no longer need them, use the unregister button first and delete both backups manually.
       Conversation history, logs, and saved results in the AI app are handled according to that app's
       and its provider's settings and policies.
     </div>
@@ -509,27 +635,54 @@
 
   <section>
     <h2>Network communication</h2>
+    <p>For browser integration, mIV itself does not connect to image sites. The extension in your browser fetches the image, and mIV opens the image file saved by the handoff program on the same PC.
+      For the extension's network activity and the information it handles, see <a href="#browser-extension-en">Browser extension "View in mIV"</a> below.</p>
     <p>Network activity includes the following:</p>
     <ul class="pink-list">
       <li><strong>Update check</strong>: to see whether a newer version exists, the App retrieves the public release information from the distribution source (GitHub). This is an ordinary HTTP request and includes no personally identifying information.</li>
-      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components (such as AI acceleration packs) from the distribution source. AI caption models are downloaded from mImageViewer's GitHub Releases only after you confirm the download. Images and text within images are not sent for caption generation.</li>
+      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the models. AI caption, transcription and 3D photo models are also downloaded through confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, transcription or depth calculation.</li>
+      <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
+      <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.
+        Downloads come from GitHub's raw content host for the AutoEQ project (<code>raw.githubusercontent.com/jaakkopasanen/AutoEq/</code>). Links to other repositories or sites are refused.
+        These are GET requests with no body. Search text is matched on your PC and is not sent. Audio, settings, and local file names or contents are not sent either.
+        The destination receives your IP address and the usual browser request information (User-Agent and Origin / Referer identifying the plug-in's local page).
+        Downloads occur only when you use this search or load a link; loading a local measurement file alone does not initiate network communication.</li>
       <li><strong>Audio adjustment display</strong>: while audio adjustment is open, the Windows feature used to display it (WebView2) may contact Microsoft to check for its own updates. It does not send song titles or artwork.</li>
-      <li><strong>AI app integration (off by default)</strong>: when enabled, mImageViewer passes information locally to an AI app registered on the same PC.
+      <li><strong>Ask AI (Help menu)</strong>: only when you select it, an AI app or your default browser opens. For an AI app, the input field is filled with fixed guidance asking it to consult the manual using mIV's MCP tools.
+        For web AI services, fixed guidance containing the mIV version and the official manual's address is copied to the clipboard, and the service's entry page opens. The guidance contains none of your files, locations, or settings.
+        mIV does not submit your question. When you send the text in the input field, it is passed to the AI app or service provider and handled under that provider's privacy policy. It is not sent to the mIV developer.</li>
+      <li><strong>AI app integration (off by default)</strong>: even with permissions off, a registered AI app can see the names and descriptions of mIV's features. While integration is disabled, no file or library information is shared.
+        Usage help is available even when integration is disabled or mIV is not running. It contains the same information as the public manual and no personal library information.
+        When enabled, mImageViewer passes the following information locally to an AI app registered on the same PC.
         <strong>The AI app sends the information it receives to its provider.</strong>
         This includes file locations (absolute paths), names, types, sizes, dimensions and dates; tags and ratings;
-        collections and their contents; bookshelves, viewing history, bookmarks and search results;
+        collections and their contents; bookshelves, favorites and their indexing status, viewing history, bookmarks and search results;
         EXIF such as shooting dates and camera models; and AI image generation information such as prompts, model names and generation settings.
         Status checks also return the integration permissions, search readiness, whether remote viewing is active, and the App version.
-        Reduced images, EXIF shooting-location (GPS) fields, and AI captions are passed when you enable their respective settings (all are off by default).
+        Reduced images, EXIF shooting-location (GPS) fields, AI captions, and transcripts are passed when you enable their respective settings (all are off by default).
         Allowing AI captions lets the AI app search saved descriptions, transcribed visible text, and keywords, and receive their contents as file or book information. This may include text from a body page or an image inside a ZIP chosen as the cover, including names and contact details.
         Without this permission, their contents are neither searched nor passed to the AI app. However, archive or folder books with captions can appear in searches by name, so the existence of a caption may be inferred.
+        Allowing transcripts passes the text of video and audio transcripts with timestamps, and their status such as the creation date as part of file information. Spoken names and private conversations may be included as they are. Without this permission, transcripts are not passed.
         Turning off GPS fields does not remove location information written in text such as filenames or prompts.
-        <strong>For this integration, mImageViewer itself does not send information over the internet, and the information passed through the integration is not sent to mImageViewer's developer.</strong>
+        Enabling permission to show the current location shares the open location and the location of the item being viewed.
+        Enabling permission for AI to inspect and change settings (off by default) shares Preferences settings and values, including startup folders, output paths, and external-tool executables and arguments, operation customization assignments, the bodies of stack and operation scripts, and mIV Sound's A/B effect chains and parameter values, selected side, overall on/off state, latency, and editing lock status. Parameter values may include selections of IR files or measurements. These are also sent to the AI app's provider.
+        AI requests can then change Preferences and key, ring, mouse-button, and gesture assignments, register, change or delete external tools, rewrite stack and operation scripts, register favorite folders, and switch their indexing on or off without confirmation.
+        AI can also lock and unlock mIV Sound editing, change effect chains, the selected side and overall on/off state, undo the most recent change within the same lock, and save presets whose names start with "MCP: " without confirmation. The user can release the lock from the banner in the window.
+        AI can also switch the stack script option on or off. Only the user can enable operation scripts and confirm their initial explanation; AI cannot change these settings.
+        When operation scripts are enabled, AI-written changes are applied automatically and can change automatic display operations and the combination of operations performed by one input. When disabled, changes are saved without running them. This integration does not launch external tools.
+        AI integration permission states are shared, but AI cannot change them. Saved PDF passwords and the remote connection PIN are not shared.
+        If AI turns on update checks, the App queries GitHub for new versions at startup and every 24 hours thereafter.
+        If AI turns on video streaming to remote devices, videos are streamed when requested by a device while remote viewing is enabled. AI cannot enable remote viewing itself.
+        <strong>Communication with the AI app stays on the same PC. Information passed through this integration is not sent to mImageViewer's developer.</strong>
         The AI app and provider handle it under their privacy policies.
         <a href="manual/ai-integration.html">Read about setup and shared information</a></li>
-      <li><strong>Clipboard capture</strong>: capture monitoring runs only when you turn on its checkboxes in Preferences. When you open the image selection dialog for a copied page, the App fetches its images by sending GET requests to the image URLs. Its User-Agent is <code>mImageViewer/&lt;version&gt;</code>.<br>
+      <li><strong>Clipboard capture</strong>: capture monitoring runs only while its checkboxes in Preferences are on. When you open the image selection dialog for a copied page, the App fetches its images by sending GET requests to the image URLs. Its User-Agent is <code>mImageViewer/&lt;version&gt;</code>.<br>
         Referrers follow the browser's default rule (strict-origin-when-cross-origin): the page URL for the same origin (scheme, host, and port), only the origin for a different origin, and no referrer when going from HTTPS to HTTP. Credentials and the fragment after "#" are removed from the page URL. Cookies and browser login information are neither used nor sent. This feature does not send or collect clipboard contents or images beyond the requests needed to fetch the images. <a href="manual/clipboard-capture.html">Read the manual</a></li>
+      <li><strong>Browser extension "View in mIV" (only if you use it)</strong>: only when you right-click an image and choose "View in mIV", the extension in your browser fetches that image.
+        If the image is wrapped in a link that ends with an image file name (extension), it fetches the link target first. If the link target responds normally but the site does not return it as an image (including when no image type is indicated), it fetches the image shown on the page instead. If the link target cannot be fetched, it reports a failure without switching. If a request is redirected, the redirect target is requested too.
+        Requests may carry that site's cookies, according to the browser's rules. The first request for each image sends the page's origin (scheme, host, and port) as the referrer, regardless of the page's or image's referrer settings, without the path or query. The referrer of requests after a redirect follows the browser's normal behavior.
+        Before fetching, Chrome (or Edge) asks for your permission to access the sites it fetches from. The image and its URLs are passed to mImageViewer within the same PC and are not sent to the developer. <a href="#browser-extension-en">Learn more</a></li>
       <li><strong>Remote viewing (off by default)</strong>: only when you turn it on, the App
         starts listening inside your PC and sends images, video, and audio to a browser on your own phone or
         tablet. For videos with multiple audio tracks, the device receives a list of track numbers and display names,
@@ -544,20 +697,38 @@
     <p>The music video editor does not initiate network communication. Audio analysis, previews, and video creation are processed on your PC.</p>
     <p>The App converts EPUB to PDF on your PC and blocks requests to external sites included in the book. If an administrator or user has configured Windows or Edge WebView2 policies, conversion follows those settings.</p>
     <p>
-      These endpoints (GitHub / mikage.to, Microsoft, Tailscale when you use remote viewing, the sites that serve images fetched by clipboard capture, AI app providers, etc.) may record standard access logs (such as IP
+      These endpoints (GitHub / mikage.to, Microsoft, Google when you open a shooting location on a map, Tailscale when you use remote viewing, the sites that serve images fetched by clipboard capture or the browser extension, AI app providers, etc.) may record standard access logs (such as IP
       addresses) under their own privacy policies, but <strong>the developer does not obtain or
       use that information.</strong>
     </p>
   </section>
 
+  <section id="browser-extension-en">
+    <h2>Browser extension "View in mIV"</h2>
+    <p>An extension that opens images you are viewing in your browser in mImageViewer (distributed on the Chrome Web Store and Microsoft Edge Add-ons). None of the following happens if the extension is not installed. Fetching an image and passing it to mImageViewer happen only when you choose "View in mIV".</p>
+    <ul class="pink-list">
+      <li><strong>Information it handles</strong>: the image you choose with "View in mIV", its image URL, and the page URL. To place the window, it also reads the tab's window position and size, the page zoom, and the position of your last right-click. It does not read page text or anything you type.</li>
+      <li><strong>Site access</strong>: it requests no site access at install time. When you choose "View in mIV", if access has not been allowed yet, Chrome (or Edge) asks for permission to access the sites of the images it may fetch (including the link target's site when it fetches the link target first) and the page's site.
+        On pages of sites you allow, a small script records the position of your last right-click every time you right-click, whether or not you choose "View in mIV". This record stays inside the page and is passed to the handoff program on your PC only when you choose "View in mIV", to place the window. You can revoke access in the browser's extension settings.</li>
+      <li><strong>Network</strong>: it communicates only to fetch the chosen image (see "Network communication"). The temporary setting that makes the referrer the page's origin applies only to the address of the image being fetched and is removed when that fetch finishes. Requests after a redirect and all other requests are not changed.</li>
+      <li><strong>Handoff within your PC</strong>: the extension passes the image, the chosen image URL, the URL after any redirect, the page URL, and the window and right-click position values to the mImageViewer handoff program on the same PC. The handoff program saves the image and opens it in mImageViewer. For the save location and the origin record, see <a href="#browser-integration-data-en">Browser integration registration and saved images</a>.</li>
+      <li><strong>What the extension keeps</strong>: for the one request in progress, the tab number, the URL of the first image to fetch, and the page URL, in storage that is cleared when the browser closes. It does not keep the image itself. These are removed when the request finishes, or the next time the extension starts if the request was interrupted. It does not record your browsing history.</li>
+      <li><strong>Removal</strong>: you can remove the extension in the browser's extension settings. Unregistering browser integration or uninstalling mImageViewer does not remove the extension.</li>
+    </ul>
+    <p>Neither this extension nor mImageViewer sends the images, URLs, or right-click positions to the developer, and they are not sold or used for advertising.
+      Fetching an image sends requests to the site it is fetched from (see "Network" above). If you choose a network share or a synchronized folder as the save location, the file follows the behavior of that destination or synchronization software.</p>
+    <p>The use and transfer of user data by this extension adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.</p>
+  </section>
+
   <section>
     <h2>AI features</h2>
     <p>
-      Image upscaling, denoising, inpainting, automatic classification, and AI caption generation in mImageViewer itself are performed
-      <strong>entirely on your PC (GPU)</strong>. The App does not upload images to an external
+      Image upscaling, denoising, inpainting, automatic classification, AI caption generation, and depth calculation for 3D photos in mImageViewer itself are performed
+      <strong>entirely on your PC</strong>. The App does not upload images to an external
       server for these built-in image AI operations.
     </p>
     <p>AI captions describe images and book covers and transcribe visible text; they may be inaccurate. The App processes only targets for which you explicitly start caption generation, and saves captions on your PC. Book covers are not sent to external servers to generate captions. <a href="manual/grid.html#ai-captions">How to create captions</a></p>
+    <p>Transcripts are Japanese text that an AI on your PC produces from the speech in video and audio files; they may contain mishearings and omissions. The App processes only targets for which you explicitly start transcription, and saves transcripts on your PC. Audio is not sent to external servers to create transcripts. <a href="manual/grid.html#transcripts">How to create transcripts</a></p>
     <p>AI app integration is a separate feature. When enabled, the information listed under "Network communication" above is sent to the AI app's provider.</p>
   </section>
 

@@ -2230,6 +2230,7 @@ impl App {
             return None;
         }
 
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, panel_rect);
         ui.painter().rect_filled(
             panel_rect,
             0.0,
@@ -2720,7 +2721,7 @@ impl App {
                 // ページ★とコンテナ★を両方出す (コンテナ行があるときはページを明記)。
                 // Every page-specific section and action uses one target in this pass.
                 // Tags, Similar, container stars and book captions keep their existing owners.
-                let (anchor, spread_pages, target_changed) = self.resolve_metadata_info_target();
+                let (mut info_idx, target_changed) = self.metadata_info_target_idx();
                 let selector_changed = self
                     .similar_panel
                     .info_target
@@ -2729,12 +2730,9 @@ impl App {
                     .is_some_and(|spread| {
                         draw_metadata_info_target_selector(ui, &mut spread.selected)
                     });
-                let info_idx = anchor.map(|anchor| {
-                    self.similar_panel
-                        .info_target
-                        .as_ref()
-                        .map_or(anchor, |target| target.idx(anchor, spread_pages))
-                });
+                if selector_changed {
+                    info_idx = self.metadata_info_target_idx().0;
+                }
                 if (target_changed || selector_changed)
                     && let Some(idx) = info_idx
                 {
@@ -2941,7 +2939,14 @@ impl App {
                         ui.separator();
                         ui.add_space(8.0);
                     }
-                    draw_exif_panel(ui, exif, &mut self.exif_sections_open);
+                    let (map_request, copy_requested) =
+                        draw_exif_panel(ui, exif, &mut self.exif_sections_open);
+                    if let Some(url) = map_request {
+                        self.open_google_maps(ctx, url);
+                    }
+                    if copy_requested {
+                        self.copy_exif_info_to_clipboard(ctx, exif);
+                    }
                 }
 
                 // 外部メタデータ (サイドカー) セクション (FS 画像のみ。docs §11)
@@ -3222,6 +3227,64 @@ impl App {
         )
     }
 
+    /// One target owner for panel rendering and EXIF keyboard actions, even with the panel closed.
+    fn metadata_info_target_idx(&mut self) -> (Option<usize>, bool) {
+        let (anchor, pages, changed) = self.resolve_metadata_info_target();
+        let idx = anchor.map(|anchor| {
+            self.similar_panel
+                .info_target
+                .as_ref()
+                .map_or(anchor, |target| target.idx(anchor, pages))
+        });
+        (idx, changed)
+    }
+
+    pub(crate) fn handle_exif_copy_key(&mut self, ctx: &egui::Context) {
+        let Some(input) = self
+            .keymap
+            .consume_action_press(ctx, crate::keymap::KeyAction::FsCopyExif)
+        else {
+            return;
+        };
+        // Label selection copies at egui's end-pass. Own semantic Copy/Cut on repeats too.
+        ctx.input_mut(|i| {
+            i.events
+                .retain(|event| !matches!(event, egui::Event::Copy | egui::Event::Cut));
+        });
+        if input.kind == crate::keymap::PageTurnPressKind::InitialPress {
+            self.copy_current_exif_to_clipboard(ctx);
+        }
+    }
+
+    fn copy_current_exif_to_clipboard(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.metadata_info_target_idx().0 else {
+            return;
+        };
+        let Some(key) = self.metadata_cache_key(idx) else {
+            return;
+        };
+        if !self.exif_cache.contains_key(&key) {
+            self.ensure_metadata_load(idx);
+            self.show_feedback_toast_on(
+                "EXIF を読み込んでいます。少し待ってからもう一度実行してください".into(),
+                crate::app::ActionSurface::Viewer,
+            );
+            return;
+        }
+        let exif = self.get_exif_for_idx(Some(idx)).unwrap_or_default();
+        self.copy_exif_info_to_clipboard(ctx, &exif);
+    }
+
+    fn copy_exif_info_to_clipboard(&mut self, ctx: &egui::Context, exif: &ExifInfo) {
+        let message = if let Some(text) = exif_reader::exif_clipboard_text(exif) {
+            ctx.copy_text(text);
+            "EXIF をコピーしました"
+        } else {
+            "この画像にはコピーできる EXIF がありません"
+        };
+        self.show_feedback_toast_on(message.into(), crate::app::ActionSurface::Viewer);
+    }
+
     /// 選択した情報対象の AI メタデータを取得する。
     fn get_ai_metadata_for_idx(&self, idx: Option<usize>) -> Option<AiMetadata> {
         let idx = idx?;
@@ -3242,7 +3305,10 @@ impl App {
     fn get_exif_for_idx(&self, idx: Option<usize>) -> Option<ExifInfo> {
         let idx = idx?;
         let key = self.metadata_cache_key(idx)?;
-        self.exif_cache.get(&key).cloned().flatten()
+        self.exif_cache
+            .get(&key)?
+            .as_ref()?
+            .visible(&self.settings.exif_hidden_tags)
     }
 
     /// 現在のフルスクリーン画像の XMP (X/Twitter) 情報を取得する。
@@ -6208,7 +6274,7 @@ mod metadata_info_target_tests {
     use crate::settings::SpreadMode;
     use egui_kittest::kittest::Queryable;
 
-    fn spread_app(mode: SpreadMode) -> AppTestEnv {
+    pub(super) fn spread_app(mode: SpreadMode) -> AppTestEnv {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         app.current_folder = Some(app.tmp.path().to_path_buf());
@@ -6264,6 +6330,7 @@ mod metadata_info_target_tests {
                         exif_reader::TagGroup::Camera,
                         vec![("Make".into(), format!("camera-{idx}"))],
                     )],
+                    ..Default::default()
                 }),
             );
             app.xmp_cache.insert(
@@ -6288,18 +6355,12 @@ mod metadata_info_target_tests {
     }
 
     fn target_idx(app: &mut App) -> (usize, Option<VisibleSpreadEditPages>) {
-        let (anchor, pages, _) = app.resolve_metadata_info_target();
-        (
-            app.similar_panel
-                .info_target
-                .as_ref()
-                .unwrap()
-                .idx(anchor.unwrap(), pages),
-            pages,
-        )
+        let idx = app.metadata_info_target_idx().0.unwrap();
+        let anchor = app.fullscreen_idx.unwrap();
+        (idx, app.resolve_visible_spread_edit_pages(anchor))
     }
 
-    fn select(app: &mut App, side: AdjustSpreadTarget) {
+    pub(super) fn select(app: &mut App, side: AdjustSpreadTarget) {
         app.similar_panel
             .info_target
             .as_mut()
@@ -6308,6 +6369,134 @@ mod metadata_info_target_tests {
             .as_mut()
             .unwrap()
             .selected = side;
+    }
+
+    #[test]
+    fn gps_maps_panel_click_uses_current_photo_and_spread_side() {
+        for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::Rtl] {
+            let mut app = spread_app(mode);
+            for idx in 0..3 {
+                let key = app.metadata_cache_key(idx).unwrap();
+                app.exif_cache.insert(
+                    key,
+                    exif_reader::read_exif_from_bytes(
+                        &exif_reader::tests::gps_fixture_bytes(30 + idx as u32, 130 + idx as u32),
+                        &[],
+                    ),
+                );
+            }
+            // Page 3 has no GPS. A delayed EXIF load must not reuse page 2's location.
+            let key = app.metadata_cache_key(3).unwrap();
+            app.exif_cache.remove(&key);
+            let mut fonts_ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(360.0, 300.0))
+                .build_ui_state(
+                    move |ui, state: &mut (AppTestEnv, Vec<String>)| {
+                        if !fonts_ready {
+                            crate::ui_fonts::configure_fonts(ui.ctx());
+                            fonts_ready = true;
+                            ui.ctx().request_repaint();
+                            return;
+                        }
+                        let (app, opened) = state;
+                        app.metadata_info_target_idx();
+                        if let Some(spread) = app
+                            .similar_panel
+                            .info_target
+                            .as_mut()
+                            .and_then(|target| target.spread.as_mut())
+                        {
+                            draw_metadata_info_target_selector(ui, &mut spread.selected);
+                        }
+                        let idx = app.metadata_info_target_idx().0;
+                        if let Some(exif) = app.get_exif_for_idx(idx)
+                            && let Some(url) =
+                                draw_exif_panel(ui, &exif, &mut app.exif_sections_open).0
+                        {
+                            opened.push(url);
+                        }
+                    },
+                    (app, Vec::new()),
+                );
+            harness.run();
+            assert!(
+                harness.state().1.is_empty(),
+                "drawing never opens a browser"
+            );
+            harness.get_by_label("Google マップで開く").click();
+            harness.run();
+            assert!(
+                harness
+                    .state()
+                    .1
+                    .last()
+                    .unwrap()
+                    .ends_with("-30.5000000%2C-130.7500000")
+            );
+            if mode == SpreadMode::Single {
+                harness.state_mut().0.fullscreen_idx = Some(1);
+            } else {
+                harness
+                    .get_by_label(if mode.is_rtl() {
+                        "左ページ"
+                    } else {
+                        "右ページ"
+                    })
+                    .click();
+            }
+            harness.run();
+            harness.get_by_label("Google マップで開く").click();
+            harness.run();
+            assert_eq!(harness.state().1.len(), 2);
+            assert!(harness.state().1[1].ends_with("-31.5000000%2C-131.7500000"));
+            harness.state_mut().0.fullscreen_idx = Some(2);
+            harness.run();
+            harness.get_by_label("Google マップで開く").click();
+            harness.run();
+            assert_eq!(harness.state().1.len(), 3);
+            assert!(harness.state().1[2].ends_with("-32.5000000%2C-132.7500000"));
+            harness.state_mut().0.fullscreen_idx = Some(3);
+            harness.state_mut().0.spread_mode = SpreadMode::Single;
+            harness.run();
+            assert!(harness.query_by_label("Google マップで開く").is_none());
+            assert_eq!(harness.state().1.len(), 3);
+        }
+    }
+
+    #[test]
+    fn gps_maps_panel_hides_invalid_missing_and_filtered_locations() {
+        let valid = exif_reader::tests::gps_fixture_bytes(35, 139);
+        let invalid = exif_reader::tests::gps_fixture_bytes(91, 139);
+        for exif in [
+            ExifInfo::default(),
+            exif_reader::read_exif_from_bytes(&invalid, &[]).unwrap(),
+            exif_reader::read_exif_from_bytes(&valid, &[])
+                .unwrap()
+                .visible(&["GPSLatitude".into()])
+                .unwrap(),
+            exif_reader::read_exif_from_bytes(&valid, &[])
+                .unwrap()
+                .visible(&["GPSLongitude".into()])
+                .unwrap(),
+        ] {
+            let mut fonts_ready = false;
+            let mut harness = crate::test_ui::builder().build_ui(move |ui| {
+                if !fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                assert!(
+                    draw_exif_panel(ui, &exif, &mut Default::default())
+                        .0
+                        .is_none()
+                );
+            });
+            harness.run();
+            assert!(harness.query_by_label("Google マップで開く").is_none());
+        }
     }
 
     #[test]
@@ -6801,6 +6990,10 @@ mod metadata_info_target_tests {
     }
 }
 
+#[cfg(all(test, windows))]
+#[path = "ui_metadata_panel/exif_copy_tests.rs"]
+mod exif_copy_tests;
+
 #[cfg(test)]
 mod caption_panel_tests {
     use super::*;
@@ -7194,13 +7387,21 @@ fn draw_exif_panel(
     ui: &mut egui::Ui,
     exif: &ExifInfo,
     sections_open: &mut std::collections::HashMap<String, bool>,
-) {
-    ui.label(
-        egui::RichText::new("EXIF")
-            .color(egui::Color32::WHITE)
-            .size(16.0)
-            .strong(),
-    );
+) -> (Option<String>, bool) {
+    let mut map_request = None;
+    let copy_requested = ui
+        .horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("EXIF")
+                    .color(egui::Color32::WHITE)
+                    .size(16.0)
+                    .strong(),
+            );
+            ui.small_button("Copy")
+                .on_hover_text("表示中の EXIF をまとめてテキストでコピー")
+                .clicked()
+        })
+        .inner;
     ui.add_space(6.0);
 
     for (group, fields) in &exif.sections {
@@ -7230,9 +7431,41 @@ fn draw_exif_panel(
                 let display_tag = exif_reader::tag_display_name(tag_name);
                 draw_key_value_wrapped(ui, display_tag, value);
             }
+            if *group == exif_reader::TagGroup::Gps
+                && let Some(gps) = exif.gps_coordinates()
+                && ui
+                    .button("Google マップで開く")
+                    .on_hover_text(
+                        "既定のブラウザーが開き、撮影位置（緯度・経度）が Google に送られます。",
+                    )
+                    .clicked()
+            {
+                // This pass's info_idx EXIF owns the action; never retain a pending location.
+                map_request = Some(crate::external_links::google_maps_url(gps));
+            }
             ui.add_space(4.0);
         }
     }
+    (map_request, copy_requested)
+}
+
+#[doc(hidden)]
+pub fn draw_exif_gps_snapshot_fixture(ui: &mut egui::Ui) {
+    apply_metadata_panel_dark_widget_style(ui);
+    let exif = ExifInfo {
+        sections: vec![(
+            exif_reader::TagGroup::Gps,
+            vec![
+                ("GPSLatitude".into(), "35°30'0.00\" N".into()),
+                ("GPSLongitude".into(), "139°45'0.00\" E".into()),
+            ],
+        )],
+        gps: Some(exif_reader::GpsCoordinates {
+            latitude: 35.5,
+            longitude: 139.75,
+        }),
+    };
+    let _ = draw_exif_panel(ui, &exif, &mut Default::default());
 }
 
 /// キー: 値 を1つの LayoutJob で描画し、長い値も確実に折り返す。
@@ -7546,7 +7779,10 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
             if xmp_reader::is_safe_tweet_url(url)
                 && ui.button("元ツイートを開く").on_hover_text(url).clicked()
             {
-                let _ = opener::open(url);
+                let _ = crate::external_links::spawn_open(
+                    crate::external_links::OpenTarget::Tweet(url.to_owned()),
+                    None,
+                );
             }
         }
         if let Some(url) = t.author_url.as_deref() {
@@ -7556,7 +7792,10 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
                     .on_hover_text(url)
                     .clicked()
             {
-                let _ = opener::open(url);
+                let _ = crate::external_links::spawn_open(
+                    crate::external_links::OpenTarget::Tweet(url.to_owned()),
+                    None,
+                );
             }
         }
         if let Some(url) = t.tweet_url.as_deref() {
@@ -7592,7 +7831,10 @@ fn draw_tweet_panel(ui: &mut egui::Ui, ctx: &egui::Context, t: &XmpTweetInfo) {
                 .on_hover_text(qurl)
                 .clicked()
         {
-            let _ = opener::open(qurl);
+            let _ = crate::external_links::spawn_open(
+                crate::external_links::OpenTarget::Tweet(qurl.to_owned()),
+                None,
+            );
         }
     }
 }
@@ -10412,6 +10654,89 @@ mod tag_panel_tests {
             count: 0,
             pinned,
             last_applied_at,
+        }
+    }
+
+    #[test]
+    fn section1840_fullscreen_panel_tag_tap_opens_real_tag_context_menu() {
+        use eframe::egui;
+
+        use crate::ring_shortcut::RightDragMode;
+        use crate::ui_fullscreen::side_panel_secondary_input_tests::{
+            frame, ready, right, viewport,
+        };
+
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for mode in [
+            RightDragMode::RingShortcut,
+            RightDragMode::MouseGesture,
+            RightDragMode::Disabled,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = ready(mode.clone());
+            // Use the production tag button and context_menu closure with a pure
+            // fixture, avoiding metadata I/O and an application window.
+            let mut draw_tag = |ui: &mut egui::Ui| {
+                let panel = crate::ui_fullscreen::metadata_panel_rect(viewport());
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("section1840_tag_panel")
+                        .max_rect(panel.shrink(12.0)),
+                );
+                super::draw_tag_panel(
+                    &mut ui,
+                    &[choice("cat", false)],
+                    &[row("C:/section1840.png", &["cat"])],
+                    &mut false,
+                    &mut String::new(),
+                    &mut None,
+                    &mut false,
+                    &mut false,
+                    &mut None,
+                    &mut None,
+                );
+            };
+            let (_, output) = frame(&mut app, &ctx, 0.0, vec![], &mut draw_tag);
+            output.drop_without_applying_deltas();
+            let (_, output) = frame(&mut app, &ctx, 0.01, vec![], &mut draw_tag);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(text) if text.galley.text() == "#cat" => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .expect("the real tag renderer must paint #cat");
+            output.drop_without_applying_deltas();
+            assert!(crate::ui_fullscreen::metadata_panel_rect(viewport()).contains(pos));
+            let (_, output) = frame(
+                &mut app,
+                &ctx,
+                0.02,
+                vec![egui::Event::PointerMoved(pos), right(pos, true)],
+                &mut draw_tag,
+            );
+            output.drop_without_applying_deltas();
+            let (facts, output) =
+                frame(&mut app, &ctx, 0.04, vec![right(pos, false)], &mut draw_tag);
+            output.drop_without_applying_deltas();
+            assert_eq!(facts.short_tap_at, Some(pos), "{mode:?}: {facts:?}");
+            assert_eq!(facts.egui_click_at, Some(pos));
+            assert!(!facts.close_requested, "{mode:?}: {facts:?}");
+            assert!(
+                egui::Popup::is_any_open(&ctx),
+                "tag context menu must open: {mode:?}"
+            );
+            assert!(
+                app.fs_context_menu_idx.is_none(),
+                "this must be the tag's menu"
+            );
+            // Known residual: an image left-click after this menu opens may both
+            // dismiss egui's menu and turn the page, like other context menus.
+            // §1.840 (1) deliberately leaves that primary-click policy unchanged.
         }
     }
 

@@ -224,7 +224,7 @@ fn section1375_c1_promoted_physical_reader_ignores_actual_change_and_late_restar
         .restart_requested = true;
     assert!(app.promote_active_detached_video_for_main_context_change());
     let main = app.viewer_context_main();
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
     settle(&mut app, &ctx);
     app.ensure_current_folder_watch(&ctx);
     settle(&mut app, &ctx);
@@ -279,14 +279,15 @@ fn section1375_c1_organize_scan_before_promote_retains_operation_on_remount() {
         // Deliver a successful copy through the actual organize completion handler.
         std::fs::write(folder.join("organized.jpg"), b"copy").unwrap();
         let (tx, rx) = mpsc::channel();
-        tx.send(Ok(crate::shell_file_ops::ShellTransferOutcome {
-            aborted: false,
-        }))
+        tx.send(Ok(
+            crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
+        ))
         .unwrap();
         app.file_organize_request = crate::ui_dialogs::file_organize::FileOrganizeRequest::Running(
             Box::new(crate::ui_dialogs::file_organize::FileOrganizeRunning {
                 request: crate::shell_file_ops::ShellTransferRequest {
                     operation,
+                    default_move_needs_volume_check: false,
                     sources: vec![folder.join("a.jpg")],
                     destination: folder.clone(),
                 },
@@ -422,6 +423,7 @@ fn section1375_c1_completed_passive_response_keeps_later_operation_through_resta
             _,
             _,
             FolderRefreshCause::External,
+            _,
             _,
             _
         ))

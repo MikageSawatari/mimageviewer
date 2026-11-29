@@ -9,12 +9,23 @@
 //! どの関数も `App` 状態を直接触らない。スレッド境界を越えて使われるため、
 //! 引数で必要な情報をすべて受け取る純粋な関数として設計されている。
 
+use crate::cover_identity::CoverIdentity;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
+#[cfg(test)]
+mod auto_crop_scale_tests;
 mod catalog_provider;
-pub(crate) use catalog_provider::RequestCatalog;
+#[cfg(test)]
+mod cover_rotation_tests;
+#[cfg(test)]
+mod key_normalization_tests;
+#[cfg(test)]
+mod rar_key_tests;
+#[cfg(test)]
+mod s1_tests;
+pub(crate) use catalog_provider::{ParentObservedStamp, ParentRow, RequestCatalog};
 pub use catalog_provider::{ThumbnailCatalogProvider, ThumbnailSaveTarget};
 
 // -----------------------------------------------------------------------
@@ -52,6 +63,89 @@ pub(crate) fn request_worker_priority_key(
 }
 
 impl LoadRequest {
+    /// Bind the derived key and worker instruction together, without source I/O.
+    pub(crate) fn set_auto_cover_crop(
+        &mut self,
+        identity: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    ) {
+        let eligible = self
+            .cache_key_override
+            .as_deref()
+            .is_some_and(is_representative_cache_key);
+        self.auto_cover_crop = identity.filter(|_| eligible && self.cover_crop.is_none());
+        if let Some(key) = self.cache_key_override.as_mut() {
+            *key = representative_cache_key_for_policy_with_auto_in_archive(
+                key,
+                &self.file_type_visibility,
+                self.auto_cover_crop,
+                Some(&self.path),
+            );
+        }
+        if let Some(row) = self.parent_row.as_mut() {
+            row.row_key = representative_cache_key_for_policy_with_auto_in_archive(
+                &row.row_key,
+                &self.file_type_visibility,
+                self.auto_cover_crop,
+                Some(&self.path),
+            );
+        }
+        if let RequestCatalog::Parent { row, .. } = &mut self.catalog_target {
+            row.row_key = representative_cache_key_for_policy_with_auto_in_archive(
+                &row.row_key,
+                &self.file_type_visibility,
+                self.auto_cover_crop,
+                Some(&self.path),
+            );
+        }
+    }
+
+    /// Finish recursive source facts once; this does not resolve pins or touch disk.
+    pub(crate) fn prepare_cover_refresh(
+        &mut self,
+        rotations: &std::collections::BTreeMap<String, crate::rotation_db::Rotation>,
+    ) {
+        if let Some(fallback) = self.epub_pin_fallback.as_mut() {
+            fallback.books_root = self.books_root.clone();
+            fallback.prepare_cover_refresh(rotations);
+        }
+        if !self.source_policy.allows_source()
+            || self.uses_memory_pin_seed()
+            || self.pinned_only.is_some()
+        {
+            self.cover_scope = None;
+            self.propagate_cover_refresh(false);
+            return;
+        }
+        if let Some(fallback) = self.epub_pin_fallback.as_mut() {
+            if let Some(other) = fallback.cover_scope.clone() {
+                self.cover_scope = Some(
+                    self.cover_scope
+                        .take()
+                        .map_or(other.clone(), |scope| scope.union(other)),
+                );
+            }
+        }
+        self.refresh_legacy_cover = self
+            .cover_scope
+            .as_ref()
+            .is_some_and(|scope| scope.has_rotation(rotations));
+        self.propagate_cover_refresh(self.refresh_legacy_cover);
+    }
+    fn propagate_cover_refresh(&mut self, refresh: bool) {
+        self.refresh_legacy_cover = refresh;
+        if let Some(fallback) = self.epub_pin_fallback.as_mut() {
+            fallback.propagate_cover_refresh(refresh);
+        }
+    }
+    /// Capture the admitted outer row before worker-side pin/source derivation.
+    pub(crate) fn capture_parent_request_key(&mut self) {
+        if matches!(self.catalog_target, RequestCatalog::Parent { .. })
+            && self.parent_request_key.is_none()
+        {
+            self.parent_request_key = cache_key_for_request(self).map(|key| key.into_owned());
+        }
+    }
+
     /// A video/frame pin is a prepared memory asset with no source decode route.
     pub(crate) fn uses_memory_pin_seed(&self) -> bool {
         self.folder_thumb_provenance == Some(crate::catalog::FolderThumbProvenance::Seeded)
@@ -62,6 +156,8 @@ impl LoadRequest {
 
     /// A derived source still completes the outer UI request, including its row.
     fn inherit_request_identity_from(&mut self, outer: &Self) {
+        self.refresh_legacy_cover = outer.refresh_legacy_cover;
+        self.books_root = outer.books_root.clone();
         self.idx = outer.idx;
         self.request_id = outer.request_id;
         self.items_gen = outer.items_gen;
@@ -69,6 +165,9 @@ impl LoadRequest {
         self.pdf_render_validity = outer.pdf_render_validity.clone();
         self.priority = outer.priority;
         self.catalog_target = outer.catalog_target.clone();
+        self.parent_observed = outer.parent_observed;
+        self.parent_request_key = outer.parent_request_key.clone();
+        self.cover_auto_crop_scope = outer.cover_auto_crop_scope.clone();
     }
 
     /// The source variant owns this distinction; idx is unused for catalog work.
@@ -168,15 +267,8 @@ pub enum DriveListSeedProof {
     EpubPath(std::path::PathBuf),
 }
 
-/// One key builder for folder-pin writes and cache-only child reads. The
-/// generation suffix is added only after the EPUB target has been resolved.
-pub(crate) fn pinned_folder_row_key(
-    base_key: &str,
-    source_id: &str,
-    generation: Option<(i64, i64)>,
-) -> String {
-    let key = format!("{base_key}{CACHE_KEY_PIN_SUFFIX}{source_id}");
-    generation.map_or(key.clone(), |pair| pin_key_with_generation(&key, pair))
+fn with_pin_generation(key: String, generation: Option<(i64, i64)>) -> String {
+    generation.map_or_else(|| key.clone(), |pair| pin_key_with_generation(&key, pair))
 }
 
 fn pin_key_with_generation(key: &str, (mtime, size): (i64, i64)) -> String {
@@ -202,25 +294,71 @@ pub const CACHE_KEY_SEARCH_REP: &str = "searchrep:";
 ///
 /// 詳細: [docs/auto-thumb-aspect-plan.md §4.1.2](../../docs/auto-thumb-aspect-plan.md)
 pub fn cache_key_for_request(req: &LoadRequest) -> Option<std::borrow::Cow<'_, str>> {
-    if let Some(ref key) = req.cache_key_override {
-        if is_representative_cache_key(key) {
-            Some(std::borrow::Cow::Owned(
-                representative_cache_key_for_policy(key, &req.file_type_visibility),
-            ))
-        } else {
-            Some(std::borrow::Cow::Borrowed(key.as_str()))
+    match catalog_row_kind(
+        req.cache_key_override.as_deref(),
+        req.zip_entry.as_deref(),
+        req.pdf_page,
+    ) {
+        CatalogRowKind::Override(key) => {
+            if is_representative_cache_key(key) {
+                Some(std::borrow::Cow::Owned(
+                    representative_cache_key_for_policy_with_auto_in_archive(
+                        key,
+                        &req.file_type_visibility,
+                        req.auto_cover_crop,
+                        Some(&req.path),
+                    ),
+                ))
+            } else {
+                Some(std::borrow::Cow::Borrowed(key))
+            }
         }
-    } else if let Some(page_num) = req.pdf_page {
-        Some(std::borrow::Cow::Owned(
+        CatalogRowKind::PdfPage(page_num) => Some(std::borrow::Cow::Owned(
             crate::grid_item::pdf_page_cache_key(page_num),
-        ))
-    } else if let Some(ref name) = req.zip_entry {
-        Some(std::borrow::Cow::Borrowed(name.as_str()))
-    } else {
-        req.path
+        )),
+        CatalogRowKind::ZipPage(name) => Some(std::borrow::Cow::Borrowed(name)),
+        CatalogRowKind::File => req
+            .path
             .file_name()
             .and_then(|n| n.to_str())
-            .map(std::borrow::Cow::Borrowed)
+            .map(std::borrow::Cow::Borrowed),
+    }
+}
+
+/// Classify the row being saved, independently of the resolved cover's source.
+/// An override always names an outer tile, even when it reads a book page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CatalogRowKind<'a> {
+    Override(&'a str),
+    PdfPage(u32),
+    ZipPage(&'a str),
+    File,
+}
+
+fn catalog_row_kind<'a>(
+    key_override: Option<&'a str>,
+    zip_entry: Option<&'a str>,
+    pdf_page: Option<u32>,
+) -> CatalogRowKind<'a> {
+    if let Some(key) = key_override {
+        CatalogRowKind::Override(key)
+    } else if let Some(page) = pdf_page {
+        CatalogRowKind::PdfPage(page)
+    } else if let Some(entry) = zip_entry {
+        CatalogRowKind::ZipPage(entry)
+    } else {
+        CatalogRowKind::File
+    }
+}
+
+impl CatalogRowKind<'_> {
+    fn save_dims_only(self, decision: CacheDecision) -> bool {
+        decision.cache_book_cover_only
+            && match self {
+                Self::PdfPage(_) => true,
+                Self::ZipPage(entry) => !crate::raw_format::is_raw_path(Path::new(entry)),
+                Self::Override(_) | Self::File => false,
+            }
     }
 }
 
@@ -240,6 +378,138 @@ fn is_representative_cache_key(key: &str) -> bool {
 /// Policy values belong to derived representative caches; individual page/image decode caches
 /// retain their released keys. The all-visible policy may reuse released representative rows.
 pub fn representative_cache_key_for_policy(
+    key: &str,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+) -> String {
+    representative_cache_key_for_policy_with_auto(key, policy, None)
+}
+
+pub(crate) fn representative_cache_key_for_policy_with_auto(
+    key: &str,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+    auto: Option<crate::cover_auto_crop::AutoCropIdentity>,
+) -> String {
+    representative_cache_key_for_policy_with_auto_in_archive(key, policy, auto, None)
+}
+
+/// The logical archive tile keeps one key across Direct/CachedZip/Pending.
+/// ZipDir instead belongs to the physical tree being read, including pinned
+/// directories whose logical pin root can still be the original RAR.
+pub(crate) fn auto_token(
+    key: &str,
+    physical_archive: Option<&Path>,
+    identity: crate::cover_auto_crop::AutoCropIdentity,
+) -> &'static str {
+    if key.starts_with("archivethumb:rar:")
+        || (key.starts_with("zipdir:")
+            && physical_archive.is_some_and(crate::rar_loader::is_rar_path))
+    {
+        return match identity.binding {
+            crate::settings::ReadingDirection::Rtl => "v4r:rtl",
+            crate::settings::ReadingDirection::Ltr => "v4r:ltr",
+        };
+    }
+    identity.suffix_for_key(key)
+}
+
+pub(crate) fn representative_cache_key_for_policy_with_auto_in_archive(
+    key: &str,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+    auto: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    physical_archive: Option<&Path>,
+) -> String {
+    if !is_representative_cache_key(key) {
+        return key.to_owned();
+    }
+    // The builder emits exactly one auto token immediately before the first
+    // #pin:, or at the end of an unpinned key. In particular, |generation: is
+    // not a delimiter here: it can be literal ZIP name text, and the released
+    // policy function treats an unpinned generation as part of its base.
+    let without_auto =
+        representative_auto_crop_key_parts(key).map(|(base, _, pin)| format!("{base}{pin}"));
+    let mut normalized = released_representative_cache_key_for_policy(
+        without_auto.as_deref().unwrap_or(key),
+        policy,
+    );
+    if let Some(auto) = auto {
+        let split = normalized
+            .find(CACHE_KEY_PIN_SUFFIX)
+            .unwrap_or(normalized.len());
+        normalized.insert_str(
+            split,
+            &format!(
+                "|autocrop:{}",
+                auto_token(&normalized, physical_archive, auto)
+            ),
+        );
+    }
+    normalized
+}
+
+/// Recognize only a representative's derived suffix at the builder's position.
+/// Returns the base, exact token, and pinned tail. Ordinary ZIP page names may
+/// contain every delimiter here and must never be interpreted as derived keys.
+pub(crate) fn representative_auto_crop_key_parts(key: &str) -> Option<(&str, &str, &str)> {
+    if !is_representative_cache_key(key) {
+        return None;
+    }
+    let split = key.find(CACHE_KEY_PIN_SUFFIX).unwrap_or(key.len());
+    let (base, pin) = key.split_at(split);
+    for token in [
+        "|autocrop:v4:rtl",
+        "|autocrop:v4:ltr",
+        "|autocrop:v4f:rtl",
+        "|autocrop:v4f:ltr",
+        "|autocrop:v4r:rtl",
+        "|autocrop:v4r:ltr",
+        "|autocrop:v3:rtl",
+        "|autocrop:v3:ltr",
+        "|autocrop:v3f:rtl",
+        "|autocrop:v3f:ltr",
+        "|autocrop:v2:rtl",
+        "|autocrop:v2:ltr",
+        "|autocrop:v2f:rtl",
+        "|autocrop:v2f:ltr",
+        "|autocrop:v1:rtl",
+        "|autocrop:v1:ltr",
+    ] {
+        if token.starts_with("|autocrop:v4r:")
+            && !key.starts_with("archivethumb:rar:")
+            && !key.starts_with("zipdir:")
+        {
+            continue;
+        }
+        // Folder-only versions are emitted only for folder representatives. On another kind they
+        // remains literal source text, just like any unknown derived token.
+        if (token.starts_with("|autocrop:v4f:")
+            || token.starts_with("|autocrop:v3f:")
+            || token.starts_with("|autocrop:v2f:"))
+            && !key.starts_with(CACHE_KEY_FOLDER)
+        {
+            continue;
+        }
+        if let Some(base) = base.strip_suffix(token) {
+            return Some((base, token, pin));
+        }
+    }
+    None
+}
+
+/// Only K2 may reuse the old, already-cropped child pixels. Keep the same
+/// unambiguous suffix position as the builder, including pinned EPUB tails.
+fn legacy_auto_child_keys(key: &str) -> Option<[String; 2]> {
+    let (base, token, tail) = representative_auto_crop_key_parts(key)?;
+    let binding = token.strip_prefix("|autocrop:v4:")?;
+    let other = if binding == "rtl" { "ltr" } else { "rtl" };
+    Some([
+        format!("{base}|autocrop:v1:{binding}{tail}"),
+        format!("{base}|autocrop:v1:{other}{tail}"),
+    ])
+}
+
+// Keep the released (c4e92e5df) policy algorithm intact. Auto normalization is
+// deliberately a separate step so arbitrary ZIP names retain its exact spelling.
+fn released_representative_cache_key_for_policy(
     key: &str,
     policy: &crate::file_type_visibility::FileTypeVisibility,
 ) -> String {
@@ -420,6 +690,10 @@ pub fn folder_thumb_cache_key(
         | crate::settings::SortOrder::NumericDesc
         | crate::settings::SortOrder::SizeAsc
         | crate::settings::SortOrder::SizeDesc
+        | crate::settings::SortOrder::DurationAsc
+        | crate::settings::SortOrder::DurationDesc
+        | crate::settings::SortOrder::PageCountAsc
+        | crate::settings::SortOrder::PageCountDesc
         | crate::settings::SortOrder::RatingAsc
         | crate::settings::SortOrder::RatingDesc => "name",
     };
@@ -582,6 +856,10 @@ pub enum ThumbMsgPayload {
 }
 
 pub struct ThumbPixels {
+    pub auto_material: crate::cover_auto_material::AutoMaterial,
+    pub cover: CoverIdentity,
+    /// Worker-observed physical archive; never persisted in catalog/cache rows.
+    pub(crate) converted_source_binding: Option<ConvertedSourceBinding>,
     pub image: egui::ColorImage,
     pub origin: ThumbLoadOrigin,
     pub from_edit_preview: bool,
@@ -592,6 +870,39 @@ pub struct ThumbPixels {
 }
 
 impl ThumbMsg {
+    pub(crate) fn with_converted_source_binding(
+        mut self,
+        binding: Option<ConvertedSourceBinding>,
+    ) -> Self {
+        match &mut self.payload {
+            ThumbMsgPayload::Pixels(p)
+            | ThumbMsgPayload::SourcePixels(p)
+            | ThumbMsgPayload::ProvisionalPixels(p) => p.converted_source_binding = binding,
+            _ => {}
+        }
+        self
+    }
+    pub fn with_auto_material(
+        mut self,
+        material: crate::cover_auto_material::AutoMaterial,
+    ) -> Self {
+        match &mut self.payload {
+            ThumbMsgPayload::Pixels(p)
+            | ThumbMsgPayload::SourcePixels(p)
+            | ThumbMsgPayload::ProvisionalPixels(p) => p.auto_material = material,
+            _ => {}
+        }
+        self
+    }
+    pub fn with_cover(mut self, cover: CoverIdentity) -> Self {
+        match &mut self.payload {
+            ThumbMsgPayload::Pixels(p)
+            | ThumbMsgPayload::SourcePixels(p)
+            | ThumbMsgPayload::ProvisionalPixels(p) => p.cover = cover,
+            _ => {}
+        }
+        self
+    }
     /// Migration boundary for existing producers; invalid combinations never enter a queue.
     #[allow(clippy::too_many_arguments)]
     pub fn from_legacy_parts(
@@ -621,6 +932,9 @@ impl ThumbMsg {
             ThumbMsgPayload::Finalized
         } else if let Some(image) = image {
             ThumbMsgPayload::Pixels(ThumbPixels {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: CoverIdentity::Unrotatable,
+                converted_source_binding: None,
                 image,
                 origin,
                 from_edit_preview,
@@ -811,8 +1125,52 @@ pub(crate) enum ReadLocation {
     },
 }
 
+/// Worker-only source identity. Resolve the default books directory here, never at UI admission.
+pub(crate) fn cover_identity_for_location(
+    location: &ReadLocation,
+    books_root: Option<&Path>,
+) -> CoverIdentity {
+    let default_root;
+    let root = match books_root {
+        Some(root) => root,
+        None => {
+            default_root = crate::books::default_books_root();
+            &default_root
+        }
+    };
+    crate::edit_source::caption_rotation_key(location, Some(root))
+        .map_or(CoverIdentity::Unrotatable, CoverIdentity::Page)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedAutoCover {
+    pub(crate) identity: crate::cover_auto_crop::AutoCropIdentity,
+    pub(crate) input: AutoCoverInput,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum AutoCoverInput {
+    Container,
+    FolderPages(Arc<[std::path::PathBuf]>),
+}
+
+/// Source-resolution stops, shared by the worker and range dialog. Keep this
+/// alongside the resolved input, rather than inferring a cause from None in UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoCoverSkip {
+    Manual { auto_eligible_after_clear: bool },
+    Off,
+    PinnedFolder,
+    ChildRepresentative,
+    FolderDisabled,
+    NestedZip,
+    Unsupported,
+}
+
 pub(crate) struct ResolvedRead {
     pub(crate) location: ReadLocation,
+    pub(crate) cover_crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    pub(crate) auto_cover_crop: Result<ResolvedAutoCover, AutoCoverSkip>,
     pub(crate) folder_selection_proof: Option<crate::catalog::FolderSelectionProof>,
     pub(crate) preloaded_zip_bytes: Option<Vec<u8>>,
     pub(crate) child_selection: Option<CachedChildSelection>,
@@ -825,6 +1183,8 @@ impl ResolvedRead {
     fn unreadable(req: &LoadRequest, cancelled: bool) -> Self {
         Self {
             location: ReadLocation::Unreadable { cancelled },
+            cover_crop: None,
+            auto_cover_crop: Err(AutoCoverSkip::Unsupported),
             folder_selection_proof: None,
             preloaded_zip_bytes: None,
             child_selection: None,
@@ -884,40 +1244,62 @@ pub(crate) fn resolve_read_after_cache_miss(
     // フォルダサムネイル: フォルダ内の画像を探して代表画像のパスに差し替える。
     // pin-aware: 再帰中に見つけたサブフォルダに pin があれば cascade 解決して
     // leaf 画像、またはその子用に既に生成済みの pin WebP を採用する。
-    let (resolved_folder_image, cached_pinned_folder_thumb, folder_selection_proof) =
-        if is_folder_thumb {
-            let t_resolve = std::time::Instant::now();
-            let (resolution, proof) = select_folder_thumb_image_with_policy(
-                &req.path,
-                req.folder_thumb_sort
-                    .unwrap_or(crate::settings::SortOrder::Numeric),
-                req.folder_thumb_depth,
-                pin_db,
-                &crate::catalog::default_cache_dir(),
-                cancel,
-                &req.file_type_visibility,
-            );
-            let resolve_ms = t_resolve.elapsed().as_secs_f64() * 1000.0;
-            if resolve_ms > 10.0 {
-                crate::logger::log(format!(
-                    "    idx={:>4} folder_resolve={resolve_ms:>6.1}ms  {}",
-                    req.idx,
-                    req.path.display(),
-                ));
+    let (
+        resolved_folder_image,
+        folder_cover_crop,
+        cached_pinned_folder_thumb,
+        folder_selection_proof,
+        folder_auto_pages,
+    ) = if is_folder_thumb {
+        let t_resolve = std::time::Instant::now();
+        let (resolution, proof) = select_folder_thumb_image_with_policy_and_scope(
+            &req.path,
+            req.folder_thumb_sort
+                .unwrap_or(crate::settings::SortOrder::Numeric),
+            req.folder_thumb_depth,
+            pin_db,
+            &crate::catalog::default_cache_dir(),
+            cancel,
+            &req.file_type_visibility,
+            &req.cover_auto_crop_scope,
+            req.auto_cover_crop,
+        );
+        let resolve_ms = t_resolve.elapsed().as_secs_f64() * 1000.0;
+        if resolve_ms > 10.0 {
+            crate::logger::log(format!(
+                "    idx={:>4} folder_resolve={resolve_ms:>6.1}ms  {}",
+                req.idx,
+                req.path.display(),
+            ));
+        }
+        match resolution {
+            Some(FolderThumbResolution::Image(path, crop, origin)) => {
+                let pages = match origin {
+                    FolderImageOrigin::Direct { directory, pages }
+                        if crate::path_key::normalize_keep_drive(&directory)
+                            == crate::path_key::normalize_keep_drive(&req.path)
+                            && req.folder_thumb_provenance
+                                != Some(crate::catalog::FolderThumbProvenance::Seeded) =>
+                    {
+                        Some(pages)
+                    }
+                    _ => None,
+                };
+                (Some(path), crop, None, proof, pages)
             }
-            match resolution {
-                Some(FolderThumbResolution::Image(path)) => (Some(path), None, proof),
-                Some(FolderThumbResolution::CachedPinned(cached)) => (None, Some(cached), proof),
-                None => {
-                    return ResolvedRead::unreadable(
-                        req,
-                        cancel.is_some_and(|token| token.load(Ordering::Relaxed)),
-                    );
-                }
+            Some(FolderThumbResolution::CachedPinned(cached)) => {
+                (None, None, Some(cached), proof, None)
             }
-        } else {
-            (None, None, None)
-        };
+            None => {
+                return ResolvedRead::unreadable(
+                    req,
+                    cancel.is_some_and(|token| token.load(Ordering::Relaxed)),
+                );
+            }
+        }
+    } else {
+        (None, None, None, None, None)
+    };
     let load_path: &Path = resolved_folder_image.as_deref().unwrap_or(&req.path);
 
     // ZipFile (フォルダ一覧用サムネイル) の場合、UI スレッドでの ZIP I/O を避けるため
@@ -1037,8 +1419,18 @@ pub(crate) fn resolve_read_after_cache_miss(
     } else {
         ReadLocation::File(load_path.to_path_buf())
     };
+    let cover_crop = folder_cover_crop.or(req.cover_crop);
+    let auto_cover_crop = resolve_auto_cover_input(
+        req,
+        &location,
+        cover_crop,
+        is_folder_thumb,
+        folder_auto_pages,
+    );
     ResolvedRead {
         location,
+        cover_crop,
+        auto_cover_crop,
         folder_selection_proof,
         preloaded_zip_bytes,
         child_selection: cached_pinned_folder_thumb
@@ -1054,10 +1446,163 @@ pub(crate) fn resolve_read_after_cache_miss(
     }
 }
 
+fn resolve_auto_cover_input(
+    req: &LoadRequest,
+    location: &ReadLocation,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    is_folder_thumb: bool,
+    folder_pages: Option<Arc<[std::path::PathBuf]>>,
+) -> Result<ResolvedAutoCover, AutoCoverSkip> {
+    let folder = is_folder_thumb
+        || req
+            .cache_key_override
+            .as_deref()
+            .is_some_and(|key| key.starts_with(CACHE_KEY_FOLDER));
+    if crop.is_some() {
+        return Err(AutoCoverSkip::Manual {
+            // Clearing keeps the page pin. Folder pins do not become automatic.
+            auto_eligible_after_clear: !folder && automatic_container_location(location).is_ok(),
+        });
+    }
+    if folder && req.folder_thumb_provenance == Some(crate::catalog::FolderThumbProvenance::Seeded)
+    {
+        return Err(AutoCoverSkip::PinnedFolder);
+    }
+    let identity = req.auto_cover_crop.ok_or(AutoCoverSkip::Off)?;
+    let input = if folder {
+        if !identity.folders {
+            return Err(AutoCoverSkip::FolderDisabled);
+        }
+        AutoCoverInput::FolderPages(folder_pages.ok_or(AutoCoverSkip::ChildRepresentative)?)
+    } else {
+        automatic_container_location(location)?;
+        AutoCoverInput::Container
+    };
+    Ok(ResolvedAutoCover { identity, input })
+}
+
+fn automatic_container_location(location: &ReadLocation) -> Result<(), AutoCoverSkip> {
+    match location {
+        ReadLocation::PdfPage { .. } => Ok(()),
+        ReadLocation::ArchiveEntry { archive, entry } => {
+            automatic_container_source(archive, Some(entry), None)
+        }
+        _ => Err(AutoCoverSkip::Unsupported),
+    }
+}
+
+// Shared by source resolution and the decoder's last eligibility check.
+pub(crate) fn automatic_container_source(
+    _path: &Path,
+    entry: Option<&str>,
+    page: Option<u32>,
+) -> Result<(), AutoCoverSkip> {
+    if page.is_some() {
+        return Ok(());
+    }
+    let entry = entry.ok_or(AutoCoverSkip::Unsupported)?;
+    if crate::zip_loader::split_nested_zip_path(entry).len() != 1 {
+        return Err(AutoCoverSkip::NestedZip);
+    }
+    if crate::raw_format::is_raw_path(Path::new(entry))
+        || matches!(
+            crate::file_type_visibility::category_for_extension(&ext_lower(Path::new(entry))),
+            Some(
+                crate::file_type_visibility::FileTypeCategory::Video
+                    | crate::file_type_visibility::FileTypeCategory::Audio
+            )
+        )
+    {
+        return Err(AutoCoverSkip::Unsupported);
+    }
+    Ok(())
+}
+
+/// The logical candidate survives Pending/CacheOnly without guessing its physical source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConvertedSourceRequest {
+    pub(crate) archive_key: String,
+    pub(crate) expected_archive: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConvertedSourceBinding {
+    pub(crate) archive_key: String,
+    pub(crate) read_archive: String,
+}
+
+impl ConvertedSourceRequest {
+    fn bind_archive(&self, archive: &Path) -> ConvertedSourceBinding {
+        ConvertedSourceBinding {
+            archive_key: self.archive_key.clone(),
+            read_archive: crate::adjustment_db::normalize_path(archive),
+        }
+    }
+
+    fn bind_cover(&self, cover: &CoverIdentity) -> Option<ConvertedSourceBinding> {
+        let CoverIdentity::Page(page) = cover else {
+            return None;
+        };
+        let (archive, _) = page.split_once("::")?;
+        Some(self.bind_archive(Path::new(archive)))
+    }
+}
+
+impl LoadRequest {
+    fn converted_binding_for_cover(&self, cover: &CoverIdentity) -> Option<ConvertedSourceBinding> {
+        self.converted_source.as_ref()?.bind_cover(cover)
+    }
+
+    fn converted_binding_for_row(
+        &self,
+        entry: &crate::catalog::CacheEntry,
+    ) -> Option<ConvertedSourceBinding> {
+        // A policy-excluded pin's automatic folder projection uses the same writer key.
+        // Its provenance is the actual fallback branch, not the requested archive pin.
+        if self.epub_pin_fallback.is_some()
+            && entry.folder_provenance == Some(crate::catalog::FolderThumbProvenance::AutoSelected)
+        {
+            return None;
+        }
+        self.converted_binding_for_cover(&entry.cover)
+    }
+
+    fn converted_row_mismatches(&self, entry: &crate::catalog::CacheEntry) -> bool {
+        self.source_policy.allows_source()
+            && self.converted_source.as_ref().is_some_and(|source| {
+                source.expected_archive.as_deref().is_some_and(|expected| {
+                    self.converted_binding_for_row(entry)
+                        .is_some_and(|binding| {
+                            binding.read_archive != crate::adjustment_db::normalize_path(expected)
+                        })
+                })
+            })
+    }
+}
+
+/// One replacement obligation shared by legacy migration and physical-source changes.
+#[derive(Clone, Copy)]
+enum CoverRowReplacement {
+    Legacy,
+    ConvertedSource,
+}
+
 #[derive(Clone, Default)]
 pub struct LoadRequest {
-    /// Logical owner and acceptance epoch, fixed before pin/conversion resolution.
+    pub(crate) converted_source: Option<ConvertedSourceRequest>,
+    /// Only the owning listing pool attaches its first-page/parent correspondence.
+    pub(crate) virtual_folder_parent: Option<Box<VirtualFolderParent>>,
+    /// Immutable source facts, captured before representative/pin path rewriting.
+    pub cover_scope: Option<crate::cover_source_scope::CoverSourceScope>,
+    pub refresh_legacy_cover: bool,
+    /// Explicit setting only; the default Shell path is resolved on the worker.
+    pub books_root: Option<std::path::PathBuf>,
+    /// Final storage branch; pin/conversion derivation retains the acceptance epoch.
     pub(crate) catalog_target: RequestCatalog,
+    pub(crate) parent_row: Option<ParentRow>,
+    pub(crate) parent_observed: ParentObservedStamp,
+    /// Original outer memory identity; derived requests must keep it.
+    pub(crate) parent_request_key: Option<String>,
     pub idx: usize,
     pub request_id: ThumbnailRequestId,
     /// 通常画像ならファイルパス、ZIP 画像なら ZIP ファイルのパス
@@ -1074,6 +1619,12 @@ pub struct LoadRequest {
     pub pdf_stamp_policy: PdfStampPolicy,
     /// 非破壊編集プレビューのページキー。編集済み画像系アイテムだけに設定する。
     pub edit_preview_key: Option<String>,
+    /// Representative-only crop, assigned atomically with its pinned key.
+    pub(crate) cover_crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    pub(crate) auto_cover_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
+    /// Immutable favorite resolution for K2 child rows; the parent key remains
+    /// owned by `set_auto_cover_crop` and its logical parent location.
+    pub(crate) cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
     /// ZIP/PDF 内ページを親コンテナの手動代表として読む要求。
     /// true のときは page の size ではなく、worker 上で `path` の mtime + size を読み、
     /// 保存済み container identity と照合する。UI thread へ archive stat を追加しない。
@@ -1132,6 +1683,84 @@ pub struct LoadRequest {
     /// Typed source owner: the original source, a RAW development handoff, or an Audio thumbnail.
     /// Only the thumbnail worker may resize, cache, count, and signal its result.
     pub raw_source: LoadRequestSource,
+}
+
+/// Immutable correspondence captured when a PDF/ZIP listing opens. It survives
+/// context swaps and is copied into matching pool requests, without a fired latch.
+#[derive(Clone)]
+pub(crate) struct VirtualFolderParent {
+    pub source_path: std::path::PathBuf,
+    pub parent_catalog: Arc<crate::catalog::CatalogDb>,
+    pub parent_key: String,
+    pub target_key: String,
+    pub target_idx: usize,
+    pub items_gen: u64,
+    pub parent_entry_mtime: i64,
+    pub parent_entry_size: i64,
+}
+
+impl VirtualFolderParent {
+    pub(crate) fn matches(&self, req: &LoadRequest) -> bool {
+        self.source_path == req.path
+            && self.items_gen == req.items_gen
+            && self.target_idx == req.idx
+            && cache_key_for_request(req).as_deref() == Some(self.target_key.as_str())
+    }
+
+    /// Worker-only, after page admission (including omitted saves), before Finalized.
+    pub(crate) fn writeback(
+        &self,
+        catalog: &crate::catalog::CatalogDb,
+        stamp: (i64, i64),
+        input_seq: u64,
+    ) {
+        let started = std::time::Instant::now();
+        let copied = (|| -> rusqlite::Result<bool> {
+            let Ok(meta) = std::fs::metadata(&self.source_path) else {
+                return Ok(false);
+            };
+            if (crate::ui_helpers::mtime_secs(&meta), meta.len() as i64)
+                != (self.parent_entry_mtime, self.parent_entry_size)
+            {
+                return Ok(false);
+            }
+            let Some(entry) = catalog
+                .load_one(&self.target_key)?
+                .filter(|entry| (entry.mtime, entry.file_size) == stamp)
+            else {
+                return Ok(false);
+            };
+            self.parent_catalog.save_thumb_bytes_with_layout_dims(
+                &self.parent_key,
+                self.parent_entry_mtime,
+                self.parent_entry_size,
+                entry.source_dims,
+                entry.layout_dims,
+                &entry.jpeg_data,
+                &entry.cover,
+                entry.auto_material,
+            )
+        })()
+        .unwrap_or_else(|error| {
+            crate::logger::log(format!("virtual folder writeback failed: {error}"));
+            self.parent_catalog
+                .record_cache_error(format!("virtual folder writeback: {error}"));
+            false
+        });
+        crate::perf::event(
+            "nav",
+            "virtual_writeback",
+            Some(&self.parent_key),
+            input_seq,
+            &[
+                (
+                    "ms",
+                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                ),
+                ("copied", serde_json::json!(copied)),
+            ],
+        );
+    }
 }
 
 /// Derive the original listing identity before representative-source resolution.
@@ -1579,7 +2208,7 @@ pub(crate) fn remote_raw_thumbnail_requirement(
         )
         .0
         {
-            Some(FolderThumbResolution::Image(selected)) => path = selected,
+            Some(FolderThumbResolution::Image(selected, _, _)) => path = selected,
             Some(FolderThumbResolution::CachedPinned(cached)) => {
                 path = cached.source_path;
                 cached_pin_source = true;
@@ -1654,6 +2283,7 @@ pub struct CacheDecision {
     pub webp_always: bool,
     pub pdf_always: bool,
     pub zip_always: bool,
+    pub cache_book_cover_only: bool,
     // cache_videos_always は動画が別パス (video_thumb) を通るため load_one_cached では使わない
 }
 
@@ -1666,6 +2296,7 @@ impl CacheDecision {
             webp_always: s.cache_webp_always,
             pdf_always: s.cache_pdf_always,
             zip_always: s.cache_zip_always,
+            cache_book_cover_only: s.cache_book_cover_only,
         }
     }
 
@@ -1684,6 +2315,7 @@ impl CacheDecision {
             webp_always: false,
             pdf_always: false,
             zip_always: false,
+            cache_book_cover_only: false,
         }
     }
 
@@ -1728,6 +2360,28 @@ impl CacheDecision {
             }
         }
     }
+}
+
+/// Include the automatic work only for a completed judgement. Thresholds and
+/// the format-specific always-cache policy remain owned by CacheDecision.
+fn auto_cover_should_cache(
+    decision: CacheDecision,
+    path: &Path,
+    size: i64,
+    decode_ms: f64,
+    display_ms: f64,
+    automatic_ms: f64,
+    material: crate::cover_auto_material::AutoMaterial,
+) -> bool {
+    let automatic_ms = if matches!(
+        material,
+        crate::cover_auto_material::AutoMaterial::Automatic(_)
+    ) {
+        automatic_ms
+    } else {
+        0.0
+    };
+    decision.should_cache(path, size, decode_ms + automatic_ms, display_ms)
 }
 
 // -----------------------------------------------------------------------
@@ -1864,18 +2518,13 @@ pub fn apply_exif_orientation_from_bytes(
 }
 
 fn read_exif_orientation(path: &std::path::Path) -> u16 {
-    // まず rexif でファイルから EXIF を読む (JPEG, PNG, TIFF 等)
-    if let Some(orient) = read_exif_orientation_from_file(path) {
-        return orient;
-    }
+    file_orientation_or_wic(read_exif_orientation_from_file(path), path)
+}
 
-    // rexif が対応しない RAW 形式 (ORF, CR2, NEF 等) は
-    // WIC のメタデータクエリリーダーで Orientation を取得する
-    if let Some(orient) = crate::wic_decoder::read_wic_orientation(path) {
-        return orient;
-    }
-
-    1 // デフォルト: 回転なし
+/// The file display rule, shared with bounded folder-page sampling. A valid
+/// rexif value (including 1) wins; only an absent/invalid value queries WIC.
+pub(crate) fn file_orientation_or_wic(orientation: Option<u16>, path: &Path) -> u16 {
+    orientation.unwrap_or_else(|| crate::wic_decoder::read_wic_orientation(path).unwrap_or(1))
 }
 
 /// ファイルから Orientation タグだけを読む。
@@ -1898,15 +2547,16 @@ fn read_exif_orientation_from_file(path: &std::path::Path) -> Option<u16> {
 }
 
 pub(crate) fn read_exif_orientation_from_bytes(bytes: &[u8]) -> u16 {
-    rexif::parse_buffer(bytes)
-        .ok()
-        .and_then(|exif| {
-            exif.entries
-                .iter()
-                .find(|e| e.ifd.tag == 274)
-                .and_then(orientation_from_rexif_entry)
-        })
-        .unwrap_or(1)
+    read_exif_orientation_from_bytes_if_present(bytes).unwrap_or(1)
+}
+
+pub(crate) fn read_exif_orientation_from_bytes_if_present(bytes: &[u8]) -> Option<u16> {
+    rexif::parse_buffer(bytes).ok().and_then(|exif| {
+        exif.entries
+            .iter()
+            .find(|e| e.ifd.tag == 274)
+            .and_then(orientation_from_rexif_entry)
+    })
 }
 
 fn orientation_from_rexif_entry(entry: &rexif::ExifEntry) -> Option<u16> {
@@ -2066,6 +2716,119 @@ fn thumbnail_pdf_render_target(display_px: u32) -> u32 {
     display_px
 }
 
+/// Decode target for an EXIF-upright representative region.
+fn cover_crop_decode_target(
+    target_px: u32,
+    dimensions: (f64, f64),
+    crop: crate::folder_thumb_pins::CoverCrop,
+    limit: u32,
+) -> u32 {
+    let [x0, y0, x1, y1] = crop.values();
+    let (width, height) = dimensions;
+    let crop_edge = (width * f64::from(x1 - x0)).max(height * f64::from(y1 - y0)) / 1_000_000.0;
+    ((f64::from(target_px) * width.max(height) / crop_edge).ceil() as u32).min(limit)
+}
+
+fn uncapped_material_raster_target(
+    dimensions: (u32, u32),
+    material: crate::cover_auto_material::AutoMaterial,
+    target: u32,
+) -> u32 {
+    let crate::cover_auto_material::AutoMaterial::Automatic(results) = material else {
+        return target;
+    };
+    results
+        .crops()
+        .into_iter()
+        .flatten()
+        .map(|crop| {
+            cover_crop_decode_target(
+                target,
+                (f64::from(dimensions.0), f64::from(dimensions.1)),
+                crop,
+                u32::MAX,
+            )
+        })
+        .max()
+        .unwrap_or(target)
+}
+
+fn material_raster_target(
+    dimensions: (u32, u32),
+    material: crate::cover_auto_material::AutoMaterial,
+    target: u32,
+) -> u32 {
+    match material {
+        crate::cover_auto_material::AutoMaterial::Automatic(results)
+            if results.crops().iter().any(Option::is_some) =>
+        {
+            let mut whole_target =
+                uncapped_material_raster_target(dimensions, material, target).min(4096);
+            // The existing aspect-accurate fitter can choose a slightly smaller
+            // integer raster than the requested long edge. Budget against its
+            // actual output, so that adjustment cannot shrink an ROI below the
+            // display/storage target. This is only an automatic-material budget;
+            // ordinary and manual thumbnails retain their released sizing.
+            while whole_target < 4096 {
+                let (width, height) = crate::fast_resize::aspect_accurate_fit_dimensions(
+                    (u32::MAX, u32::MAX),
+                    (whole_target, whole_target),
+                    dimensions,
+                );
+                if results.crops().into_iter().flatten().all(|crop| {
+                    let (_, _, width, height) = crop.pixel_bounds(width, height);
+                    width.max(height) >= target
+                }) {
+                    break;
+                }
+                whole_target += 1;
+            }
+            whole_target
+        }
+        _ => target,
+    }
+}
+
+fn apply_cover_crop(
+    image: image::DynamicImage,
+    source_dims: Option<(u32, u32)>,
+    layout_dims: Option<(u32, u32)>,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+) -> (image::DynamicImage, Option<(u32, u32)>, Option<(u32, u32)>) {
+    let Some(crop) = crop else {
+        return (image, source_dims, layout_dims);
+    };
+    let (width, height) = source_dims.unwrap_or((image.width(), image.height()));
+    let (_, _, source_width, source_height) = crop.pixel_bounds(width, height);
+    let (x, y, width, height) = crop.pixel_bounds(image.width(), image.height());
+    (
+        image.crop_imm(x, y, width, height),
+        Some((source_width, source_height)),
+        None,
+    )
+}
+
+// The original raster has one handoff boundary before representative-only changes.
+fn prepare_cover_thumbnail_raster<T>(
+    image: image::DynamicImage,
+    source_dims: Option<(u32, u32)>,
+    layout_dims: Option<(u32, u32)>,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    offer_original: impl FnOnce(&image::DynamicImage, (u32, u32)) -> T,
+) -> (
+    image::DynamicImage,
+    Option<(u32, u32)>,
+    Option<(u32, u32)>,
+    T,
+) {
+    let offered = offer_original(
+        &image,
+        source_dims.unwrap_or((image.width(), image.height())),
+    );
+    let (image, source_dims, layout_dims) = apply_cover_crop(image, source_dims, layout_dims, crop);
+    (image, source_dims, layout_dims, offered)
+}
+
 /// バイト列から JPEG を TurboJPEG で DCT scale 付きデコードする。
 ///
 /// `target_px` は最終 thumbnail 表示の max-edge 目安。これに対して
@@ -2073,9 +2836,40 @@ fn thumbnail_pdf_render_target(display_px: u32) -> u32 {
 /// 経由でデコード時にスケールダウンする。
 ///
 /// 詳細: docs/dct-scale-plan.md §2-§3
+
 pub fn decode_jpeg_turbo_scaled_from_bytes(
     data: &[u8],
     target_px: u32,
+) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
+    decode_jpeg_turbo_scaled_from_bytes_with_crop(data, target_px, None)
+}
+
+fn decode_jpeg_turbo_scaled_from_bytes_with_crop(
+    data: &[u8],
+    target_px: u32,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
+    decode_jpeg_turbo_scaled_with_axis(data, target_px, crop, false)
+}
+
+fn decode_jpeg_turbo_scaled_with_axis(
+    data: &[u8],
+    target_px: u32,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    analysis_height: bool,
+) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
+    let orientation = (analysis_height || crop.is_some())
+        .then(|| read_exif_orientation_from_bytes(data))
+        .unwrap_or(1);
+    decode_jpeg_turbo_scaled_with_orientation(data, target_px, crop, analysis_height, orientation)
+}
+
+fn decode_jpeg_turbo_scaled_with_orientation(
+    data: &[u8],
+    target_px: u32,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    analysis_height: bool,
+    orientation: u16,
 ) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
     use DctDecodeError::*;
     use turbojpeg::{Decompressor, Image, PixelFormat, ScalingFactor};
@@ -2087,10 +2881,32 @@ pub fn decode_jpeg_turbo_scaled_from_bytes(
 
     // lossless JPEG は `set_scaling_factor != 1/1` がエラー。scale=1/1 強制で
     // TurboJPEG full decode を維持する (None で fallback すると遅くなるため)。
+    let target_px = crop.map_or(target_px, |crop| {
+        let (width, height) = if (5..=8).contains(&orientation) {
+            (header.height, header.width)
+        } else {
+            (header.width, header.height)
+        };
+        cover_crop_decode_target(
+            target_px,
+            (width as f64, height as f64),
+            crop,
+            width.max(height) as u32,
+        )
+    });
+
     let m = if header.is_lossless {
         8
     } else {
-        let src_max = (header.width as u32).max(header.height as u32);
+        let src_max = if analysis_height {
+            if (5..=8).contains(&orientation) {
+                header.width as u32
+            } else {
+                header.height as u32
+            }
+        } else {
+            (header.width as u32).max(header.height as u32)
+        };
         pick_dct_scale_num(src_max, target_px)
     };
     let scale = ScalingFactor::new(m as usize, 8);
@@ -2151,6 +2967,14 @@ pub fn decode_jpeg_turbo_scaled_from_path(
     path: &Path,
     target_px: u32,
 ) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
+    decode_jpeg_turbo_scaled_from_path_with_crop(path, target_px, None)
+}
+
+fn decode_jpeg_turbo_scaled_from_path_with_crop(
+    path: &Path,
+    target_px: u32,
+    crop: Option<crate::folder_thumb_pins::CoverCrop>,
+) -> Result<(image::DynamicImage, ScaleStats), DctDecodeError> {
     use DctDecodeError::*;
     let meta = std::fs::metadata(path).map_err(|e| Fallback(format!("metadata: {e}")))?;
     if meta.len() > MAX_TURBOJPEG_INPUT_SIZE {
@@ -2161,7 +2985,7 @@ pub fn decode_jpeg_turbo_scaled_from_path(
         )));
     }
     let data = std::fs::read(path).map_err(|e| Fallback(format!("read: {e}")))?;
-    decode_jpeg_turbo_scaled_from_bytes(&data, target_px)
+    decode_jpeg_turbo_scaled_from_bytes_with_crop(&data, target_px, crop)
 }
 
 /// 拡張子 (小文字、先頭 `.` なし) が **Susie プラグイン専用** か判定する。
@@ -2205,11 +3029,28 @@ fn decode_zip_chain(
     cancel: Option<Arc<AtomicBool>>,
     decode_source: &mut crate::stats::DecodeSource,
     orientation: &mut crate::image_decode::Orientation,
+    auto_analysis: Option<&mut Option<CoverAutoAnalysis>>,
 ) -> image::ImageResult<image::DynamicImage> {
     let source = crate::image_decode::Source::Bytes {
         bytes,
         hint: entry_name,
     };
+    if let Some(owner) = auto_analysis
+        && matches!(
+            image::guess_format(bytes),
+            Ok(image::ImageFormat::Png | image::ImageFormat::WebP)
+        )
+    {
+        // Own metadata and the initial full decode together. The same upright
+        // raster goes to the index, material, and detector; no metadata reread.
+        let analysis = decode_cover_auto_analysis_image(source, None, cancel.as_ref())
+            .map_err(|error| image::ImageError::IoError(std::io::Error::other(error)))?;
+        *decode_source = analysis.decoder;
+        *orientation = crate::image_decode::Orientation::Applied;
+        let image = analysis.image.clone();
+        *owner = Some(analysis);
+        return Ok(image);
+    }
     let decoded = if is_susie_only_ext(&ext_lower_str(entry_name)) {
         crate::image_decode::susie(source, priority, cancel.clone())
             .map_err(image::ImageError::IoError)?
@@ -2300,6 +3141,44 @@ fn send_thumb_failed(req: &LoadRequest, tx: &mpsc::Sender<ThumbMsg>, gen_done: &
     gen_done.fetch_add(1, Ordering::Relaxed);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn send_cached_cover(
+    idx: usize,
+    input_seq: u64,
+    items_gen: u64,
+    request_id: ThumbnailRequestId,
+    entry: crate::catalog::CacheEntry,
+    adjustment: Option<&crate::adjustment::AdjustParams>,
+    tx: &mpsc::Sender<ThumbMsg>,
+    gen_done: &Arc<AtomicUsize>,
+) {
+    let image = crate::catalog::decode_thumb_to_color_image(&entry.jpeg_data).map(|image| {
+        adjustment.map_or_else(
+            || image.clone(),
+            |params| crate::adjustment::apply_adjustments_fast(&image, params),
+        )
+    });
+    let _ = tx.send(
+        ThumbMsg::from_legacy_parts(
+            idx,
+            image,
+            ThumbLoadOrigin::FinalCache,
+            false,
+            None,
+            entry.source_dims,
+            entry.layout_dims,
+            false,
+            false,
+            input_seq,
+            items_gen,
+        )
+        .with_auto_material(entry.auto_material)
+        .with_cover(entry.cover)
+        .with_request_id(request_id),
+    );
+    gen_done.fetch_add(1, Ordering::Relaxed);
+}
+
 fn send_pinned_child_miss(
     req: &LoadRequest,
     tx: &mpsc::Sender<ThumbMsg>,
@@ -2324,10 +3203,15 @@ fn send_pinned_child_miss(
     gen_done.fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+fn drive_list_cache_key_allowed(key: &str) -> bool {
+    !key.contains("|crop:") && !key.contains("|autocrop:")
+}
+
 fn send_pinned_only_cached(
     req: &LoadRequest,
     pin: &PinnedOnlyRequest,
-    cache_map: &std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
+    _cache_map: &std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
     tx: &mpsc::Sender<ThumbMsg>,
     gen_done: &Arc<AtomicUsize>,
     pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
@@ -2361,19 +3245,16 @@ fn send_pinned_only_cached(
         // Keep the pre-EPUB first-frame seed: it can be shown before the
         // child pin, PDF generation, and exact writer key are resolved. The
         // following exact lookup is authoritative and replaces or rejects it.
-        let preview = if let Some(db) = resumed.as_ref() {
-            db.load_latest_with_prefix(&cache_key_prefix)
-                .ok()
-                .flatten()
-                .map(|(_, entry)| entry)
-        } else {
-            cache_map.read().ok().and_then(|map| {
-                map.iter()
-                    .filter(|(key, _)| key.starts_with(&cache_key_prefix))
-                    .max_by_key(|(_, entry)| (entry.mtime, entry.file_size))
-                    .map(|(_, entry)| entry.clone())
+        let preview = resumed
+            .as_ref()
+            .or(catalog)
+            .and_then(|db| {
+                db.load_latest_uncropped_with_prefix_matching(&cache_key_prefix, None)
+                    .ok()
+                    .flatten()
+                    .map(|(_, entry)| entry)
             })
-        };
+            .filter(|entry| !req.converted_row_mismatches(entry));
         if canceled() {
             return false;
         }
@@ -2394,6 +3275,9 @@ fn send_pinned_only_cached(
                         req.items_gen,
                     )
                     .with_request_id(req.request_id)
+                    .with_auto_material(entry.auto_material)
+                    .with_converted_source_binding(req.converted_binding_for_row(&entry))
+                    .with_cover(entry.cover.clone())
                     .provisional_pixels(),
                 );
                 entry
@@ -2435,23 +3319,11 @@ fn send_pinned_only_cached(
         }),
         None => None,
     };
-    let cached = if let Some(db) = resumed.as_ref() {
-        db.load_latest_with_prefix_matching(&cache_key_prefix, epub_stamp)
+    let cached = resumed.as_ref().or(catalog).and_then(|db| {
+        db.load_latest_uncropped_with_prefix_matching(&cache_key_prefix, epub_stamp)
             .ok()
             .flatten()
-    } else {
-        cache_map.read().ok().and_then(|map| {
-            map.iter()
-                .filter(|(key, entry)| {
-                    key.starts_with(&cache_key_prefix)
-                        && epub_stamp.is_none_or(|(mtime, size)| {
-                            entry.mtime == mtime && entry.file_size == size
-                        })
-                })
-                .max_by_key(|(_, entry)| (entry.mtime, entry.file_size))
-                .map(|(key, entry)| (key.clone(), entry.clone()))
-        })
-    };
+    });
     if canceled() {
         return false;
     }
@@ -2460,6 +3332,7 @@ fn send_pinned_only_cached(
         seed_request.cache_key_override = Some(key.clone());
         seed_request.folder_thumb_provenance = Some(crate::catalog::FolderThumbProvenance::Seeded);
         folder_cached_row_usable(&seed_request, entry, pin_db)
+            && !req.converted_row_mismatches(entry)
     });
 
     let Some((filename, entry)) = cached else {
@@ -2469,7 +3342,9 @@ fn send_pinned_only_cached(
         ));
         return false;
     };
+    let converted_source_binding = req.converted_binding_for_row(&entry);
     let crate::catalog::CacheEntry {
+        cover,
         jpeg_data: webp_data,
         source_dims,
         layout_dims,
@@ -2496,6 +3371,8 @@ fn send_pinned_only_cached(
             req.input_seq,
             req.items_gen,
         )
+        .with_converted_source_binding(converted_source_binding)
+        .with_cover(cover)
         .with_request_id(req.request_id),
     );
     gen_done.fetch_add(1, Ordering::Relaxed);
@@ -2580,7 +3457,16 @@ fn send_pinned_child_folder_cached(
     };
     let key = resolved.as_ref().map_or_else(
         || base_key.clone(),
-        |target| pinned_folder_row_key(&base_key, &target.source_id, generation),
+        |target| {
+            with_pin_generation(
+                target.pinned_cache_key(
+                    &base_key,
+                    crate::folder_thumb_pins::PinKeyMode::WithoutCrop,
+                    None,
+                ),
+                generation,
+            )
+        },
     );
     let key = representative_cache_key_for_policy(&key, &req.file_type_visibility);
     let local;
@@ -2611,7 +3497,9 @@ fn send_pinned_child_folder_cached(
     child_request.path = child;
     child_request.cache_key_override = Some(key.clone());
     child_request.folder_thumb_provenance = Some(provenance);
-    if !folder_cached_row_usable(&child_request, &entry, pin_db) {
+    if !folder_cached_row_usable(&child_request, &entry, pin_db)
+        || req.converted_row_mismatches(&entry)
+    {
         return false;
     }
     if let Some(target) = resolved.as_ref() {
@@ -2629,6 +3517,7 @@ fn send_pinned_child_folder_cached(
             && seed.source_dims == entry.source_dims
             && seed.layout_dims == entry.layout_dims
             && seed.jpeg_data == entry.jpeg_data
+            && seed.cover == entry.cover
     }) {
         // The UI may already have uploaded the seed. Complete the request
         // without creating another texture for the identical current row.
@@ -2668,6 +3557,9 @@ fn send_pinned_child_folder_cached(
             req.input_seq,
             req.items_gen,
         )
+        .with_auto_material(entry.auto_material)
+        .with_converted_source_binding(req.converted_binding_for_row(&entry))
+        .with_cover(entry.cover)
         .with_request_id(req.request_id),
     );
     gen_done.fetch_add(1, Ordering::Relaxed);
@@ -2723,6 +3615,57 @@ pub fn process_load_request(
     );
 }
 
+fn observe_parent_stamp(req: &mut LoadRequest) {
+    let RequestCatalog::Parent { row, work } = &req.catalog_target else {
+        return;
+    };
+    if req.parent_observed != ParentObservedStamp::Unresolved {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let pair = if is_epub_path(&row.source) {
+        Some((req.mtime, req.file_size))
+    } else {
+        #[cfg(test)]
+        PARENT_STAT_COUNT.with(|count| count.set(count.get() + 1));
+        match std::fs::metadata(&row.source) {
+            Ok(meta) => Some(crate::catalog::file_stamp(&meta)),
+            Err(error) => {
+                crate::logger::log(format!(
+                    "parent thumbnail stat failed: {}: {error}",
+                    row.source.display()
+                ));
+                let access = work.access();
+                if access.is_admitted(work.identity().1) {
+                    access.record_cache_error(format!("parent thumbnail stat: {error}"));
+                }
+                None
+            }
+        }
+    };
+    req.parent_observed = pair.map_or(ParentObservedStamp::Unavailable, |(mtime, size)| {
+        ParentObservedStamp::Observed(mtime, size)
+    });
+    if crate::perf::is_enabled() {
+        crate::perf::event(
+            "thumb",
+            "thumb_catalog_stat",
+            None,
+            req.input_seq,
+            &[
+                ("catalog_kind", serde_json::json!("parent")),
+                (
+                    "ms",
+                    serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                ),
+                ("observed", serde_json::json!(pair.is_some())),
+            ],
+        );
+    }
+}
+#[cfg(test)]
+thread_local! { static PARENT_STAT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 #[allow(clippy::too_many_arguments)]
 fn process_load_request_with_provider(
     req: &mut LoadRequest,
@@ -2754,7 +3697,39 @@ fn process_load_request_with_provider(
     #[cfg(all(windows, any(test, feature = "test-script")))]
     trace_request_begin(req, display_px);
     if let Some(key) = req.cache_key_override.as_mut() {
-        *key = representative_cache_key_for_policy(key, &req.file_type_visibility);
+        *key = representative_cache_key_for_policy_with_auto_in_archive(
+            key,
+            &req.file_type_visibility,
+            req.auto_cover_crop,
+            Some(&req.path),
+        );
+    }
+    if let RequestCatalog::Parent { row, .. } = &mut req.catalog_target {
+        row.row_key = representative_cache_key_for_policy_with_auto_in_archive(
+            &row.row_key,
+            &req.file_type_visibility,
+            req.auto_cover_crop,
+            Some(&req.path),
+        );
+    }
+    if matches!(req.catalog_target, RequestCatalog::Parent { .. }) {
+        let key = cache_key_for_request(req)
+            .map(|key| key.into_owned())
+            .unwrap_or_default();
+        if let Some(outer_key) = &req.parent_request_key {
+            if *outer_key != key {
+                crate::logger::log(format!(
+                    "parent thumbnail derived key mismatch: {outer_key} != {key}"
+                ));
+                debug_assert_eq!(*outer_key, key, "Parent request changed its outer key");
+                send_thumb_failed(req, tx, gen_done);
+                return;
+            }
+        } else {
+            // Direct worker callers have no UI admission step. Capture their identity
+            // here too; admitted requests already carry it across all derivations.
+            req.capture_parent_request_key();
+        }
     }
     if let LoadRequestSource::AudioThumbnail(audio) = &req.raw_source {
         // Display/ordering stamps (notably bookmarks/history) never participate in Audio source identity.
@@ -2789,6 +3764,9 @@ fn process_load_request_with_provider(
             &should_cancel,
         ) {
             Ok(Some(pixels)) => ThumbMsgPayload::Pixels(ThumbPixels {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: CoverIdentity::Unrotatable,
+                converted_source_binding: None,
                 image: pixels.image,
                 origin: pixels.origin,
                 from_edit_preview: false,
@@ -2820,9 +3798,12 @@ fn process_load_request_with_provider(
         gen_done.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    let resolved_catalog = provider.resolve(req, cancel);
-    let catalog = resolved_catalog.as_ref();
-    let writable_catalog = catalog.filter(|db| !db.is_read_only());
+    let initial_catalog = if provider.uses_lazy_catalog(req) {
+        None
+    } else {
+        provider.resolve(req, cancel)
+    };
+    let catalog = initial_catalog.as_ref();
     if matches!(req.raw_source, LoadRequestSource::RawHalfDeveloped { .. }) {
         let raw_source = std::mem::take(&mut req.raw_source);
         let proof = match &raw_source {
@@ -2840,6 +3821,7 @@ fn process_load_request_with_provider(
             .and_then(|key| adjustment_db.and_then(|db| db.get_page_params(key)))
             .filter(|params| !params.is_color_identity());
         load_one_cached(
+            req.virtual_folder_parent.as_deref(),
             &req.path,
             req.zip_entry.as_deref(),
             None,
@@ -2875,6 +3857,25 @@ fn process_load_request_with_provider(
             raw_source,
             None,
             None,
+            cover_identity_for_location(
+                &if let Some(entry) = &req.zip_entry {
+                    ReadLocation::ArchiveEntry {
+                        archive: req.path.clone(),
+                        entry: entry.clone(),
+                    }
+                } else {
+                    ReadLocation::File(req.path.clone())
+                },
+                req.books_root.as_deref(),
+            ),
+            None,
+            req.cover_crop,
+            None, // RAW development never enters automatic cover detection.
+            req.zip_dir_prefix.as_deref(),
+            req.converted_source
+                .as_ref()
+                .filter(|_| req.zip_entry.is_some())
+                .map(|source| source.bind_archive(&req.path)),
         );
         return;
     }
@@ -2923,7 +3924,10 @@ fn process_load_request_with_provider(
         fallback.inherit_request_identity_from(req);
         // Keep the writer/reader pin route and stamp: parent and drive consumers must find
         // the completed automatic projection without inspecting archive ancestry themselves.
-        fallback.cache_key_override = req.cache_key_override.clone();
+        if req.cover_crop.is_none() {
+            fallback.cache_key_override = req.cache_key_override.clone();
+            fallback.auto_cover_crop = req.auto_cover_crop;
+        }
         fallback.mtime = req.mtime;
         fallback.file_size = req.file_size;
         fallback.force_cache = req.force_cache;
@@ -2954,6 +3958,10 @@ fn process_load_request_with_provider(
         if let Some(fallback) = req.epub_pin_fallback.as_deref() {
             let mut fallback = fallback.clone();
             fallback.inherit_request_identity_from(req);
+            if req.cover_crop.is_none() && req.auto_cover_crop.is_some() {
+                fallback.cache_key_override = req.cache_key_override.clone();
+                fallback.auto_cover_crop = req.auto_cover_crop;
+            }
             process_load_request(
                 &mut fallback,
                 cache_map,
@@ -2987,14 +3995,15 @@ fn process_load_request_with_provider(
         }
     };
     let epub_read = resolved_request.as_ref().map(|(_, read)| read);
-    let req = resolved_request
+    let mut effective_request = resolved_request
         .as_ref()
-        .map_or(&*req, |(stamped, _)| stamped);
-
-    let save_target = provider.save_target(req);
+        .map_or_else(|| req.clone(), |(stamped, _)| stamped.clone());
+    let req = &mut effective_request;
     // カタログキーを共通 helper で組み立て (auto_aspect の seed フェーズと共有)。
     // None ケース (path に file_name が無い等の異常) は既存挙動に合わせて空文字 fallback。
-    let key_cow = cache_key_for_request(req).unwrap_or(std::borrow::Cow::Borrowed(""));
+    let key_cow = cache_key_for_request(req)
+        .map(|key| key.into_owned())
+        .unwrap_or_default();
     let filename: &str = key_cow.as_ref();
 
     // 編集済みページは通常 catalog より先に、source 解像度 edit-result 由来の
@@ -3007,7 +4016,7 @@ fn process_load_request_with_provider(
         .and_then(|key| adjustment_db.and_then(|db| db.get_page_params(key)))
         .filter(|params| !params.is_color_identity());
 
-    let edit_preview = if req.source_policy.bypasses_cache() {
+    let edit_preview = if req.cover_crop.is_some() || req.source_policy.bypasses_cache() {
         None
     } else if let (Some(item_key), Some(db)) = (req.edit_preview_key.as_deref(), edit_preview_db) {
         // Sample immediately before the DB lookup. `EditPreviewCacheDb::clear` increments this
@@ -3036,6 +4045,17 @@ fn process_load_request_with_provider(
         None
     };
     if let Some((preview, epoch)) = edit_preview {
+        let cover = if req.zip_entry.is_none()
+            && req.pdf_page.is_none()
+            && cover_identity_for_location(
+                &ReadLocation::File(req.path.clone()),
+                req.books_root.as_deref(),
+            ) == CoverIdentity::Unrotatable
+        {
+            CoverIdentity::Unrotatable
+        } else {
+            CoverIdentity::Page(req.edit_preview_key.clone().expect("preview key"))
+        };
         let image = if let Some(params) = pinned_page_adjustment.as_ref() {
             let adjusted =
                 crate::adjustment::apply_adjustments_fast(&preview.adjustment_base, params);
@@ -3064,6 +4084,8 @@ fn process_load_request_with_provider(
                 req.items_gen,
             )
             .with_source_coverage(preview.coverage)
+            .with_converted_source_binding(req.converted_binding_for_cover(&cover))
+            .with_cover(cover)
             .with_request_id(req.request_id),
         );
         gen_done.fetch_add(1, Ordering::Relaxed);
@@ -3094,87 +4116,133 @@ fn process_load_request_with_provider(
 
     // 段階 E: SourceOnly のときはキャッシュヒット判定を飛ばして
     // 必ず元画像からデコードする (アイドル時の画質アップグレード用)
-    if req.source_policy.allows_cache() {
-        // read ロックは最短に保つ: エントリのデータだけ clone して即解放。
-        // WebP デコード (2-3 ms) をロック外で実行することで、
-        // 他ワーカーの write (キャッシュ保存) をブロックしない。
-        let retired_cache_only = req.source_policy == LoadSourcePolicy::CacheOnly
-            && (catalog.is_some_and(|catalog| catalog.is_retired())
-                || (provider.uses_collection_source_parents(req)
-                    && req.catalog_target.is_retired()
-                    && !req.uses_memory_pin_seed()));
-        let cached = if retired_cache_only {
-            catalog
-                .and_then(|catalog| {
-                    if catalog.is_retired() {
-                        provider.resume_cache_only_lookup(req, catalog, filename, cancel)
-                    } else {
-                        // The Collection provider already performed its one RO continuation.
-                        catalog.load_one(filename)
-                    }
-                    .ok()
-                    .flatten()
-                })
+    let retired_cache_only = req.source_policy == LoadSourcePolicy::CacheOnly
+        && (catalog.is_some_and(|db| db.is_retired())
+            || (req.catalog_target.is_retired() && !req.uses_memory_pin_seed()));
+    let memory = if req.source_policy.allows_cache() && !retired_cache_only {
+        cache_map.read().ok().and_then(|map| {
+            map.get(filename)
                 .filter(|entry| entry.mtime == req.mtime && entry.file_size == req.file_size)
+                .cloned()
+        })
+    } else {
+        None
+    };
+    // Rejected memory rows take the ordinary miss path, including Parent observation.
+    let mut legacy_fallback = None;
+    let mut replacement = None;
+    let memory = memory.filter(|entry| {
+        if req.refresh_legacy_cover && entry.cover == CoverIdentity::Legacy {
+            legacy_fallback = Some(entry.clone());
+            if matches!(req.catalog_target, RequestCatalog::Fixed { .. }) {
+                replacement = Some(CoverRowReplacement::Legacy);
+            }
+            false
+        } else if req.converted_row_mismatches(entry) {
+            if matches!(req.catalog_target, RequestCatalog::Fixed { .. }) {
+                replacement = Some(CoverRowReplacement::ConvertedSource);
+            }
+            false
         } else {
-            let memory = cache_map.read().ok().and_then(|map| {
-                let entry = map.get(filename)?;
-                if entry.mtime == req.mtime && entry.file_size == req.file_size {
-                    Some(entry.clone())
-                } else {
+            true
+        }
+    });
+    // Synthetic search memory alone is not evidence that a Parent row exists.
+    if memory.is_none() && req.source_policy.allows_source() {
+        observe_parent_stamp(req);
+    }
+    let resolved_catalog = if memory.is_none() {
+        provider.resolve(req, cancel)
+    } else {
+        None
+    };
+    let memory_hit = memory.is_some();
+    let (lookup_key, lookup_mtime, lookup_size) = provider.lookup_identity(req, filename);
+    if req.source_policy.allows_cache() {
+        let cached = memory.or_else(|| {
+            let db = resolved_catalog.as_ref()?;
+            if !provider.looks_up_catalog_on_miss(req, db) && !retired_cache_only {
+                return None;
+            }
+            let started = std::time::Instant::now();
+            let entry = if retired_cache_only && db.is_retired() {
+                provider.resume_cache_only_lookup(req, db, &lookup_key, cancel)
+            } else {
+                db.load_one(&lookup_key)
+            };
+            let entry = match entry {
+                Ok(entry) => entry
+                    .filter(|entry| entry.mtime == lookup_mtime && entry.file_size == lookup_size),
+                Err(error) => {
+                    crate::logger::log(format!("thumbnail catalog lookup failed: {error}"));
+                    db.record_cache_error(format!("thumbnail catalog lookup: {error}"));
                     None
                 }
-            });
-            memory.or_else(|| {
-                if !provider.uses_collection_source_parents(req) {
-                    return None;
-                }
-                let started = std::time::Instant::now();
-                let entry = catalog
-                    .and_then(|db| match db.load_one(filename) {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            crate::logger::log(format!(
-                                "collection thumbnail lookup failed: {error}"
-                            ));
-                            db.record_cache_error(format!("collection thumbnail lookup: {error}"));
-                            None
-                        }
-                    })
-                    .filter(|entry| entry.mtime == req.mtime && entry.file_size == req.file_size);
-                if crate::perf::is_enabled() {
-                    crate::perf::event(
-                        "collection",
-                        "thumb_catalog_lookup",
-                        None,
-                        req.input_seq,
-                        &[
-                            (
-                                "ms",
-                                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                            ),
-                            ("hit", serde_json::json!(entry.is_some())),
-                        ],
-                    );
-                }
-                entry
-            })
-        };
-        if let Some(entry) = cached.filter(|entry| folder_cached_row_usable(req, entry, pin_db)) {
+            };
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "thumb",
+                    "thumb_catalog_lookup",
+                    None,
+                    req.input_seq,
+                    &[
+                        (
+                            "catalog_kind",
+                            serde_json::json!(if matches!(
+                                req.catalog_target,
+                                RequestCatalog::Parent { .. }
+                            ) {
+                                "parent"
+                            } else if matches!(req.catalog_target, RequestCatalog::Fixed { .. }) {
+                                "fixed"
+                            } else {
+                                "collection"
+                            }),
+                        ),
+                        (
+                            "ms",
+                            serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                        ),
+                        ("hit", serde_json::json!(entry.is_some())),
+                    ],
+                );
+            }
+            entry
+        });
+        let cached = cached.filter(|entry| folder_cached_row_usable(req, entry, pin_db));
+        let cached = cached.filter(|entry| {
+            if req.refresh_legacy_cover && entry.cover == CoverIdentity::Legacy {
+                legacy_fallback = Some(entry.clone());
+                replacement = Some(CoverRowReplacement::Legacy);
+                false
+            } else if req.converted_row_mismatches(entry) {
+                replacement = Some(CoverRowReplacement::ConvertedSource);
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(entry) = cached {
             let ci = crate::catalog::decode_thumb_to_color_image(&entry.jpeg_data).map(|image| {
                 match pinned_page_adjustment.as_ref() {
                     Some(params) => crate::adjustment::apply_adjustments_fast(&image, params),
                     None => image,
                 }
             });
-            if provider.uses_collection_source_parents(req) && ci.is_none() {
-                crate::logger::log(format!(
-                    "collection thumbnail: invalid cached WebP: {filename}"
-                ));
-                if let Some(db) = catalog {
-                    db.record_cache_error("collection thumbnail: invalid cached WebP");
+            if (provider.uses_lazy_catalog(req) || !memory_hit) && ci.is_none() {
+                crate::logger::log(format!("thumbnail: invalid cached WebP: {filename}"));
+                if let Some(db) = resolved_catalog.as_ref() {
+                    db.record_cache_error("thumbnail: invalid cached WebP");
                 }
             } else {
+                if matches!(req.catalog_target, RequestCatalog::Parent { .. }) {
+                    let mut memory_entry = entry.clone();
+                    memory_entry.mtime = req.mtime;
+                    memory_entry.file_size = req.file_size;
+                    if let Ok(mut map) = cache_map.write() {
+                        map.insert(filename.to_owned(), memory_entry);
+                    }
+                }
                 let cache_ms = req_t0.elapsed().as_secs_f64() * 1000.0;
                 // 通常 cache hit: 元ソースからの idle quality-upgrade 対象
                 // source_dims はカタログ由来 (旧バージョンで作成された
@@ -3193,6 +4261,9 @@ fn process_load_request_with_provider(
                         req.input_seq,
                         req.items_gen,
                     )
+                    .with_auto_material(entry.auto_material)
+                    .with_converted_source_binding(req.converted_binding_for_row(&entry))
+                    .with_cover(entry.cover.clone())
                     .with_request_id(req.request_id),
                 );
                 gen_done.fetch_add(1, Ordering::Relaxed);
@@ -3219,11 +4290,42 @@ fn process_load_request_with_provider(
                 // サムネ済みユーザーがアップグレードした場合、初回 Enter で cache miss
                 // になり 800ms 級の待ちが入る。サムネを表示した直後に裏で enumerate して
                 // pdf_meta を埋めることで、その PDF の初回 Enter から瞬時にする。
-                maybe_spawn_pdf_meta_catchup(req, writable_catalog);
+                // Parent memory hits must not open a DB, even when a derived request
+                // carries an earlier observation. Only an observed parent-DB hit
+                // can start catch-up; Fixed retains its existing memory-hit behavior.
+                let catchup_allowed = match &req.catalog_target {
+                    RequestCatalog::Fixed { .. } => true,
+                    RequestCatalog::Parent { .. } => {
+                        !memory_hit
+                            && matches!(req.parent_observed, ParentObservedStamp::Observed(..))
+                    }
+                    RequestCatalog::CollectionSourceParent { .. } => false,
+                };
+                if req.pdf_page.is_some()
+                    && catchup_allowed
+                    && req
+                        .cache_key_override
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with(CACHE_KEY_PDF))
+                {
+                    let catchup_catalog = provider.save_target(req).open_if(true, false);
+                    let catchup_arc = match catchup_catalog {
+                        Some(catalog_provider::SaveCatalog::Parent(db)) => Some(db),
+                        Some(catalog_provider::SaveCatalog::Fixed(_)) => initial_catalog.clone(),
+                        None => None,
+                    };
+                    let mut catchup_request = req.clone();
+                    if let ParentObservedStamp::Observed(mtime, size) = req.parent_observed {
+                        catchup_request.mtime = mtime;
+                        catchup_request.file_size = size;
+                    }
+                    maybe_spawn_pdf_meta_catchup(&catchup_request, catchup_arc.as_ref());
+                }
                 return;
             }
         }
     }
+    let save_target = provider.save_target(req);
 
     // CacheOnly miss completes both worker and image terminals without opening the source.
     // The UI owner retires this request and retains only archive-judgement demand admission.
@@ -3249,12 +4351,33 @@ fn process_load_request_with_provider(
     }
 
     let resolved = resolve_read_after_cache_miss(req, pin_db, cancel);
+    let cover = cover_identity_for_location(&resolved.location, req.books_root.as_deref());
+    let converted_source_binding = match &resolved.location {
+        ReadLocation::ArchiveEntry { archive, .. } => req
+            .converted_source
+            .as_ref()
+            .map(|source| source.bind_archive(archive)),
+        _ => None,
+    };
     let (load_path, zip_entry_ref) = match &resolved.location {
         ReadLocation::File(path) => (path.as_path(), None),
         ReadLocation::ArchiveEntry { archive, entry } => (archive.as_path(), Some(entry.as_str())),
         ReadLocation::PdfPage { pdf, .. } => (pdf.as_path(), None),
         ReadLocation::ChildCached => (req.path.as_path(), None),
         ReadLocation::Unreadable { cancelled } => {
+            if !cancelled && let Some(entry) = legacy_fallback {
+                send_cached_cover(
+                    req.idx,
+                    req.input_seq,
+                    req.items_gen,
+                    req.request_id,
+                    entry,
+                    pinned_page_adjustment.as_ref(),
+                    tx,
+                    gen_done,
+                );
+                return;
+            }
             let _ = tx.send(
                 ThumbMsg::from_legacy_parts(
                     req.idx,
@@ -3276,6 +4399,8 @@ fn process_load_request_with_provider(
         }
     };
     debug_assert_eq!(resolved.effective_stamp, (req.mtime, req.file_size));
+    let cover_crop = resolved.cover_crop;
+    let auto_cover_crop = resolved.auto_cover_crop.ok();
     let needs_heavy_io = resolved.needs_heavy_io;
     let folder_selection_proof = resolved.folder_selection_proof;
     let cached_pinned_folder_thumb = resolved.cached_child;
@@ -3337,6 +4462,39 @@ fn process_load_request_with_provider(
     // DB miss / stale / decode failure は resolver 側で従来の画像 auto-pick へ戻っており、
     // ここから PDF render や ZIP scan を起動することはない。
     if let Some(cached) = cached_pinned_folder_thumb {
+        let cover = if cached.cover == CoverIdentity::Legacy {
+            cached
+                .selected_pin
+                .as_ref()
+                .and_then(|pin| {
+                    let target = &pin.target;
+                    if let Some(entry) = &target.zip_entry {
+                        Some(CoverIdentity::Page(crate::adjustment_db::zip_entry_key(
+                            &target.abs_path,
+                            entry,
+                        )))
+                    } else if let Some(page) = target.pdf_page {
+                        Some(CoverIdentity::Page(crate::edit_source::page_key_for_pdf(
+                            &target.abs_path,
+                            page,
+                        )))
+                    } else if matches!(
+                        target.kind,
+                        crate::folder_thumb_pins::ResolvedKind::Image
+                            | crate::folder_thumb_pins::ResolvedKind::Video
+                    ) {
+                        Some(cover_identity_for_location(
+                            &ReadLocation::File(target.abs_path.clone()),
+                            req.books_root.as_deref(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(CoverIdentity::Unknown)
+        } else {
+            cached.cover.clone()
+        };
         let policy_should_save =
             cache_decision.should_cache(&cached.source_path, cached.source_file_size, 0.0, 0.0);
         let mut mirrored = false;
@@ -3344,7 +4502,7 @@ fn process_load_request_with_provider(
         // never to the new source-parent namespace. Request origin is irrelevant.
         if let Some(cat) = save_target
             .fixed_catalog()
-            .filter(|_| req.force_cache || policy_should_save)
+            .filter(|_| req.force_cache || replacement.is_some() || policy_should_save)
         {
             match cat.save_auto_folder_bytes(
                 filename,
@@ -3354,12 +4512,16 @@ fn process_load_request_with_provider(
                 cached.layout_dims,
                 &cached.webp_data,
                 folder_selection_proof.as_ref(),
+                &cover,
+                cached.auto_material,
             ) {
                 Ok(true) => {
                     if let Ok(mut map) = cache_map.write() {
                         map.insert(
                             filename.to_owned(),
                             crate::catalog::CacheEntry {
+                                auto_material: cached.auto_material,
+                                cover: cover.clone(),
                                 mtime: req.mtime,
                                 file_size: req.file_size,
                                 jpeg_data: cached.webp_data.clone(),
@@ -3402,6 +4564,9 @@ fn process_load_request_with_provider(
                 req.input_seq,
                 req.items_gen,
             )
+            .with_auto_material(cached.auto_material)
+            .with_converted_source_binding(None)
+            .with_cover(cover)
             .with_request_id(req.request_id),
         );
         gen_done.fetch_add(1, Ordering::Relaxed);
@@ -3487,7 +4652,7 @@ fn process_load_request_with_provider(
     // (詳細は docs/pdf-pool-harvest-on-cancel-plan.md)
     let cancel_policy = if req.pdf_page.is_some()
         && req.source_policy.allows_cache()
-        && save_target.can_harvest(req.force_cache, cache_decision)
+        && save_target.can_harvest(req.force_cache || replacement.is_some(), cache_decision)
     {
         crate::pdf_loader::CancelWaitPolicy::HarvestOnCancel
     } else {
@@ -3512,6 +4677,7 @@ fn process_load_request_with_provider(
     let deferred_req = matches!(req.raw_source, LoadRequestSource::Original).then(|| req.clone());
     let raw_source = req.raw_source.clone();
     load_one_cached(
+        req.virtual_folder_parent.as_deref(),
         load_path,
         zip_entry_ref,
         preloaded_zip_bytes,
@@ -3539,7 +4705,7 @@ fn process_load_request_with_provider(
         req.request_id,
         req.pdf_render_validity.clone(),
         cancel_policy,
-        req.force_cache,
+        req.force_cache || replacement.is_some(),
         req.source_policy.bypasses_cache(),
         pinned_page_adjustment.as_ref(),
         req.folder_thumb_provenance,
@@ -3547,6 +4713,12 @@ fn process_load_request_with_provider(
         raw_source,
         raw_handoff,
         deferred_req,
+        cover,
+        legacy_fallback,
+        cover_crop,
+        auto_cover_crop,
+        req.zip_dir_prefix.as_deref(),
+        converted_source_binding,
     );
     if crate::perf::is_enabled() {
         let total_ms = req_t0.elapsed().as_secs_f64() * 1000.0;
@@ -4065,6 +5237,7 @@ fn process_neighbor_prefetch(
             file_size,
             thumb_px,
             thumb_quality,
+            &CoverIdentity::Page(crate::edit_source::page_key_for_pdf(path, 0)),
         ) {
             crate::logger::log(format!(
                 "pdf-neighbor-prefetch: thumb saved for {filename} ({bytes} bytes)"
@@ -4076,6 +5249,21 @@ fn process_neighbor_prefetch(
 // ── enqueue API ──
 
 /// WebP cache hit 経由の catch-up enqueue。`process_load_request` の cache hit 分岐から呼ばれる。
+fn save_rendered_pdf_meta(
+    catalog: &crate::catalog::CatalogDb,
+    filename: &str,
+    mtime: i64,
+    file_size: i64,
+    page_count: u32,
+    password: Option<&str>,
+) -> rusqlite::Result<()> {
+    if password.is_none() {
+        catalog.set_pdf_meta_safe(filename, mtime, file_size, page_count)
+    } else {
+        catalog.set_pdf_meta_thumb(filename, mtime, file_size, page_count)
+    }
+}
+
 fn maybe_spawn_pdf_meta_catchup(
     req: &LoadRequest,
     catalog: Option<&Arc<crate::catalog::CatalogDb>>,
@@ -4105,6 +5293,19 @@ fn maybe_spawn_pdf_meta_catchup(
         return;
     }
 
+    #[cfg(test)]
+    if PDF_META_CATCHUP_CAPTURE.with(|capture| {
+        let mut capture = capture.borrow_mut();
+        if let Some(jobs) = capture.as_mut() {
+            jobs.push((req.path.clone(), Arc::clone(cat_arc)));
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
+
     let queue = catchup_queue();
     let mut state = queue.state.lock().unwrap();
     // dedup: 同 path が既に queue or 処理中なら skip
@@ -4126,6 +5327,29 @@ fn maybe_spawn_pdf_meta_catchup(
     });
     drop(state);
     queue.cv.notify_one();
+}
+
+#[cfg(test)]
+type CapturedPdfMetaCatchups = Vec<(std::path::PathBuf, Arc<crate::catalog::CatalogDb>)>;
+
+#[cfg(test)]
+thread_local! {
+    // Capture the normal enqueue boundary without starting a PDF worker process.
+    static PDF_META_CATCHUP_CAPTURE: std::cell::RefCell<Option<CapturedPdfMetaCatchups>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn with_test_pdf_meta_catchup_capture<T>(run: impl FnOnce() -> T) -> (T, CapturedPdfMetaCatchups) {
+    struct Reset(Option<CapturedPdfMetaCatchups>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PDF_META_CATCHUP_CAPTURE.with(|capture| *capture.borrow_mut() = self.0.take());
+        }
+    }
+    let _reset = Reset(PDF_META_CATCHUP_CAPTURE.with(|capture| capture.replace(Some(Vec::new()))));
+    let result = run();
+    let jobs = PDF_META_CATCHUP_CAPTURE.with(|capture| capture.borrow_mut().take().unwrap());
+    (result, jobs)
 }
 
 /// 隣接 PDF prefetch enqueue。`load_pdf_as_folder` の最後で呼ばれる。
@@ -4208,11 +5432,27 @@ pub fn spawn_pdf_neighbor_prefetch(
 /// WebP だけを採用できる。元コンテナへ戻って生成してはいけないため、通常の画像パスと
 /// 完成済み cache を型で分ける。
 enum FolderThumbResolution {
-    Image(std::path::PathBuf),
+    Image(
+        std::path::PathBuf,
+        Option<crate::folder_thumb_pins::CoverCrop>,
+        FolderImageOrigin,
+    ),
     CachedPinned(CachedPinnedFolderThumb),
 }
 
+/// A directory listing belongs to the directory that actually selected this
+/// image, never to a parent that reached it recursively or through a pin.
+enum FolderImageOrigin {
+    Direct {
+        directory: std::path::PathBuf,
+        pages: Arc<[std::path::PathBuf]>,
+    },
+    Pinned,
+}
+
 struct CachedPinnedFolderThumb {
+    auto_material: crate::cover_auto_material::AutoMaterial,
+    cover: CoverIdentity,
     image: egui::ColorImage,
     webp_data: Vec<u8>,
     source_dims: Option<(u32, u32)>,
@@ -4263,6 +5503,9 @@ fn selection_stamp_hooks()
 struct FolderResolveContext<'a> {
     cache_dir: &'a Path,
     policy: &'a crate::file_type_visibility::FileTypeVisibility,
+    cover_auto_crop_scope: &'a crate::cover_auto_crop::CoverAutoCropScope,
+    // Direct image sampling belongs to the requesting tile, even after a folder pin.
+    direct_image_auto_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
     pin_db: Option<&'a crate::folder_thumb_pins::FolderThumbPinDb>,
     cancel: Option<&'a Arc<AtomicBool>>,
     catalogs: std::collections::HashMap<std::path::PathBuf, Option<crate::catalog::CatalogDb>>,
@@ -4280,7 +5523,7 @@ impl FolderResolveContext<'_> {
         &mut self,
         pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
         path: &Path,
-    ) -> Option<crate::folder_thumb_pins::FolderPinSource> {
+    ) -> Option<crate::folder_thumb_pins::FolderPin> {
         use crate::catalog::CatalogProofState;
         let Some(pin_db) = pin_db else {
             self.pin_store = Some(CatalogProofState::Unverifiable);
@@ -4381,7 +5624,7 @@ impl FolderResolveContext<'_> {
                 hook.token.store(true, Ordering::Relaxed);
             }
         }
-        let (state, stamp) = match snapshot {
+        let (mut state, mut stamp) = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 crate::logger::log(format!(
@@ -4392,6 +5635,33 @@ impl FolderResolveContext<'_> {
                 return None;
             }
         };
+        let mut legacy_key = None;
+        if stamp.is_none()
+            && let Some(old_keys) = legacy_auto_child_keys(key)
+        {
+            for old_key in old_keys {
+                self.record_dependency(directory, state.clone());
+                match self
+                    .catalogs
+                    .get(directory)?
+                    .as_ref()?
+                    .load_stamp_snapshot(&old_key)
+                {
+                    Ok((old_state, old_stamp)) => {
+                        state = old_state;
+                        stamp = old_stamp;
+                        legacy_key = Some(old_key);
+                        if stamp == Some((expected_mtime, expected_size)) {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        crate::logger::log(format!("K2 v1 compatibility lookup failed: {error}"));
+                        return None;
+                    }
+                }
+            }
+        }
         self.record_dependency(directory, state);
         if self.cancelled() || stamp != Some((expected_mtime, expected_size)) {
             return None;
@@ -4400,7 +5670,7 @@ impl FolderResolveContext<'_> {
             .catalogs
             .get(directory)?
             .as_ref()?
-            .load_one(key)
+            .load_one(legacy_key.as_deref().unwrap_or(key))
             .ok()??;
         if (entry.mtime, entry.file_size) != (expected_mtime, expected_size) {
             return None;
@@ -4450,6 +5720,12 @@ impl FolderResolveContext<'_> {
         };
         let image = crate::catalog::decode_thumb_to_color_image(&entry.jpeg_data)?;
         Some(CachedPinnedFolderThumb {
+            auto_material: if legacy_key.is_some() {
+                crate::cover_auto_material::AutoMaterial::LegacyV1
+            } else {
+                entry.auto_material
+            },
+            cover: entry.cover,
             image,
             webp_data: entry.jpeg_data,
             source_dims: entry.source_dims,
@@ -4501,10 +5777,13 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
             if entry.folder_provenance == Some(FolderThumbProvenance::AutoSelected)
                 && !req.file_type_visibility.is_all_visible()
                 && req.cache_key_override.as_deref().is_some_and(|key| {
-                    key.contains(&format!(
-                        "|types:{:016x}{CACHE_KEY_PIN_SUFFIX}",
-                        req.file_type_visibility.fingerprint()
-                    ))
+                    key.contains(CACHE_KEY_PIN_SUFFIX)
+                        && key
+                            == representative_cache_key_for_policy_with_auto(
+                                key,
+                                &req.file_type_visibility,
+                                req.auto_cover_crop,
+                            )
                 })
             {
                 // A policy-excluded archive pin can be served by an automatic folder result
@@ -4626,7 +5905,10 @@ fn load_cached_pinned_folder_thumb(
         } else {
             (resolved.mtime, resolved.file_size, None)
         };
-    let cache_key = pinned_folder_row_key(&base_key, &resolved.source_id, generation);
+    let cache_key = with_pin_generation(
+        resolved.pinned_cache_key(&base_key, crate::folder_thumb_pins::PinKeyMode::Exact, None),
+        generation,
+    );
     let cache_key = representative_cache_key_for_policy(&cache_key, context.policy);
     let mut cached =
         context.cached_candidate(parent_folder, &cache_key, &resolved.abs_path, mtime, size)?;
@@ -4662,6 +5944,20 @@ fn resolve_folder_thumb_image(
         pin_db,
         &crate::catalog::default_cache_dir(),
     )
+}
+
+#[cfg(test)]
+pub(crate) fn parent_cached_selection_for_test(folder: &Path, cache_dir: &Path) -> Option<String> {
+    match resolve_folder_thumb_image_with_cache_dir(
+        folder,
+        crate::settings::SortOrder::Numeric,
+        3,
+        None,
+        cache_dir,
+    ) {
+        Some(FolderThumbResolution::CachedPinned(cached)) => Some(cached.cache_key),
+        _ => None,
+    }
 }
 
 fn resolve_folder_thumb_image_with_cache_dir(
@@ -4709,9 +6005,65 @@ fn select_folder_thumb_image_with_policy(
     Option<FolderThumbResolution>,
     Option<crate::catalog::FolderSelectionProof>,
 ) {
+    select_folder_thumb_image_with_policy_and_scope(
+        folder,
+        sort,
+        remaining_depth,
+        pin_db,
+        cache_dir,
+        cancel,
+        policy,
+        &crate::cover_auto_crop::CoverAutoCropScope::default(),
+        None,
+    )
+}
+
+#[cfg(test)]
+fn select_folder_thumb_image_with_policy_and_auto(
+    folder: &Path,
+    sort: crate::settings::SortOrder,
+    remaining_depth: u32,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    cache_dir: &Path,
+    cancel: Option<&Arc<AtomicBool>>,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+    auto_cover_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
+) -> (
+    Option<FolderThumbResolution>,
+    Option<crate::catalog::FolderSelectionProof>,
+) {
+    select_folder_thumb_image_with_policy_and_scope(
+        folder,
+        sort,
+        remaining_depth,
+        pin_db,
+        cache_dir,
+        cancel,
+        policy,
+        &crate::cover_auto_crop::CoverAutoCropScope::for_identity(auto_cover_crop),
+        auto_cover_crop,
+    )
+}
+
+fn select_folder_thumb_image_with_policy_and_scope(
+    folder: &Path,
+    sort: crate::settings::SortOrder,
+    remaining_depth: u32,
+    pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    cache_dir: &Path,
+    cancel: Option<&Arc<AtomicBool>>,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+    cover_auto_crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
+    direct_image_auto_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
+) -> (
+    Option<FolderThumbResolution>,
+    Option<crate::catalog::FolderSelectionProof>,
+) {
     let mut context = FolderResolveContext {
         cache_dir,
         policy,
+        cover_auto_crop_scope,
+        direct_image_auto_crop,
         pin_db,
         cancel,
         catalogs: std::collections::HashMap::new(),
@@ -4728,7 +6080,7 @@ fn select_folder_thumb_image_with_policy(
     );
     // pin 経路の切り分け用診断ログ (= 最上位 entry 点のみ。再帰ステップ内側は出さない)
     let result_label = match result.as_ref() {
-        Some(FolderThumbResolution::Image(path)) => path.display().to_string(),
+        Some(FolderThumbResolution::Image(path, _, _)) => path.display().to_string(),
         Some(FolderThumbResolution::CachedPinned(cached)) => {
             format!("<cached-pin:{}>", cached.cache_key)
         }
@@ -4744,7 +6096,7 @@ fn select_folder_thumb_image_with_policy(
     ));
     let proof = result.as_ref().and_then(|resolution| {
         let (path, archive_row_key, epub_stamp) = match resolution {
-            FolderThumbResolution::Image(path) => (path.as_path(), None, None),
+            FolderThumbResolution::Image(path, _, _) => (path.as_path(), None, None),
             FolderThumbResolution::CachedPinned(cached) => (
                 cached.source_path.as_path(),
                 Some(cached.cache_key.clone()),
@@ -4780,6 +6132,28 @@ fn select_folder_thumb_image_with_policy(
         })
     });
     (result, proof)
+}
+
+/// Write-side invalidation needs only the direct representative identity. Depth
+/// zero shares the normal sort/visibility selection while never reaching a K2
+/// cached child (and therefore never decoding its raster or generating a child).
+pub(crate) fn direct_folder_representative_key(
+    folder: &Path,
+    sort: crate::settings::SortOrder,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+) -> Option<String> {
+    let (selected, _) =
+        select_folder_thumb_image_with_policy(folder, sort, 0, None, folder, None, policy);
+    match selected {
+        Some(FolderThumbResolution::Image(
+            path,
+            None,
+            FolderImageOrigin::Direct { directory, .. },
+        )) if crate::path_key::eq_keep_drive(&directory, folder) => {
+            Some(crate::adjustment_db::normalize_path(&path))
+        }
+        _ => None,
+    }
 }
 
 struct FolderCandidate {
@@ -4833,6 +6207,10 @@ fn resolve_folder_thumb_image_inner(
             | crate::settings::SortOrder::NumericDesc
             | crate::settings::SortOrder::SizeAsc
             | crate::settings::SortOrder::SizeDesc
+            | crate::settings::SortOrder::DurationAsc
+            | crate::settings::SortOrder::DurationDesc
+            | crate::settings::SortOrder::PageCountAsc
+            | crate::settings::SortOrder::PageCountDesc
             | crate::settings::SortOrder::RatingAsc
             | crate::settings::SortOrder::RatingDesc => 0,
         }
@@ -4915,7 +6293,32 @@ fn resolve_folder_thumb_image_inner(
             .collect();
         keyed_images
             .sort_by(|(_, a_mt, ak), (_, b_mt, bk)| sort.compare_name_keys(ak, *a_mt, bk, *b_mt));
-        return Some(FolderThumbResolution::Image(keyed_images.remove(0).0));
+        let mut pages: Vec<_> = if context
+            .direct_image_auto_crop
+            .is_some_and(|auto| auto.folders)
+        {
+            keyed_images
+                .iter()
+                .map(|(path, _, _)| path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        pages.sort_by_cached_key(|path| {
+            crate::filename_sort::FileNameSortKey::new(
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(""),
+            )
+        });
+        return Some(FolderThumbResolution::Image(
+            keyed_images.remove(0).0,
+            None,
+            FolderImageOrigin::Direct {
+                directory: folder.to_owned(),
+                pages: pages.into(),
+            },
+        ));
     }
     if remaining_depth == 0 {
         return None;
@@ -4980,8 +6383,11 @@ fn resolve_folder_thumb_image_inner(
                     configured_depth,
                     crate::catalog::FolderThumbProvenance::Seeded,
                 ) {
-                    candidate.cache_key =
-                        Some(format!("{base}{CACHE_KEY_PIN_SUFFIX}{}", pin.source_id));
+                    candidate.cache_key = Some(pin.pinned_cache_key(
+                        &base,
+                        crate::folder_thumb_pins::PinKeyMode::Exact,
+                        None,
+                    ));
                     candidate.expected_stamp = Some((pin.mtime, pin.file_size));
                 }
             }
@@ -4990,7 +6396,9 @@ fn resolve_folder_thumb_image_inner(
                 continue;
             };
             candidate.cache_key = Some(match candidate.pin.as_ref() {
-                Some(pin) => format!("{base}{CACHE_KEY_PIN_SUFFIX}{}", pin.source_id),
+                Some(pin) => {
+                    pin.pinned_cache_key(&base, crate::folder_thumb_pins::PinKeyMode::Exact, None)
+                }
                 None => base,
             });
             if let Some(pin) = candidate.pin.as_ref() {
@@ -5015,7 +6423,44 @@ fn resolve_folder_thumb_image_inner(
             }
         }
         if let Some(key) = candidate.cache_key.as_mut() {
-            *key = representative_cache_key_for_policy(key, context.policy);
+            let manual_crop = candidate.pin.as_ref().is_some_and(|pin| {
+                let mut leaf = LoadRequest {
+                    path: pin.abs_path.clone(),
+                    zip_entry: pin.zip_entry.clone(),
+                    ..Default::default()
+                };
+                pin.assign_to_load_request(
+                    &mut leaf,
+                    "",
+                    crate::folder_thumb_pins::PinKeyMode::Exact,
+                    None,
+                );
+                let path = leaf
+                    .zip_entry
+                    .as_deref()
+                    .map_or(leaf.path.as_path(), Path::new);
+                leaf.cover_crop.is_some()
+                    || crate::raw_format::is_raw_path(path)
+                    || matches!(
+                        crate::file_type_visibility::category_for_extension(&ext_lower(path)),
+                        Some(
+                            crate::file_type_visibility::FileTypeCategory::Video
+                                | crate::file_type_visibility::FileTypeCategory::Audio
+                        )
+                    )
+            });
+            // K2 reads the child's writer identity at its logical tile location,
+            // even when the parent resolves to a different favorite preference.
+            // Explicit folder pins retain Seeded keys for file-book leaves.
+            let automatic_folder = key.starts_with("folderthumb:auto-v3:");
+            *key = representative_cache_key_for_policy_with_auto(
+                key,
+                context.policy,
+                context
+                    .cover_auto_crop_scope
+                    .identity_for(&candidate.path)
+                    .filter(|_| (automatic_folder || !candidate.is_dir) && !manual_crop),
+            );
         }
         if context.cancelled() {
             return None;
@@ -5025,7 +6470,18 @@ fn resolve_folder_thumb_image_inner(
                 use crate::folder_thumb_pins::ResolvedKind;
                 match pin.kind {
                     ResolvedKind::Image => {
-                        return Some(FolderThumbResolution::Image(pin.abs_path.clone()));
+                        let mut leaf = LoadRequest::default();
+                        pin.assign_to_load_request(
+                            &mut leaf,
+                            "",
+                            crate::folder_thumb_pins::PinKeyMode::Exact,
+                            None,
+                        );
+                        return Some(FolderThumbResolution::Image(
+                            pin.abs_path.clone(),
+                            leaf.cover_crop,
+                            FolderImageOrigin::Pinned,
+                        ));
                     }
                     ResolvedKind::Folder => {
                         if let Some(result) = resolve_folder_thumb_image_inner(
@@ -5156,7 +6612,85 @@ fn measured_thumbnail_log(message: String, total: &mut crate::perf::stall::Timin
 /// 2 → 3/4 の順にすることで、UI 応答性を優先しつつキャッシュも作成する。
 /// 表示は元画像から直接生成するため WebP 量子化の画質劣化が無い。
 #[allow(clippy::too_many_arguments)]
-pub fn load_one_cached(
+fn render_cover_pdf(
+    path: &Path,
+    epub_read: Option<&crate::pdf_loader::ReadTarget>,
+    page_num: u32,
+    render_target: u32,
+    pdf_password: Option<&str>,
+    cancel: Option<&Arc<AtomicBool>>,
+    pdf_priority: crate::pdf_loader::JobPriority,
+    pdf_render_validity: crate::pdf_loader::PdfRenderValidity,
+    cancel_policy: crate::pdf_loader::CancelWaitPolicy,
+) -> std::io::Result<crate::pdf_loader::RenderResult> {
+    #[cfg(test)]
+    if let Some(result) =
+        tests::auto_crop_pdf_render_fixture(path, epub_read, pdf_password, page_num, render_target)
+    {
+        return result;
+    }
+    // Intercept only the render boundary in tests, after production target selection.
+    #[cfg(test)]
+    if let Some(result) = tests::take_pdf_render_result(
+        cancel_policy,
+        &pdf_render_validity,
+        tests::PdfBoundaryRequest::new(
+            path,
+            epub_read,
+            pdf_password,
+            Some((page_num, render_target)),
+        ),
+    ) {
+        return result;
+    }
+    if let Some(read) = epub_read {
+        crate::pdf_loader::render_page_with_read_target(
+            path,
+            read,
+            page_num,
+            render_target,
+            pdf_password,
+            cancel.map(Arc::clone),
+            pdf_priority,
+            pdf_render_validity,
+            cancel_policy,
+        )
+    } else {
+        crate::pdf_loader::render_page(
+            path,
+            page_num,
+            render_target,
+            pdf_password,
+            cancel.map(Arc::clone),
+            pdf_priority,
+            pdf_render_validity,
+            cancel_policy,
+        )
+    }
+}
+fn cover_pdf_page_sizes(
+    path: &Path,
+    read: Option<&crate::pdf_loader::ReadTarget>,
+    password: Option<&str>,
+) -> std::io::Result<Vec<(f32, f32)>> {
+    #[cfg(test)]
+    if let Some(result) = tests::auto_crop_pdf_sizes_fixture(path, read, password) {
+        return Ok(result);
+    }
+    #[cfg(test)]
+    if let Some(result) = tests::pdf_page_sizes_fixture(path, read, password) {
+        return result;
+    }
+    if let Some(read) = read {
+        crate::pdf_loader::get_page_sizes_with_read_target(path, read, password)
+    } else {
+        crate::pdf_loader::get_page_sizes(path, password)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_one_cached(
+    virtual_folder_parent: Option<&VirtualFolderParent>,
     path: &Path,
     zip_entry: Option<&str>,
     // プリロード済み ZIP エントリバイト列。Some の場合 read_entry_bytes を省略する。
@@ -5212,12 +6746,27 @@ pub fn load_one_cached(
     raw_source: LoadRequestSource,
     raw_handoff: Option<&RawThumbHandoff>,
     deferred_req: Option<LoadRequest>,
+    cover: CoverIdentity,
+    legacy_fallback: Option<crate::catalog::CacheEntry>,
+    cover_crop: Option<crate::folder_thumb_pins::CoverCrop>,
+    auto_cover_crop: Option<ResolvedAutoCover>,
+    auto_zip_prefix: Option<&str>,
+    converted_source_binding: Option<ConvertedSourceBinding>,
 ) {
     let catalog = save_target.fixed_catalog();
     // The existing continuation clone preserves the outer folder item even when
     // `path` is now its selected image. Diagnostics never register another owner.
     #[cfg(all(windows, any(test, feature = "test-script")))]
     let diagnostic_key = deferred_req.as_ref().and_then(diagnostic_request_key);
+    // Capture before the RAW continuation can consume deferred_req. Folder
+    // source resolution has replaced path with its selected leaf.
+    let auto_book_display = auto_cover_crop.as_ref().map(|_| {
+        deferred_req
+            .as_ref()
+            .map_or(path, |req| req.path.as_path())
+            .display()
+            .to_string()
+    });
     let total_started = std::time::Instant::now();
     let total_cycles_started = crate::perf::stall::TotalCycles::start();
     // カタログキー (保存・参照で一致させる) と表示名 (ログ用) を分離。
@@ -5225,19 +6774,24 @@ pub fn load_one_cached(
     // cache_key_override が Some のとき: フォルダ一覧の ZipFile/PdfFile 用キーを優先。
     let auto_key_buf: String;
     let display_buf: String;
-    let (name, display_name): (&str, &str) = if let Some(key) = cache_key_override {
-        let dn = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-        (key, dn)
-    } else if let Some(page_num) = pdf_page {
-        auto_key_buf = crate::grid_item::pdf_page_cache_key(page_num);
-        display_buf = format!("Page {}", page_num + 1);
-        (&auto_key_buf, &display_buf)
-    } else if let Some(n) = zip_entry {
-        (n, n)
-    } else {
-        let n = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-        (n, n)
+    let row_kind = catalog_row_kind(cache_key_override, zip_entry, pdf_page);
+    let (name, display_name): (&str, &str) = match row_kind {
+        CatalogRowKind::Override(key) => {
+            let dn = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            (key, dn)
+        }
+        CatalogRowKind::PdfPage(page_num) => {
+            auto_key_buf = crate::grid_item::pdf_page_cache_key(page_num);
+            display_buf = format!("Page {}", page_num + 1);
+            (&auto_key_buf, &display_buf)
+        }
+        CatalogRowKind::ZipPage(n) => (n, n),
+        CatalogRowKind::File => {
+            let n = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            (n, n)
+        }
     };
+    let (save_name, save_mtime, save_file_size) = save_target.row_identity(name, mtime, file_size);
     let t = std::time::Instant::now();
 
     // ── デコード経路 ──
@@ -5254,9 +6808,12 @@ pub fn load_one_cached(
     let mut decode_source = crate::stats::DecodeSource::Native;
     let mut decoded_orientation = crate::image_decode::Orientation::NeedsExif;
     let mut dct_stats: Option<ScaleStats> = None;
+    let mut auto_jpeg_bytes: Option<Vec<u8>> = None;
+    let mut predecoded_auto_analysis = None;
     // PDF thumbnail の整数丸め後 raster ではなく、PDFium が読んだ page box の
     // 縦横比を catalog に残す。値は 1/1000 point の固定小数点レイアウト寸法。
     let mut pdf_layout_dims: Option<(u32, u32)> = None;
+    let mut parent_pdf_page_count: Option<u32> = None;
     let mut byte_orientation: u16 = 1;
     let mut render_ms: Option<f64> = None;
     let has_verified_source = verified_source_bytes.is_some();
@@ -5359,6 +6916,9 @@ pub fn load_one_cached(
                     next_req.path = path.to_owned();
                     next_req.zip_entry = zip_entry.map(str::to_owned);
                     next_req.source_policy = LoadSourcePolicy::SourceOnly;
+                    next_req.force_cache = force_cache;
+                    let failed_cover = legacy_fallback.clone();
+                    let failed_adjustment = pinned_page_adjustment.cloned();
                     let tickets = Arc::clone(&handoff.tickets);
                     let callback_tickets = Arc::clone(&tickets);
                     let queue = Arc::clone(&handoff.queue);
@@ -5399,6 +6959,12 @@ pub fn load_one_cached(
                                         wake.notify_one();
                                     }
                                     Err(error) => {
+                                        if error != crate::raw::RawError::Cancelled
+                                            && let Some(entry) = failed_cover
+                                        {
+                                            send_cached_cover(idx, input_seq, items_gen, request_id, entry, failed_adjustment.as_ref(), &tx, &gen_done);
+                                            return;
+                                        }
                                         let _ = tx.send(
                                             ThumbMsg::from_legacy_parts(
                                                 idx,
@@ -5454,40 +7020,51 @@ pub fn load_one_cached(
             crate::pdf_loader::JobPriority::Normal
         };
         let render_started = std::time::Instant::now();
-        #[cfg(test)]
-        let fixture_result = tests::take_pdf_render_result(cancel_policy, &pdf_render_validity);
-        #[cfg(not(test))]
-        let fixture_result: Option<std::io::Result<crate::pdf_loader::RenderResult>> = None;
-        let render_result = fixture_result.unwrap_or_else(|| {
-            if let Some(read) = epub_read {
-                crate::pdf_loader::render_page_with_read_target(
-                    path,
-                    read,
-                    page_num,
+        let render_result = (|| {
+            let render_target = if let Some(crop) = cover_crop {
+                let sizes = cover_pdf_page_sizes(path, epub_read, pdf_password)?;
+                let (width, height) = sizes.get(page_num as usize).copied().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "cover crop page size missing",
+                    )
+                })?;
+                if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid cover crop page size",
+                    ));
+                }
+                cover_crop_decode_target(
                     thumbnail_pdf_render_target(display_px),
-                    pdf_password,
-                    cancel.map(Arc::clone),
-                    pdf_priority,
-                    pdf_render_validity,
-                    cancel_policy,
+                    (f64::from(width), f64::from(height)),
+                    crop,
+                    crate::pdf_loader::PDF_RENDER_MAX_LONG_PX,
                 )
             } else {
-                crate::pdf_loader::render_page(
-                    path,
-                    page_num,
-                    thumbnail_pdf_render_target(display_px),
-                    pdf_password,
-                    cancel.map(Arc::clone),
-                    pdf_priority,
-                    pdf_render_validity,
-                    cancel_policy,
-                )
-            }
-        });
+                thumbnail_pdf_render_target(display_px)
+            };
+            render_cover_pdf(
+                path,
+                epub_read,
+                page_num,
+                render_target,
+                pdf_password,
+                cancel,
+                pdf_priority,
+                pdf_render_validity.clone(),
+                cancel_policy,
+            )
+        })();
         render_ms = Some(render_started.elapsed().as_secs_f64() * 1000.0);
         render_result
             .map(|res| {
                 pdf_layout_dims = res.page_size_points.catalog_layout_dims();
+                if save_target.is_parent()
+                    && cache_key_override.is_some_and(|key| key.starts_with(CACHE_KEY_PDF))
+                {
+                    parent_pdf_page_count = Some(res.page_count);
+                }
                 // C-thumb (v1.0.0): 親フォルダ内の PDF サムネ render の場合、ついでに
                 // pdf_meta テーブルへページ数を書き込む。`cache_key_override` が
                 // "pdfthumb:" 始まりのときが「親フォルダ catalog 経路」の signature。
@@ -5506,11 +7083,14 @@ pub fn load_one_cached(
                 if let (Some(cat), Some(key)) = (catalog, cache_key_override) {
                     if key.starts_with(CACHE_KEY_PDF) {
                         if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
-                            let write_result = if pdf_password.is_none() {
-                                cat.set_pdf_meta_safe(filename, mtime, file_size, res.page_count)
-                            } else {
-                                cat.set_pdf_meta_thumb(filename, mtime, file_size, res.page_count)
-                            };
+                            let write_result = save_rendered_pdf_meta(
+                                cat,
+                                filename,
+                                mtime,
+                                file_size,
+                                res.page_count,
+                                pdf_password,
+                            );
                             if let Err(e) = write_result {
                                 crate::logger::log(format!(
                                     "thumb_loader: pdf_meta write failed for {filename}: {e}"
@@ -5523,6 +7103,9 @@ pub fn load_one_cached(
             })
             .map_err(|e| image::ImageError::IoError(e))
     } else if let Some(bytes) = verified_source_bytes {
+        if auto_cover_crop.is_some() {
+            auto_jpeg_bytes = Some(bytes.clone());
+        }
         byte_orientation = read_exif_orientation_from_bytes(&bytes);
         let hint = path
             .file_name()
@@ -5530,7 +7113,7 @@ pub fn load_one_cached(
             .unwrap_or("");
         if is_jpeg_ext(path) {
             let target_px = thumbnail_jpeg_decode_target(display_px, thumb_px);
-            match decode_jpeg_turbo_scaled_from_bytes(&bytes, target_px) {
+            match decode_jpeg_turbo_scaled_from_bytes_with_crop(&bytes, target_px, cover_crop) {
                 Ok((img, stats)) => {
                     dct_stats = Some(stats);
                     Ok(img)
@@ -5552,6 +7135,9 @@ pub fn load_one_cached(
                     cancel.cloned(),
                     &mut decode_source,
                     &mut decoded_orientation,
+                    auto_cover_crop
+                        .as_ref()
+                        .map(|_| &mut predecoded_auto_analysis),
                 ),
             }
         } else {
@@ -5562,6 +7148,9 @@ pub fn load_one_cached(
                 cancel.cloned(),
                 &mut decode_source,
                 &mut decoded_orientation,
+                auto_cover_crop
+                    .as_ref()
+                    .map(|_| &mut predecoded_auto_analysis),
             )
         }
     } else if let Some(entry_name) = zip_entry {
@@ -5579,9 +7168,11 @@ pub fn load_one_cached(
                 // 向きが適用済みなので、ここには来ない。
                 byte_orientation = read_exif_orientation_from_bytes(&bytes);
                 // JPEG なら TurboJPEG DCT scale で高速デコードを試す
-                if is_jpeg_entry(entry_name) {
+                let decoded = if is_jpeg_entry(entry_name) {
                     let target_px = thumbnail_jpeg_decode_target(display_px, thumb_px);
-                    match decode_jpeg_turbo_scaled_from_bytes(&bytes, target_px) {
+                    match decode_jpeg_turbo_scaled_from_bytes_with_crop(
+                        &bytes, target_px, cover_crop,
+                    ) {
                         Ok((img, stats)) => {
                             dct_stats = Some(stats);
                             Ok(img)
@@ -5604,6 +7195,9 @@ pub fn load_one_cached(
                             cancel.cloned(),
                             &mut decode_source,
                             &mut decoded_orientation,
+                            auto_cover_crop
+                                .as_ref()
+                                .map(|_| &mut predecoded_auto_analysis),
                         ),
                     }
                 } else {
@@ -5614,10 +7208,29 @@ pub fn load_one_cached(
                         cancel.cloned(),
                         &mut decode_source,
                         &mut decoded_orientation,
+                        auto_cover_crop
+                            .as_ref()
+                            .map(|_| &mut predecoded_auto_analysis),
                     )
+                };
+                if auto_cover_crop.is_some() {
+                    auto_jpeg_bytes = Some(bytes);
                 }
+                decoded
             }
         }
+    } else if auto_cover_crop.is_some() && ["png", "webp"].contains(&ext_lower(path).as_str()) {
+        // Capture decoder metadata on the same initial full decode/file handle.
+        // Later analysis reuses this owner instead of opening the file for G1.
+        decode_cover_auto_analysis_image(crate::image_decode::Source::Path(path), None, cancel)
+            .map(|analysis| {
+                decoded_orientation = crate::image_decode::Orientation::Applied;
+                decode_source = analysis.decoder;
+                let image = analysis.image.clone();
+                predecoded_auto_analysis = Some(analysis);
+                image
+            })
+            .map_err(|error| image::ImageError::IoError(std::io::Error::other(error)))
     } else if is_susie_only_ext(&ext_lower(path)) {
         // Susie 専用拡張子の高速パス: image::open + WIC をスキップして直接 Susie へ。
         // MAG / PI / PIC / Q4 / MAKI 等で 1 枚あたり約 5ms 短縮。
@@ -5633,7 +7246,7 @@ pub fn load_one_cached(
         let turbo_img: Option<Result<image::DynamicImage, image::ImageError>> = if is_jpeg_ext(path)
         {
             let target_px = thumbnail_jpeg_decode_target(display_px, thumb_px);
-            match decode_jpeg_turbo_scaled_from_path(path, target_px) {
+            match decode_jpeg_turbo_scaled_from_path_with_crop(path, target_px, cover_crop) {
                 Ok((img, stats)) => {
                     dct_stats = Some(stats);
                     Some(Ok(img))
@@ -5755,6 +7368,19 @@ pub fn load_one_cached(
                 return;
             }
             crate::logger::log(format!("    idx={idx:>4} FAIL {e}  {display_name}"));
+            if let Some(entry) = legacy_fallback {
+                send_cached_cover(
+                    idx,
+                    input_seq,
+                    items_gen,
+                    request_id,
+                    entry,
+                    pinned_page_adjustment,
+                    tx,
+                    gen_done,
+                );
+                return;
+            }
             let _ = tx.send(
                 ThumbMsg::from_legacy_parts(
                     idx,
@@ -5831,12 +7457,290 @@ pub fn load_one_cached(
         mtime,
         file_size,
         &img,
-        source_dims.unwrap_or((img.width(), img.height())),
+        source_dims.unwrap_or_else(|| (img.width(), img.height())),
     );
     let offer_raster = offer_started.map(|at| at.finish()).unwrap_or_default();
+    let mut img = img;
+    let mut source_dims = source_dims;
+    let mut auto_evaluation = Ok(crate::cover_auto_material::AutoMaterial::NotAutomatic);
+    let mut automatic_ms = 0.0;
+    if let Some(auto) = auto_cover_crop.filter(|_| cover_crop.is_none()) {
+        let started = std::time::Instant::now();
+        let book_display = auto_book_display.as_deref().unwrap_or("?");
+        let native = layout_dims
+            .or(source_dims)
+            .unwrap_or((img.width(), img.height()));
+        let supported = !is_raw
+            && (matches!(auto.input, AutoCoverInput::FolderPages(_))
+                || automatic_container_source(path, zip_entry, pdf_page).is_ok());
+        let pdf_priority = if priority {
+            crate::pdf_loader::JobPriority::HighNormal
+        } else {
+            crate::pdf_loader::JobPriority::Normal
+        };
+        let mut reason = "unsupported_source";
+        let mut sample_ms = 0.0;
+        if supported {
+            #[cfg(test)]
+            cover_auto_rar_tests::before_sample();
+            // Source/decode worker only. Cache hits and CacheOnly never reach
+            // this bounded page sampling or open the rotation store.
+            let sample_rotations = crate::cover_auto_sample::SampleRotations::for_worker();
+            // A harvested PDF result is completed work. Other formats stop at
+            // every sampling boundary when their owning request is cancelled.
+            let sample_cancel = if pdf_page.is_some()
+                && cancel_policy == crate::pdf_loader::CancelWaitPolicy::HarvestOnCancel
+            {
+                None
+            } else {
+                cancel.map(Arc::as_ref)
+            };
+            let sample_started = std::time::Instant::now();
+            let sample = match &auto.input {
+                AutoCoverInput::FolderPages(pages) => {
+                    crate::cover_auto_sample::sample_folder_pages_with_rotations_cancellable(
+                        pages,
+                        path,
+                        |key| sample_rotations.get(key),
+                        sample_cancel,
+                    )
+                }
+                AutoCoverInput::Container => {
+                    if let Some(page) = pdf_page {
+                        let sizes = crate::cover_auto_sample::page_sizes_read_result(
+                            cover_pdf_page_sizes(path, epub_read, pdf_password),
+                        );
+                        let mut metrics = crate::cover_auto_sample::SampleMetrics::default();
+                        metrics.list_ms = sample_started.elapsed().as_secs_f64() * 1000.0;
+                        if let Ok(sizes) = &sizes {
+                            metrics.selected = crate::cover_auto_sample::sample_indices(
+                                sizes.len(),
+                                page as usize,
+                            )
+                            .len();
+                            metrics.read = metrics.selected;
+                        }
+                        let result = sizes.map(|sizes| {
+                            crate::cover_auto_sample::page_aspect_from_sizes_with_rotations_report(
+                                &sizes,
+                                page as usize,
+                                path,
+                                |key| sample_rotations.get(key),
+                            )
+                        });
+                        metrics.emit(path, "pdf", &result);
+                        result
+                    } else {
+                        crate::cover_auto_sample::sample_container_pages_with_rotations_cancellable(
+                            path,
+                            zip_entry.expect("supported archive leaf"),
+                            auto_zip_prefix,
+                            path,
+                            |key| sample_rotations.get(key),
+                            sample_cancel,
+                        )
+                    }
+                }
+            };
+            sample_ms = sample_started.elapsed().as_secs_f64() * 1000.0;
+            let evaluated = sample.and_then(|sample| {
+                let aspect_result = sample;
+                #[cfg(test)]
+                cover_auto_rar_tests::before_analysis();
+            let analysis = if let Some(analysis) = predecoded_auto_analysis.take() {
+                Ok(analysis)
+            } else if let Some(page) = pdf_page {
+                decode_cover_auto_analysis_pdf(
+                    path,
+                    epub_read,
+                    page,
+                    pdf_password,
+                    cancel,
+                    pdf_priority,
+                    pdf_render_validity.clone(),
+                    cancel_policy,
+                )
+            } else if let Some(bytes) = auto_jpeg_bytes.as_deref() {
+                decode_cover_auto_analysis_image(
+                    crate::image_decode::Source::Bytes {
+                        bytes,
+                        hint: zip_entry.unwrap_or(""),
+                    },
+                    Some(&img),
+                    cancel,
+                )
+            } else {
+                decode_cover_auto_analysis_image(
+                    crate::image_decode::Source::Path(path),
+                    Some(&img),
+                    cancel,
+                )
+            };
+            match analysis {
+                Ok(analysis) => {
+                    let results =
+                        crate::cover_auto_crop::detect_cover_crops_with_photo_detailed_report(
+                            &analysis.image,
+                            analysis.native_dims,
+                            sample.ok(),
+                            analysis.shot_exif,
+                            auto.identity.binding,
+                            |rotation, result| {
+                                let reason = result.map_or_else(
+                                    |decline| decline.as_str(),
+                                    |success| success.as_str(),
+                                );
+                                crate::logger::log(format!(
+                                    "auto cover: rotation={rotation:?} {reason} page-aspect={} book={} leaf={display_name}",
+                                    aspect_result.map_or_else(|reason| reason.as_str(), |_| "ok"),
+                                    book_display
+                                ));
+                            },
+                        );
+                    let auto_material = crate::cover_auto_material::AutoMaterial::Automatic(results);
+                    reason = if results.crops().iter().any(Option::is_some) {
+                        "cropped-at-draw"
+                    } else {
+                        "declined-all-directions"
+                    };
+                    let requested = uncapped_material_raster_target(
+                        native,
+                        auto_material,
+                        display_px.max(thumb_px),
+                    );
+                    let wanted =
+                        material_raster_target(native, auto_material, display_px.max(thumb_px));
+                    if wanted == 4096 {
+                        crate::logger::log(format!(
+                            "auto cover material resolution capped at 4096: requested={requested} {display_name}"
+                        ));
+                    }
+                    if results.crops().iter().any(Option::is_some)
+                        && img.width().max(img.height()) < wanted
+                    {
+                        if analysis.image.width().max(analysis.image.height()) >= wanted {
+                            img = analysis.image;
+                            if pdf_page.is_some() {
+                                source_dims = Some((img.width(), img.height()));
+                            }
+                        } else if let Some(bytes) = auto_jpeg_bytes
+                            .as_deref()
+                            .filter(|bytes| bytes.starts_with(&[0xff, 0xd8]))
+                        {
+                            match decode_jpeg_turbo_scaled_from_bytes(bytes, wanted) {
+                                Ok((decoded, stats)) => {
+                                    img = apply_orientation(decoded, orientation);
+                                    source_dims = Some(stats.source_dims_after_exif(orientation));
+                                    dct_stats = Some(stats);
+                                }
+                                Err(error) => crate::logger::log(format!(
+                                    "auto cover larger JPEG decode failed: {error:?}"
+                                )),
+                            }
+                        } else if let Some(page) = pdf_page {
+                            match render_cover_pdf(
+                                path,
+                                epub_read,
+                                page,
+                                wanted,
+                                pdf_password,
+                                cancel,
+                                pdf_priority,
+                                pdf_render_validity.clone(),
+                                cancel_policy,
+                            ) {
+                                Ok(rendered) => {
+                                    img = rendered.image;
+                                    source_dims = Some((img.width(), img.height()));
+                                }
+                                Err(error) => crate::logger::log(format!(
+                                    "auto cover larger PDF render failed: {error}"
+                                )),
+                            }
+                        }
+                    }
+                    crate::cover_auto_sample::check_cancel(sample_cancel)?;
+                    return Ok(auto_material);
+                }
+                Err(CoverAutoAnalysisError::Cancelled) => {
+                    return Err(crate::cover_auto_sample::SampleAbort::Cancelled);
+                }
+                Err(CoverAutoAnalysisError::ReadFailed(error)) => {
+                    return Err(crate::cover_auto_sample::SampleAbort::ReadFailed(error));
+                }
+                Err(CoverAutoAnalysisError::Decode(error)) => {
+                    reason = "analysis-decode-failed";
+                    crate::logger::log(format!("auto cover analysis decode failed: {error}"));
+                }
+            }
+            Ok(crate::cover_auto_material::AutoMaterial::NotAutomatic)
+            });
+            auto_evaluation = evaluated;
+            automatic_ms = started.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(test)]
+            {
+                automatic_ms = cover_auto_rar_tests::automatic_ms(automatic_ms);
+            }
+            match &auto_evaluation {
+                Err(crate::cover_auto_sample::SampleAbort::Cancelled) => reason = "cancelled",
+                Err(crate::cover_auto_sample::SampleAbort::ReadFailed(error)) => {
+                    reason = "read-failed";
+                    crate::logger::log(format!("auto cover sample interrupted: {error}"));
+                }
+                Ok(_) => {}
+            }
+        }
+        crate::logger::log(format!(
+            "auto cover material: {reason} book={book_display} leaf={display_name}"
+        ));
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "thumb",
+                "auto_cover_crop",
+                Some(name),
+                input_seq,
+                &[
+                    ("reason", serde_json::json!(reason)),
+                    ("sample_ms", serde_json::json!(sample_ms)),
+                    (
+                        "ms",
+                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+                    ),
+                ],
+            );
+        }
+    }
+    if matches!(
+        auto_evaluation,
+        Err(crate::cover_auto_sample::SampleAbort::Cancelled)
+    ) {
+        let _ = tx.send(
+            ThumbMsg::from_legacy_parts(
+                idx,
+                None,
+                ThumbLoadOrigin::SourceIntrinsic,
+                false,
+                None,
+                None,
+                None,
+                true,
+                false,
+                input_seq,
+                items_gen,
+            )
+            .with_request_id(request_id),
+        );
+        gen_done.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let auto_material = auto_evaluation
+        .as_ref()
+        .copied()
+        .unwrap_or(crate::cover_auto_material::AutoMaterial::NotAutomatic);
+    // Manual ranges remain destructive and do not carry automatic material.
+    let (img, source_dims, layout_dims) =
+        apply_cover_crop(img, source_dims, layout_dims, cover_crop);
 
-    // DCT スケール経由なら perf event を発火 (`thumb/dct_scale`)。
-    // `decode_ms` を含めることで analyze_perf.py で scale_num 別の所要時間を集計可能。
     let perf_log_started = crate::perf::stall::Span::start();
     if let Some(stats) = dct_stats {
         if crate::perf::is_enabled() {
@@ -5862,7 +7766,15 @@ pub fn load_one_cached(
     //     WebP 量子化を経由しないため画質劣化なし、かつ WebP encode を待たない
     //     from_cache = false: 元画像由来の高画質 (段階 E アップグレード不要)
     let t_display = std::time::Instant::now();
-    let display_ci = resize_to_display_color_image(&img, display_px, layout_dims.or(source_dims));
+    let display_target = material_raster_target(
+        layout_dims
+            .or(source_dims)
+            .unwrap_or((img.width(), img.height())),
+        auto_material,
+        display_px,
+    );
+    let display_ci =
+        resize_to_display_color_image(&img, display_target, layout_dims.or(source_dims));
     let display_ci = match pinned_page_adjustment {
         Some(params) => crate::adjustment::apply_adjustments_fast(&display_ci, params),
         None => display_ci,
@@ -5890,6 +7802,9 @@ pub fn load_one_cached(
             items_gen,
         )
         .with_request_id(request_id)
+        .with_converted_source_binding(converted_source_binding)
+        .with_cover(cover.clone())
+        .with_auto_material(auto_material)
         .source_pixels(),
     );
     let send_display_ms = send_display_started.elapsed().as_secs_f64() * 1000.0;
@@ -5920,8 +7835,20 @@ pub fn load_one_cached(
     // (B) キャッシュ保存判定 (段階 C)
     // The destination opens a Collection writer only after the measured policy
     // decision. A missing lookup DB does not disable future saving.
-    let policy_should_save = cache_decision.should_cache(path, file_size, decode_ms, display_ms);
-    let save_catalog = save_target.open_if(force_cache, policy_should_save);
+    let policy_should_save = auto_cover_should_cache(
+        cache_decision,
+        path,
+        file_size,
+        decode_ms,
+        display_ms,
+        automatic_ms,
+        auto_material,
+    );
+    // Even force-cache must not persist an interrupted automatic decision.
+    let save_catalog = auto_evaluation
+        .is_ok()
+        .then(|| save_target.open_if(force_cache, policy_should_save))
+        .flatten();
     let should_save = save_catalog.is_some();
     #[cfg(all(windows, any(test, feature = "test-script")))]
     if let (ThumbnailRequestId::Registered(request_id), Some(key)) = (request_id, diagnostic_key) {
@@ -5947,92 +7874,133 @@ pub fn load_one_cached(
 
     if let Some(save_catalog) = save_catalog {
         let cat = save_catalog.as_ref();
-        let t_enc = std::time::Instant::now();
-        let encoded = crate::catalog::encode_thumb_webp_with_aspect_dims(
-            &img,
-            thumb_px,
-            thumb_quality as f32,
-            layout_dims
-                .or(source_dims)
-                .unwrap_or((img.width(), img.height())),
-        );
-        cache_encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
-        match encoded {
-            Some((webp_data, w, h)) => {
-                let encode_ms = cache_encode_ms;
-                let cache_save_started = std::time::Instant::now();
-                let save_result = cat.save_with_folder_proof(
-                    name,
-                    mtime,
-                    file_size,
-                    w,
-                    h,
-                    source_dims,
-                    layout_dims,
-                    &webp_data,
-                    folder_provenance,
-                    folder_selection_proof,
+        if let Some(page_count) = parent_pdf_page_count {
+            if let Some(filename) = path.file_name().and_then(|name| name.to_str()) {
+                let result = save_rendered_pdf_meta(
+                    cat,
+                    filename,
+                    save_mtime,
+                    save_file_size,
+                    page_count,
+                    pdf_password,
                 );
-                cache_save_ms = cache_save_started.elapsed().as_secs_f64() * 1000.0;
-                if let Err(e) = save_result {
-                    cat.record_cache_error(format!("thumbnail catalog save: {e}"));
-                    measured_thumbnail_log(
-                        format!("    idx={idx:>4} catalog save: {e}"),
-                        &mut normal_log,
-                    );
-                } else if let Some(cm) = cache_map {
-                    // DB 保存成功 → in-memory cache_map にも反映する。
-                    // Evicted → 再ロード時にキャッシュヒットさせるために必要。
-                    let cache_map_started = std::time::Instant::now();
-                    if let Ok(mut map) = cm.write() {
-                        map.insert(
-                            name.to_owned(),
-                            crate::catalog::CacheEntry {
-                                mtime,
-                                file_size,
-                                jpeg_data: webp_data,
-                                source_dims,
-                                layout_dims,
-                                folder_provenance,
-                                selection_proof: folder_selection_proof.cloned(),
-                            },
-                        );
-                    }
-                    cache_map_ms = cache_map_started.elapsed().as_secs_f64() * 1000.0;
-                    // **HarvestOnCancel ROI 計測**: cache_map.insert 完了後に
-                    // cancel が立っているか確認する (encode/save 中に flip した
-                    // ケースも拾う、Codex round 1 P3-1 対応)。立っていれば「投資回収
-                    // に成功した」イベントを発火 — pdf_page 経路のみ意味がある。
-                    if pdf_page.is_some()
-                        && crate::perf::is_enabled()
-                        && cancel.is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        crate::perf::event(
-                            "pdf",
-                            "pdf_thumb_cache_saved_after_cancel",
-                            Some(name),
-                            input_seq,
-                            &[("idx", serde_json::Value::from(idx))],
-                        );
-                    }
+                if let Err(error) = result {
+                    crate::logger::log(format!(
+                        "thumb_loader: parent pdf_meta write failed for {filename}: {error}"
+                    ));
+                    cat.record_cache_error(format!("parent pdf_meta write: {error}"));
                 }
-                let force_note = if force_cache && !policy_should_save {
-                    " force-cache"
-                } else {
-                    ""
-                };
+            }
+        }
+        if row_kind.save_dims_only(cache_decision) {
+            let cache_save_started = std::time::Instant::now();
+            if let Err(error) = cat.save_page_dims(name, mtime, file_size, source_dims, layout_dims)
+            {
+                cat.record_cache_error(format!("page dimensions catalog save: {error}"));
                 measured_thumbnail_log(
-                    format!(
-                        "    idx={idx:>4} decode={decode_ms:>6.1}ms display={display_ms:>5.1}ms encode={encode_ms:>5.1}ms{force_note}  {display_name}  -> save_key=`{name}`"
-                    ),
+                    format!("    idx={idx:>4} page dimensions save: {error}"),
                     &mut normal_log,
                 );
             }
-            None => {
-                measured_thumbnail_log(
-                    format!("    idx={idx:>4} WebP encode FAIL  {display_name}"),
-                    &mut normal_log,
-                );
+            cache_save_ms = cache_save_started.elapsed().as_secs_f64() * 1000.0;
+        } else {
+            let t_enc = std::time::Instant::now();
+            let encoded = crate::catalog::encode_thumb_webp_with_aspect_dims(
+                &img,
+                material_raster_target(
+                    layout_dims
+                        .or(source_dims)
+                        .unwrap_or((img.width(), img.height())),
+                    auto_material,
+                    thumb_px,
+                ),
+                thumb_quality as f32,
+                layout_dims
+                    .or(source_dims)
+                    .unwrap_or((img.width(), img.height())),
+            );
+            cache_encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+            match encoded {
+                Some((webp_data, w, h)) => {
+                    let encode_ms = cache_encode_ms;
+                    let cache_save_started = std::time::Instant::now();
+                    let save_result = cat.save_with_folder_proof(
+                        save_name,
+                        save_mtime,
+                        save_file_size,
+                        w,
+                        h,
+                        source_dims,
+                        layout_dims,
+                        &webp_data,
+                        folder_provenance,
+                        folder_selection_proof,
+                        &cover,
+                        auto_material,
+                    );
+                    cache_save_ms = cache_save_started.elapsed().as_secs_f64() * 1000.0;
+                    if let Err(e) = save_result {
+                        cat.record_cache_error(format!("thumbnail catalog save: {e}"));
+                        measured_thumbnail_log(
+                            format!("    idx={idx:>4} catalog save: {e}"),
+                            &mut normal_log,
+                        );
+                    } else if let Some(cm) = cache_map {
+                        // DB 保存成功 → in-memory cache_map にも反映する。
+                        // Evicted → 再ロード時にキャッシュヒットさせるために必要。
+                        let cache_map_started = std::time::Instant::now();
+                        if let Ok(mut map) = cm.write() {
+                            map.insert(
+                                name.to_owned(),
+                                crate::catalog::CacheEntry {
+                                    auto_material,
+                                    cover: cover.clone(),
+                                    mtime,
+                                    file_size,
+                                    jpeg_data: webp_data,
+                                    source_dims,
+                                    layout_dims,
+                                    folder_provenance,
+                                    selection_proof: folder_selection_proof.cloned(),
+                                },
+                            );
+                        }
+                        cache_map_ms = cache_map_started.elapsed().as_secs_f64() * 1000.0;
+                        // **HarvestOnCancel ROI 計測**: cache_map.insert 完了後に
+                        // cancel が立っているか確認する (encode/save 中に flip した
+                        // ケースも拾う、Codex round 1 P3-1 対応)。立っていれば「投資回収
+                        // に成功した」イベントを発火 — pdf_page 経路のみ意味がある。
+                        if pdf_page.is_some()
+                            && crate::perf::is_enabled()
+                            && cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                        {
+                            crate::perf::event(
+                                "pdf",
+                                "pdf_thumb_cache_saved_after_cancel",
+                                Some(name),
+                                input_seq,
+                                &[("idx", serde_json::Value::from(idx))],
+                            );
+                        }
+                    }
+                    let force_note = if force_cache && !policy_should_save {
+                        " force-cache"
+                    } else {
+                        ""
+                    };
+                    measured_thumbnail_log(
+                        format!(
+                            "    idx={idx:>4} decode={decode_ms:>6.1}ms display={display_ms:>5.1}ms encode={encode_ms:>5.1}ms{force_note}  {display_name}  -> save_key=`{name}`"
+                        ),
+                        &mut normal_log,
+                    );
+                }
+                None => {
+                    measured_thumbnail_log(
+                        format!("    idx={idx:>4} WebP encode FAIL  {display_name}"),
+                        &mut normal_log,
+                    );
+                }
             }
         }
     } else {
@@ -6042,6 +8010,10 @@ pub fn load_one_cached(
             ),
             &mut normal_log,
         );
+    }
+
+    if let (Some(parent), Some(catalog)) = (virtual_folder_parent, catalog) {
+        parent.writeback(catalog, (mtime, file_size), input_seq);
     }
 
     // 成功・失敗を問わず完了としてカウント（タイトルバーの進捗に反映）
@@ -6170,9 +8142,37 @@ pub fn load_one_cached(
 // -----------------------------------------------------------------------
 
 #[cfg(test)]
+#[path = "thumb_loader/cover_auto_rar_tests.rs"]
+mod cover_auto_rar_tests;
+
+#[cfg(test)]
+pub(crate) fn with_test_pdf_render_result<T>(
+    result: crate::pdf_loader::RenderResult,
+    run: impl FnOnce() -> T,
+) -> T {
+    tests::with_pdf_render_result(result, run)
+}
+
+#[cfg(test)]
+#[path = "thumb_loader/cover_auto_eval_decode.rs"]
+pub(crate) mod cover_auto_eval_decode;
+
+#[path = "thumb_loader/cover_auto_analysis.rs"]
+mod cover_auto_analysis;
+pub(crate) use cover_auto_analysis::{
+    CoverAutoAnalysis, CoverAutoAnalysisError, decode_cover_auto_analysis_image,
+    decode_cover_auto_analysis_pdf,
+};
+
+#[cfg(test)]
 mod tests {
+    include!("thumb_loader/auto_material_tests.rs");
+    include!("thumb_loader/folder_auto_tests.rs");
+    include!("thumb_loader/saved_rotation_sample_tests.rs");
+    include!("thumb_loader/converted_source_tests.rs");
     use super::*;
     use crate::settings::{CachePolicy, Settings, SortOrder};
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -6180,14 +8180,107 @@ mod tests {
         static PDF_RENDER_FIXTURE: std::cell::RefCell<Option<PdfRenderFixture>> = const { std::cell::RefCell::new(None) };
     }
 
+    struct AutoCropPdfFixture {
+        sizes: Vec<(f32, f32)>,
+        renders: std::collections::VecDeque<crate::pdf_loader::RenderResult>,
+        observed: Arc<Mutex<Vec<PdfBoundaryRequest>>>,
+    }
+    thread_local! {
+        static AUTO_CROP_PDF_FIXTURE: std::cell::RefCell<Option<AutoCropPdfFixture>> = const { std::cell::RefCell::new(None) };
+    }
+    pub(super) fn auto_crop_pdf_sizes_fixture(
+        path: &Path,
+        read: Option<&crate::pdf_loader::ReadTarget>,
+        password: Option<&str>,
+    ) -> Option<Vec<(f32, f32)>> {
+        AUTO_CROP_PDF_FIXTURE.with(|current| {
+            let current = current.borrow();
+            let fixture = current.as_ref()?;
+            fixture
+                .observed
+                .lock()
+                .unwrap()
+                .push(PdfBoundaryRequest::new(path, read, password, None));
+            Some(fixture.sizes.clone())
+        })
+    }
+    pub(super) fn auto_crop_pdf_render_fixture(
+        path: &Path,
+        read: Option<&crate::pdf_loader::ReadTarget>,
+        password: Option<&str>,
+        page: u32,
+        target: u32,
+    ) -> Option<std::io::Result<crate::pdf_loader::RenderResult>> {
+        AUTO_CROP_PDF_FIXTURE.with(|current| {
+            let mut current = current.borrow_mut();
+            let fixture = current.as_mut()?;
+            fixture
+                .observed
+                .lock()
+                .unwrap()
+                .push(PdfBoundaryRequest::new(
+                    path,
+                    read,
+                    password,
+                    Some((page, target)),
+                ));
+            Some(Ok(fixture
+                .renders
+                .pop_front()
+                .expect("at most two auto crop decodes")))
+        })
+    }
+
     struct PdfRenderFixture {
         result: std::io::Result<crate::pdf_loader::RenderResult>,
         cancel_on_reply: Option<Arc<AtomicBool>>,
         observed_policy: Arc<Mutex<Option<crate::pdf_loader::CancelWaitPolicy>>>,
         observed_validity: Option<Arc<Mutex<Option<crate::pdf_loader::PdfRenderValidity>>>>,
+        observed_requests: Option<Arc<Mutex<Vec<PdfBoundaryRequest>>>>,
+    }
+
+    #[derive(Debug)]
+    pub(super) struct PdfBoundaryRequest {
+        path: PathBuf,
+        read: Option<crate::pdf_loader::ReadTarget>,
+        read_address: Option<usize>,
+        password: Option<String>,
+        // None identifies PageSizes; Some identifies Render(page, target).
+        render: Option<(u32, u32)>,
+    }
+
+    impl PdfBoundaryRequest {
+        pub(super) fn new(
+            path: &Path,
+            read: Option<&crate::pdf_loader::ReadTarget>,
+            password: Option<&str>,
+            render: Option<(u32, u32)>,
+        ) -> Self {
+            Self {
+                path: path.to_owned(),
+                read: read.cloned(),
+                read_address: read.map(|read| read as *const _ as usize),
+                password: password.map(str::to_owned),
+                render,
+            }
+        }
     }
 
     struct PdfRenderFixtureScope(Option<PdfRenderFixture>);
+
+    pub(super) fn with_pdf_render_result<T>(
+        result: crate::pdf_loader::RenderResult,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let _scope = PdfRenderFixtureScope::install(PdfRenderFixture {
+            result: Ok(result),
+            cancel_on_reply: None,
+            observed_policy: Arc::new(Mutex::new(None)),
+            observed_validity: None,
+            observed_requests: None,
+        });
+        run()
+    }
 
     impl PdfRenderFixtureScope {
         fn install(fixture: PdfRenderFixture) -> Self {
@@ -6203,9 +8296,38 @@ mod tests {
         }
     }
 
+    pub(super) fn pdf_page_sizes_fixture(
+        path: &Path,
+        read: Option<&crate::pdf_loader::ReadTarget>,
+        password: Option<&str>,
+    ) -> Option<std::io::Result<Vec<(f32, f32)>>> {
+        PDF_RENDER_FIXTURE.with(|current| {
+            let current = current.borrow();
+            let fixture = current.as_ref()?;
+            if let Some(observed) = &fixture.observed_requests {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push(PdfBoundaryRequest::new(path, read, password, None));
+            }
+            let result = fixture
+                .result
+                .as_ref()
+                .expect("page sizes require a PDF result");
+            Some(Ok(vec![
+                (
+                    result.page_size_points.width,
+                    result.page_size_points.height
+                );
+                result.page_count as usize
+            ]))
+        })
+    }
+
     pub(super) fn take_pdf_render_result(
         policy: crate::pdf_loader::CancelWaitPolicy,
         validity: &crate::pdf_loader::PdfRenderValidity,
+        request: PdfBoundaryRequest,
     ) -> Option<std::io::Result<crate::pdf_loader::RenderResult>> {
         PDF_RENDER_FIXTURE
             .with(|current| current.borrow_mut().take())
@@ -6213,6 +8335,9 @@ mod tests {
                 *fixture.observed_policy.lock().unwrap() = Some(policy);
                 if let Some(observed) = fixture.observed_validity {
                     *observed.lock().unwrap() = Some(validity.clone());
+                }
+                if let Some(observed) = fixture.observed_requests {
+                    observed.lock().unwrap().push(request);
                 }
                 if let Some(cancel) = fixture.cancel_on_reply {
                     cancel.store(true, Ordering::Relaxed);
@@ -6248,6 +8373,7 @@ mod tests {
                 cancel_on_reply: harvested.then(|| Arc::clone(&cancel)),
                 observed_policy: Arc::clone(&observed_policy),
                 observed_validity: Some(Arc::clone(&observed_validity)),
+                observed_requests: None,
             });
             let mut request = LoadRequest {
                 path: tmp.path().join("injected.pdf"),
@@ -6427,6 +8553,7 @@ mod tests {
                     cancel_on_reply: None,
                     observed_policy: Arc::new(Mutex::new(None)),
                     observed_validity: None,
+                    observed_requests: None,
                 })
             });
             let mut request = LoadRequest {
@@ -6451,6 +8578,60 @@ mod tests {
                 (request.request_id, 12, 19)
             );
             assert_eq!(cancel.load(Ordering::Relaxed), token_canceled);
+        }
+    }
+
+    #[test]
+    fn cover_auto_epub_fallback_off_keeps_stage_one_base_row() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        for enabled in [false, true] {
+            let root = data.path().join(if enabled { "on" } else { "off" });
+            std::fs::create_dir_all(&root).unwrap();
+            image::RgbImage::from_pixel(12, 8, image::Rgb([30_u8, 80, 170]))
+                .save(root.join("cover.png"))
+                .unwrap();
+            let epub = root.join("updated.epub");
+            std::fs::write(&epub, b"no converted generation").unwrap();
+            let base =
+                folder_thumb_auto_cache_key_for_path(&root, false, SortOrder::Numeric, 3).unwrap();
+            let fallback = LoadRequest {
+                path: root.clone(),
+                cache_key_override: Some(base.clone()),
+                folder_thumb_sort: Some(SortOrder::Numeric),
+                folder_thumb_depth: 3,
+                folder_thumb_provenance: Some(crate::catalog::FolderThumbProvenance::AutoSelected),
+                source_policy: LoadSourcePolicy::SourceOnly,
+                force_cache: true,
+                ..Default::default()
+            };
+            let mut request = LoadRequest {
+                path: epub,
+                pdf_page: Some(0),
+                pdf_stamp_policy: PdfStampPolicy::ResolveInWorker,
+                cache_key_override: Some("folderthumb:root#pin:pdf|updated.epub||0|1|2".into()),
+                source_policy: LoadSourcePolicy::SourceOnly,
+                force_cache: true,
+                epub_pin_fallback: Some(Box::new(fallback)),
+                ..Default::default()
+            };
+            request.set_auto_cover_crop(enabled.then(|| {
+                crate::cover_auto_crop::AutoCropIdentity::new(
+                    crate::settings::ReadingDirection::Rtl,
+                )
+            }));
+            let pinned = cache_key_for_request(&request).unwrap().into_owned();
+            let catalog = Arc::new(
+                crate::catalog::CatalogDb::open(&data.path().join("cache"), &root).unwrap(),
+            );
+            let messages = run_cover_crop_request(&mut request, &catalog, None);
+            assert!(messages.iter().any(|message| message.pixels().is_some()));
+            let saved = if enabled { &pinned } else { &base };
+            let absent = if enabled { &base } else { &pinned };
+            assert_eq!(
+                catalog.load_one(saved).unwrap().unwrap().source_dims,
+                Some((12, 8))
+            );
+            assert!(catalog.load_one(absent).unwrap().is_none());
         }
     }
 
@@ -6538,7 +8719,15 @@ mod tests {
             );
             if !child_folder {
                 catalog
-                    .save_thumb_bytes(&key, 4, 5, Some((8, 8)), &bytes)
+                    .save_thumb_bytes(
+                        &key,
+                        4,
+                        5,
+                        Some((8, 8)),
+                        &bytes,
+                        &CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
                     .unwrap();
             }
             let mut stale = catalog.load_all().unwrap();
@@ -6656,7 +8845,15 @@ mod tests {
                 crate::catalog::CatalogDb::open(&fixture.cache_dir, &fixture.root).unwrap();
             if !child_folder {
                 catalog
-                    .save_thumb_bytes(&key, 4, 5, Some((8, 8)), &bytes)
+                    .save_thumb_bytes(
+                        &key,
+                        4,
+                        5,
+                        Some((8, 8)),
+                        &bytes,
+                        &CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
                     .unwrap();
             }
             let map = std::sync::RwLock::new(catalog.load_all().unwrap());
@@ -6842,6 +9039,8 @@ mod tests {
                 cache.write().unwrap().insert(
                     "image.png".to_owned(),
                     crate::catalog::CacheEntry {
+                        auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                        cover: CoverIdentity::Legacy,
                         mtime: 7,
                         file_size: 9,
                         jpeg_data: fixture_webp(),
@@ -7307,7 +9506,10 @@ mod tests {
             Some((developed[0], developed[1]))
         );
         assert_eq!(gen_done.load(Ordering::Relaxed), 1);
-        assert!(catalog.load_one("1018.cr2").unwrap().is_some());
+        let cover = CoverIdentity::Page(crate::adjustment_db::normalize_path(&path));
+        assert_eq!(display.pixels().unwrap().cover, cover);
+        assert_eq!(catalog.load_one("1018.cr2").unwrap().unwrap().cover, cover);
+        assert_eq!(cache_map.read().unwrap()["1018.cr2"].cover, cover);
         let stats = stats.lock().unwrap();
         assert_eq!(stats.count_raw, 1);
         assert_eq!(stats.count_wic, 0);
@@ -7726,7 +9928,11 @@ mod tests {
             .unwrap();
         assert!(decode_image_for_thumb(&misleading, 512, &executor).is_err());
         let catalog = crate::catalog::CatalogDb::open(temp.path(), temp.path()).unwrap();
-        assert!(build_and_save_one(&cr2, &catalog, 11, 12, 2048, 75, &executor).is_some());
+        assert!(build_and_save_one(&cr2, &catalog, 11, 12, 2048, 75, &executor, None).is_some());
+        assert_eq!(
+            catalog.load_one("1018.cr2").unwrap().unwrap().cover,
+            CoverIdentity::Page(crate::adjustment_db::normalize_path(&cr2))
+        );
         assert_eq!(
             catalog.load_one("1018.cr2").unwrap().unwrap().source_dims,
             Some(expected_dims)
@@ -7750,6 +9956,10 @@ mod tests {
         assert_eq!(
             catalog.load_one("page.dng").unwrap().unwrap().source_dims,
             Some((dng_dims[0], dng_dims[1])),
+        );
+        assert_eq!(
+            catalog.load_one("page.dng").unwrap().unwrap().cover,
+            CoverIdentity::Page(crate::adjustment_db::zip_entry_key(&zip_path, "page.dng"))
         );
     }
 
@@ -7958,7 +10168,449 @@ mod tests {
             webp_always: true,
             pdf_always: true,
             zip_always: true,
+            cache_book_cover_only: false,
         }
+    }
+
+    fn cover_only_decision(policy: CachePolicy, enabled: bool) -> CacheDecision {
+        CacheDecision {
+            cache_book_cover_only: enabled,
+            ..make_decision(policy, u32::MAX, u64::MAX)
+        }
+    }
+
+    fn cover_only_worker(
+        request: &mut LoadRequest,
+        catalog: &Arc<crate::catalog::CatalogDb>,
+        cache: &std::sync::RwLock<HashMap<String, crate::catalog::CacheEntry>>,
+        decision: CacheDecision,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Vec<ThumbMsg> {
+        let (tx, rx) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        process_load_request(
+            request,
+            cache,
+            &tx,
+            Some(catalog),
+            64,
+            75,
+            64,
+            decision,
+            &done,
+            &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+            cancel,
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicUsize::new(1)),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+        rx.try_iter().collect()
+    }
+
+    fn cover_only_pdf_result() -> crate::pdf_loader::RenderResult {
+        crate::pdf_loader::RenderResult {
+            image: image::DynamicImage::new_rgb8(12, 8),
+            content_type: crate::pdf_loader::PdfPageContentType::Vector,
+            page_count: 1,
+            page_size_points: crate::pdf_loader::PdfPageSizePoints {
+                width: 120.0,
+                height: 80.0,
+            },
+        }
+    }
+
+    #[test]
+    fn book_cover_only_row_classification_and_cache_decision_matrix() {
+        assert!(!CacheDecision::without_thumbnail().cache_book_cover_only);
+        for enabled in [false, true] {
+            let settings = Settings {
+                cache_book_cover_only: enabled,
+                ..Default::default()
+            };
+            let decision = CacheDecision::from_settings(&settings);
+            assert_eq!(decision.cache_book_cover_only, enabled);
+            for override_key in [None, Some("zipthumb:book.zip#pin:page")] {
+                for entry in [None, Some("chapter/page.png"), Some("chapter/PAGE.CR2")] {
+                    for page in [None, Some(3)] {
+                        let row = catalog_row_kind(override_key, entry, page);
+                        let expected = enabled
+                            && override_key.is_none()
+                            && (page.is_some() || entry == Some("chapter/page.png"));
+                        assert_eq!(
+                            row.save_dims_only(decision),
+                            expected,
+                            "{row:?} ON={enabled}"
+                        );
+                        let req = LoadRequest {
+                            path: PathBuf::from("book.png"),
+                            zip_entry: entry.map(str::to_owned),
+                            pdf_page: page,
+                            cache_key_override: override_key.map(str::to_owned),
+                            ..Default::default()
+                        };
+                        let key = cache_key_for_request(&req).unwrap();
+                        let expected_key = override_key
+                            .map(str::to_owned)
+                            .or_else(|| page.map(crate::grid_item::pdf_page_cache_key))
+                            .or_else(|| entry.map(str::to_owned))
+                            .unwrap_or("book.png".into());
+                        assert_eq!(key, expected_key);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn book_cover_only_worker_pages_and_outer_tiles_follow_policy() {
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("book.zip");
+        let image = image::DynamicImage::new_rgb8(12, 8);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("chapter/page.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes.get_ref()).unwrap();
+        zip.finish().unwrap();
+        for policy in [CachePolicy::Always, CachePolicy::Auto, CachePolicy::Off] {
+            for enabled in [false, true] {
+                // These outer keys cover ZipFile, ConvertibleArchive, ZipDir and pinned/aggregate tiles.
+                for outer in [
+                    None,
+                    Some("zipthumb:book.zip"),
+                    Some("archivethumb:rar:book.rar"),
+                    Some("zipdir:chapter/"),
+                    Some("zipthumb:book.zip#pin:page"),
+                    Some("searchrep:book#pin:page"),
+                ] {
+                    let db_root = TempDir::new().unwrap();
+                    let catalog =
+                        Arc::new(crate::catalog::CatalogDb::open(db_root.path(), &path).unwrap());
+                    let cache = std::sync::RwLock::new(HashMap::new());
+                    let mut req = LoadRequest {
+                        path: path.clone(),
+                        zip_entry: Some("chapter/page.png".into()),
+                        cache_key_override: outer.map(str::to_owned),
+                        mtime: 7,
+                        file_size: 9,
+                        // Explicit leaf dispatch also models a resolved pin.
+                        resolve_override: outer.map(|_| ResolveStrategy::DirectImage),
+                        ..Default::default()
+                    };
+                    let messages = cover_only_worker(
+                        &mut req,
+                        &catalog,
+                        &cache,
+                        cover_only_decision(policy, enabled),
+                        None,
+                    );
+                    assert_eq!(messages.len(), 2, "{outer:?}");
+                    assert!(matches!(
+                        messages[0].payload,
+                        ThumbMsgPayload::SourcePixels(_)
+                    ));
+                    assert!(messages[1].is_finalized());
+                    let key = cache_key_for_request(&req).unwrap();
+                    let saves = policy != CachePolicy::Off;
+                    let dims_only = saves && enabled && outer.is_none();
+                    let cover = CoverIdentity::Page(crate::adjustment_db::zip_entry_key(
+                        &path,
+                        "chapter/page.png",
+                    ));
+                    assert_eq!(messages[0].pixels().unwrap().cover, cover);
+                    if saves && !dims_only {
+                        assert_eq!(catalog.load_one(&key).unwrap().unwrap().cover, cover);
+                        assert_eq!(cache.read().unwrap()[key.as_ref()].cover, cover);
+                    }
+                    assert_eq!(
+                        catalog.load_one(&key).unwrap().is_some(),
+                        saves && !dims_only,
+                        "{outer:?}"
+                    );
+                    assert_eq!(
+                        cache.read().unwrap().contains_key(key.as_ref()),
+                        saves && !dims_only
+                    );
+                    assert_eq!(
+                        catalog
+                            .load_source_dims_matching(7, 9)
+                            .unwrap()
+                            .get(key.as_ref()),
+                        saves.then_some(&Some((12, 8)))
+                    );
+                }
+                for outer in [
+                    None,
+                    Some("pdfthumb:book.pdf"),
+                    Some("pdfthumb:book.pdf#pin:page"),
+                ] {
+                    let db_root = TempDir::new().unwrap();
+                    let pdf = tmp.path().join("book.pdf");
+                    let catalog =
+                        Arc::new(crate::catalog::CatalogDb::open(db_root.path(), &pdf).unwrap());
+                    let cache = std::sync::RwLock::new(HashMap::new());
+                    let page = if outer.is_some_and(|key| key.contains("#pin:")) {
+                        3
+                    } else {
+                        0
+                    };
+                    let mut req = LoadRequest {
+                        path: pdf,
+                        pdf_page: Some(page),
+                        cache_key_override: outer.map(str::to_owned),
+                        mtime: 7,
+                        file_size: 9,
+                        ..Default::default()
+                    };
+                    let messages = with_pdf_render_result(cover_only_pdf_result(), || {
+                        cover_only_worker(
+                            &mut req,
+                            &catalog,
+                            &cache,
+                            cover_only_decision(policy, enabled),
+                            None,
+                        )
+                    });
+                    assert_eq!(messages.len(), 2);
+                    assert!(matches!(
+                        messages[0].payload,
+                        ThumbMsgPayload::SourcePixels(_)
+                    ));
+                    assert!(messages[1].is_finalized());
+                    let key = cache_key_for_request(&req).unwrap();
+                    let saves = policy != CachePolicy::Off;
+                    assert_eq!(
+                        catalog.load_one(&key).unwrap().is_some(),
+                        saves && (!enabled || outer.is_some())
+                    );
+                    let cover =
+                        CoverIdentity::Page(crate::edit_source::page_key_for_pdf(&req.path, page));
+                    assert_eq!(messages[0].pixels().unwrap().cover, cover);
+                    if saves && (!enabled || outer.is_some()) {
+                        assert_eq!(catalog.load_one(&key).unwrap().unwrap().cover, cover);
+                        assert_eq!(cache.read().unwrap()[key.as_ref()].cover, cover);
+                    }
+                    assert_eq!(
+                        catalog
+                            .load_source_dims_matching(7, 9)
+                            .unwrap()
+                            .get(key.as_ref()),
+                        saves.then_some(&Some((12, 8)))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn book_cover_only_source_only_preserves_old_webp_and_cache_hits() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("book.pdf");
+        let catalog = Arc::new(crate::catalog::CatalogDb::open(tmp.path(), &path).unwrap());
+        let key = crate::grid_item::pdf_page_cache_key(0);
+        let old_bytes =
+            crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 12), 64, 75.0)
+                .unwrap()
+                .0;
+        catalog
+            .save_thumb_bytes(
+                &key,
+                1,
+                2,
+                Some((8, 12)),
+                &old_bytes,
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let cache = std::sync::RwLock::new(catalog.load_all().unwrap());
+        let mut req = LoadRequest {
+            path,
+            pdf_page: Some(0),
+            mtime: 7,
+            file_size: 9,
+            source_policy: LoadSourcePolicy::SourceOnly,
+            ..Default::default()
+        };
+        let messages = with_pdf_render_result(cover_only_pdf_result(), || {
+            cover_only_worker(
+                &mut req,
+                &catalog,
+                &cache,
+                cover_only_decision(CachePolicy::Always, true),
+                None,
+            )
+        });
+        assert!(matches!(
+            messages[0].payload,
+            ThumbMsgPayload::SourcePixels(_)
+        ));
+        assert!(messages[1].is_finalized());
+        assert_eq!(
+            catalog.load_one(&key).unwrap().unwrap().jpeg_data,
+            old_bytes
+        );
+        assert_eq!(cache.read().unwrap()[&key].mtime, 1);
+        assert_eq!(
+            catalog.load_source_dims_matching(7, 9).unwrap()[&key],
+            Some((12, 8))
+        );
+        assert!(catalog.load_source_dims_matching(8, 9).unwrap().is_empty());
+        // A matching existing image remains readable while ON, without rendering a source.
+        req.mtime = 1;
+        req.file_size = 2;
+        req.source_policy = LoadSourcePolicy::CacheOnly;
+        let messages = cover_only_worker(
+            &mut req,
+            &catalog,
+            &cache,
+            cover_only_decision(CachePolicy::Always, true),
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].pixels().is_some());
+        assert!(!matches!(
+            messages[0].payload,
+            ThumbMsgPayload::SourcePixels(_)
+        ));
+    }
+
+    #[test]
+    fn book_cover_only_pdf_cancel_harvest_saves_dimensions_and_layout() {
+        let tmp = TempDir::new().unwrap();
+        let catalog = Arc::new(crate::catalog::CatalogDb::open(tmp.path(), tmp.path()).unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let observed_policy = Arc::new(Mutex::new(None));
+        let _scope = PdfRenderFixtureScope::install(PdfRenderFixture {
+            result: Ok(cover_only_pdf_result()),
+            cancel_on_reply: Some(Arc::clone(&cancel)),
+            observed_policy: Arc::clone(&observed_policy),
+            observed_validity: None,
+            observed_requests: None,
+        });
+        let mut req = LoadRequest {
+            path: tmp.path().join("book.pdf"),
+            pdf_page: Some(0),
+            mtime: 7,
+            file_size: 9,
+            ..Default::default()
+        };
+        let cache = std::sync::RwLock::new(HashMap::new());
+        let messages = cover_only_worker(
+            &mut req,
+            &catalog,
+            &cache,
+            cover_only_decision(CachePolicy::Always, true),
+            Some(&cancel),
+        );
+        assert_eq!(
+            *observed_policy.lock().unwrap(),
+            Some(crate::pdf_loader::CancelWaitPolicy::HarvestOnCancel)
+        );
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(messages[0].pixels().is_some());
+        assert!(messages[1].is_finalized());
+        let key = crate::grid_item::pdf_page_cache_key(0);
+        assert!(catalog.load_one(&key).unwrap().is_none());
+        assert_eq!(
+            catalog.load_source_dims_matching(7, 9).unwrap()[&key],
+            Some((12, 8))
+        );
+        // The PDF page box (1/1000 point) is kept alongside the raster dimensions.
+        let conn = rusqlite::Connection::open(crate::catalog::db_path_for(tmp.path(), tmp.path()))
+            .unwrap();
+        let layout: (Option<u32>, Option<u32>) = conn
+            .query_row(
+                "SELECT layout_width, layout_height FROM page_dims WHERE filename = ?1",
+                [&key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(layout, (Some(120_000), Some(80_000)));
+        assert!(cache.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn book_cover_only_force_cache_keeps_page_rows_dimensions_only() {
+        let tmp = TempDir::new().unwrap();
+        let catalog = Arc::new(crate::catalog::CatalogDb::open(tmp.path(), tmp.path()).unwrap());
+        let cache = std::sync::RwLock::new(HashMap::new());
+        let mut req = LoadRequest {
+            path: tmp.path().join("book.pdf"),
+            pdf_page: Some(0),
+            mtime: 7,
+            file_size: 9,
+            force_cache: true,
+            ..Default::default()
+        };
+        let messages = with_pdf_render_result(cover_only_pdf_result(), || {
+            cover_only_worker(
+                &mut req,
+                &catalog,
+                &cache,
+                cover_only_decision(CachePolicy::Off, true),
+                None,
+            )
+        });
+        assert!(messages[0].pixels().is_some());
+        assert!(messages[1].is_finalized());
+        let key = crate::grid_item::pdf_page_cache_key(0);
+        assert!(catalog.load_one(&key).unwrap().is_none());
+        assert_eq!(
+            catalog.load_source_dims_matching(7, 9).unwrap()[&key],
+            Some((12, 8))
+        );
+        assert!(cache.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn book_cover_only_raw_development_continuation_still_saves_webp() {
+        let tmp = TempDir::new().unwrap();
+        let catalog = Arc::new(crate::catalog::CatalogDb::open(tmp.path(), tmp.path()).unwrap());
+        let cache = std::sync::RwLock::new(HashMap::new());
+        let mut req = LoadRequest {
+            path: tmp.path().join("book.zip"),
+            zip_entry: Some("chapter/page.CR2".into()),
+            mtime: 7,
+            file_size: 9,
+            source_policy: LoadSourcePolicy::SourceOnly,
+            raw_source: LoadRequestSource::RawHalfDeveloped {
+                image: image::DynamicImage::new_rgb8(12, 8),
+                developed_dims: [120, 80],
+                decode_ms: 1.0,
+                folder_selection_proof: None,
+            },
+            ..Default::default()
+        };
+        let messages = cover_only_worker(
+            &mut req,
+            &catalog,
+            &cache,
+            cover_only_decision(CachePolicy::Always, true),
+            None,
+        );
+        assert!(matches!(
+            messages[0].payload,
+            ThumbMsgPayload::SourcePixels(_)
+        ));
+        assert!(messages[1].is_finalized());
+        let row = catalog.load_one("chapter/page.CR2").unwrap().unwrap();
+        let cover = CoverIdentity::Page(crate::adjustment_db::zip_entry_key(
+            &req.path,
+            "chapter/page.CR2",
+        ));
+        assert_eq!(messages[0].pixels().unwrap().cover, cover);
+        assert_eq!(row.cover, cover);
+        assert_eq!(cache.read().unwrap()["chapter/page.CR2"].cover, cover);
+        assert_eq!(row.source_dims, Some((120, 80)));
+        assert!(cache.read().unwrap().contains_key("chapter/page.CR2"));
     }
 
     fn orientation_exif_payload(value: u16) -> Vec<u8> {
@@ -8333,6 +10985,7 @@ mod tests {
         let stats = std::sync::Arc::new(std::sync::Mutex::new(crate::stats::ThumbStats::default()));
 
         load_one_cached(
+            None,
             &img_path,
             None,
             None,
@@ -8366,6 +11019,12 @@ mod tests {
             None,
             None,
             LoadRequestSource::Original,
+            None,
+            None,
+            CoverIdentity::Page(crate::adjustment_db::normalize_path(&img_path)),
+            None,
+            None,
+            None,
             None,
             None,
         );
@@ -8526,9 +11185,1396 @@ mod tests {
 
     fn resolved_image_path(result: Option<FolderThumbResolution>) -> Option<PathBuf> {
         match result {
-            Some(FolderThumbResolution::Image(path)) => Some(path),
+            Some(FolderThumbResolution::Image(path, _, _)) => Some(path),
             Some(FolderThumbResolution::CachedPinned(_)) | None => None,
         }
+    }
+
+    fn manual_cover_crop(values: [u32; 4]) -> crate::folder_thumb_pins::CoverCrop {
+        crate::folder_thumb_pins::CoverCrop::new(values)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn auto_cover_crop_key_is_canonical_before_pin_and_generation() {
+        let rtl = crate::cover_auto_crop::AutoCropIdentity {
+            binding: crate::settings::ReadingDirection::Rtl,
+            folders: false,
+        };
+        let ltr = crate::cover_auto_crop::AutoCropIdentity {
+            binding: crate::settings::ReadingDirection::Ltr,
+            folders: false,
+        };
+        let policy = crate::file_type_visibility::FileTypeVisibility::default();
+        let key = "zipthumb:book.zip|autocrop:v4:ltr#pin:entry|generation:10:20";
+        let expected = "zipthumb:book.zip|autocrop:v4:rtl#pin:entry|generation:10:20";
+        assert_eq!(
+            representative_cache_key_for_policy_with_auto(key, &policy, Some(rtl)),
+            expected
+        );
+        assert_eq!(
+            representative_cache_key_for_policy_with_auto(expected, &policy, Some(rtl)),
+            expected
+        );
+        assert_eq!(
+            representative_cache_key_for_policy_with_auto(expected, &policy, Some(ltr)),
+            key
+        );
+        assert_eq!(
+            representative_cache_key_for_policy(expected, &policy),
+            "zipthumb:book.zip#pin:entry|generation:10:20"
+        );
+        assert_eq!(
+            representative_cache_key_for_policy_with_auto("page.png", &policy, Some(rtl)),
+            "page.png"
+        );
+    }
+
+    #[test]
+    fn auto_cover_crop_request_binds_instruction_and_key_and_manual_wins() {
+        let identity = crate::cover_auto_crop::AutoCropIdentity {
+            binding: crate::settings::ReadingDirection::Rtl,
+            folders: false,
+        };
+        let mut request = LoadRequest {
+            cache_key_override: Some("zipthumb:book.zip#pin:entry".into()),
+            ..Default::default()
+        };
+        request.set_auto_cover_crop(Some(identity));
+        assert_eq!(request.auto_cover_crop, Some(identity));
+        assert_eq!(
+            cache_key_for_request(&request).unwrap(),
+            "zipthumb:book.zip|autocrop:v4:rtl#pin:entry"
+        );
+        request.cover_crop = Some(manual_cover_crop([0, 0, 500_000, 1_000_000]));
+        request.set_auto_cover_crop(Some(identity));
+        assert_eq!(request.auto_cover_crop, None);
+        assert_eq!(
+            cache_key_for_request(&request).unwrap(),
+            "zipthumb:book.zip#pin:entry"
+        );
+        request.cover_crop = None;
+        request.cache_key_override = Some("page.png".into());
+        request.set_auto_cover_crop(Some(identity));
+        assert_eq!(request.auto_cover_crop, None);
+    }
+
+    #[test]
+    fn auto_cover_crop_version_upgrade_normalizes_old_tokens_without_legacy_v3_fallback() {
+        let policy = crate::file_type_visibility::FileTypeVisibility::default();
+        let identity =
+            crate::cover_auto_crop::AutoCropIdentity::new(crate::settings::ReadingDirection::Rtl);
+        let tail = "#pin:page|generation:17:4096";
+        for version in ["v1", "v2", "v3", "v4"] {
+            let key = format!("zipthumb:book.zip|autocrop:{version}:ltr{tail}");
+            assert_eq!(
+                representative_cache_key_for_policy_with_auto(&key, &policy, Some(identity)),
+                format!("zipthumb:book.zip|autocrop:v4:rtl{tail}")
+            );
+            assert_eq!(
+                representative_cache_key_for_policy(&key, &policy),
+                format!("zipthumb:book.zip{tail}")
+            );
+            assert_eq!(legacy_auto_child_keys(&key).is_some(), version == "v4");
+        }
+        let folders = crate::cover_auto_crop::AutoCropIdentity {
+            folders: true,
+            ..identity
+        };
+        for version in ["v2f", "v3", "v3f", "v4", "v4f"] {
+            let key = format!("folderthumb:book|autocrop:{version}:ltr{tail}");
+            assert_eq!(
+                representative_cache_key_for_policy_with_auto(&key, &policy, Some(folders)),
+                format!("folderthumb:book|autocrop:v4f:rtl{tail}")
+            );
+            assert_eq!(
+                representative_cache_key_for_policy(&key, &policy),
+                format!("folderthumb:book{tail}")
+            );
+        }
+        for version in ["v3f", "v4f"] {
+            let literal = format!("zipthumb:book.zip|autocrop:{version}:rtl");
+            assert!(representative_auto_crop_key_parts(&literal).is_none());
+            assert_eq!(
+                representative_cache_key_for_policy(&literal, &policy),
+                literal
+            );
+        }
+        assert_eq!(
+            legacy_auto_child_keys(&format!("zipthumb:book.zip|autocrop:v4:rtl{tail}")),
+            Some([
+                format!("zipthumb:book.zip|autocrop:v1:rtl{tail}"),
+                format!("zipthumb:book.zip|autocrop:v1:ltr{tail}"),
+            ])
+        );
+    }
+
+    #[test]
+    fn cover_crop_key_normalization_preserves_released_spelling_and_pin_generation() {
+        let policy = crate::file_type_visibility::FileTypeVisibility {
+            excluded_extensions: ["gif".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        let visible = crate::file_type_visibility::FileTypeVisibility::default();
+        for key in [
+            "zipthumb:a.zip",
+            "pdfthumb:a.epub#pin:pdf||page|1|17|4096|generation:17:4096",
+            "zipdir:chapter/#pin:chapter/cover.jpg",
+            "folderthumb:auto-v3:numeric:d3:child",
+        ] {
+            assert_eq!(representative_cache_key_for_policy(key, &visible), key);
+        }
+        let tail = "#pin:image|cover.jpg|||crop:0,0,500000,1000000|7|9|generation:17:4096";
+        let dirty = format!("zipthumb:a.zip|types:0000000000000002|autocrop:v1:ltr{tail}");
+        let expected = format!("zipthumb:a.zip|types:{:016x}{tail}", policy.fingerprint());
+        assert_eq!(
+            representative_cache_key_for_policy(&dirty, &policy),
+            expected
+        );
+        assert_eq!(
+            representative_cache_key_for_policy(&expected, &policy),
+            expected
+        );
+        assert_eq!(
+            representative_cache_key_for_policy(&expected, &visible),
+            format!("zipthumb:a.zip{tail}")
+        );
+        assert_eq!(
+            representative_cache_key_for_policy(
+                "pdfthumb:a.epub|autocrop:v1:rtl|generation:17:4096",
+                &policy
+            ),
+            format!(
+                "pdfthumb:a.epub|autocrop:v1:rtl|generation:17:4096|types:{:016x}",
+                policy.fingerprint()
+            )
+        );
+        assert_eq!(
+            representative_cache_key_for_policy("page.jpg|autocrop:v1:rtl", &policy),
+            "page.jpg|autocrop:v1:rtl"
+        );
+        assert!(drive_list_cache_key_allowed(
+            "folderthumb:child#pin:image|x|||7|9"
+        ));
+        assert!(!drive_list_cache_key_allowed(&dirty));
+        assert!(!drive_list_cache_key_allowed(&expected));
+    }
+
+    #[test]
+    fn cover_crop_key_normalization_preserves_literal_zip_names_and_unknown_identities() {
+        let visible = crate::file_type_visibility::FileTypeVisibility::default();
+        let policy = crate::file_type_visibility::FileTypeVisibility {
+            excluded_extensions: ["gif".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        // These are released ZipDir keys, whose inner names may contain literal pipes.
+        let one = "zipdir:book|autocrop:one/";
+        let two = "zipdir:book|autocrop:two/";
+        for key in [
+            one,
+            two,
+            "zipdir:chapter/|autocrop:v1:rtl/",
+            "zipdir:chapter/|autocrop:v1:ltr/",
+            "zipdir:chapter/|autocrop:v1:rtl|suffix/",
+            "zipdir:chapter/|autocrop:v1:ltr|suffix/",
+            "zipdir:chapter/|types:0000000000000001|suffix/",
+            "zipthumb:a.zip|autocrop:v5:ltr",
+            "zipdir:chapter/|types:not-a-fingerprint/",
+        ] {
+            assert_eq!(representative_cache_key_for_policy(key, &visible), key);
+            let scoped = format!("{key}|types:{:016x}", policy.fingerprint());
+            assert_eq!(representative_cache_key_for_policy(key, &policy), scoped);
+            assert_eq!(representative_cache_key_for_policy(&scoped, &visible), key);
+        }
+        assert_ne!(
+            representative_cache_key_for_policy(one, &visible),
+            representative_cache_key_for_policy(two, &visible)
+        );
+    }
+
+    #[test]
+    fn cover_crop_offers_exif_upright_original_before_cropping_and_keeps_native_dims() {
+        let original = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(12, 8, |x, y| {
+            image::Rgb([x as u8, y as u8, 99])
+        }));
+        let crop = manual_cover_crop([250_000, 250_000, 750_000, 750_000]);
+        for orientation in 1..=8 {
+            let upright = apply_orientation(original.clone(), orientation);
+            let dims = (upright.width(), upright.height());
+            let expected_pixel = upright.to_rgb8().get_pixel(dims.0 / 4, dims.1 / 4).0;
+            let (image, source_dims, layout_dims, offered) = prepare_cover_thumbnail_raster(
+                upright,
+                Some((dims.0 * 10, dims.1 * 10)),
+                Some((123, 456)),
+                Some(crop),
+                |raster, source| {
+                    assert_eq!((raster.width(), raster.height()), dims);
+                    assert_eq!(source, (dims.0 * 10, dims.1 * 10));
+                    raster.to_rgb8().get_pixel(0, 0).0
+                },
+            );
+            assert_eq!((image.width(), image.height()), (dims.0 / 2, dims.1 / 2));
+            assert_eq!(image.to_rgb8().get_pixel(0, 0).0, expected_pixel);
+            assert_eq!(source_dims, Some((dims.0 * 5, dims.1 * 5)));
+            assert_eq!(layout_dims, None);
+            assert_ne!(offered, expected_pixel);
+        }
+    }
+
+    #[test]
+    fn cover_crop_widens_jpeg_dct_in_upright_coordinates_and_caps_decode_targets() {
+        let image = image::RgbImage::from_pixel(1600, 800, image::Rgb([40, 80, 160]));
+        let jpeg = turbojpeg::compress_image(&image, 85, turbojpeg::Subsamp::Sub2x2)
+            .unwrap()
+            .to_vec();
+        let crop = manual_cover_crop([0, 0, 250_000, 500_000]);
+        for orientation in [1, 6] {
+            let payload = orientation_exif_payload(orientation);
+            let len = payload.len() + 2;
+            let mut bytes = jpeg[..2].to_vec();
+            bytes.extend([0xff, 0xe1, (len >> 8) as u8, len as u8]);
+            bytes.extend(payload);
+            bytes.extend_from_slice(&jpeg[2..]);
+            let (_, normal) = decode_jpeg_turbo_scaled_from_bytes(&bytes, 256).unwrap();
+            let (decoded, stats) =
+                decode_jpeg_turbo_scaled_from_bytes_with_crop(&bytes, 256, Some(crop)).unwrap();
+            assert!(stats.scale_num > normal.scale_num);
+            let upright = apply_orientation(decoded, orientation);
+            let (_, _, width, height) = crop.pixel_bounds(upright.width(), upright.height());
+            assert!(width.max(height) >= 256);
+        }
+        assert_eq!(
+            cover_crop_decode_target(256, (2000.0, 1000.0), crop, 8192),
+            1024
+        );
+        assert_eq!(
+            cover_crop_decode_target(256, (1000.0, 2000.0), crop, 8192),
+            512
+        );
+        assert_eq!(
+            cover_crop_decode_target(
+                1000,
+                (2000.0, 1000.0),
+                manual_cover_crop([0, 0, 10_000, 10_000]),
+                8192
+            ),
+            8192
+        );
+        assert_eq!(
+            cover_crop_decode_target(1000, (2000.0, 1000.0), crop, 2000),
+            2000
+        );
+    }
+
+    fn run_cover_crop_request(
+        request: &mut LoadRequest,
+        catalog: &Arc<crate::catalog::CatalogDb>,
+        pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+    ) -> Vec<ThumbMsg> {
+        run_cover_crop_request_with_size(request, catalog, pins, 64)
+    }
+
+    fn run_cover_crop_request_with_size(
+        request: &mut LoadRequest,
+        catalog: &Arc<crate::catalog::CatalogDb>,
+        pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+        display_px: u32,
+    ) -> Vec<ThumbMsg> {
+        // Source-generation fixtures explicitly select SourceOnly; an empty S1
+        // record alone no longer bypasses the DB. CacheOnly also exercises memory hits.
+        let map = std::sync::RwLock::new(if request.source_policy == LoadSourcePolicy::CacheOnly {
+            catalog.load_all().unwrap()
+        } else {
+            HashMap::new()
+        });
+        let (tx, rx) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        process_load_request(
+            request,
+            &map,
+            &tx,
+            Some(catalog),
+            64,
+            75,
+            display_px,
+            make_decision(CachePolicy::Always, 0, 0),
+            &done,
+            &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+            None,
+            &Arc::new(AtomicUsize::new(0)),
+            &Arc::new(AtomicUsize::new(1)),
+            None,
+            pins,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+        rx.try_iter().collect()
+    }
+
+    fn auto_cover_jacket() -> image::DynamicImage {
+        crate::cover_auto_sample::rar_tests::fixture_jacket()
+    }
+
+    #[test]
+    fn auto_cover_crop_zip_worker_saves_full_material_and_cache_only_reuses_exact_identity() {
+        use std::io::Write;
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("book.zip");
+        let mut cover = std::io::Cursor::new(Vec::new());
+        auto_cover_jacket()
+            .write_to(&mut cover, image::ImageFormat::Png)
+            .unwrap();
+        let mut body = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(70, 100)
+            .write_to(&mut body, image::ImageFormat::Png)
+            .unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for i in 0..9 {
+            zip.start_file(
+                format!("{i:03}.png"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(if i == 0 {
+                cover.get_ref()
+            } else {
+                body.get_ref()
+            })
+            .unwrap();
+        }
+        zip.finish().unwrap();
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&temp.path().join("cache"), temp.path()).unwrap(),
+        );
+        let mut request = LoadRequest {
+            path: path.clone(),
+            zip_entry: Some("000.png".into()),
+            cache_key_override: Some("zipthumb:book.zip".into()),
+            source_policy: LoadSourcePolicy::SourceOnly,
+            force_cache: true,
+            mtime: 7,
+            file_size: 9,
+            ..Default::default()
+        };
+        request.set_auto_cover_crop(Some(crate::cover_auto_crop::AutoCropIdentity::new(
+            crate::settings::ReadingDirection::Rtl,
+        )));
+        let messages = run_cover_crop_request(&mut request, &catalog, None);
+        let pixels = messages.iter().find_map(ThumbMsg::pixels).unwrap();
+        let dims = pixels.source_dims.unwrap();
+        assert_eq!(dims, (892, 512));
+        let material = pixels.auto_material;
+        auto_material_assert_roi(material, pixels.image.size, 64);
+        assert_eq!(pixels.layout_dims, None);
+        let key = cache_key_for_request(&request).unwrap().into_owned();
+        let stored = catalog.load_one(&key).unwrap().unwrap();
+        assert_eq!(stored.source_dims, Some(dims));
+        assert_eq!(stored.auto_material, material);
+        assert!(catalog.load_one("zipthumb:book.zip").unwrap().is_none());
+        // An excluded pinned leaf uses its substitute's pixels and automatic
+        // instruction, but publishes under the original pinned identity (K3).
+        let mut fallback = request.clone();
+        fallback
+            .file_type_visibility
+            .excluded_extensions
+            .insert("gif".into());
+        fallback.cache_key_override = Some("zipthumb:substitute.zip".into());
+        fallback.set_auto_cover_crop(None);
+        let fallback_key = cache_key_for_request(&fallback).unwrap().into_owned();
+        let mut excluded = request.clone();
+        excluded.zip_entry = Some("missing.gif".into());
+        excluded.file_type_visibility = fallback.file_type_visibility.clone();
+        excluded.cache_key_override = Some("zipthumb:book.zip#pin:excluded-page".into());
+        excluded.epub_pin_fallback = Some(Box::new(fallback));
+        excluded.set_auto_cover_crop(request.auto_cover_crop);
+        let pinned_key = cache_key_for_request(&excluded).unwrap().into_owned();
+        let messages = run_cover_crop_request(&mut excluded, &catalog, None);
+        assert_eq!(
+            messages
+                .iter()
+                .find_map(ThumbMsg::pixels)
+                .unwrap()
+                .source_dims,
+            Some(dims)
+        );
+        assert_eq!(
+            catalog.load_one(&pinned_key).unwrap().unwrap().source_dims,
+            Some(dims)
+        );
+        assert!(catalog.load_one(&fallback_key).unwrap().is_none());
+        std::fs::remove_file(&path).unwrap();
+        request.source_policy = LoadSourcePolicy::CacheOnly;
+        let messages = run_cover_crop_request(&mut request, &catalog, None);
+        assert_eq!(
+            messages
+                .iter()
+                .find_map(ThumbMsg::pixels)
+                .unwrap()
+                .source_dims,
+            Some(dims)
+        );
+    }
+
+    #[test]
+    fn auto_cover_crop_pdf_fixed_analysis_keeps_password_and_read_lease() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("book.epub");
+        let read = Some(crate::pdf_loader::generation_target_for_test(
+            &path, 17, 4096,
+        ));
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let jacket = auto_cover_jacket();
+        let mut first = cover_only_pdf_result();
+        first.image = jacket.resize_exact(224, 128, image::imageops::FilterType::CatmullRom);
+        first.page_size_points = crate::pdf_loader::PdfPageSizePoints {
+            width: 892.0,
+            height: 512.0,
+        };
+        let mut second = cover_only_pdf_result();
+        second.image = jacket.resize_exact(1784, 1024, image::imageops::FilterType::CatmullRom);
+        let mut sizes = vec![(70.0, 100.0); 9];
+        sizes[0] = (892.0, 512.0);
+        AUTO_CROP_PDF_FIXTURE.with(|current| {
+            *current.borrow_mut() = Some(AutoCropPdfFixture {
+                sizes,
+                renders: [first, second].into_iter().collect(),
+                observed: Arc::clone(&observed),
+            })
+        });
+        let (tx, rx) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        let identity =
+            crate::cover_auto_crop::AutoCropIdentity::new(crate::settings::ReadingDirection::Rtl);
+        load_one_cached(
+            None,
+            &path,
+            None,
+            None,
+            None,
+            Some(0),
+            read.as_ref(),
+            Some("session password"),
+            None,
+            0,
+            &tx,
+            None.into(),
+            None,
+            7,
+            9,
+            &done,
+            64,
+            75,
+            256,
+            make_decision(CachePolicy::Off, 0, 0),
+            &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+            None,
+            true,
+            1,
+            1,
+            ThumbnailRequestId::Registered(109),
+            crate::pdf_loader::PdfRenderValidity::Unscoped,
+            crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
+            false,
+            false,
+            None,
+            None,
+            None,
+            LoadRequestSource::Original,
+            None,
+            None,
+            CoverIdentity::Page(crate::adjustment_db::normalize_path(&path)),
+            None,
+            None,
+            Some(ResolvedAutoCover {
+                identity,
+                input: AutoCoverInput::Container,
+            }),
+            None,
+            None,
+        );
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+        let messages: Vec<_> = rx.try_iter().collect();
+        let pixels = messages.iter().find_map(ThumbMsg::pixels).unwrap();
+        assert_eq!(pixels.source_dims, Some((1784, 1024)));
+        auto_material_assert_roi(pixels.auto_material, pixels.image.size, 256);
+        AUTO_CROP_PDF_FIXTURE
+            .with(|current| assert!(current.borrow_mut().take().unwrap().renders.is_empty()));
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.len(), 4);
+        assert_eq!(observed[0].render, Some((0, 256)));
+        assert_eq!(observed[1].render, None);
+        assert_eq!(observed[2].render, None);
+        assert_eq!(observed[3].render, Some((0, 1784)));
+        for request in observed.iter() {
+            assert_eq!(request.password.as_deref(), Some("session password"));
+            assert_eq!(request.read_address, observed[0].read_address);
+            assert_eq!(request.read.as_ref(), read.as_ref());
+        }
+    }
+
+    #[test]
+    fn cover_crop_worker_direct_zip_and_pdf_store_selected_pixels_and_dimensions() {
+        use crate::folder_thumb_pins::{FileKind, FolderPin, FolderPinSource, PinKeyMode};
+        use std::io::Write;
+        let tmp = TempDir::new().unwrap();
+        let page = tmp.path().join("cover.png");
+        image::RgbImage::from_fn(12, 8, |x, _| {
+            image::Rgb(if x < 6 { [220, 20, 20] } else { [20, 20, 220] })
+        })
+        .save(&page)
+        .unwrap();
+        let zip_path = tmp.path().join("book.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file("cover.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&std::fs::read(&page).unwrap()).unwrap();
+        zip.finish().unwrap();
+        let pdf_path = tmp.path().join("book.pdf");
+        std::fs::write(&pdf_path, b"fixture pdf").unwrap();
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&tmp.path().join("cache"), tmp.path()).unwrap(),
+        );
+        let crop = manual_cover_crop([500_000, 0, 1_000_000, 1_000_000]);
+        for (base, source) in [
+            (
+                "folderthumb:folder",
+                FolderPinSource::File {
+                    rel: "cover.png".into(),
+                    kind: FileKind::Image,
+                },
+            ),
+            (
+                "zipthumb:book.zip",
+                FolderPinSource::ZipEntry {
+                    zip_rel: "book.zip".into(),
+                    entry: "cover.png".into(),
+                },
+            ),
+            (
+                "pdfthumb:book.pdf",
+                FolderPinSource::PdfPage {
+                    pdf_rel: "book.pdf".into(),
+                    page: 0,
+                },
+            ),
+        ] {
+            let pin = FolderPin {
+                source,
+                cover_crop: Some(crop),
+            };
+            let target = crate::folder_thumb_pins::resolve_pin_target(tmp.path(), &pin).unwrap();
+            let mut req = LoadRequest {
+                path: target.abs_path.clone(),
+                zip_entry: target.zip_entry.clone(),
+                pdf_page: target.pdf_page,
+                mtime: target.mtime,
+                file_size: target.file_size,
+                source_policy: LoadSourcePolicy::SourceOnly,
+                resolve_override: Some(ResolveStrategy::DirectImage),
+                force_cache: true,
+                ..Default::default()
+            };
+            target.assign_to_load_request(&mut req, base, PinKeyMode::Exact, None);
+            let messages = if req.pdf_page.is_some() {
+                let mut result = cover_only_pdf_result();
+                result.image = image::open(&page).unwrap();
+                with_pdf_render_result(result, || run_cover_crop_request(&mut req, &catalog, None))
+            } else {
+                run_cover_crop_request(&mut req, &catalog, None)
+            };
+            let pixels = messages.iter().find_map(ThumbMsg::pixels).unwrap();
+            assert_eq!(pixels.source_dims, Some((6, 8)));
+            assert_eq!(pixels.layout_dims, None);
+            assert_eq!(pixels.image.size, [6, 8]);
+            assert!(pixels.image.pixels[0].b() > pixels.image.pixels[0].r());
+            let key = cache_key_for_request(&req).unwrap();
+            let row = catalog.load_one(&key).unwrap().unwrap();
+            assert_eq!(row.source_dims, Some((6, 8)));
+            assert_eq!(row.layout_dims, None);
+            assert_eq!(row.cover, pixels.cover);
+        }
+    }
+
+    #[test]
+    fn cover_crop_pdf_render_boundary_widens_target_with_same_lease_and_password() {
+        for leased in [false, true] {
+            for cropped in [false, true] {
+                let tmp = TempDir::new().unwrap();
+                let path = tmp
+                    .path()
+                    .join(if leased { "book.epub" } else { "book.pdf" });
+                let read =
+                    leased.then(|| crate::pdf_loader::generation_target_for_test(&path, 17, 4096));
+                let observed = Arc::new(Mutex::new(Vec::new()));
+                let mut result = cover_only_pdf_result();
+                result.page_count = 2;
+                result.page_size_points = crate::pdf_loader::PdfPageSizePoints {
+                    width: 2000.0,
+                    height: 1000.0,
+                };
+                let _scope = PdfRenderFixtureScope::install(PdfRenderFixture {
+                    result: Ok(result),
+                    cancel_on_reply: None,
+                    observed_policy: Arc::new(Mutex::new(None)),
+                    observed_validity: None,
+                    observed_requests: Some(Arc::clone(&observed)),
+                });
+                let (tx, rx) = mpsc::channel();
+                let done = Arc::new(AtomicUsize::new(0));
+                load_one_cached(
+                    None,
+                    &path,
+                    None,
+                    None,
+                    None,
+                    Some(1),
+                    read.as_ref(),
+                    Some("session password"),
+                    None,
+                    0,
+                    &tx,
+                    None.into(),
+                    None,
+                    7,
+                    9,
+                    &done,
+                    64,
+                    75,
+                    64,
+                    make_decision(CachePolicy::Off, 0, 0),
+                    &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+                    None,
+                    true,
+                    1,
+                    1,
+                    ThumbnailRequestId::Registered(109),
+                    crate::pdf_loader::PdfRenderValidity::Unscoped,
+                    crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    LoadRequestSource::Original,
+                    None,
+                    None,
+                    CoverIdentity::Page(crate::adjustment_db::normalize_path(&path)),
+                    None,
+                    cropped.then(|| manual_cover_crop([750_000, 0, 1_000_000, 1_000_000])),
+                    None,
+                    None,
+                    None,
+                );
+                assert_eq!(done.load(Ordering::Relaxed), 1);
+                assert!(rx.try_iter().any(|message| message.pixels().is_some()));
+                let observed = observed.lock().unwrap();
+                assert_eq!(observed.len(), if cropped { 2 } else { 1 });
+                for request in observed.iter() {
+                    assert_eq!(request.path, path);
+                    assert_eq!(request.read.as_ref(), read.as_ref());
+                    assert_eq!(request.password.as_deref(), Some("session password"));
+                }
+                if cropped {
+                    assert_eq!(observed[0].render, None);
+                    // Both boundaries borrow the exact same ReadTarget instance (and lease).
+                    assert_eq!(observed[0].read_address, observed[1].read_address);
+                    assert_eq!(observed[0].read_address.is_some(), leased);
+                }
+                // A 2000x1000 page's right quarter is 500x1000: target doubles.
+                assert_eq!(
+                    observed.last().unwrap().render,
+                    Some((1, if cropped { 128 } else { 64 }))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_cover_crop_parent_reads_raw_and_media_pin_writer_without_auto_identity() {
+        use crate::folder_thumb_pins::{FolderPinSource, PinKeyMode};
+        let identity =
+            crate::cover_auto_crop::AutoCropIdentity::new(crate::settings::ReadingDirection::Rtl);
+        let policy = crate::file_type_visibility::FileTypeVisibility::default();
+        for entry in ["cover.jpg", "cover.cr3", "movie.mp4", "audio.mp3"] {
+            let temp = TempDir::new().unwrap();
+            let root = temp.path().join("library");
+            std::fs::create_dir(&root).unwrap();
+            let book = root.join("book.zip");
+            std::fs::write(&book, b"cached row must avoid archive decoding").unwrap();
+            let cache_dir = temp.path().join("cache");
+            let pins =
+                crate::folder_thumb_pins::FolderThumbPinDb::open_at(&temp.path().join("pins.db"))
+                    .unwrap();
+            let source = FolderPinSource::ZipEntry {
+                zip_rel: String::new(),
+                entry: entry.into(),
+            };
+            pins.set(&book, &source).unwrap();
+            let target = crate::folder_thumb_pins::resolve_pin_target(&book, &source).unwrap();
+            let key = target.pinned_cache_key("zipthumb:book.zip", PinKeyMode::Exact, None);
+            let key = representative_cache_key_for_policy_with_auto(
+                &key,
+                &policy,
+                (entry == "cover.jpg").then_some(identity),
+            );
+            let stamp = crate::catalog::file_stamp(&std::fs::metadata(&book).unwrap());
+            let catalog = crate::catalog::CatalogDb::open(&cache_dir, &root).unwrap();
+            catalog
+                .save_thumb_bytes(
+                    &key,
+                    stamp.0,
+                    stamp.1,
+                    Some((7, 11)),
+                    &fixture_webp(),
+                    &CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
+            let (selected, _) = select_folder_thumb_image_with_policy_and_auto(
+                &root,
+                SortOrder::Numeric,
+                2,
+                Some(&pins),
+                &cache_dir,
+                None,
+                &policy,
+                Some(identity),
+            );
+            let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
+                panic!("must use the child's actual leaf type for {entry}: {key}");
+            };
+            assert_eq!(cached.cache_key, key);
+        }
+    }
+
+    #[test]
+    fn auto_cover_crop_parent_reads_each_child_writer_identity_without_recropping() {
+        use crate::folder_thumb_pins::{FolderPin, FolderPinSource, PinKeyMode};
+        let identity =
+            crate::cover_auto_crop::AutoCropIdentity::new(crate::settings::ReadingDirection::Rtl);
+        let policy = crate::file_type_visibility::FileTypeVisibility::default();
+        for manual in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let root = temp.path().join("library");
+            std::fs::create_dir(&root).unwrap();
+            let book = root.join("book.pdf");
+            std::fs::write(&book, b"not rendered").unwrap();
+            let cache_dir = temp.path().join("cache");
+            let pins =
+                crate::folder_thumb_pins::FolderThumbPinDb::open_at(&temp.path().join("pins.db"))
+                    .unwrap();
+            let crop = manual.then(|| manual_cover_crop([0, 0, 500_000, 1_000_000]));
+            let mut key = "pdfthumb:book.pdf".to_owned();
+            let stamp = crate::catalog::file_stamp(&std::fs::metadata(&book).unwrap());
+            if manual {
+                let pin = FolderPin {
+                    source: FolderPinSource::PdfPage {
+                        pdf_rel: String::new(),
+                        page: 0,
+                    },
+                    cover_crop: crop,
+                };
+                pins.set_with_cover_crop(&book, &pin.source, crop).unwrap();
+                let target = crate::folder_thumb_pins::resolve_pin_target(&book, &pin).unwrap();
+                key = target.pinned_cache_key(&key, PinKeyMode::Exact, None);
+            }
+            key = representative_cache_key_for_policy_with_auto(
+                &key,
+                &policy,
+                (!manual).then_some(identity),
+            );
+            let catalog = crate::catalog::CatalogDb::open(&cache_dir, &root).unwrap();
+            catalog
+                .save_thumb_bytes(
+                    &key,
+                    stamp.0,
+                    stamp.1,
+                    Some((7, 11)),
+                    &fixture_webp(),
+                    &CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
+            let (selected, _) = select_folder_thumb_image_with_policy_and_auto(
+                &root,
+                SortOrder::Numeric,
+                2,
+                Some(&pins),
+                &cache_dir,
+                None,
+                &policy,
+                Some(identity),
+            );
+            let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
+                panic!("must read the child writer key: {key}");
+            };
+            assert_eq!(cached.cache_key, key);
+            assert_eq!(cached.source_dims, Some((7, 11)));
+        }
+        let temp = TempDir::new().unwrap();
+        let fixture = prepare_pdf_pin_fixture(&temp, 3);
+        let key = save_pdf_pin_webp(&fixture, 3, &fixture_webp());
+        let (selected, _) = select_folder_thumb_image_with_policy_and_auto(
+            &fixture.root,
+            SortOrder::Numeric,
+            3,
+            Some(&fixture.pin_db),
+            &fixture.cache_dir,
+            None,
+            &policy,
+            Some(identity),
+        );
+        let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
+            panic!("explicit folder pin keeps its released writer key");
+        };
+        assert_eq!(cached.cache_key, key);
+    }
+
+    fn favorite_cover_auto_crop_settings(
+        parent: &Path,
+        child: &Path,
+        parent_on: bool,
+        child_on: bool,
+    ) -> crate::settings::Settings {
+        use crate::settings::{FavoriteCoverAutoCropPreference as Preference, FavoriteEntry};
+        let mut parent_favorite = FavoriteEntry::new("parent".into(), parent.to_owned());
+        parent_favorite.cover_auto_crop = if parent_on {
+            Preference::On
+        } else {
+            Preference::Off
+        };
+        let mut child_favorite = FavoriteEntry::new("child".into(), child.to_owned());
+        child_favorite.cover_auto_crop = if child_on {
+            Preference::On
+        } else {
+            Preference::Off
+        };
+        crate::settings::Settings {
+            favorites: vec![parent_favorite, child_favorite],
+            thumb_cover_auto_crop_binding: crate::settings::ReadingDirection::Rtl,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_parent_reads_opposite_child_writer_identity() {
+        use crate::cover_auto_crop::CoverAutoCropScope;
+        for parent_on in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let parent = temp.path().join("library");
+            let child = parent.join("nested");
+            std::fs::create_dir_all(&child).unwrap();
+            let book = child.join("book.pdf");
+            std::fs::write(&book, b"cache-only selection must not render this PDF").unwrap();
+            let cache = temp.path().join("cache");
+            let pins =
+                crate::folder_thumb_pins::FolderThumbPinDb::open_at(&temp.path().join("pins.db"))
+                    .unwrap();
+            let settings =
+                favorite_cover_auto_crop_settings(&parent, &child, parent_on, !parent_on);
+            let scope = CoverAutoCropScope::from_settings(&settings);
+            let mut writer = LoadRequest {
+                path: book.clone(),
+                cache_key_override: Some("pdfthumb:book.pdf".into()),
+                cover_auto_crop_scope: scope.clone(),
+                ..Default::default()
+            };
+            writer.set_auto_cover_crop(scope.identity_for(&book));
+            let child_key = cache_key_for_request(&writer).unwrap().into_owned();
+            save_archive_tile(&cache, &child, &book, &child_key);
+
+            let (selected, proof) = select_folder_thumb_image_with_policy_and_scope(
+                &parent,
+                SortOrder::Numeric,
+                2,
+                Some(&pins),
+                &cache,
+                None,
+                &settings.file_type_visibility,
+                &scope,
+                scope.identity_for(&parent),
+            );
+            let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
+                panic!("parent must read the nested favorite's completed child row");
+            };
+            assert_eq!(cached.cache_key, child_key);
+            assert_eq!(cached.source_path, book);
+            assert_eq!(
+                proof.unwrap().winner.archive_row_key.as_deref(),
+                Some(child_key.as_str())
+            );
+
+            let mut request = LoadRequest {
+                path: parent.clone(),
+                cache_key_override: folder_thumb_auto_cache_key_for_path(
+                    &parent,
+                    false,
+                    SortOrder::Numeric,
+                    2,
+                ),
+                folder_thumb_provenance: Some(crate::catalog::FolderThumbProvenance::AutoSelected),
+                cover_auto_crop_scope: scope.clone(),
+                ..Default::default()
+            };
+            request.set_auto_cover_crop(scope.identity_for(&parent));
+            let expected = if parent_on {
+                "folderthumb:auto-v3:numeric:d2:library|autocrop:v4:rtl"
+            } else {
+                "folderthumb:auto-v3:numeric:d2:library"
+            };
+            assert_eq!(cache_key_for_request(&request).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_child_save_and_delete_missing_invalidate_parent_proof() {
+        use crate::cover_auto_crop::CoverAutoCropScope;
+        use crate::settings::FavoriteCoverAutoCropPreference as Preference;
+        let temp = TempDir::new().unwrap();
+        let parent = temp.path().join("library");
+        let child = parent.join("nested");
+        std::fs::create_dir_all(&child).unwrap();
+        let book = child.join("book.pdf");
+        std::fs::write(&book, b"cache-only PDF").unwrap();
+        let cache = temp.path().join("cache");
+        let pins =
+            crate::folder_thumb_pins::FolderThumbPinDb::open_at(&temp.path().join("pins.db"))
+                .unwrap();
+        let mut settings = favorite_cover_auto_crop_settings(&parent, &child, true, false);
+        let original_scope = CoverAutoCropScope::from_settings(&settings);
+        let base = "pdfthumb:book.pdf";
+        let auto =
+            crate::cover_auto_crop::AutoCropIdentity::new(crate::settings::ReadingDirection::Rtl);
+        let auto_key = representative_cache_key_for_policy_with_auto(
+            base,
+            &settings.file_type_visibility,
+            Some(auto),
+        );
+        // Both variants already exist: reading either must leave revisions unchanged.
+        save_archive_tile(&cache, &child, &book, base);
+        save_archive_tile(&cache, &child, &book, &auto_key);
+        let select = |scope: &CoverAutoCropScope| {
+            select_folder_thumb_image_with_policy_and_scope(
+                &parent,
+                SortOrder::Numeric,
+                2,
+                Some(&pins),
+                &cache,
+                None,
+                &crate::file_type_visibility::FileTypeVisibility::default(),
+                scope,
+                scope.identity_for(&parent),
+            )
+        };
+        let (selected, proof) = select(&original_scope);
+        assert!(
+            matches!(selected, Some(FolderThumbResolution::CachedPinned(ref row)) if row.cache_key == base)
+        );
+        let mut request = LoadRequest {
+            path: parent.clone(),
+            cache_key_override: folder_thumb_auto_cache_key_for_path(
+                &parent,
+                false,
+                SortOrder::Numeric,
+                2,
+            ),
+            folder_thumb_provenance: Some(crate::catalog::FolderThumbProvenance::AutoSelected),
+            cover_auto_crop_scope: original_scope,
+            ..Default::default()
+        };
+        request.set_auto_cover_crop(request.cover_auto_crop_scope.identity_for(&parent));
+        let parent_key = cache_key_for_request(&request).unwrap().into_owned();
+        let parent_catalog = crate::catalog::CatalogDb::open(&cache, temp.path()).unwrap();
+        parent_catalog
+            .save_auto_folder_bytes(
+                &parent_key,
+                0,
+                0,
+                None,
+                None,
+                &fixture_webp(),
+                proof.as_ref(),
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let old_row = parent_catalog.load_one(&parent_key).unwrap().unwrap();
+
+        settings.favorites[1].cover_auto_crop = Preference::On;
+        let changed_scope = CoverAutoCropScope::from_settings(&settings);
+        request.cover_auto_crop_scope = changed_scope.clone();
+        request.set_auto_cover_crop(changed_scope.identity_for(&parent));
+        assert_eq!(
+            cache_key_for_request(&request).as_deref(),
+            Some(parent_key.as_str())
+        );
+        let (selected, _) = select(&changed_scope);
+        assert!(
+            matches!(selected, Some(FolderThumbResolution::CachedPinned(ref row)) if row.cache_key == auto_key)
+        );
+        assert!(
+            folder_cached_row_usable_in_cache_dir_with_pins(
+                &request,
+                &old_row,
+                &cache,
+                Some(&pins),
+            ),
+            "changing the scope and reading an existing child row may retain the old parent"
+        );
+
+        save_archive_tile(&cache, &child, &book, &auto_key);
+        assert!(!folder_cached_row_usable_in_cache_dir_with_pins(
+            &request,
+            &old_row,
+            &cache,
+            Some(&pins),
+        ));
+        let (selected, proof) = select(&changed_scope);
+        assert!(
+            matches!(selected, Some(FolderThumbResolution::CachedPinned(ref row)) if row.cache_key == auto_key)
+        );
+        let updated_row = proof_entry(proof.unwrap());
+        assert!(folder_cached_row_usable_in_cache_dir_with_pins(
+            &request,
+            &updated_row,
+            &cache,
+            Some(&pins),
+        ));
+
+        settings.favorites[1].cover_auto_crop = Preference::Off;
+        let off_scope = CoverAutoCropScope::from_settings(&settings);
+        request.cover_auto_crop_scope = off_scope.clone();
+        request.set_auto_cover_crop(off_scope.identity_for(&parent));
+        assert_eq!(
+            cache_key_for_request(&request).as_deref(),
+            Some(parent_key.as_str())
+        );
+        let keys = crate::app::folder_thumb_existing_keys_for_with_auto_crop(
+            &crate::grid_item::GridItem::PdfFile(book.clone()),
+            Some(crate::catalog::file_stamp(
+                &std::fs::metadata(&book).unwrap(),
+            )),
+            &Default::default(),
+            Some(&pins),
+            Some(SortOrder::Numeric),
+            2,
+            false,
+            &settings.file_type_visibility,
+            off_scope.identity_for(&book),
+        );
+        let child_catalog = crate::catalog::CatalogDb::open(&cache, &child).unwrap();
+        child_catalog
+            .delete_missing(&keys.into_iter().collect())
+            .unwrap();
+        assert!(child_catalog.load_one(base).unwrap().is_some());
+        assert!(child_catalog.load_one(&auto_key).unwrap().is_none());
+        assert!(!folder_cached_row_usable_in_cache_dir_with_pins(
+            &request,
+            &updated_row,
+            &cache,
+            Some(&pins),
+        ));
+        let (selected, _) = select(&off_scope);
+        assert!(
+            matches!(selected, Some(FolderThumbResolution::CachedPinned(ref row)) if row.cache_key == base)
+        );
+    }
+
+    #[test]
+    fn cover_crop_child_image_pin_is_inherited_and_crop_change_invalidates_selection() {
+        use crate::folder_thumb_pins::{FileKind, FolderPinSource};
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("library");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        let page = child.join("cover.png");
+        image::RgbImage::new(12, 8).save(&page).unwrap();
+        let pins = crate::folder_thumb_pins::FolderThumbPinDb::open_at(&tmp.path().join("pins.db"))
+            .unwrap();
+        let source = FolderPinSource::File {
+            rel: "cover.png".into(),
+            kind: FileKind::Image,
+        };
+        let crop = manual_cover_crop([500_000, 0, 1_000_000, 1_000_000]);
+        pins.set_with_cover_crop(&child, &source, Some(crop))
+            .unwrap();
+        let key =
+            folder_thumb_auto_cache_key_for_path(&root, false, SortOrder::Numeric, 2).unwrap();
+        let mut request = LoadRequest {
+            path: root.clone(),
+            cache_key_override: Some(key.clone()),
+            folder_thumb_sort: Some(SortOrder::Numeric),
+            folder_thumb_depth: 2,
+            source_policy: LoadSourcePolicy::SourceOnly,
+            force_cache: true,
+            folder_thumb_provenance: Some(crate::catalog::FolderThumbProvenance::AutoSelected),
+            ..Default::default()
+        };
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&tmp.path().join("cache"), tmp.path()).unwrap(),
+        );
+        let messages = run_cover_crop_request(&mut request, &catalog, Some(&pins));
+        assert_eq!(
+            messages
+                .iter()
+                .find_map(ThumbMsg::pixels)
+                .unwrap()
+                .source_dims,
+            Some((6, 8))
+        );
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        assert!(folder_cached_row_usable_in_cache_dir_with_pins(
+            &request,
+            &row,
+            &tmp.path().join("cache"),
+            Some(&pins)
+        ));
+        pins.set_with_cover_crop(
+            &child,
+            &source,
+            Some(manual_cover_crop([0, 0, 500_000, 1_000_000])),
+        )
+        .unwrap();
+        assert!(!folder_cached_row_usable_in_cache_dir_with_pins(
+            &request,
+            &row,
+            &tmp.path().join("cache"),
+            Some(&pins)
+        ));
+    }
+
+    #[test]
+    fn cover_crop_excluded_pin_fallback_never_writes_uncropped_pixels_to_crop_key() {
+        use crate::folder_thumb_pins::{FolderPin, FolderPinSource, PinKeyMode};
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbImage::new(12, 8)
+            .save(root.join("cover.png"))
+            .unwrap();
+        let archive = root.join("book.cbz");
+        visibility_archive_fixture(&archive);
+        let policy = crate::file_type_visibility::FileTypeVisibility {
+            excluded_extensions: ["zip".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        let target = crate::folder_thumb_pins::resolve_pin_target(
+            &root,
+            &FolderPin {
+                source: FolderPinSource::ZipEntry {
+                    zip_rel: "book.cbz".into(),
+                    entry: "inner.zip/page.png".into(),
+                },
+                cover_crop: Some(manual_cover_crop([0, 0, 500_000, 1_000_000])),
+            },
+        )
+        .unwrap();
+        let fallback = LoadRequest {
+            path: root.clone(),
+            cache_key_override: Some("folderthumb:fallback".into()),
+            folder_thumb_sort: Some(SortOrder::Numeric),
+            file_type_visibility: policy.clone(),
+            force_cache: true,
+            source_policy: LoadSourcePolicy::SourceOnly,
+            ..Default::default()
+        };
+        let fallback_key = cache_key_for_request(&fallback).unwrap().into_owned();
+        let mut request = LoadRequest {
+            path: target.abs_path.clone(),
+            zip_entry: target.zip_entry.clone(),
+            mtime: target.mtime,
+            file_size: target.file_size,
+            resolve_override: Some(ResolveStrategy::DirectImage),
+            file_type_visibility: policy,
+            force_cache: true,
+            source_policy: LoadSourcePolicy::SourceOnly,
+            epub_pin_fallback: Some(Box::new(fallback)),
+            ..Default::default()
+        };
+        target.assign_to_load_request(&mut request, "folderthumb:root", PinKeyMode::Exact, None);
+        let crop_key = cache_key_for_request(&request).unwrap().into_owned();
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&tmp.path().join("cache"), tmp.path()).unwrap(),
+        );
+        let messages = run_cover_crop_request(&mut request, &catalog, None);
+        assert_eq!(
+            messages
+                .iter()
+                .find_map(ThumbMsg::pixels)
+                .unwrap()
+                .source_dims,
+            Some((12, 8))
+        );
+        assert!(catalog.load_one(&crop_key).unwrap().is_none());
+        assert_eq!(
+            catalog
+                .load_one(&fallback_key)
+                .unwrap()
+                .unwrap()
+                .source_dims,
+            Some((12, 8))
+        );
+    }
+
+    #[test]
+    fn cover_crop_bypasses_ready_edit_preview_and_preserves_individual_color_adjustment() {
+        use crate::folder_thumb_pins::{FileKind, FolderPin, FolderPinSource, PinKeyMode};
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("cover-crop-preview");
+        std::fs::create_dir_all(&root).unwrap();
+        let page = root.join("cover.png");
+        image::RgbImage::from_pixel(12, 8, image::Rgb([40, 40, 40]))
+            .save(&page)
+            .unwrap();
+        let source = FolderPinSource::File {
+            rel: "cover.png".into(),
+            kind: FileKind::Image,
+        };
+        let target = crate::folder_thumb_pins::resolve_pin_target(
+            &root,
+            &FolderPin {
+                source,
+                cover_crop: Some(manual_cover_crop([0, 0, 500_000, 1_000_000])),
+            },
+        )
+        .unwrap();
+        let key = crate::adjustment_db::normalize_path(&page);
+        let adjustments =
+            crate::adjustment_db::AdjustmentDb::open_at(&data.path().join("adjustments.db"))
+                .unwrap();
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.brightness = 50.0;
+        adjustments.set_page_params(&key, &params).unwrap();
+        let previews = crate::edit_preview_cache::EditPreviewCacheService::open().unwrap();
+        previews.save(
+            key.clone(),
+            target.mtime,
+            target.file_size,
+            None,
+            crate::page_dims::CanonicalPageDimensions::new(12, 8),
+            None,
+            Arc::new(egui::ColorImage::filled(
+                [12, 8],
+                egui::Color32::from_rgb(0, 220, 0),
+            )),
+            None,
+            None,
+            crate::edit_preview_cache::DEFAULT_MAX_BYTES,
+            None,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match previews.try_recv() {
+                Ok(crate::edit_preview_cache::EditPreviewEvent::Saved { item_key }) => {
+                    assert_eq!(item_key, key);
+                    break;
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => panic!("preview service disconnected"),
+            }
+        }
+        let db = previews.db();
+        let mut request = LoadRequest {
+            path: page,
+            // Match the real pin producer: the outer folder key reads a leaf file.
+            resolve_override: Some(ResolveStrategy::DirectImage),
+            mtime: target.mtime,
+            file_size: target.file_size,
+            pinned_page_adjustment_key: Some(key.clone()),
+            ..Default::default()
+        };
+        target.assign_to_load_request(
+            &mut request,
+            "folderthumb:cover-crop-preview",
+            PinKeyMode::Exact,
+            None,
+        );
+        assert!(request.edit_preview_key.is_none());
+        // Even a legacy producer carrying the key must not override a manual region.
+        request.edit_preview_key = Some(key);
+        for (cropped, automatic) in [(false, false), (false, true), (true, false)] {
+            let mut req = request.clone();
+            if !cropped {
+                req.cover_crop = None;
+            }
+            if automatic {
+                req.cache_key_override = Some("zipthumb:preview.zip#pin:page".into());
+                let identity = crate::cover_auto_crop::AutoCropIdentity::new(
+                    crate::settings::ReadingDirection::Rtl,
+                );
+                req.set_auto_cover_crop(Some(identity));
+                assert_eq!(req.auto_cover_crop, Some(identity));
+            }
+            let map = std::sync::RwLock::new(HashMap::new());
+            let (tx, rx) = mpsc::channel();
+            let done = Arc::new(AtomicUsize::new(0));
+            process_load_request(
+                &mut req,
+                &map,
+                &tx,
+                None,
+                64,
+                75,
+                64,
+                make_decision(CachePolicy::Off, 0, 0),
+                &done,
+                &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+                None,
+                &Arc::new(AtomicUsize::new(0)),
+                &Arc::new(AtomicUsize::new(1)),
+                None,
+                None,
+                Some(&db),
+                Some(&adjustments),
+                None,
+            );
+            assert_eq!(done.load(Ordering::Relaxed), 1);
+            let pixels = rx
+                .try_iter()
+                .find_map(ThumbMsg::into_pixels)
+                .expect("direct-image pin fixture must return preview or source pixels");
+            if cropped {
+                assert!(!pixels.from_edit_preview);
+                assert_eq!(pixels.source_dims, Some((6, 8)));
+                let color = pixels.image.pixels[0];
+                assert!(color.r() > 40);
+                assert_eq!(color.r(), color.g());
+            } else {
+                assert!(pixels.from_edit_preview);
+                assert_eq!(pixels.source_dims, Some((12, 8)));
+            }
+        }
+    }
+
+    #[test]
+    fn cover_crop_cache_only_miss_does_not_decode_or_create_crop_row() {
+        let tmp = TempDir::new().unwrap();
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&tmp.path().join("cache"), tmp.path()).unwrap(),
+        );
+        let mut req = LoadRequest {
+            path: tmp.path().join("unreadable.jpg"),
+            cache_key_override: Some(
+                "folderthumb:root#pin:image|x|||crop:0,0,500000,1000000|7|9".into(),
+            ),
+            source_policy: LoadSourcePolicy::CacheOnly,
+            cover_crop: Some(manual_cover_crop([0, 0, 500_000, 1_000_000])),
+            ..Default::default()
+        };
+        let messages = run_cover_crop_request(&mut req, &catalog, None);
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(
+            messages[0].payload,
+            ThumbMsgPayload::CacheOnlyMiss
+        ));
+        assert!(catalog.load_all().unwrap().is_empty());
     }
 
     fn fixture_webp() -> Vec<u8> {
@@ -8584,7 +12630,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let catalog = crate::catalog::CatalogDb::open(tmp.path(), Path::new("book")).unwrap();
         catalog
-            .save_thumb_bytes(base, 0, 0, Some((8, 8)), &fixture_webp())
+            .save_thumb_bytes(
+                base,
+                0,
+                0,
+                Some((8, 8)),
+                &fixture_webp(),
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         assert!(
             catalog.load_one(&key).unwrap().is_none(),
@@ -8673,11 +12727,11 @@ mod tests {
             excluded_extensions: ["zip".into()].into_iter().collect(),
             ..Default::default()
         };
-        let key = format!(
-            "{}#pin:{}",
-            folder_thumb_cache_key_for_path(&root, false, SortOrder::Numeric, 3, P::Seeded)
+        let key = resolved.pinned_cache_key(
+            &folder_thumb_cache_key_for_path(&root, false, SortOrder::Numeric, 3, P::Seeded)
                 .unwrap(),
-            resolved.source_id
+            crate::folder_thumb_pins::PinKeyMode::Exact,
+            None,
         );
         let catalog = Arc::new(
             crate::catalog::CatalogDb::open(&tmp.path().join("cache"), tmp.path()).unwrap(),
@@ -8758,6 +12812,8 @@ mod tests {
         assert_eq!(entry.selection_proof.as_ref().unwrap().winner.path, winner);
         let cache_dir = tmp.path().join("cache");
         let mut context = FolderResolveContext {
+            cover_auto_crop_scope: &crate::cover_auto_crop::CoverAutoCropScope::default(),
+            direct_image_auto_crop: None,
             cache_dir: &cache_dir,
             policy: &policy,
             pin_db: None,
@@ -8850,7 +12906,7 @@ mod tests {
             &policy,
         );
         assert_eq!(resolved_image_path(result), Some(child.join("2.jpg")));
-        assert_eq!(pins.lookup(&child), Some(source));
+        assert_eq!(pins.lookup(&child).map(|pin| pin.source), Some(source));
     }
 
     #[test]
@@ -8883,6 +12939,8 @@ mod tests {
                     metadata.len() as i64,
                     Some((8, 8)),
                     &fixture_webp(),
+                    &CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap()
         );
@@ -9061,6 +13119,8 @@ mod tests {
                 -1,
                 Some((8, 8)),
                 &fixture_webp(),
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let meta = std::fs::metadata(&corrupt).unwrap();
@@ -9073,6 +13133,8 @@ mod tests {
                 8,
                 Some((8, 8)),
                 b"not webp",
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         assert!(
@@ -9193,6 +13255,8 @@ mod tests {
             ..Default::default()
         };
         let entry = |proof: crate::catalog::FolderSelectionProof| crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9269,6 +13333,8 @@ mod tests {
         let image = tmp.path().join("video.mp4");
         std::fs::write(&image, b"video").unwrap();
         let legacy = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9345,9 +13411,10 @@ mod tests {
             2,
         )
         .unwrap();
-        let key = format!(
-            "pdfthumb:10-book.pdf{CACHE_KEY_PIN_SUFFIX}{}",
-            resolved.source_id
+        let key = resolved.pinned_cache_key(
+            "pdfthumb:10-book.pdf",
+            crate::folder_thumb_pins::PinKeyMode::Exact,
+            None,
         );
         let catalog = crate::catalog::CatalogDb::open(&cache, &root).unwrap();
         catalog
@@ -9357,6 +13424,8 @@ mod tests {
                 resolved.file_size,
                 Some((8, 8)),
                 &fixture_webp(),
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let result = resolve_folder_thumb_image_with_cache_dir(
@@ -9373,6 +13442,8 @@ mod tests {
 
     fn proof_entry(proof: crate::catalog::FolderSelectionProof) -> crate::catalog::CacheEntry {
         crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9600,6 +13671,8 @@ mod tests {
             ..Default::default()
         };
         let entry = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9661,6 +13734,8 @@ mod tests {
             ..Default::default()
         };
         let entry = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9729,6 +13804,8 @@ mod tests {
                 None,
                 &fixture_webp(),
                 Some(&proof),
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let stored = catalog.load_one(&key).unwrap().unwrap();
@@ -9766,6 +13843,8 @@ mod tests {
             ..Default::default()
         };
         let entry = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: CoverIdentity::Legacy,
             mtime: 0,
             file_size: 0,
             jpeg_data: fixture_webp(),
@@ -9844,9 +13923,10 @@ mod tests {
             crate::catalog::FolderThumbProvenance::Seeded,
         )
         .unwrap();
-        let cache_key = format!(
-            "{base_key}{CACHE_KEY_PIN_SUFFIX}{}",
-            fixture.resolved.source_id
+        let cache_key = fixture.resolved.pinned_cache_key(
+            &base_key,
+            crate::folder_thumb_pins::PinKeyMode::Exact,
+            None,
         );
         let catalog = crate::catalog::CatalogDb::open(&fixture.cache_dir, &fixture.root).unwrap();
         assert!(
@@ -9857,6 +13937,8 @@ mod tests {
                     fixture.resolved.file_size,
                     Some((8, 8)),
                     bytes,
+                    &CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap()
         );
@@ -9896,7 +13978,7 @@ mod tests {
             folder_thumb_provenance: Some(crate::catalog::FolderThumbProvenance::AutoSelected),
             ..Default::default()
         };
-        if collection_scope {
+        if collection_scope && collection {
             req.catalog_target = RequestCatalog::collection(
                 &fixture.root,
                 crate::catalog::CatalogWork::capture(&fixture.cache_dir),
@@ -9905,7 +13987,7 @@ mod tests {
         let provider = if collection {
             ThumbnailCatalogProvider::collection()
         } else {
-            ThumbnailCatalogProvider::FixedCatalog(Some(Arc::new(
+            ThumbnailCatalogProvider::fixed(Some(Arc::new(
                 crate::catalog::CatalogDb::open(&fixture.cache_dir, fixture.root.parent().unwrap())
                     .unwrap(),
             )))
@@ -9987,7 +14069,7 @@ mod tests {
             let revisit = run(
                 &mut req,
                 &reloaded_map,
-                ThumbnailCatalogProvider::FixedCatalog(Some(reopened)),
+                ThumbnailCatalogProvider::fixed(Some(reopened)),
             );
             assert_eq!(
                 revisit.pixels().unwrap().origin,
@@ -10034,7 +14116,7 @@ mod tests {
                 assert_eq!(cached.image.size, [8, 8]);
                 assert_eq!(cached.webp_data, webp);
             }
-            Some(FolderThumbResolution::Image(path)) => {
+            Some(FolderThumbResolution::Image(path, _, _)) => {
                 panic!("expected cached PDF pin, got image {}", path.display())
             }
             None => panic!("expected cached PDF pin"),
@@ -10126,9 +14208,10 @@ mod tests {
             crate::catalog::FolderThumbProvenance::Seeded,
         )
         .unwrap();
-        let cache_key = format!(
-            "{base_key}{CACHE_KEY_PIN_SUFFIX}{}",
-            fixture.resolved.source_id
+        let cache_key = fixture.resolved.pinned_cache_key(
+            &base_key,
+            crate::folder_thumb_pins::PinKeyMode::Exact,
+            None,
         );
         let catalog = crate::catalog::CatalogDb::open(&fixture.cache_dir, &fixture.root).unwrap();
         catalog
@@ -10140,6 +14223,8 @@ mod tests {
                 8,
                 Some((8, 8)),
                 b"not a webp",
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         drop(catalog);
@@ -10609,6 +14694,10 @@ mod tests {
             10,
             512,
             75,
+            &CoverIdentity::Page(crate::edit_source::page_key_for_pdf(
+                &tmp.path().join("book.pdf"),
+                0,
+            )),
         )
         .expect("encode PDF thumbnail geometry");
 
@@ -10736,6 +14825,8 @@ mod tests {
         let cache_map = std::sync::RwLock::new(std::collections::HashMap::from([(
             key,
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: CoverIdentity::Legacy,
                 mtime: fixture.current.generation_id,
                 file_size: fixture.current.pdf_size as i64,
                 jpeg_data: webp,
@@ -10844,6 +14935,7 @@ pub fn build_and_save_one(
     thumb_px: u32,
     thumb_quality: u8,
     raw_executor: &crate::raw::RawDevelopExecutor,
+    books_root: Option<&Path>,
 ) -> Option<usize> {
     if crate::raw_format::is_raw_path(path) {
         let raster = decode_raw_thumbnail_on_worker(
@@ -10862,6 +14954,7 @@ pub fn build_and_save_one(
             file_size,
             thumb_px,
             thumb_quality,
+            &cover_identity_for_location(&ReadLocation::File(path.to_owned()), books_root),
         );
     }
     // JPEG なら TurboJPEG DCT scale を先に試す (load_one_cached と同じ方針)。
@@ -10925,6 +15018,7 @@ pub fn build_and_save_one(
         file_size,
         thumb_px,
         thumb_quality,
+        &cover_identity_for_location(&ReadLocation::File(path.to_owned()), books_root),
     )
 }
 
@@ -10940,6 +15034,7 @@ pub fn encode_and_save(
     file_size: i64,
     thumb_px: u32,
     thumb_quality: u8,
+    cover: &CoverIdentity,
 ) -> Option<usize> {
     encode_and_save_with_source_dims(
         img,
@@ -10950,6 +15045,7 @@ pub fn encode_and_save(
         file_size,
         thumb_px,
         thumb_quality,
+        cover,
     )
 }
 
@@ -10970,6 +15066,7 @@ pub fn encode_and_save_with_source_dims(
     file_size: i64,
     thumb_px: u32,
     thumb_quality: u8,
+    cover: &CoverIdentity,
 ) -> Option<usize> {
     encode_and_save_with_geometry(
         img,
@@ -10981,6 +15078,7 @@ pub fn encode_and_save_with_source_dims(
         file_size,
         thumb_px,
         thumb_quality,
+        cover,
     )
 }
 
@@ -10998,6 +15096,7 @@ fn encode_and_save_with_geometry(
     file_size: i64,
     thumb_px: u32,
     thumb_quality: u8,
+    cover: &CoverIdentity,
 ) -> Option<usize> {
     let source_dims = source_dims_override.or(Some((img.width(), img.height())));
     let (webp_data, w, h) = crate::catalog::encode_thumb_webp_with_aspect_dims(
@@ -11018,6 +15117,8 @@ fn encode_and_save_with_geometry(
             source_dims,
             layout_dims,
             &webp_data,
+            cover,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
         )
         .ok()?;
     Some(webp_data.len())
@@ -11053,6 +15154,13 @@ pub fn build_and_save_one_zip(
             file_size,
             thumb_px,
             thumb_quality,
+            &cover_identity_for_location(
+                &ReadLocation::ArchiveEntry {
+                    archive: zip_path.to_owned(),
+                    entry: entry_name.to_owned(),
+                },
+                None,
+            ),
         );
     }
     // JPEG なら DCT scale を試す + 元寸法を source_dims に保存
@@ -11097,6 +15205,13 @@ pub fn build_and_save_one_zip(
         file_size,
         thumb_px,
         thumb_quality,
+        &cover_identity_for_location(
+            &ReadLocation::ArchiveEntry {
+                archive: zip_path.to_owned(),
+                entry: entry_name.to_owned(),
+            },
+            None,
+        ),
     )
 }
 
@@ -11152,6 +15267,13 @@ pub fn build_and_save_one_pdf(
         file_size,
         thumb_px,
         thumb_quality,
+        &cover_identity_for_location(
+            &ReadLocation::PdfPage {
+                pdf: pdf_path.to_owned(),
+                page: page_num,
+            },
+            None,
+        ),
     )
 }
 
@@ -11170,6 +15292,7 @@ mod avif_tests {
             None,
             &mut decoder,
             &mut orientation,
+            None,
         )
         .unwrap();
         assert_eq!(orientation, crate::image_decode::Orientation::Applied);
@@ -11191,6 +15314,7 @@ mod avif_tests {
                 None,
                 &mut decoder,
                 &mut orientation,
+                None,
             )
             .unwrap();
             assert_eq!(decoder, crate::stats::DecodeSource::Libavif);

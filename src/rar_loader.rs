@@ -12,6 +12,15 @@ use crate::archive_converter::{
 use crate::zip_loader::{ZipEnumeration, ZipImageEntry};
 
 const MAX_DIRECT_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    static SAMPLE_PROCESSING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn sample_processing_scans_for_test() -> usize {
+    SAMPLE_PROCESSING_SCANS.with(std::cell::Cell::get)
+}
 const DECISION_CACHE_CAPACITY: usize = 32;
 // Volume resolution entries contain only two paths and a small enum. Keep more of them than the
 // full inspection cache so folder navigation and thumbnail workers can reuse probes across a
@@ -100,7 +109,13 @@ struct RarVolumeResolution {
     volume_kind: RarVolumeKind,
 }
 
-static DECISION_CACHE: LazyLock<Mutex<Vec<(DecisionCacheKey, RarInspection)>>> =
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InspectionCacheKey {
+    source: DecisionCacheKey,
+    pool_revision: u64,
+}
+
+static DECISION_CACHE: LazyLock<Mutex<Vec<(InspectionCacheKey, RarInspection)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 static VOLUME_RESOLUTION_CACHE: LazyLock<Mutex<Vec<(DecisionCacheKey, RarVolumeResolution)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
@@ -172,7 +187,10 @@ fn unrar_io(err: unrar::error::UnrarError) -> io::Error {
     let kind = match err.code {
         unrar::error::Code::MissingPassword => io::ErrorKind::PermissionDenied,
         unrar::error::Code::BadPassword => io::ErrorKind::PermissionDenied,
-        _ => io::ErrorKind::InvalidData,
+        code => match crate::cover_auto_sample::classify_unrar_error(code) {
+            crate::cover_auto_sample::SampleFailureKind::Data => io::ErrorKind::InvalidData,
+            crate::cover_auto_sample::SampleFailureKind::ReadFailed => io::ErrorKind::Other,
+        },
     };
     io::Error::new(kind, format!("RAR: {err}"))
 }
@@ -321,7 +339,7 @@ pub fn is_subsequent_volume(path: &Path) -> io::Result<bool> {
     resolved_volume_path(path).map(|(_, kind)| kind == RarVolumeKind::Subsequent)
 }
 
-/// Inspect a RAR once per `(path, mtime, size)` identity.
+/// Inspect a RAR once per `(path, mtime, size, recognition pool revision)` identity.
 pub fn inspect_for_direct_read(path: &Path) -> io::Result<RarInspection> {
     let cancel = AtomicBool::new(false);
     inspect_for_direct_read_cancelable(path, &cancel)
@@ -422,11 +440,31 @@ fn inspect_for_direct_read_run(
     path: &Path,
     cancel: &AtomicBool,
 ) -> (io::Result<RarInspection>, InspectionCacheOutcome, u64) {
+    inspect_for_direct_read_run_with_revision(path, cancel, crate::susie_loader::pool_revision())
+}
+
+fn inspect_for_direct_read_run_with_revision(
+    path: &Path,
+    cancel: &AtomicBool,
+    pool_revision: u64,
+) -> (io::Result<RarInspection>, InspectionCacheOutcome, u64) {
+    inspect_for_direct_read_run_observed(path, cancel, pool_revision, |_| {})
+}
+
+fn inspect_for_direct_read_run_observed(
+    path: &Path,
+    cancel: &AtomicBool,
+    pool_revision: u64,
+    mut entry_observed: impl FnMut(u64),
+) -> (io::Result<RarInspection>, InspectionCacheOutcome, u64) {
     let mut cache_outcome = InspectionCacheOutcome::Unknown;
     let mut scanned_entries = 0u64;
     let result = (|| {
         check_inspection_cancel(cancel)?;
-        let key = cache_key(path)?;
+        let key = InspectionCacheKey {
+            source: cache_key(path)?,
+            pool_revision,
+        };
         if let Ok(cache) = DECISION_CACHE.lock()
             && let Some((_, inspection)) = cache.iter().find(|(cached, _)| cached == &key)
         {
@@ -437,7 +475,7 @@ fn inspect_for_direct_read_run(
         cache_outcome = InspectionCacheOutcome::Miss;
         check_inspection_cancel(cancel)?;
         let (mut archive, volume_kind, resolved_path) =
-            open_listing_from_volume_with_key(path, Some(&key))?;
+            open_listing_from_volume_with_key(path, Some(&key.source))?;
         let is_solid = archive.is_solid();
         let mut has_encrypted = archive.has_encrypted_headers();
         let mut image_count = 0u32;
@@ -450,6 +488,7 @@ fn inspect_for_direct_read_run(
             };
             let entry = entry.map_err(unrar_io)?;
             scanned_entries = scanned_entries.saturating_add(1);
+            entry_observed(scanned_entries);
             // Encryption is an archive eligibility property, including entries hidden from the UI.
             has_encrypted |= entry.is_encrypted();
             if !entry.is_file() {
@@ -479,7 +518,7 @@ fn inspect_for_direct_read_run(
             resolved_path,
         };
         if let Ok(mut cache) = DECISION_CACHE.lock() {
-            cache.retain(|(cached, _)| cached.path != key.path);
+            cache.retain(|(cached, _)| cached.source.path != key.source.path);
             if cache.len() >= DECISION_CACHE_CAPACITY {
                 cache.remove(0);
             }
@@ -675,9 +714,223 @@ pub fn read_entry_bytes(path: &Path, wanted: &str) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Select from header metadata, then expand only that fixed set in a single
+/// processing pass. A data error consumes the handle: retain earlier slots and
+/// leave all remaining slots unreadable instead of reopening or retrying.
+pub(crate) fn read_cover_auto_page_samples(
+    path: &Path,
+    leaf: &str,
+    prefix: Option<&str>,
+    cancel: Option<&AtomicBool>,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+    metrics: &mut crate::cover_auto_sample::SampleMetrics,
+) -> Result<
+    Vec<(String, crate::cover_auto_sample::SampleRead)>,
+    crate::cover_auto_sample::SampleAbort,
+> {
+    use crate::cover_auto_sample::{
+        SampleAbort, SampleFailureKind, SampleRead, check_cancel, classify_unrar_error,
+        select_archive_samples,
+    };
+    let started = std::time::Instant::now();
+    check_cancel(cancel)?;
+    // The request has already resolved a multipart input to its first volume.
+    // Do not run volume inspection again and introduce another processing pass.
+    let mut listing = unrar::Archive::new(path)
+        .open_for_listing()
+        .map_err(|error| SampleAbort::ReadFailed(error.to_string()))?;
+    let mut entries = Vec::new();
+    let mut seen_names = HashSet::new();
+    loop {
+        check_cancel(cancel)?;
+        let Some(entry) = listing.next() else {
+            break;
+        };
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if classify_unrar_error(error.code) == SampleFailureKind::Data => break,
+            Err(error) => return Err(SampleAbort::ReadFailed(error.to_string())),
+        };
+        if entry.is_file() {
+            let name = normalized_entry_name(&entry.filename);
+            if let Some(name) = deduplicated_visible_image_name(&name, &mut seen_names) {
+                entries.push((name, entry.unpacked_size));
+            }
+        }
+    }
+    drop(listing);
+    let selected = select_archive_samples(entries, leaf, prefix);
+    metrics.selected = selected.len();
+    let mut total = 0u64;
+    let mut wanted = std::collections::HashMap::new();
+    let mut samples = Vec::with_capacity(selected.len());
+    for (name, size) in selected {
+        total = total.saturating_add(size);
+        if size <= max_entry_bytes && total <= max_total_bytes {
+            wanted.insert(name.clone(), samples.len());
+        } else {
+            metrics.skipped_limit += 1;
+        }
+        samples.push((name, SampleRead::Unreadable));
+    }
+    metrics.list_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if wanted.is_empty() {
+        return Ok(samples);
+    }
+    let read_started = std::time::Instant::now();
+    let result = (|| {
+        check_cancel(cancel)?;
+        let mut archive = unrar::Archive::new(path)
+            .open_for_processing()
+            .map_err(|error| SampleAbort::ReadFailed(error.to_string()))?;
+        #[cfg(test)]
+        SAMPLE_PROCESSING_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let mut seen_names = HashSet::new();
+        loop {
+            check_cancel(cancel)?;
+            let header = match archive.read_header() {
+                Ok(Some(header)) => header,
+                Ok(None) => break,
+                Err(error) if classify_unrar_error(error.code) == SampleFailureKind::Data => break,
+                Err(error) => return Err(SampleAbort::ReadFailed(error.to_string())),
+            };
+            let entry = header.entry();
+            let name = normalized_entry_name(&entry.filename);
+            let name = entry
+                .is_file()
+                .then(|| deduplicated_visible_image_name(&name, &mut seen_names))
+                .flatten();
+            if let Some(index) = name.as_ref().and_then(|name| wanted.remove(name)) {
+                // Validate the processing header as well: a changing archive
+                // must never make a pre-budgeted read allocate above its limit.
+                if entry.unpacked_size > max_entry_bytes
+                    || (metrics.bytes as u64).saturating_add(entry.unpacked_size) > max_total_bytes
+                {
+                    archive = match header.skip() {
+                        Ok(archive) => archive,
+                        Err(error)
+                            if classify_unrar_error(error.code) == SampleFailureKind::Data =>
+                        {
+                            break;
+                        }
+                        Err(error) => return Err(SampleAbort::ReadFailed(error.to_string())),
+                    };
+                } else {
+                    match header.read() {
+                        Ok((bytes, next)) => {
+                            metrics.read += 1;
+                            metrics.bytes += bytes.len();
+                            samples[index].1 = SampleRead::Read(bytes);
+                            archive = next;
+                        }
+                        Err(error)
+                            if classify_unrar_error(error.code) == SampleFailureKind::Data =>
+                        {
+                            break;
+                        }
+                        Err(error) => return Err(SampleAbort::ReadFailed(error.to_string())),
+                    }
+                }
+            } else {
+                archive = match header.skip() {
+                    Ok(archive) => archive,
+                    Err(error) if classify_unrar_error(error.code) == SampleFailureKind::Data => {
+                        break;
+                    }
+                    Err(error) => return Err(SampleAbort::ReadFailed(error.to_string())),
+                };
+            }
+            if wanted.is_empty() {
+                break;
+            }
+        }
+        check_cancel(cancel)?;
+        Ok(samples)
+    })();
+    metrics.read_ms = read_started.elapsed().as_secs_f64() * 1000.0;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_header_inspection_does_not_cache_a_partial_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancelled-inspection.rar");
+        std::fs::write(&path, direct_read_test_fixture_bytes()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let (result, outcome, scanned) =
+            inspect_for_direct_read_run_observed(&path, &cancel, 101, |entries| {
+                assert_eq!(entries, 1);
+                cancel.store(true, Ordering::Relaxed);
+            });
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(outcome, InspectionCacheOutcome::Miss);
+        assert_eq!(
+            scanned, 1,
+            "the second native header must not be read after cancellation"
+        );
+        assert!(
+            DECISION_CACHE
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(key, _)| key.source.path != path)
+        );
+
+        let (result, outcome, scanned) =
+            inspect_for_direct_read_run_with_revision(&path, &AtomicBool::new(false), 101);
+        assert_eq!(outcome, InspectionCacheOutcome::Miss);
+        assert_eq!(scanned, 2);
+        assert_eq!(result.unwrap().summary.image_count, 2);
+    }
+
+    #[test]
+    fn decision_cache_is_scoped_to_recognition_pool_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("revision.rar");
+        std::fs::write(&path, direct_read_test_fixture_bytes()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let (first, outcome, scanned) =
+            inspect_for_direct_read_run_with_revision(&path, &cancel, 11);
+        assert!(first.is_ok());
+        assert_eq!(outcome, InspectionCacheOutcome::Miss);
+        assert!(scanned > 0);
+        let (second, outcome, scanned) =
+            inspect_for_direct_read_run_with_revision(&path, &cancel, 11);
+        assert!(second.is_ok());
+        assert_eq!(outcome, InspectionCacheOutcome::Hit);
+        assert_eq!(scanned, 0);
+        let (third, outcome, scanned) =
+            inspect_for_direct_read_run_with_revision(&path, &cancel, 12);
+        assert_eq!(
+            third.unwrap().summary.image_count,
+            first.unwrap().summary.image_count
+        );
+        assert_eq!(outcome, InspectionCacheOutcome::Miss);
+        assert!(scanned > 0);
+    }
+
+    #[test]
+    fn unrar_read_errors_preserve_data_versus_io_at_the_boundary() {
+        use crate::cover_auto_sample::SampleRead;
+        use unrar::error::{Code, UnrarError, When};
+        for code in [Code::BadData, Code::BadArchive] {
+            assert!(matches!(
+                SampleRead::from_io(Err(unrar_io(UnrarError::from(code, When::Read))), None),
+                SampleRead::Unreadable
+            ));
+        }
+        for code in [Code::EOpen, Code::ERead, Code::ECreate] {
+            assert!(matches!(
+                SampleRead::from_io(Err(unrar_io(UnrarError::from(code, When::Read))), None),
+                SampleRead::ReadFailed(_)
+            ));
+        }
+    }
 
     fn multipart_filename_fixture_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

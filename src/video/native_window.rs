@@ -27,20 +27,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
     GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HTCLIENT, HWND_TOP, IDC_ARROW, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW, MA_ACTIVATE,
-    MA_ACTIVATEANDEAT, MSG, PM_REMOVE, POINTER_INPUT_TYPE, PT_TOUCH, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SC_MINIMIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOWPOS, WM_APPCOMMAND,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL,
-    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER, WM_POINTERLEAVE, WM_POINTERUP,
-    WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    HTCLIENT, HWND_TOP, IDC_ARROW, InSendMessageEx, IsWindow, IsWindowVisible, IsZoomed,
+    LoadCursorW, MA_ACTIVATE, MA_ACTIVATEANDEAT, MSG, PM_REMOVE, POINTER_INPUT_TYPE, PT_TOUCH,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SC_MINIMIZE, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOWPOS, WM_APPCOMMAND, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERENTER,
+    WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_WINDOWPOSCHANGED, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -196,6 +197,8 @@ fn native_window_event_latest_slot(event: &NativeVideoWindowEvent) -> Option<usi
 
 struct NativeWindowEventRouteShared {
     next_sequence: AtomicU64,
+    /// Read-only projection of the pump's existing Visible input owner.
+    native_input_epoch: Arc<AtomicU64>,
     latest: Vec<LatestWindowEventSlot>,
     overflow_fault: Arc<AtomicBool>,
     raise_diagnostics: Option<NativeRaiseRouteDiagnostics>,
@@ -288,6 +291,7 @@ fn native_window_event_route_with_diagnostics(
     });
     let shared = Arc::new(NativeWindowEventRouteShared {
         next_sequence: AtomicU64::new(1),
+        native_input_epoch: Arc::new(AtomicU64::new(0)),
         latest: (0..WINDOW_EVENT_LATEST_SLOTS)
             .map(|_| LatestWindowEventSlot::empty())
             .collect(),
@@ -307,6 +311,16 @@ fn native_window_event_route_with_diagnostics(
 }
 
 impl NativeWindowEventRoute {
+    pub(crate) fn publish_native_input_epoch(&self, epoch: u64) {
+        self.shared
+            .native_input_epoch
+            .store(epoch, Ordering::Release);
+    }
+
+    fn native_input_epoch(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.shared.native_input_epoch)
+    }
+
     fn record_raise_diagnostic(&self, sample: NativeRaiseSample, replaced: bool) {
         if let Some(diagnostic) = &self.shared.raise_diagnostics
             && diagnostic.tx.try_send((sample, replaced)).is_err()
@@ -363,11 +377,26 @@ impl NativeWindowEventReceiver {
 /// enqueues; the pump and render routes perform work after dispatch returns.
 #[derive(Clone)]
 pub(crate) struct NativeVideoWindowEventSink {
+    /// Logical detached host, before the OS owner transform for placement.
+    /// Canvas touch captures this registered host at native ingress.
+    detached_activation_host: NativeDetachedTouchHost,
     epoch: u64,
     generation: u64,
     source: NativeVideoWindowSource,
     pump_route: NativeWindowEventRoute,
     render_route: NativeWindowEventRoute,
+}
+
+#[derive(Clone, Debug, Default)]
+enum NativeDetachedTouchHost {
+    #[default]
+    Unbound,
+    Unavailable,
+    Bound {
+        allocation: crate::key_input::NativeInputAllocationWitness,
+        source_epoch: Arc<AtomicU64>,
+        output_cancel: Arc<AtomicBool>,
+    },
 }
 
 impl NativeVideoWindowEventSink {
@@ -379,11 +408,80 @@ impl NativeVideoWindowEventSink {
         render_route: NativeWindowEventRoute,
     ) -> Self {
         Self {
+            detached_activation_host: NativeDetachedTouchHost::Unbound,
             epoch,
             generation,
             source,
             pump_route,
             render_route,
+        }
+    }
+
+    pub(crate) fn with_detached_activation_host(
+        mut self,
+        hwnd: u64,
+        source_epoch: Arc<AtomicU64>,
+        output_cancel: Arc<AtomicBool>,
+    ) -> Self {
+        self.detached_activation_host = if hwnd == 0 {
+            NativeDetachedTouchHost::Unbound
+        } else if let Some(allocation) =
+            crate::key_input::native_input_allocation_witness_for_hwnd(hwnd)
+        {
+            NativeDetachedTouchHost::Bound {
+                allocation,
+                source_epoch,
+                output_cancel,
+            }
+        } else {
+            crate::key_input::report_native_window_input_failure(format!(
+                "native canvas touch host allocation unavailable hwnd=0x{hwnd:x}"
+            ));
+            NativeDetachedTouchHost::Unavailable
+        };
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_input_epoch_for_test(&self, epoch: u64) {
+        self.pump_route.publish_native_input_epoch(epoch);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replacement_input_epoch_for_test(&self, epoch: u64) -> Self {
+        let mut next = self.clone();
+        next.epoch = epoch;
+        next.generation = epoch;
+        next
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owned_touch_for_test(
+        &self,
+        ownership: &mut NativeTouchOwnership,
+        touch: NativeVideoTouchEvent,
+    ) {
+        if touch.phase == NativeVideoTouchPhase::Start {
+            assert_eq!(
+                ownership.begin(touch.pointer_id, true, NativePointerTypeProbe::Touch),
+                NativeTouchOwnershipDecision::Owned
+            );
+        }
+        ownership.record_client_position(touch.pointer_id, touch.x, touch.y);
+        send_touch_event(
+            ownership,
+            Some(self),
+            touch.source,
+            touch.pointer_id,
+            [touch.x, touch.y],
+            touch.phase,
+            touch.suppress_widget_primary,
+        );
+        if matches!(
+            touch.phase,
+            NativeVideoTouchPhase::End | NativeVideoTouchPhase::Cancel
+        ) {
+            ownership.release(touch.pointer_id);
         }
     }
 
@@ -813,6 +911,9 @@ struct WindowState {
     /// Whole-stream `PT_TOUCH` ownership for this presenter HWND. The HUD has
     /// an independent owner set in its own per-HWND `WindowState`.
     touch_ownership: NativeTouchOwnership,
+    /// Browser key presses not yet paired with a pump-delivered OS echo (§9).
+    /// KEYUP does not retire them: the echo can arrive after release.
+    unpaired_browser_presses: [std::collections::VecDeque<u64>; 2],
     /// `NativeVideoWindowConfig.generation` の焼き込み。`WM_CLOSE` で
     /// `CloseRequested { generation }` を stamp するために保持する。
     generation: u64,
@@ -1059,6 +1160,7 @@ impl NativeVideoWindow {
                 ime_preediting: false,
                 held_mouse_buttons: NativeHeldMouseButtons::default(),
                 touch_ownership: NativeTouchOwnership::default(),
+                unpaired_browser_presses: Default::default(),
                 generation: config.generation,
             });
             let state_ptr = Box::into_raw(state);
@@ -1866,7 +1968,14 @@ fn pump_thread_messages_inner(
     let mut quit = false;
     unsafe {
         let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+        loop {
+            let has_message = {
+                let _peek = crate::mouse_seek_debug::begin_native_message_peek();
+                PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool()
+            };
+            if !has_message {
+                break;
+            }
             if msg.message == super::native_window_health::NATIVE_WINDOW_HEALTH_PING {
                 if let Some(health) = health {
                     health.acknowledge_pump_ping(msg.lParam.0 as u64, msg.wParam.0 as u64);
@@ -1877,8 +1986,24 @@ fn pump_thread_messages_inner(
                 quit = true;
                 break;
             }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            {
+                let _translate = crate::mouse_seek_debug::begin_native_message_translate(
+                    msg.hwnd.0 as usize as u64,
+                    msg.message,
+                    msg.wParam.0,
+                    msg.lParam.0,
+                );
+                let _ = TranslateMessage(&msg);
+            }
+            {
+                let _dispatch = crate::mouse_seek_debug::begin_native_message_dispatch(
+                    msg.hwnd.0 as usize as u64,
+                    msg.message,
+                    msg.wParam.0,
+                    msg.lParam.0,
+                );
+                DispatchMessageW(&msg);
+            }
             if let Some(health) = health {
                 health.record_message_dispatched();
             }
@@ -1945,6 +2070,7 @@ fn pointer_client_info(hwnd: HWND, pointer_id: u32) -> Option<PointerClientInfo>
 }
 
 fn send_touch_event(
+    ownership: &mut NativeTouchOwnership,
     sink: Option<&NativeVideoWindowEventSink>,
     source: NativeVideoWindowSource,
     pointer_id: u32,
@@ -1953,6 +2079,48 @@ fn send_touch_event(
     suppress_widget_primary: bool,
 ) {
     if let Some(sink) = sink {
+        use crate::key_input::NativeMediaTouchRoute as Route;
+        let mut route = ownership.input_route(pointer_id);
+        if phase == NativeVideoTouchPhase::Start && matches!(route, Route::Unstarted) {
+            route = match &sink.detached_activation_host {
+                NativeDetachedTouchHost::Unbound => Route::Regular,
+                NativeDetachedTouchHost::Unavailable => Route::Suppressed,
+                NativeDetachedTouchHost::Bound {
+                    allocation,
+                    source_epoch,
+                    output_cancel,
+                } => crate::key_input::begin_native_media_touch(
+                    allocation,
+                    egui::Id::new((
+                        "native-canvas-contact",
+                        sink.epoch,
+                        source == NativeVideoWindowSource::Presenter,
+                        pointer_id,
+                    )),
+                    Arc::clone(source_epoch),
+                    sink.pump_route.native_input_epoch(),
+                    sink.epoch,
+                    Arc::clone(output_cancel),
+                    source == NativeVideoWindowSource::Presenter,
+                    ownership.only_contact(pointer_id),
+                ),
+            };
+            ownership.set_input_route(pointer_id, route.clone());
+        }
+        if let Route::ActivateOnly(token) | Route::CommandOwned(token) = &route {
+            if matches!(
+                phase,
+                NativeVideoTouchPhase::End | NativeVideoTouchPhase::Cancel
+            ) {
+                crate::key_input::end_native_media_touch(
+                    token,
+                    phase == NativeVideoTouchPhase::Cancel,
+                );
+            }
+        }
+        if matches!(route, Route::ActivateOnly(_) | Route::Suppressed) {
+            return;
+        }
         sink.send(NativeVideoWindowEvent::Touch(NativeVideoTouchEvent {
             source,
             pointer_id,
@@ -2128,6 +2296,7 @@ fn handle_native_touch_pointer_message(
             NativeVideoTouchPhase::Start
         };
         send_touch_event(
+            ownership,
             sink,
             policy.source,
             pointer_id,
@@ -2170,6 +2339,7 @@ fn handle_owned_pointer_followup(
         let suppress_widget_primary = ownership.suppresses_widget_primary(pointer_id);
         if let Some(position) = ownership.last_client_position(pointer_id) {
             send_touch_event(
+                ownership,
                 sink,
                 policy.source,
                 pointer_id,
@@ -2190,6 +2360,7 @@ fn handle_owned_pointer_followup(
             let suppress_widget_primary = ownership.suppresses_widget_primary(pointer_id);
             if let Some(position) = ownership.last_client_position(pointer_id) {
                 send_touch_event(
+                    ownership,
                     sink,
                     policy.source,
                     pointer_id,
@@ -2208,6 +2379,7 @@ fn handle_owned_pointer_followup(
     let suppress_widget_primary = ownership.suppresses_widget_primary(pointer_id);
     let phase = native_touch_followup_phase(info.cancelled, msg == WM_POINTERUP);
     send_touch_event(
+        ownership,
         sink,
         policy.source,
         pointer_id,
@@ -2229,6 +2401,7 @@ pub(crate) fn cancel_hud_touch_streams(
         let suppress_widget_primary = ownership.suppresses_widget_primary(pointer_id);
         if let Some(position) = ownership.last_client_position(pointer_id) {
             send_touch_event(
+                ownership,
                 Some(sink),
                 NativeVideoWindowSource::Hud,
                 pointer_id,
@@ -2264,6 +2437,12 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let message_scope = crate::mouse_seek_debug::enter_native_wnd_proc(
+        hwnd.0 as usize as u64,
+        msg,
+        wparam.0,
+        lparam.0,
+    );
     #[cfg(feature = "test-script")]
     // Capture before touch-source/debug helpers, then compare with the value read at the
     // established metadata match point. This trace is observational and covers only the
@@ -2363,9 +2542,25 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if let Some(sink) = window_state(hwnd).and_then(|s| s.event_sink.as_ref())
+            if wparam.0 == 0x1b
+                && let Some(state) = window_state(hwnd)
+            {
+                state
+                    .touch_ownership
+                    .cancel_detached_activation(crate::key_input::NativeInputCancelReason::Escape);
+            }
+            if let Some(state) = window_state_mut(hwnd)
+                && let Some(sink) = state.event_sink.as_ref()
                 && let Some(key) = native_key_event(hwnd, msg, wparam, lparam)
             {
+                if matches!(key.virtual_key, 0xA6 | 0xA7) {
+                    let presses =
+                        &mut state.unpaired_browser_presses[(key.virtual_key - 0xA6) as usize];
+                    if presses.len() == 64 {
+                        presses.pop_front();
+                    }
+                    presses.push_back(key.receipt.input_receipt_id);
+                }
                 crate::key_debug::record_native_video_key(key, true);
                 sink.send(NativeVideoWindowEvent::KeyDown(key));
             }
@@ -2379,10 +2574,9 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return LRESULT(0);
             }
-            // Browser Back/Forward は上で既に 1 回 enqueue 済み。この WndProc 内で
-            // DefWindowProcW 由来の WM_APPCOMMAND を追加生成しないため処理済みにする。
-            // ただし後続の実機ログでも scan 0 の別 receipt は残っており、その producer は
-            // 未確定である。この局所 ownership を reported duplicate の解決とは扱わない。
+            // Browser Back/Forward の押下は key message が所有する。OS が後から
+            // pump 内に届ける APPCOMMAND との組は §9 (next-version-mouse-seek-plan.md)
+            // の per-HWND FIFO で判定する。ここでは DefWindowProcW へ渡さない。
             if native_browser_keydown_message_handled(msg, wparam.0 as u32) {
                 return LRESULT(0);
             }
@@ -2398,6 +2592,7 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APPCOMMAND => {
+            let in_send_flags = unsafe { InSendMessageEx(None) };
             // Mouse driver が進む/戻るボタンを APPCOMMAND_BROWSER_BACKWARD/FORWARD で
             // 送ってくる経路 (Chrome / Explorer 等の標準ナビ経路) を受ける。
             // HIWORD(lparam) の下 12 bit が AppCommand コード。
@@ -2411,15 +2606,30 @@ unsafe extern "system" fn wnd_proc(
                 _ => None,
             };
             if let Some(vk) = synth_vk
-                && let Some(sink) = window_state(hwnd).and_then(|s| s.event_sink.as_ref())
+                && let Some(state) = window_state_mut(hwnd)
+                && let Some(sink) = state.event_sink.as_ref()
             {
+                let mut delivery = message_scope.app_command_delivery(in_send_flags);
+                if cmd_word & 0xF000 == 0
+                    && wparam.0 == hwnd.0 as usize
+                    && delivery.can_pair_os_key_echo()
+                {
+                    delivery.paired_receipt =
+                        state.unpaired_browser_presses[(vk - 0xA6) as usize].pop_front();
+                }
+                let receipt = crate::mouse_seek_debug::win32_app_command_receipt(
+                    NativeVideoWindowSource::Presenter,
+                    hwnd.0 as usize as u64,
+                    wparam.0 as u64,
+                    lparam.0,
+                    delivery,
+                );
+                if delivery.paired_receipt.is_some() {
+                    crate::mouse_seek_debug::log_os_key_echo_suppressed(receipt);
+                    return LRESULT(1);
+                }
                 let key = NativeVideoKeyEvent {
-                    receipt: crate::mouse_seek_debug::win32_app_command_receipt(
-                        NativeVideoWindowSource::Presenter,
-                        hwnd.0 as usize as u64,
-                        wparam.0 as u64,
-                        lparam.0,
-                    ),
+                    receipt,
                     virtual_key: vk,
                     scan_code: 0,
                     extended: false,
@@ -2685,6 +2895,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             if let Some(state) = window_state_mut(hwnd) {
+                state
+                    .touch_ownership
+                    .cancel_detached_activation(if msg == WM_CANCELMODE {
+                        crate::key_input::NativeInputCancelReason::CancelMode
+                    } else {
+                        crate::key_input::NativeInputCancelReason::CaptureLost
+                    });
                 if let Some(sink) = state.event_sink.as_ref() {
                     sink.send(NativeVideoWindowEvent::CursorOwnership(
                         NativeCursorOwnershipEdge::CaptureLost,
@@ -2699,6 +2916,14 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     state.held_mouse_buttons = NativeHeldMouseButtons::default();
                 }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KILLFOCUS => {
+            if let Some(state) = window_state(hwnd) {
+                state.touch_ownership.cancel_detached_activation(
+                    crate::key_input::NativeInputCancelReason::FocusLost,
+                );
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -3040,7 +3265,20 @@ fn signed_high_word(value: isize) -> i32 {
 }
 
 #[cfg(test)]
+#[path = "native_browser_key_echo_tests.rs"]
+mod browser_key_echo_tests;
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn native_mouse_wheel_control_flag_comes_from_message_wparam() {
+        use super::*;
+        let delta = (360_usize) << 16;
+        assert!(mouse_ctrl(WPARAM(delta | 0x0008)));
+        assert!(!mouse_ctrl(WPARAM(delta)));
+        assert!(!mouse_ctrl(WPARAM(delta | 0x0004)));
+    }
+
     #[test]
     fn registered_editor_is_internal_but_an_external_foreground_is_not() {
         use super::{ForegroundUiGroup, classify_foreground_ui_group};

@@ -26,7 +26,7 @@ pub(crate) struct RestorePresence {
     pub(crate) conceals: BTreeSet<String>,
     pub(crate) local_adjustments: BTreeSet<String>,
     pub(crate) comics: BTreeSet<String>,
-    pub(crate) rotations: BTreeSet<String>,
+    pub(crate) rotations: BTreeMap<String, crate::rotation_db::Rotation>,
     pub(crate) crops: BTreeSet<String>,
     /// Destination page keys with any restored sidecar-backed edit. The UI uses this union to
     /// evict only thumbnails that may have materialized the pre-restore edit-preview state.
@@ -277,7 +277,7 @@ fn restore_candidates_with_maintenance(
         .collect::<Vec<_>>();
     let epub_store_count = crate::rename_key_migration::STORES
         .iter()
-        .filter(|store| store.unique && store.file != "content_identity.db")
+        .filter(|store| store.copies_with_content_identity && store.file != "content_identity.db")
         .count();
     let epub_total = epub_mappings
         .iter()
@@ -681,10 +681,16 @@ fn query_family_rows(
     mut visit: impl FnMut(&rusqlite::Row<'_>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let path = data_dir.join(file);
-    if !path.exists() || families.is_empty() {
+    if families.is_empty()
+        || !path
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", path.display()))?
+    {
         return Ok(0);
     }
-    let conn = rusqlite::Connection::open(&path).map_err(|error| error.to_string())?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
     let select = format!("SELECT {key_column}, {selected_columns} FROM {table}");
@@ -722,6 +728,78 @@ fn query_family_rows(
         }
     }
     Ok(1)
+}
+
+/// Worker-only, data-only snapshot of one container's exact key and virtual pages.
+/// Reuse the restore query's indexed exact/prefix boundary without loading edit payloads.
+pub(crate) fn load_container_restore_presence(
+    data_dir: &Path,
+    destination: &Path,
+) -> Result<RestorePresence, String> {
+    let families = [DestinationEditFamily {
+        base_path: destination.to_path_buf(),
+        base_key: crate::path_key::normalize_keep_drive(destination),
+    }];
+    let mut presence = RestorePresence::default();
+    for (file, table, key_column, keys) in [
+        (
+            "adjustment.db",
+            "page_params",
+            "page_path",
+            &mut presence.adjusted,
+        ),
+        ("mask.db", "masks", "path", &mut presence.masks),
+        (
+            "conceal.db",
+            "conceal_entries",
+            "page_path",
+            &mut presence.conceals,
+        ),
+        (
+            "local_adjust.db",
+            "local_adjust_pages",
+            "page_path",
+            &mut presence.local_adjustments,
+        ),
+        (
+            "comic.db",
+            "comic_entries",
+            "page_path",
+            &mut presence.comics,
+        ),
+        (
+            "export_crop.db",
+            "export_crop_pages",
+            "page_path",
+            &mut presence.crops,
+        ),
+    ] {
+        query_family_rows(data_dir, file, table, key_column, "1", &families, |row| {
+            let key: String = row.get(0).map_err(|error| error.to_string())?;
+            keys.insert(key.clone());
+            presence.page_edits.insert(key);
+            Ok(())
+        })?;
+    }
+    query_family_rows(
+        data_dir,
+        "rotation.db",
+        "rotations",
+        "path",
+        "angle",
+        &families,
+        |row| {
+            let key: String = row.get(0).map_err(|error| error.to_string())?;
+            let angle = crate::rotation_db::Rotation::from_degrees(
+                row.get(1).map_err(|error| error.to_string())?,
+            );
+            if !angle.is_none() {
+                presence.rotations.insert(key, angle);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(presence)
 }
 
 fn sidecar_mask_from_row(
@@ -865,7 +943,7 @@ fn load_restore_runtime_updates(
             Ok(())
         },
     )?;
-    let mut rotations = BTreeSet::new();
+    let mut rotations = BTreeMap::new();
     database_opens += query_family_rows(
         data_dir,
         "rotation.db",
@@ -875,7 +953,12 @@ fn load_restore_runtime_updates(
         &families,
         |row| {
             let key: String = row.get(0).map_err(|error| error.to_string())?;
-            rotations.insert(key);
+            let angle = crate::rotation_db::Rotation::from_degrees(
+                row.get(1).map_err(|error| error.to_string())?,
+            );
+            if !angle.is_none() {
+                rotations.insert(key, angle);
+            }
             Ok(())
         },
     )?;
@@ -1302,6 +1385,80 @@ mod tests {
     }
 
     #[test]
+    fn image_combine_content_restore_copies_recipe_and_invalidates_loaded_index() {
+        use crate::image_combine::store::{CombineIndex, load_recipe, save_recipe};
+        use crate::image_combine::{
+            CombineFormat, CombineItemSpec, CombineOptions, CombineRecipe, CombineSourceRef,
+        };
+        let data = tempfile::tempdir().unwrap();
+        let origin = data.path().join("original.png");
+        let target = data.path().join("copy.png");
+        std::fs::write(&origin, b"identical image bytes").unwrap();
+        std::fs::write(&target, b"identical image bytes").unwrap();
+        let original_key = crate::adjustment_db::normalize_path(&origin);
+        let target_key = crate::adjustment_db::normalize_path(&target);
+        let ledger = ContentIdentityDb::open_at(&data.path().join("content_identity.db")).unwrap();
+        for (path, role, edit_at) in [
+            (&origin, ObservationRole::RestorableContent, 10),
+            (&target, ObservationRole::DetectionCache, 0),
+        ] {
+            let metadata = std::fs::metadata(path).unwrap();
+            ledger
+                .upsert(
+                    &ContentIdentitySource::new(path, ContentKind::Image),
+                    &RecordedFileState {
+                        file_key: crate::adjustment_db::normalize_path(path),
+                        size: metadata.len(),
+                        hashed_mtime: metadata_mtime(&metadata).unwrap(),
+                    },
+                    "head",
+                    "same-full-hash",
+                    edit_at,
+                    role,
+                )
+                .unwrap();
+        }
+        drop(ledger);
+        let recipe = CombineRecipe {
+            v: 1,
+            options: CombineOptions::default(),
+            format: CombineFormat::Png,
+            items: vec![CombineItemSpec {
+                composition_identity: None,
+                annotation_space: None,
+                source: CombineSourceRef::File {
+                    path: data.path().join("private-source.png"),
+                },
+                label_override: Some("保存したラベル".into()),
+            }],
+        };
+        save_recipe(data.path(), &origin, &recipe).unwrap();
+        let mut index = CombineIndex::default();
+        index.set_keys_for_test(std::collections::HashSet::from([original_key]));
+        assert!(!index.contains_or_unloaded(&target_key));
+        let (candidate, source) =
+            candidate(origin, target.clone(), ContentKind::Image, "same-full-hash");
+        let report = restore_candidates_at(
+            data.path(),
+            &[SelectedRestore { candidate, source }],
+            &[],
+            false,
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.store_mutations.combine_index_stale());
+        assert_eq!(load_recipe(data.path(), &target).unwrap(), Some(recipe));
+        index.mark_stale();
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !index.contains_or_unloaded(&target_key) {
+            index.poll(data.path(), &ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(index.contains_or_unloaded(&target_key));
+    }
+
+    #[test]
     fn restore_union_covers_sources_targets_virtual_families_and_declines() {
         use crate::pdf_loader::EpubPinCoverage;
 
@@ -1582,7 +1739,9 @@ mod tests {
     fn create_all_unique_store_schemas(data_dir: &Path) {
         for descriptor in crate::rename_key_migration::STORES
             .iter()
-            .filter(|descriptor| descriptor.unique && descriptor.file != "content_identity.db")
+            .filter(|descriptor| {
+                descriptor.copies_with_content_identity && descriptor.file != "content_identity.db"
+            })
         {
             if descriptor.file == "book_composition.db" {
                 crate::book_composition::initialize_database_at(&data_dir.join(descriptor.file))
@@ -1652,6 +1811,7 @@ mod tests {
     /// Exercise the schema creation and additive migrations used by the application, rather
     /// than test-local CREATE TABLE statements. Every STORES file is opened at least once.
     fn create_production_store_schemas(data_dir: &Path) {
+        crate::folder_order::initialize_database_at(&data_dir.join("folder_order.db")).unwrap();
         // watched is the first settings.db entry in STORES. Exercise its real schema
         // initializer too; merely opening this file with rusqlite leaves an empty DB.
         if data_dir.join("settings.db").exists() {
@@ -1664,6 +1824,7 @@ mod tests {
         }
         drop(crate::rating_db::RatingDb::open_at(data_dir.join("rating.db")).unwrap());
         drop(crate::ai_caption_db::CaptionDb::open_at(data_dir.join("ai_caption.db")).unwrap());
+        drop(crate::transcript_db::TranscriptDb::open_at(data_dir.join("transcript.db")).unwrap());
         drop(ContentIdentityDb::open_at(&data_dir.join("content_identity.db")).unwrap());
         drop(crate::adjustment_db::AdjustmentDb::open_at(&data_dir.join("adjustment.db")).unwrap());
         drop(crate::mask_db::MaskDb::open_at(&data_dir.join("mask.db")).unwrap());
@@ -1673,6 +1834,7 @@ mod tests {
                 .unwrap(),
         );
         drop(crate::comic_db::ComicDb::open_at(&data_dir.join("comic.db")).unwrap());
+        crate::image_combine::store::initialize_database_at(&data_dir.join("combine.db")).unwrap();
         drop(crate::export_crop::CropDb::open_at(&data_dir.join("export_crop.db")).unwrap());
         drop(
             crate::edit_preview_cache::EditPreviewCacheDb::open_at(
@@ -2151,8 +2313,8 @@ mod tests {
         let hundred = measure_batch_database_opens(100);
 
         assert_eq!(
-            one, 37,
-            "28 store copy + 1 origin batch + 8 runtime reads, including captions, endpoint, page-alone and shift placement"
+            one, 39,
+            "30 store copy (including combine recipes) + 1 origin batch + 8 runtime reads, including captions, endpoint, page-alone and shift placement"
         );
         assert_eq!(hundred, one, "DB open 回数を候補数に比例させない");
     }
@@ -2280,7 +2442,9 @@ mod tests {
         let report = restore_candidates_at(data.path(), &selected, &[], false);
         assert!(!report.errors.is_empty());
         assert_eq!(report.committed_thumbnail_pins, 1);
-        assert_eq!(pins.lookup(&target_path), Some(source_pin));
+        let restored_pin = pins.lookup(&target_path).unwrap();
+        assert_eq!(restored_pin.source, source_pin);
+        assert_eq!(restored_pin.cover_crop, None);
         let repeated = restore_candidates_at(data.path(), &selected, &[], false);
         assert_eq!(repeated.committed_thumbnail_pins, 0);
     }
@@ -2481,7 +2645,7 @@ mod tests {
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(app.comic_docs.get(&target_key), Some(&Vec::new()));
         assert!(report.presence.comics.contains(&target_key));
-        assert!(report.presence.rotations.contains(&target_key));
+        assert!(report.presence.rotations.contains_key(&target_key));
 
         app.apply_content_restore_presence(report.presence);
         app.finish_content_identity_restore(report.errors);

@@ -1453,10 +1453,36 @@ pub enum KeyAction {
     GlobalOpenFolder,
     ToggleDetachedViewerMode,
     ToggleAlwaysOnTop,
+    ViewCvdSimToggle,
+    ViewCvdSimCycle,
+    ViewCvdSimProtan,
+    ViewCvdSimDeutan,
+    ViewCvdSimTritan,
+    ViewCvdSimAchromat,
     ClearVideoMediaMemory,
     ClearBookResumePositions,
     UndoLastAction,
     HelpShowContextShortcuts,
+    ScriptSlot1,
+    ScriptSlot2,
+    ScriptSlot3,
+    ScriptSlot4,
+    ScriptSlot5,
+    ScriptSlot6,
+    ScriptSlot7,
+    ScriptSlot8,
+    ScriptSlot9,
+    ScriptSlot10,
+    ScriptSlot11,
+    ScriptSlot12,
+    ScriptSlot13,
+    ScriptSlot14,
+    ScriptSlot15,
+    ScriptSlot16,
+    ScriptSlot17,
+    ScriptSlot18,
+    ScriptSlot19,
+    ScriptSlot20,
     GridFavoritePrev,
     GridFavoriteNext,
     GridManageFavorites,
@@ -1589,6 +1615,8 @@ pub enum KeyAction {
     GridOpenLocationPictures,
     GridOpenLocationDownloads,
     GridClearRecentFolders,
+    GridClearSearchInputHistory,
+    GridClearReadingHistory,
     GridClearQuickFolderSlots,
     GridTogglePinnedTag1,
     GridTogglePinnedTag2,
@@ -1628,6 +1656,9 @@ pub enum KeyAction {
     GridCopyFiles,
     GridCopyPath,
     GridCopyFileName,
+    GridSearchNameEverything,
+    GridSearchNameMetadata,
+    GridSearchNameLocal,
     GridCopyImage,
     GridCopyEditedImage,
     GridOrganizeFiles,
@@ -1654,6 +1685,7 @@ pub enum KeyAction {
     GridToggleMaximize,
     GridToggleFolderTreePane,
     GridToggleStackMode,
+    GridEnterFolderManualOrder,
     GridConvertEpubToPdf,
     GridTagApply,
     GridTagView,
@@ -1664,6 +1696,8 @@ pub enum KeyAction {
     GridAddToActiveBook,
     GridAddToCollectionTarget,
     GridExportSelection,
+    GridCombineSelection,
+    GridCombineReopen,
     GridColumnCount1,
     GridColumnCount2,
     GridColumnCount3,
@@ -1762,6 +1796,8 @@ pub enum KeyAction {
     FsSpreadShiftRight,
     FsSpreadShiftPrev,
     FsSpreadShiftNext,
+    FsSpreadStepPrev,
+    FsSpreadStepNext,
     FsTogglePageAfterCoverAlone,
     FsToggleLastPageAlone,
     FsSlideshow,
@@ -1776,6 +1812,7 @@ pub enum KeyAction {
     FsCopyPath,
     FsCopyFileName,
     FsCopyImage,
+    FsCopyExif,
     FsCompareToggle,
     FsCompareCycle,
     FsCompareWipe,
@@ -1787,6 +1824,10 @@ pub enum KeyAction {
     FsScrubZoomHold,
     FsPanorama,
     FsPanoramaProjection,
+    FsDepthParallax,
+    FsFisheyeIn,
+    FsFisheyeOut,
+    FsPlaneTiltReset,
     FsNavigatorToggle,
     FsPageTurnAnimationToggle,
     FsNavigatorHold,
@@ -1816,9 +1857,19 @@ pub enum KeyAction {
     FsFitModeCycle,
     FsZoomIn,
     FsZoomOut,
+    FsPageNScrollNext,
+    FsPageNScrollPrev,
+    FsPageScrollUp,
+    FsPageScrollDown,
+    FsPageScrollLeft,
+    FsPageScrollRight,
+    FsPageScrollOrTurnNext,
+    FsPageScrollOrTurnPrev,
     FsAiModelNext,
     FsAiModelPrev,
     FsAiModelReset,
+    FsMangaScopeCycle,
+    FsMangaScaleCycle,
     FsAiModelAuto,
     FsAiModelRealEsrganX4Plus,
     FsAiModelRealEsrganAnime6B,
@@ -2063,10 +2114,36 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GlobalOpenFolder,
     KeyAction::ToggleDetachedViewerMode,
     KeyAction::ToggleAlwaysOnTop,
+    KeyAction::ViewCvdSimToggle,
+    KeyAction::ViewCvdSimCycle,
+    KeyAction::ViewCvdSimProtan,
+    KeyAction::ViewCvdSimDeutan,
+    KeyAction::ViewCvdSimTritan,
+    KeyAction::ViewCvdSimAchromat,
     KeyAction::ClearVideoMediaMemory,
     KeyAction::ClearBookResumePositions,
     KeyAction::UndoLastAction,
     KeyAction::HelpShowContextShortcuts,
+    KeyAction::ScriptSlot1,
+    KeyAction::ScriptSlot2,
+    KeyAction::ScriptSlot3,
+    KeyAction::ScriptSlot4,
+    KeyAction::ScriptSlot5,
+    KeyAction::ScriptSlot6,
+    KeyAction::ScriptSlot7,
+    KeyAction::ScriptSlot8,
+    KeyAction::ScriptSlot9,
+    KeyAction::ScriptSlot10,
+    KeyAction::ScriptSlot11,
+    KeyAction::ScriptSlot12,
+    KeyAction::ScriptSlot13,
+    KeyAction::ScriptSlot14,
+    KeyAction::ScriptSlot15,
+    KeyAction::ScriptSlot16,
+    KeyAction::ScriptSlot17,
+    KeyAction::ScriptSlot18,
+    KeyAction::ScriptSlot19,
+    KeyAction::ScriptSlot20,
     KeyAction::GridFavoritePrev,
     KeyAction::GridFavoriteNext,
     KeyAction::GridManageFavorites,
@@ -2199,6 +2276,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridOpenLocationPictures,
     KeyAction::GridOpenLocationDownloads,
     KeyAction::GridClearRecentFolders,
+    KeyAction::GridClearSearchInputHistory,
+    KeyAction::GridClearReadingHistory,
     KeyAction::GridClearQuickFolderSlots,
     KeyAction::GridTogglePinnedTag1,
     KeyAction::GridTogglePinnedTag2,
@@ -2238,6 +2317,9 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridCopyFiles,
     KeyAction::GridCopyPath,
     KeyAction::GridCopyFileName,
+    KeyAction::GridSearchNameEverything,
+    KeyAction::GridSearchNameMetadata,
+    KeyAction::GridSearchNameLocal,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
     KeyAction::GridOrganizeFiles,
@@ -2264,6 +2346,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridToggleMaximize,
     KeyAction::GridToggleFolderTreePane,
     KeyAction::GridToggleStackMode,
+    KeyAction::GridEnterFolderManualOrder,
     KeyAction::GridConvertEpubToPdf,
     KeyAction::GridTagApply,
     KeyAction::GridTagView,
@@ -2274,6 +2357,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridAddToActiveBook,
     KeyAction::GridAddToCollectionTarget,
     KeyAction::GridExportSelection,
+    KeyAction::GridCombineSelection,
+    KeyAction::GridCombineReopen,
     KeyAction::GridColumnCount1,
     KeyAction::GridColumnCount2,
     KeyAction::GridColumnCount3,
@@ -2372,6 +2457,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsSpreadShiftRight,
     KeyAction::FsSpreadShiftPrev,
     KeyAction::FsSpreadShiftNext,
+    KeyAction::FsSpreadStepPrev,
+    KeyAction::FsSpreadStepNext,
     KeyAction::FsTogglePageAfterCoverAlone,
     KeyAction::FsToggleLastPageAlone,
     KeyAction::FsSlideshow,
@@ -2386,6 +2473,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsCopyPath,
     KeyAction::FsCopyFileName,
     KeyAction::FsCopyImage,
+    KeyAction::FsCopyExif,
     KeyAction::FsCompareToggle,
     KeyAction::FsCompareCycle,
     KeyAction::FsCompareWipe,
@@ -2397,6 +2485,10 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsScrubZoomHold,
     KeyAction::FsPanorama,
     KeyAction::FsPanoramaProjection,
+    KeyAction::FsDepthParallax,
+    KeyAction::FsFisheyeIn,
+    KeyAction::FsFisheyeOut,
+    KeyAction::FsPlaneTiltReset,
     KeyAction::FsNavigatorToggle,
     KeyAction::FsPageTurnAnimationToggle,
     KeyAction::FsNavigatorHold,
@@ -2426,9 +2518,19 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsFitModeCycle,
     KeyAction::FsZoomIn,
     KeyAction::FsZoomOut,
+    KeyAction::FsPageNScrollNext,
+    KeyAction::FsPageNScrollPrev,
+    KeyAction::FsPageScrollUp,
+    KeyAction::FsPageScrollDown,
+    KeyAction::FsPageScrollLeft,
+    KeyAction::FsPageScrollRight,
+    KeyAction::FsPageScrollOrTurnNext,
+    KeyAction::FsPageScrollOrTurnPrev,
     KeyAction::FsAiModelNext,
     KeyAction::FsAiModelPrev,
     KeyAction::FsAiModelReset,
+    KeyAction::FsMangaScopeCycle,
+    KeyAction::FsMangaScaleCycle,
     KeyAction::FsAiModelAuto,
     KeyAction::FsAiModelRealEsrganX4Plus,
     KeyAction::FsAiModelRealEsrganAnime6B,
@@ -2776,12 +2878,17 @@ pub enum MenuCommandId {
     CollectionsSetOrderCurrent,
     CollectionsRelinkCurrent,
     CollectionsReorderCurrent,
+    CollectionsRemoveMissingCurrent,
     CollectionsManage,
     TagsManagePinned,
     TagsTagView,
     ConvertToZip,
+    ToolsCombineImages,
+    ToolsCombineReopen,
     ToolsCreateAiCaptions,
     ToolsShowCaptionProgress,
+    ToolsCreateTranscripts,
+    ToolsShowTranscriptProgress,
     VideoRegisterUpscale,
     VideoDeleteUpscale,
     VideoShowUpscaleTasks,
@@ -2798,6 +2905,7 @@ pub enum MenuCommandId {
     SettingsRemoteConnection,
     SettingsAgentIntegration,
     HelpOpenManual,
+    HelpAskAi,
     HelpOpenLogs,
     HelpShowWhatsNew,
     HelpAbout,
@@ -2836,12 +2944,17 @@ impl MenuCommandId {
         Self::CollectionsSetOrderCurrent,
         Self::CollectionsRelinkCurrent,
         Self::CollectionsReorderCurrent,
+        Self::CollectionsRemoveMissingCurrent,
         Self::CollectionsManage,
         Self::TagsManagePinned,
         Self::TagsTagView,
         Self::ConvertToZip,
+        Self::ToolsCombineImages,
+        Self::ToolsCombineReopen,
         Self::ToolsCreateAiCaptions,
         Self::ToolsShowCaptionProgress,
+        Self::ToolsCreateTranscripts,
+        Self::ToolsShowTranscriptProgress,
         Self::VideoRegisterUpscale,
         Self::VideoDeleteUpscale,
         Self::VideoShowUpscaleTasks,
@@ -2858,6 +2971,7 @@ impl MenuCommandId {
         Self::SettingsRemoteConnection,
         Self::SettingsAgentIntegration,
         Self::HelpOpenManual,
+        Self::HelpAskAi,
         Self::HelpOpenLogs,
         Self::HelpShowWhatsNew,
         Self::HelpAbout,
@@ -2896,10 +3010,15 @@ impl MenuCommandId {
             MenuCommandId::CollectionsSetOrderCurrent => "CollectionsSetOrderCurrent",
             MenuCommandId::CollectionsRelinkCurrent => "CollectionsRelinkCurrent",
             MenuCommandId::CollectionsReorderCurrent => "CollectionsReorderCurrent",
+            MenuCommandId::CollectionsRemoveMissingCurrent => "CollectionsRemoveMissingCurrent",
             MenuCommandId::CollectionsManage => "CollectionsManage",
             MenuCommandId::ConvertToZip => "ConvertToZip",
+            MenuCommandId::ToolsCombineImages => "ToolsCombineImages",
+            MenuCommandId::ToolsCombineReopen => "ToolsCombineReopen",
             MenuCommandId::ToolsCreateAiCaptions => "ToolsCreateAiCaptions",
             MenuCommandId::ToolsShowCaptionProgress => "ToolsShowCaptionProgress",
+            MenuCommandId::ToolsCreateTranscripts => "ToolsCreateTranscripts",
+            MenuCommandId::ToolsShowTranscriptProgress => "ToolsShowTranscriptProgress",
             MenuCommandId::VideoRegisterUpscale => "VideoRegisterUpscale",
             MenuCommandId::VideoDeleteUpscale => "VideoDeleteUpscale",
             MenuCommandId::VideoShowUpscaleTasks => "VideoShowUpscaleTasks",
@@ -2916,6 +3035,7 @@ impl MenuCommandId {
             MenuCommandId::SettingsOperationCustomize => "SettingsOperationCustomize",
             MenuCommandId::SettingsPreferences => "SettingsPreferences",
             MenuCommandId::HelpOpenManual => "HelpOpenManual",
+            MenuCommandId::HelpAskAi => "HelpAskAi",
             MenuCommandId::SettingsRemoteConnection => "SettingsRemoteConnection",
             MenuCommandId::SettingsAgentIntegration => "SettingsAgentIntegration",
             MenuCommandId::HelpOpenLogs => "HelpOpenLogs",
@@ -3136,6 +3256,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         action: None,
     },
     MenuCommandSpec {
+        id: MenuCommandId::CollectionsRemoveMissingCurrent,
+        parent: TopMenuId::Collections,
+        label: "見つからない項目をすべて外す…",
+        action: None,
+    },
+    MenuCommandSpec {
         id: MenuCommandId::CollectionsManage,
         parent: TopMenuId::Collections,
         label: "コレクションの管理…",
@@ -3160,6 +3286,18 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         action: None,
     },
     MenuCommandSpec {
+        id: MenuCommandId::ToolsCombineImages,
+        parent: TopMenuId::Tools,
+        label: "画像を結合...",
+        action: Some(KeyAction::GridCombineSelection),
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsCombineReopen,
+        parent: TopMenuId::Tools,
+        label: "結合をやり直す...",
+        action: Some(KeyAction::GridCombineReopen),
+    },
+    MenuCommandSpec {
         id: MenuCommandId::ToolsCreateAiCaptions,
         parent: TopMenuId::Tools,
         label: "AI 説明文を作る",
@@ -3169,6 +3307,18 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         id: MenuCommandId::ToolsShowCaptionProgress,
         parent: TopMenuId::Tools,
         label: "AI 説明文の作成状況",
+        action: None,
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsCreateTranscripts,
+        parent: TopMenuId::Tools,
+        label: "文字起こしを作る",
+        action: None,
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::ToolsShowTranscriptProgress,
+        parent: TopMenuId::Tools,
+        label: "文字起こしの作成状況",
         action: None,
     },
     MenuCommandSpec {
@@ -3265,6 +3415,12 @@ const MENU_COMMAND_SPECS: &[MenuCommandSpec] = &[
         id: MenuCommandId::HelpOpenManual,
         parent: TopMenuId::Help,
         label: "ヘルプサイトを開く",
+        action: None,
+    },
+    MenuCommandSpec {
+        id: MenuCommandId::HelpAskAi,
+        parent: TopMenuId::Help,
+        label: "AI で調べる",
         action: None,
     },
     MenuCommandSpec {
@@ -4296,10 +4452,36 @@ impl KeyAction {
             GlobalOpenFolder => "GlobalOpenFolder",
             ToggleDetachedViewerMode => "ToggleDetachedViewerMode",
             ToggleAlwaysOnTop => "ToggleAlwaysOnTop",
+            ViewCvdSimToggle => "ViewCvdSimToggle",
+            ViewCvdSimCycle => "ViewCvdSimCycle",
+            ViewCvdSimProtan => "ViewCvdSimProtan",
+            ViewCvdSimDeutan => "ViewCvdSimDeutan",
+            ViewCvdSimTritan => "ViewCvdSimTritan",
+            ViewCvdSimAchromat => "ViewCvdSimAchromat",
             ClearVideoMediaMemory => "ClearVideoMediaMemory",
             ClearBookResumePositions => "ClearBookResumePositions",
             UndoLastAction => "UndoLastAction",
             HelpShowContextShortcuts => "HelpShowContextShortcuts",
+            ScriptSlot1 => "ScriptSlot1",
+            ScriptSlot2 => "ScriptSlot2",
+            ScriptSlot3 => "ScriptSlot3",
+            ScriptSlot4 => "ScriptSlot4",
+            ScriptSlot5 => "ScriptSlot5",
+            ScriptSlot6 => "ScriptSlot6",
+            ScriptSlot7 => "ScriptSlot7",
+            ScriptSlot8 => "ScriptSlot8",
+            ScriptSlot9 => "ScriptSlot9",
+            ScriptSlot10 => "ScriptSlot10",
+            ScriptSlot11 => "ScriptSlot11",
+            ScriptSlot12 => "ScriptSlot12",
+            ScriptSlot13 => "ScriptSlot13",
+            ScriptSlot14 => "ScriptSlot14",
+            ScriptSlot15 => "ScriptSlot15",
+            ScriptSlot16 => "ScriptSlot16",
+            ScriptSlot17 => "ScriptSlot17",
+            ScriptSlot18 => "ScriptSlot18",
+            ScriptSlot19 => "ScriptSlot19",
+            ScriptSlot20 => "ScriptSlot20",
             GridOpenCurrentDriveRoot => "GridOpenCurrentDriveRoot",
             GridFavoritePrev => "GridFavoritePrev",
             GridFavoriteNext => "GridFavoriteNext",
@@ -4464,6 +4646,8 @@ impl KeyAction {
             GridOpenLocationPictures => "GridOpenLocationPictures",
             GridOpenLocationDownloads => "GridOpenLocationDownloads",
             GridClearRecentFolders => "GridClearRecentFolders",
+            GridClearSearchInputHistory => "GridClearSearchInputHistory",
+            GridClearReadingHistory => "GridClearReadingHistory",
             GridClearQuickFolderSlots => "GridClearQuickFolderSlots",
             ExternalToolPicker => "ExternalToolPicker",
             ExternalToolForContainer => "ExternalToolForContainer",
@@ -4473,6 +4657,9 @@ impl KeyAction {
             GridCopyFiles => "GridCopyFiles",
             GridCopyPath => "GridCopyPath",
             GridCopyFileName => "GridCopyFileName",
+            GridSearchNameEverything => "GridSearchNameEverything",
+            GridSearchNameMetadata => "GridSearchNameMetadata",
+            GridSearchNameLocal => "GridSearchNameLocal",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
             GridOrganizeFiles => "GridOrganizeFiles",
@@ -4499,6 +4686,7 @@ impl KeyAction {
             GridToggleMaximize => "GridToggleMaximize",
             GridToggleFolderTreePane => "GridToggleFolderTreePane",
             GridToggleStackMode => "GridToggleStackMode",
+            GridEnterFolderManualOrder => "GridEnterFolderManualOrder",
             GridConvertEpubToPdf => "GridConvertEpubToPdf",
             GridTagApply => "GridTagApply",
             GridTagView => "GridTagView",
@@ -4509,6 +4697,8 @@ impl KeyAction {
             GridAddToActiveBook => "GridAddToActiveBook",
             GridAddToCollectionTarget => "GridAddToCollectionTarget",
             GridExportSelection => "GridExportSelection",
+            GridCombineSelection => "grid_combine_selection",
+            GridCombineReopen => "grid_combine_reopen",
             GridColumnCount1 => "GridColumnCount1",
             GridColumnCount2 => "GridColumnCount2",
             GridColumnCount3 => "GridColumnCount3",
@@ -4607,6 +4797,8 @@ impl KeyAction {
             FsSpreadShiftRight => "FsSpreadShiftRight",
             FsSpreadShiftPrev => "FsSpreadShiftPrev",
             FsSpreadShiftNext => "FsSpreadShiftNext",
+            FsSpreadStepPrev => "FsSpreadStepPrev",
+            FsSpreadStepNext => "FsSpreadStepNext",
             FsTogglePageAfterCoverAlone => "FsTogglePageAfterCoverAlone",
             FsToggleLastPageAlone => "FsToggleLastPageAlone",
             FsSlideshow => "FsSlideshow",
@@ -4621,6 +4813,7 @@ impl KeyAction {
             FsCopyPath => "FsCopyPath",
             FsCopyFileName => "FsCopyFileName",
             FsCopyImage => "FsCopyImage",
+            FsCopyExif => "FsCopyExif",
             FsCompareToggle => "FsCompareToggle",
             FsCompareCycle => "FsCompareCycle",
             FsCompareWipe => "FsCompareWipe",
@@ -4632,6 +4825,10 @@ impl KeyAction {
             FsScrubZoomHold => "FsScrubZoomHold",
             FsPanorama => "FsPanorama",
             FsPanoramaProjection => "FsPanoramaProjection",
+            FsDepthParallax => "FsDepthParallax",
+            FsFisheyeIn => "FsFisheyeIn",
+            FsFisheyeOut => "FsFisheyeOut",
+            FsPlaneTiltReset => "FsPlaneTiltReset",
             FsNavigatorToggle => "FsNavigatorToggle",
             FsPageTurnAnimationToggle => "FsPageTurnAnimationToggle",
             FsNavigatorHold => "FsNavigatorHold",
@@ -4661,9 +4858,19 @@ impl KeyAction {
             FsFitModeCycle => "FsFitModeCycle",
             FsZoomIn => "FsZoomIn",
             FsZoomOut => "FsZoomOut",
+            FsPageNScrollNext => "FsPageNScrollNext",
+            FsPageNScrollPrev => "FsPageNScrollPrev",
+            FsPageScrollUp => "FsPageScrollUp",
+            FsPageScrollDown => "FsPageScrollDown",
+            FsPageScrollLeft => "FsPageScrollLeft",
+            FsPageScrollRight => "FsPageScrollRight",
+            FsPageScrollOrTurnNext => "FsPageScrollOrTurnNext",
+            FsPageScrollOrTurnPrev => "FsPageScrollOrTurnPrev",
             FsAiModelNext => "FsAiModelNext",
             FsAiModelPrev => "FsAiModelPrev",
             FsAiModelReset => "FsAiModelReset",
+            FsMangaScopeCycle => "FsMangaScopeCycle",
+            FsMangaScaleCycle => "FsMangaScaleCycle",
             FsAiModelAuto => "FsAiModelAuto",
             FsAiModelRealEsrganX4Plus => "FsAiModelRealEsrganX4Plus",
             FsAiModelRealEsrganAnime6B => "FsAiModelRealEsrganAnime6B",
@@ -5063,10 +5270,36 @@ impl KeyAction {
             GlobalOpenFolder => "フォルダを開くダイアログを表示する",
             ToggleDetachedViewerMode => "画像・動画ビューアの別ウィンドウモードを切り替える",
             ToggleAlwaysOnTop => "常に最前面を切り替える",
+            ViewCvdSimToggle => "色覚シミュレーションを切り替える",
+            ViewCvdSimCycle => "色覚シミュレーションの型を順に切り替える",
+            ViewCvdSimProtan => "色覚シミュレーションの1 型を切り替える",
+            ViewCvdSimDeutan => "色覚シミュレーションの2 型を切り替える",
+            ViewCvdSimTritan => "色覚シミュレーションの3 型を切り替える",
+            ViewCvdSimAchromat => "色覚シミュレーションの1 色覚を切り替える",
             ClearVideoMediaMemory => "再生位置・視聴済み記録と音声トラックの選択をすべてクリア",
             ClearBookResumePositions => "本の読書位置をすべてクリア",
             UndoLastAction => "直前の操作を元に戻す",
             HelpShowContextShortcuts => "現在のコンテキストで使えるショートカット一覧を表示する",
+            ScriptSlot1 => "スクリプト操作 1",
+            ScriptSlot2 => "スクリプト操作 2",
+            ScriptSlot3 => "スクリプト操作 3",
+            ScriptSlot4 => "スクリプト操作 4",
+            ScriptSlot5 => "スクリプト操作 5",
+            ScriptSlot6 => "スクリプト操作 6",
+            ScriptSlot7 => "スクリプト操作 7",
+            ScriptSlot8 => "スクリプト操作 8",
+            ScriptSlot9 => "スクリプト操作 9",
+            ScriptSlot10 => "スクリプト操作 10",
+            ScriptSlot11 => "スクリプト操作 11",
+            ScriptSlot12 => "スクリプト操作 12",
+            ScriptSlot13 => "スクリプト操作 13",
+            ScriptSlot14 => "スクリプト操作 14",
+            ScriptSlot15 => "スクリプト操作 15",
+            ScriptSlot16 => "スクリプト操作 16",
+            ScriptSlot17 => "スクリプト操作 17",
+            ScriptSlot18 => "スクリプト操作 18",
+            ScriptSlot19 => "スクリプト操作 19",
+            ScriptSlot20 => "スクリプト操作 20",
             GridFavoritePrev => "前のお気に入りへ移動する",
             GridFavoriteNext => "次のお気に入りへ移動する",
             GridManageFavorites => "お気に入りの管理を開く",
@@ -5231,6 +5464,8 @@ impl KeyAction {
             GridOpenLocationPictures => "ピクチャを開く",
             GridOpenLocationDownloads => "ダウンロードを開く",
             GridClearRecentFolders => "最近開いたフォルダ履歴をクリアする",
+            GridClearSearchInputHistory => "検索欄の入力履歴をすべて消去",
+            GridClearReadingHistory => "閲覧履歴をすべてクリア",
             GridClearQuickFolderSlots => "A/B の記憶した場所と一覧位置をクリアする",
             ExternalToolPicker => "登録済みの外部ツールを選んで起動する",
             ExternalToolForContainer => "現在のフォルダー / 本を外部ツールで開く",
@@ -5240,6 +5475,9 @@ impl KeyAction {
             GridCopyFiles => "選択中またはチェック済みの実ファイル/実フォルダをコピーする",
             GridCopyPath => "パスをコピー",
             GridCopyFileName => "ファイル名をコピー",
+            GridSearchNameEverything => "名前で検索: Everything で探す",
+            GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
+            GridSearchNameLocal => "名前で検索: この場所で絞り込む",
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
             GridOrganizeFiles => "選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ",
@@ -5272,6 +5510,7 @@ impl KeyAction {
             GridToggleMaximize => "メインウィンドウを最大化/復元する",
             GridToggleFolderTreePane => "フォルダツリーペインの表示を切り替える",
             GridToggleStackMode => "スタック表示を切り替える",
+            GridEnterFolderManualOrder => "手動順に切り替え",
             GridConvertEpubToPdf => "選択中の EPUB を PDF ファイルに変換する",
             GridTagApply => "タグを付ける/外すダイアログを開く",
             GridTagView => "タグビューを開く",
@@ -5284,6 +5523,8 @@ impl KeyAction {
                 "選択中またはチェック済みの実項目を追加先のコレクションへ追加する"
             }
             GridExportSelection => "選択中またはチェック済みの画像をまとめて書き出す",
+            GridCombineSelection => "画像を結合...",
+            GridCombineReopen => "結合をやり直す...",
             GridColumnCount1 => "サムネイル列数を1列にする",
             GridColumnCount2 => "サムネイル列数を2列にする",
             GridColumnCount3 => "サムネイル列数を3列にする",
@@ -5382,6 +5623,8 @@ impl KeyAction {
             FsSpreadShiftRight => "見開き表示を右方向へ1ページずらす",
             FsSpreadShiftPrev => "見開き表示を前のページ方向へ1ページずらす",
             FsSpreadShiftNext => "見開き表示を次のページ方向へ1ページずらす",
+            FsSpreadStepPrev => "見開きのまま 1 ページ戻る",
+            FsSpreadStepNext => "見開きのまま 1 ページ進む",
             FsTogglePageAfterCoverAlone => "表紙の次のページを単独で表示",
             FsToggleLastPageAlone => "最終ページを単独で表示",
             FsSlideshow => "スライドショーの再生または停止を切り替える",
@@ -5396,6 +5639,7 @@ impl KeyAction {
             FsCopyPath => "パスをコピー",
             FsCopyFileName => "ファイル名をコピー",
             FsCopyImage => "画像をクリップボードにコピー",
+            FsCopyExif => "EXIF をテキストでコピー",
             FsCompareToggle => "現在の画像を比較スロットに固定または解除する",
             FsCompareCycle => "比較スロットのピン画像と現在画像を切り替えて表示する",
             FsCompareWipe => "ワイプ比較を切り替える",
@@ -5407,6 +5651,10 @@ impl KeyAction {
             FsZoomMode => "全画面ズームモード (押している間ズーム範囲を指定)",
             FsPanorama => "360度表示または通常動画の拡大表示を切り替える",
             FsPanoramaProjection => "360度パノラマの投影方式を切り替える",
+            FsDepthParallax => "3D 写真の表示を切り替える",
+            FsFisheyeIn => "魚眼で寄る",
+            FsFisheyeOut => "魚眼で離れる",
+            FsPlaneTiltReset => "写真の板の傾きを戻す",
             FsNavigatorToggle => "ナビゲータの表示を切り替える",
             FsPageTurnAnimationToggle => "ページめくりアニメーションを切り替える",
             FsNavigatorHold => "押している間だけナビゲータを表示する",
@@ -5436,9 +5684,19 @@ impl KeyAction {
             FsFitModeCycle => "ズーム/フィット方式を切り替える",
             FsZoomIn => "画像を拡大する",
             FsZoomOut => "画像を縮小する",
+            FsPageNScrollNext => "ページ内を指定の順 (N 字 / Z 字) で次へ読み進める",
+            FsPageNScrollPrev => "ページ内を指定の順 (N 字 / Z 字) で前へ戻る",
+            FsPageScrollUp => "ページ内を上へスクロールする",
+            FsPageScrollDown => "ページ内を下へスクロールする",
+            FsPageScrollLeft => "ページ内を左へスクロールする",
+            FsPageScrollRight => "ページ内を右へスクロールする",
+            FsPageScrollOrTurnNext => "順にスクロールし、端でもう一度押すと次のページへ送る",
+            FsPageScrollOrTurnPrev => "逆順にスクロールし、端でもう一度押すと前のページへ送る",
             FsAiModelNext => "AIモデルを次へ切り替える",
             FsAiModelPrev => "AIモデルを前へ切り替える",
             FsAiModelReset => "AIモデルを標準に戻す",
+            FsMangaScopeCycle => "白黒漫画モデルの適用範囲を切り替える",
+            FsMangaScaleCycle => "白黒漫画モデルの倍率を切り替える",
             FsAiModelAuto => "AIモデルを自動（画像タイプ判別）にする",
             FsAiModelRealEsrganX4Plus => "AIモデルを写真・CG（ノイズ除去強）にする",
             FsAiModelRealEsrganAnime6B => "AIモデルをイラスト・アニメにする",
@@ -5671,10 +5929,36 @@ impl KeyAction {
             | GlobalOpenFolder
             | ToggleDetachedViewerMode
             | ToggleAlwaysOnTop
+            | ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
-            | HelpShowContextShortcuts => KeyContext::Global,
+            | HelpShowContextShortcuts
+            | ScriptSlot1
+            | ScriptSlot2
+            | ScriptSlot3
+            | ScriptSlot4
+            | ScriptSlot5
+            | ScriptSlot6
+            | ScriptSlot7
+            | ScriptSlot8
+            | ScriptSlot9
+            | ScriptSlot10
+            | ScriptSlot11
+            | ScriptSlot12
+            | ScriptSlot13
+            | ScriptSlot14
+            | ScriptSlot15
+            | ScriptSlot16
+            | ScriptSlot17
+            | ScriptSlot18
+            | ScriptSlot19
+            | ScriptSlot20 => KeyContext::Global,
             GlobalEverythingSearch
             | GridFavoritePrev
             | GridFavoriteNext
@@ -5808,6 +6092,8 @@ impl KeyAction {
             | GridOpenLocationPictures
             | GridOpenLocationDownloads
             | GridClearRecentFolders
+            | GridClearSearchInputHistory
+            | GridClearReadingHistory
             | GridClearQuickFolderSlots
             | GridTogglePinnedTag1
             | GridTogglePinnedTag2
@@ -5847,6 +6133,9 @@ impl KeyAction {
             | GridCopyFiles
             | GridCopyPath
             | GridCopyFileName
+            | GridSearchNameEverything
+            | GridSearchNameMetadata
+            | GridSearchNameLocal
             | GridCopyImage
             | GridCopyEditedImage
             | GridOrganizeFiles
@@ -5873,6 +6162,7 @@ impl KeyAction {
             | GridToggleMaximize
             | GridToggleFolderTreePane
             | GridToggleStackMode
+            | GridEnterFolderManualOrder
             | GridConvertEpubToPdf
             | GridTagApply
             | GridTagView
@@ -5883,6 +6173,8 @@ impl KeyAction {
             | GridAddToActiveBook
             | GridAddToCollectionTarget
             | GridExportSelection
+            | GridCombineSelection
+            | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
             | GridColumnCount3
@@ -5966,6 +6258,8 @@ impl KeyAction {
             | FsSpreadShiftRight
             | FsSpreadShiftPrev
             | FsSpreadShiftNext
+            | FsSpreadStepPrev
+            | FsSpreadStepNext
             | FsTogglePageAfterCoverAlone
             | FsToggleLastPageAlone
             | FsPagePrev
@@ -5988,6 +6282,7 @@ impl KeyAction {
             | FsCopyPath
             | FsCopyFileName
             | FsCopyImage
+            | FsCopyExif
             | FsCompareToggle
             | FsCompareCycle
             | FsCompareWipe
@@ -5996,6 +6291,10 @@ impl KeyAction {
             | FsRotateCcw
             | FsImageAnalysis
             | FsZoomMode
+            | FsDepthParallax
+            | FsFisheyeIn
+            | FsFisheyeOut
+            | FsPlaneTiltReset
             | FsNavigatorToggle
             | FsPageTurnAnimationToggle
             | FsNavigatorHold
@@ -6025,9 +6324,19 @@ impl KeyAction {
             | FsFitModeCycle
             | FsZoomIn
             | FsZoomOut
+            | FsPageNScrollNext
+            | FsPageNScrollPrev
+            | FsPageScrollUp
+            | FsPageScrollDown
+            | FsPageScrollLeft
+            | FsPageScrollRight
+            | FsPageScrollOrTurnNext
+            | FsPageScrollOrTurnPrev
             | FsAiModelNext
             | FsAiModelPrev
             | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
             | FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B
@@ -6223,10 +6532,36 @@ impl KeyAction {
             | GlobalOpenFolder
             | ToggleDetachedViewerMode
             | ToggleAlwaysOnTop
+            | ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | UndoLastAction
             | HelpShowContextShortcuts
+            | ScriptSlot1
+            | ScriptSlot2
+            | ScriptSlot3
+            | ScriptSlot4
+            | ScriptSlot5
+            | ScriptSlot6
+            | ScriptSlot7
+            | ScriptSlot8
+            | ScriptSlot9
+            | ScriptSlot10
+            | ScriptSlot11
+            | ScriptSlot12
+            | ScriptSlot13
+            | ScriptSlot14
+            | ScriptSlot15
+            | ScriptSlot16
+            | ScriptSlot17
+            | ScriptSlot18
+            | ScriptSlot19
+            | ScriptSlot20
             | GlobalEverythingSearch
             | GridFavoritePrev
             | GridFavoriteNext
@@ -6360,6 +6695,8 @@ impl KeyAction {
             | GridOpenLocationPictures
             | GridOpenLocationDownloads
             | GridClearRecentFolders
+            | GridClearSearchInputHistory
+            | GridClearReadingHistory
             | GridClearQuickFolderSlots
             | GridTogglePinnedTag1
             | GridTogglePinnedTag2
@@ -6399,6 +6736,9 @@ impl KeyAction {
             | GridCopyFiles
             | GridCopyPath
             | GridCopyFileName
+            | GridSearchNameEverything
+            | GridSearchNameMetadata
+            | GridSearchNameLocal
             | GridCopyImage
             | GridCopyEditedImage
             | GridOrganizeFiles
@@ -6425,6 +6765,7 @@ impl KeyAction {
             | GridToggleMaximize
             | GridToggleFolderTreePane
             | GridToggleStackMode
+            | GridEnterFolderManualOrder
             | GridConvertEpubToPdf
             | GridTagApply
             | GridTagView
@@ -6435,6 +6776,8 @@ impl KeyAction {
             | GridAddToActiveBook
             | GridAddToCollectionTarget
             | GridExportSelection
+            | GridCombineSelection
+            | GridCombineReopen
             | GridColumnCount1
             | GridColumnCount2
             | GridColumnCount3
@@ -6533,6 +6876,8 @@ impl KeyAction {
             | FsSpreadShiftRight
             | FsSpreadShiftPrev
             | FsSpreadShiftNext
+            | FsSpreadStepPrev
+            | FsSpreadStepNext
             | FsTogglePageAfterCoverAlone
             | FsToggleLastPageAlone
             | FsSlideshow
@@ -6547,6 +6892,7 @@ impl KeyAction {
             | FsCopyPath
             | FsCopyFileName
             | FsCopyImage
+            | FsCopyExif
             | FsCompareToggle
             | FsCompareCycle
             | FsCompareWipe
@@ -6556,6 +6902,10 @@ impl KeyAction {
             | FsImageAnalysis
             | FsPanorama
             | FsPanoramaProjection
+            | FsDepthParallax
+            | FsFisheyeIn
+            | FsFisheyeOut
+            | FsPlaneTiltReset
             | FsNavigatorToggle
             | FsPageTurnAnimationToggle
             | FsPixelGrid
@@ -6582,9 +6932,19 @@ impl KeyAction {
             | FsFitModeCycle
             | FsZoomIn
             | FsZoomOut
+            | FsPageNScrollNext
+            | FsPageNScrollPrev
+            | FsPageScrollUp
+            | FsPageScrollDown
+            | FsPageScrollLeft
+            | FsPageScrollRight
+            | FsPageScrollOrTurnNext
+            | FsPageScrollOrTurnPrev
             | FsAiModelNext
             | FsAiModelPrev
             | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
             | FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B
@@ -6803,9 +7163,35 @@ impl KeyAction {
             GlobalEverythingSearch => ChordList::one(Chord::ctrl(R)),
             GlobalOpenFolder => ChordList::one(Chord::ctrl(O)),
             ToggleDetachedViewerMode => ChordList::one(Chord::key(F12)),
-            ToggleAlwaysOnTop | ClearVideoMediaMemory | ClearBookResumePositions => {
-                ChordList::EMPTY
-            }
+            ViewCvdSimToggle => ChordList::one(Chord::ctrl_alt(V)),
+            ToggleAlwaysOnTop
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
+            | ClearVideoMediaMemory
+            | ClearBookResumePositions
+            | ScriptSlot1
+            | ScriptSlot2
+            | ScriptSlot3
+            | ScriptSlot4
+            | ScriptSlot5
+            | ScriptSlot6
+            | ScriptSlot7
+            | ScriptSlot8
+            | ScriptSlot9
+            | ScriptSlot10
+            | ScriptSlot11
+            | ScriptSlot12
+            | ScriptSlot13
+            | ScriptSlot14
+            | ScriptSlot15
+            | ScriptSlot16
+            | ScriptSlot17
+            | ScriptSlot18
+            | ScriptSlot19
+            | ScriptSlot20 => ChordList::EMPTY,
             UndoLastAction => ChordList::one(Chord::ctrl(Z)),
             HelpShowContextShortcuts => ChordList::one(Chord::shift(Slash)),
             GridFavoritePrev
@@ -6940,6 +7326,8 @@ impl KeyAction {
             | GridOpenLocationPictures
             | GridOpenLocationDownloads
             | GridClearRecentFolders
+            | GridClearSearchInputHistory
+            | GridClearReadingHistory
             | GridClearQuickFolderSlots
             | GridTogglePinnedTag1
             | GridTogglePinnedTag2
@@ -6982,6 +7370,9 @@ impl KeyAction {
             GridCopyFiles => ChordList::one(Chord::ctrl(C)),
             GridCopyPath => ChordList::EMPTY,
             GridCopyFileName => ChordList::EMPTY,
+            GridSearchNameEverything => ChordList::EMPTY,
+            GridSearchNameMetadata => ChordList::EMPTY,
+            GridSearchNameLocal => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
             GridToggleCheck => ChordList::one(Chord::key(Space)),
@@ -7005,6 +7396,7 @@ impl KeyAction {
             GridToggleMaximize => ChordList::one(Chord::key(F11)),
             GridToggleFolderTreePane => ChordList::one(Chord::key(F)),
             GridToggleStackMode => ChordList::EMPTY,
+            GridEnterFolderManualOrder => ChordList::EMPTY,
             GridConvertEpubToPdf => ChordList::EMPTY,
             GridTagApply => ChordList::one(Chord::key(T)),
             GridTagView => ChordList::one(Chord::ctrl(T)),
@@ -7018,6 +7410,7 @@ impl KeyAction {
             // 一方へまとめると、利用者が保存済みの上書き (action 名がキー) の意味が
             // 黙って変わる。
             GridExportSelection => ChordList::one(Chord::ctrl(E)),
+            GridCombineSelection | GridCombineReopen => ChordList::EMPTY,
             GridColumnCount1 => alt_digit_pair(Num1, Numpad1),
             GridColumnCount2 => alt_digit_pair(Num2, Numpad2),
             GridColumnCount3 => alt_digit_pair(Num3, Numpad3),
@@ -7103,7 +7496,9 @@ impl KeyAction {
             FsContinuousScrollBack => ChordList::one(Chord::key(PageUp)),
             FsSpreadShiftLeft => ChordList::one(Chord::ctrl(Left)),
             FsSpreadShiftRight => ChordList::one(Chord::ctrl(Right)),
-            FsSpreadShiftPrev | FsSpreadShiftNext => ChordList::EMPTY,
+            FsSpreadShiftPrev | FsSpreadShiftNext | FsSpreadStepPrev | FsSpreadStepNext => {
+                ChordList::EMPTY
+            }
             FsTogglePageAfterCoverAlone | FsToggleLastPageAlone => ChordList::EMPTY,
             FsSlideshow => ChordList::one(Chord::key(S)),
             FsSeekStripToggle => ChordList::one(Chord::shift(S)),
@@ -7117,6 +7512,7 @@ impl KeyAction {
             FsCopyPath => ChordList::EMPTY,
             FsCopyFileName => ChordList::EMPTY,
             FsCopyImage => ChordList::EMPTY,
+            FsCopyExif => ChordList::EMPTY,
             FsCompareToggle => ChordList::one(Chord::key(X)),
             FsCompareCycle => ChordList::one(Chord::key(C)),
             FsCompareWipe => ChordList::one(Chord::shift(C)),
@@ -7131,6 +7527,8 @@ impl KeyAction {
             FsZoomMode => ChordList::one(Chord::key(Z)),
             FsPanorama => ChordList::one(Chord::key(V)),
             FsPanoramaProjection => ChordList::one(Chord::shift(V)),
+            FsDepthParallax => ChordList::one(Chord::key(D)),
+            FsFisheyeIn | FsFisheyeOut | FsPlaneTiltReset => ChordList::EMPTY,
             FsNavigatorToggle => ChordList::one(Chord::alt(N)),
             FsPageTurnAnimationToggle => ChordList::EMPTY,
             FsNavigatorHold => ChordList::one(Chord::modifier(ModKind::Alt)),
@@ -7159,9 +7557,18 @@ impl KeyAction {
             FsFitModeCycle => digit_pair(Num0, Numpad0),
             FsZoomIn => ChordList::two(Chord::key(Period), Chord::key(NumpadAdd)),
             FsZoomOut => ChordList::two(Chord::key(Comma), Chord::key(NumpadSubtract)),
+            FsPageNScrollNext => ChordList::one(Chord::key(K)),
+            FsPageNScrollPrev => ChordList::one(Chord::key(J)),
+            FsPageScrollUp
+            | FsPageScrollDown
+            | FsPageScrollLeft
+            | FsPageScrollRight
+            | FsPageScrollOrTurnNext
+            | FsPageScrollOrTurnPrev => ChordList::EMPTY,
             FsAiModelNext => ChordList::one(Chord::key(U)),
             FsAiModelPrev => ChordList::one(Chord::shift(U)),
             FsAiModelReset => ChordList::one(Chord::alt(U)),
+            FsMangaScopeCycle | FsMangaScaleCycle => ChordList::EMPTY,
             FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B
@@ -7409,6 +7816,14 @@ pub(crate) enum PageTurnPressKind {
     AutoRepeat,
 }
 
+/// The edge consumed by a single-dispatch action, without a later OS key-state read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActionPressInput {
+    /// Script actions have no physical key operation.
+    pub operation_id: Option<crate::key_input::KeyOperationId>,
+    pub kind: PageTurnPressKind,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageTurnKeyInput {
     pub operation_id: crate::key_input::KeyOperationId,
@@ -7503,6 +7918,83 @@ impl PageTurnConsumeResult {
     }
 }
 
+/// Compact operation names shared by the customization UI and agent views.
+pub(crate) fn compact_key_action_label(action: KeyAction) -> String {
+    let desc = action.description();
+    let label = match action {
+        KeyAction::GlobalLocalSearch => "現在地フィルタ",
+        KeyAction::GlobalFavSearch => "コンテナ検索",
+        KeyAction::GlobalMetadataSearch => "アイテム検索",
+        KeyAction::GlobalOpenFolder => "フォルダを開く",
+        KeyAction::ClearVideoMediaMemory => "再生位置・視聴済み・音声トラック選択を全件クリア",
+        KeyAction::ClearBookResumePositions => "本の読書位置を全件クリア",
+        KeyAction::ToggleDetachedViewerMode => "別ウィンドウ",
+        KeyAction::HelpShowContextShortcuts => "ショートカット一覧",
+        KeyAction::GridSelectAll => "表示中を全チェック",
+        _ => desc,
+    };
+    compact_operation_label(label)
+}
+
+const COMPACT_OPERATION_LABEL_SUFFIXES: &[&str] = &[
+    // 「順に」の副詞だけを残さない。一般の「…にする」は簡潔なラベルとして残す。
+    "を順に切り替える",
+    "を切り替える",
+    "に切り替える",
+    "を表示する",
+    "を開始または終了する",
+    "を開始または確定する",
+    "する",
+];
+
+pub(crate) fn compact_operation_label(label: &str) -> String {
+    compact_operation_label_with_suffixes(label, COMPACT_OPERATION_LABEL_SUFFIXES)
+}
+
+pub(crate) fn compact_operation_label_with_suffixes(label: &str, suffixes: &[&str]) -> String {
+    let mut compact = label
+        .replace("選択中またはチェック済みの", "")
+        .replace("選択中またはチェック済み画像の", "")
+        .replace("選択中またはチェック済み画像に", "")
+        .replace("現在の表示画像を", "")
+        .replace("現在の動画フレームを", "")
+        .replace("現在の動画を", "")
+        .replace("現在の再生位置を", "")
+        .replace("現在の画像または動画に", "")
+        .replace("現在の画像または動画の", "")
+        .replace("現在のフォルダまたはZIP/PDF本体に", "")
+        .replace("現在のフォルダまたはZIP/PDF本体の", "")
+        .replace("現在の画像の", "")
+        .replace("現在の画像を", "")
+        .replace("現在の項目を", "")
+        .replace("現在のページを", "")
+        .replace("現在ページの", "")
+        .replace("現在ページに", "")
+        .replace("選択中の画像を", "")
+        .replace("選択中の項目を", "")
+        .replace("選択中の", "")
+        .replace("表示中の", "");
+    for suffix in suffixes {
+        if compact.ends_with(suffix) {
+            let len = compact.len() - suffix.len();
+            compact.truncate(len);
+            break;
+        }
+    }
+    let compact = compact.trim();
+    const COMMAND_OVERVIEW_LABEL_MAX_CHARS: usize = 34;
+    if compact.chars().count() <= COMMAND_OVERVIEW_LABEL_MAX_CHARS {
+        compact.to_string()
+    } else {
+        let mut out: String = compact
+            .chars()
+            .take(COMMAND_OVERVIEW_LABEL_MAX_CHARS - 1)
+            .collect();
+        out.push('…');
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeymapSettings {
     #[serde(default)]
@@ -7573,6 +8065,12 @@ pub const FS_PAGE_OVERVIEW_ACTION_PRIORITY: &[KeyAction] = &[
     KeyAction::FsToggleWindowMode,
     KeyAction::ToggleDetachedViewerMode,
     KeyAction::ToggleAlwaysOnTop,
+    KeyAction::ViewCvdSimToggle,
+    KeyAction::ViewCvdSimCycle,
+    KeyAction::ViewCvdSimProtan,
+    KeyAction::ViewCvdSimDeutan,
+    KeyAction::ViewCvdSimTritan,
+    KeyAction::ViewCvdSimAchromat,
     KeyAction::FsCtrlNavPrev,
     KeyAction::FsCtrlNavNext,
     KeyAction::FsSiblingPrev,
@@ -7590,24 +8088,11 @@ pub fn page_overview_action_allowed(action: KeyAction) -> bool {
     FS_PAGE_OVERVIEW_ACTION_PRIORITY.contains(&action)
 }
 
-const ACTIVE_SCOPE_SETS: &[&[CommandScope]] = &[
-    GRID_ACTIVE_SCOPES,
-    FS_IMAGE_ACTIVE_SCOPES,
-    FS_VIDEO_ACTIVE_SCOPES,
-    FS_PAGE_OVERVIEW_ACTIVE_SCOPES,
-    &[KeyContext::Erase],
-    &[KeyContext::Conceal],
-    &[KeyContext::Crop],
-    &[KeyContext::SnsSplit],
-    &[KeyContext::Text],
-    &[KeyContext::LocalAdjust],
-];
-
 pub fn command_scopes_overlap(a: CommandScope, b: CommandScope) -> bool {
     a == b
-        || ACTIVE_SCOPE_SETS
+        || OPERATION_SCREENS
             .iter()
-            .any(|set| set.contains(&a) && set.contains(&b))
+            .any(|screen| screen.scopes.contains(&a) && screen.scopes.contains(&b))
 }
 
 fn native_video_shortcut_action(action: KeyAction) -> bool {
@@ -7619,9 +8104,52 @@ fn native_video_shortcut_action(action: KeyAction) -> bool {
             action,
             KeyAction::ToggleDetachedViewerMode
                 | KeyAction::ToggleAlwaysOnTop
+                | KeyAction::ViewCvdSimToggle
+                | KeyAction::ViewCvdSimCycle
+                | KeyAction::ViewCvdSimProtan
+                | KeyAction::ViewCvdSimDeutan
+                | KeyAction::ViewCvdSimTritan
+                | KeyAction::ViewCvdSimAchromat
                 | KeyAction::ClearVideoMediaMemory
                 | KeyAction::ClearBookResumePositions
+        ) || matches!(
+            action,
+            KeyAction::ScriptSlot1
+                | KeyAction::ScriptSlot2
+                | KeyAction::ScriptSlot3
+                | KeyAction::ScriptSlot4
+                | KeyAction::ScriptSlot5
+                | KeyAction::ScriptSlot6
+                | KeyAction::ScriptSlot7
+                | KeyAction::ScriptSlot8
+                | KeyAction::ScriptSlot9
+                | KeyAction::ScriptSlot10
+                | KeyAction::ScriptSlot11
+                | KeyAction::ScriptSlot12
+                | KeyAction::ScriptSlot13
+                | KeyAction::ScriptSlot14
+                | KeyAction::ScriptSlot15
+                | KeyAction::ScriptSlot16
+                | KeyAction::ScriptSlot17
+                | KeyAction::ScriptSlot18
+                | KeyAction::ScriptSlot19
+                | KeyAction::ScriptSlot20
         ))
+}
+
+#[test]
+fn operation_script_slots_are_native_shortcuts_without_expanding_other_globals() {
+    for action in KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| action.ini_name().starts_with("ScriptSlot"))
+    {
+        assert!(native_video_shortcut_action(action), "{action:?}");
+    }
+    assert!(!native_video_shortcut_action(KeyAction::GlobalLocalSearch));
+    assert!(!native_video_shortcut_action(
+        KeyAction::FsPageOverviewToggle
+    ));
 }
 
 fn is_overlay_edit_scope(scope: CommandScope) -> bool {
@@ -7640,7 +8168,7 @@ fn help_context_shortcuts_overlaps_scope(action: KeyAction, scope: CommandScope)
     action == KeyAction::HelpShowContextShortcuts && is_overlay_edit_scope(scope)
 }
 
-fn actions_can_overlap(first: KeyAction, second: KeyAction) -> bool {
+pub(crate) fn actions_can_overlap(first: KeyAction, second: KeyAction) -> bool {
     // Local overview actions coexist only with the finite executable set. The toggle
     // also exists in ordinary still-image viewing, but never in video or edit modes.
     if first.context() == KeyContext::FsPageOverview
@@ -7656,6 +8184,112 @@ fn actions_can_overlap(first: KeyAction, second: KeyAction) -> bool {
     command_scopes_overlap(first.context(), second.context())
         || help_context_shortcuts_overlaps_scope(first, second.context())
         || help_context_shortcuts_overlaps_scope(second, first.context())
+}
+
+/// One owner for screen identity, labels and simultaneously active scopes.
+/// This describes potential shortcuts, not runtime viewport admission.
+pub(crate) struct OperationScreen {
+    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) scopes: &'static [CommandScope],
+}
+
+pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
+    OperationScreen {
+        name: "grid",
+        label: "サムネイル一覧",
+        scopes: GRID_ACTIVE_SCOPES,
+    },
+    OperationScreen {
+        name: "image_fullscreen",
+        label: "画像フルスクリーン",
+        scopes: FS_IMAGE_ACTIVE_SCOPES,
+    },
+    OperationScreen {
+        name: "video_fullscreen",
+        label: "動画フルスクリーン",
+        scopes: FS_VIDEO_ACTIVE_SCOPES,
+    },
+    OperationScreen {
+        name: "page_overview",
+        label: "ページ一覧",
+        scopes: FS_PAGE_OVERVIEW_ACTIVE_SCOPES,
+    },
+    OperationScreen {
+        name: "erase",
+        label: "消しゴム",
+        scopes: &[KeyContext::Erase],
+    },
+    OperationScreen {
+        name: "conceal",
+        label: "隠蔽加工",
+        scopes: &[KeyContext::Conceal],
+    },
+    OperationScreen {
+        name: "crop",
+        label: "切り抜き",
+        scopes: &[KeyContext::Crop],
+    },
+    OperationScreen {
+        name: "sns_split",
+        label: "SNS 分割",
+        scopes: &[KeyContext::SnsSplit],
+    },
+    OperationScreen {
+        name: "text",
+        label: "テキスト",
+        scopes: &[KeyContext::Text],
+    },
+    OperationScreen {
+        name: "local_adjust",
+        label: "補正レイヤー",
+        scopes: &[KeyContext::LocalAdjust],
+    },
+];
+
+pub(crate) fn action_active_on_screen(action: KeyAction, screen: &str) -> bool {
+    let Some(screen) = OPERATION_SCREENS.iter().find(|entry| entry.name == screen) else {
+        return false;
+    };
+    let scopes = screen.scopes;
+    if scopes.contains(&KeyContext::FsPageOverview) {
+        return page_overview_action_allowed(action);
+    }
+    if action == KeyAction::FsPageOverviewToggle {
+        return screen.name == "image_fullscreen";
+    }
+    scopes.contains(&action.context())
+        || scopes
+            .iter()
+            .any(|scope| help_context_shortcuts_overlaps_scope(action, *scope))
+}
+
+pub(crate) fn reserved_labels_for_screen(chord: Chord, screen: Option<&str>) -> Vec<String> {
+    RESERVED_BINDINGS
+        .iter()
+        .filter(|binding| {
+            binding.chord == chord
+                && screen.is_none_or(|screen| {
+                    OPERATION_SCREENS
+                        .iter()
+                        .find(|entry| entry.name == screen)
+                        .is_some_and(|entry| {
+                            binding.scope == KeyContext::Global
+                                || entry.scopes.contains(&binding.scope)
+                        })
+                })
+        })
+        .map(|binding| binding.kind.label().to_owned())
+        .collect()
+}
+
+/// Lookup accepts modifier-only chords too; action-specific validation is done
+/// separately for writes and conflict previews.
+pub(crate) fn parse_operation_chord(text: &str) -> Result<Chord, String> {
+    if text.trim().is_empty() || text.trim().eq_ignore_ascii_case("none") {
+        return Err("key にキーを 1 つ指定してください".into());
+    }
+    parse_chord(text)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -7822,6 +8456,25 @@ fn reserved_binding_overlaps_scope(
 impl Keymap {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Agent views resolve action names once for raw-value lookup and reuse
+    /// those identities here. Keep the normal chord parser and last-valid-row
+    /// semantics, without formatting discarded conflict warning strings.
+    pub(crate) fn from_resolved_overrides<'a>(
+        bindings: impl IntoIterator<Item = (KeyAction, &'a [String])>,
+    ) -> Self {
+        let mut warnings = Vec::new();
+        let mut overrides = HashMap::new();
+        for (action, names) in bindings {
+            if let Some(chords) = parse_setting_chords(action, names, &mut warnings) {
+                overrides.insert(action, chords);
+            }
+        }
+        Self {
+            overrides,
+            warnings,
+        }
     }
 
     pub fn from_settings(settings: &KeymapSettings) -> Self {
@@ -8071,6 +8724,11 @@ impl Keymap {
         let mut consumed = false;
         for chord in chords.iter().copied() {
             if self.consume_chord_no_repeat(ctx, chord) {
+                #[cfg(test)]
+                crate::ime_focus::typing_probe::action(
+                    KeyAction::HelpShowContextShortcuts,
+                    "context_help",
+                );
                 consumed = true;
             }
         }
@@ -8240,6 +8898,15 @@ impl Keymap {
     }
 
     pub fn binding_conflicts(&self) -> Vec<BindingConflict> {
+        // Conflicts are warnings about customized bindings; defaults alone never warn.
+        // Check parsed overrides, so invalid/unknown raw settings also take this path.
+        if self.overrides.is_empty() {
+            return Vec::new();
+        }
+        self.binding_conflicts_for_effective_bindings()
+    }
+
+    fn binding_conflicts_for_effective_bindings(&self) -> Vec<BindingConflict> {
         let bindings = self.effective_bindings();
         let mut conflicts = Vec::new();
 
@@ -8457,6 +9124,8 @@ impl Keymap {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
             return 1;
         }
         if action.press_multiplicity() == PressMultiplicity::SinglePerFrame {
@@ -8496,6 +9165,8 @@ impl Keymap {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
             return PageTurnConsumeResult::ScriptAction {
                 action,
                 viewport: ctx.viewport_id(),
@@ -8606,10 +9277,51 @@ impl Keymap {
         );
     }
 
+    /// Consume a press or repeat and preserve its kind from the consumed input itself.
+    /// A frame containing both kinds dispatches once as an initial press.
+    pub(crate) fn consume_action_press(
+        &self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) -> Option<ActionPressInput> {
+        debug_assert_eq!(action.trigger(), KeyTrigger::Press);
+        debug_assert_eq!(
+            action.press_multiplicity(),
+            PressMultiplicity::SinglePerFrame
+        );
+        #[cfg(all(windows, feature = "test-script"))]
+        if crate::test_script::consume_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
+            return Some(ActionPressInput {
+                operation_id: None,
+                kind: PageTurnPressKind::InitialPress,
+            });
+        }
+        if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
+            return None;
+        }
+        for chord in self.effective_chords(action) {
+            if let Some(input) = self.consume_chord_press_input(ctx, chord) {
+                #[cfg(windows)]
+                crate::key_debug::record_consumed_action(
+                    action,
+                    action.context(),
+                    chord,
+                    "consume_action_press",
+                );
+                return Some(input);
+            }
+        }
+        None
+    }
+
     pub fn consume_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
         if let Some(chords) = self.overrides.get(&action) {
@@ -8670,6 +9382,8 @@ impl Keymap {
                 }
                 #[cfg(all(windows, feature = "test-script"))]
                 if crate::test_script::consume_pending_action(ctx, action) {
+                    #[cfg(test)]
+                    crate::ime_focus::typing_probe::action(action, "test-script");
                     return true;
                 }
                 self.effective_chords(action).into_iter().any(|chord| {
@@ -8712,14 +9426,19 @@ impl Keymap {
             return false;
         }
         self.effective_chords(action).into_iter().any(|chord| {
-            matches!(
+            let consumed = matches!(
                 chord,
                 Chord::Key {
                     alt: true,
                     ctrl: false,
                     ..
                 }
-            ) && self.consume_owned_chord(ctx, chord, true)
+            ) && self.consume_owned_chord(ctx, chord, true);
+            #[cfg(test)]
+            if consumed {
+                crate::ime_focus::typing_probe::action(action, "text_input_history");
+            }
+            consumed
         })
     }
 
@@ -8727,6 +9446,8 @@ impl Keymap {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
         if let Some(chords) = self.overrides.get(&action) {
@@ -8763,6 +9484,8 @@ impl Keymap {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::peek_pending_action(ctx, action) {
+            #[cfg(test)]
+            crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
         if let Some(chords) = self.overrides.get(&action) {
@@ -9087,6 +9810,14 @@ impl Keymap {
         shift: bool,
         alt: bool,
     ) -> bool {
+        #[cfg(test)]
+        if self
+            .effective_chords(action)
+            .into_iter()
+            .any(|chord| chord.matches_vk_parts(virtual_key, ctrl, shift, alt))
+        {
+            crate::ime_focus::typing_probe::action(action, "native_parts_match");
+        }
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         if let Some(chords) = self.overrides.get(&action) {
             return chords
@@ -9320,6 +10051,14 @@ impl Keymap {
                 .copied()
                 .filter(|action| action.context() == section && action.is_user_facing())
             {
+                if matches!(kind, IniTemplateKind::DefaultReference)
+                    && action == KeyAction::ScriptSlot1
+                {
+                    out.push_str("# スクリプト操作1〜20の表示名は固定。labelは環境設定と右クリックだけに表示。\n");
+                    out.push_str(
+                        "# 有効化: 環境設定 > 拡張と診断 > 操作のスクリプト（既定OFF）。\n",
+                    );
+                }
                 let description = action.description();
                 let defaults: Vec<String> = action
                     .default_chords()
@@ -9625,6 +10364,75 @@ impl Keymap {
                     && input.key_down(key)
             })
         }
+    }
+
+    fn consume_chord_press_input(
+        &self,
+        ctx: &egui::Context,
+        chord: Chord,
+    ) -> Option<ActionPressInput> {
+        let key_name = chord.key_name()?;
+        let viewport = ctx.viewport_id();
+        #[cfg(windows)]
+        if crate::key_input::is_frame_active(viewport) {
+            if crate::key_input::frame_had_key_down(viewport) {
+                let edges = crate::key_input::consume_key_press_edges_with_result(
+                    viewport,
+                    |edge| chord.matches_key_edge(edge),
+                    |edge| key_name.matches_win32(edge.virtual_key, edge.scan_code, edge.extended),
+                );
+                if edges.matched_count == 0 {
+                    return None;
+                }
+                Self::claim_egui_twin_key_events(ctx, &[chord]);
+                Self::cancel_claimed_tab_focus_traversal(ctx, chord);
+                return Some(ActionPressInput {
+                    operation_id: edges.operation_id,
+                    kind: if edges.had_initial_press {
+                        PageTurnPressKind::InitialPress
+                    } else {
+                        PageTurnPressKind::AutoRepeat
+                    },
+                });
+            }
+            if Self::frame_active_blocks_egui_fallback(chord) {
+                return None;
+            }
+        }
+        if !Self::egui_key_event_fallback_allowed(ctx) {
+            return None;
+        }
+        let egui_key = key_name.egui_twin_key_for_claim()?;
+        let kind = ctx.input_mut(|input| {
+            let mut matched = false;
+            let mut had_initial_press = false;
+            input.events.retain(|event| {
+                if matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if chord.matches_egui(*key, *modifiers))
+                {
+                    matched = true;
+                    had_initial_press |= !matches!(event, egui::Event::Key { repeat: true, .. });
+                    return false;
+                }
+                // A later release belongs to the same consumed physical stream.
+                !(matched
+                    && matches!(event, egui::Event::Key { key, pressed: false, .. }
+                    if *key == egui_key))
+            });
+            matched.then_some(if had_initial_press {
+                PageTurnPressKind::InitialPress
+            } else {
+                PageTurnPressKind::AutoRepeat
+            })
+        })?;
+        Self::cancel_claimed_tab_focus_traversal(ctx, chord);
+        let operation_id = crate::key_input::egui_operation_key_id(ctx, viewport, |edge| {
+            let crate::key_input::KeyOperationEdge::Egui { key, modifiers, .. } = edge else {
+                return false;
+            };
+            chord.matches_egui(key, modifiers)
+        });
+        Some(ActionPressInput { operation_id, kind })
     }
 
     fn consume_chord_inner(&self, ctx: &egui::Context, chord: Chord, allow_repeat: bool) -> bool {
@@ -11730,6 +12538,8 @@ mod tests {
             "OpenPreferences".to_string(),
             "OpenOperationCustomize".to_string(),
             "ClearRecentFolders".to_string(),
+            "ClearSearchInputHistory".to_string(),
+            "ClearReadingHistory".to_string(),
             "ClearQuickFolderSlots".to_string(),
             "GridToggleDetails".to_string(),
             "GridToggleCheck".to_string(),
@@ -11767,6 +12577,8 @@ mod tests {
             "ImageSpreadShiftRight".to_string(),
             "ImageSpreadShiftPrev".to_string(),
             "ImageSpreadShiftNext".to_string(),
+            "ImageSpreadStepPrev".to_string(),
+            "ImageSpreadStepNext".to_string(),
             "VideoCapture".to_string(),
             "VideoMute".to_string(),
             "VideoLoop".to_string(),
@@ -11793,6 +12605,15 @@ mod tests {
             "OpenLocationPictures".to_string(),
             "OpenLocationDownloads".to_string(),
         ]);
+        key_handled.extend([
+            "CollectionPrev".to_string(),
+            "CollectionNext".to_string(),
+            "BookPrev".to_string(),
+            "BookNext".to_string(),
+        ]);
+        add_numbered_names(&mut key_handled, "ScriptSlot", 1..=20);
+        add_numbered_names(&mut key_handled, "OpenCollection", 1..=20);
+        add_numbered_names(&mut key_handled, "OpenBook", 1..=20);
         add_numbered_names(&mut key_handled, "OpenFavorite", 1..=20);
         add_drive_names(&mut key_handled, "OpenDrive");
         add_numbered_names(&mut key_handled, "GridColumnCount", 1..=20);
@@ -11881,6 +12702,39 @@ mod tests {
     }
 
     #[test]
+    fn image_combine_is_unbound_grid_press_and_in_both_catalogs() {
+        for (action, ini_name, command_id) in [
+            (
+                KeyAction::GridCombineSelection,
+                "grid_combine_selection",
+                MenuCommandId::ToolsCombineImages,
+            ),
+            (
+                KeyAction::GridCombineReopen,
+                "grid_combine_reopen",
+                MenuCommandId::ToolsCombineReopen,
+            ),
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(action.ini_name(), ini_name);
+            assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::Grid);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.default_chords().iter().next().is_none());
+            let mut settings = KeymapSettings::default();
+            settings.set_override_chords(action, vec![Chord::ctrl_shift(KeyName::J)]);
+            let keymap = Keymap::from_settings(&settings);
+            assert_eq!(
+                keymap.effective_chords(action),
+                vec![Chord::ctrl_shift(KeyName::J)]
+            );
+            let command = menu_command_spec(command_id).unwrap();
+            assert_eq!(command.action, Some(action));
+            assert_eq!(command.parent, TopMenuId::Tools);
+        }
+    }
+
+    #[test]
     fn edited_image_copy_is_an_unbound_rebindable_fullscreen_press_action() {
         let action = KeyAction::FsCopyEditedImage;
         assert!(KeyAction::all().contains(&action));
@@ -11894,6 +12748,30 @@ mod tests {
         assert_eq!(
             Keymap::from_settings(&settings).effective_chords(action),
             vec![rebound]
+        );
+    }
+
+    #[test]
+    fn exif_copy_is_an_unbound_rebindable_fullscreen_press_action() {
+        let action = KeyAction::FsCopyExif;
+        assert!(KeyAction::all().contains(&action));
+        assert_eq!(action.context(), KeyContext::FsImage);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.ini_name(), "FsCopyExif");
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert!(action.default_chords().iter().next().is_none());
+        let rebound = Chord::ctrl(KeyName::C);
+        let mut settings = KeymapSettings::default();
+        settings.set_override_chords(action, vec![rebound]);
+        assert_eq!(
+            Keymap::from_settings(&settings).effective_chords(action),
+            vec![rebound]
+        );
+        settings.disable_action(action);
+        assert!(
+            Keymap::from_settings(&settings)
+                .effective_chords(action)
+                .is_empty()
         );
     }
 
@@ -11957,6 +12835,71 @@ mod tests {
     }
 
     #[test]
+    fn unassigned_grid_actions_roundtrip_ini_and_settings() {
+        let actions = [
+            KeyAction::GridSearchNameEverything,
+            KeyAction::GridSearchNameMetadata,
+            KeyAction::GridSearchNameLocal,
+            KeyAction::GridEnterFolderManualOrder,
+        ];
+        let keymap = Keymap::from_ini_str(
+            "[Grid]\nGridSearchNameEverything = F16\nGridSearchNameMetadata = F17\nGridSearchNameLocal = F18\nGridEnterFolderManualOrder = F19\n",
+        );
+        assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
+        let settings = KeymapSettings::from_keymap(&keymap);
+        let settings: KeymapSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        let restored = Keymap::from_settings(&settings);
+        for (action, key) in
+            actions
+                .into_iter()
+                .zip([KeyName::F16, KeyName::F17, KeyName::F18, KeyName::F19])
+        {
+            assert_eq!(
+                KeyAction::all()
+                    .iter()
+                    .filter(|&&candidate| candidate == action)
+                    .count(),
+                1
+            );
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::Grid);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.is_user_facing());
+            assert!(action.default_chords().is_empty());
+            assert!(Keymap::empty().effective_chords(action).is_empty());
+            assert_eq!(keymap.effective_chords(action), vec![Chord::key(key)]);
+            assert_eq!(restored.effective_chords(action), vec![Chord::key(key)]);
+            assert_eq!(
+                restored.resolve_first_action_for_chord(
+                    Chord::key(key),
+                    GRID_ACTIVE_SCOPES,
+                    &actions
+                ),
+                Some(action),
+            );
+            for scopes in [FS_IMAGE_ACTIVE_SCOPES, FS_VIDEO_ACTIVE_SCOPES] {
+                assert_eq!(
+                    restored.resolve_first_action_for_chord(Chord::key(key), scopes, &actions),
+                    None
+                );
+            }
+            assert!(Keymap::default_reference_ini().contains(&format!(
+                "# {} = none ; {}\n",
+                action.ini_name(),
+                action.description(),
+            )));
+        }
+        let disabled = Keymap::from_ini_str(
+            "[Grid]\nGridSearchNameEverything = none\nGridSearchNameMetadata = none\nGridSearchNameLocal = none\nGridEnterFolderManualOrder = none\n",
+        );
+        assert!(disabled.warnings().is_empty());
+        for action in actions {
+            assert!(disabled.effective_chords(action).is_empty());
+        }
+    }
+
+    #[test]
     fn video_seek_strip_actions_have_the_expected_keymap_contract() {
         assert_eq!(
             VIDEO_SEEK_STRIP_ACTIONS,
@@ -12016,6 +12959,178 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Chord::ctrl(KeyName::Right)]
         );
+    }
+
+    #[test]
+    fn plane_fisheye_actions_have_no_defaults_roundtrip_and_conflict_with_each_other() {
+        for action in [KeyAction::FsFisheyeIn, KeyAction::FsFisheyeOut] {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(action.context(), KeyContext::FsImage);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.default_chords().iter().next().is_none());
+            assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        }
+        let bound = Keymap::from_ini_str("[FsImage]\nFsFisheyeIn = F13\nFsFisheyeOut = F13\n");
+        assert!(
+            bound
+                .binding_conflicts()
+                .iter()
+                .any(|conflict| conflict.action == KeyAction::FsFisheyeIn
+                    && conflict.other_action == Some(KeyAction::FsFisheyeOut)
+                    || conflict.action == KeyAction::FsFisheyeOut
+                        && conflict.other_action == Some(KeyAction::FsFisheyeIn))
+        );
+        let wire = serde_json::to_string(&KeymapSettings::from_keymap(&bound)).unwrap();
+        let restored = Keymap::from_settings(&serde_json::from_str(&wire).unwrap());
+        for action in [KeyAction::FsFisheyeIn, KeyAction::FsFisheyeOut] {
+            assert_eq!(
+                bound.effective_chords(action),
+                restored.effective_chords(action)
+            );
+        }
+        let reference = include_str!("../docs/keymap.ini.default");
+        assert!(reference.contains("# FsFisheyeIn = none"));
+        assert!(reference.contains("# FsFisheyeOut = none"));
+    }
+
+    #[test]
+    fn plane_tilt_reset_is_an_unassigned_image_press_with_scoped_rebinding() {
+        let action = KeyAction::FsPlaneTiltReset;
+        assert!(ALL_ACTIONS.contains(&action));
+        assert!(action.is_user_facing());
+        assert_eq!(action.context(), KeyContext::FsImage);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(action.binding_policy(), BindingPolicy::FullChord);
+        assert_eq!(KeyAction::from_ini_name("FsPlaneTiltReset"), Some(action));
+        assert!(action.default_chords().iter().next().is_none());
+        assert!(command_catalog().any(|spec| spec.action == action));
+
+        let chord = Chord::key(KeyName::F13);
+        let bound = Keymap::from_ini_str("[FsImage]\nFsPlaneTiltReset = F13\n");
+        assert!(bound.warnings().is_empty());
+        assert_eq!(bound.effective_chords(action), vec![chord]);
+        assert_eq!(
+            bound.resolve_first_action_for_chord(chord, FS_IMAGE_ACTIVE_SCOPES, &[action]),
+            Some(action)
+        );
+        assert_eq!(
+            bound.resolve_first_action_for_chord(chord, FS_VIDEO_ACTIVE_SCOPES, &[action]),
+            None
+        );
+        let wire = serde_json::to_string(&KeymapSettings::from_keymap(&bound)).unwrap();
+        let restored = Keymap::from_settings(&serde_json::from_str(&wire).unwrap());
+        assert_eq!(restored.effective_chords(action), vec![chord]);
+        let disabled = Keymap::from_ini_str("[FsImage]\nFsPlaneTiltReset = none\n");
+        assert!(disabled.warnings().is_empty());
+        assert!(disabled.effective_chords(action).is_empty());
+
+        let conflict =
+            Keymap::from_ini_str("[FsImage]\nFsPlaneTiltReset = F13\nFsFisheyeIn = F13\n");
+        assert!(conflict.binding_conflicts().iter().any(|entry| {
+            (entry.action == action && entry.other_action == Some(KeyAction::FsFisheyeIn))
+                || (entry.action == KeyAction::FsFisheyeIn && entry.other_action == Some(action))
+        }));
+        let reference_line = "# FsPlaneTiltReset = none ; 写真の板の傾きを戻す";
+        assert!(
+            Keymap::default_reference_ini()
+                .lines()
+                .any(|line| line == reference_line)
+        );
+        assert!(
+            include_str!("../docs/keymap.ini.default")
+                .lines()
+                .any(|line| line == reference_line)
+        );
+    }
+
+    #[test]
+    fn plane_tilt_reset_is_exposed_and_rebindable_through_operations_api() {
+        use crate::operation_customize_agent::{get_operations, prepare_edits};
+        use crate::operation_customize_share::OperationCustomizeBundle;
+        use mimageviewer_agent_ipc::{OperationEdits, OperationRow, OperationsQuery, PageRow};
+
+        let request: OperationsQuery = serde_json::from_value(serde_json::json!({
+            "view": "keys", "actions": ["FsPlaneTiltReset"], "context": "FsImage",
+        }))
+        .unwrap();
+        let read_row = |bundle: &OperationCustomizeBundle| {
+            get_operations(bundle, &request)
+                .unwrap()
+                .items
+                .into_iter()
+                .find_map(|item| match item {
+                    PageRow::Value(OperationRow::Key(row)) if row.action == "FsPlaneTiltReset" => {
+                        Some(row)
+                    }
+                    _ => None,
+                })
+                .expect("registered reset must be available to the operations API")
+        };
+        let defaults = OperationCustomizeBundle::defaults();
+        let row = read_row(&defaults);
+        assert_eq!(row.context, "FsImage");
+        assert_eq!(row.trigger, "press");
+        assert!(row.keys.is_empty());
+        assert!(row.default.is_empty());
+        let edits: OperationEdits = serde_json::from_value(serde_json::json!({
+            "keys": { "FsPlaneTiltReset": ["F14"] },
+        }))
+        .unwrap();
+        let (changed, result) = prepare_edits(&defaults, &edits).unwrap();
+        assert!(
+            result
+                .changed
+                .iter()
+                .any(|row| row.name == "FsPlaneTiltReset")
+        );
+        assert_eq!(read_row(&changed).keys, vec!["F14".to_owned()]);
+        let clear: OperationEdits = serde_json::from_value(serde_json::json!({
+            "keys": { "FsPlaneTiltReset": [] },
+        }))
+        .unwrap();
+        let (cleared, _) = prepare_edits(&changed, &clear).unwrap();
+        assert!(read_row(&cleared).keys.is_empty());
+    }
+
+    #[test]
+    fn depth_parallax_has_image_only_d_contract_and_supports_rebinding() {
+        let action = KeyAction::FsDepthParallax;
+        let chord = Chord::key(KeyName::D);
+        assert!(ALL_ACTIONS.contains(&action));
+        assert_eq!(action.context(), KeyContext::FsImage);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
+        assert_eq!(
+            action.default_chords().iter().collect::<Vec<_>>(),
+            vec![chord]
+        );
+        // D was free in every scope active during ordinary image viewing.
+        for &other in ALL_ACTIONS {
+            if other != action && FS_IMAGE_ACTIVE_SCOPES.contains(&other.context()) {
+                assert!(
+                    !other.default_chords().iter().any(|bound| bound == chord),
+                    "{other:?}"
+                );
+            }
+        }
+        let keymap = Keymap::empty();
+        assert_eq!(
+            keymap.resolve_first_action_for_chord(chord, FS_IMAGE_ACTIVE_SCOPES, ALL_ACTIONS),
+            Some(action)
+        );
+        assert_eq!(
+            keymap.resolve_first_action_for_chord(chord, FS_VIDEO_ACTIVE_SCOPES, ALL_ACTIONS),
+            None
+        );
+        let rebound = Keymap::from_ini_str("[FsImage]\nFsDepthParallax = F13\n");
+        assert!(rebound.warnings().is_empty());
+        assert_eq!(
+            rebound.effective_chords(action),
+            vec![Chord::key(KeyName::F13)]
+        );
+        let disabled = Keymap::from_ini_str("[FsImage]\nFsDepthParallax = none\n");
+        assert!(disabled.effective_chords(action).is_empty());
+        assert!(Keymap::default_reference_ini().contains("# FsDepthParallax = D"));
     }
 
     #[test]
@@ -12388,6 +13503,51 @@ mod tests {
     }
 
     #[test]
+    fn collection_missing_removal_is_menu_only_and_appends_to_saved_layouts() {
+        let id = MenuCommandId::CollectionsRemoveMissingCurrent;
+        assert_eq!(
+            MenuCommandId::parse_stable_name("CollectionsRemoveMissingCurrent"),
+            Some(id)
+        );
+        let spec = menu_command_spec(id).unwrap();
+        assert_eq!(spec.parent, TopMenuId::Collections);
+        assert_eq!(spec.label, "見つからない項目をすべて外す…");
+        assert_eq!(spec.action, None);
+        let commands: Vec<_> = menu_commands_for_parent(TopMenuId::Collections)
+            .map(|spec| spec.id)
+            .collect();
+        let reorder = commands
+            .iter()
+            .position(|command| *command == MenuCommandId::CollectionsReorderCurrent)
+            .unwrap();
+        assert_eq!(commands[reorder + 1], id);
+        let old_commands: Vec<_> = commands
+            .iter()
+            .copied()
+            .filter(|command| *command != id)
+            .collect();
+        let saved = MenuLayoutSettings {
+            command_order: vec![MenuCommandOrderSettings {
+                parent: "Collections".into(),
+                commands: old_commands
+                    .iter()
+                    .map(|command| command.stable_name().to_owned())
+                    .collect(),
+            }],
+            ..Default::default()
+        };
+        let resolved = resolve_menu_layout(&saved);
+        let actual = &resolved
+            .menus
+            .iter()
+            .find(|menu| menu.id == TopMenuId::Collections)
+            .unwrap()
+            .commands;
+        assert_eq!(&actual[..actual.len() - 1], old_commands.as_slice());
+        assert_eq!(actual.last(), Some(&id));
+    }
+
+    #[test]
     fn default_menu_layout_settings_resolves_to_catalog_order() {
         let resolved = resolve_menu_layout(&MenuLayoutSettings::default());
         let default_settings = default_menu_layout_settings();
@@ -12422,8 +13582,12 @@ mod tests {
             commands,
             vec![
                 MenuCommandId::ConvertToZip,
+                MenuCommandId::ToolsCombineImages,
+                MenuCommandId::ToolsCombineReopen,
                 MenuCommandId::ToolsCreateAiCaptions,
                 MenuCommandId::ToolsShowCaptionProgress,
+                MenuCommandId::ToolsCreateTranscripts,
+                MenuCommandId::ToolsShowTranscriptProgress,
                 MenuCommandId::VideoRegisterUpscale,
                 MenuCommandId::VideoDeleteUpscale,
                 MenuCommandId::VideoShowUpscaleTasks,
@@ -12432,6 +13596,8 @@ mod tests {
         for id in [
             MenuCommandId::ToolsCreateAiCaptions,
             MenuCommandId::ToolsShowCaptionProgress,
+            MenuCommandId::ToolsCreateTranscripts,
+            MenuCommandId::ToolsShowTranscriptProgress,
         ] {
             assert_eq!(menu_command_spec(id).unwrap().action, None);
             assert_eq!(MenuCommandId::parse_stable_name(id.stable_name()), Some(id));
@@ -12678,6 +13844,7 @@ mod tests {
             vec![
                 MenuCommandId::HelpAbout,
                 MenuCommandId::HelpOpenManual,
+                MenuCommandId::HelpAskAi,
                 MenuCommandId::HelpShowWhatsNew,
             ]
         );
@@ -12865,6 +14032,53 @@ mod tests {
     }
 
     #[test]
+    fn ask_ai_menu_layout_stable_name_saved_order_hiding_and_label() {
+        let command = MenuCommandId::HelpAskAi;
+        assert_eq!(command.stable_name(), "HelpAskAi");
+        assert_eq!(MenuCommandId::parse_stable_name("HelpAskAi"), Some(command));
+        let spec = menu_command_spec(command).unwrap();
+        assert_eq!(spec.parent, TopMenuId::Help);
+        assert_eq!(spec.action, None);
+        assert_eq!(Keymap::empty().menu_command_label(command), "AI で調べる");
+        let commands = |settings: &MenuLayoutSettings| {
+            resolve_menu_layout(settings)
+                .menus
+                .into_iter()
+                .find(|menu| menu.id == TopMenuId::Help)
+                .unwrap()
+                .commands
+        };
+        let default = commands(&Default::default());
+        let manual = default
+            .iter()
+            .position(|id| *id == MenuCommandId::HelpOpenManual)
+            .unwrap();
+        assert_eq!(default[manual + 1], command);
+        let mut saved = MenuLayoutSettings {
+            command_order: vec![MenuCommandOrderSettings {
+                parent: "Help".into(),
+                commands: vec!["HelpAbout".into(), "HelpOpenManual".into()],
+            }],
+            ..Default::default()
+        };
+        assert!(
+            commands(&saved).contains(&command),
+            "old saved layouts append the new command"
+        );
+        saved.command_order[0]
+            .commands
+            .insert(0, "HelpAskAi".into());
+        assert_eq!(commands(&saved)[0], command);
+        saved.hidden_commands.push("HelpAskAi".into());
+        assert!(!commands(&saved).contains(&command));
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MenuLayoutSettings>(&json).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
     fn metadata_transfer_commands_are_available_in_v2_8_development_menus() {
         assert!(crate::metadata_transfer::UI_ENABLED);
         let file_commands = menu_commands_for_parent(TopMenuId::File)
@@ -13024,6 +14238,7 @@ mod tests {
             ),
             (MenuCommandId::SettingsPreferences, "環境設定…"),
             (MenuCommandId::HelpOpenManual, "ヘルプサイトを開く"),
+            (MenuCommandId::HelpAskAi, "AI で調べる"),
             (MenuCommandId::SettingsRemoteConnection, "リモート接続…"),
             (MenuCommandId::SettingsAgentIntegration, "AI 連携…"),
             (MenuCommandId::HelpOpenLogs, "ログフォルダを開く"),
@@ -13346,6 +14561,8 @@ mod tests {
     fn grid_history_clear_actions_are_default_unassigned() {
         for action in [
             KeyAction::GridClearRecentFolders,
+            KeyAction::GridClearSearchInputHistory,
+            KeyAction::GridClearReadingHistory,
             KeyAction::GridClearQuickFolderSlots,
         ] {
             assert!(KeyAction::all().contains(&action));
@@ -13354,6 +14571,13 @@ mod tests {
             assert_eq!(action.trigger(), KeyTrigger::Press);
             assert!(action.default_chords().is_empty());
             assert!(action.is_user_facing());
+            let keymap = Keymap::from_ini_str(&format!("[Grid]\n{} = F13\n", action.ini_name()));
+            assert!(keymap.warnings().is_empty(), "{:?}", keymap.warnings());
+            let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&keymap));
+            assert_eq!(
+                restored.effective_chords(action),
+                vec![Chord::key(KeyName::F13)]
+            );
         }
 
         let action = KeyAction::GridClearQuickFolderSlots;
@@ -13766,6 +14990,55 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn script_slot_actions_are_global_press_commands_with_empty_defaults_and_independent_overrides()
+    {
+        let defaults = Keymap::default();
+        let actions: Vec<_> = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|action| action.ini_name().starts_with("ScriptSlot"))
+            .collect();
+        assert_eq!(actions.len(), 20);
+        for (index, action) in actions.iter().copied().enumerate() {
+            let number = index + 1;
+            let name = format!("ScriptSlot{number}");
+            assert_eq!(action.ini_name(), name);
+            assert_eq!(action.description(), format!("スクリプト操作 {number}"));
+            assert_eq!(KeyAction::from_ini_name(&name), Some(action));
+            assert_eq!(KeyAction::parse_ini_name(&name), Some(action));
+            assert_eq!(action.context(), KeyContext::Global);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(action.is_user_facing());
+            assert!(action.default_chords().is_empty());
+            assert!(defaults.effective_chords(action).is_empty());
+
+            let configured = Keymap::from_ini_str(&format!("[Global]\n{name} = F13\n"));
+            assert!(configured.warnings().is_empty(), "{action:?}");
+            let mut saved = KeymapSettings::default();
+            saved.set_override_chords(action, vec![Chord::key(KeyName::F13)]);
+            let loaded: KeymapSettings =
+                serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+            let restored = Keymap::from_settings(&loaded);
+            assert!(restored.warnings().is_empty(), "{action:?}");
+            for &other in &actions {
+                let expected = if other == action {
+                    vec![Chord::key(KeyName::F13)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(configured.effective_chords(other), expected, "{other:?}");
+                assert_eq!(restored.effective_chords(other), expected, "{other:?}");
+            }
+            let disabled = Keymap::from_ini_str(&format!("[Global]\n{name} = none\n"));
+            assert!(disabled.warnings().is_empty());
+            assert!(disabled.effective_chords(action).is_empty());
+        }
+        for name in ["ScriptSlot0", "ScriptSlot21"] {
+            assert_eq!(KeyAction::from_ini_name(name), None);
+        }
     }
 
     #[test]
@@ -16238,6 +17511,24 @@ mod tests {
     }
 
     #[test]
+    fn binding_conflicts_default_scan_is_empty_without_fast_path() {
+        let keymap = Keymap::empty();
+        assert!(!keymap.effective_bindings().is_empty());
+        assert!(keymap.binding_conflicts_for_effective_bindings().is_empty());
+        assert!(keymap.binding_conflicts().is_empty());
+        let invalid = Keymap::from_settings(&KeymapSettings {
+            overrides: vec![KeyBindingOverride {
+                action: KeyAction::GridCopyFiles.ini_name().into(),
+                chords: vec!["not a chord".into()],
+            }],
+            ..Default::default()
+        });
+        assert!(invalid.overrides.is_empty());
+        assert!(!invalid.warnings().is_empty());
+        assert!(invalid.binding_conflicts().is_empty());
+    }
+
+    #[test]
     fn binding_conflicts_warn_for_same_scope_override() {
         let keymap = Keymap::from_ini_str(
             r#"
@@ -16819,6 +18110,246 @@ mod tests {
     }
 
     #[test]
+    fn page_scroll_actions_have_image_scope_single_press_and_expected_defaults() {
+        for (action, key) in [
+            (KeyAction::FsPageNScrollNext, Some(KeySlot::K)),
+            (KeyAction::FsPageNScrollPrev, Some(KeySlot::J)),
+            (KeyAction::FsPageScrollUp, None),
+            (KeyAction::FsPageScrollDown, None),
+            (KeyAction::FsPageScrollLeft, None),
+            (KeyAction::FsPageScrollRight, None),
+            (KeyAction::FsPageScrollOrTurnNext, None),
+            (KeyAction::FsPageScrollOrTurnPrev, None),
+        ] {
+            assert!(KeyAction::all().contains(&action));
+            assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+            assert_eq!(action.context(), KeyContext::FsImage);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert_eq!(
+                action.press_multiplicity(),
+                PressMultiplicity::SinglePerFrame
+            );
+            assert!(action.is_user_facing());
+            assert!(!page_overview_action_allowed(action));
+            assert_eq!(
+                action.default_chords().iter().collect::<Vec<_>>(),
+                key.map(Chord::key).into_iter().collect::<Vec<_>>()
+            );
+            for chord in action.default_chords().iter() {
+                for other in KeyAction::all()
+                    .iter()
+                    .copied()
+                    .filter(|other| *other != action && actions_can_overlap(action, *other))
+                {
+                    assert!(
+                        !other
+                            .default_chords()
+                            .iter()
+                            .any(|candidate| candidate == chord),
+                        "{action:?}: {chord:?} conflicts with {other:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_n_scroll_defaults_keep_video_markers_and_edit_buckets_disjoint() {
+        let keymap = Keymap::empty();
+        for (action, other, chord) in [
+            (
+                KeyAction::FsPageNScrollNext,
+                KeyAction::VideoMarkerNext,
+                Chord::key(KeySlot::K),
+            ),
+            (
+                KeyAction::FsPageNScrollPrev,
+                KeyAction::VideoMarkerPrev,
+                Chord::key(KeySlot::J),
+            ),
+            (
+                KeyAction::FsPageNScrollNext,
+                KeyAction::EraseToolBucket,
+                Chord::key(KeySlot::K),
+            ),
+            (
+                KeyAction::FsPageNScrollNext,
+                KeyAction::ConcealToolBucket,
+                Chord::key(KeySlot::K),
+            ),
+            (
+                KeyAction::FsPageNScrollNext,
+                KeyAction::LaToolBucket,
+                Chord::key(KeySlot::K),
+            ),
+        ] {
+            assert!(
+                action
+                    .default_chords()
+                    .iter()
+                    .any(|candidate| candidate == chord)
+            );
+            assert!(
+                other
+                    .default_chords()
+                    .iter()
+                    .any(|candidate| candidate == chord)
+            );
+            assert!(!actions_can_overlap(action, other));
+            assert!(!keymap.binding_conflicts().iter().any(|conflict| {
+                (conflict.action == action && conflict.other_action == Some(other))
+                    || (conflict.action == other && conflict.other_action == Some(action))
+            }));
+        }
+        let overridden = Keymap::from_ini_str("[FsImage]\nFsCapture = K\n");
+        assert!(overridden.binding_conflicts().iter().any(|conflict| {
+            (conflict.action == KeyAction::FsCapture
+                && conflict.other_action == Some(KeyAction::FsPageNScrollNext))
+                || (conflict.action == KeyAction::FsPageNScrollNext
+                    && conflict.other_action == Some(KeyAction::FsCapture))
+        }));
+    }
+
+    #[test]
+    fn page_n_scroll_old_press_overrides_conflict_roundtrip_and_can_disable_new_defaults() {
+        fn roundtrip(keymap: &Keymap) -> Keymap {
+            let json = serde_json::to_string(&KeymapSettings::from_keymap(keymap)).unwrap();
+            Keymap::from_settings(&serde_json::from_str(&json).unwrap())
+        }
+        let old_ini = "[FsImage]\nFsCapture = K\nFsRotateCw = J\n";
+        for keymap in [
+            Keymap::from_ini_str(old_ini),
+            roundtrip(&Keymap::from_ini_str(old_ini)),
+        ] {
+            for (action, old_action, chord) in [
+                (
+                    KeyAction::FsPageNScrollNext,
+                    KeyAction::FsCapture,
+                    Chord::key(KeySlot::K),
+                ),
+                (
+                    KeyAction::FsPageNScrollPrev,
+                    KeyAction::FsRotateCw,
+                    Chord::key(KeySlot::J),
+                ),
+            ] {
+                assert_eq!(keymap.override_chords(action), None);
+                assert_eq!(keymap.effective_chords(action), vec![chord]);
+                assert_eq!(keymap.effective_chords(old_action), vec![chord]);
+                assert!(keymap.binding_conflicts().iter().any(|conflict| {
+                    conflict.kind == BindingConflictKind::Hard
+                        && conflict.chord == chord
+                        && ((conflict.action == action
+                            && conflict.other_action == Some(old_action))
+                            || (conflict.action == old_action
+                                && conflict.other_action == Some(action)))
+                }));
+            }
+        }
+        let disabled_ini = format!("{old_ini}FsPageNScrollNext = none\nFsPageNScrollPrev = none\n");
+        for keymap in [
+            Keymap::from_ini_str(&disabled_ini),
+            roundtrip(&Keymap::from_ini_str(&disabled_ini)),
+        ] {
+            for (action, old_action, chord) in [
+                (
+                    KeyAction::FsPageNScrollNext,
+                    KeyAction::FsCapture,
+                    Chord::key(KeySlot::K),
+                ),
+                (
+                    KeyAction::FsPageNScrollPrev,
+                    KeyAction::FsRotateCw,
+                    Chord::key(KeySlot::J),
+                ),
+            ] {
+                assert!(keymap.effective_chords(action).is_empty());
+                assert_eq!(keymap.effective_chords(old_action), vec![chord]);
+                assert_eq!(
+                    keymap.resolve_first_action_for_chord(
+                        chord,
+                        FS_IMAGE_ACTIVE_SCOPES,
+                        &[action, old_action]
+                    ),
+                    Some(old_action)
+                );
+                assert!(
+                    !keymap
+                        .binding_conflicts()
+                        .iter()
+                        .any(|conflict| conflict.action == action
+                            || conflict.other_action == Some(action))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn page_n_scroll_old_scrub_hold_conflict_roundtrip_and_none_preserve_hold_binding() {
+        fn roundtrip(keymap: &Keymap) -> Keymap {
+            let json = serde_json::to_string(&KeymapSettings::from_keymap(keymap)).unwrap();
+            Keymap::from_settings(&serde_json::from_str(&json).unwrap())
+        }
+        let old_ini = "[FsImage]\nFsScrubZoomHold = K\n";
+        let chord = Chord::key(KeySlot::K);
+        for keymap in [
+            Keymap::from_ini_str(old_ini),
+            roundtrip(&Keymap::from_ini_str(old_ini)),
+        ] {
+            assert_eq!(keymap.override_chords(KeyAction::FsPageNScrollNext), None);
+            assert_eq!(
+                keymap.effective_chords(KeyAction::FsScrubZoomHold),
+                vec![chord]
+            );
+            assert_eq!(
+                keymap.effective_chords(KeyAction::FsPageNScrollNext),
+                vec![chord]
+            );
+            assert!(keymap.binding_conflicts().iter().any(|conflict| {
+                conflict.kind == BindingConflictKind::TriggerMismatch
+                    && conflict.chord == chord
+                    && ((conflict.action == KeyAction::FsPageNScrollNext
+                        && conflict.other_action == Some(KeyAction::FsScrubZoomHold))
+                        || (conflict.action == KeyAction::FsScrubZoomHold
+                            && conflict.other_action == Some(KeyAction::FsPageNScrollNext)))
+            }));
+            assert!(keymap.warnings().iter().any(|warning| {
+                warning.contains("FsScrubZoomHold")
+                    && warning.contains("FsPageNScrollNext")
+                    && warning.contains("TriggerMismatch")
+            }));
+        }
+        let disabled_ini = format!("{old_ini}FsPageNScrollNext = none\nFsPageNScrollPrev = none\n");
+        for keymap in [
+            Keymap::from_ini_str(&disabled_ini),
+            roundtrip(&Keymap::from_ini_str(&disabled_ini)),
+        ] {
+            assert!(
+                keymap
+                    .effective_chords(KeyAction::FsPageNScrollNext)
+                    .is_empty()
+            );
+            assert!(
+                keymap
+                    .effective_chords(KeyAction::FsPageNScrollPrev)
+                    .is_empty()
+            );
+            assert_eq!(
+                keymap.effective_chords(KeyAction::FsScrubZoomHold),
+                vec![chord]
+            );
+            assert_eq!(KeyAction::FsScrubZoomHold.trigger(), KeyTrigger::KeyHold);
+            assert!(
+                !keymap
+                    .binding_conflicts()
+                    .iter()
+                    .any(|conflict| conflict.action == KeyAction::FsPageNScrollNext
+                        || conflict.other_action == Some(KeyAction::FsPageNScrollNext))
+            );
+        }
+    }
+
+    #[test]
     fn key_zoom_defaults_display_and_context_are_complete_and_nonconflicting() {
         for (action, expected) in [
             (
@@ -17311,6 +18842,41 @@ mod tests {
         assert!(!Keymap::write_default_reference_ini(&path).unwrap());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cvd_sim_actions_registration_defaults_and_admission_are_complete() {
+        let actions = crate::app::App::CVD_SIM_ACTIONS;
+        let keymap = Keymap::empty();
+        for action in actions {
+            assert!(ALL_ACTIONS.contains(&action));
+            assert_eq!(action.context(), KeyContext::Global);
+            assert_eq!(action.trigger(), KeyTrigger::Press);
+            assert!(native_video_shortcut_action(action));
+            assert!(page_overview_action_allowed(action));
+            assert_eq!(
+                Keymap::from_ini_str(&format!("[Global]\n{} = F24\n", action.ini_name()))
+                    .effective_chords(action),
+                vec![Chord::key(KeyName::F24)]
+            );
+            assert!(
+                !keymap
+                    .binding_conflicts()
+                    .iter()
+                    .any(|conflict| conflict.action == action
+                        || conflict.other_action == Some(action))
+            );
+        }
+        assert_eq!(
+            KeyAction::ViewCvdSimToggle
+                .default_chords()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Chord::ctrl_alt(KeyName::V)]
+        );
+        for action in actions.into_iter().skip(1) {
+            assert!(action.default_chords().is_empty());
+        }
     }
 
     #[test]

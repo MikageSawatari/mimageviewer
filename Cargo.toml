@@ -16,6 +16,9 @@ members = [
     "crates/musicvideo-editor",
     "crates/remote-ipc",
     "crates/agent-ipc",
+    "crates/capture-file",
+    "crates/browser-view-ipc",
+    "crates/browser-host",
     "crates/mcp-server",
     "crates/remote-web",
     "crates/vst3-host-tester",
@@ -54,9 +57,9 @@ tantivy = { path = "vendor/tantivy" }
 # 旧バージョンの runtime dir に新しい実行ファイルを上書きしてしまう。susie-worker / vst3-host-tester
 # / png2mag は独立した内部ヘルパーなので workspace inherit せず個別管理。
 [workspace.package]
-version = "5.0.0"
+version = "5.9.0"
 edition = "2024"
-# egui / eframe 0.37 の MSRV。開発 toolchain は 1.99 固定。
+# egui / eframe 0.37 の MSRV。開発 toolchain は 1.100 固定。
 rust-version = "1.95"
 
 [package]
@@ -65,6 +68,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 autobins = false
+# §1.908: 統合テストを明示した1 crateにまとめ、リンクを1回にする。
+autotests = false
 
 [features]
 manual-e2e = []
@@ -85,6 +90,10 @@ pack-build-tools = []
 # DLL/モデルと一緒に zip 配布する。詳細: docs/portable-build-plan.md
 portable = []
 
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
 # 本体 exe のバイナリ名は `mimageviewer-core` (= 内部実体)。
 # 配布する `mimageviewer.exe` は別途 `crates/launcher/` のランチャーが生成する。
 # ランチャーは初回起動時に core、remote service と FFmpeg DLL を %APPDATA% に展開して core を spawn する
@@ -97,9 +106,16 @@ bench = false
 # Development-only helpers.  Keeping these behind one feature prevents normal
 # application builds and integration tests from compiling every helper binary.
 [[bin]]
+name = "native_detached_probe"
+path = "src/bin/native_detached_probe.rs"
+test = true
+bench = false
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "bench_ai"
 path = "src/bin/bench_ai.rs"
-test = false
+test = true # Explicit model-path parsing tests; enabled only with dev-tools.
 bench = false
 required-features = ["dev-tools"]
 
@@ -283,6 +299,13 @@ test = false
 bench = false
 required-features = ["dev-tools"]
 
+[[bin]]
+name = "transcript_extract_bench"
+path = "src/bin/transcript_extract_bench.rs"
+test = false
+bench = false
+required-features = ["dev-tools"]
+
 # Manual TensorRT-pack E2E smoke helper.  It is intentionally runnable via
 # `cargo run --features manual-e2e --bin test_trt_install`, while the feature
 # gate keeps `cargo test --all-targets` from trying to execute an
@@ -296,6 +319,7 @@ bench = false
 required-features = ["manual-e2e"]
 
 [target.'cfg(windows)'.dependencies]
+egui-winit = { version = "0.37.0", default-features = false }
 libraw-sys = { path = "crates/libraw-sys" }
 libavif-sys = { path = "crates/libavif-sys" }
 windows-sys = { version = "0.61.2", features = [
@@ -373,6 +397,9 @@ windows-numerics = "0.2"
 winreg = "0.52"
 
 [dependencies]
+mimageviewer-capture-file = { path = "crates/capture-file" }
+mimageviewer-browser-host = { path = "crates/browser-host" }
+mimageviewer-browser-view-ipc = { path = "crates/browser-view-ipc" }
 miv-startup = { path = "crates/startup-diagnostics" }
 eframe = { version = "0.37.0", features = ["wgpu", "glow"] }
 egui = "0.37.0"
@@ -410,10 +437,9 @@ music-core = { path = "crates/music-core" }
 # vendor/twemoji/svg/*.svg から include_bytes! で exe へ同梱する (Inc 4c、
 # docs/comic-integration-plan.md / docs/archive/comic/stamp-feature-design.md)。
 resvg = "0.45"
-kamadak-exif = "0.6"
 rexif = "0.7"
 rayon = "1.10"
-rusqlite = { version = "0.31", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.31", features = ["bundled", "hooks", "backup"] }
 sha2 = "0.10"
 url = "2"
 # CF_HTML uses a browser-grade HTML parser; inline background-image values use
@@ -443,8 +469,9 @@ pdfium-render = { version = "0.8", features = ["thread_safe"] }
 windows-dpapi = "0.2"
 base64 = "0.22"
 # API 24 matches bundled DirectML 1.24.4 and TensorRT pack GPU 1.24.2; rc.15 defaults to API 31.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "api-24", "directml", "cuda", "tensorrt", "load-dynamic"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "half", "tracing", "api-24", "directml", "cuda", "tensorrt", "load-dynamic"] }
 ndarray = "0.17"
+half = "2.7"
 # mXD (mxdownloader) が埋め込む X/Twitter メタデータは XMP RDF パケットとして
 # JPEG APP1 / PNG iTXt に入っている。quick-xml で xtw:* 名前空間だけ拾う。
 quick-xml = "0.41"
@@ -453,6 +480,7 @@ encoding_rs = "0.8"
 # URL をブラウザで開くため (「元ツイートを開く」等)。cmd /c start を書くより
 # 安全でクロスプラットフォーム。
 opener = "0.8"
+percent-encoding = "2"
 # Ctrl+E エクスポートの保存先フォルダ選択ダイアログ。
 rfd = "0.15"
 # 全文検索エンジン。Ctrl+G グローバルメタ検索の bigram インデックスに使用予定。
@@ -492,7 +520,7 @@ signalsmith-stretch = "0.1.3"
 # ファイル名スタックのユーザー定義分割ルール (docs/filename-stack-scripting-plan.md)。
 # 純 Rust なので crt-static と両立 (C ビルド不要)。操作上限つきサンドボックスで
 # ユーザー編集スクリプトを安全に実行する。
-rhai = "1"
+rhai = { version = "1", features = ["sync", "internals"] }
 # 上記スクリプトから使う正規表現ヘルパー (regex_capture 等) の裏付け。線形時間保証
 # (ReDoS 不可) なのでユーザー入力パターンでも安全。tantivy 等が間接依存しているが
 # スクリプトヘルパーで直接使うため明示依存にする。
@@ -500,6 +528,7 @@ regex = "1"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [dev-dependencies]
+rhai = { version = "1", features = ["metadata"] }
 libc = "0.2"
 winit = "0.30.13"
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression", "miv-test-hooks"] }
@@ -515,6 +544,8 @@ egui_kittest = { version = "0.37.0", features = ["snapshot", "wgpu"] }
 [build-dependencies]
 winresource = "0.1"
 naga = { version = "27", features = ["wgsl-in", "hlsl-out"] }
+# Static-image DX12 bytecode must use the same naga as wgpu-hal (video stays on 27).
+naga_wgpu = { package = "naga", version = "=30.0.1", features = ["wgsl-in", "hlsl-out"] }
 
 # 行番号付きバックトレース (panic / cdb のスタック) を保ちつつ、型情報を含む巨大な PDB と
 # rlib を避ける。test profile は dev を継承するので、ここだけに書く。dev と test で設定が

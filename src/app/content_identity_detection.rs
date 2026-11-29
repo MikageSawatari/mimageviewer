@@ -53,13 +53,19 @@ impl App {
         &mut self,
         effects: crate::rename_key_migration::StoreMutationEffects,
     ) {
+        if effects.combine_index_stale() {
+            self.image_combine.index.mark_stale();
+        }
         self.caption_display
             .invalidate_rotation_keys(effects.rotation_keys().iter().map(String::as_str));
-        if effects.ai_captions_changed() {
-            self.notify_caption_changed();
+        if effects.derived_text_changed() {
+            self.notify_derived_text_changed();
         }
         if effects.caption_display_stale() {
             self.caption_display.clear();
+        }
+        if effects.transcript_display_stale() {
+            self.transcript_display.clear();
         }
         if !effects.content_identity_index_stale() || !self.settings.edit_restore_prompt_enabled {
             return;

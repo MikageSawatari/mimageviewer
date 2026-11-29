@@ -2,6 +2,217 @@
 //! These tests keep the physical foreground stream separate from the painted canvas.
 use super::*;
 
+#[test]
+fn unfocused_rotation_menu_rejects_default_and_remapped_navigation_before_consumption() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    crate::key_input::arm_test_synthetic_input(806807, egui::ViewportId::ROOT);
+    for scroll in [false, true] {
+        let ctx = egui::Context::default();
+        let rect = viewport(640.0);
+        let mut app = sources(&ctx, [160, 320]);
+        if scroll {
+            app.settings.fullscreen_up_down_key_action =
+                crate::settings::FullscreenUpDownKeyAction::InPageScroll;
+        }
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsImage]\nFsPageNext = F24\nFsFixedJumpNext = F23\nFsFixedJumpPrev = F22\n",
+        );
+        settle(&mut app, &ctx, rect);
+        open_menu(&mut app, &ctx, rect, "fs_rotation_btn");
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        for (key, shift) in [
+            (egui::Key::ArrowDown, false),
+            (egui::Key::ArrowUp, false),
+            (egui::Key::ArrowLeft, false),
+            (egui::Key::ArrowRight, false),
+            (egui::Key::ArrowDown, true),
+            (egui::Key::ArrowUp, true),
+            (egui::Key::PageDown, false),
+            (egui::Key::F24, false),
+            (egui::Key::F23, false),
+            (egui::Key::F22, false),
+            (egui::Key::Home, false),
+            (egui::Key::End, false),
+        ] {
+            let pan = app.fs_pan;
+            // Call the actual consumer before egui's menu uses arrows. This
+            // distinguishes handler non-consumption from menu consumption.
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    focused: true,
+                    events: [true, false]
+                        .into_iter()
+                        .map(|pressed| egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers {
+                                shift,
+                                ..Default::default()
+                            },
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx();
+                    // This consumer-only pass does not draw the popup Area, so
+                    // re-present the mouse-opened menu for each independent key.
+                    egui::Popup::open_id(ctx, egui::Id::unique("fs_rotation_btn").with("popup"));
+                    assert!(fs_rotation_popup_open(ctx));
+                    let result = app.handle_fs_key_input(ctx, 1, false);
+                    assert!(result.page_nav.is_none());
+                    assert!(result.jump_to.is_none());
+                    assert_eq!(app.fs_pan, pan);
+                    assert!(ctx.input(|i| i.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { key: actual, pressed: true, .. } if *actual == key))));
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn rotation_menu_preserves_rotation_shortcuts_and_source_seek_keeps_early_return() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    #[cfg(windows)]
+    crate::key_input::arm_test_synthetic_input(806807, egui::ViewportId::ROOT);
+    let ctx = egui::Context::default();
+    let rect = viewport(640.0);
+    let mut app = sources(&ctx, [160, 320]);
+    settle(&mut app, &ctx, rect);
+    open_menu(&mut app, &ctx, rect, "fs_rotation_btn");
+    for (key, rotation) in [
+        (egui::Key::R, crate::rotation_db::Rotation::Cw90),
+        (egui::Key::L, crate::rotation_db::Rotation::None),
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                focused: true,
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Popup::open_id(ui.ctx(), egui::Id::unique("fs_rotation_btn").with("popup"));
+                assert!(fs_rotation_popup_open(ui.ctx()));
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                app.handle_fs_key_input(ui.ctx(), 1, false);
+                assert_eq!(app.rotation_cache.get(&1), Some(&rotation));
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(rect),
+            focused: true,
+            events: [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::R,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        },
+        |ui| {
+            egui::Popup::open_id(
+                ui.ctx(),
+                egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup"),
+            );
+            app.handle_fs_key_input(ui.ctx(), 1, false);
+            assert_eq!(
+                app.rotation_cache.get(&1),
+                Some(&crate::rotation_db::Rotation::None)
+            );
+            assert!(ui.ctx().input(|i| i.events.iter().any(|event| matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::R,
+                    pressed: true,
+                    ..
+                }
+            ))));
+        },
+    )
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn mouse_opened_unfocused_rotation_popup_keeps_page_scroll_keys_unconsumed() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let rect = viewport(640.0);
+    let mut app = sources(&ctx, [160, 320]);
+    app.settings.fullscreen_fit_mode = FullscreenFitMode::Width;
+    app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsPageScrollDown = F24\n");
+    settle(&mut app, &ctx, rect);
+    open_menu(&mut app, &ctx, rect, "fs_rotation_btn");
+    ctx.memory_mut(|memory| {
+        if let Some(focus) = memory.focused() {
+            memory.surrender_focus(focus);
+        }
+    });
+    assert!(app.fs_scroll_layout_matches(&ctx));
+    for key in [egui::Key::K, egui::Key::J, egui::Key::F24] {
+        assert!(ctx.memory(|memory| memory.focused().is_none()));
+        assert!(
+            !app.keyboard_owner_for_pass(&ctx)
+                .blocks_legacy_keymap_shortcuts()
+        );
+        let pan = app.fs_pan;
+        frame(
+            &mut app,
+            &ctx,
+            rect,
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        assert_eq!(app.fs_pan, pan);
+        assert!(fs_rotation_popup_open(&ctx));
+        assert!(ctx.input(|input| {
+            input.events.iter().any(|event|
+            matches!(event, egui::Event::Key { key: actual, pressed: true, .. } if *actual == key))
+        }));
+    }
+}
+
 fn viewport(width: f32) -> egui::Rect {
     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0))
 }
@@ -123,6 +334,325 @@ fn click(app: &mut App, ctx: &egui::Context, rect: egui::Rect, pos: egui::Pos2) 
     frame(app, ctx, rect, vec![egui::Event::PointerMoved(pos)]);
     frame(app, ctx, rect, vec![button(pos, true)]);
     frame(app, ctx, rect, vec![button(pos, false)]);
+}
+
+#[test]
+fn close_mode_actual_top_bar_lock_double_click_keeps_viewer_and_transform() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for locked in [false, true] {
+        for moved in [false, true] {
+            for batched in [false, true] {
+                let ctx = egui::Context::default();
+                let rect = viewport(1093.0);
+                let mut app = sources(&ctx, [320, 160]);
+                app.settings.fullscreen_primary_click =
+                    crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+                settle(&mut app, &ctx, rect);
+                let lock_id = egui::Id::unique("fs_top_bar_lock_btn");
+                let pos = ctx.read_response(lock_id).unwrap().rect.center();
+                app.settings.fullscreen_top_bar_locked = locked;
+                if moved {
+                    app.fs_zoom = 2.0;
+                    app.fs_pan = egui::vec2(30.0, 15.0);
+                }
+                frame(&mut app, &ctx, rect, vec![egui::Event::PointerMoved(pos)]);
+                let lock = ctx.read_response(lock_id).expect("production lock button");
+                let canvas = ctx.read_response(egui::Id::unique("fs_click")).unwrap();
+                assert_eq!(
+                    lock.layer_id, canvas.layer_id,
+                    "the real bar shares the canvas layer"
+                );
+                let zoom = app.fs_zoom;
+                if batched {
+                    frame(
+                        &mut app,
+                        &ctx,
+                        rect,
+                        [true, false, true, false]
+                            .into_iter()
+                            .map(|pressed| button(pos, pressed))
+                            .collect(),
+                    );
+                    // egui's widget Response aggregates these two releases.
+                    assert_eq!(app.settings.fullscreen_top_bar_locked, !locked);
+                } else {
+                    for expected in [!locked, locked] {
+                        frame(&mut app, &ctx, rect, vec![button(pos, true)]);
+                        frame(&mut app, &ctx, rect, vec![button(pos, false)]);
+                        assert_eq!(app.settings.fullscreen_top_bar_locked, expected);
+                        assert_eq!(app.fullscreen_idx, Some(1));
+                    }
+                }
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert_eq!(
+                    app.fs_zoom, zoom,
+                    "HUD double-click must not reset the image"
+                );
+                assert_eq!(app.fs_front_pointer.clicks.current_accepted, 0);
+                assert!(!app.fs_front_pointer.clicks.previous_close_candidate);
+            }
+        }
+    }
+}
+
+#[test]
+fn close_mode_actual_top_bar_batched_releases_keep_owner_after_pointer_move() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let rect = viewport(1093.0);
+    let mut app = sources(&ctx, [320, 160]);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    settle(&mut app, &ctx, rect);
+    let pos = ctx
+        .read_response(egui::Id::unique("fs_top_bar_lock_btn"))
+        .unwrap()
+        .rect
+        .center();
+    app.settings.fullscreen_top_bar_locked = false;
+    frame(&mut app, &ctx, rect, vec![egui::Event::PointerMoved(pos)]);
+    let mut events = [true, false, true, false]
+        .into_iter()
+        .map(|pressed| button(pos, pressed))
+        .collect::<Vec<_>>();
+    events.push(egui::Event::PointerMoved(egui::pos2(
+        pos.x,
+        TOP_BAR_HOVER_Y + 1.0,
+    )));
+    frame(&mut app, &ctx, rect, events);
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert_eq!(app.fs_front_pointer.clicks.current_accepted, 0);
+    assert!(!app.fs_front_pointer.clicks.previous_close_candidate);
+}
+
+#[test]
+fn close_mode_actual_top_bar_release_keeps_owner_after_bar_hides() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let rect = viewport(1093.0);
+    let mut app = sources(&ctx, [320, 160]);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    settle(&mut app, &ctx, rect);
+    let lock = ctx
+        .read_response(egui::Id::unique("fs_top_bar_lock_btn"))
+        .unwrap();
+    let bar_pos = egui::pos2(lock.rect.center().x, lock.rect.bottom() - 1.0);
+    let canvas_pos = egui::pos2(bar_pos.x, TOP_BAR_HOVER_Y + 1.0);
+    // The old canvas candidate must not combine with the button's release.
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![egui::Event::PointerMoved(canvas_pos)],
+    );
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![button(canvas_pos, true), button(canvas_pos, false)],
+    );
+    assert!(app.fs_front_pointer.clicks.previous_close_candidate);
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![egui::Event::PointerMoved(bar_pos), button(bar_pos, true)],
+    );
+    assert!(app.fs_front_pointer.owns_primary());
+    app.settings.fullscreen_top_bar_locked = false;
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![
+            egui::Event::PointerMoved(canvas_pos),
+            button(canvas_pos, false),
+        ],
+    );
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert!(!app.fs_front_pointer.owns_primary());
+    assert_eq!(app.fs_front_pointer.clicks.current_accepted, 0);
+    assert!(!app.fs_front_pointer.clicks.previous_close_candidate);
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![button(canvas_pos, true), button(canvas_pos, false)],
+    );
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert_eq!(app.fs_front_pointer.clicks.current_accepted, 1);
+}
+
+#[test]
+fn close_mode_actual_top_bar_touch_still_operates_lock_button() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let rect = viewport(1093.0);
+    let mut app = sources(&ctx, [320, 160]);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    settle(&mut app, &ctx, rect);
+    let pos = ctx
+        .read_response(egui::Id::unique("fs_top_bar_lock_btn"))
+        .unwrap()
+        .rect
+        .center();
+    let touch = |phase| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(471),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![
+            touch(egui::TouchPhase::Start),
+            egui::Event::PointerMoved(pos),
+            button(pos, true),
+        ],
+    );
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![
+            touch(egui::TouchPhase::End),
+            button(pos, false),
+            egui::Event::PointerGone,
+        ],
+    );
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert!(!app.settings.fullscreen_top_bar_locked);
+    assert_eq!(app.fs_front_pointer.clicks.current_accepted, 0);
+}
+
+fn close_mode_overview_sources(ctx: &egui::Context) -> crate::app::AppTestEnvForTest {
+    let mut app = sources(ctx, [320, 160]);
+    app.settings.fullscreen_primary_click =
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose;
+    app.settings.video_in_window_mode = true;
+    app.viewer_presentation = ViewerPresentation::MainWindow;
+    app.native_video_in_window_active = true;
+    app.page_identity_index = Arc::new(
+        crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+            &app.items,
+            None,
+            app.settings.file_type_visibility.clone(),
+        ),
+    );
+    app
+}
+
+fn overview_back_position(app: &App, rect: egui::Rect) -> egui::Pos2 {
+    let view = app
+        .page_overview_view()
+        .expect("the real overview must be open");
+    let geometry =
+        crate::ui_page_overview::page_overview_geometry(rect, &view, app.page_overview_direction());
+    let pos = geometry.back_button.center();
+    assert!(fullscreen_top_bar_rect(rect).contains(pos));
+    pos
+}
+
+#[test]
+fn close_mode_actual_overview_back_button_returns_to_page() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for locked in [false, true] {
+        let ctx = egui::Context::default();
+        let rect = viewport(1093.0);
+        let mut app = close_mode_overview_sources(&ctx);
+        app.settings.fullscreen_top_bar_locked = locked;
+        settle(&mut app, &ctx, rect);
+        // Enter through the normal key handler and paint the actual overview.
+        frame(
+            &mut app,
+            &ctx,
+            rect,
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::O,
+                    physical_key: Some(egui::Key::O),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        assert!(app.page_overview.session().is_some());
+        assert!(!app.fullscreen_top_bar_chrome_allowed(1));
+        settle(&mut app, &ctx, rect);
+        let pos = overview_back_position(&app, rect);
+        frame(&mut app, &ctx, rect, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut app, &ctx, rect, vec![button(pos, true)]);
+        assert!(
+            !app.fs_front_pointer.owns_primary(),
+            "overview header owns its new press"
+        );
+        assert!(app.page_overview.session().is_some());
+        frame(&mut app, &ctx, rect, vec![button(pos, false)]);
+        assert!(
+            app.page_overview.session().is_none(),
+            "the actual back button must return to the page"
+        );
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert!(!app.fs_front_pointer.is_active());
+        assert!(app.fullscreen_top_bar_chrome_allowed(1));
+    }
+}
+
+#[test]
+fn close_mode_actual_overview_retires_existing_bar_press_before_fresh_back_click() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let rect = viewport(1093.0);
+    let mut app = close_mode_overview_sources(&ctx);
+    settle(&mut app, &ctx, rect);
+    let bar_pos = ctx
+        .read_response(egui::Id::unique("fs_top_bar_lock_btn"))
+        .unwrap()
+        .rect
+        .center();
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![egui::Event::PointerMoved(bar_pos), button(bar_pos, true)],
+    );
+    assert!(app.fs_front_pointer.owns_primary());
+    // A surface change must stop only new admissions, not discard a held edge.
+    let direction = app.page_overview_direction();
+    assert!(app.open_page_overview(rect, direction));
+    frame(&mut app, &ctx, rect, vec![]);
+    assert!(app.fs_front_pointer.owns_primary());
+    let pos = overview_back_position(&app, rect);
+    frame(
+        &mut app,
+        &ctx,
+        rect,
+        vec![egui::Event::PointerMoved(pos), button(pos, false)],
+    );
+    assert!(
+        app.page_overview.session().is_some(),
+        "the old bar release must not activate overview controls"
+    );
+    assert!(
+        !app.fs_front_pointer.is_active(),
+        "the existing owner must still observe its terminal release"
+    );
+    click(&mut app, &ctx, rect, pos);
+    assert!(app.page_overview.session().is_none());
+    assert_eq!(app.fullscreen_idx, Some(1));
 }
 
 fn open_menu(app: &mut App, ctx: &egui::Context, rect: egui::Rect, button_id: &str) {
@@ -565,9 +1095,7 @@ fn view_state(app: &App) -> (Option<usize>, f32, egui::Vec2, f32, Option<(f32, f
         app.fs_zoom,
         app.fs_pan,
         app.fs_free_rotation,
-        app.panorama_state
-            .as_ref()
-            .map(|p| (p.yaw, p.pitch, p.fov_y)),
+        app.panorama_state().map(|p| (p.yaw, p.pitch, p.fov_y)),
     )
 }
 
@@ -593,11 +1121,16 @@ fn front_popup_all_six_menus_close_on_outside_press_and_own_the_entire_drag() {
             let mut app = sources(&ctx, [320, 160]);
             app.fs_zoom = 2.0;
             if matches!(menu, Menu::Projection) {
-                app.panorama_state = Some(crate::panorama::PanoramaState::new(
-                    0.3,
-                    0.1,
-                    crate::panorama::PanoProjection::Perspective,
-                ));
+                app.set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                        crate::panorama::PanoramaState::new(
+                            0.3,
+                            0.1,
+                            crate::panorama::PanoProjection::Perspective,
+                        ),
+                    ),
+                    "panorama_on",
+                );
             }
             settle(&mut app, &ctx, rect);
             if matches!(menu, Menu::Projection) {
@@ -680,11 +1213,16 @@ fn front_popup_launch_button_closes_once_without_reopening_on_release() {
         let rect = viewport(1093.0);
         let mut app = sources(&ctx, [320, 160]);
         if matches!(menu, Menu::Projection) {
-            app.panorama_state = Some(crate::panorama::PanoramaState::new(
-                0.0,
-                0.0,
-                crate::panorama::PanoProjection::Perspective,
-            ));
+            app.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                    crate::panorama::PanoramaState::new(
+                        0.0,
+                        0.0,
+                        crate::panorama::PanoProjection::Perspective,
+                    ),
+                ),
+                "panorama_on",
+            );
         }
         settle(&mut app, &ctx, rect);
         menu.open(&mut app, &ctx, rect);
@@ -1687,11 +2225,16 @@ fn navigator_sources(
     app.settings.fullscreen_navigator_size = 520.0;
     app.fs_zoom = 2.0;
     if panorama {
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.3,
-            0.1,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.3,
+                    0.1,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
     }
     settle(&mut app, ctx, rect);
     if panorama {

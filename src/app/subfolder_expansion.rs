@@ -5,6 +5,7 @@
 //! 集約する。ZIP/PDF/変換アーカイブの内部展開や watcher 追従は扱わない。
 
 use super::*;
+use crate::app::listing_sort::without_lazy_metric_request;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -471,7 +472,7 @@ pub(crate) struct PreparedSubfolderMetadata {
     pub(crate) video_pin_blobs: HashMap<PathBuf, Vec<u8>>,
     /// サブ展開は synthetic path のため、通常フォルダの同期 lookup を使わず prepare
     /// worker でコンテナ項目だけを一括照会する。スマートフォルダは aggregate 側に持つ。
-    pub(crate) folder_pin_map: Option<HashMap<String, crate::folder_thumb_pins::FolderPinSource>>,
+    pub(crate) folder_pin_map: Option<HashMap<String, crate::folder_thumb_pins::FolderPin>>,
     /// Additional exact-key metadata for aggregate views whose items come from unrelated real
     /// folders.  A normal folder can hydrate by one path prefix; a smart folder cannot, so its
     /// prepare worker supplies the finished sparse maps instead of making the UI thread query
@@ -496,8 +497,8 @@ pub(crate) struct PreparedAggregateMetadata {
     pub(crate) mask_pages: HashSet<usize>,
     pub(crate) conceal_pages: HashSet<usize>,
     pub(crate) comic_pages: HashSet<usize>,
-    pub(crate) folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
-    pub(crate) converted_archive_cache_paths: HashMap<String, ConvertedArchiveSourceState>,
+    pub(crate) folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    pub(crate) converted_archive_cache_paths: super::ConvertedArchiveSources,
     pub(crate) catalog: Option<PreparedAggregateCatalog>,
 }
 
@@ -1100,6 +1101,7 @@ fn sorted_entry_indices_for_request(
     mut progress: Option<&mut dyn FnMut(usize)>,
     chunk_size: usize,
 ) -> Option<Vec<usize>> {
+    let request = without_lazy_metric_request(request);
     let total = entries.len();
     if total == 0 {
         report_subfolder_sort_progress(&mut progress, 0);
@@ -1305,10 +1307,11 @@ fn cancelled(cancel: &AtomicBool) -> bool {
 fn prepare_subfolder_expansion(
     mut snapshot: SubfolderExpansionSnapshot,
     show_toast: bool,
-    options: SubfolderExpansionPrepareOptions,
+    mut options: SubfolderExpansionPrepareOptions,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<SubfolderExpansionPrepareEvent>,
 ) -> Result<Option<PreparedSubfolderExpansion>, String> {
+    options.request = without_lazy_metric_request(options.request);
     let reused_metadata = options.reused_metadata.as_ref();
     let total = snapshot.entries.len();
     let rating_order = matches!(
@@ -1635,12 +1638,15 @@ fn spawn_subfolder_expansion_prepare(
 }
 
 impl App {
+    pub(crate) fn grid_folders_checkable(&self) -> bool {
+        !self.items_are_drive_list
+    }
+
     pub(crate) fn grid_item_can_be_checked(&self, idx: usize) -> bool {
         let Some(item) = self.items.get(idx) else {
             return false;
         };
-        item.is_checkable()
-            || (self.subfolder_expansion_available() && matches!(item, GridItem::Folder(_)))
+        crate::grid_item::grid_item_checkable(item, self.grid_folders_checkable())
     }
 
     pub(crate) fn selected_subfolder_expansion_roots(&self) -> Vec<PathBuf> {
@@ -1789,15 +1795,11 @@ impl App {
                 .clone()
                 .or_else(|| self.subfolder_expansion_root.clone());
             self.cancel_subfolder_expansion_pending();
-            self.clear_subfolder_expansion_view_state();
             if should_return_to_root {
                 if let Some(target) = return_target {
-                    self.load_folder(target);
+                    // Keep the installed expansion owner until the physical listing adopts.
+                    self.load_folder_after_temporary_view_exit(target);
                 }
-            } else if let Some(current) = self.current_folder.clone() {
-                self.address = self
-                    .book_address_label_for_path(&current)
-                    .unwrap_or_else(|| current.to_string_lossy().to_string());
             }
             self.show_feedback_toast("サブ展開をキャンセルしました".into());
             return;
@@ -1911,6 +1913,32 @@ impl App {
         }
     }
 
+    /// Return owners predate C5 and keep their entry-frame Focus. Cloned tokens
+    /// live only across dispatch, keeping identity comparison free of address reuse.
+    pub(super) fn subfolder_close_return_focus_owners(&self) -> Vec<Arc<AtomicBool>> {
+        let scan = self
+            .subfolder_expansion_pending
+            .as_ref()
+            .map(|pending| (&pending.navigation, &pending.cancel));
+        let prepare = self
+            .subfolder_expansion_install_pending
+            .as_ref()
+            .map(|pending| (&pending.navigation, &pending.cancel));
+        scan.into_iter()
+            .chain(prepare)
+            .filter_map(|(navigation, cancel)| {
+                navigation
+                    .as_ref()
+                    .filter(|owner| {
+                        owner.purpose == SubfolderInstallPurpose::Return
+                            && !cancel.load(Ordering::Acquire)
+                            && self.main_list_navigation_is_current(&owner.navigation)
+                    })
+                    .map(|_| Arc::clone(cancel))
+            })
+            .collect()
+    }
+
     pub(crate) fn cancel_subfolder_expansion_pending(&mut self) {
         if let Some(pending) = self.subfolder_expansion_pending.take() {
             pending.cancel();
@@ -1975,9 +2003,10 @@ impl App {
             .subfolder_expansion_saved_folder
             .clone()
             .or_else(|| self.subfolder_expansion_root.clone());
-        self.clear_subfolder_expansion_view_state();
+        self.cancel_subfolder_expansion_pending();
         if let Some(target) = target {
-            self.load_folder(target);
+            // The successful install retires the expansion owner with its items.
+            self.load_folder_after_temporary_view_exit(target);
         }
     }
 
@@ -2268,7 +2297,9 @@ impl App {
         {
             crate::rating_sort::ListingOrderRequest::Standard(crate::settings::SortOrder::Numeric)
         } else {
-            crate::rating_sort::ListingOrderRequest::from_settings(&listing_settings)
+            without_lazy_metric_request(crate::rating_sort::ListingOrderRequest::from_settings(
+                &listing_settings,
+            ))
         };
         let options = SubfolderExpansionPrepareOptions {
             request,
@@ -2639,7 +2670,8 @@ impl App {
             else {
                 return;
             };
-            self.adopt_main_list_navigation(adoption, |app| {
+            let boundary_plan = self.physical_main_list_boundary_plan(&token);
+            self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
                 app.folder_nav_subfolder_restore = None;
                 app.subfolder_expansion_removed_paths = owned.removed_paths;
                 app.cancel_stack_script_pending();
@@ -2647,7 +2679,12 @@ impl App {
                 app.stack_view = None;
                 app.stack_return_state = None;
                 app.stack_showing_flat = false;
-                app.install_prepared_subfolder_expansion_memory(prepared, ctx, token, owned.purpose)
+                app.install_prepared_subfolder_expansion_memory(
+                    prepared,
+                    ctx,
+                    token.with_install_boundary(boundary),
+                    owned.purpose,
+                )
             });
         } else {
             let hydration = self.install_prepared_subfolder_expansion_memory(
@@ -2727,6 +2764,7 @@ impl App {
             },
             token,
             None,
+            crate::app::MainListFilterPolicy::Clear,
         );
         let position_key =
             super::top_level_grid_view::SubfolderExpansionPositionKey::new(&root, &roots);
@@ -3083,6 +3121,202 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_order_expansion_exit_keeps_installed_owner_until_read_adoption() {
+        use crate::folder_order::{FolderOrderSave, physical_item_key};
+
+        for cancel_rebuild in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.active_quick_folder_slot = None;
+            app.settings.auto_fullscreen_image_folders = false;
+            let root = app.tmp.path().join("manual-expansion-return");
+            let child = root.join("child");
+            std::fs::create_dir_all(&child).unwrap();
+            image::RgbImage::new(2, 3)
+                .save(child.join("a.png"))
+                .unwrap();
+            app.load_folder(root.clone());
+            app.finish_direct_navigation_scan_for_test();
+            app.finish_page_identity_preparation_for_test();
+            // The shared scan worker must read the recorded return target
+            // before the physical listing replaces the expansion owner.
+            let listing_order: Vec<_> = app.items.iter().filter_map(physical_item_key).collect();
+            assert!(!listing_order.is_empty());
+            let actor = app.folder_order_handle().unwrap();
+            actor
+                .save(
+                    &root,
+                    FolderOrderSave {
+                        inventory: listing_order.iter().cloned().collect(),
+                        listing_order,
+                        revision: 71,
+                    },
+                )
+                .unwrap();
+            assert!(
+                actor
+                    .read(&root)
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .unwrap()
+                    .is_some()
+            );
+            app.start_subfolder_expansion_scan_roots(root.clone(), vec![root.clone()]);
+            let ctx = egui::Context::default();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !app.items_are_subfolder_expansion_view {
+                assert!(Instant::now() < deadline, "expansion did not adopt");
+                app.poll_subfolder_expansion(&ctx);
+                app.poll_sidecar_restore(&ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            finish_list_hydration_for_test(&mut app);
+            let old_folder = app.current_folder.clone();
+            let old_generation = app.items_generation;
+            let old_items = app.items.clone();
+            if cancel_rebuild {
+                app.start_subfolder_expansion_scan_roots(root.clone(), vec![root.clone()]);
+                app.toggle_subfolder_expansion_view();
+            } else {
+                app.exit_subfolder_expansion_view();
+            }
+            assert!(app.items_are_subfolder_expansion_view);
+            assert!(app.subfolder_expansion_snapshot.is_some());
+            assert_eq!(app.current_folder, old_folder);
+            assert_eq!(app.items_generation, old_generation);
+            assert_eq!(app.items, old_items);
+            app.finish_direct_navigation_scan_for_test();
+            app.finish_page_identity_preparation_for_test();
+            assert_eq!(app.current_folder.as_deref(), Some(root.as_path()));
+            assert!(!app.items_are_subfolder_expansion_view);
+            assert!(app.subfolder_expansion_snapshot.is_none());
+            assert_eq!(app.items_generation, old_generation + 1);
+        }
+    }
+
+    #[test]
+    fn section1853_subfolder_exit_and_toggle_keep_visible_state_until_return_install() {
+        for action in ["exit", "toggle", "cancel-refresh"] {
+            let mut app = crate::app::setup_app_for_test();
+            app.active_quick_folder_slot = None;
+            let root = app.tmp.path().join("subfolder-return");
+            let child = root.join("child");
+            std::fs::create_dir_all(&child).unwrap();
+            let snapshot = SubfolderExpansionSnapshot {
+                file_type_visibility: app.settings.file_type_visibility.clone(),
+                root: root.clone(),
+                roots: vec![root.clone()],
+                scan_filter: Default::default(),
+                entries: Arc::new(Vec::new()),
+                video_thumb_overrides: HashMap::new(),
+                diag: Default::default(),
+                stack_rating_source: Default::default(),
+                stack_order_request: crate::rating_sort::ListingOrderRequest::Standard(
+                    crate::settings::SortOrder::FileName,
+                ),
+            };
+            app.current_folder = Some(subfolder_expansion_synthetic_path());
+            app.items = vec![GridItem::Folder(child.clone())];
+            app.thumbnails = vec![ThumbnailState::Failed];
+            app.image_metas = vec![None];
+            app.visible_indices = vec![0];
+            app.items_are_subfolder_expansion_view = true;
+            app.top_level_grid_view.replace_surface(
+                super::super::top_level_grid_view::TopLevelGridSurface::SubfolderExpansion,
+            );
+            app.subfolder_expansion_root = Some(root.clone());
+            app.subfolder_expansion_roots = vec![root.clone()];
+            app.subfolder_expansion_saved_folder = Some(root.clone());
+            app.subfolder_expansion_snapshot = Some(snapshot.clone());
+            app.subfolder_expansion_removed_paths = HashSet::from(["old tombstone".into()]);
+            app.subfolder_expansion_diag = Some(Default::default());
+            app.address = "Subfolder display before return".into();
+            let refresh_cancel = Arc::new(AtomicBool::new(false));
+            let (refresh_tx, refresh_rx) = mpsc::channel();
+            if action == "cancel-refresh" {
+                app.subfolder_expansion_pending = Some(SubfolderExpansionPending {
+                    navigation: None,
+                    root: root.clone(),
+                    roots: vec![root.clone()],
+                    cancel: Arc::clone(&refresh_cancel),
+                    rx: refresh_rx,
+                });
+                app.subfolder_expansion_progress = Some(Default::default());
+            }
+            let scans = super::super::folder_scan::caller_scan_count_for_test();
+            if action == "exit" {
+                app.exit_subfolder_expansion_view();
+            } else {
+                app.toggle_subfolder_expansion_view();
+            }
+            assert!(app.direct_navigation_scan_pending(), "{action}");
+            assert!(
+                app.folder_pane_open_pending
+                    .as_ref()
+                    .unwrap()
+                    .navigation
+                    .as_ref()
+                    .unwrap()
+                    .exits_temporary_view()
+            );
+            assert!(app.subfolder_expansion_pending.is_none());
+            assert!(app.subfolder_expansion_progress.is_none());
+            if action == "cancel-refresh" {
+                assert!(refresh_cancel.load(Ordering::Relaxed));
+                assert!(refresh_tx.send(SubfolderExpansionEvent::Cancelled).is_err());
+            }
+            app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+            assert!(app.items_are_subfolder_expansion_view);
+            assert_eq!(
+                app.current_folder,
+                Some(subfolder_expansion_synthetic_path())
+            );
+            assert_eq!(app.items, vec![GridItem::Folder(child.clone())]);
+            assert_eq!(app.address, "Subfolder display before return");
+            assert_eq!(app.subfolder_expansion_root.as_ref(), Some(&root));
+            assert_eq!(app.subfolder_expansion_roots, vec![root.clone()]);
+            assert_eq!(app.subfolder_expansion_saved_folder.as_ref(), Some(&root));
+            assert!(Arc::ptr_eq(
+                &app.subfolder_expansion_snapshot.as_ref().unwrap().entries,
+                &snapshot.entries,
+            ));
+            assert_eq!(
+                app.subfolder_expansion_removed_paths,
+                HashSet::from(["old tombstone".into()])
+            );
+            assert!(app.subfolder_expansion_diag.is_some());
+            assert!(matches!(
+                app.top_level_grid_view.surface(),
+                super::super::top_level_grid_view::TopLevelGridSurface::SubfolderExpansion
+            ));
+
+            app.exit_subfolder_expansion_view();
+            app.finish_direct_navigation_scan_for_test();
+            assert_eq!(
+                super::super::folder_scan::caller_scan_count_for_test(),
+                scans
+            );
+            assert_eq!(app.current_folder.as_ref(), Some(&root));
+            assert_eq!(app.address, root.to_string_lossy());
+            assert!(app.items.contains(&GridItem::Folder(child)));
+            assert!(!app.items_are_subfolder_expansion_view);
+            assert!(app.subfolder_expansion_root.is_none());
+            assert!(app.subfolder_expansion_roots.is_empty());
+            assert!(app.subfolder_expansion_saved_folder.is_none());
+            assert!(app.subfolder_expansion_snapshot.is_none());
+            assert!(app.subfolder_expansion_removed_paths.is_empty());
+            assert!(app.subfolder_expansion_install_pending.is_none());
+            assert!(app.subfolder_expansion_confirm_pending.is_none());
+            assert!(app.subfolder_expansion_progress.is_none());
+            assert!(app.subfolder_expansion_diag.is_none());
+            assert!(matches!(
+                app.top_level_grid_view.surface(),
+                super::super::top_level_grid_view::TopLevelGridSurface::Folder
+            ));
+        }
+    }
+
+    #[test]
     fn section1285_subfolder_scan_handoff_preserves_later_activation() {
         for restart_scan in [false, true] {
             let mut app = crate::app::setup_app_for_test();
@@ -3093,7 +3327,7 @@ mod tests {
             let initial = app.tmp.path().join("initial");
             let (initial_tx, initial_cancel) = section1285_pending_resolver(
                 &mut app,
-                StartupOpenPathOwner::InitialStartup,
+                StartupOpenPathOwner::InitialStartup(crate::app::ViewerOpenRequest::preferences()),
                 initial,
             );
 
@@ -3104,7 +3338,7 @@ mod tests {
             let activation = app.tmp.path().join("later-activation");
             let (activation_tx, activation_cancel) = section1285_pending_resolver(
                 &mut app,
-                StartupOpenPathOwner::Activation,
+                StartupOpenPathOwner::Activation(crate::app::ViewerOpenRequest::preferences()),
                 activation.clone(),
             );
 
@@ -3135,7 +3369,7 @@ mod tests {
             assert!(!activation_cancel.load(Ordering::Relaxed));
             let pending = app.startup_open_path_resolve_pending.as_ref().unwrap();
             assert_eq!(pending.requested.as_path(), activation.as_path());
-            assert!(matches!(pending.owner, StartupOpenPathOwner::Activation));
+            assert!(matches!(pending.owner, StartupOpenPathOwner::Activation(_)));
             assert!(Arc::ptr_eq(&pending.cancel, &activation_cancel));
             assert!(
                 activation_tx
@@ -3166,6 +3400,10 @@ mod tests {
             rx,
             started_at: Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
             diagnostic: None,
         });
@@ -3180,6 +3418,10 @@ mod tests {
             bookmark_relative_page_openable: None,
             elapsed_ms: 1.0,
             direct_media: None,
+            folder_scan: None,
+            scan_policy: None,
+            scan_policy_mixed: false,
+            default_target: None,
         }
     }
 
@@ -3233,7 +3475,8 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .get_state_with_fallback(&synthetic, None);
-            app.load_folder(book.clone());
+            // §1.853: adopt the source directory before reading its stored Book presentation.
+            app.load_folder_and_finish_for_test(book.clone());
             app.settle_open_path_classification_for_test();
             app.finish_page_identity_preparation_for_test();
             assert_eq!(app.spread_mode, SpreadMode::RtlCover);
@@ -3282,6 +3525,7 @@ mod tests {
             );
             app.exit_subfolder_expansion_view();
             app.settle_open_path_classification_for_test();
+            app.finish_direct_navigation_scan_for_test();
             app.finish_page_identity_preparation_for_test();
             assert_eq!(app.current_folder.as_deref(), Some(book.as_path()));
             assert!(app.extracted_result_surface().is_none());

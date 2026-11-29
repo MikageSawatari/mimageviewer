@@ -8,7 +8,11 @@
 - **Virtual scrolling**: `show_viewport` で全体高さだけ確保し、可視行のみ描画。
   スクロールオフセットは App が自前管理（egui の自動スクロールは使わない）。
 - **Row snapping**: オフセットは常に `cell_size` の整数倍。最大オフセットも
-  `ceil((total_h - viewport_h) / cell_size) * cell_size` で行境界に揃える。
+  `total_h <= viewport_h` なら 0、それ以外は
+  `ceil((total_h - max(viewport_h, cell_size)) / cell_size) * cell_size` で行境界に揃える。
+  行を見せる計算では表示域を最低 1 行分として扱い、1 行未満の表示域では選択行の上端を
+  表示域の上端に合わせる。確保高は短い content では自然高、それ以外は最大オフセット + 実 viewport 高。
+  2026-11-08 サブ PC 担当から窓 1600x560 で一覧が真っ白になる報告を受け、空の次行を上限／reveal にしない式へ修正。
   一覧の touch drag も `GridScrollState` のcanonical offset自体はanchorとして行境界に保ち、1 行未満の
   描画端数だけを viewport の一時データに分離する。端数を canonical offset へ混ぜない。
 - **一覧の位置とgeometryの契約（5ch >>661）**: offset・一回要求・未消費RowAnchor・描画geometryは
@@ -47,6 +51,9 @@
   タイトルバーを含む暗色 `egui::Window` は `with_dark_context_style` を使う。
   popup / Window のために `ctx.set_theme` / `ctx.set_visuals` を直接呼ばない。限定スコープが
   Light / Dark 両 Style と theme preference を復元することが、メインテーマへ漏らさない不変条件。
+  入力履歴等、呼び出し元の表示面に従う popup は `popup_visuals_for_ui` で
+  `ui.visuals().dark_mode` と現在の文字コントラストから正規 Visuals を取り、子 UI と
+  `popup_frame_with_visuals` の両方へ適用する。toolbar の局所的な fill 等は複製しない。
 - **ドラッグ移動**: `anchor()` を使うとウィンドウが固定されドラッグできなくなる。
   必ず `default_pos()` を使う。定番の初期位置は `ctx.content_rect().min + egui::vec2(60.0, 40.0)`。
 - **閉じるボタン**: `.open(&mut open)` でタイトルバーに × ボタンが付く。
@@ -136,8 +143,28 @@ focus 復帰は `lost_focus()`、pointer 無しの key press、他 widget の fo
 helper の retry は viewport / widget ごとに次 pass 限りで、`lost_focus()` 以外の同条件を満たし
 欄が focus を持たない場合だけ使う。初回要求用の呼び出し側 latch には書き込まない。
 pointer 入力や他 widget への正当な focus 移動を優先する。
+
+履歴の▼からの予約はAppの既存 `pending_text_input_focus` だけに保持する。IME helperの
+`activate_reserved_focus` が受理済みの予約を描画前に実フォーカスへ渡し、begin-passの矢印移動を終端する。
+本体facadeは同じkeyboard ownerのphaseだけをFocusedへ進め、同じ要求を描画後に再投入しない。
+明示的な確定は `claim_text_input_submit` からIME helperの `end_text_input` を通し、
+同viewport・widgetのフォーカスと復帰契約を一緒に終了する。他欄・他viewportの契約は残す。
 raw TextEdit は理由付き allowlist を検査する unit test で禁止している。TSF を採用しない理由、
 IMM32 の 2 経路と未対応範囲の正本は [src/ime_focus.rs](../src/ime_focus.rs) の helper doc comment を参照。
+
+**新しい1行の欄を足すとき（§1.832）**:
+
+- 打つたびに検索や候補更新が走る欄は、`src/app/tests/typing/` にadapterと
+  `typing_` で始まるテストを足す。本物のAppフレームへ1字ずつ送り、空欄からの入力、
+  結果あり／0件、必要なIME入力、処理の開始と結果の採用を確かめる。
+  短い入力を仕様上拒否する欄では、拒否通知だけで完了にせず、その語の一覧投影の採用まで検査する。
+  IME中に適用を延期する欄は、未確定中の延期と確定後の結果採用を分けて確かめる。
+- `typing/inventory.rs` の `INPUT_TESTS` に呼び出し位置のanchor、件数、実在するテスト名を
+  登録する。描画・入力・結果採用のファイルは `scripts/test-tools-common.ps1` の
+  `MivTypingProductPaths` 配列にも足す。
+- 入力中にそのような処理をしない設定欄やパスワード欄などは、同じファイルの
+  `EXEMPTIONS` に短く具体的な理由を付けて登録する。1つの呼び出しを二重に登録しない。
+  詳細は [開発テスト文書の「1字ずつ入力するテスト」](development-build-and-test.md) を参照。
 
 **ビューポート別のイベントキュー**:
 egui の `show_viewport_immediate` は独立したイベントキューを持つ。メインビューポートと
@@ -164,6 +191,26 @@ focus 喪失時は全状態を消す（egui も keys_down を消去する）。
 空の `Preedit("")` を送らず `Disabled` だけを送る経路では、非空 Commit の無い composition の
 終端直前に空 preedit を補う（focus 喪失後の終端待ちも含む）。composition が無い `Disabled` へは挿入せず、
 非 composing Esc は通常入力として残す。
+
+**単一行 TextEdit の右クリックメニュー（§1.691）**:
+`ui_helpers::singleline_text_edit_context_menu` は、egui がメニュー内容を実行する最初の pass に
+文字列と clamp 済みの選択範囲を一つの型付き target として field id 別の temp data へ保存する。
+選択は pointer 処理後の `TextEditOutput.state.cursor.char_range()` を優先し、state に無い場合だけ
+`output.cursor_range` を使う。後者はキー／IME 処理時の値で、同一 pass の pointer 処理より古い。
+開いたまま再度右クリックされた場合も、`Popup::context_menu` が使う `secondary_clicked()` に
+合わせて新しい対象を捕捉する。raw pointer の押下や独自の開閉フラグでは判定しない。
+項目のクリックで focus が外れ、TextEdit の live selection が畳まれても、切り取り／コピー／
+貼り付けは保存した対象を使う。現在の文字列が保存時と異なれば切り取り／コピーを無効にし、
+貼り付け位置は保存した選択の先頭を現在の文字数へ clamp する。全選択の有効判定と範囲は
+現在の全文を使う。`Response::context_menu_opened()` で呼出し前後に閉状態を確認して target を削除し、
+非表示で放棄された欄も、egui が popup を退役させた後の次回描画で削除する。
+開閉判定・focus surrender・IME policy 自体は egui／既存 IME helper に任せる。
+
+§1.768 の Esc は、IME と共通の Context pre-input 境界で捕捉した viewport / pass / retained popup ID に従う。
+親と menu helper は同じ snapshot の有無／ID 一致だけを読み、helper 呼出時の Memory から再観測しない。
+Memory に保持されていた右クリックメニューを Esc で閉じたときだけ、同 delivery frame の egui / native Esc を共有 claim する。
+同じ RawInput でメニューを開いて閉じた場合は親へ Esc を残すため、親 dialog の描画前の先読み位置は動かさない。
+IME 変換中は追加 claim をしない。メニューを閉じるだけで text submit の focus 終了 helper を呼ばない。
 
 **借用の注意**:
 `egui::Window::show(ctx, |ui| {...})` の closure 内で `self` 経由のメソッド呼び出しは

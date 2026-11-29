@@ -168,7 +168,7 @@ fn section1431_drive_list_search_initializes_thumbnail_owner_and_restores_icons(
     ]);
     #[cfg(windows)]
     let sibling = app.build_window_context_for_test(1431, |mounted| {
-        mounted.load_folder(root.clone());
+        mounted.load_folder_and_finish_for_test(root.clone());
         mounted.finish_page_identity_preparation_for_test();
     });
     #[cfg(windows)]
@@ -411,7 +411,8 @@ fn stale_prepared_pins_and_tags_retry_before_any_metadata_is_published() {
         let SearchMetadataInstall::Prepared(metadata) = &prepared.metadata else {
             panic!("Everything metadata must be worker prepared");
         };
-        assert_eq!(metadata.pins[&zip_key], old_pin);
+        assert_eq!(metadata.pins[&zip_key].source, old_pin);
+        assert_eq!(metadata.pins[&zip_key].cover_crop, None);
         assert_eq!(metadata.tags[&image_key], vec!["#before"]);
     }
     // These ordinary edits occur after the worker has finished its immutable payload.
@@ -454,7 +455,8 @@ fn stale_prepared_pins_and_tags_retry_before_any_metadata_is_published() {
         |app| app.global_search.pending.is_none(),
     );
     assert!(Arc::ptr_eq(accepted_dataset(&app), &result));
-    assert_eq!(app.folder_pin_map[&zip_key], fresh_pin);
+    assert_eq!(app.folder_pin_map[&zip_key].source, fresh_pin);
+    assert_eq!(app.folder_pin_map[&zip_key].cover_crop, None);
     assert_eq!(app.tags_cache[&image_key], vec!["#after"]);
     assert_eq!(
         app.converted_archive_cache_paths[&rar_key],
@@ -523,6 +525,125 @@ fn failed_new_query_keeps_the_old_accepted_source_and_dataset() {
     );
     assert!(cancel.is_cancelled());
     assert!(Arc::ptr_eq(accepted_dataset(&app), &result));
+}
+
+#[test]
+fn list_order_failed_query_preserves_the_accepted_run_snapshot_and_physical_child() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    app.current_folder = Some(app.tmp.path().to_path_buf());
+    let book = app.tmp.path().join("book.zip");
+    adopt(
+        &mut app,
+        &ctx,
+        "old",
+        dataset(vec![GridItem::ZipFile(book.clone())]),
+    );
+    app.capture_main_folder_list_order(0);
+    let snapshot = app.list_order.clone().unwrap();
+    let run = match &app.global_search.accepted {
+        SearchAccepted::Everything { submitted, .. } => submitted.run,
+        _ => unreachable!(),
+    };
+    app.advance_drilled_current_path(&book);
+    app.current_folder = Some(book.clone());
+    assert_eq!(app.list_order_position().unwrap().1, 0);
+    start_fake_run(&mut app, &ctx, "failed replacement");
+    assert_ne!(app.global_search.run_sequence, run);
+    let (prepare, _command_rx, output_tx) = stalled_prepare();
+    app.global_search.page_edit_prepare = Some(prepare);
+    output_tx
+        .send(SearchPrepareOutput::EverythingFailed(
+            "fake query failure".into(),
+        ))
+        .unwrap();
+    app.poll_search_page_edit_prepare(&ctx);
+    assert!(matches!(&app.global_search.accepted,
+        SearchAccepted::Everything { submitted, position: EverythingPosition::PhysicalChild { logical_source, return_anchor, .. }, .. }
+            if submitted.run == run && logical_source == &book && return_anchor == &book));
+    assert!(Arc::ptr_eq(app.list_order.as_ref().unwrap(), &snapshot));
+    assert_eq!(app.list_order_position().unwrap().1, 0);
+    assert!(app.global_search.pending.is_none());
+}
+
+#[test]
+fn list_order_row_admission_uses_physical_identity_and_preserves_the_original_route() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    let root = app.tmp.path().to_path_buf();
+    app.current_folder = Some(root.clone());
+    let a = root.join("A");
+    let b = a.join("B");
+    let inner = b.join("book.zip");
+    let outsider = root.join("outside.zip");
+    adopt(
+        &mut app,
+        &ctx,
+        "parents and child rows",
+        dataset(vec![
+            GridItem::Folder(a.clone()),
+            GridItem::Folder(b.clone()),
+            GridItem::ZipFile(inner.clone()),
+        ]),
+    );
+    let run = match &app.global_search.accepted {
+        SearchAccepted::Everything { submitted, .. } => submitted.run,
+        _ => unreachable!(),
+    };
+    assert!(app.accept_everything_physical_child(&a, &EverythingChildAdmission::Descend));
+    let route = match &app.global_search.accepted {
+        SearchAccepted::Everything {
+            position: EverythingPosition::PhysicalChild { route, .. },
+            ..
+        } => route.clone(),
+        _ => unreachable!(),
+    };
+    assert!(
+        !route.0.is_empty(),
+        "the return route must be a real captured origin"
+    );
+    assert!(app.accept_everything_physical_child(&b, &EverythingChildAdmission::Descend));
+    assert!(matches!(&app.global_search.accepted,
+        SearchAccepted::Everything { position: EverythingPosition::PhysicalChild { logical_source, return_anchor, .. }, .. }
+            if logical_source == &a && return_anchor == &a));
+    for (adopted, dataset_run, row) in [
+        (b.clone(), run.wrapping_add(1), b.clone()),
+        (inner.clone(), run, b.clone()),
+        (outsider.clone(), run, outsider),
+    ] {
+        assert!(app.accept_everything_physical_child(
+            &adopted,
+            &EverythingChildAdmission::ListOrderRow { dataset_run, row }
+        ));
+        assert!(matches!(&app.global_search.accepted,
+            SearchAccepted::Everything { position: EverythingPosition::PhysicalChild { logical_source, return_anchor, route: current_route }, .. }
+                if logical_source == &a && return_anchor == &a && current_route == &route));
+    }
+    let alternate_spelling = PathBuf::from(b.to_string_lossy().replace('\\', "/").to_uppercase());
+    assert!(app.accept_everything_physical_child(
+        &alternate_spelling,
+        &EverythingChildAdmission::ListOrderRow {
+            dataset_run: run,
+            row: b.clone()
+        }
+    ));
+    assert!(matches!(&app.global_search.accepted,
+        SearchAccepted::Everything { position: EverythingPosition::PhysicalChild { logical_source, return_anchor, route: current_route }, .. }
+            if logical_source == &b && return_anchor == &b && current_route == &route));
+    assert!(app.accept_everything_physical_child(&inner, &EverythingChildAdmission::Descend));
+    assert!(matches!(&app.global_search.accepted,
+        SearchAccepted::Everything { position: EverythingPosition::PhysicalChild { logical_source, return_anchor, route: current_route }, .. }
+            if logical_source == &b && return_anchor == &b && current_route == &route));
+    assert!(app.accept_everything_physical_child(
+        &inner,
+        &EverythingChildAdmission::ListOrderRow {
+            dataset_run: run,
+            row: inner.clone()
+        }
+    ));
+    assert!(matches!(&app.global_search.accepted,
+        SearchAccepted::Everything { position: EverythingPosition::PhysicalChild { logical_source, return_anchor, route: current_route }, .. }
+            if logical_source == &inner && return_anchor == &inner && current_route == &route));
 }
 
 #[test]
@@ -749,7 +870,7 @@ fn physical_open_acceptance_keeps_logical_archive_identity_and_returns_exact_sel
             ..
         }
     ));
-    assert!(app.accept_everything_physical_child(&logical));
+    assert!(app.accept_everything_physical_child(&logical, &EverythingChildAdmission::Descend));
     assert!(
         matches!(&app.global_search.accepted, SearchAccepted::Everything {
         position: EverythingPosition::PhysicalChild { logical_source, return_anchor, .. }, ..
@@ -812,7 +933,7 @@ fn zip_prefix_parent_stays_in_the_physical_child_before_returning_to_results() {
     let zip = app.tmp.path().join("book.zip");
     let result = dataset(vec![GridItem::ZipFile(zip.clone())]);
     adopt(&mut app, &ctx, "book", Arc::clone(&result));
-    assert!(app.accept_everything_physical_child(&zip));
+    assert!(app.accept_everything_physical_child(&zip, &EverythingChildAdmission::Descend));
     let tree = Arc::new(crate::zip_tree::ZipTree::build(
         zip.clone(),
         ["root.jpg", "chapter/page.jpg"]
@@ -913,7 +1034,7 @@ fn folder_activation_parent_chain_gamepad_return_research_and_close_keep_one_own
     std::fs::create_dir(&origin).unwrap();
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(origin.join("original.jpg"), b"image").unwrap();
-    app.load_folder(origin.clone());
+    app.load_folder_and_finish_for_test(origin.clone());
     app.finish_page_identity_preparation_for_test();
     let row = GridItem::Folder(folder.clone());
     let result = dataset(vec![
@@ -924,6 +1045,7 @@ fn folder_activation_parent_chain_gamepad_return_research_and_close_keep_one_own
     let index = app.items.iter().position(|item| item == &row).unwrap();
     let nav = app.grid_physical_navigation(index, folder.clone(), false);
     assert!(app.apply_fullscreen_close_nav_immediate(nav));
+    app.finish_direct_navigation_scan_for_test();
     app.finish_page_identity_preparation_for_test();
     assert!(
         app.everything_has_physical_child(),
@@ -935,9 +1057,10 @@ fn folder_activation_parent_chain_gamepad_return_research_and_close_keep_one_own
         position: EverythingPosition::PhysicalChild { logical_source, return_anchor, .. }, ..
     } if logical_source == &folder && return_anchor == &folder)
     );
-    app.load_folder(sub.clone());
+    app.load_folder_and_finish_for_test(sub.clone());
     app.finish_page_identity_preparation_for_test();
     assert!(app.handle_grid_parent_folder_action().is_none());
+    app.finish_direct_navigation_scan_for_test();
     app.finish_page_identity_preparation_for_test();
     assert_eq!(app.current_folder.as_ref(), Some(&folder));
     assert_eq!(app.items[app.selected.unwrap()], GridItem::Folder(sub));
@@ -974,7 +1097,7 @@ fn results_return_skips_deep_zip_and_physical_parents_of_folder_child() {
     let zip = folder.join("sub/book.zip");
     let result = dataset(vec![GridItem::Folder(folder.clone())]);
     adopt(&mut app, &ctx, "folder", Arc::clone(&result));
-    assert!(app.accept_everything_physical_child(&folder));
+    assert!(app.accept_everything_physical_child(&folder, &EverythingChildAdmission::Descend));
     let tree = Arc::new(crate::zip_tree::ZipTree::build(
         zip.clone(),
         ["root.jpg", "chapter/deep/page.jpg"]
@@ -1106,17 +1229,23 @@ fn cold_folder_video_pin_seed_cascades_and_retargets_thumbnail_owner_on_return()
         .file_type_visibility
         .excluded_extensions
         .insert("png".into());
-    let catalog =
-        Arc::new(crate::catalog::CatalogDb::open(&app.tmp.path().join("cache"), &folder).unwrap());
-    let first_cache = Arc::new(std::sync::RwLock::new(HashMap::new()));
-    app.current_color_catalog = Some(Arc::clone(&catalog));
-    app.current_color_cache_map = Some(Arc::clone(&first_cache));
-    app.current_folder = Some(app.tmp.path().to_path_buf());
+    let origin = app.tmp.path().join("origin");
+    std::fs::create_dir(&origin).unwrap();
+    app.load_folder_and_finish_for_test(origin.clone());
+    app.finish_page_identity_preparation_for_test();
+    let origin_catalog = Arc::clone(app.current_color_catalog.as_ref().unwrap());
+    let origin_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
     let result = dataset(vec![
         GridItem::Folder(folder.clone()),
         GridItem::Folder(child.clone()),
     ]);
     adopt(&mut app, &ctx, "folders", Arc::clone(&result));
+    let first_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
+    let catalog = Arc::clone(app.current_color_catalog.as_ref().unwrap());
+    assert!(!Arc::ptr_eq(&first_cache, &origin_cache));
+    assert!(!Arc::ptr_eq(&catalog, &origin_catalog));
+    assert!(origin_cache.read().unwrap().is_empty());
+    assert!(origin_catalog.load_all().unwrap().is_empty());
     let keys = first_cache
         .read()
         .unwrap()
@@ -1150,16 +1279,24 @@ fn cold_folder_video_pin_seed_cascades_and_retargets_thumbnail_owner_on_return()
         0,
         "UI must not read pin BLOBs from its connection"
     );
-    assert!(app.accept_everything_physical_child(&folder));
-    // A physical child replaces the existing thumbnail owner. Retained search prepare
-    // must seed that new owner, rather than the one captured at the first query.
-    let return_cache = Arc::new(std::sync::RwLock::new(HashMap::new()));
-    app.current_color_cache_map = Some(Arc::clone(&return_cache));
+    assert!(app.accept_everything_physical_child(&folder, &EverythingChildAdmission::Descend));
+    // A physical child owns a different pool. Returning must prepare a fresh search
+    // owner and seed it, without publishing search keys into the child's resources.
+    app.load_folder_and_finish_for_test(folder.clone());
+    app.finish_page_identity_preparation_for_test();
+    let child_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
+    let child_catalog = Arc::clone(app.current_color_catalog.as_ref().unwrap());
     assert!(app.return_from_everything_child(EverythingReturn::Results));
     assert_return_only(&app);
     poll_until(&mut app, &ctx, "folder pin return did not adopt", |app| {
         !app.everything_has_physical_child()
     });
+    let return_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
+    assert!(!Arc::ptr_eq(&return_cache, &child_cache));
+    for key in &keys {
+        assert!(!child_cache.read().unwrap().contains_key(key));
+        assert!(child_catalog.load_one(key).unwrap().is_none());
+    }
     assert_eq!(return_cache.read().unwrap().len(), 2);
     assert!(Arc::ptr_eq(accepted_dataset(&app), &result));
     // The source pin changes without changing video stat: replace the actual bytes.
@@ -1220,6 +1357,123 @@ fn thumbnail_owner_replaced_while_ready_is_pending_is_recaptured_on_retry() {
     );
     assert!(!cancel.load(Ordering::Relaxed));
     assert!(Arc::ptr_eq(accepted_dataset(&app), &result));
+}
+
+#[test]
+fn section1741_search_from_folder_replaces_pool_once_for_both_producers() {
+    for everything in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let origin = app.tmp.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        app.load_folder_and_finish_for_test(origin.clone());
+        app.finish_page_identity_preparation_for_test();
+        let old_cancel = Arc::clone(&app.cancel_token);
+        let old_queue = Arc::clone(app.reload_queue.as_ref().unwrap());
+        let old_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
+        let image = app.tmp.path().join("result.jpg");
+        std::fs::write(&image, b"image").unwrap();
+        if everything {
+            adopt(
+                &mut app,
+                &ctx,
+                "result",
+                dataset(vec![GridItem::Image(image)]),
+            );
+        } else {
+            crate::global_search_ui::tests::g1_publish_search_hits(&mut app, &ctx, &[image]);
+        }
+        assert!(matches!(
+            &app.thumbnail_pool_catalog,
+            crate::app::ThumbnailPoolCatalog::View(path)
+                if *path == crate::app::search_results_synthetic_path()
+        ));
+        assert!(old_cancel.load(Ordering::Relaxed));
+        assert!(!Arc::ptr_eq(app.reload_queue.as_ref().unwrap(), &old_queue));
+        assert!(!Arc::ptr_eq(
+            app.current_color_cache_map.as_ref().unwrap(),
+            &old_cache
+        ));
+        assert!(old_cache.read().unwrap().is_empty());
+        let search_cancel = Arc::clone(&app.cancel_token);
+        let search_queue = Arc::clone(app.reload_queue.as_ref().unwrap());
+        let search_cache = Arc::clone(app.current_color_cache_map.as_ref().unwrap());
+        let generation = app.items_generation;
+        app.rebuild_items_from_global_search();
+        poll_until(
+            &mut app,
+            &ctx,
+            "search reprojection did not settle",
+            |app| app.items_generation != generation,
+        );
+        assert!(Arc::ptr_eq(&app.cancel_token, &search_cancel));
+        assert!(Arc::ptr_eq(
+            app.reload_queue.as_ref().unwrap(),
+            &search_queue
+        ));
+        assert!(Arc::ptr_eq(
+            app.current_color_cache_map.as_ref().unwrap(),
+            &search_cache
+        ));
+        assert!(!search_cancel.load(Ordering::Relaxed));
+        app.close_global_search();
+        app.finish_history_restore_preparation_for_test();
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&origin));
+        assert!(matches!(
+            &app.thumbnail_pool_catalog,
+            crate::app::ThumbnailPoolCatalog::Folder(path) if *path == origin
+        ));
+        assert!(search_cancel.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn section1741_prepare_owner_replaced_before_ready_retries_with_current_search_pool() {
+    for had_pool in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let origin = app.tmp.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        if had_pool {
+            app.load_folder_and_finish_for_test(origin);
+            app.finish_page_identity_preparation_for_test();
+        } else {
+            app.enter_drive_list(None);
+        }
+        start_fake_run(&mut app, &ctx, "result");
+        app.hold_next_search_ready_for_test();
+        let result = dataset(vec![GridItem::Image(app.tmp.path().join("result.jpg"))]);
+        queue(&mut app, Arc::clone(&result));
+        poll_until(
+            &mut app,
+            &ctx,
+            "initial Prepare Ready was not held",
+            App::search_ready_is_held_for_test,
+        );
+        let replacement = Arc::new(std::sync::RwLock::new(HashMap::new()));
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(
+                &app.tmp.path().join("replacement-cache"),
+                &crate::app::search_results_synthetic_path(),
+            )
+            .unwrap(),
+        );
+        app.install_search_thumbnail_workers(Arc::clone(&replacement), Some(catalog));
+        let replacement_cancel = Arc::clone(&app.cancel_token);
+        app.release_search_ready_for_test();
+        poll_until(&mut app, &ctx, "stale Prepare did not retry", |app| {
+            matches!(&app.global_search.accepted, SearchAccepted::Everything { dataset: accepted, .. } if Arc::ptr_eq(accepted, &result))
+                && app.global_search.pending.is_none()
+        });
+        assert!(app.search_prepare_metrics_for_test().stale_rejections > 0);
+        assert!(Arc::ptr_eq(
+            app.current_color_cache_map.as_ref().unwrap(),
+            &replacement
+        ));
+        assert!(Arc::ptr_eq(&app.cancel_token, &replacement_cancel));
+        assert!(!replacement_cancel.load(Ordering::Relaxed));
+    }
 }
 
 #[cfg(windows)]
@@ -1384,7 +1638,9 @@ fn ten_thousand_completed_rows_keep_ui_adoption_bounded_and_sibling_unchanged() 
         .file_operation_path()
         .unwrap()
         .to_path_buf();
-    assert!(app.accept_everything_physical_child(&logical_book));
+    assert!(
+        app.accept_everything_physical_child(&logical_book, &EverythingChildAdmission::Descend)
+    );
     let child = GridItem::ZipImage {
         zip_path: logical_book.clone(),
         entry_name: "page.jpg".into(),
@@ -1528,15 +1784,15 @@ fn captured_open_origin_cannot_apply_after_same_query_new_run_or_source_aba() {
     }]);
     adopt(&mut app, &ctx, "same", Arc::clone(&result));
     let old_open = app.capture_search_open_origin().unwrap();
-    assert!(app.search_open_origin_is_current(old_open));
+    assert!(app.search_open_origin_is_current(&old_open));
     start_fake_run(&mut app, &ctx, "same");
-    assert!(!app.search_open_origin_is_current(old_open));
+    assert!(!app.search_open_origin_is_current(&old_open));
     app.cancel_everything_search();
-    assert!(!app.search_open_origin_is_current(old_open));
+    assert!(!app.search_open_origin_is_current(&old_open));
     let canceled_open = app.capture_search_open_origin().unwrap();
     app.switch_search_source(SearchSource::Metadata);
     app.switch_search_source(SearchSource::Everything);
-    assert!(!app.search_open_origin_is_current(canceled_open));
+    assert!(!app.search_open_origin_is_current(&canceled_open));
     assert!(Arc::ptr_eq(accepted_dataset(&app), &result));
     assert!(!app.everything_has_physical_child());
 }
@@ -1548,7 +1804,7 @@ fn canceled_return_preserves_child_and_can_prepare_again_without_querying_everyt
     let logical = app.tmp.path().join("book.zip");
     let result = dataset(vec![GridItem::ZipFile(logical.clone())]);
     adopt(&mut app, &ctx, "book", Arc::clone(&result));
-    assert!(app.accept_everything_physical_child(&logical));
+    assert!(app.accept_everything_physical_child(&logical, &EverythingChildAdmission::Descend));
     let page = GridItem::ZipImage {
         zip_path: logical,
         entry_name: "page.jpg".into(),
@@ -1596,7 +1852,7 @@ fn failed_return_preserves_the_accepted_physical_child_rows() {
     let logical = app.tmp.path().join("book.zip");
     let result = dataset(vec![GridItem::ZipFile(logical.clone())]);
     adopt(&mut app, &ctx, "book", Arc::clone(&result));
-    assert!(app.accept_everything_physical_child(&logical));
+    assert!(app.accept_everything_physical_child(&logical, &EverythingChildAdmission::Descend));
     let page = GridItem::ZipImage {
         zip_path: logical,
         entry_name: "page.jpg".into(),

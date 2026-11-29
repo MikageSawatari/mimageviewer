@@ -87,6 +87,7 @@ enum ResidentFinalPrepareInput {
         pixels: Arc<egui::ColorImage>,
         source_size: [usize; 2],
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
     },
     ResidentEdited {
         key: EditResultKey,
@@ -326,6 +327,7 @@ impl App {
                 pixels: ai.pixels.clone(),
                 source_size: ai.source_size,
                 used_upscale: ai.used_upscale,
+                info: ai.info,
             });
         }
         // Presence-only metadata cannot distinguish inactive layers from a
@@ -379,6 +381,7 @@ impl App {
         Arc<egui::ColorImage>,
         [usize; 2],
         FinalCompositePlan,
+        Option<FinalAiStages>,
     )> {
         let params = self.effective_params(idx);
         let lut = self.resolved_creative_lut(params);
@@ -388,12 +391,14 @@ impl App {
                 pixels,
                 source_size,
                 used_upscale,
+                info,
             } => {
                 return Some((
                     self.final_composite_key_for_pixels(key, source_size, params),
                     pixels,
                     source_size,
                     build_final_composite_plan_after_ai(params, lut, used_upscale),
+                    Some(self.final_ai_result_stages(params, source_size, used_upscale, info)),
                 ));
             }
             ResidentFinalPrepareInput::ResidentEdited { key, pixels }
@@ -417,6 +422,7 @@ impl App {
             pixels.clone(),
             pixels.size,
             build_final_composite_plan_without_ai(params, lut),
+            None,
         ))
     }
 
@@ -444,7 +450,7 @@ impl App {
         let Some(unit) = demand else {
             return;
         };
-        if !self.page_turn_current_unit_presented() {
+        if !self.next_unit_current_presented() {
             return;
         }
         let mut reclaim_attempted = false;
@@ -462,7 +468,8 @@ impl App {
             if self.exact_complete_final_composite_entry(idx).is_some() {
                 continue;
             }
-            let Some((key, source, source_size, plan)) = self.final_prepare_plan_from_resident(idx)
+            let Some((key, source, source_size, plan, ai_applied)) =
+                self.final_prepare_plan_from_resident(idx)
             else {
                 continue;
             };
@@ -475,6 +482,7 @@ impl App {
                 source,
                 source_size,
                 plan,
+                ai_applied,
                 unit.clone(),
                 &mut reclaim_attempted,
             ) {
@@ -492,11 +500,9 @@ impl App {
         current_idx: usize,
         position: FinalUnitPosition,
     ) -> Option<FinalPrepareUnit> {
-        if !self.settings.page_turn_animation_enabled
-            || !self.reading_flow.is_paged()
-            || self.spread_mode.is_split()
+        if !self.next_unit_final_prepare_enabled()
             || self.post_filter_bypassed
-            || self.remote_session_blocks_local_control()
+            || (position != FinalUnitPosition::Next && !self.settings.page_turn_animation_enabled)
         {
             return None;
         }
@@ -513,10 +519,7 @@ impl App {
     }
 
     pub(super) fn speculative_final_unit_is_needed(&self, unit: &FinalPrepareUnit) -> bool {
-        if !self.settings.page_turn_animation_enabled
-            || !self.reading_flow.is_paged()
-            || self.spread_mode.is_split()
-        {
+        if !self.next_unit_final_prepare_enabled() {
             return false;
         }
         let Some(idx) = self.fullscreen_idx else {
@@ -764,7 +767,8 @@ impl App {
             if self.resident_final_prepare_texture(ctx, page.idx).is_some() {
                 continue;
             }
-            let Some((key, pixels, size, plan)) = self.final_prepare_plan_from_resident(page.idx)
+            let Some((key, pixels, size, plan, ai_applied)) =
+                self.final_prepare_plan_from_resident(page.idx)
             else {
                 continue;
             };
@@ -777,6 +781,7 @@ impl App {
                 pixels,
                 size,
                 plan,
+                ai_applied,
                 unit.clone(),
                 &mut reclaim_attempted,
             ) {
@@ -829,6 +834,7 @@ impl App {
         source: Arc<egui::ColorImage>,
         source_size: [usize; 2],
         plan: FinalCompositePlan,
+        ai_applied: Option<FinalAiStages>,
         unit: FinalPrepareUnit,
         reclaim_attempted: &mut bool,
     ) -> bool {
@@ -866,7 +872,7 @@ impl App {
                 != Some(&unit)
                 || self
                     .final_prepare_plan_from_resident(key.edit_key.idx)
-                    .is_none_or(|(current, _, _, _)| current != key)
+                    .is_none_or(|(current, _, _, _, _)| current != key)
             {
                 return false;
             }
@@ -1051,6 +1057,7 @@ impl App {
                         }),
                         items_generation: self.items_generation,
                         output_complete: true,
+                        ai_applied,
                         nearest_sampler,
                         origin: FinalEffectOrigin::Speculative(unit),
                         gpu_diagnostics:

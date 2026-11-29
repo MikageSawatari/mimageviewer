@@ -1,8 +1,16 @@
 //! サムネイルグリッドの右クリックコンテキストメニュー。
 
 use eframe::egui;
+
+#[cfg(test)]
+#[path = "context_menu/image_combine_eligibility_tests.rs"]
+mod image_combine_eligibility_tests;
+#[cfg(test)]
+#[path = "context_menu/plane_copy_tests.rs"]
+mod plane_copy_tests;
+#[cfg(test)]
+pub(crate) use plane_copy_tests::intercept_capture_clipboard_work_for_test;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 use crate::app::is_synthetic_view_path;
 use crate::context_menu_model::{
@@ -29,6 +37,8 @@ fn primary_mouse_button_physically_down() -> bool {
 /// だけが先に走るという順序の脆さを避ける (Codex P3)。
 #[derive(Debug)]
 pub(crate) enum ContextMenuAction {
+    /// A script uses the same deferred main-navigation dispatcher as other inputs.
+    ScriptNavigation(crate::ui_main::AddressBarNav),
     /// 検索結果・閲覧履歴・コレクション root から実フォルダへ着地する。
     /// source、destination、移動後の exact selection を一つの request に保持し、
     /// 優先度判定でこの action が勝った後だけ適用する。
@@ -74,12 +84,24 @@ pub(crate) struct JumpToFolderRequest {
 
 /// The grid menu belongs to one viewer context and one immutable item generation.
 /// An index alone can name another collection entry after an async install.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct GridContextMenuOwner {
     pub(crate) index: usize,
     pub(crate) context_id: crate::app::ViewerContextId,
     pub(crate) items_generation: u64,
+    /// Count-only admission snapshot for this menu open, capped at 101.
+    pub(crate) combine_target_count: usize,
 }
+
+// Derived menu snapshots do not change the existing owner identity.
+impl PartialEq for GridContextMenuOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.context_id == other.context_id
+            && self.items_generation == other.items_generation
+    }
+}
+impl Eq for GridContextMenuOwner {}
 
 fn jump_to_folder_request(item: &GridItem) -> Option<JumpToFolderRequest> {
     use crate::grid_item::SearchContainerKind;
@@ -125,6 +147,38 @@ fn jump_to_book_folder_request(item: &GridItem) -> Option<JumpToFolderRequest> {
         selection: JumpToFolderSelection::ExactPath(exact_path),
         origin: None,
     })
+}
+
+/// 削除対象を決定した時点の実パスと種類。後の一覧の並び替え・置換に依存しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeleteTarget {
+    path: PathBuf,
+    is_folder: bool,
+}
+
+impl DeleteTarget {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn from_grid_item(item: &GridItem) -> Option<Self> {
+        Some(Self {
+            path: item.drag_source_path()?.to_path_buf(),
+            is_folder: matches!(item, GridItem::Folder(_)),
+        })
+    }
+
+    pub(crate) fn source_scope(&self) -> crate::delete_worker::DeleteSourceScope {
+        if self.is_folder {
+            crate::delete_worker::DeleteSourceScope::Tree(self.path.clone())
+        } else {
+            crate::delete_worker::DeleteSourceScope::Exact(self.path.clone())
+        }
+    }
+
+    pub(crate) fn into_path(self) -> PathBuf {
+        self.path
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +227,7 @@ struct DeleteConfirmModalResponse {
 struct DeleteConfirmContent {
     label: String,
     kind: DeleteConfirmKind,
+    folder_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,24 +374,20 @@ fn consume_delete_confirm_action(
     DeleteConfirmKeyResponse { selection, action }
 }
 
-/// ダイアログ状態を閉じ、Delete のときだけ worker へ渡す path 列を返す。
+/// ダイアログ状態を閉じ、Delete のときだけ種類を保持した対象列を worker 受付へ渡す。
 fn apply_delete_confirm_action(
     action: DeleteConfirmAction,
     show_delete_confirm: &mut bool,
-    delete_targets: &mut Vec<(usize, PathBuf)>,
+    delete_targets: &mut Vec<DeleteTarget>,
     delete_confirm_label: &mut Option<String>,
-) -> Option<Vec<PathBuf>> {
+) -> Option<Vec<DeleteTarget>> {
     match action {
         DeleteConfirmAction::None => None,
         DeleteConfirmAction::Delete => {
-            let paths = delete_targets
-                .iter()
-                .map(|(_, path)| path.clone())
-                .collect();
+            let targets = std::mem::take(delete_targets);
             *show_delete_confirm = false;
-            delete_targets.clear();
             *delete_confirm_label = None;
-            Some(paths)
+            Some(targets)
         }
         DeleteConfirmAction::Cancel => {
             *show_delete_confirm = false;
@@ -352,8 +403,15 @@ enum NativeGridContextMenuOutcome {
     Consumed {
         nav: Option<ContextMenuAction>,
         close_fullscreen: bool,
+        script_slot: Option<u8>,
     },
     Fallback,
+}
+
+#[derive(Default)]
+pub(crate) struct FsContextMenuResult {
+    pub(crate) close: bool,
+    pub(crate) script_slot: Option<u8>,
 }
 
 /// このコマンドを実行する前にフルスクリーンを抜けるか。
@@ -405,7 +463,7 @@ enum ItemCopyMenuSubject {
 struct NativeGridContextMenuTarget {
     shell_paths: Option<Vec<PathBuf>>,
     real_paths: Vec<PathBuf>,
-    delete_targets: Vec<(usize, PathBuf)>,
+    delete_targets: Vec<DeleteTarget>,
     checked_file_operation_selection: CheckedFileOperationSelection,
     item: GridItem,
     item_index: Option<usize>,
@@ -418,6 +476,7 @@ struct NativeGridContextMenuTarget {
     explorer_folder: Option<PathBuf>,
     folder_command_target: Option<PathBuf>,
     collection_root_delete: crate::app::collection_grid::CollectionRootDeleteResolution,
+    collection_missing_removal: crate::app::collection_grid::CollectionMissingRemovalAvailability,
 }
 
 #[derive(Debug)]
@@ -433,15 +492,31 @@ const COLLECTION_JUMP_NO_PARENT_MESSAGE: &str =
     "ドライブまたは共有ルートには親フォルダがありません";
 
 impl NativeGridContextMenuTarget {
-    fn copy_command(&self, requested: MenuCommand) -> Option<MenuCommand> {
+    /// Only the Windows menu request is restricted; clipboard copy retains shell_paths.
+    fn native_menu_paths(&self) -> Vec<PathBuf> {
+        let paths = self.shell_paths.as_deref().unwrap_or_default();
+        if self.is_folder_context
+            || paths.iter().any(|path| {
+                crate::grid_item::structural_file_operation_path_refusal(path).is_some()
+            })
+        {
+            Vec::new()
+        } else {
+            paths.to_vec()
+        }
+    }
+
+    fn copy_command(&self, requested: MenuCommand, plane_view_copy: bool) -> Option<MenuCommand> {
         match &self.copy_subject {
             ItemCopyMenuSubject::BookmarkSource(_) => {
                 (requested == MenuCommand::CopyPath).then_some(requested)
             }
             ItemCopyMenuSubject::Unavailable => None,
-            ItemCopyMenuSubject::Item => crate::context_menu_model::item_copy_command(
+            ItemCopyMenuSubject::Item => crate::context_menu_model::surface_item_copy_command(
                 ContextMenuItemKind::from_grid_item(&self.item),
                 self.has_checked,
+                self.surface,
+                plane_view_copy,
                 requested,
             ),
         }
@@ -490,6 +565,42 @@ fn menu_leaf_count(nodes: &[MenuNode]) -> usize {
         .sum()
 }
 
+fn insert_cover_crop_menu_item(nodes: &mut Vec<MenuNode>, state: ContextMenuActionState) {
+    fn insert_after_pin(nodes: &mut Vec<MenuNode>, crop_item: &MenuNode) -> bool {
+        for index in 0..nodes.len() {
+            match &mut nodes[index] {
+                MenuNode::Item {
+                    command: MenuCommand::ToggleRepresentativeThumb,
+                    ..
+                } => {
+                    nodes.insert(index + 1, crop_item.clone());
+                    return true;
+                }
+                MenuNode::Submenu { children, .. } => {
+                    if insert_after_pin(children, crop_item) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    let crop_item = MenuNode::Item {
+        command: MenuCommand::SpecifyCoverCrop,
+        label: state.label,
+        enabled: state.enabled,
+        disabled_reason: state.disabled_reason,
+    };
+    // Resolve the configurable layout first, then keep the related operation
+    // beside the visible pin even when its owning menu level changes.
+    if !insert_after_pin(nodes, &crop_item) {
+        nodes.push(MenuNode::Separator);
+        nodes.push(crop_item);
+    }
+}
+
 fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuCommand> {
     let mut selected = None;
     for node in nodes {
@@ -534,27 +645,23 @@ fn render_egui_menu_nodes(ui: &mut egui::Ui, nodes: &[MenuNode]) -> Option<MenuC
 const DELETE_FOLDER_OMITTED_FILES_WARNING: &str =
     "フォルダの中には一覧に表示していないファイルも含まれます";
 
-fn delete_confirm_label_for_targets(
-    targets: &[(usize, PathBuf)],
-    items: &[GridItem],
-) -> DeleteConfirmContent {
+fn delete_confirm_label_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmContent {
     let kind = delete_confirm_kind_for_targets(targets);
     let count = targets.len();
     let single_name = (count == 1).then(|| {
         targets[0]
-            .1
+            .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("?")
     });
-    // 対象決定時の GridItem だけを参照する。確認表示のための metadata/read_dir は行わない。
-    let includes_folder = targets
-        .iter()
-        .any(|(idx, _)| matches!(items.get(*idx), Some(GridItem::Folder(_))));
-    let mut label = build_delete_confirm_label(count, single_name, kind, includes_folder);
+    // 対象決定時に保存した種類だけを使い、現在の items やディスクは参照しない。
+    let folder_count = targets.iter().filter(|target| target.is_folder).count();
+    let mut label = build_delete_confirm_label(count, single_name, kind, folder_count);
     if count > 1 {
         label.push_str("\n\n対象:");
-        for (_, path) in targets.iter().take(DELETE_CONFIRM_VISIBLE_TARGET_LIMIT) {
+        for target in targets.iter().take(DELETE_CONFIRM_VISIBLE_TARGET_LIMIT) {
+            let path = &target.path;
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy())
@@ -567,21 +674,27 @@ fn delete_confirm_label_for_targets(
             label.push_str(&format!("\n・他 {remaining} 件"));
         }
     }
-    DeleteConfirmContent { label, kind }
+    DeleteConfirmContent {
+        label,
+        kind,
+        folder_count,
+    }
 }
 
 fn should_skip_delete_confirmation(
     skip_recycle_bin_delete_confirmation: bool,
     content: &DeleteConfirmContent,
 ) -> bool {
-    skip_recycle_bin_delete_confirmation && content.kind == DeleteConfirmKind::RecycleBin
+    skip_recycle_bin_delete_confirmation
+        && content.kind == DeleteConfirmKind::RecycleBin
+        && content.folder_count == 0
 }
 
 fn build_delete_confirm_label(
     count: usize,
     single_name: Option<&str>,
     kind: DeleteConfirmKind,
-    includes_folder: bool,
+    folder_count: usize,
 ) -> String {
     let mut label = match (kind, count, single_name) {
         (DeleteConfirmKind::RecycleBin, 1, Some(name)) => {
@@ -599,7 +712,12 @@ fn build_delete_confirm_label(
              完全に削除される場合があります。削除しますか？"
         ),
     };
-    if includes_folder {
+    if count > 1 && folder_count > 0 {
+        let suffix = format!("（うちフォルダ {folder_count} 個）");
+        let first_line_end = label.find('\n').unwrap_or(label.len());
+        label.insert_str(first_line_end, &suffix);
+    }
+    if folder_count > 0 {
         label.push_str("\n\n");
         label.push_str(DELETE_FOLDER_OMITTED_FILES_WARNING);
     }
@@ -653,10 +771,11 @@ fn context_item_path_text(item: &GridItem) -> String {
 }
 
 #[cfg(windows)]
-fn delete_confirm_kind_for_targets(targets: &[(usize, PathBuf)]) -> DeleteConfirmKind {
+fn delete_confirm_kind_for_targets(targets: &[DeleteTarget]) -> DeleteConfirmKind {
     let mut checked_roots: std::collections::HashMap<String, Option<u64>> =
         std::collections::HashMap::new();
-    DeleteConfirmKind::aggregate(targets.iter().map(|(_, path)| {
+    DeleteConfirmKind::aggregate(targets.iter().map(|target| {
+        let path = &target.path;
         let Some(root) = windows_path_root_for_file_operation(path) else {
             return DeleteConfirmKind::MayPermanent;
         };
@@ -680,7 +799,7 @@ fn delete_confirm_kind_for_targets(targets: &[(usize, PathBuf)]) -> DeleteConfir
 }
 
 #[cfg(not(windows))]
-fn delete_confirm_kind_for_targets(_targets: &[(usize, PathBuf)]) -> DeleteConfirmKind {
+fn delete_confirm_kind_for_targets(_targets: &[DeleteTarget]) -> DeleteConfirmKind {
     DeleteConfirmKind::RecycleBin
 }
 
@@ -820,10 +939,10 @@ impl crate::app::App {
         &mut self,
         ctx: &egui::Context,
         action: crate::keymap::KeyAction,
-    ) {
+    ) -> bool {
         self.dispatch_copy_key_action_with(ctx, action, |app, ctx, command, target| {
             let _ = app.dispatch_native_grid_context_command(ctx, command, target);
-        });
+        })
     }
 
     fn dispatch_copy_key_action_with(
@@ -831,7 +950,7 @@ impl crate::app::App {
         ctx: &egui::Context,
         action: crate::keymap::KeyAction,
         dispatch: impl FnOnce(&mut Self, &egui::Context, MenuCommand, &NativeGridContextMenuTarget),
-    ) {
+    ) -> bool {
         use crate::keymap::KeyAction::*;
         let (surface, requested) = match action {
             GridCopyFiles => (ContextMenuSurface::Grid, MenuCommand::CopyFiles),
@@ -853,10 +972,10 @@ impl crate::app::App {
                 ContextMenuSurface::Fullscreen,
                 MenuCommand::CopyEditedImageToClipboard,
             ),
-            _ => return,
+            _ => return false,
         };
         if !self.grid_item_input_allowed() {
-            return;
+            return false;
         }
         let idx = match surface {
             ContextMenuSurface::Grid => self.selected.or_else(|| {
@@ -867,20 +986,63 @@ impl crate::app::App {
             }),
             ContextMenuSurface::Fullscreen => self.fullscreen_idx,
         };
-        let Some(idx) = idx else { return };
+        let Some(idx) = idx else { return false };
         let Some(item) = self.items.get(idx).cloned() else {
-            return;
+            return false;
         };
         let has_checked = surface == ContextMenuSurface::Grid && !self.checked.is_empty();
         let target = self.context_menu_target(idx, item, false, has_checked, None, surface, None);
-        let command = target.copy_command(requested);
+        let command = target.copy_command(requested, self.fs_exclusive_view.is_plane_view());
         // Preserve the released GridCopyFiles refusal for a virtual selection.
         let Some(command) =
             command.or_else(|| (action == GridCopyFiles).then_some(MenuCommand::CopyFiles))
         else {
-            return;
+            return false;
         };
         dispatch(self, ctx, command, &target);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dispatch_grid_paste_command_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        folder: PathBuf,
+    ) {
+        let target = self.context_menu_target(
+            0,
+            GridItem::Folder(folder.clone()),
+            true,
+            false,
+            Some(folder),
+            ContextMenuSurface::Grid,
+            None,
+        );
+        let _ = self.dispatch_native_grid_context_command(ctx, MenuCommand::Paste, &target);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dispatch_grid_item_command_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        item: GridItem,
+        command: MenuCommand,
+    ) {
+        let target =
+            self.context_menu_target(0, item, false, false, None, ContextMenuSurface::Grid, None);
+        let _ = self.dispatch_native_grid_context_command(ctx, command, &target);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dispatch_copy_key_action_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::keymap::KeyAction,
+        dispatch: impl FnOnce(&mut Self, &egui::Context, MenuCommand),
+    ) {
+        self.dispatch_copy_key_action_with(ctx, action, |app, ctx, command, _| {
+            dispatch(app, ctx, command)
+        });
     }
 
     pub(crate) fn handle_copy_action_keys(&mut self, ctx: &egui::Context, fullscreen: bool) {
@@ -915,11 +1077,16 @@ impl crate::app::App {
             index,
             context_id: self.collection_grid_context_id(),
             items_generation: self.items_generation,
+            combine_target_count: self.image_combine_target_count(
+                (index != usize::MAX).then_some(index),
+                index == usize::MAX,
+            ),
         }
     }
 
     pub(crate) fn grid_context_menu_owner_is_current(&self, owner: GridContextMenuOwner) -> bool {
-        (owner.index == usize::MAX || self.grid_item_input_allowed())
+        !self.detached_viewer_editing_blocks_grid_input()
+            && (owner.index == usize::MAX || self.grid_item_input_allowed())
             && owner.context_id == self.collection_grid_context_id()
             && owner.items_generation == self.items_generation
     }
@@ -1127,7 +1294,7 @@ impl crate::app::App {
             ContextMenuSurface::Grid,
             explorer_folder,
         );
-        let nodes = self.context_menu_nodes(&target, in_search);
+        let nodes = self.context_menu_nodes(ctx, &target, in_search);
         let mut selected_command = None;
         let mut open = true;
         egui::Window::new("context_menu")
@@ -1217,7 +1384,7 @@ impl crate::app::App {
             explorer_folder,
         );
         let shell_paths = target.shell_paths.clone().unwrap_or_default();
-        let miv_items = self.context_menu_nodes(&target, in_search);
+        let miv_items = self.context_menu_nodes(ctx, &target, in_search);
         let miv_count = menu_leaf_count(&miv_items);
         let target_kind = native_grid_context_menu_target_kind(&target);
         let prepare_ms = prepare_t0.elapsed().as_secs_f64() * 1000.0;
@@ -1257,11 +1424,7 @@ impl crate::app::App {
             hwnd,
             screen_pos: (pos.x.round() as i32, pos.y.round() as i32),
             background_folder,
-            paths: if target.is_folder_context {
-                Vec::new()
-            } else {
-                shell_paths
-            },
+            paths: target.native_menu_paths(),
             miv_items,
             shell_menu_placement: native_grid_shell_menu_placement(
                 &target,
@@ -1298,15 +1461,23 @@ impl crate::app::App {
                 NativeGridContextMenuOutcome::Consumed {
                     nav: None,
                     close_fullscreen: false,
+                    script_slot: None,
                 }
             }
             NativeContextMenuResult::MivCommand(command) => {
                 let close_fullscreen =
                     native_menu_command_closes_fullscreen(&command, target.surface);
-                let nav = self.dispatch_native_grid_context_command(ctx, command, target);
+                let script_slot =
+                    self.take_fullscreen_context_script_slot(&command, target.surface);
+                let nav = if script_slot.is_some() {
+                    None
+                } else {
+                    self.dispatch_native_grid_context_command(ctx, command, target)
+                };
                 NativeGridContextMenuOutcome::Consumed {
                     nav,
                     close_fullscreen,
+                    script_slot,
                 }
             }
             NativeContextMenuResult::Fallback { reason } => {
@@ -1329,7 +1500,7 @@ impl crate::app::App {
         explorer_folder: Option<PathBuf>,
     ) -> NativeGridContextMenuTarget {
         let checked_targets = has_checked
-            .then(|| self.collect_checked_indexed_paths())
+            .then(|| self.collect_checked_delete_targets())
             .unwrap_or_default();
         let checked_file_operation_selection = if has_checked {
             classify_checked_file_operation_selection(self.checked.len(), checked_targets.len())
@@ -1341,7 +1512,7 @@ impl crate::app::App {
         } else if has_checked {
             checked_targets
                 .iter()
-                .map(|(_, path)| path.clone())
+                .map(|target| target.path.clone())
                 .collect()
         } else {
             item.drag_source_path()
@@ -1368,8 +1539,8 @@ impl crate::app::App {
         } else if is_folder_context {
             Vec::new()
         } else {
-            item.drag_source_path()
-                .map(|path| vec![(idx, path.to_path_buf())])
+            DeleteTarget::from_grid_item(&item)
+                .map(|target| vec![target])
                 .unwrap_or_default()
         };
         let external_tool_descriptor = if is_folder_context {
@@ -1393,6 +1564,15 @@ impl crate::app::App {
         };
         let collection_root_delete = self
             .collection_root_delete_resolution((!is_folder_context).then_some(idx), has_checked);
+        let collection_missing_removal = if surface == ContextMenuSurface::Grid
+            && !is_folder_context
+            && !has_checked
+            && matches!(&item, GridItem::CollectionPlaceholder { .. })
+        {
+            self.collection_grid_missing_removal()
+        } else {
+            crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered
+        };
         NativeGridContextMenuTarget {
             shell_paths,
             real_paths,
@@ -1423,11 +1603,13 @@ impl crate::app::App {
             explorer_folder,
             folder_command_target,
             collection_root_delete,
+            collection_missing_removal,
         }
     }
 
     fn context_menu_nodes(
         &mut self,
+        ctx: &egui::Context,
         target: &NativeGridContextMenuTarget,
         in_search: bool,
     ) -> Vec<MenuNode> {
@@ -1463,9 +1645,42 @@ impl crate::app::App {
             rating: self.items_are_rating_view,
             reading_history: self.items_are_reading_history_view,
         };
+        let search_by_name = (target.surface == ContextMenuSurface::Grid
+            && !target.is_folder_context)
+            .then(|| self.grid_item_search_name(ctx, &target.item))
+            .flatten()
+            .map(|query| {
+                let availability = |kind| {
+                    if query.is_empty() {
+                        Err("名前が空のため検索できません")
+                    } else {
+                        self.search_with_text_menu_availability(kind)
+                    }
+                };
+                crate::context_menu_model::SearchByNameAvailability {
+                    everything: availability(crate::ui_pinned_search::PinnedSearchKind::Everything),
+                    metadata: availability(crate::ui_pinned_search::PinnedSearchKind::Metadata),
+                    local: availability(crate::ui_pinned_search::PinnedSearchKind::Local),
+                }
+            });
+        let combine_target_count = if target.surface == ContextMenuSurface::Grid {
+            self.context_menu_idx
+                .filter(|owner| {
+                    owner.index == target.item_index.unwrap_or(usize::MAX)
+                        && self.grid_context_menu_owner_is_current(*owner)
+                })
+                .map_or_else(
+                    || self.image_combine_target_count(target.item_index, target.is_folder_context),
+                    |owner| owner.combine_target_count,
+                )
+        } else {
+            0
+        };
         let input = ContextMenuInput {
+            search_by_name,
             kind: ContextMenuItemKind::from_grid_item(&target.item),
             surface: target.surface,
+            plane_view_copy: self.fs_exclusive_view.is_plane_view(),
             is_folder_context: target.is_folder_context,
             has_checked: target.has_checked,
             has_epub_target: if target.has_checked {
@@ -1478,6 +1693,15 @@ impl crate::app::App {
             checked_count: target.checked_count,
             checked_file_operation_selection: target.checked_file_operation_selection,
             can_use_folder_commands: target.folder_command_target.is_some(),
+            combine_target_count,
+            combine_disabled_reason: if target.surface == ContextMenuSurface::Grid {
+                self.combine_disabled_reason_for_count(combine_target_count)
+            } else {None},
+            combine_reopen_visible: target.surface == ContextMenuSurface::Grid
+                && self.image_combine_reopen_visible(target.item_index, target.is_folder_context),
+            combine_reopen_disabled_reason: self.image_combine_reopen_disabled_reason(
+                target.item_index, target.is_folder_context,
+            ),
             caption_creation_disabled_reason: if target.surface == ContextMenuSurface::Grid {
                 self.caption_creation_disabled_reason(target.is_folder_context)
                     .map(str::to_owned)
@@ -1490,6 +1714,12 @@ impl crate::app::App {
             } else {
                 None
             },
+            transcript_creation_disabled_reason: self
+                .transcript_creation_disabled_reason(target.is_folder_context)
+                .map(str::to_owned),
+            transcript_deletion_disabled_reason: self
+                .transcript_deletion_disabled_reason(target.is_folder_context)
+                .map(str::to_owned),
             can_paste_edit_bundle: self.has_page_edit_bundle_clipboard(),
             has_explorer_folder: target.explorer_folder.is_some(),
             collection_reference: match &target.collection_root_delete {
@@ -1504,6 +1734,14 @@ impl crate::app::App {
                 crate::app::collection_grid::CollectionRootDeleteResolution::NotCollectionRoot => {
                     crate::context_menu_model::CollectionReferenceAvailability::NotCollectionRoot
                 }
+            },
+            collection_missing_removal: match &target.collection_missing_removal {
+                crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered =>
+                    crate::context_menu_model::CollectionMissingRemovalAvailability::NotOffered,
+                crate::app::collection_grid::CollectionMissingRemovalAvailability::Ready { entries, .. } =>
+                    crate::context_menu_model::CollectionMissingRemovalAvailability::Ready { count: entries.len() },
+                crate::app::collection_grid::CollectionMissingRemovalAvailability::Unavailable { count, reason } =>
+                    crate::context_menu_model::CollectionMissingRemovalAvailability::Unavailable { count: *count, reason },
             },
             collection_jump: self.collection_jump_action_state(target),
             view,
@@ -1531,6 +1769,8 @@ impl crate::app::App {
                     ),
                 };
                 crate::context_menu_model::ContextMenuShortcutLabels {
+                    combine: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineSelection),
+                    combine_reopen: self.keymap.first_chord_label(crate::keymap::KeyAction::GridCombineReopen),
                     cut: cut.and_then(|action| self.keymap.first_chord_label(action)),
                     copy: copy.and_then(|action| self.keymap.first_chord_label(action)),
                     organize: (target.surface == ContextMenuSurface::Grid)
@@ -1547,6 +1787,14 @@ impl crate::app::App {
             layout: self.settings.context_menu_layout.clone(),
         };
         let mut nodes = crate::context_menu_model::build_context_menu(&input);
+        if target.surface == ContextMenuSurface::Grid
+            && !target.is_folder_context
+            && !target.has_checked
+            && let Some(idx) = target.item_index
+            && let Some(state) = self.cover_crop_menu_state(idx)
+        {
+            insert_cover_crop_menu_item(&mut nodes, state);
+        }
         // Native and fallback menus share this current-book operation. Checked
         // rows and page count do not determine whether an empty book can edit.
         if target.surface == ContextMenuSurface::Grid
@@ -1567,6 +1815,21 @@ impl crate::app::App {
                     disabled_reason: (!enabled)
                         .then(|| "現在開いている書庫・PDF・EPUB の本で使えます".to_owned()),
                 },
+            );
+        }
+        // Both renderers and both surfaces share these dynamic slot rows.
+        // The bookmark browser deliberately has no script submenu.
+        if !(target.surface == ContextMenuSurface::Grid && self.items_are_bookmark_view)
+            && self.settings.operation_script_enabled
+            && let crate::operation_script::OperationScriptState::Ready(script) =
+                &self.operation_script.state
+        {
+            crate::context_menu_model::append_script_slot_menu(
+                &mut nodes,
+                script
+                    .slots
+                    .iter()
+                    .map(|slot| (slot.number, slot.label.clone())),
             );
         }
         nodes
@@ -1652,7 +1915,10 @@ impl crate::app::App {
                 crate::folder_thumb_pins::source_from_grid_item(container, &target.item)?,
             )
         };
-        let label = if self.folder_thumb_pin_for(&pin_container) == Some(&source) {
+        let label = if self
+            .folder_thumb_pin_for(&pin_container)
+            .is_some_and(|pin| pin.source == source)
+        {
             "📌 代表サムネ固定を解除"
         } else {
             "📌 代表サムネに固定"
@@ -1721,6 +1987,31 @@ impl crate::app::App {
         ),
         G: FnOnce(&mut Self, &egui::Context, PathBuf),
     {
+        if target.surface == ContextMenuSurface::Grid
+            && self.detached_viewer_editing_blocks_grid_input()
+        {
+            self.notify_detached_viewer_editing_grid_input_blocked(ctx);
+            return None;
+        }
+        if let MenuCommand::ScriptSlot(slot) = command {
+            if target.surface != ContextMenuSurface::Grid {
+                return None;
+            }
+            // Both native and egui selections enter here. End this menu owner
+            // before admission/evaluation, without carrying work to another frame.
+            self.context_menu_idx = None;
+            return match self.run_script_slot(
+                ctx,
+                slot,
+                crate::app::operation_script_runtime::ScriptInputSurface::Grid,
+                false,
+            ) {
+                crate::app::operation_script_runtime::ScriptRunResult::Grid { nav, .. } => {
+                    nav.map(ContextMenuAction::ScriptNavigation)
+                }
+                _ => None,
+            };
+        }
         if self.image_folder_zip_operation.is_some() {
             return None;
         }
@@ -1731,6 +2022,8 @@ impl crate::app::App {
                     MenuCommand::NewFolder
                         | MenuCommand::CreateAiCaptions
                         | MenuCommand::DeleteAiCaptions
+                        | MenuCommand::CreateTranscripts
+                        | MenuCommand::DeleteTranscripts
                         | MenuCommand::EditBookComposition
                         | MenuCommand::ConvertImageFolderToZip
                         | MenuCommand::Paste
@@ -1741,6 +2034,37 @@ impl crate::app::App {
             return None;
         }
         match command {
+            MenuCommand::ScriptSlot(_) => unreachable!("script slots are dispatched above"),
+            MenuCommand::SearchByNameEverything
+            | MenuCommand::SearchByNameMetadata
+            | MenuCommand::SearchByNameLocal => {
+                if target.surface == ContextMenuSurface::Grid
+                    && !target.is_folder_context
+                    && let Some(query) = self.grid_item_search_name(ctx, &target.item)
+                    && !query.is_empty()
+                {
+                    let target = match command {
+                        MenuCommand::SearchByNameEverything => {
+                            crate::ui_pinned_search::PinnedSearchKind::Everything
+                        }
+                        MenuCommand::SearchByNameMetadata => {
+                            crate::ui_pinned_search::PinnedSearchKind::Metadata
+                        }
+                        MenuCommand::SearchByNameLocal => {
+                            crate::ui_pinned_search::PinnedSearchKind::Local
+                        }
+                        _ => unreachable!(),
+                    };
+                    // Capture the name first, then end the calling menu owner.
+                    // Shared search admission sees the ordinary post-menu state.
+                    self.context_menu_idx = None;
+                    self.open_search_with_text(
+                        ctx,
+                        crate::search_request::SearchRequest { target, query },
+                    );
+                }
+                None
+            }
             MenuCommand::ConvertImageFolderToZip => {
                 if let GridItem::Folder(path) = &target.item {
                     self.start_image_folder_zip(ctx, path.clone(), false);
@@ -1755,6 +2079,38 @@ impl crate::app::App {
             }
             MenuCommand::ConvertEpubToPdf => {
                 self.start_batch_convert_to_pdf_at(target.item_index);
+                None
+            }
+            MenuCommand::CreateTranscripts => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.request_create_transcripts(ctx, target.is_folder_context);
+                }
+                None
+            }
+            MenuCommand::DeleteTranscripts => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.request_delete_transcripts(ctx, target.is_folder_context);
+                }
+                None
+            }
+            MenuCommand::CombineSelection => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.open_image_combine_context_dialog(
+                        ctx,
+                        target.item_index,
+                        target.is_folder_context,
+                    );
+                }
+                None
+            }
+            MenuCommand::CombineReopen => {
+                if target.surface == ContextMenuSurface::Grid {
+                    self.open_image_combine_reopen_context_dialog(
+                        ctx,
+                        target.item_index,
+                        target.is_folder_context,
+                    );
+                }
                 None
             }
             MenuCommand::CreateAiCaptions => {
@@ -1779,26 +2135,9 @@ impl crate::app::App {
             }
             MenuCommand::Paste => {
                 if target.is_folder_context
-                    && let (Some(hwnd), Some(folder)) =
-                        (self.main_hwnd, target.folder_command_target.clone())
+                    && let Some(folder) = target.folder_command_target.clone()
                 {
-                    if !self.admit_book_append_followup_mutation() {
-                        return None;
-                    }
-                    // Ctrl+V と同じ約束。Shell が何を作るかは分からないので、呼ぶ前の
-                    // 一覧を控えて差分で拾う ([`crate::post_operation_selection`])。
-                    self.request_post_operation_selection_for_added_items(folder.clone());
-                    let result = crate::native_context_menu::invoke_shell_folder_background_verb(
-                        hwnd,
-                        &folder,
-                        crate::native_context_menu::ShellClipboardVerb::Paste,
-                    );
-                    Self::resync_egui_modifiers_from_os(ctx);
-                    if let Err(err) = result {
-                        crate::logger::log(format!("native_context_menu: mIV Paste failed: {err}"));
-                        // Ctrl+V と同じ約束。起きなかった貼り付けの要求は残さない (R-08)。
-                        self.cancel_post_operation_selection("shell_paste_failed");
-                    }
+                    self.paste_grid_files_to_folder(ctx, folder);
                 }
                 None
             }
@@ -1877,6 +2216,14 @@ impl crate::app::App {
             }
             MenuCommand::CopyImageToClipboard => {
                 if let Some(idx) = target.item_index {
+                    if target.surface == ContextMenuSurface::Fullscreen
+                        && self.fs_exclusive_view.is_plane_view()
+                    {
+                        // Freeze the last drawn canvas through the shared capture worker;
+                        // source-file copy cannot reproduce the PlaneView projection.
+                        self.copy_image_capture_to_clipboard(ctx, idx);
+                        return None;
+                    }
                     let rotation = self.get_rotation(idx);
                     match &target.item {
                         GridItem::Image(path) => copy_image_to_clipboard(
@@ -1980,6 +2327,15 @@ impl crate::app::App {
                 }
                 None
             }
+            MenuCommand::SpecifyCoverCrop => {
+                if target.surface == ContextMenuSurface::Grid
+                    && !target.has_checked
+                    && let Some(idx) = target.item_index
+                {
+                    self.start_cover_crop_for_item(ctx, idx);
+                }
+                None
+            }
             MenuCommand::SetCurrentVideoFrameThumbnail => {
                 #[cfg(windows)]
                 if target.is_fullscreen_video()
@@ -2067,6 +2423,16 @@ impl crate::app::App {
             MenuCommand::RemoveFromCollection => {
                 if let Some(request) = target.collection_root_delete.ready_target().cloned() {
                     self.request_collection_grid_remove(request);
+                }
+                None
+            }
+            MenuCommand::RemoveMissingFromCollection => {
+                if let crate::app::collection_grid::CollectionMissingRemovalAvailability::Ready {
+                    target,
+                    entries,
+                } = &target.collection_missing_removal
+                {
+                    self.request_collection_grid_missing_remove(*target, entries.clone());
                 }
                 None
             }
@@ -2211,27 +2577,28 @@ impl crate::app::App {
 
     /// フルスクリーン表示中のコンテキストメニューを表示する。
     /// 移動なし右クリックでトリガーされる。
-    /// アプリケーション起動によりフルスクリーンを閉じるべき場合は true を返す。
-    pub(crate) fn show_fs_context_menu(&mut self, ctx: &egui::Context) -> bool {
+    /// 閉じる要求とスクリプトのスロットを描画の所有者へ返す。
+    pub(crate) fn show_fs_context_menu(&mut self, ctx: &egui::Context) -> FsContextMenuResult {
         if !self.fs_context_menu_presented() {
             self.fs_context_menu_idx = None;
-            return false;
+            return FsContextMenuResult::default();
         }
         let idx = match self.fs_context_menu_idx {
             Some(i) => i,
-            None => return false,
+            None => return FsContextMenuResult::default(),
         };
 
         let item = match self.items.get(idx) {
             Some(item) => item.clone(),
             None => {
                 self.fs_context_menu_idx = None;
-                return false;
+                return FsContextMenuResult::default();
             }
         };
 
         let mut close = false;
         let mut close_fullscreen = false;
+        let mut script_slot = None;
         let pos = self.fs_context_menu_pos;
         let explorer_folder = context_explorer_folder(&item, false, false, None);
 
@@ -2247,11 +2614,16 @@ impl crate::app::App {
             ContextMenuSurface::Fullscreen,
         ) {
             NativeGridContextMenuOutcome::Consumed {
-                close_fullscreen, ..
+                close_fullscreen,
+                script_slot,
+                ..
             } => {
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
-                return close_fullscreen;
+                return FsContextMenuResult {
+                    close: close_fullscreen,
+                    script_slot,
+                };
             }
             NativeGridContextMenuOutcome::Fallback => {}
         }
@@ -2264,7 +2636,7 @@ impl crate::app::App {
             ContextMenuSurface::Fullscreen,
             explorer_folder,
         );
-        let nodes = self.context_menu_nodes(&target, false);
+        let nodes = self.context_menu_nodes(ctx, &target, false);
         let mut selected_command = None;
         let mut open = true;
         egui::Window::new("fs_context_menu")
@@ -2296,19 +2668,40 @@ impl crate::app::App {
             // フォールバックメニューにも同じ判断が別々に書かれていた (しかも
             // OpenWithAssociation は surface を見ずに常に閉じていた)。共有の述語へ寄せる。
             close_fullscreen = native_menu_command_closes_fullscreen(&command, target.surface);
-            let _ = self.dispatch_native_grid_context_command(ctx, command, &target);
+            script_slot = self.take_fullscreen_context_script_slot(&command, target.surface);
+            if script_slot.is_none() {
+                let _ = self.dispatch_native_grid_context_command(ctx, command, &target);
+            }
             close = true;
         }
         if close || !open {
             self.fs_context_menu_idx = None;
         }
-        close_fullscreen
+        FsContextMenuResult {
+            close: close_fullscreen,
+            script_slot,
+        }
+    }
+
+    fn take_fullscreen_context_script_slot(
+        &mut self,
+        command: &MenuCommand,
+        surface: ContextMenuSurface,
+    ) -> Option<u8> {
+        if surface == ContextMenuSurface::Fullscreen
+            && let MenuCommand::ScriptSlot(slot) = command
+        {
+            self.fs_context_menu_idx = None;
+            Some(*slot)
+        } else {
+            None
+        }
     }
     /// チェック済みアイテムの Shell ファイル操作対象 (idx, path) を収集する。
     ///
-    /// サブフォルダ展開が使える通常のローカルフォルダ一覧では、Space でフォルダも
-    /// チェックできる。ファイルとフォルダのどちらも返す `drag_source_path` を正本の
-    /// 述語とし、削除時にインデックスがずれないよう降順で返す。
+    /// ドライブ一覧以外ではフォルダもチェックできる。
+    /// ファイルとフォルダのどちらも返す `drag_source_path` を正本の
+    /// 述語とし、既存の Shell クリップボードの順序どおり index 降順で返す。
     pub(crate) fn collect_checked_indexed_paths(&self) -> Vec<(usize, PathBuf)> {
         let mut targets: Vec<(usize, PathBuf)> = Vec::new();
         for &idx in &self.checked {
@@ -2316,12 +2709,28 @@ impl crate::app::App {
                 targets.push((idx, path.to_path_buf()));
             }
         }
-        // 降順ソート (削除時にインデックスがずれないよう後ろから削除)
+        // Shell クリップボードへ渡す既存の順序を維持する。
         targets.sort_by(|a, b| b.0.cmp(&a.0));
         targets
     }
 
-    pub(crate) fn request_delete_confirm(&mut self, targets: Vec<(usize, PathBuf)>) {
+    /// index は既存の対象順を決めるためだけに使い、種類とパスをこの時点で確定する。
+    pub(crate) fn collect_checked_delete_targets(&self) -> Vec<DeleteTarget> {
+        let mut indices: Vec<_> = self.checked.iter().copied().collect();
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+        indices
+            .into_iter()
+            .filter_map(|idx| self.items.get(idx).and_then(DeleteTarget::from_grid_item))
+            .collect()
+    }
+
+    pub(crate) fn request_delete_confirm(&mut self, targets: Vec<DeleteTarget>) {
+        if let Some(reason) = targets.iter().find_map(|target| {
+            crate::grid_item::structural_file_operation_path_refusal(target.path())
+        }) {
+            self.show_feedback_warning(reason.message("削除"));
+            return;
+        }
         self.delete_targets = targets;
         self.delete_confirm_label = None;
         self.show_delete_confirm = true;
@@ -2340,19 +2749,19 @@ impl crate::app::App {
         }
 
         if self.delete_confirm_label.is_none() {
-            let content = delete_confirm_label_for_targets(&self.delete_targets, &self.items);
+            let content = delete_confirm_label_for_targets(&self.delete_targets);
             if should_skip_delete_confirmation(
                 self.settings.skip_recycle_bin_delete_confirmation,
                 &content,
             ) {
-                if let Some(paths) = apply_delete_confirm_action(
+                if let Some(targets) = apply_delete_confirm_action(
                     DeleteConfirmAction::Delete,
                     &mut self.show_delete_confirm,
                     &mut self.delete_targets,
                     &mut self.delete_confirm_label,
                 ) {
                     // Shell の最終判断は worker 側に委ねる。FOF_WANTNUKEWARNING は維持する。
-                    self.start_delete_files(ctx, paths);
+                    self.start_delete_files(ctx, targets);
                 }
                 return;
             }
@@ -2399,14 +2808,14 @@ impl crate::app::App {
         } else {
             DeleteConfirmAction::None
         };
-        if let Some(paths) = apply_delete_confirm_action(
+        if let Some(targets) = apply_delete_confirm_action(
             action,
             &mut self.show_delete_confirm,
             &mut self.delete_targets,
             &mut self.delete_confirm_label,
         ) {
-            // path だけを worker に渡す (idx は完了時に再解決)。
-            self.start_delete_files(ctx, paths);
+            // 確定済みのパスと種類を worker 受付へ渡す (完了時の表示反映はパスで再解決)。
+            self.start_delete_files(ctx, targets);
         }
     }
 
@@ -2502,7 +2911,7 @@ impl crate::app::App {
 
         if !self.checked.is_empty() {
             // チェック済みがある → まとめて削除
-            let targets = self.collect_checked_indexed_paths();
+            let targets = self.collect_checked_delete_targets();
             if classify_checked_file_operation_selection(self.checked.len(), targets.len())
                 != CheckedFileOperationSelection::RealOnly
             {
@@ -2517,13 +2926,17 @@ impl crate::app::App {
             let Some(item) = self.items.get(idx) else {
                 return;
             };
-            let Some(path) = item.drag_source_path().map(|p| p.to_path_buf()) else {
+            if let Some(reason) = item.structural_file_operation_refusal() {
+                self.show_feedback_warning(reason.message("削除"));
+                return;
+            }
+            let Some(target) = DeleteTarget::from_grid_item(item) else {
                 if let Some(reason) = item.file_operation_refusal() {
                     self.show_feedback_warning(reason.message("削除"));
                 }
                 return;
             };
-            self.request_delete_confirm(vec![(idx, path)]);
+            self.request_delete_confirm(vec![target]);
         }
     }
 }
@@ -2609,13 +3022,6 @@ fn decode_clipboard_raw(
     brightness: crate::raw::RawBrightness,
 ) -> Result<image::DynamicImage, crate::raw::RawError> {
     crate::raw::develop_full_on_worker(executor, source, brightness, None)
-}
-
-/// Path を PowerShell の単一引用符文字列リテラル (`'...'`、内部の `'` を `''` へ
-/// エスケープ) に変換する。外部 D&D 受け取りのスクリプト生成で使う。
-#[cfg(windows)]
-fn ps_quote(path: &std::path::Path) -> String {
-    format!("'{}'", native_path_text(path).replace('\'', "''"))
 }
 
 /// 画像ファイルの内容をクリップボードにコピーする (Windows)。
@@ -2737,7 +3143,19 @@ fn copy_zip_image_to_clipboard(
 /// 遅い decode が後続の clipboard 操作を上書きしないよう、呼び出し開始時点で
 /// clipboard 書き込み世代を予約する。
 pub fn reserve_clipboard_write_sequence() -> u64 {
+    #[cfg(test)]
+    FILE_CLIPBOARD_WRITE_RESERVATIONS.with(|count| count.set(count.get() + 1));
     bump_clipboard_seq()
+}
+
+#[cfg(test)]
+thread_local! {
+    static FILE_CLIPBOARD_WRITE_RESERVATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn clipboard_file_write_reservations_for_test() -> u64 {
+    FILE_CLIPBOARD_WRITE_RESERVATIONS.with(std::cell::Cell::get)
 }
 
 /// 予約済み clipboard 世代で RGBA8 画像をコピーする。
@@ -2948,58 +3366,75 @@ fn write_image_clipboard_if_latest<A: ClipboardImageApi>(
     dib_format: u32,
     nonce: &[u8],
     baseline: Option<u32>,
+    is_latest: impl FnMut() -> bool,
+) -> ClipboardImageWriteResult {
+    write_clipboard_if_latest(api, dib, dib_format, Some(nonce), baseline, is_latest)
+}
+
+/// Image and text writes share the same ownership and generation boundary.
+#[cfg(any(windows, test))]
+fn write_clipboard_if_latest<A: ClipboardImageApi>(
+    api: &mut A,
+    bytes: &[u8],
+    format: u32,
+    nonce: Option<&[u8]>,
+    baseline: Option<u32>,
     mut is_latest: impl FnMut() -> bool,
 ) -> ClipboardImageWriteResult {
+    let role = if nonce.is_some() { "image" } else { "text" };
     if !is_latest() {
         return ClipboardImageWriteResult::Superseded;
     }
-    let image = match prepare_clipboard_memory(api, dib, "image") {
-        Ok(image) => image,
+    let memory = match prepare_clipboard_memory(api, bytes, role) {
+        Ok(memory) => memory,
         Err(error) => return ClipboardImageWriteResult::Failed(error),
     };
     if let Err(error) = api.open() {
-        let message = format!("OpenClipboard for image failed: {error}");
+        let message = format!("OpenClipboard for {role} failed: {error}");
         api.log(message.clone());
-        free_clipboard_memory(api, image, "image");
+        free_clipboard_memory(api, memory, role);
         return ClipboardImageWriteResult::Failed(message);
     }
     // Both rejection paths retain the previous clipboard and close the open
     // interval below. Existing writers deliberately do not inspect OS sequence.
     let copied = if !is_latest() {
-        free_clipboard_memory(api, image, "image");
+        free_clipboard_memory(api, memory, role);
         ClipboardImageWriteResult::Superseded
     } else if baseline.is_some_and(|expected| api.sequence_number() != expected) {
-        free_clipboard_memory(api, image, "image");
+        free_clipboard_memory(api, memory, role);
         ClipboardImageWriteResult::ClipboardChanged
     } else {
         match api.empty() {
             Err(error) => {
-                let message = format!("EmptyClipboard for image failed: {error}");
+                let message = format!("EmptyClipboard for {role} failed: {error}");
                 api.log(message.clone());
-                free_clipboard_memory(api, image, "image");
+                free_clipboard_memory(api, memory, role);
                 ClipboardImageWriteResult::Failed(message)
             }
-            Ok(()) => match api.set_data(dib_format, image) {
+            Ok(()) => match api.set_data(format, memory) {
                 Err(error) => {
-                    let message = format!("SetClipboardData for image failed: {error}");
+                    let message = format!("SetClipboardData for {role} failed: {error}");
                     api.log(message.clone());
-                    free_clipboard_memory(api, image, "image");
+                    free_clipboard_memory(api, memory, role);
                     ClipboardImageWriteResult::Failed(message)
                 }
                 Ok(()) => {
                     // Marker failures must never undo or prevent the saved CF_DIB.
-                    match api.register_origin() {
-                        Err(error) => api.log(format!(
-                            "Clipboard image origin format registration failed: {error}"
-                        )),
-                        Ok(format) => {
-                            if let Ok(marker) = prepare_clipboard_memory(api, nonce, "image origin")
-                                && let Err(error) = api.set_data(format, marker)
-                            {
-                                api.log(format!(
-                                    "SetClipboardData for image origin failed: {error}"
-                                ));
-                                free_clipboard_memory(api, marker, "image origin");
+                    if let Some(nonce) = nonce {
+                        match api.register_origin() {
+                            Err(error) => api.log(format!(
+                                "Clipboard image origin format registration failed: {error}"
+                            )),
+                            Ok(format) => {
+                                if let Ok(marker) =
+                                    prepare_clipboard_memory(api, nonce, "image origin")
+                                    && let Err(error) = api.set_data(format, marker)
+                                {
+                                    api.log(format!(
+                                        "SetClipboardData for image origin failed: {error}"
+                                    ));
+                                    free_clipboard_memory(api, marker, "image origin");
+                                }
                             }
                         }
                     }
@@ -3009,9 +3444,53 @@ fn write_image_clipboard_if_latest<A: ClipboardImageApi>(
         }
     };
     if let Err(error) = api.close() {
-        api.log(format!("CloseClipboard for image failed: {error}"));
+        api.log(format!("CloseClipboard for {role} failed: {error}"));
     }
     copied
+}
+
+#[cfg(any(windows, test))]
+fn write_text_clipboard_with<A: ClipboardImageApi>(
+    api: &mut A,
+    text: &str,
+    request: EditedClipboardWriteRequest,
+    is_latest: impl FnMut() -> bool,
+) -> ClipboardImageWriteResult {
+    // CF_UNICODETEXT is UTF-16LE, including the terminating NUL.
+    let bytes: Vec<u8> = text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    const CF_UNICODETEXT: u32 = 13;
+    write_clipboard_if_latest(
+        api,
+        &bytes,
+        CF_UNICODETEXT,
+        None,
+        Some(request.baseline),
+        is_latest,
+    )
+}
+
+pub(crate) fn write_text_clipboard_if_latest(
+    text: &str,
+    request: EditedClipboardWriteRequest,
+) -> ClipboardImageWriteResult {
+    #[cfg(windows)]
+    {
+        let _guard = CLIPBOARD_WRITE_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        write_text_clipboard_with(&mut NativeClipboardImageApi, text, request, || {
+            clipboard_seq_is_latest(request.my_seq)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (text, request);
+        ClipboardImageWriteResult::Failed("Text clipboard requires Windows".into())
+    }
 }
 
 // GlobalUnlock returns zero both when the last lock was released and on
@@ -3123,11 +3602,7 @@ impl ClipboardImageApi for NativeClipboardImageApi {
     }
 }
 
-/// `copy_paths_into_folder` の完了結果。`failed > 0` のとき呼び出し側はトースト等で
-/// ユーザーに通知すべき。エラー詳細は `first_errors` (先頭最大 5 件) を見る。
-///
-/// `notice` は「失敗ではないが事後通知が要る」局面で使う (Codex P2-2 対応)。
-/// 例: 自己再帰除外で全件落ちて実コピー自体が走らなかったケース。
+/// 一覧へのドロップの完了結果。失敗は `first_errors`、中断は `notice` で通知する。
 #[derive(Debug, Default, Clone)]
 pub struct CopyOutcome {
     pub attempted: usize,
@@ -3136,70 +3611,8 @@ pub struct CopyOutcome {
     pub notice: Option<String>,
 }
 
-/// 指定パス群を `dest_folder` へコピーする（エクスプローラ → mIV のドロップ受け取り用）。
-///
-/// PowerShell worker で実行し、完了を `rx` で 1 回通知する。
-///
-/// **フォルダは v1.1.0 で一旦無効化したため、防御層としてここでもディレクトリは skip し
-/// ファイルのみコピーする** (呼び出し側 `handle_external_file_drop` も folder を除外済みだが、
-/// 将来の呼び出し追加で再帰コピーが復活しないよう二重化)。`-Recurse` は付けない (ファイル
-/// 専用)。コピー先に同名ファイルが既存なら上書き（`-Force`）。
-///
-/// **review #15 対応**: 旧実装は `-ErrorAction SilentlyContinue` で全エラーを握りつぶし、
-/// `()` 完了通知だけを返していた。Locked file / 権限拒否 / disk full 等の per-file 失敗が
-/// UI から完全に見えない問題があった。本実装は try/catch で失敗カウントとメッセージを
-/// stdout に書き出し、worker 側で parse して `CopyOutcome` で返す。
-pub fn copy_paths_into_folder(
-    paths: Vec<PathBuf>,
-    dest_folder: &std::path::Path,
-) -> mpsc::Receiver<CopyOutcome> {
-    let (tx, rx) = mpsc::channel();
-    #[cfg(windows)]
-    {
-        if paths.is_empty() {
-            let _ = tx.send(CopyOutcome::default());
-            return rx;
-        }
-        let attempted = paths.len();
-        let dest = ps_quote(dest_folder);
-        let list = paths
-            .iter()
-            .map(|p| ps_quote(p))
-            .collect::<Vec<_>>()
-            .join(",");
-        // 各 Copy-Item を try/catch で囲んで失敗を数える。エラー詳細は先頭 5 件まで
-        // ::ERR:: マーカー付きで stdout に流す。スクリプト全体としては常に exit 0
-        // (= worker の `cmd.output()` 成功) を保つ。
-        let script = format!(
-            "$dest = {dest}\n\
-             $failed = 0\n\
-             $errs = New-Object System.Collections.ArrayList\n\
-             foreach ($f in @({list})) {{\n\
-            \x20 if ([System.IO.Directory]::Exists($f)) {{ continue }}\n\
-            \x20 try {{\n\
-            \x20   Copy-Item -LiteralPath $f -Destination $dest -Force -ErrorAction Stop\n\
-            \x20 }} catch {{\n\
-            \x20   $failed++\n\
-            \x20   if ($errs.Count -lt 5) {{ [void]$errs.Add(\"$($_.Exception.Message): $f\") }}\n\
-            \x20 }}\n\
-             }}\n\
-             Write-Output \"::FAILED::$failed\"\n\
-             foreach ($e in $errs) {{ Write-Output \"::ERR::$e\" }}\n"
-        );
-        run_ps_script_with_outcome(script, tx, attempted);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (paths, dest_folder);
-        let _ = tx; // drop — receiver will get Disconnected
-    }
-    rx
-}
-
 impl CopyOutcome {
-    /// 「全件失敗 + 原因 1 件」の outcome を作るヘルパー。spawn 失敗 / PowerShell 起動失敗 /
-    /// 非ゼロ終了 / `::FAILED::` マーカー欠落 等で worker が結果を確定できないときに使う
-    /// (Codex P2-1 対応: 旧実装はこれらを全て `failed=0` の成功扱いに潰していた)。
+    /// 結果を確定できない失敗を、全件失敗と先頭の原因で通知する。
     pub fn all_failed(attempted: usize, reason: impl Into<String>) -> Self {
         Self {
             attempted,
@@ -3207,131 +3620,6 @@ impl CopyOutcome {
             first_errors: vec![reason.into()],
             notice: None,
         }
-    }
-}
-
-/// stdout を parse して `CopyOutcome` を作って送る `run_ps_script_async` の変種。
-/// `attempted` は paths.len() を呼び出し側が知っているのでそれを使う。
-///
-/// **失敗ハンドリング (Codex P2-1 対応)**: 失敗ポイントを明示的に列挙して `failed=attempted`
-/// で報告する。
-///   - thread::Builder::spawn 失敗 → ここで即 `all_failed` 送出。
-///   - tmp ps1 書き込み失敗 → `all_failed`。
-///   - powershell 起動失敗 (`cmd.output()` Err) → `all_failed`。
-///   - 非ゼロ exit code → `all_failed` (stderr 先頭 3 行も付ける)。
-///   - `::FAILED::` マーカー欠落 → スクリプトが途中でクラッシュした可能性。`all_failed`。
-#[cfg(windows)]
-fn run_ps_script_with_outcome(
-    script: String,
-    on_done: mpsc::Sender<CopyOutcome>,
-    attempted: usize,
-) {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("miv_ps_{}_{}.ps1", std::process::id(), seq));
-    // spawn が失敗したときに後段の `all_failed` 送出で `on_done` を再利用するため
-    // closure には clone を渡す (`mpsc::Sender` は Clone 可能、各 clone は独立した
-    // ハンドル)。
-    let tx_for_worker = on_done.clone();
-    let spawn_result = std::thread::Builder::new()
-        .name("powershell-copy-with-outcome".into())
-        .spawn(move || {
-            let outcome = execute_copy_script(&tmp, &script, attempted);
-            let _ = std::fs::remove_file(&tmp);
-            let _ = tx_for_worker.send(outcome);
-        });
-    if let Err(e) = spawn_result {
-        crate::logger::log(format!(
-            "run_ps_script_with_outcome: thread spawn failed: {e}"
-        ));
-        let _ = on_done.send(CopyOutcome::all_failed(
-            attempted,
-            format!("worker thread spawn failed: {e}"),
-        ));
-    }
-}
-
-#[cfg(windows)]
-fn execute_copy_script(tmp: &std::path::Path, script: &str, attempted: usize) -> CopyOutcome {
-    let mut content = vec![0xEF, 0xBB, 0xBF];
-    content.extend_from_slice(script.as_bytes());
-    if let Err(e) = std::fs::write(tmp, &content) {
-        return CopyOutcome::all_failed(attempted, format!("script file write failed: {e}"));
-    }
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-STA",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        &tmp.to_string_lossy(),
-    ]);
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(e) => {
-            return CopyOutcome::all_failed(attempted, format!("powershell execution failed: {e}"));
-        }
-    };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let mut parsed_failed: Option<usize> = None;
-    let mut first_errors: Vec<String> = Vec::new();
-    for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("::FAILED::") {
-            if let Ok(n) = rest.trim().parse::<usize>() {
-                parsed_failed = Some(n);
-            }
-        } else if let Some(rest) = line.strip_prefix("::ERR::") {
-            first_errors.push(rest.to_string());
-        }
-    }
-    // 非ゼロ exit code: スクリプトが完走しなかった可能性が高い → 全件失敗扱い。
-    if !out.status.success() {
-        let mut errs = vec![format!("powershell exit code {:?}", out.status.code())];
-        for line in stderr.lines().take(3) {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                errs.push(trimmed.to_string());
-            }
-        }
-        errs.extend(first_errors.into_iter());
-        return CopyOutcome {
-            attempted,
-            failed: attempted,
-            first_errors: errs.into_iter().take(5).collect(),
-            notice: None,
-        };
-    }
-    // exit=0 だが ::FAILED:: マーカーが無い: スクリプトが try/catch ループの外でエラー終了。
-    // (例: 構文/解析エラー、外部 cmdlet が見つからない、CLR が落ちる等)
-    let Some(failed) = parsed_failed else {
-        let mut errs = vec![
-            "powershell did not emit ::FAILED:: marker (script crashed before completion)"
-                .to_string(),
-        ];
-        for line in stderr.lines().take(3) {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                errs.push(trimmed.to_string());
-            }
-        }
-        return CopyOutcome {
-            attempted,
-            failed: attempted,
-            first_errors: errs.into_iter().take(5).collect(),
-            notice: None,
-        };
-    };
-    CopyOutcome {
-        attempted,
-        failed,
-        first_errors,
-        notice: None,
     }
 }
 
@@ -3424,6 +3712,146 @@ fn open_folder_in_explorer(path: &std::path::Path) {
     }
 }
 
+#[cfg(test)]
+mod cover_crop_menu_tests {
+    use super::*;
+    use crate::context_menu_model::{ContextMenuItemId, ContextMenuParentId};
+
+    fn fixture(zip_page: bool) -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let shelf = app.tmp.path().join("shelf");
+        let book = shelf.join("book.zip");
+        app.current_folder = Some(if zip_page { book.clone() } else { shelf });
+        app.items = vec![if zip_page {
+            app.zip_nav = Some(crate::zip_tree::ZipNavState::new(std::sync::Arc::new(
+                crate::zip_tree::ZipTree::build(book.clone(), Vec::new()),
+            )));
+            GridItem::ZipImage {
+                zip_path: book,
+                entry_name: "page.png".to_owned(),
+            }
+        } else {
+            GridItem::ZipFile(book)
+        }];
+        app.selected = Some(0);
+        app.cached_handlers.insert(".zip".to_owned(), Vec::new());
+        app
+    }
+
+    fn menu_nodes(app: &mut crate::app::App) -> Vec<MenuNode> {
+        let target = app.context_menu_target(
+            0,
+            app.items[0].clone(),
+            false,
+            false,
+            None,
+            ContextMenuSurface::Grid,
+            None,
+        );
+        app.context_menu_nodes(&egui::Context::default(), &target, false)
+    }
+
+    fn command_index(nodes: &[MenuNode], expected: MenuCommand) -> usize {
+        nodes
+            .iter()
+            .position(|node| matches!(node, MenuNode::Item { command, .. } if *command == expected))
+            .unwrap_or_else(|| panic!("missing {expected:?}"))
+    }
+
+    fn assert_adjacent(nodes: &[MenuNode]) {
+        assert_eq!(
+            command_index(nodes, MenuCommand::SpecifyCoverCrop),
+            command_index(nodes, MenuCommand::ToggleRepresentativeThumb) + 1,
+            "the crop item must immediately follow the pin without a separator"
+        );
+    }
+
+    #[test]
+    fn cover_crop_menu_book_tile_is_adjacent_to_pin() {
+        assert_adjacent(&menu_nodes(&mut fixture(false)));
+    }
+
+    #[test]
+    fn cover_crop_menu_zip_page_is_adjacent_to_pin() {
+        assert_adjacent(&menu_nodes(&mut fixture(true)));
+    }
+
+    #[test]
+    fn cover_crop_menu_follows_reordered_pin() {
+        let mut app = fixture(false);
+        let mut order = app
+            .settings
+            .context_menu_layout
+            .resolved_order(ContextMenuParentId::Root);
+        let pin = order
+            .iter()
+            .position(|id| *id == ContextMenuItemId::ToggleRepresentativeThumb)
+            .unwrap();
+        let pin = order.remove(pin);
+        order.insert(0, pin);
+        app.settings
+            .context_menu_layout
+            .set_order(ContextMenuParentId::Root, &order);
+        let nodes = menu_nodes(&mut app);
+        assert_eq!(
+            command_index(&nodes, MenuCommand::ToggleRepresentativeThumb),
+            0
+        );
+        assert_adjacent(&nodes);
+    }
+
+    #[test]
+    fn cover_crop_menu_follows_pin_into_nested_submenu() {
+        let mut app = fixture(false);
+        let mut nodes = menu_nodes(&mut app);
+        let crop_index = command_index(&nodes, MenuCommand::SpecifyCoverCrop);
+        let crop = nodes.remove(crop_index);
+        let pin_index = command_index(&nodes, MenuCommand::ToggleRepresentativeThumb);
+        let pin = nodes.remove(pin_index);
+        nodes.insert(
+            pin_index,
+            MenuNode::Submenu {
+                label: "outer".to_owned(),
+                children: vec![MenuNode::Submenu {
+                    label: "inner".to_owned(),
+                    children: vec![pin.clone()],
+                }],
+            },
+        );
+        let mut expected = nodes.clone();
+        let MenuNode::Submenu { children, .. } = &mut expected[pin_index] else {
+            panic!("outer submenu");
+        };
+        let MenuNode::Submenu { children, .. } = &mut children[0] else {
+            panic!("inner submenu");
+        };
+        *children = vec![pin, crop];
+
+        insert_cover_crop_menu_item(&mut nodes, app.cover_crop_menu_state(0).unwrap());
+
+        assert_eq!(nodes, expected, "only the pin's own menu level changes");
+    }
+
+    #[test]
+    fn cover_crop_menu_hidden_pin_uses_separated_tail() {
+        let mut app = fixture(false);
+        app.settings
+            .context_menu_layout
+            .set_visible(ContextMenuItemId::ToggleRepresentativeThumb, false);
+        let nodes = menu_nodes(&mut app);
+        assert!(!nodes.iter().any(|node| matches!(
+            node,
+            MenuNode::Item {
+                command: MenuCommand::ToggleRepresentativeThumb,
+                ..
+            }
+        )));
+        let crop = command_index(&nodes, MenuCommand::SpecifyCoverCrop);
+        assert_eq!(crop, nodes.len() - 1);
+        assert!(matches!(nodes[crop - 1], MenuNode::Separator));
+    }
+}
+
 #[cfg(all(test, windows))]
 mod caption_menu_tests {
     use super::*;
@@ -3467,6 +3895,81 @@ mod caption_menu_tests {
                     .iter()
                     .map(|target| target.path().to_path_buf())
                     .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn cover_crop_native_and_egui_routes_start_before_menu_owner_is_cleared() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = fixture(false);
+        let target = app.context_menu_target(
+            0,
+            app.items[0].clone(),
+            false,
+            false,
+            None,
+            ContextMenuSurface::Grid,
+            None,
+        );
+        assert!(matches!(
+            app.dispatch_native_context_menu_result(
+                &egui::Context::default(),
+                NativeContextMenuResult::MivCommand(MenuCommand::SpecifyCoverCrop),
+                &target
+            ),
+            NativeGridContextMenuOutcome::Consumed { .. }
+        ));
+        app.cover_crop_dialog
+            .as_ref()
+            .expect("native menu starts editor")
+            .finish_worker_for_test();
+        drop(app);
+        let app = fixture(false);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1000.0, 1400.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    if app.context_menu_idx.is_some() {
+                        let _ = app.show_context_menu(ui.ctx());
+                    }
+                },
+                app,
+            );
+        harness.run_steps(4);
+        harness
+            .get_by_label("このページを代表にして範囲を指定…")
+            .click();
+        harness.run_steps(2);
+        assert!(harness.state().context_menu_idx.is_none());
+        harness
+            .state()
+            .cover_crop_dialog
+            .as_ref()
+            .expect("egui menu starts editor")
+            .finish_worker_for_test();
+    }
+
+    #[test]
+    fn cover_crop_menu_is_grid_only_including_detached_viewer_surface() {
+        let mut app = fixture(false);
+        for (surface, expected) in [
+            (ContextMenuSurface::Grid, true),
+            (ContextMenuSurface::Fullscreen, false),
+        ] {
+            let target =
+                app.context_menu_target(0, app.items[0].clone(), false, false, None, surface, None);
+            let nodes = app.context_menu_nodes(&egui::Context::default(), &target, false);
+            assert_eq!(
+                nodes.iter().any(|node| matches!(
+                    node,
+                    MenuNode::Item {
+                        command: MenuCommand::SpecifyCoverCrop,
+                        ..
+                    }
+                )),
                 expected
             );
         }
@@ -3978,7 +4481,7 @@ mod copy_action_tests {
                 ContextMenuSurface::Grid,
                 None,
             );
-            let nodes = app.context_menu_nodes(&target, false);
+            let nodes = app.context_menu_nodes(&egui::Context::default(), &target, false);
             assert!(nodes.iter().any(|node| matches!(
                 node,
                 MenuNode::Item {
@@ -4207,8 +4710,626 @@ mod raw_clipboard_tests {
 }
 
 #[cfg(test)]
-mod delete_confirm_tests {
+mod operation_script_grid_menu_tests {
     use super::*;
+
+    fn app_with_script() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.operation_script_enabled = true;
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(
+                r#"fn slots() { [#{slot:1,label:"一覧の操作",run:"entry"},#{slot:2,label:"",run:"entry"}] }
+                   fn entry(s) { if s.context == "grid" { #{run:[],notice:"一覧メニューから実行"} } else { [] } }"#,
+            )
+            .unwrap(),
+        ));
+        app.items = vec![GridItem::Folder(PathBuf::from(r"C:\media\folder"))];
+        app.selected = Some(0);
+        app
+    }
+
+    fn target(app: &crate::app::App, surface: ContextMenuSurface) -> NativeGridContextMenuTarget {
+        app.context_menu_target(0, app.items[0].clone(), false, false, None, surface, None)
+    }
+
+    #[test]
+    fn script_menu_is_shared_by_surfaces_and_renderers_and_excludes_bookmarks_and_off() {
+        let mut app = app_with_script();
+        let ctx = egui::Context::default();
+        let grid_target = target(&app, ContextMenuSurface::Grid);
+        let nodes = app.context_menu_nodes(&ctx, &grid_target, false);
+        assert!(nodes.iter().any(|node| matches!(
+            node,
+            MenuNode::Submenu { label, children }
+                if label == "スクリプト" && children == &vec![MenuNode::Item {
+                    command: MenuCommand::ScriptSlot(1),
+                    label: "スクリプト操作 1: 一覧の操作".into(),
+                    enabled: true,
+                    disabled_reason: None,
+                }]
+        )));
+        let fullscreen_target = target(&app, ContextMenuSurface::Fullscreen);
+        let fullscreen_nodes = app.context_menu_nodes(&ctx, &fullscreen_target, false);
+        assert!(fullscreen_nodes.iter().any(|node| matches!(node,
+            MenuNode::Submenu { label, .. } if label == "スクリプト")));
+        for (bookmark, enabled, menu_target) in
+            [(true, true, &grid_target), (false, false, &grid_target)]
+        {
+            app.items_are_bookmark_view = bookmark;
+            app.settings.operation_script_enabled = enabled;
+            let nodes = app.context_menu_nodes(&ctx, menu_target, false);
+            assert!(!nodes.iter().any(
+                |node| matches!(node, MenuNode::Submenu { label, .. } if label == "スクリプト")
+            ));
+        }
+        app.settings.operation_script_enabled = true;
+        app.operation_script.state =
+            crate::operation_script::OperationScriptState::Failed("読み込み失敗".into());
+        assert!(
+            !app.context_menu_nodes(&ctx, &grid_target, false)
+                .iter()
+                .any(
+                    |node| matches!(node, MenuNode::Submenu { label, .. } if label == "スクリプト")
+                )
+        );
+    }
+
+    #[test]
+    fn native_and_egui_grid_script_selection_close_menu_before_same_frame_evaluation() {
+        for native in [false, true] {
+            let mut app = app_with_script();
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+            // The pre-input phase can already have classified this menu owner.
+            // Script admission must use the state after ending the chosen menu.
+            let _ = app.keyboard_owner_for_pass(&ctx);
+            let target = target(&app, ContextMenuSurface::Grid);
+            if native {
+                assert!(matches!(
+                    app.dispatch_native_context_menu_result(
+                        &ctx,
+                        NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                        &target,
+                    ),
+                    NativeGridContextMenuOutcome::Consumed {
+                        nav: None,
+                        close_fullscreen: false,
+                        script_slot: None
+                    }
+                ));
+            } else {
+                // show_context_menu's egui selected-command branch uses this same handler.
+                assert!(
+                    app.dispatch_native_grid_context_command(
+                        &ctx,
+                        MenuCommand::ScriptSlot(1),
+                        &target
+                    )
+                    .is_none()
+                );
+            }
+            assert!(app.context_menu_idx.is_none());
+            assert!(
+                app.fs_feedback_toast
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .contains("一覧メニューから実行"),
+                "native={native}"
+            );
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
+
+    #[test]
+    fn fullscreen_script_menu_native_and_egui_selection_return_slot_after_closing() {
+        for native in [false, true] {
+            let mut app = app_with_script();
+            let ctx = egui::Context::default();
+            app.fullscreen_idx = Some(0);
+            app.fs_context_menu_idx = Some(0);
+            let target = target(&app, ContextMenuSurface::Fullscreen);
+            let before = app.settings.grid_cols;
+            let slot = if native {
+                match app.dispatch_native_context_menu_result(
+                    &ctx,
+                    NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                    &target,
+                ) {
+                    NativeGridContextMenuOutcome::Consumed {
+                        nav: None,
+                        close_fullscreen: false,
+                        script_slot,
+                    } => script_slot,
+                    other => panic!("unexpected result: {other:?}"),
+                }
+            } else {
+                app.take_fullscreen_context_script_slot(&MenuCommand::ScriptSlot(1), target.surface)
+            };
+            assert_eq!(slot, Some(1));
+            assert!(app.fs_context_menu_idx.is_none());
+            assert_eq!(
+                app.settings.grid_cols, before,
+                "only the drawing owner may evaluate"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_fullscreen_script_menu_native_and_egui_defer_then_dispatch_once() {
+        let _serial = crate::key_input::lock_test_input();
+        for native in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state =
+                crate::operation_script::OperationScriptState::Ready(Box::new(
+                    crate::operation_script::CompiledOperationScript::compile(
+                        r#"fn slots() { [#{slot:1,label:"menu",run:"entry"}] }
+                    fn entry(s) { #{run:["FsPageNext"],notice:"menu owner"} }"#,
+                    )
+                    .unwrap(),
+                ));
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+            let viewport = app.fullscreen_viewport_id();
+            let mut raw = egui::RawInput {
+                viewport_id: viewport,
+                focused: true,
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    focused: Some(true),
+                    ..Default::default()
+                },
+            );
+            ctx.run_pass(raw, |ctx| {
+                app.fs_context_menu_idx = Some(0);
+                let target = target(&app, ContextMenuSurface::Fullscreen);
+                assert!(app.context_menu_nodes(ctx, &target, false).iter().any(
+                    |node| matches!(node, MenuNode::Submenu { label, .. } if label == "スクリプト")
+                ));
+                let slot = if native {
+                    match app.dispatch_native_context_menu_result(
+                        ctx,
+                        NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                        &target,
+                    ) {
+                        NativeGridContextMenuOutcome::Consumed {
+                            nav: None,
+                            close_fullscreen: false,
+                            script_slot,
+                        } => script_slot,
+                        other => panic!("unexpected selection result: {other:?}"),
+                    }
+                } else {
+                    app.take_fullscreen_context_script_slot(
+                        &MenuCommand::ScriptSlot(1),
+                        target.surface,
+                    )
+                };
+                assert_eq!(slot, Some(1));
+                assert!(app.fs_context_menu_idx.is_none());
+                assert_eq!(
+                    app.fullscreen_idx,
+                    Some(0),
+                    "menu returns its slot without evaluating"
+                );
+                let mut action = crate::ui_fullscreen::FsKeyAction::default();
+                let feedback = app.run_fullscreen_script_slot_for_action(
+                    ctx,
+                    slot.unwrap(),
+                    &mut action,
+                    &mut None,
+                );
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert_eq!(action.page_nav, crate::ui_fullscreen::FsPageNav::Delta(1));
+                app.finish_fullscreen_key_action(ctx, 0, action);
+                app.notify_fullscreen_script_feedback(feedback);
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "menu owner");
+                assert_eq!(
+                    app.fs_feedback_toast_surface,
+                    Some(crate::app::ActionSurface::Viewer)
+                );
+            })
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_media_script_menu_uses_named_rows_and_evaluates_only_after_selection_closes() {
+        for music in [false, true] {
+            let mut app = app_with_script();
+            let path = PathBuf::from(if music {
+                r"C:\script-menu\audio.mp3"
+            } else {
+                r"C:\script-menu\video.mp4"
+            });
+            app.items = vec![if music {
+                GridItem::Audio(path.clone())
+            } else {
+                GridItem::Video(path.clone())
+            }];
+            app.visible_indices = vec![0];
+            app.current_folder = Some(r"C:\script-menu".into());
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+            app.fs_cache.insert(
+                0,
+                crate::fs_animation::FsCacheEntry::Video {
+                    player: Box::new(
+                        crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                    ),
+                    load_seq: 0,
+                },
+            );
+            app.operation_script.state =
+                crate::operation_script::OperationScriptState::Ready(Box::new(
+                    crate::operation_script::CompiledOperationScript::compile(
+                        r#"fn slots() { [#{slot:1,label:"再生音",run:"entry"}] }
+                       fn entry(s) { if s.context != "fs_video" { s.api / 0; }
+                         #{run:["VideoMute"],notice:"menu video done"} }"#,
+                    )
+                    .unwrap(),
+                ));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            app.fs_context_menu_idx = Some(0);
+            let menu_target = target(&app, ContextMenuSurface::Fullscreen);
+            let nodes = app.context_menu_nodes(&ctx, &menu_target, false);
+            assert!(nodes.iter().any(|node| matches!(node,
+                MenuNode::Submenu { label, children }
+                    if label == "スクリプト" && children.iter().any(|node| matches!(node,
+                        MenuNode::Item { command: MenuCommand::ScriptSlot(1), label, .. }
+                            if label.contains("再生音"))))));
+            let _ = app.keyboard_owner_for_pass(&ctx);
+            let slot = match app.dispatch_native_context_menu_result(
+                &ctx,
+                NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                &menu_target,
+            ) {
+                NativeGridContextMenuOutcome::Consumed {
+                    script_slot: Some(slot),
+                    close_fullscreen: false,
+                    nav: None,
+                } => slot,
+                other => panic!("unexpected selection: {other:?}"),
+            };
+            assert!(app.fs_context_menu_idx.is_none());
+            assert!(!app.video_session_muted, "selection only returns a request");
+            let result = app.run_script_slot(
+                &ctx,
+                slot,
+                crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                false,
+            );
+            if music {
+                assert!(matches!(
+                    result,
+                    crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
+                        rejected: false,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(
+                    result,
+                    crate::app::operation_script_runtime::ScriptRunResult::NativeVideo {
+                        rejected: false
+                    }
+                ));
+            }
+            assert!(app.video_session_muted);
+            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "menu video done");
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn shared_copy_dispatch_reports_accepted_and_unsupported_targets() {
+        let mut app = app_with_script();
+        let ctx = egui::Context::default();
+        let mut called = false;
+        assert!(!app.dispatch_copy_key_action_with(
+            &ctx,
+            crate::keymap::KeyAction::GridCopyImage,
+            |_, _, _, _| called = true,
+        ));
+        assert!(!called);
+        assert!(app.dispatch_copy_key_action_with(
+            &ctx,
+            crate::keymap::KeyAction::GridCopyPath,
+            |_, _, command, _| {
+                called = true;
+                assert_eq!(command, MenuCommand::CopyPath);
+            },
+        ));
+        assert!(called);
+        app.selected = None;
+        assert!(!app.dispatch_copy_key_action_with(
+            &ctx,
+            crate::keymap::KeyAction::GridCopyPath,
+            |_, _, _, _| panic!("no selection must not dispatch"),
+        ));
+    }
+
+    #[test]
+    fn grid_script_menu_returns_navigation_to_existing_context_dispatcher() {
+        for native in [false, true] {
+            let mut app = app_with_script();
+            let destination = PathBuf::from(r"C:\script-menu-target");
+            app.settings.favorites = vec![crate::settings::FavoriteEntry::new(
+                "移動先".into(),
+                destination.clone(),
+            )];
+            app.operation_script.state =
+                crate::operation_script::OperationScriptState::Ready(Box::new(
+                    crate::operation_script::CompiledOperationScript::compile(
+                        r#"fn slots() { [#{slot:1,label:"移動",run:"entry"}] }
+                       fn entry(s) { ["GridOpenFavorite1"] }"#,
+                    )
+                    .unwrap(),
+                ));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+            let target = target(&app, ContextMenuSurface::Grid);
+            let folder_before = app.current_folder.clone();
+            let nav = if native {
+                match app.dispatch_native_context_menu_result(
+                    &ctx,
+                    NativeContextMenuResult::MivCommand(MenuCommand::ScriptSlot(1)),
+                    &target,
+                ) {
+                    NativeGridContextMenuOutcome::Consumed {
+                        nav,
+                        close_fullscreen: false,
+                        script_slot: None,
+                    } => nav,
+                    other => panic!("unexpected menu result: {other:?}"),
+                }
+            } else {
+                app.dispatch_native_grid_context_command(&ctx, MenuCommand::ScriptSlot(1), &target)
+            };
+            assert!(
+                matches!(
+                    nav,
+                    Some(ContextMenuAction::ScriptNavigation(crate::ui_main::AddressBarNav::WorkerFavorite(path)))
+                        if path == destination
+                ),
+                "native={native}"
+            );
+            assert!(app.context_menu_idx.is_none());
+            assert!(
+                app.current_folder == folder_before,
+                "navigation must remain with the caller"
+            );
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
+}
+
+#[cfg(test)]
+mod delete_confirm_tests {
+    // §1.898: 実ドライブのルートは判定・実行しない入口だけに渡す。
+    // 本物の Shell を実パスに呼ばせず、実行経路は一時フォルダ内の偽パスと差し替えを使う。
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_898_native_menu_omits_structural_paths_but_keeps_clipboard_sources() {
+        // 旧コードはルート／合成パスも NativeContextMenuRequest.paths に入れ、空の要求パス検査が落ちる。
+        let app = crate::app::setup_app_for_test();
+        let ordinary = PathBuf::from(r"C:\foo");
+        for path in [
+            PathBuf::from(r"C:\"),
+            crate::app::drive_list_synthetic_path(),
+        ] {
+            for mixed in [false, true] {
+                let mut target = target(
+                    &app,
+                    GridItem::Folder(path.clone()),
+                    ContextMenuSurface::Grid,
+                );
+                if mixed {
+                    target.shell_paths.as_mut().unwrap().push(ordinary.clone());
+                }
+                let original = target.shell_paths.clone();
+                assert!(target.native_menu_paths().is_empty());
+                assert_eq!(
+                    target.shell_paths, original,
+                    "copy retains the complete selection"
+                );
+            }
+        }
+        let target = target(
+            &app,
+            GridItem::Folder(ordinary.clone()),
+            ContextMenuSurface::Grid,
+        );
+        assert_eq!(target.native_menu_paths(), vec![ordinary]);
+    }
+
+    fn delete_file_target(path: impl Into<std::path::PathBuf>) -> super::DeleteTarget {
+        super::DeleteTarget::from_grid_item(&crate::grid_item::GridItem::Image(path.into()))
+            .unwrap()
+    }
+    use super::*;
+
+    fn request_delete_with_key(app: &mut crate::app::App, ctx: &egui::Context) {
+        begin_key_pass(ctx, egui::Key::Delete);
+        let _owner = app.keyboard_owner_for_pass(ctx);
+        app.handle_delete_key(ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(app.show_delete_confirm);
+        assert!(app.delete_confirm_label.is_none());
+    }
+
+    fn replace_list_and_assert_folder_confirmation(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        folder_count: usize,
+    ) {
+        let saved_targets = app.delete_targets.clone();
+        assert_eq!(
+            saved_targets
+                .iter()
+                .filter(|target| target.is_folder)
+                .count(),
+            folder_count
+        );
+        // Every old index now names a file, as after an external rescan adoption.
+        app.items = (0..app.items.len())
+            .map(|idx| GridItem::Image(PathBuf::from(format!("replacement-{idx}.jpg"))))
+            .collect();
+        app.items_generation = app.items_generation.wrapping_add(1);
+        ctx.run_pass(Default::default(), |ctx| {
+            app.show_delete_confirm_dialog(ctx)
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            app.show_delete_confirm,
+            "folders must still confirm with skip enabled"
+        );
+        assert!(
+            app.delete_pending.is_none(),
+            "no delete worker before confirmation"
+        );
+        assert_eq!(app.delete_targets, saved_targets);
+        let content = delete_confirm_label_for_targets(&saved_targets);
+        assert_eq!(content.folder_count, folder_count);
+        assert!(!should_skip_delete_confirmation(true, &content));
+        let label = app.delete_confirm_label.as_ref().unwrap();
+        assert_eq!(label, &content.label);
+        assert!(label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
+        assert!(!label.contains("replacement-"));
+        for target in &saved_targets {
+            assert!(label.contains(target.path.file_name().unwrap().to_str().unwrap()));
+        }
+        if saved_targets.len() > 1 {
+            assert!(label.contains(&format!("（うちフォルダ {folder_count} 個）")));
+        }
+        // Confirmation approval must preserve the same kinds through the worker seam.
+        let approved = apply_delete_confirm_action(
+            DeleteConfirmAction::Delete,
+            &mut app.show_delete_confirm,
+            &mut app.delete_targets,
+            &mut app.delete_confirm_label,
+        )
+        .unwrap();
+        assert_eq!(approved, saved_targets);
+        let scopes = approved
+            .iter()
+            .map(DeleteTarget::source_scope)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scopes
+                .iter()
+                .filter(|scope| matches!(scope, crate::delete_worker::DeleteSourceScope::Tree(_)))
+                .count(),
+            folder_count
+        );
+        assert_eq!(
+            approved
+                .into_iter()
+                .map(DeleteTarget::into_path)
+                .collect::<Vec<_>>(),
+            saved_targets
+                .into_iter()
+                .map(|target| target.path)
+                .collect::<Vec<_>>()
+        );
+        assert!(!app.show_delete_confirm);
+        assert!(app.delete_targets.is_empty());
+    }
+
+    #[test]
+    fn section1732_delete_snapshot_cursor_folder_survives_list_replacement() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.skip_recycle_bin_delete_confirmation = true;
+        let folder = app.tmp.path().join("original-folder");
+        app.items = vec![GridItem::Folder(folder)];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        request_delete_with_key(&mut app, &ctx);
+        replace_list_and_assert_folder_confirmation(&mut app, &ctx, 1);
+    }
+
+    #[test]
+    fn section1732_delete_snapshot_checked_folders_survive_list_replacement() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.skip_recycle_bin_delete_confirmation = true;
+        app.items = vec![
+            GridItem::Folder(app.tmp.path().join("first-folder")),
+            GridItem::Image(app.tmp.path().join("original-page.jpg")),
+            GridItem::Folder(app.tmp.path().join("last-folder")),
+        ];
+        app.visible_indices = vec![0, 1, 2];
+        app.checked.extend([0, 1, 2]);
+        let ctx = egui::Context::default();
+        request_delete_with_key(&mut app, &ctx);
+        assert_eq!(
+            app.delete_targets
+                .iter()
+                .map(|target| target.path.as_path())
+                .collect::<Vec<_>>(),
+            app.items
+                .iter()
+                .rev()
+                .map(|item| item.drag_source_path().unwrap())
+                .collect::<Vec<_>>()
+        );
+        replace_list_and_assert_folder_confirmation(&mut app, &ctx, 2);
+    }
+
+    #[test]
+    fn section1732_delete_snapshot_context_menu_survives_list_replacement() {
+        for has_checked in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.skip_recycle_bin_delete_confirmation = true;
+            app.items = vec![
+                GridItem::Folder(app.tmp.path().join("menu-folder")),
+                GridItem::Image(app.tmp.path().join("menu-page.jpg")),
+            ];
+            app.visible_indices = vec![0, 1];
+            app.selected = Some(0);
+            if has_checked {
+                app.checked.extend([0, 1]);
+            }
+            // The menu captures its target before another frame installs new items.
+            let target = app.context_menu_target(
+                0,
+                app.items[0].clone(),
+                false,
+                has_checked,
+                None,
+                ContextMenuSurface::Grid,
+                None,
+            );
+            app.items = vec![GridItem::Image("changed-at-index-zero.jpg".into()); 2];
+            app.items_generation = app.items_generation.wrapping_add(1);
+            let ctx = egui::Context::default();
+            app.dispatch_native_grid_context_command(&ctx, MenuCommand::MoveToRecycleBin, &target);
+            assert_eq!(app.delete_targets, target.delete_targets);
+            assert_eq!(app.delete_targets.len(), if has_checked { 2 } else { 1 });
+            replace_list_and_assert_folder_confirmation(&mut app, &ctx, 1);
+        }
+    }
 
     #[test]
     fn context_menu_musicvideo_dispatch_uses_launcher_seam_and_input_gate() {
@@ -4377,6 +5498,8 @@ mod delete_confirm_tests {
             folder_command_target: None,
             collection_root_delete:
                 crate::app::collection_grid::CollectionRootDeleteResolution::NotCollectionRoot,
+            collection_missing_removal:
+                crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered,
         }
     }
 
@@ -4396,7 +5519,10 @@ mod delete_confirm_tests {
         }
         let target = target(app, item, surface);
         let mut commands = Vec::new();
-        visit(&app.context_menu_nodes(&target, false), &mut commands);
+        visit(
+            &app.context_menu_nodes(&egui::Context::default(), &target, false),
+            &mut commands,
+        );
         commands
     }
 
@@ -4441,19 +5567,19 @@ mod delete_confirm_tests {
             app.checked.clear();
             let mut target = target(&app, unsupported, ContextMenuSurface::Grid);
             assert_eq!(
-                caption_state(&app.context_menu_nodes(&target, false)),
+                caption_state(&app.context_menu_nodes(&egui::Context::default(), &target, false)),
                 Some((false, true))
             );
             app.checked = [0, 1].into_iter().collect();
             target.has_checked = true;
             target.checked_count = 2;
             assert_eq!(
-                caption_state(&app.context_menu_nodes(&target, false)),
+                caption_state(&app.context_menu_nodes(&egui::Context::default(), &target, false)),
                 Some((false, true))
             );
             app.checked = [0, 2].into_iter().collect();
             assert_eq!(
-                caption_state(&app.context_menu_nodes(&target, false)),
+                caption_state(&app.context_menu_nodes(&egui::Context::default(), &target, false)),
                 Some((true, false))
             );
         }
@@ -4517,7 +5643,7 @@ mod delete_confirm_tests {
         );
         background.is_folder_context = true;
         background.item_index = None;
-        let nodes = app.context_menu_nodes(&background, false);
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &background, false);
         assert!(matches!(
             nodes.first(),
             Some(MenuNode::Item {
@@ -4529,7 +5655,7 @@ mod delete_confirm_tests {
         ));
         background.surface = ContextMenuSurface::Fullscreen;
         assert!(
-            !app.context_menu_nodes(&background, false)
+            !app.context_menu_nodes(&egui::Context::default(), &background, false)
                 .iter()
                 .any(|node| matches!(
                     node,
@@ -4600,7 +5726,7 @@ mod delete_confirm_tests {
                     entry_ids: vec![crate::collection_store::CollectionEntryId::new()],
                 },
             );
-        let nodes = app.context_menu_nodes(&root, false);
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &root, false);
         let jump = state(&nodes, MenuCommand::JumpToFolder).expect("grid location jump");
         assert!(!jump.0);
         assert_eq!(jump.1.as_deref(), Some(COLLECTION_JUMP_STALE_MESSAGE));
@@ -4616,7 +5742,7 @@ mod delete_confirm_tests {
         );
 
         root.surface = ContextMenuSurface::Fullscreen;
-        let nodes = app.context_menu_nodes(&root, false);
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &root, false);
         assert!(state(&nodes, MenuCommand::JumpToFolder).is_none());
     }
 
@@ -4707,6 +5833,79 @@ mod delete_confirm_tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn collection_missing_menu_captures_entries_and_dispatches_the_captured_request() {
+        use crate::app::collection_grid::CollectionMissingRemovalAvailability;
+        use crate::app::top_level_grid_view::CollectionGridLoadState;
+        use egui_kittest::kittest::Queryable;
+        use std::sync::Arc;
+
+        let mut app = crate::app::setup_app_for_test();
+        let missing = app.tmp.path().join("removed-image.jpg");
+        crate::app::tests::install_collection_item_for_detached_plan(
+            &mut app,
+            &missing,
+            crate::collection_store::CollectionResolvedKind::Image,
+        );
+        app.collection_ui.set_read_phase_for_test(false);
+        let target = app.context_menu_target(
+            0,
+            app.items[0].clone(),
+            false,
+            false,
+            None,
+            ContextMenuSurface::Grid,
+            None,
+        );
+        let CollectionMissingRemovalAvailability::Ready {
+            target: captured_target,
+            entries,
+        } = &target.collection_missing_removal
+        else {
+            panic!("a missing source below an existing directory must be offered");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source_path, missing);
+        assert_eq!(
+            *captured_target,
+            app.collection_grid_content_target().unwrap()
+        );
+        let session = app.top_level_grid_view.collection_session_mut().unwrap();
+        let prepared = session.prepared().unwrap();
+        assert!(Arc::ptr_eq(entries, &prepared.removable_missing));
+        // Keep the visit identity valid while changing the newly offered preparation.
+        // Dispatch must use the immutable entries captured when the menu opened.
+        let CollectionGridLoadState::Ready(installed) = &mut session.load else {
+            panic!("ready fixture");
+        };
+        Arc::make_mut(&mut Arc::make_mut(installed).prepared).removable_missing = Arc::from([]);
+        assert_eq!(app.collection_grid_missing_removal().count(), Some(0));
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &target, false);
+        assert!(nodes.iter().any(|node| matches!(node, MenuNode::Item {
+            command: MenuCommand::RemoveMissingFromCollection, label, enabled: true, ..
+        } if label == "見つからない項目をすべて外す… (1件)")));
+        app.dispatch_native_grid_context_command(
+            &egui::Context::default(),
+            MenuCommand::RemoveMissingFromCollection,
+            &target,
+        );
+        assert!(app.collection_operation_modal_visible());
+        let render_app = std::rc::Rc::new(std::cell::RefCell::new(app));
+        let ui_app = std::rc::Rc::clone(&render_app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui(move |ui| ui_app.borrow_mut().show_collection_manager(ui.ctx()));
+        harness.step();
+        harness.get_by_label("見つからない項目をすべて外す");
+        harness.get_by_label("見つからない 1 件の参照をコレクションから外します。");
+        harness.get_by_label(&missing.display().to_string());
+        harness.get_by_label("キャンセル").click();
+        harness.step();
+        assert!(!render_app.borrow().collection_operation_modal_visible());
+    }
+
     #[test]
     fn mixed_selection_menu_commands_toast_without_copying_or_deleting() {
         let mut app = crate::app::setup_app_for_test();
@@ -4720,7 +5919,7 @@ mod delete_confirm_tests {
         target.checked_count = 2;
         target.checked_file_operation_selection = CheckedFileOperationSelection::Mixed;
         target.real_paths = vec![PathBuf::from(r"C:\media\real.jpg")];
-        target.delete_targets = vec![(0, PathBuf::from(r"C:\media\real.jpg"))];
+        target.delete_targets = vec![delete_file_target(r"C:\media\real.jpg")];
 
         let _ = app.dispatch_native_grid_context_command(&ctx, MenuCommand::CopyPath, &target);
         assert!(app.fs_feedback_toast.as_ref().is_some_and(|toast| {
@@ -4736,6 +5935,56 @@ mod delete_confirm_tests {
             toast.0.contains("ページは削除できません")
                 && toast.0.contains("ページの選択を外してから")
         }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1732_collection_root_physical_delete_confirms_folders_with_skip_enabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("registered-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("keep.txt"), b"preserve").unwrap();
+        crate::app::tests::install_collection_item_for_detached_plan(
+            &mut app,
+            &folder,
+            crate::collection_store::CollectionResolvedKind::Folder,
+        );
+        app.collection_ui.set_read_phase_for_test(false);
+        app.checked.insert(0);
+        app.settings.skip_recycle_bin_delete_confirmation = true;
+        let target = app.context_menu_target(
+            0,
+            app.items[0].clone(),
+            false,
+            true,
+            None,
+            ContextMenuSurface::Grid,
+            Some(folder.clone()),
+        );
+        assert!(target.collection_root_delete.is_collection_root());
+        assert_eq!(
+            target.delete_targets,
+            vec![DeleteTarget::from_grid_item(&GridItem::Folder(folder.clone())).unwrap()]
+        );
+        let ctx = egui::Context::default();
+        app.dispatch_native_grid_context_command(&ctx, MenuCommand::MoveToRecycleBin, &target);
+        assert!(app.show_delete_confirm);
+        ctx.run_pass(Default::default(), |ctx| {
+            app.show_delete_confirm_dialog(ctx)
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            app.show_delete_confirm,
+            "skip ON must still show the folder confirmation"
+        );
+        assert!(
+            app.delete_confirm_label
+                .as_ref()
+                .unwrap()
+                .contains(DELETE_FOLDER_OMITTED_FILES_WARNING)
+        );
+        assert!(app.delete_pending.is_none());
+        assert_eq!(std::fs::read(folder.join("keep.txt")).unwrap(), b"preserve");
     }
 
     #[test]
@@ -4761,7 +6010,10 @@ mod delete_confirm_tests {
             native_grid_context_menu_target_kind(&target),
             "virtual_item"
         );
-        assert!(!app.context_menu_nodes(&target, false).is_empty());
+        assert!(
+            !app.context_menu_nodes(&egui::Context::default(), &target, false)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -4798,7 +6050,7 @@ mod delete_confirm_tests {
             native_grid_context_menu_target_kind(&target),
             "checked_paths"
         );
-        let nodes = app.context_menu_nodes(&target, false);
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &target, false);
         for command in [MenuCommand::CutFiles, MenuCommand::CopyFiles] {
             assert!(nodes.iter().any(|node| {
                 matches!(
@@ -4868,14 +6120,16 @@ mod delete_confirm_tests {
         app.keymap = crate::keymap::Keymap::from_ini_str(
             "[Grid]\nGridCutFiles = Alt+X\nGridCopyFiles = Alt+C\n",
         );
-        let labels = menu_labels(&app.context_menu_nodes(&target, false));
+        let labels =
+            menu_labels(&app.context_menu_nodes(&egui::Context::default(), &target, false));
         assert!(labels.contains(&"切り取り (Alt+X)".to_string()));
         assert!(labels.contains(&"コピー (Alt+C)".to_string()));
 
         app.keymap = crate::keymap::Keymap::from_ini_str(
             "[Grid]\nGridCutFiles = none\nGridCopyFiles = none\n",
         );
-        let labels = menu_labels(&app.context_menu_nodes(&target, false));
+        let labels =
+            menu_labels(&app.context_menu_nodes(&egui::Context::default(), &target, false));
         assert!(labels.contains(&"切り取り".to_string()));
         assert!(labels.contains(&"コピー".to_string()));
         assert!(!labels.iter().any(|label| label.starts_with("切り取り (")));
@@ -4890,7 +6144,9 @@ mod delete_confirm_tests {
             GridItem::Image(PathBuf::from(r"C:\media\clicked.jpg")),
             GridItem::Image(PathBuf::from(r"C:\media\two.jpg")),
         ];
-        app.visible_indices = vec![2, 0, 1];
+        app.visible_indices = vec![0, 1, 2];
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+        app.details_order = vec![2, 0, 1];
         app.checked.extend([0, 1, 2]);
 
         let target = app.context_menu_target(
@@ -5013,15 +6269,21 @@ mod delete_confirm_tests {
             Some(PathBuf::from(r"C:\media")),
         );
 
-        assert!(app.context_menu_nodes(&target, false).iter().any(|node| {
-            matches!(
-                node,
-                MenuNode::Item {
-                    command: MenuCommand::ExternalTool(crate::external_tool::ExternalToolId(7)),
-                    ..
-                }
-            )
-        }));
+        assert!(
+            app.context_menu_nodes(&egui::Context::default(), &target, false)
+                .iter()
+                .any(|node| {
+                    matches!(
+                        node,
+                        MenuNode::Item {
+                            command: MenuCommand::ExternalTool(
+                                crate::external_tool::ExternalToolId(7)
+                            ),
+                            ..
+                        }
+                    )
+                })
+        );
         assert!(matches!(
             &target.external_tool_descriptor.targets_for_test(&app)[..],
             [
@@ -5052,7 +6314,7 @@ mod delete_confirm_tests {
             // Shell paths と外部ツール対象集合は別 ownership。P2a は checked 全件を保持する。
             shell_paths: Some(vec![PathBuf::from(r"C:\media\checked-other.jpg")]),
             real_paths: vec![PathBuf::from(r"C:\media\checked-other.jpg")],
-            delete_targets: vec![(0, PathBuf::from(r"C:\media\checked-other.jpg"))],
+            delete_targets: vec![delete_file_target(r"C:\media\checked-other.jpg")],
             checked_file_operation_selection: CheckedFileOperationSelection::RealOnly,
             item: GridItem::Image(PathBuf::from(r"C:\media\clicked.jpg")),
             item_index: Some(0),
@@ -5070,9 +6332,11 @@ mod delete_confirm_tests {
             folder_command_target: None,
             collection_root_delete:
                 crate::app::collection_grid::CollectionRootDeleteResolution::NotCollectionRoot,
+            collection_missing_removal:
+                crate::app::collection_grid::CollectionMissingRemovalAvailability::NotOffered,
         };
 
-        let items = app.context_menu_nodes(&target, false);
+        let items = app.context_menu_nodes(&egui::Context::default(), &target, false);
         let external: Vec<_> = items
             .iter()
             .filter_map(|item| match item {
@@ -5338,7 +6602,7 @@ mod delete_confirm_tests {
             crate::app::collection_grid::CollectionRootDeleteResolution::Unavailable(
                 "コレクションの参照を確認しています",
             );
-        let nodes = app.context_menu_nodes(&target, false);
+        let nodes = app.context_menu_nodes(&egui::Context::default(), &target, false);
         assert_eq!(
             state(&nodes, MenuCommand::RemoveFromCollection),
             Some((false, Some("コレクションの参照を確認しています")))
@@ -5398,6 +6662,7 @@ mod delete_confirm_tests {
         DeleteConfirmContent {
             label: String::new(),
             kind,
+            folder_count: 0,
         }
     }
 
@@ -5435,7 +6700,7 @@ mod delete_confirm_tests {
     }
 
     #[test]
-    fn folders_and_archive_containers_skip_confirmation_when_setting_is_on() {
+    fn folders_confirm_but_archive_containers_skip_when_setting_is_on() {
         let items = vec![
             GridItem::Folder(PathBuf::from(r"C:\pictures\album")),
             GridItem::ZipFile(PathBuf::from(r"C:\pictures\book.zip")),
@@ -5472,8 +6737,10 @@ mod delete_confirm_tests {
                 item.drag_source_path().is_some(),
                 "container test item should have a real delete target"
             );
-            let content = delete_content(DeleteConfirmKind::RecycleBin);
-            assert!(should_skip_delete_confirmation(true, &content));
+            let is_folder = matches!(item, GridItem::Folder(_));
+            let content =
+                delete_confirm_label_for_targets(&[DeleteTarget::from_grid_item(&item).unwrap()]);
+            assert_eq!(should_skip_delete_confirmation(true, &content), !is_folder);
             assert!(!should_skip_delete_confirmation(false, &content));
         }
     }
@@ -5493,21 +6760,17 @@ mod delete_confirm_tests {
     #[test]
     fn delete_confirm_label_keeps_recycle_bin_wording_for_normal_targets() {
         let label =
-            build_delete_confirm_label(1, Some("sample.jpg"), DeleteConfirmKind::RecycleBin, false);
+            build_delete_confirm_label(1, Some("sample.jpg"), DeleteConfirmKind::RecycleBin, 0);
         assert_eq!(label, "「sample.jpg」をゴミ箱に移動しますか？");
 
-        let label = build_delete_confirm_label(3, None, DeleteConfirmKind::RecycleBin, false);
+        let label = build_delete_confirm_label(3, None, DeleteConfirmKind::RecycleBin, 0);
         assert_eq!(label, "3 件の項目をゴミ箱に移動しますか？");
     }
 
     #[test]
     fn delete_confirm_label_warns_when_delete_may_be_permanent() {
-        let label = build_delete_confirm_label(
-            1,
-            Some("sample.jpg"),
-            DeleteConfirmKind::MayPermanent,
-            false,
-        );
+        let label =
+            build_delete_confirm_label(1, Some("sample.jpg"), DeleteConfirmKind::MayPermanent, 0);
         assert!(
             label.contains("完全に削除される場合があります"),
             "single-target warning should mention permanent deletion: {label}"
@@ -5517,7 +6780,7 @@ mod delete_confirm_tests {
             "single-target warning should include the file name: {label}"
         );
 
-        let label = build_delete_confirm_label(2, None, DeleteConfirmKind::MayPermanent, false);
+        let label = build_delete_confirm_label(2, None, DeleteConfirmKind::MayPermanent, 0);
         assert!(
             label.contains("ゴミ箱に移動できない場所"),
             "multi-target warning should mention non-recyclable locations: {label}"
@@ -5530,13 +6793,13 @@ mod delete_confirm_tests {
             DeleteConfirmKind::RecycleBin,
             DeleteConfirmKind::MayPermanent,
         ] {
-            let folder_label = build_delete_confirm_label(1, Some("album"), kind, true);
+            let folder_label = build_delete_confirm_label(1, Some("album"), kind, 1);
             assert!(
                 folder_label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING),
                 "folder warning is required for every delete route: {folder_label}"
             );
 
-            let file_label = build_delete_confirm_label(1, Some("photo.jpg"), kind, false);
+            let file_label = build_delete_confirm_label(1, Some("photo.jpg"), kind, 0);
             assert!(
                 !file_label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING),
                 "file-only deletion must not show the folder warning: {file_label}"
@@ -5547,16 +6810,22 @@ mod delete_confirm_tests {
     #[test]
     fn delete_target_kind_is_derived_from_the_existing_grid_item_without_io() {
         let folder = PathBuf::from(r"C:\pictures\album");
-        let targets = vec![(0, folder.clone())];
-        let folder_label =
-            delete_confirm_label_for_targets(&targets, &[GridItem::Folder(folder.clone())]);
+        let targets =
+            vec![DeleteTarget::from_grid_item(&GridItem::Folder(folder.clone())).unwrap()];
+        let folder_label = delete_confirm_label_for_targets(&targets);
         assert!(
             folder_label
                 .label
                 .contains(DELETE_FOLDER_OMITTED_FILES_WARNING)
         );
+        assert_eq!(folder_label.folder_count, 1);
+        assert!(!should_skip_delete_confirmation(true, &folder_label));
+        assert_eq!(
+            folder_label.label,
+            format!("「album」をゴミ箱に移動しますか？\n\n{DELETE_FOLDER_OMITTED_FILES_WARNING}")
+        );
 
-        let file_label = delete_confirm_label_for_targets(&targets, &[GridItem::Image(folder)]);
+        let file_label = delete_confirm_label_for_targets(&[delete_file_target(folder)]);
         assert!(
             !file_label
                 .label
@@ -5565,22 +6834,41 @@ mod delete_confirm_tests {
     }
 
     #[test]
+    fn section1732_mixed_delete_counts_folders_on_the_count_line() {
+        let items = vec![
+            GridItem::Folder(PathBuf::from(r"C:\pictures\album")),
+            GridItem::Image(PathBuf::from(r"C:\pictures\a.jpg")),
+            GridItem::Folder(PathBuf::from(r"C:\pictures\other")),
+        ];
+        let targets = items
+            .iter()
+            .map(|item| DeleteTarget::from_grid_item(item).unwrap())
+            .collect::<Vec<_>>();
+        let content = delete_confirm_label_for_targets(&targets);
+        assert_eq!(content.folder_count, 2);
+        assert_eq!(
+            content.label.lines().next(),
+            Some("3 件の項目をゴミ箱に移動しますか？（うちフォルダ 2 個）")
+        );
+        assert!(content.label.contains(DELETE_FOLDER_OMITTED_FILES_WARNING));
+        assert!(!should_skip_delete_confirmation(true, &content));
+
+        let permanent = build_delete_confirm_label(3, None, DeleteConfirmKind::MayPermanent, 2);
+        assert!(
+            permanent
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("（うちフォルダ 2 個）")
+        );
+    }
+
+    #[test]
     fn delete_confirm_lists_first_ten_targets_then_remaining_count() {
         let targets = (0..13)
-            .map(|idx| {
-                (
-                    idx,
-                    PathBuf::from(format!(r"C:\pictures\image_{idx:02}.jpg")),
-                )
-            })
+            .map(|idx| delete_file_target(format!(r"C:\pictures\image_{idx:02}.jpg")))
             .collect::<Vec<_>>();
-
-        let items = targets
-            .iter()
-            .map(|(_, path)| GridItem::Image(path.clone()))
-            .collect::<Vec<_>>();
-        let label = delete_confirm_label_for_targets(&targets, &items).label;
-
+        let label = delete_confirm_label_for_targets(&targets).label;
         for idx in 0..DELETE_CONFIRM_VISIBLE_TARGET_LIMIT {
             assert!(
                 label.contains(&format!("image_{idx:02}.jpg")),
@@ -5594,13 +6882,11 @@ mod delete_confirm_tests {
 
     #[test]
     fn delete_confirm_single_target_keeps_natural_filename_wording() {
-        let targets = vec![(0, PathBuf::from(r"C:\pictures\only_one.jpg"))];
-
-        let items = vec![GridItem::Image(targets[0].1.clone())];
-        let label = delete_confirm_label_for_targets(&targets, &items).label;
-
+        let targets = vec![delete_file_target(r"C:\pictures\only_one.jpg")];
+        let label = delete_confirm_label_for_targets(&targets).label;
         assert!(label.contains("only_one.jpg"));
         assert!(!label.contains("\n\n対象:"));
+        assert_eq!(label.lines().count(), 1);
     }
 
     fn begin_key_pass(ctx: &egui::Context, key: egui::Key) {
@@ -5784,7 +7070,7 @@ mod delete_confirm_tests {
     #[test]
     fn delete_confirm_state_transition_returns_delete_worker_seam_or_cancels() {
         let mut shown = true;
-        let mut targets = vec![(3, PathBuf::from("a.jpg")), (1, PathBuf::from("b.jpg"))];
+        let mut targets = vec![delete_file_target("a.jpg"), delete_file_target("b.jpg")];
         let mut label = Some("confirm".to_owned());
         let paths = apply_delete_confirm_action(
             DeleteConfirmAction::Delete,
@@ -5792,15 +7078,18 @@ mod delete_confirm_tests {
             &mut targets,
             &mut label,
         )
-        .expect("Delete は start_delete_files へ渡す path 列を返す");
-        assert_eq!(paths, vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+        .expect("Delete は start_delete_files へ渡す対象列を返す");
+        assert_eq!(
+            paths,
+            vec![delete_file_target("a.jpg"), delete_file_target("b.jpg")]
+        );
         assert!(!shown);
         assert!(targets.is_empty());
         assert!(label.is_none());
 
         for action in [DeleteConfirmAction::Cancel, DeleteConfirmAction::None] {
             let mut shown = true;
-            let mut targets = vec![(0, PathBuf::from("keep.jpg"))];
+            let mut targets = vec![delete_file_target("keep.jpg")];
             let mut label = Some("confirm".to_owned());
             let paths = apply_delete_confirm_action(action, &mut shown, &mut targets, &mut label);
             assert!(paths.is_none());
@@ -5996,15 +7285,6 @@ mod delete_confirm_tests {
 
     #[cfg(windows)]
     #[test]
-    fn ps_quote_uses_native_separators_and_escapes_quotes() {
-        assert_eq!(
-            ps_quote(Path::new(r"g:/home/O'Brien/a.png")),
-            r"'g:\home\O''Brien\a.png'"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn windows_drive_type_marks_removable_and_remote_as_permanent_risk() {
         assert!(windows_drive_type_may_permanently_delete(2));
         assert!(windows_drive_type_may_permanently_delete(4));
@@ -6018,12 +7298,187 @@ mod clipboard_image_writer_tests {
     use std::sync::{
         Arc,
         atomic::{AtomicU32, AtomicU64, Ordering},
+        mpsc,
     };
 
     const DIB_FORMAT: u32 = 8;
     const ORIGIN_FORMAT: u32 = 0xc001;
     const DIB: &[u8] = b"image bytes";
     const NONCE: &[u8] = b"process nonce";
+
+    #[test]
+    fn ask_ai_text_clipboard_uses_utf16_without_image_origin_marker() {
+        let mut api = FakeClipboardImageApi::default();
+        let request = request_edited_clipboard_write_with(&mut api, || 7);
+        let result = write_text_clipboard_with(&mut api, "案内🙂", request, || true);
+        assert_eq!(result, ClipboardImageWriteResult::Written);
+        let expected: Vec<u8> = "案内🙂"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(api.payloads, vec![(1, expected)]);
+        assert_eq!(api.transferred, vec![(13, 1)]);
+        assert!(!api.events.contains(&"register_origin"));
+        assert_eq!(api.events.last(), Some(&"close"));
+    }
+
+    #[test]
+    fn ask_ai_text_clipboard_failures_release_memory_without_retry() {
+        for failure in ["alloc_image", "lock_image", "open", "empty", "set_origin"] {
+            let mut api = FakeClipboardImageApi::with_failures(&[failure]);
+            let request = request_edited_clipboard_write_with(&mut api, || 1);
+            assert!(matches!(
+                write_text_clipboard_with(&mut api, "案内", request, || true),
+                ClipboardImageWriteResult::Failed(_)
+            ));
+            assert!(api.transferred.is_empty());
+            assert_eq!(api.allocated, api.freed);
+            assert!(!api.opened);
+            assert!(!api.logs.is_empty());
+            assert_eq!(
+                api.events.iter().filter(|event| **event == failure).count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn ask_ai_worker_writes_then_notifies_then_opens_for_every_clipboard_result() {
+        use crate::external_links::{
+            AiWebSite, ExternalOpenFailure, FailureSink, OpenTarget, TestClipboardGuard,
+            TestOpenerGuard, spawn_open,
+        };
+        use std::sync::Mutex;
+        use std::time::Duration;
+        // Real shared writer with fake native calls, isolated mIV and OS generations.
+        for scenario in [
+            "written",
+            "superseded_before",
+            "superseded_during_open",
+            "os_changed_before",
+            "os_changed_during_open",
+            "failed",
+        ] {
+            let generation = Arc::new(AtomicU64::new(1));
+            let mut fake = FakeClipboardImageApi::default();
+            let request = request_edited_clipboard_write_with(&mut fake, || 1);
+            fake.events.clear();
+            let os_sequence = fake.os_sequence.clone();
+            if scenario == "failed" {
+                fake.failures.push("open");
+            }
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let resume_rx = Mutex::new(resume_rx);
+            if scenario.ends_with("during_open") {
+                fake.on_open = Some(Box::new(move || {
+                    entered_tx.send(()).unwrap();
+                    resume_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                }));
+            }
+            if scenario == "superseded_before" {
+                generation.store(2, Ordering::Relaxed);
+            }
+            if scenario == "os_changed_before" {
+                os_sequence.store(10, Ordering::Relaxed);
+            }
+            let fake = Arc::new(Mutex::new(fake));
+            let writer_fake = fake.clone();
+            let writer_generation = generation.clone();
+            let caller = std::thread::current().id();
+            let _clipboard = TestClipboardGuard::install(move |text, request| {
+                assert_ne!(caller, std::thread::current().id());
+                write_text_clipboard_with(&mut *writer_fake.lock().unwrap(), text, request, || {
+                    writer_generation.load(Ordering::Relaxed) == request.my_seq
+                })
+            });
+            let (notification_tx, notification_rx) = mpsc::channel();
+            let notification_rx = Mutex::new(notification_rx);
+            let (opened_tx, opened_rx) = mpsc::channel();
+            let opener_fake = fake.clone();
+            let _opener = TestOpenerGuard::install(move |target| {
+                assert_ne!(caller, std::thread::current().id());
+                assert!(matches!(
+                    target,
+                    OpenTarget::AiWeb {
+                        site: AiWebSite::Google,
+                        ..
+                    }
+                ));
+                let notification: ExternalOpenFailure = notification_rx
+                    .lock()
+                    .unwrap()
+                    .try_recv()
+                    .expect("notification precedes opener");
+                let fake = opener_fake.lock().unwrap();
+                assert!(!fake.opened, "write and CloseClipboard precede opener");
+                match scenario {
+                    "written" => {
+                        assert_eq!(notification, ExternalOpenFailure::AiWebClipboardWritten);
+                        assert_eq!(fake.transferred, vec![(13, 1)]);
+                        assert!(!notification.is_warning());
+                    }
+                    "failed" => {
+                        assert_eq!(notification, ExternalOpenFailure::AiWebClipboardFailed);
+                        assert!(notification.is_warning());
+                        assert_eq!(
+                            fake.events.iter().filter(|event| **event == "open").count(),
+                            1
+                        );
+                        assert!(!fake.logs.is_empty());
+                    }
+                    _ => {
+                        assert_eq!(notification, ExternalOpenFailure::AiWebClipboardSkipped);
+                        assert!(!notification.is_warning());
+                        assert!(!fake.events.contains(&"empty"));
+                        assert!(fake.transferred.is_empty());
+                        if scenario.starts_with("os_changed") {
+                            assert_eq!(
+                                fake.os_sequence.load(Ordering::Relaxed),
+                                10,
+                                "later text copy remains intact"
+                            );
+                        }
+                    }
+                }
+                opened_tx.send(notification).unwrap();
+                // Web Shell failure never publishes a second warning.
+                Err("failed https://google.com/ai private prompt".into())
+            });
+            spawn_open(
+                OpenTarget::AiWeb {
+                    site: AiWebSite::Google,
+                    text: "案内の文".into(),
+                    clipboard_seq: request,
+                },
+                Some(FailureSink {
+                    tx: notification_tx,
+                    ctx: egui::Context::default(),
+                }),
+            )
+            .unwrap();
+            if scenario.ends_with("during_open") {
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(
+                    opened_rx.try_recv().is_err(),
+                    "opener waits for clipboard completion"
+                );
+                if scenario.starts_with("superseded") {
+                    generation.store(2, Ordering::Relaxed);
+                } else {
+                    os_sequence.store(10, Ordering::Relaxed);
+                }
+                resume_tx.send(()).unwrap();
+            }
+            opened_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(opened_rx.try_recv().is_err());
+        }
+    }
 
     #[derive(Default)]
     struct FakeClipboardImageApi {
@@ -6605,5 +8060,775 @@ mod clipboard_image_writer_tests {
         );
         assert_eq!(api.events.last(), Some(&"close"));
         assert!(!api.opened);
+    }
+}
+
+#[cfg(test)]
+mod search_by_name_menu_tests {
+    use super::*;
+    use crate::app::{App, AppTestEnvForTest};
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+
+    fn destinations() -> [(MenuCommand, Kind, &'static str); 3] {
+        [
+            (
+                MenuCommand::SearchByNameEverything,
+                Kind::Everything,
+                "Everything で探す",
+            ),
+            (
+                MenuCommand::SearchByNameMetadata,
+                Kind::Metadata,
+                "アイテム検索で探す",
+            ),
+            (
+                MenuCommand::SearchByNameLocal,
+                Kind::Local,
+                "この場所で絞り込む",
+            ),
+        ]
+    }
+
+    fn fixture(pinned: bool) -> AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        app.current_folder = Some(app.tmp.path().to_owned());
+        app.items = vec![
+            GridItem::Image(app.tmp.path().join("日本語 name.png")),
+            GridItem::Image(app.tmp.path().join("different cursor.png")),
+        ];
+        // The right-click target is independent of the keyboard cursor.
+        app.selected = Some(1);
+        app.settings.show_toolbar_search_local = pinned;
+        app.settings.show_toolbar_search_metadata = pinned;
+        app.settings.show_toolbar_search_everything = pinned;
+        #[cfg(windows)]
+        {
+            app.main_hwnd = None;
+        }
+        app.context_menu_pos = egui::pos2(24.0, 24.0);
+        app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+        app
+    }
+
+    fn target(
+        app: &App,
+        background: bool,
+        surface: ContextMenuSurface,
+    ) -> NativeGridContextMenuTarget {
+        let (index, item) = if background {
+            (
+                usize::MAX,
+                GridItem::Folder(app.current_folder.clone().unwrap()),
+            )
+        } else {
+            (0, app.items[0].clone())
+        };
+        app.context_menu_target(
+            index,
+            item,
+            background,
+            !app.checked.is_empty(),
+            app.current_folder.clone(),
+            surface,
+            None,
+        )
+    }
+
+    fn command_state<'a>(
+        nodes: &'a [MenuNode],
+        expected: &MenuCommand,
+    ) -> Option<(bool, Option<&'a str>)> {
+        nodes.iter().find_map(|node| match node {
+            MenuNode::Item {
+                command,
+                enabled,
+                disabled_reason,
+                ..
+            } if command == expected => Some((*enabled, disabled_reason.as_deref())),
+            MenuNode::Submenu { children, .. } => command_state(children, expected),
+            _ => None,
+        })
+    }
+
+    fn assert_draft_only(app: &App, kind: Kind) {
+        assert!(
+            app.context_menu_idx.is_none(),
+            "the caller's menu owner must retire first"
+        );
+        assert!(app.edit_owner(kind), "{kind:?} input must open");
+        assert_eq!(app.search_draft(kind), "日本語 name");
+        assert!(app.search_pending.is_none());
+        assert!(app.search_filter.is_none());
+        assert!(app.global_search.pending.is_none());
+        assert!(app.global_search.last_change_at.is_none());
+        if kind == Kind::Metadata {
+            assert!(!app.global_search.is_searching());
+        }
+    }
+
+    #[test]
+    fn search_name_native_menu_enables_three_targets_and_retires_its_owner_before_opening() {
+        for pinned in [false, true] {
+            for (command, kind, _) in destinations() {
+                let mut app = fixture(pinned);
+                let ctx = egui::Context::default();
+                ctx.begin_pass(egui::RawInput::default());
+                assert!(app.common_modal_dialog_open());
+                assert!(
+                    app.keyboard_owner_for_pass(&ctx)
+                        .shortcut_permit()
+                        .is_none()
+                );
+                let target = target(&app, false, ContextMenuSurface::Grid);
+                let previous_items = app.items.clone();
+                let nodes = app.context_menu_nodes(&ctx, &target, false);
+                for (destination, _, _) in destinations() {
+                    assert_eq!(command_state(&nodes, &destination), Some((true, None)));
+                }
+                assert!(matches!(
+                    app.dispatch_native_context_menu_result(
+                        &ctx,
+                        NativeContextMenuResult::MivCommand(command),
+                        &target,
+                    ),
+                    NativeGridContextMenuOutcome::Consumed {
+                        nav: None,
+                        close_fullscreen: false,
+                        script_slot: None
+                    }
+                ));
+                assert_draft_only(&app, kind);
+                assert_eq!(
+                    app.items, previous_items,
+                    "prefill retains the ordinary grid"
+                );
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn search_name_egui_menu_click_closes_owner_and_opens_each_input() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for pinned in [false, true] {
+            for (_, kind, label) in destinations() {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1100.0, 1100.0))
+                    .build_ui_state(
+                        move |ui, app: &mut AppTestEnvForTest| {
+                            if app.context_menu_idx.is_some() {
+                                // Capture the real input owner while the menu is present.
+                                let _owner = app.keyboard_owner_for_pass(ui.ctx());
+                                let _ = app.show_context_menu(ui.ctx());
+                            } else if app.edit_owner(kind) {
+                                if pinned {
+                                    let response = app.draw_pinned_search_section(ui, kind);
+                                    app.handle_pinned_search_actions(
+                                        ui.ctx(),
+                                        response.inner.actions,
+                                    );
+                                } else if kind == Kind::Local {
+                                    app.render_search_bar(ui);
+                                } else {
+                                    app.render_global_search_bar(ui);
+                                }
+                            }
+                        },
+                        fixture(pinned),
+                    );
+                harness.run_steps(4);
+                assert!(harness.state().context_menu_idx.is_some());
+                let previous_items = harness.state().items.clone();
+                harness.get_by_label("名前で検索").click();
+                harness.run_steps(3);
+                for (_, _, destination_label) in destinations() {
+                    assert!(
+                        !harness
+                            .get_by_label(destination_label)
+                            .accesskit_node()
+                            .is_disabled()
+                    );
+                }
+                harness.get_by_label(label).click();
+                harness.run_steps(3);
+                assert_draft_only(harness.state(), kind);
+                assert_eq!(harness.state().items, previous_items);
+                if kind == Kind::Local {
+                    assert!(harness.state().search_has_focus);
+                } else {
+                    assert!(harness.state().global_search.has_focus);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_name_menu_excludes_only_its_own_modal_and_rechecks_other_modals_at_dispatch() {
+        for (command, kind, _) in destinations() {
+            let mut app = fixture(false);
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            let target = target(&app, false, ContextMenuSurface::Grid);
+            let admitted_nodes = app.context_menu_nodes(&ctx, &target, false);
+            assert_eq!(command_state(&admitted_nodes, &command), Some((true, None)));
+            app.show_about_dialog = true;
+            let blocked_nodes = app.context_menu_nodes(&ctx, &target, false);
+            for (destination, _, _) in destinations() {
+                let (enabled, reason) = command_state(&blocked_nodes, &destination).unwrap();
+                assert!(!enabled);
+                assert!(reason.is_some_and(|reason| !reason.is_empty()));
+            }
+            let previous = app.search_draft(kind).to_owned();
+            app.dispatch_native_context_menu_result(
+                &ctx,
+                NativeContextMenuResult::MivCommand(command),
+                &target,
+            );
+            assert!(app.show_about_dialog);
+            assert_eq!(app.search_draft(kind), previous);
+            assert!(!app.edit_owner(kind));
+            assert!(app.search_pending.is_none());
+            assert!(app.global_search.pending.is_none());
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn search_name_app_menu_filters_item_kinds_and_rejects_excluded_entry_contexts() {
+        use crate::grid_item::{CollectionPlaceholderReason, SearchContainerKind};
+        let mut app = fixture(false);
+        let root = app.tmp.path().to_owned();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        for (item, included) in [
+            (GridItem::Folder(root.join("folder.with.dot")), true),
+            (GridItem::Image(root.join("image.png")), true),
+            (GridItem::Video(root.join("video.mp4")), true),
+            (GridItem::Audio(root.join("audio.mp3")), true),
+            (GridItem::ZipFile(root.join("book.zip")), true),
+            (GridItem::PdfFile(root.join("book.pdf")), true),
+            (GridItem::PdfFile(root.join("book.epub")), true),
+            (
+                GridItem::ConvertibleArchive {
+                    path: root.join("book.7z"),
+                    format: crate::archive_converter::ArchiveFormat::SevenZ,
+                },
+                true,
+            ),
+            (
+                GridItem::ZipImage {
+                    zip_path: root.join("book.zip"),
+                    entry_name: "nested/image.png".into(),
+                },
+                true,
+            ),
+            (
+                GridItem::ZipDir {
+                    zip_path: root.join("book.zip"),
+                    dir_prefix: "nested/folder/".into(),
+                    is_archive: false,
+                    representative: None,
+                },
+                true,
+            ),
+            (
+                GridItem::SearchContainer {
+                    path: root.join("folder.with.dot"),
+                    kind: SearchContainerKind::Folder,
+                    hit_count: 1,
+                    representative: None,
+                },
+                true,
+            ),
+            (
+                GridItem::PdfPage {
+                    pdf_path: root.join("book.pdf"),
+                    page_num: 0,
+                    content_type: None,
+                },
+                false,
+            ),
+            (
+                GridItem::Stack {
+                    key: "series".into(),
+                    representative: root.join("image.png"),
+                    count: 2,
+                },
+                false,
+            ),
+            (
+                GridItem::CollectionPlaceholder {
+                    path: root.join("missing.png"),
+                    last_known_kind: crate::collection_store::CollectionResolvedKind::Image,
+                    reason: CollectionPlaceholderReason::Missing,
+                },
+                false,
+            ),
+        ] {
+            app.items[0] = item;
+            app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+            let target = target(&app, false, ContextMenuSurface::Grid);
+            let nodes = app.context_menu_nodes(&ctx, &target, false);
+            for (command, _, _) in destinations() {
+                assert_eq!(
+                    command_state(&nodes, &command).is_some(),
+                    included,
+                    "{:?}",
+                    target.item
+                );
+                if !included {
+                    app.dispatch_native_grid_context_command(&ctx, command, &target);
+                    assert!(!app.show_search_bar);
+                    assert!(!app.global_search.active);
+                }
+            }
+        }
+        app.items[0] = GridItem::Image(root.join("日本語 name.png"));
+        for exclusion in 0..5 {
+            app.checked.clear();
+            app.items_are_bookmark_view = exclusion == 2;
+            app.items_are_reading_history_view = exclusion == 3;
+            app.fullscreen_idx = (exclusion == 4).then_some(0);
+            if exclusion == 0 {
+                app.checked.insert(0);
+            }
+            let target = target(
+                &app,
+                exclusion == 1,
+                if exclusion == 4 {
+                    ContextMenuSurface::Fullscreen
+                } else {
+                    ContextMenuSurface::Grid
+                },
+            );
+            let nodes = app.context_menu_nodes(&ctx, &target, false);
+            for (command, _, _) in destinations() {
+                assert!(
+                    command_state(&nodes, &command).is_none(),
+                    "exclusion={exclusion}"
+                );
+                app.dispatch_native_grid_context_command(&ctx, command, &target);
+                assert!(!app.show_search_bar);
+                assert!(!app.global_search.active);
+            }
+        }
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn search_name_local_menu_refusal_preserves_metadata_and_everything_result_children() {
+        use crate::global_search_ui::{EverythingPosition, SearchAccepted};
+        for source in [Kind::Metadata, Kind::Everything] {
+            for child in [false, true] {
+                let mut app = fixture(false);
+                let ctx = egui::Context::default();
+                ctx.begin_pass(egui::RawInput::default());
+                app.context_menu_idx = None;
+                app.ensure_search_session(source);
+                *app.search_draft_mut(source) = "previous results".into();
+                if source == Kind::Everything {
+                    let dataset = crate::global_search_ui::everything_dataset_for_test(vec![
+                        app.items[0].clone(),
+                    ]);
+                    crate::global_search_ui::adopt_everything_for_test(
+                        &mut app,
+                        &ctx,
+                        "previous results",
+                        dataset,
+                    );
+                    if child {
+                        let root = app.tmp.path().to_owned();
+                        let SearchAccepted::Everything { position, .. } =
+                            &mut app.global_search.accepted
+                        else {
+                            unreachable!()
+                        };
+                        *position = EverythingPosition::PhysicalChild {
+                            logical_source: root.clone(),
+                            return_anchor: root.clone(),
+                            route: crate::app::FacetRoute::root(crate::app::FacetScope::path(
+                                &root,
+                            )),
+                        };
+                    }
+                } else if child {
+                    app.global_search.drill = Some(crate::global_search_ui::DrillState {
+                        container_root: app.tmp.path().to_owned(),
+                        current_path: app.tmp.path().to_owned(),
+                        is_zip: false,
+                    });
+                }
+                app.items_are_global_search_view = !child;
+                app.search_query = "keep local draft".into();
+                app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+                let target = target(&app, false, ContextMenuSurface::Grid);
+                let nodes = app.context_menu_nodes(&ctx, &target, true);
+                let (enabled, reason) =
+                    command_state(&nodes, &MenuCommand::SearchByNameLocal).unwrap();
+                assert!(!enabled);
+                assert!(reason.is_some_and(|reason| !reason.is_empty()));
+                app.dispatch_native_context_menu_result(
+                    &ctx,
+                    NativeContextMenuResult::MivCommand(MenuCommand::SearchByNameLocal),
+                    &target,
+                );
+                assert!(app.edit_owner(source));
+                assert_eq!(app.search_draft(source), "previous results");
+                assert_eq!(app.search_query, "keep local draft");
+                assert!(!app.show_search_bar);
+                assert!(app.search_pending.is_none());
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ExistingSearchPhase {
+        Input,
+        Results,
+        PhysicalChild,
+        Running,
+    }
+
+    fn existing_search_fixture(
+        ctx: &egui::Context,
+        source: Kind,
+        phase: ExistingSearchPhase,
+        pinned: bool,
+    ) -> AppTestEnvForTest {
+        use crate::global_search_ui::{EverythingPosition, SearchAccepted, SearchProducer};
+        let mut app = fixture(pinned);
+        app.context_menu_idx = None;
+        app.indexer_init = crate::app::IndexerInit::Unavailable;
+        *app.search_draft_mut(source) = "previous draft".into();
+        app.ensure_search_session(source);
+        if phase != ExistingSearchPhase::Input {
+            let path = app.items[0].drag_source_path().unwrap().to_owned();
+            image::RgbImage::new(2, 3).save(&path).unwrap();
+            if source == Kind::Everything {
+                let dataset =
+                    crate::global_search_ui::everything_dataset_for_test(vec![GridItem::Image(
+                        path,
+                    )]);
+                crate::global_search_ui::adopt_everything_for_test(
+                    &mut app,
+                    ctx,
+                    "previous draft",
+                    dataset,
+                );
+                if phase == ExistingSearchPhase::PhysicalChild {
+                    let root = app.tmp.path().to_owned();
+                    let SearchAccepted::Everything { position, .. } =
+                        &mut app.global_search.accepted
+                    else {
+                        unreachable!()
+                    };
+                    *position = EverythingPosition::PhysicalChild {
+                        logical_source: root.clone(),
+                        return_anchor: root.clone(),
+                        route: crate::app::FacetRoute::root(crate::app::FacetScope::path(&root)),
+                    };
+                }
+            } else {
+                // A retained draft opens idle (done=true). Entering a real producer
+                // uses this reset; otherwise poll returns before reading its stream.
+                // The existing G1 fixture publishes the executed query "test".
+                app.global_search.metadata_draft = "test".into();
+                app.global_search.reset_for_new_query();
+                crate::global_search_ui::tests::g1_publish_search_hits(&mut app, ctx, &[path]);
+                assert_eq!(
+                    app.global_search.metadata_draft,
+                    app.global_search.last_executed
+                );
+                assert!(matches!(
+                    &app.global_search.accepted,
+                    SearchAccepted::Metadata { applied: Some(applied) } if applied.query == "test"
+                ));
+                if phase == ExistingSearchPhase::PhysicalChild {
+                    app.global_search.drill = Some(crate::global_search_ui::DrillState {
+                        container_root: app.tmp.path().to_owned(),
+                        current_path: app.tmp.path().to_owned(),
+                        is_zip: false,
+                    });
+                }
+            }
+            app.items_are_global_search_view = phase != ExistingSearchPhase::PhysicalChild;
+        }
+        if phase == ExistingSearchPhase::Running {
+            if source == Kind::Everything {
+                let _cancel = crate::global_search_ui::start_everything_for_test(
+                    &mut app,
+                    ctx,
+                    "previous draft",
+                );
+            } else {
+                let (_tx, rx) = crossbeam_channel::unbounded();
+                app.global_search.pending = Some(SearchProducer::Metadata(
+                    crate::indexer_manager::SearchHandle {
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        rx,
+                    },
+                ));
+            }
+            app.global_search.done = false;
+        }
+        app.global_search.has_focus = false;
+        app.global_search.focus_request = false;
+        app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+        app
+    }
+
+    // Capture ownership tokens rather than addresses inside Option storage, so replacing
+    // a worker at the same memory address cannot look like an unchanged operation.
+    fn existing_search_assertion(app: &App) -> Box<dyn Fn(&App)> {
+        use crate::global_search_ui::{EverythingPosition, SearchAccepted, SearchProducer};
+        use std::sync::{Arc, atomic::Ordering};
+        let run = app.global_search.run_sequence;
+        let state = (
+            app.global_search.source,
+            app.global_search.metadata_draft.clone(),
+            app.global_search.everything_draft.clone(),
+            app.global_search.last_executed.clone(),
+            app.global_search.last_change_at,
+            app.global_search.done,
+            app.global_search.drill.clone(),
+            app.items_are_global_search_view,
+            app.global_search.has_focus,
+            app.global_search.focus_request,
+        );
+        let items = app.items.clone();
+        let metadata_accepted = match &app.global_search.accepted {
+            SearchAccepted::Metadata { applied } => Some(applied.clone()),
+            _ => None,
+        };
+        let everything_accepted = match &app.global_search.accepted {
+            SearchAccepted::Everything {
+                submitted,
+                dataset,
+                position,
+            } => Some((submitted.clone(), Arc::clone(dataset), position.clone())),
+            _ => None,
+        };
+        let metadata_pending = match &app.global_search.pending {
+            Some(SearchProducer::Metadata(handle)) => Some(Arc::clone(&handle.cancel)),
+            _ => None,
+        };
+        let everything_pending = match &app.global_search.pending {
+            Some(SearchProducer::Everything {
+                cancel,
+                request_run,
+                submitted,
+                context,
+                generation,
+                ..
+            }) => Some((
+                cancel.clone(),
+                *request_run,
+                submitted.clone(),
+                *context,
+                *generation,
+            )),
+            _ => None,
+        };
+        let prepare = app
+            .global_search
+            .page_edit_prepare
+            .as_ref()
+            .map(|_| app.search_prepare_cancel_for_test());
+        Box::new(move |app| {
+            assert!(app.global_search.active);
+            assert_eq!(app.global_search.run_sequence, run);
+            assert_eq!(
+                (
+                    app.global_search.source,
+                    app.global_search.metadata_draft.clone(),
+                    app.global_search.everything_draft.clone(),
+                    app.global_search.last_executed.clone(),
+                    app.global_search.last_change_at,
+                    app.global_search.done,
+                    app.global_search.drill.clone(),
+                    app.items_are_global_search_view,
+                    app.global_search.has_focus,
+                    app.global_search.focus_request,
+                ),
+                state,
+            );
+            assert_eq!(app.items, items);
+            match (
+                &metadata_accepted,
+                &everything_accepted,
+                &app.global_search.accepted,
+            ) {
+                (Some(before), None, SearchAccepted::Metadata { applied }) => {
+                    assert_eq!(applied, before)
+                }
+                (
+                    None,
+                    Some((before, dataset_before, position_before)),
+                    SearchAccepted::Everything {
+                        submitted,
+                        dataset,
+                        position,
+                    },
+                ) => {
+                    assert_eq!(submitted, before);
+                    assert!(Arc::ptr_eq(dataset, dataset_before));
+                    match (position_before, position) {
+                        (EverythingPosition::Root, EverythingPosition::Root) => {}
+                        (
+                            EverythingPosition::PhysicalChild {
+                                logical_source: old_source,
+                                return_anchor: old_anchor,
+                                route: old_route,
+                            },
+                            EverythingPosition::PhysicalChild {
+                                logical_source,
+                                return_anchor,
+                                route,
+                            },
+                        ) => {
+                            assert_eq!(
+                                (logical_source, return_anchor, route),
+                                (old_source, old_anchor, old_route)
+                            );
+                        }
+                        _ => panic!("accepted result position changed"),
+                    }
+                }
+                _ => panic!("accepted search source changed"),
+            }
+            match (
+                &metadata_pending,
+                &everything_pending,
+                &app.global_search.pending,
+            ) {
+                (None, None, None) => {}
+                (Some(before), None, Some(SearchProducer::Metadata(handle))) => {
+                    assert!(Arc::ptr_eq(before, &handle.cancel));
+                    assert!(!before.load(Ordering::Relaxed));
+                }
+                (
+                    None,
+                    Some((before, old_run, old_submitted, old_context, old_generation)),
+                    Some(SearchProducer::Everything {
+                        cancel,
+                        request_run,
+                        submitted,
+                        context,
+                        generation,
+                        ..
+                    }),
+                ) => {
+                    assert!(std::ptr::eq(before.cancel_flag(), cancel.cancel_flag()));
+                    assert!(!before.is_cancelled());
+                    assert_eq!(
+                        (request_run, submitted, context, generation),
+                        (old_run, old_submitted, old_context, old_generation)
+                    );
+                }
+                _ => panic!("pending search owner changed"),
+            }
+            assert_eq!(
+                app.global_search.page_edit_prepare.is_some(),
+                prepare.is_some()
+            );
+            if let Some(before) = &prepare {
+                assert!(Arc::ptr_eq(before, &app.search_prepare_cancel_for_test()));
+                assert!(!before.load(Ordering::Relaxed));
+            }
+        })
+    }
+
+    #[test]
+    fn search_name_metadata_menu_refuses_active_search_without_mutating_its_owners() {
+        for pinned in [false, true] {
+            for source in [Kind::Metadata, Kind::Everything] {
+                for phase in [
+                    ExistingSearchPhase::Input,
+                    ExistingSearchPhase::Results,
+                    ExistingSearchPhase::PhysicalChild,
+                    ExistingSearchPhase::Running,
+                ] {
+                    let ctx = egui::Context::default();
+                    ctx.begin_pass(egui::RawInput::default());
+                    let mut app = existing_search_fixture(&ctx, source, phase, pinned);
+                    let unchanged = existing_search_assertion(&app);
+                    let target = target(&app, false, ContextMenuSurface::Grid);
+                    let nodes = app.context_menu_nodes(&ctx, &target, true);
+                    assert_eq!(
+                        command_state(&nodes, &MenuCommand::SearchByNameMetadata),
+                        Some((false, Some("検索を閉じてから使えます"))),
+                        "{source:?}/{phase:?}/pinned={pinned}",
+                    );
+                    unchanged(&app);
+                    // Both the native result and the egui selected-command path must
+                    // recheck admission, even if a stale command reaches dispatch.
+                    app.dispatch_native_context_menu_result(
+                        &ctx,
+                        NativeContextMenuResult::MivCommand(MenuCommand::SearchByNameMetadata),
+                        &target,
+                    );
+                    unchanged(&app);
+                    app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+                    app.dispatch_native_grid_context_command(
+                        &ctx,
+                        MenuCommand::SearchByNameMetadata,
+                        &target,
+                    );
+                    unchanged(&app);
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_name_metadata_egui_button_stays_disabled_for_active_search_sessions() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for pinned in [false, true] {
+            for source in [Kind::Metadata, Kind::Everything] {
+                for phase in [
+                    ExistingSearchPhase::Input,
+                    ExistingSearchPhase::Results,
+                    ExistingSearchPhase::PhysicalChild,
+                    ExistingSearchPhase::Running,
+                ] {
+                    let ctx = egui::Context::default();
+                    ctx.begin_pass(egui::RawInput::default());
+                    let app = existing_search_fixture(&ctx, source, phase, pinned);
+                    let unchanged = existing_search_assertion(&app);
+                    ctx.end_pass().drop_without_applying_deltas();
+                    let mut harness = crate::test_ui::builder()
+                        .with_context_setup(crate::ui_fonts::configure_fonts)
+                        .with_size(egui::vec2(1100.0, 1100.0))
+                        .build_ui_state(
+                            |ui, app: &mut AppTestEnvForTest| {
+                                let _ = app.show_context_menu(ui.ctx());
+                            },
+                            app,
+                        );
+                    harness.run_steps(4);
+                    harness.get_by_label("名前で検索").click();
+                    harness.run_steps(3);
+                    let button = harness.get_by_label("アイテム検索で探す");
+                    assert!(button.accesskit_node().is_disabled());
+                    let position = button.rect().center();
+                    harness.event(egui::Event::PointerMoved(position));
+                    for pressed in [true, false] {
+                        harness.event(egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        harness.run_steps(1);
+                    }
+                    harness.run_steps(2);
+                    unchanged(harness.state());
+                    assert!(harness.state().context_menu_idx.is_some());
+                }
+            }
+        }
     }
 }

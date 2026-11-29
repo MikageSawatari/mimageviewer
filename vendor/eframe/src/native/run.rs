@@ -413,6 +413,15 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
             ))
         })?);
 
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows as _;
+        #[expect(unsafe_code)]
+        builder.with_msg_hook(|message| unsafe {
+            egui_winit::native_pointer_time::message_hook(message)
+        });
+    }
+
     if let Some(hook) = core::mem::take(&mut native_options.event_loop_builder) {
         hook(&mut builder);
     }
@@ -832,6 +841,7 @@ mod tests {
         }
 
         fn run_child() {
+            crate::test_gpu_group::assert_gpu_test_group();
             let title = std::env::var(TITLE_ENV).expect("child title");
             let native_options = crate::NativeOptions {
                 renderer: crate::Renderer::Wgpu,
@@ -881,6 +891,7 @@ mod tests {
         #[test]
         #[ignore = "live Windows test: opens a real window; use scripts/test-live-windows.ps1 after explicit approval"]
         fn synchronous_damage_returns_before_outer_paint_gate() {
+            crate::test_gpu_group::assert_gpu_test_group();
             if std::env::var(CHILD_ROLE_ENV).as_deref() == Ok("1") {
                 run_child();
                 return;

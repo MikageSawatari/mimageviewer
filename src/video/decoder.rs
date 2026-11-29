@@ -18,6 +18,11 @@
 //! 2 系・4 系では `ChannelLayout` 周りの API が変わっているので、
 //! `cargo check` で型エラーが出たらそこを最初に疑うこと。
 
+use super::media_timeline::MediaTimeline;
+
+#[cfg(test)]
+#[path = "timeline_origin_tests.rs"]
+mod timeline_origin_tests;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,11 +34,14 @@ use crate::video::audio_track_selection::{
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TryRecvError, bounded};
 
 use super::clock::AvClock;
+#[path = "decoder_send_wait.rs"]
+mod send_wait_diagnostics;
 use super::display_metadata::{VideoOrientation, orientation_from_stream};
 use super::spherical_metadata::{
     VideoSphericalMapping, VideoStereoLayout, spherical_from_stream, stereo_layout_from_stream,
 };
 use super::stream::video_tap::{VideoTapController, VideoTapProducer, video_tap_channel};
+use send_wait_diagnostics::{ConsumerState, Notice as SendWaitNotice, SendWaitPolicy};
 
 /// 同時に走っている **video decode thread** (= `run_video_decode`) の数。
 ///
@@ -160,6 +168,161 @@ fn engine_state_parks_decode(code: u8) -> bool {
         || code == crate::video::engine::actor::state_code::EOF
 }
 
+fn send_wait_consumer_state(clock: &AvClock, engine_state: &AtomicU8) -> ConsumerState {
+    ConsumerState {
+        engine: engine_state.load(Ordering::Acquire),
+        playing: clock.is_playing(),
+        // The atomic seek override is set before request publication. A paused
+        // seek still needs its first frame/flush; it is not an idle pause.
+        seeking: clock.is_seeking(),
+    }
+}
+
+/// One owner per bounded send, shared by logger and perf. Drop pairs an announced
+/// intentional wait even when cancel, seek or disconnect returns from the loop.
+struct SendWaitDiagnostics<'a> {
+    clock: &'a AvClock,
+    engine_state: &'a AtomicU8,
+    cancel: &'a AtomicBool,
+    started: std::time::Instant,
+    initial_serial: u64,
+    policy: SendWaitPolicy,
+    category: &'static str,
+    prefix: &'static str,
+    stream: &'static str,
+    message: &'static str,
+    queue_cap: usize,
+    queue_len: usize,
+    end_reason: &'static str,
+}
+
+impl<'a> SendWaitDiagnostics<'a> {
+    fn new(
+        clock: &'a AvClock,
+        engine_state: &'a AtomicU8,
+        cancel: &'a AtomicBool,
+        interval_ms: u64,
+        stream: &'static str,
+        message: &'static str,
+        queue_cap: usize,
+    ) -> Self {
+        Self {
+            clock,
+            engine_state,
+            cancel,
+            started: std::time::Instant::now(),
+            initial_serial: clock.current_seek_serial(),
+            policy: SendWaitPolicy::new(
+                std::time::Duration::from_millis(interval_ms),
+                send_wait_consumer_state(clock, engine_state),
+            ),
+            category: if message == "frame" { "audio" } else { "demux" },
+            prefix: if message == "frame" {
+                "audio-decode"
+            } else {
+                "demux"
+            },
+            stream,
+            message,
+            queue_cap,
+            queue_len: 0,
+            end_reason: "sent",
+        }
+    }
+
+    fn periodic(&mut self, queue_len: usize) -> bool {
+        self.queue_len = queue_len;
+        let state = send_wait_consumer_state(self.clock, self.engine_state);
+        let notice = self.policy.poll(self.started.elapsed(), state);
+        match notice {
+            Some(SendWaitNotice::Periodic) => true,
+            Some(notice) => {
+                self.emit(
+                    notice,
+                    if matches!(notice, SendWaitNotice::Enter { .. }) {
+                        "consumer_stopped"
+                    } else if state.seeking {
+                        "seek"
+                    } else {
+                        "state_changed"
+                    },
+                );
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn emit(&self, notice: SendWaitNotice, reason: &'static str) {
+        let (event, state, stopped_ms) = match notice {
+            SendWaitNotice::Enter { state } => ("intentional_send_wait_begin", state, None),
+            SendWaitNotice::Exit { state, stopped_for } => (
+                "intentional_send_wait_end",
+                state,
+                Some(stopped_for.as_secs_f64() * 1000.0),
+            ),
+            SendWaitNotice::Periodic => return,
+        };
+        let wait_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        crate::logger::log(format!(
+            "[{}] {} {} {event}: state={} wait_ms={wait_ms:.1} stopped_ms={:.1} queue_len={}/{} seek_serial={} reason={reason}",
+            self.prefix,
+            self.stream,
+            self.message,
+            engine_state_code_name(state.engine),
+            stopped_ms.unwrap_or_default(),
+            self.queue_len,
+            self.queue_cap,
+            self.clock.current_seek_serial(),
+        ));
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                self.category,
+                event,
+                None,
+                0,
+                &[
+                    ("stream", serde_json::Value::from(self.stream)),
+                    ("message", serde_json::Value::from(self.message)),
+                    (
+                        "engine_state",
+                        serde_json::Value::from(engine_state_code_name(state.engine)),
+                    ),
+                    ("wait_ms", serde_json::Value::from(wait_ms)),
+                    (
+                        "stopped_ms",
+                        stopped_ms
+                            .map(serde_json::Value::from)
+                            .unwrap_or(serde_json::Value::Null),
+                    ),
+                    ("queue_len", serde_json::Value::from(self.queue_len as i64)),
+                    ("queue_cap", serde_json::Value::from(self.queue_cap as i64)),
+                    (
+                        "seek_serial",
+                        serde_json::Value::from(self.clock.current_seek_serial() as i64),
+                    ),
+                    ("reason", serde_json::Value::from(reason)),
+                ],
+            );
+        }
+    }
+}
+
+impl Drop for SendWaitDiagnostics<'_> {
+    fn drop(&mut self) {
+        if let Some(notice) = self.policy.finish(self.started.elapsed()) {
+            let reason = if self.cancel.load(Ordering::Acquire) {
+                "cancelled"
+            } else if self.clock.current_seek_serial() != self.initial_serial {
+                "seek"
+            } else {
+                self.end_reason
+            };
+            self.emit(notice, reason);
+        }
+    }
+}
+
 // Preserve bounded-channel back-pressure during normal playback while still
 // letting fullscreen close/cancel cut through a full demux packet queue quickly.
 fn send_demux_msg_cancel_aware<T>(
@@ -169,9 +332,19 @@ fn send_demux_msg_cancel_aware<T>(
     stream: &'static str,
     msg_kind: &'static str,
     queue_cap: usize,
+    clock: &AvClock,
+    engine_state: &AtomicU8,
 ) -> bool {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        stream,
+        msg_kind,
+        queue_cap,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return false;
@@ -181,15 +354,15 @@ fn send_demux_msg_cancel_aware<T>(
             std::time::Duration::from_millis(DEMUX_PACKET_SEND_TIMEOUT_MS),
         ) {
             Ok(()) => return true,
-            Err(SendTimeoutError::Disconnected(_)) => return false,
+            Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
+                return false;
+            }
             Err(SendTimeoutError::Timeout(returned)) => {
                 msg = returned;
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -236,12 +409,21 @@ fn send_demux_packet_seek_aware<T>(
     tx: &Sender<T>,
     mut msg: T,
     clock: &AvClock,
+    engine_state: &AtomicU8,
     cancel: &AtomicBool,
     stream: &'static str,
     queue_cap: usize,
 ) -> DemuxPacketSend {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        stream,
+        "packet",
+        queue_cap,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
@@ -254,15 +436,15 @@ fn send_demux_packet_seek_aware<T>(
             std::time::Duration::from_millis(DEMUX_PACKET_SEND_TIMEOUT_MS),
         ) {
             Ok(()) => return DemuxPacketSend::Sent,
-            Err(SendTimeoutError::Disconnected(_)) => return DemuxPacketSend::Cancelled,
+            Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
+                return DemuxPacketSend::Cancelled;
+            }
             Err(SendTimeoutError::Timeout(returned)) => {
                 msg = returned;
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -308,13 +490,22 @@ fn send_audio_packet_with_video_drain(
     audio_pkt_tx: &Sender<AudioPacketMsg>,
     mut msg: AudioPacketMsg,
     clock: &AvClock,
+    engine_state: &AtomicU8,
     cancel: &AtomicBool,
     pending_video_packets: &mut VecDeque<QueuedVideoPacket>,
     pending_video_packet_bytes: &mut usize,
     video_pkt_tx: &Sender<VideoPacketMsg>,
 ) -> DemuxPacketSend {
     let wait_started = std::time::Instant::now();
-    let mut last_wait_log = wait_started;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        250,
+        "audio",
+        "packet",
+        AUDIO_PACKET_QUEUE_CAP,
+    );
     loop {
         if cancel.load(Ordering::Acquire) {
             return DemuxPacketSend::Cancelled;
@@ -328,6 +519,7 @@ fn send_audio_packet_with_video_drain(
         ) {
             Ok(()) => return DemuxPacketSend::Sent,
             Err(SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
                 return if cancel.load(Ordering::Acquire) {
                     DemuxPacketSend::Cancelled
                 } else {
@@ -346,6 +538,7 @@ fn send_audio_packet_with_video_drain(
                         clock,
                         cancel,
                     ) {
+                        wait_diagnostics.end_reason = "video_drain_failed";
                         return DemuxPacketSend::Cancelled;
                     }
                     let after_packets = pending_video_packets.len();
@@ -388,12 +581,11 @@ fn send_audio_packet_with_video_drain(
                     }
                 }
 
+                #[cfg(test)]
+                clock.wait_at_demux_audio_backpressure_for_test(pending_video_packets.len());
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(wait_started);
-                if waited >= std::time::Duration::from_millis(250)
-                    && now.duration_since(last_wait_log) >= std::time::Duration::from_millis(250)
-                {
-                    last_wait_log = now;
+                if wait_diagnostics.periodic(audio_pkt_tx.len()) {
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "demux",
@@ -828,11 +1020,38 @@ fn recv_video_decode_input_with_timeout(
     }
 }
 
+#[cfg(test)]
+#[path = "mpeg_keyframe_seek_decoder_tests.rs"]
+mod mpeg_keyframe_seek_decoder_tests;
+
 struct QueuedVideoPacket {
     serial: u64,
     packet: ffmpeg_the_third::Packet,
     pts_secs: Option<f64>,
     size_bytes: usize,
+}
+
+fn queue_held_seek_video(
+    reader: &mut super::keyframe_seek::PacketReader,
+    video_stream: usize,
+    serial: u64,
+    timeline: MediaTimeline,
+    seconds_per_tick: f64,
+    pending: &mut VecDeque<QueuedVideoPacket>,
+    pending_bytes: &mut usize,
+) {
+    reader.take_held_video(video_stream, |packet| {
+        let pts_secs = packet_timestamp(&packet)
+            .map(|pts| timeline.raw_to_media_secs(pts as f64 * seconds_per_tick));
+        let size_bytes = packet.size();
+        *pending_bytes = pending_bytes.saturating_add(size_bytes);
+        pending.push_back(QueuedVideoPacket {
+            serial,
+            packet,
+            pts_secs,
+            size_bytes,
+        });
+    });
 }
 
 fn emit_demux_packet_send_wait(
@@ -1533,6 +1752,7 @@ impl DemuxSerial {
         audio: Option<(&Sender<AudioControlMsg>, AudioControlMsg)>,
         cancel: &AtomicBool,
         force_audio_disconnect: bool,
+        diagnostics: (&AvClock, &AtomicU8),
     ) -> SeekFlushResult {
         let has_video = video.is_some();
         if let Some((tx, msg)) = video {
@@ -1543,6 +1763,8 @@ impl DemuxSerial {
                 "video",
                 "flush",
                 VIDEO_CONTROL_QUEUE_CAP,
+                diagnostics.0,
+                diagnostics.1,
             ) {
                 return SeekFlushResult::Terminated;
             }
@@ -1556,6 +1778,8 @@ impl DemuxSerial {
                     "audio",
                     "flush",
                     AUDIO_CONTROL_QUEUE_CAP,
+                    diagnostics.0,
+                    diagnostics.1,
                 )
             {
                 if cancel.load(Ordering::Acquire) {
@@ -1760,7 +1984,7 @@ pub struct AudioTrackInfo {
     pub sample_rate: Option<u32>,
     /// AV_DISPOSITION_DEFAULT が立っているか。
     pub disposition_default: bool,
-    /// Seconds from this stream's timestamps and stream metadata only.
+    /// Media seconds from this stream's timestamps and stream metadata only.
     pub start_secs: Option<f64>,
     pub end_secs: Option<f64>,
 }
@@ -1771,6 +1995,8 @@ pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
     pub duration_secs: f64,
+    /// Effective origin; diagnostics and legacy resume migration only.
+    pub timeline_origin_secs: f64,
     /// Stream codec id name (h264 / hevc / av1 / vp9 ...).
     pub video_codec: String,
     /// FFmpeg decoder selected by avcodec_find_decoder/open_as.
@@ -2115,14 +2341,39 @@ fn send_video_info(
 }
 
 /// Input の stream metadata だけを読む。音声 setup / 出力 device には触れない。
+#[cfg(test)]
 fn enumerate_audio_tracks(input: &ffmpeg_the_third::format::context::Input) -> Vec<AudioTrackInfo> {
-    use ffmpeg_the_third::codec::decoder;
-    enumerate_audio_tracks_with_decoder(input, |codec_id| decoder::find(codec_id).is_some())
+    enumerate_audio_tracks_with_timeline(input, MediaTimeline::from_input(input))
 }
 
+pub(crate) fn enumerate_audio_tracks_with_timeline(
+    input: &ffmpeg_the_third::format::context::Input,
+    timeline: MediaTimeline,
+) -> Vec<AudioTrackInfo> {
+    use ffmpeg_the_third::codec::decoder;
+    enumerate_audio_tracks_with_decoder_and_timeline(
+        input,
+        |codec_id| decoder::find(codec_id).is_some(),
+        timeline,
+    )
+}
+
+#[cfg(test)]
 fn enumerate_audio_tracks_with_decoder(
     input: &ffmpeg_the_third::format::context::Input,
     decoder_available: impl Fn(ffmpeg_the_third::codec::Id) -> bool,
+) -> Vec<AudioTrackInfo> {
+    enumerate_audio_tracks_with_decoder_and_timeline(
+        input,
+        decoder_available,
+        MediaTimeline::from_input(input),
+    )
+}
+
+fn enumerate_audio_tracks_with_decoder_and_timeline(
+    input: &ffmpeg_the_third::format::context::Input,
+    decoder_available: impl Fn(ffmpeg_the_third::codec::Id) -> bool,
+    timeline: MediaTimeline,
 ) -> Vec<AudioTrackInfo> {
     use ffmpeg_the_third::format::stream::Disposition;
     use ffmpeg_the_third::media::Type as MediaType;
@@ -2152,14 +2403,26 @@ fn enumerate_audio_tracks_with_decoder(
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
             let raw_start = stream.start_time();
-            let start_secs = stream_timestamp_secs(raw_start, stream.time_base(), true);
+            let time_base = stream.time_base();
+            let media_start = (raw_start != ffmpeg_the_third::ffi::AV_NOPTS_VALUE
+                && time_base.numerator() > 0
+                && time_base.denominator() > 0)
+                .then(|| {
+                    timeline.raw_to_media_secs(
+                        raw_start as f64 * f64::from(stream.time_base().numerator())
+                            / f64::from(stream.time_base().denominator()),
+                    )
+                });
+            let start_secs = media_start.and_then(valid_stream_secs);
             let stream_duration =
                 stream_timestamp_secs(stream.duration(), stream.time_base(), false);
             let end_secs = if let Some(duration) = stream_duration {
                 let origin = if raw_start == ffmpeg_the_third::ffi::AV_NOPTS_VALUE {
-                    Some(0.0)
+                    Some(timeline.raw_to_media_secs(0.0))
                 } else {
-                    start_secs
+                    // An actual negative preroll start can still have a known,
+                    // nonnegative end. Validate the two absolute bounds separately.
+                    media_start
                 };
                 origin.and_then(|start| valid_stream_secs(start + duration))
             } else if raw_start == 0 || raw_start == ffmpeg_the_third::ffi::AV_NOPTS_VALUE {
@@ -2410,7 +2673,8 @@ fn run_decoder(
         open_phase_t0.elapsed().as_secs_f64() * 1000.0
     ));
 
-    let audio_tracks = enumerate_audio_tracks(&input);
+    let timeline = MediaTimeline::from_input(&input);
+    let audio_tracks = enumerate_audio_tracks_with_timeline(&input, timeline);
 
     // ── 動画ストリーム選択 (任意) ──
     //
@@ -2618,7 +2882,7 @@ fn run_decoder(
         (if injected_open_setup_failure {
             Err("injected AudioSetup failure".to_string())
         } else {
-            build_audio_setup(&input, stream.index(), target_audio_sample_rate)
+            build_audio_setup(&input, stream.index(), target_audio_sample_rate, timeline)
         })
         .inspect_err(|error| crate::logger::log(format!("audio setup failed: {error}")))
         .ok()
@@ -2626,7 +2890,7 @@ fn run_decoder(
     let saved_open_failed = saved_matched && audio_setup.is_none();
     if saved_open_failed {
         audio_setup = default_audio_stream_index.and_then(|index| {
-            build_audio_setup(&input, index, target_audio_sample_rate)
+            build_audio_setup(&input, index, target_audio_sample_rate, timeline)
                 .inspect_err(|error| {
                     crate::logger::log(format!("default audio setup failed: {error}"))
                 })
@@ -2760,7 +3024,7 @@ fn run_decoder(
             let tb_den = tb.denominator() as f64;
             let to_secs = |t: i64| -> f64 {
                 if tb_den > 0.0 {
-                    t as f64 * tb_num / tb_den
+                    timeline.raw_to_media_secs(t as f64 * tb_num / tb_den)
                 } else {
                     0.0
                 }
@@ -2790,6 +3054,7 @@ fn run_decoder(
         width: vi_width,
         height: vi_height,
         duration_secs,
+        timeline_origin_secs: timeline.origin_secs(),
         video_codec: vi_video_codec,
         video_decoder: vi_video_decoder,
         d3d11va_supported: vi_d3d11va_supported,
@@ -2828,7 +3093,8 @@ fn run_decoder(
 
     if let Some(v) = video_setup.as_ref() {
         crate::logger::log(format!(
-            "video decoder: codec={} decoder={} hw_requested={hw_decode_requested} hw_effective={hw_decode_requested} d3d11va_supported={} hw_active_initially={} gpu_path={gpu_path_active} field_order={} stream_interlaced={} sar={}/{} d3d11va_config={}",
+            "video decoder: timeline_origin_secs={} codec={} decoder={} hw_requested={hw_decode_requested} hw_effective={hw_decode_requested} d3d11va_supported={} hw_active_initially={} gpu_path={gpu_path_active} field_order={} stream_interlaced={} sar={}/{} d3d11va_config={}",
+            timeline.origin_secs(),
             v.codec_name,
             v.decoder_name,
             v.hw_probe.d3d11va_supported,
@@ -2949,6 +3215,10 @@ fn run_decoder(
                 ),
                 ("avg_fps", serde_json::Value::from(video_avg_fps)),
                 ("duration_secs", serde_json::Value::from(duration_secs)),
+                (
+                    "timeline_origin_secs",
+                    serde_json::Value::from(timeline.origin_secs()),
+                ),
                 ("audio_codec", serde_json::Value::from(audio_codec)),
                 ("audio_rate", serde_json::Value::from(audio_rate)),
                 ("audio_channels", serde_json::Value::from(audio_ch)),
@@ -3128,6 +3398,7 @@ fn run_decoder(
                         tb_den_i32,
                         video_tb_num,
                         video_tb_den,
+                        timeline,
                         video_fps_num,
                         video_fps_den,
                         video_sar_num,
@@ -3176,6 +3447,7 @@ fn run_decoder(
     // Both decode workers start at open serial 0. Requests made while opening
     // are still pending and must be handled before any packet gets their serial.
     let mut demux_serial = DemuxSerial(0);
+    let mut packet_reader = super::keyframe_seek::PacketReader::default();
 
     'outer: loop {
         if cancel.load(Ordering::Acquire) {
@@ -3307,7 +3579,12 @@ fn run_decoder(
                     let result = if injected_failure {
                         Err("injected AudioSetup failure".to_string())
                     } else {
-                        build_audio_setup(&input, choice.stream_index, target_audio_sample_rate)
+                        build_audio_setup(
+                            &input,
+                            choice.stream_index,
+                            target_audio_sample_rate,
+                            timeline,
+                        )
                     };
                     if crate::perf::is_enabled() {
                         crate::perf::event(
@@ -3361,33 +3638,16 @@ fn run_decoder(
             };
             // Phase B: post_seek_frame_sent / drop_before_secs / current_seek_serial は
             // すべて video decode thread のローカル変数として所有される。demux thread は
-            // 「seek 要求を受け取り → input.seek() を実行 → 両 decode thread に Flush
+            // 「seek 要求を受け取り → 共通 seek owner を実行 → 両 decode thread に Flush
             // marker を送る」までを担当。
             // タイムスタンプは AV_TIME_BASE_Q (1/1_000_000 秒、マイクロ秒) 単位。
-            let target_pts = (target_secs * 1_000_000.0) as i64;
+            let target_pts = timeline.media_to_av_time_base(target_secs);
 
-            // 後方 / 絶対シークは `av_seek_frame + AVSEEK_FLAG_BACKWARD` を使う。
+            // 後方 / 絶対シークは共通 owner の backward seek を使う。TS / PS では
+            // BACKWARD だけでは key に着かないため、手前の窓を確認して保持列を渡す。
             // `avformat_seek_file` (= `Input::seek`) は AVSEEK_FLAG_BACKWARD を
             // 無視するため、デマクサが target を跨いだ前後どちらの keyframe を
-            // 選ぶか不定。raw FFI 経由で確実に target 以前へ飛ばす。
-            let backward =
-                |input: &mut ffmpeg::format::context::Input| -> Result<(), ffmpeg::Error> {
-                    use ffmpeg_the_third::ffi::{AVSEEK_FLAG_BACKWARD, av_seek_frame};
-                    let ret = unsafe {
-                        av_seek_frame(
-                            input.as_mut_ptr(),
-                            -1,
-                            target_pts,
-                            AVSEEK_FLAG_BACKWARD as i32,
-                        )
-                    };
-                    if ret >= 0 {
-                        Ok(())
-                    } else {
-                        Err(ffmpeg::Error::from(ret))
-                    }
-                };
-
+            // 選ぶか不定。索引を持つ形式では av_seek_frame の BACKWARD を使う。
             // Phase 9.F (2026-04-30): 前方/後方/絶対に関係なく **常に backward seek**
             // (= `av_seek_frame + AVSEEK_FLAG_BACKWARD`) を使う。旧コードは前方相対で
             // `input.seek(target..)` (= avformat_seek_file with min_ts=target、target 以降
@@ -3398,8 +3658,8 @@ fn run_decoder(
             // UI tick の `pts <= now + lead_tol` 判定で video frame が future 扱い →
             // 表示停止、音声だけ進む現象が起きていた。
             //
-            // backward seek なら video/audio 両方が **target 直前の keyframe** で始まる
-            // ので、anchor を target に書いても video frame は anchor より過去 =
+            // target 以前から video/audio の preroll を復号するため、anchor を target
+            // に書いても preroll の video frame は anchor より過去 =
             // `pts <= now + lead_tol` で処理できる。mIV はすべての seek で preroll
             // trim (= drop_before_secs) を行い、target 前の keyframe preview は表示しない。
             // これにより 1 秒 seek などで映像が「逆方向へ跳ねる」見え方を避ける。
@@ -3408,17 +3668,48 @@ fn run_decoder(
             #[cfg(not(test))]
             let injected_seek_failure = false;
             let mut seek_result = if injected_seek_failure {
+                packet_reader.clear();
                 Err(ffmpeg::Error::from(-22))
             } else {
-                backward(&mut input)
+                packet_reader.seek(&mut input, -1, target_pts, video_stream_idx, || {
+                    #[cfg(test)]
+                    clock.wait_at_demux_seek_gate_for_test();
+                    cancel.load(Ordering::Acquire)
+                        || clock.peek_seek_request_pending()
+                        || clock.current_seek_serial() != serial
+                })
             };
+            #[cfg(test)]
+            clock.record_demux_seek_for_test(super::clock::DemuxSeekObservation {
+                serial,
+                pending_video_packets: pending_video_packets.len(),
+                audio_packet_queue_len: audio_pkt_tx.len(),
+                outcome: seek_result.as_ref().ok().copied(),
+            });
+            // Supersession is not a seek failure. In particular, do not retry
+            // forward, apply the prepared audio setup, flush/adopt this serial,
+            // or send its SeekCompleted. Locals drop the obsolete setup here.
+            if seek_result == Ok(super::keyframe_seek::SeekOutcome::Aborted)
+                || cancel.load(Ordering::Acquire)
+                || clock.peek_seek_request_pending()
+                || clock.current_seek_serial() != serial
+            {
+                packet_reader.clear();
+                if cancel.load(Ordering::Acquire) {
+                    break 'outer;
+                }
+                continue 'outer;
+            }
             // backward が失敗したら forward を retry (= EOF 近傍など、target 以前に
             // keyframe が無い場合)。
             if seek_result.is_err() && !injected_seek_failure {
                 crate::logger::log(format!(
                     "backward seek failed at {target_secs:.3}s, retry as forward"
                 ));
-                seek_result = input.seek(target_pts, target_pts..);
+                packet_reader.clear();
+                seek_result = input
+                    .seek(target_pts, target_pts..)
+                    .map(|()| super::keyframe_seek::SeekOutcome::Unverified);
             }
             crate::logger::log(format!(
                 "seek: target={target_secs:.3}s audio_adoption_start={audio_adoption_start_secs:.3}s serial={serial} kind={kind:?} result={seek_result:?}"
@@ -3542,6 +3833,7 @@ fn run_decoder(
                 }),
                 &cancel,
                 force_audio_disconnect,
+                (&clock, &engine_state),
             );
             match flush_result {
                 SeekFlushResult::Accepted => {
@@ -3573,6 +3865,23 @@ fn run_decoder(
                     crate::logger::log("[demux] audio lane lost during Flush; continuing video");
                 }
                 SeekFlushResult::Terminated => break 'outer,
+            }
+            // Old pending packets were discarded above, and the new serial's
+            // Flush has been accepted. Queue ALL held video without blocking
+            // before held audio enters its potentially backpressured send.
+            if let Some(video_stream) = video_stream_idx {
+                queue_held_seek_video(
+                    &mut packet_reader,
+                    video_stream,
+                    serial,
+                    timeline,
+                    video_tb_num / video_tb_den,
+                    &mut pending_video_packets,
+                    &mut pending_video_packet_bytes,
+                );
+                pending_video_peak_packets =
+                    pending_video_peak_packets.max(pending_video_packets.len());
+                pending_video_peak_bytes = pending_video_peak_bytes.max(pending_video_packet_bytes);
             }
             // 成功時のみ anchor を target に進める。失敗時に target を anchor すると
             // demux 位置とクロックが食い違い、anchor < frame_pts な audio set_audio_pts
@@ -3610,6 +3919,15 @@ fn run_decoder(
             }
         }
 
+        // A request publishes its serial before its payload. After an aborted
+        // seek the Input position is unspecified: stay at the existing worker
+        // pacing boundary until that newer request can perform its own seek.
+        if demux_serial.0 != clock.current_seek_serial() {
+            packet_reader.clear();
+            sleep_video_pacing();
+            continue 'outer;
+        }
+
         // 1 パケット読み込み前に pending video backlog を drain。
         if !drain_pending_video_packets(
             &mut pending_video_packets,
@@ -3623,12 +3941,8 @@ fn run_decoder(
 
         #[cfg(test)]
         clock.wait_at_demux_packet_gate_for_test();
-        let packet_iter = input.packets();
-        // ※ packets() は &mut input を取るので毎ループ作り直す形になる。
-        //    ffmpeg-the-third 3.x では packets() のアイテムが Result<(Stream, Packet), Error>
-        //    に変わったので unwrap してから分解する。
         let mut got_packet = false;
-        for item in packet_iter {
+        while let Some(item) = packet_reader.next(&mut input) {
             let (stream, packet) = match item {
                 Ok(sp) => sp,
                 Err(e) => {
@@ -3640,7 +3954,7 @@ fn run_decoder(
             if cancel.load(Ordering::Acquire) {
                 break 'outer;
             }
-            if Some(stream.index()) == video_stream_idx {
+            if Some(stream) == video_stream_idx {
                 // Phase B: video packet は decode せず video decode thread に転送する。
                 // pre-decode preroll trim (= drop_before_secs check) と pacing logic は
                 // すべて video decode thread 側に移管。
@@ -3649,8 +3963,9 @@ fn run_decoder(
                 // queue が満杯なら demux 側を一時 stall させて逆圧をかけるのが正しい。
                 // seek Flush は別 control channel で優先配送するので、ここでは
                 // packet queue の満杯に巻き込まれない。
-                let packet_pts =
-                    packet_timestamp(&packet).map(|pts| (pts as f64) * video_tb_num / video_tb_den);
+                let packet_pts = packet_timestamp(&packet).map(|pts| {
+                    timeline.raw_to_media_secs((pts as f64) * video_tb_num / video_tb_den)
+                });
                 let packet_size = packet.size();
                 let seek_serial = demux_serial.packet_serial(&clock);
                 let queue_len_before = video_pkt_tx.len();
@@ -3683,6 +3998,7 @@ fn run_decoder(
                             &video_pkt_tx,
                             VideoPacketMsg::Packet { serial, packet },
                             &clock,
+                            &engine_state,
                             &cancel,
                             "video",
                             VIDEO_PACKET_QUEUE_CAP,
@@ -3744,6 +4060,7 @@ fn run_decoder(
                     &video_pkt_tx,
                     video_packet_msg(packet, &demux_serial, &clock),
                     &clock,
+                    &engine_state,
                     &cancel,
                     "video",
                     VIDEO_PACKET_QUEUE_CAP,
@@ -3767,7 +4084,7 @@ fn run_decoder(
                 }
                 break; // 1 パケット消費したらループ先頭でシークチェック
             } else if let Some(audio_idx) = audio_stream_idx_for_demux {
-                if stream.index() == audio_idx {
+                if stream == audio_idx {
                     // Phase A: 音声 packet は decode せず audio decode thread に転送する。
                     // packet 段階の pre-decode preroll trim と sample-level trim は両方
                     // audio decode thread 側に移管した (= AudioControlMsg::Flush で渡した
@@ -3782,7 +4099,8 @@ fn run_decoder(
                     // 抜ける条件なので、既に読めている video packet を audio back-pressure
                     // の後ろに取り残さない。
                     let packet_pts = audio_time_base_for_demux.and_then(|(tb_num, tb_den)| {
-                        packet_timestamp(&packet).map(|pts| (pts as f64) * tb_num / tb_den)
+                        packet_timestamp(&packet)
+                            .map(|pts| timeline.raw_to_media_secs((pts as f64) * tb_num / tb_den))
                     });
                     let seek_serial = demux_serial.packet_serial(&clock);
                     let queue_len_before = audio_pkt_tx.len();
@@ -3791,6 +4109,7 @@ fn run_decoder(
                         &audio_pkt_tx,
                         audio_packet_msg(packet, &demux_serial, &clock),
                         &clock,
+                        &engine_state,
                         &cancel,
                         &mut pending_video_packets,
                         &mut pending_video_packet_bytes,
@@ -3867,6 +4186,8 @@ fn run_decoder(
                     "audio",
                     "eof",
                     AUDIO_PACKET_QUEUE_CAP,
+                    &clock,
+                    &engine_state,
                 );
             }
             // Drain video codec and bwdif through their normal output path.
@@ -3881,6 +4202,8 @@ fn run_decoder(
                     "video",
                     "eof",
                     VIDEO_PACKET_QUEUE_CAP,
+                    &clock,
+                    &engine_state,
                 );
             }
             loop {
@@ -4015,6 +4338,7 @@ fn run_video_decode(
     video_tb_den_i32: i32,
     video_tb_num: f64,
     video_tb_den: f64,
+    timeline: MediaTimeline,
     video_fps_num: u32,
     video_fps_den: u32,
     video_sar_num: u32,
@@ -4323,8 +4647,9 @@ fn run_video_decode(
                         stale_drop_burst_count = 0;
                     }
                     if first_packet_logged_for_serial != Some(serial) {
-                        let packet_pts = packet_timestamp(&packet)
-                            .map(|pts| (pts as f64) * video_tb_num / video_tb_den);
+                        let packet_pts = packet_timestamp(&packet).map(|pts| {
+                            timeline.raw_to_media_secs((pts as f64) * video_tb_num / video_tb_den)
+                        });
                         crate::logger::log(format!(
                             "[video-decode] first packet for serial={serial}: pts={packet_pts:?} pkt_rx_len={} video_tx_len={}",
                             video_pkt_rx.len(),
@@ -4748,15 +5073,14 @@ fn run_video_decode(
             consecutive_send_packet_errors = 0;
             recoverable_invalid_data_packets = 0;
             let decode_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
-            let pts = match video_frame_timestamp(&frame) {
-                Some(pts) => pts,
+            let mut pts_secs = match video_frame_timestamp(&frame) {
+                Some(pts) => timeline.raw_to_media_secs((pts as f64) * video_tb_num / video_tb_den),
                 None if frame_step_decode.is_some() => {
                     frame = Video::empty();
                     continue;
                 }
-                None => 0,
+                None => 0.0,
             };
-            let mut pts_secs = (pts as f64) * video_tb_num / video_tb_den;
             if frame_step_abort_discard_serial == Some(current_seek_serial) {
                 frame = Video::empty();
                 continue;
@@ -5526,8 +5850,9 @@ fn run_video_decode(
                     match filter.filter_one(frame_for_scaler) {
                         Ok(Some(filtered)) => {
                             if let Some(filtered_pts) = video_frame_timestamp(&filtered) {
-                                pts_secs_for_output =
-                                    (filtered_pts as f64) * video_tb_num / video_tb_den;
+                                pts_secs_for_output = timeline.raw_to_media_secs(
+                                    (filtered_pts as f64) * video_tb_num / video_tb_den,
+                                );
                             }
                             filtered_owned = Some(filtered);
                         }
@@ -6398,8 +6723,9 @@ fn run_audio_decode(
                 if let Some(min) = drop_before_secs {
                     let pkt_pts = packet_timestamp(&packet).unwrap_or(i64::MIN);
                     if pkt_pts != i64::MIN {
-                        let pkt_pts_secs =
-                            (pkt_pts as f64) * setup.time_base_num / setup.time_base_den;
+                        let pkt_pts_secs = setup.timeline.raw_to_media_secs(
+                            (pkt_pts as f64) * setup.time_base_num / setup.time_base_den,
+                        );
                         let pkt_dur_secs = (packet.duration().max(0) as f64) * setup.time_base_num
                             / setup.time_base_den;
                         if pkt_pts_secs + pkt_dur_secs < min - 0.020 {
@@ -6590,11 +6916,14 @@ fn log_audio_resample_boundary(
     timeline: &AudioResampleTimeline,
     flushed_frames: usize,
 ) {
-    let input_end = timeline
-        .0
-        .as_ref()
-        .map(|position| position.expected_input_end);
-    let output_end = timeline.output_pts();
+    let input_end = timeline.0.as_ref().map(|position| {
+        setup
+            .timeline
+            .raw_to_media_secs(position.expected_input_end)
+    });
+    let output_end = timeline
+        .output_pts()
+        .map(|pts| setup.timeline.raw_to_media_secs(pts));
     let input_delay = audio_resampler_delay_frames(setup, setup.input_rate);
     let output_delay = audio_resampler_delay_frames(setup, setup.out_rate);
     crate::logger::log(format!(
@@ -6944,6 +7273,10 @@ fn emit_audio_samples(
         convert_ms,
         emit_t0,
     } = converted;
+    // The resampler keeps its raw source timeline; trim, clocks and diagnostics
+    // leave this lane exclusively in media seconds, including the EOF tail.
+    pts_secs = setup.timeline.raw_to_media_secs(pts_secs);
+    let raw_pts_secs = raw_pts_secs.map(|pts| setup.timeline.raw_to_media_secs(pts));
     const CHANNELS: usize = 2;
     // post-seek preroll の trim:
     // avformat_seek は keyframe に戻るので、target_secs 未満の
@@ -7018,7 +7351,15 @@ fn emit_audio_samples(
     // 競合しないよう順序を保つ。失敗時はロールバック。
     clock.add_audio_tx_queued_secs_for_epoch(queued_wall_secs, audio_tx_accounting_epoch);
     let send_t0 = std::time::Instant::now();
-    let mut last_send_wait_log = send_t0;
+    let mut wait_diagnostics = SendWaitDiagnostics::new(
+        clock,
+        engine_state,
+        cancel,
+        500,
+        "audio",
+        "frame",
+        audio_tx.capacity().unwrap_or(0),
+    );
     let mut pending_frame = Some(frame_out);
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -7064,17 +7405,17 @@ fn emit_audio_samples(
         let frame = pending_frame
             .take()
             .expect("pending audio frame should exist before send_timeout");
+        #[cfg(test)]
+        if audio_tx.is_full() {
+            clock.wait_at_full_audio_output_for_test();
+        }
         match audio_tx.send_timeout(frame, send_wait) {
             Ok(()) => break,
             Err(crossbeam_channel::SendTimeoutError::Timeout(frame)) => {
                 pending_frame = Some(frame);
                 let now = std::time::Instant::now();
                 let waited = now.duration_since(send_t0);
-                if waited >= std::time::Duration::from_millis(100)
-                    && now.duration_since(last_send_wait_log)
-                        >= std::time::Duration::from_millis(500)
-                {
-                    last_send_wait_log = now;
+                if wait_diagnostics.periodic(audio_tx.len()) {
                     crate::logger::log(format!(
                         "[audio-decode] audio_tx send blocked {:.1}ms: serial={current_seek_serial} pts={pts_secs:.3} audio_tx_len={} engine_state={} clock_playing={} clock_seeking={}",
                         waited.as_secs_f64() * 1000.0,
@@ -7115,6 +7456,7 @@ fn emit_audio_samples(
                 }
             }
             Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                wait_diagnostics.end_reason = "disconnected";
                 clock.add_audio_tx_queued_secs_for_epoch(
                     -queued_wall_secs,
                     audio_tx_accounting_epoch,
@@ -7123,6 +7465,7 @@ fn emit_audio_samples(
             }
         }
     }
+    drop(wait_diagnostics);
     let send_wait_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
     if crate::perf::is_enabled() {
         crate::perf::event(
@@ -7513,6 +7856,7 @@ impl FastDownmixToStereo {
 }
 
 struct AudioSetup {
+    timeline: MediaTimeline,
     stream_idx: usize,
     out_rate: u32,
     input_rate: u32,
@@ -7537,6 +7881,7 @@ fn build_audio_setup(
     input: &ffmpeg_the_third::format::context::Input,
     stream_index: usize,
     target_audio_sample_rate: u32,
+    timeline: MediaTimeline,
 ) -> Result<AudioSetup, String> {
     use ffmpeg::format::sample::{Sample, Type as SampleType};
     use ffmpeg::software::resampling::Context as ResampleContext;
@@ -7606,6 +7951,7 @@ fn build_audio_setup(
     ));
     let resampler = result.map_err(|e| format!("audio resampler init failed: {e}"))?;
     Ok(AudioSetup {
+        timeline,
         stream_idx: stream_index,
         out_rate,
         input_rate,
@@ -8718,6 +9064,8 @@ fn try_init_d3d11va_for_codec(
             return None;
         }
 
+        #[cfg(test)]
+        crate::test_gpu_group::assert_gpu_test_group();
         // HW デバイスコンテキスト作成。
         //    gpu_video_device があれば mIV の D3D11 デバイスを共有、なければ FFmpeg
         //    が新デバイスを作る (= 旧経路)。
@@ -9153,7 +9501,7 @@ fn try_gpu_blit_path(
 
 #[cfg(test)]
 mod audio_tail_seek_fixture_tests {
-    use super::{AudioResampleTimeline, DecodeHandles, VideoDynamicState, spawn};
+    use super::{AudioResampleTimeline, DecodeHandles, MediaTimeline, VideoDynamicState, spawn};
     use crate::video::clock::AvClock;
     use crate::video::engine::actor::state_code;
     use crate::video::{EngineEventSender, VideoUiWake};
@@ -9305,7 +9653,9 @@ mod audio_tail_seek_fixture_tests {
             let path =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
             let input = ffmpeg_the_third::format::input(&path).unwrap();
-            let mut setup = super::build_audio_setup(&input, 0, 44_100).unwrap();
+            let mut setup =
+                super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input))
+                    .unwrap();
             let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
             clock.set_playing(true);
             let state = AtomicU8::new(state_code::PLAYING);
@@ -9404,7 +9754,8 @@ mod audio_tail_seek_fixture_tests {
         ffmpeg_the_third::init().unwrap();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
         let input = ffmpeg_the_third::format::input(&path).unwrap();
-        let mut setup = super::build_audio_setup(&input, 0, 44_100).unwrap();
+        let mut setup =
+            super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input)).unwrap();
         let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
         clock.set_playing(true);
         let state = Arc::new(AtomicU8::new(state_code::PLAYING));
@@ -9506,7 +9857,9 @@ mod audio_tail_seek_fixture_tests {
             frame
         };
         let reference = {
-            let mut setup = super::build_audio_setup(&input, 0, 44_100).unwrap();
+            let mut setup =
+                super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input))
+                    .unwrap();
             let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
             clock.set_playing(true);
             let state = AtomicU8::new(state_code::PLAYING);
@@ -9543,7 +9896,9 @@ mod audio_tail_seek_fixture_tests {
                 .collect::<Vec<_>>()
         };
         for action in ["resume", "seek", "cancel"] {
-            let mut setup = super::build_audio_setup(&input, 0, 44_100).unwrap();
+            let mut setup =
+                super::build_audio_setup(&input, 0, 44_100, MediaTimeline::from_input(&input))
+                    .unwrap();
             let clock = Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0))));
             clock.set_playing(true);
             let state = Arc::new(AtomicU8::new(state_code::PLAYING));
@@ -9656,7 +10011,9 @@ mod audio_tail_seek_fixture_tests {
             let path =
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio-tail/tail4ms.wav");
             let input = ffmpeg_the_third::format::input(&path).unwrap();
-            let mut setup = super::build_audio_setup(&input, 0, rate).unwrap();
+            let mut setup =
+                super::build_audio_setup(&input, 0, rate, MediaTimeline::from_input(&input))
+                    .unwrap();
             let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
             clock.set_playing(true);
             let state = AtomicU8::new(state_code::PLAYING);
@@ -9827,7 +10184,7 @@ mod audio_tail_seek_fixture_tests {
 }
 
 #[cfg(test)]
-mod audio_track_fixture_tests {
+pub(in crate::video) mod audio_track_fixture_tests {
     use super::{
         AudioTrackInfo, DecodeHandles, VideoInfo, enumerate_audio_tracks,
         enumerate_audio_tracks_with_decoder, spawn, spawn_with_initial_audio_track,
@@ -9900,6 +10257,28 @@ mod audio_track_fixture_tests {
             Arc::new(super::VideoDynamicState::default()),
             Some(saved),
         )
+    }
+
+    #[test]
+    fn enumerate_audio_track_end_survives_a_genuinely_negative_start() {
+        let mut input = ffmpeg_the_third::format::input(&fixture_path("multi.mkv")).unwrap();
+        let audio_index = input.streams().best(MediaType::Audio).unwrap().index();
+        let time_base = input.stream(audio_index).unwrap().time_base();
+        assert_eq!((time_base.numerator(), time_base.denominator()), (1, 1000));
+        // SAFETY: this test exclusively owns Input, and no borrowed stream is
+        // retained. Model known stream metadata spanning media time -1..1.
+        unsafe {
+            let stream = *(*input.as_mut_ptr()).streams.add(audio_index);
+            (*stream).start_time = -1000;
+            (*stream).duration = 2000;
+        }
+        let tracks = enumerate_audio_tracks(&input);
+        let track = tracks
+            .iter()
+            .find(|track| track.stream_index == audio_index)
+            .unwrap();
+        assert_eq!(track.start_secs, None);
+        assert_eq!(track.end_secs, Some(1.0));
     }
 
     #[test]
@@ -10000,7 +10379,9 @@ mod audio_track_fixture_tests {
             has_audio: info.has_audio,
             has_video: info.has_video,
         });
-        let video = wait_video_frame(&handles.video_rx, 0, 0.0);
+        let video = info
+            .has_video
+            .then(|| wait_video_frame(&handles.video_rx, 0, 0.0));
         let audio = handles
             .audio_rx
             .recv_timeout(Duration::from_secs(10))
@@ -10010,15 +10391,18 @@ mod audio_track_fixture_tests {
             pts: audio.pts_secs.max(0.0),
             wall_now: std::time::Instant::now(),
         });
-        actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
-            epoch: 0,
-            pts: video.pts_secs,
-        });
+        if let Some(video) = video {
+            actor.handle_decoder_event(DecoderEvent::FirstFrameReady {
+                epoch: 0,
+                pts: video.pts_secs,
+            });
+        }
         assert_eq!(actor.published_state_code(), state_code::PLAYING);
     }
 
     struct SwitchSession {
         handles: DecodeHandles,
+        info: VideoInfo,
         selection: Arc<AudioTrackSelection>,
         clock: Arc<AvClock>,
         actor: EngineActor,
@@ -10032,18 +10416,29 @@ mod audio_track_fixture_tests {
         }
 
         fn new_for(name: &str, initial_stream: usize) -> Self {
+            Self::new_at(fixture_path(name), initial_stream)
+        }
+
+        fn new_at(path: PathBuf, initial_stream: usize) -> Self {
             let cancel = Arc::new(AtomicBool::new(false));
             let serial = Arc::new(AtomicU64::new(0));
             let clock = Arc::new(AvClock::new(1.0, Arc::clone(&serial)));
             let mut actor = EngineActor::new(OpenOptions::default(), serial, Arc::clone(&clock));
             actor.begin_loading();
             let (event_tx, event_rx) = bounded(64);
-            let handles = spawn_headless(
-                name,
+            let handles = spawn(
+                path,
                 Arc::clone(&clock),
                 Arc::clone(&cancel),
+                48_000,
+                false,
+                crate::settings::VideoDeinterlaceMode::Off,
+                #[cfg(windows)]
+                None,
                 actor.published_state_handle(),
-                event_tx,
+                EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default())),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(super::VideoDynamicState::default()),
             );
             let info = handles
                 .info_rx
@@ -10058,6 +10453,7 @@ mod audio_track_fixture_tests {
             start_actor_playing(&mut actor, &info, &handles);
             Self {
                 handles,
+                info,
                 selection,
                 clock,
                 actor,
@@ -10271,7 +10667,7 @@ mod audio_track_fixture_tests {
         }
     }
 
-    fn open_fixture_info_path(path: PathBuf) -> VideoInfo {
+    pub(in crate::video) fn open_fixture_info_path(path: PathBuf) -> VideoInfo {
         let input = ffmpeg_the_third::format::input(&path).expect("open committed fixture");
         let tracks = enumerate_audio_tracks(&input);
         let default_index = input.streams().best(MediaType::Audio).map(|s| s.index());
@@ -10307,6 +10703,31 @@ mod audio_track_fixture_tests {
         assert_eq!(info.audio_tracks, tracks);
         assert_eq!(info.default_audio_stream_index, default_index);
         info
+    }
+
+    #[test]
+    fn transcript_media_time_is_unchanged_across_real_audio_track_switches() {
+        use crate::video::audio_track_selection::AudioTrackSelectionDisplayState as Display;
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ai/transcript_audio/offset_tracks.mka");
+        let session = SwitchSession::new_at(path, 0);
+        assert_eq!(session.info.timeline_origin_secs, 0.0);
+        let delayed = session
+            .info
+            .audio_tracks
+            .iter()
+            .find(|track| track.stream_index == 1)
+            .unwrap();
+        assert_eq!(delayed.start_secs, Some(13.0));
+        let saved_start_secs = 13_000_u64 as f64 / 1000.0;
+        session.request(1, saved_start_secs);
+        session.wait_display_state(Display::Applied);
+        assert_eq!(session.selection.snapshot().applied.stream_index, 1);
+        assert_eq!(session.info.timeline_origin_secs, 0.0);
+        session.request(0, 10.0);
+        session.wait_display_state(Display::Applied);
+        assert_eq!(session.selection.snapshot().applied.stream_index, 0);
+        assert_eq!(saved_start_secs, 13.0);
     }
 
     #[test]
@@ -11397,6 +11818,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(2.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Accepted
         );
@@ -11457,6 +11884,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(2.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Accepted
         );
@@ -11498,6 +11931,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(req.serial, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::AudioLost
         );
@@ -11522,6 +11961,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(1, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::AudioLost
         );
@@ -11543,6 +11988,12 @@ mod demux_serial_tests {
                 Some((&audio_ctl_tx, audio_flush(1, Some(1.0)))),
                 &cancel,
                 false,
+                (
+                    &clock,
+                    &std::sync::atomic::AtomicU8::new(
+                        crate::video::engine::actor::state_code::PAUSED
+                    )
+                ),
             ),
             SeekFlushResult::Terminated
         );

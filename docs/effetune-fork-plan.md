@@ -257,6 +257,10 @@ v4.6〜v4.7.1 が v0.13、v4.8 が v0.14 で、Windows の WebView の origin �
 
 ### 5.2b host とその子の終了所有 (§1.711、2026-11-05 設計のみ・実装停止)
 
+§1.781 の診断ログは実装済み (2026-11-20): 既存の host 強制終了直前に理由・host PID・環境・Shutdown 経過 ms・WebView2 の子と孫の PID/親 PID を1行に残す。
+Application ログ (id 1000) の障害プロセス ID と `webview2=[子PID<-親PID,...]` を照合するためであり、終了順序・待機・所有は変更しない。
+行の形式・取得失敗時の表記と未実行の検証は [バックログ](next-release-backlog.md) §1.781 を参照。
+
 **結論**: 下記は実装前に書いた候補設計。独立レビューで通常利用の所有衝突が見つかったため、
 利用者が許可した「既存の終了順序と衝突する場合は設計のみ」の扱いで実装を停止した。
 host の起動・終了コードや `job_process` は変更しない。以下の「する」は候補案であり現行動作ではない。
@@ -583,8 +587,12 @@ host の起動・終了コードや `job_process` は変更しない。以下の
     デスクトップ版だけの設定)。ページ単位は `selection.json` の `include:false`、節単位は既存の `remove_section` の規則で書く。
     規則は一回だけ一致することを要求するので、上流が変わればビルドが止まって知らせる (今の仕組み)。
   - `SOURCE.md` の「submodule of EffeTune Mixwright <ver>」の照合 (`:608-611`) を派生版の版に合わせる。
-- URL: 今の `manual/effetune/<ver>/` を `manual/sound/<ver>/` (名前に合わせる) へ移し、古い URL は `.htaccess` で 301 する
-  (生成器の既存の redirect の仕組み `:716-753` を使う。134 ページが検索に載っているため)。
+- URL (2026-11-08、§1.737): 版番号なしの `manual/sound/` 直下に固定し、index.html を目次そのものにする。
+  目次も含め、公開ページには版を表示しない (§1.905)。旧 `manual/effetune/<ver>/`・`manual/sound/<ver>/` と旧 EffeTune 入口は
+  `.htaccess` で1回の301により同名の固定 URL へ送る。現行生成物一覧に無いパスは目次へ送り、
+  固定 URL の消えたページも目次へ送る。ファイル存在検査は使わないため、サーバに残った旧ファイルにも効く。
+  版だけの更新では目次を含む生成物・URL・生成ブロックは変わらない。移行時の残存版ディレクトリは
+  明示的に削除し、通常の版更新では固定パスの内容を上書きする。
 - テスト `scripts/test_gen_effetune_docs.py` を合わせて直す。
 
 ### 10.2 mIV のマニュアル・製品ページ・その他
@@ -626,7 +634,8 @@ F2a の候補ビルド・確認・承認の手順は [mIV Sound のビルド](mi
 F2a は §7.3〜7.4、bridge 環境と表記までで、§5 の移行本体は F2b。
 固定値は `config/miv-sound.rs` に集約する。`-SkipCTest` の候補は未承認のまま保持し、
 `-TestCandidate -Candidate <ID>` で同じ出力の ctest 成功記録を作ってから承認する。
-F3 で公開説明書を mIV Sound 向けに更新した。URL は `v` 付きの `VERSION`、元の上流資料の版は `DOCS_VERSION` として分ける。
+F3 で公開説明書を mIV Sound 向けに更新した。§1.737 で URL は `manual/sound/` に固定した。
+`v` 付きの `VERSION` は `SOURCE.md` との照合に使い、目次を含む公開ページには表示しない (§1.905)。元の上流資料の版は `DOCS_VERSION` として分ける。
 生成器・公開文書・F4 の照合待ちは末尾の「F3 の実装記録」を参照。
 F2a はコミット済み（`e5731ca69`、`28f706c8a`）。実際の候補ビルドと ctest 111/111 は外部で確認済みだが、
 その旧候補には新しい構成・登録テストの記録が無いため承認には使わない。承認・release launcher は未完了。
@@ -1178,3 +1187,156 @@ portable zip実物の生成・内容確認、署名あり配布とVirusTotal (�
 - `python scripts/check_site_cards.py`: **52枚、超過0**。`git diff --check`: **成功**。
   cargo のビルド・テスト、製品起動、コミット・公開は行っていない。`target/` と実際の
   `config/miv-sound.rs` には触れず、候補のビルド・承認は設計担当へ引き継ぐ。
+
+## 20. 0.17.0-miv.1 への更新 (2026-11-11)
+
+対象は `feat-755-miv-sound`。説明書・生成器・生成回帰だけを更新した。
+設計担当が更新済みの `config/miv-sound.rs` はそのまま利用し、編集していない。
+
+- 新しい snapshot は `5ffca1b31e8a74ada7140aefd0c9c9fe4b7740da`。
+  Mixwright v0.17.0 release `60c7629f8bc6e848995bca4d9dd754f8600c069a` の
+  `external/effetune` に対応し、`SOURCE.md` に派生版 `0.17.0-miv.1` と説明書 `v0.17.0` を記録した。
+  日本語原文30ファイルは参照先の上流作業ツリーとバイト一致し、LICENSE・4画像は旧 snapshot と一致した。
+  上流原文と旧 snapshot は変更していない。
+- `mastering-presets.md` は、同梱の System Presets > Mastering を使う再生音の調整として採用。
+  10種類のチェーンと音量調整・制限事項は残し、オフライン出力の設定とファイル処理の手順・書き出し案内は外した。
+  README の新しいリンクも、選び方と入力レベルの説明に訂正した。
+- 一致しなくなった4規則のうち、SoundFont の取込、Visualizer の追加一覧、共通プリセット数を新原文へ移した。
+  容量上限を変えた後の再取込指示は上流から消えたため、その旧補正を削除し、新しいサンプルキャッシュの説明を採用した。
+  SoundFont の登録・原本参照・バックアップ範囲は維持し、SF2/SF3 にも表記を広げた。
+- SoundFont Note Player の改名後も `others-sfz-note-player.html` を維持する。
+  空の旧アンカーを安全に変換してから h2 へ移し、ID の重複を除いた。
+  mIV の `plugin_loader.cpp` は MIDI 音符イベントを渡さないため、SoundFont Player の節を見出し選別で除外し、
+  一覧と案内文、検索用 title / description も完全一致の規則で外した。選別で外れるカテゴリ導入は一覧前へ戻した。
+  `replace_metadata` を追加し、本文と同様に欠落・不一致・重複の訂正を拒否する。
+- Visualizer の追加一覧から Video / Playback Control / Seek Bar / Track Information を除き、
+  再生操作・外観設定のまとまりは、完全一致で節境界を作って `remove_section` で除外した。
+  AirPlay の時計・ネットワーク曲情報、MIDI/WRD/MusicXML歌詞、MIDI色と拍の説明も除外・訂正した。
+  MIDI の表示節は「ホストから音符・イベントを受け取らない」と明記した注記へ置き換えた。
+  Groove Lounge / Listening Room / MIDI Monitor は選べるレイアウトとして残し、再生操作やMIDI再生の説明を訂正した。
+  Lyrics / Counter、Drums / Key / Chord と音声解析の新機能は残した。
+  DAW の別クラス Mixwright Instrument を案内する原文は今回の snapshot にはなく、生成回帰で混入を検査する。
+- `manual/sound/` に134 HTML＋4画像を再生成。既存の固定 URL・旧版301を維持し、新ガイドだけを追加した。
+  sitemap は217 URLへ再生成した。指定の公開5ファイルと `native-dependencies.md` に更新対象の `0.15.0` 表記はなかった。
+- 検証: `test_gen_effetune_docs.py` **40件成功**、生成器 `--check` **138ファイル＋301一致**、
+  sitemap `--check` **217 URL一致**、`check_site_cards.py` **53枚・超過0**、
+  `check_ui_glyphs.py` **問題0**、`git diff --check` **成功**。
+  新しい除外・採用、旧 URL、メタ情報の一意一致、旧 snapshot の版付け替え拒否を回帰検査に含めた。
+  cargo のビルド・テスト、製品の起動、コミットは行っていない。`target/`・`vendor/` には触れていない。
+  本体の候補ビルド・承認と、コミット後の sitemap の日付確定は設計担当へ引き継ぐ。
+
+### 20.1 独立レビューの P3 訂正 (2026-11-12)
+
+- `analyzer.json` の `scope_heading_id` と完全一致の HTML 訂正で、Note Spectrogram の新しい
+  「制限事項」を `note-spectrogram-limitations`、Rhythm Analyzer の既存節を従来の `制限事項` にした。
+  同名見出し追加による自動採番のずれを補正し、旧フラグメントがテンポ・拍の制限事項を指すことを回帰検査に追加した。
+- `7e38bde18` の旧生成 HTML 全133ページを `git show` で比較し、既存644 IDに欠落がないことを確認した。
+  ほかに変更された既存 ID はなかった。`sfz-note-player` は同じ音源機能の公開 ID として維持し、表示名だけが改名されている。
+  新規の `mastering-presets.html` は旧版に対応ページがない。
+- MIDI Monitor の「ホストから受け取った内容」を「mImageViewer で再生中の曲の情報と再生位置、21:9では歌詞」へ訂正した。
+  `now_playing_notify.cpp` の曲名・アルバム・アーティスト・歌詞と再生位置の通知を照合した。
+  新しい補正文も確認し、MIDI節の注記をデータ受け渡しの説明から、演奏情報を表示しないという利用者向けの説明へ揃えた。
+- 生成 HTML 3ページを再生成。`test_gen_effetune_docs.py` **41件成功**、生成器 `--check` **138ファイル＋301一致**、
+  `check_site_cards.py` **53枚・超過0**、`git diff --check` **成功**。
+  sitemap・上流 snapshot・`target/`・`vendor/` は変更せず、コミットは行っていない。
+
+### 20.2 派生版の取り込みと候補 (2026-11-12、設計担当)
+
+- 派生版 `G:\home\miv-sound` のブランチ `miv-0.17`: 上流 v0.17.0 (`60c7629`) の merge `992f200`、
+  独立レビュー (GPT-6.1 Sol / xhigh) の P2 修正 `459a5dc`。再レビューは ACCEPT。
+  衝突は 11 ファイル 20 箇所。派生版の名称・クラス ID・保存先・歌詞と再生時計・Last view・mIV Original は維持した。
+- 上流 v0.17.0 で増えた **Instrument クラス (`kInstrumentId`) は登録しない**。mIV はエフェクトだけを使い、
+  派生版は上流のクラス ID・製品名を出さない (§3)。内部の音源処理はコンパイルしたまま残す。
+- mIV の host は MIDI を渡さない (イベントバスを有効にせず、空のイベント一覧を渡す)。そのため
+  Visualizer の MIDI 表示は、実際に MIDI が届いた後にだけ使う (上流は SoundFont Player がパイプラインにあるだけで
+  MIDI 表示に切り替え、mIV Original の Notes が空になっていた。レビュー P2)。MIDI で鳴らす SoundFont Player は
+  追加一覧と検索から外し、保存済みのパイプラインからは読み込める。SoundFont Note Player (旧 SFZ Note Player) は使える。
+- 上流の Space キーの転送 (`vst_forwardHostSpace`) は残す。mIV の host の子窓は既定の処理に渡すだけで、
+  再生は切り替わらない (0.15.0-miv.7 でもプラグインの窓の Space は何もしなかった)。mIV の再生へつなぐのは別の機能追加。
+- 候補 `93c07e961a200f901ad4f8df6335c20bf99b1c3a1da4f5a8f403a5fccc4c55ca`: ctest 138/138 成功。
+  1 回目の ctest では `effetune_plugin_processing_lifecycle_tests` が高負荷で 300 秒のタイムアウトになった。
+  原因は、高負荷のときテスト終了時に WebView2 のブラウザプロセス (6 本) が残り、テストがその終了を待ち続けること。
+  0.15.0-miv.7 の同じテストでも同じ負荷 (6 本同時) で 6 本中 4 本が止まる既存の問題で、今回の退行ではない。
+  製品で窓を閉じた後にブラウザプロセスが残るかは未調査 (別項目の候補)。
+
+### 20.3 旧名の段の見出しの修正 (2026-11-13、設計担当)
+
+- サブ PC 担当の実機確認 (依頼 37、候補 `93c07e96…55ca`) で、0.15.0-miv.7 で追加した「SFZ Note Player」の段は
+  新しい部品として動いたが、見出しが旧名のまま残り、保存し直しても直らなかった。旧名だとその段の「?」
+  (説明書を開く) も効かない (0.15 では開いた)。上流の復元処理 (`applySerializedState`) が保存名をそのまま
+  `plugin.name` に入れる、上流の素の挙動 (コード調査)。
+- 修正は派生版 `e96bd95`。`tools/build-ui-assets.mjs` で、部品を作るときの旧名→新名の読み替え
+  (`resolvePluginName`) を復元の 2 か所 (短い形式・長い形式) にも通す。上流のファイルは変えない。
+  ほかの復元経路 (起動時・元に戻す・プリセット・貼り付け・A/B の複製・mIV Sound の状態からの復元) は
+  すべてこの処理を通る。
+- 状態ファイルは、ホストが状態を読み込んだ直後の組み直しで、使用中のパイプラインの段が新しい名前で
+  保存される。使っていない A/B の片側は同期されるまで旧名のまま残ることがあるが、読み込めば見出しは新しい名前になる。
+- **前の版へ戻したときの扱い (判断)**: 修正後の 0.17 で保存すると、引き継いだ段も新しい名前で保存され、
+  0.15.0-miv.7 へ戻すとその段は作れない (起動時に「一部のエフェクトを使えない」として外れる)。
+  独立レビュー (GPT-6.1 Sol / xhigh) の P2。修正前の 0.17 は旧名を書き戻していたので、偶然 0.15 でも読めていた。
+  ただし 0.17 で新しく追加した SoundFont Note Player の段は、修正の有無にかかわらず 0.15 では読めない。
+  派生版の保存互換の文書 (`json-storage-compatibility.md` の「再保存と旧版への持ち戻しで変わる点」6) も、
+  新しいエフェクトを旧版が実行できることまでは保証していない。表示名と保存名を分けて旧版向けの名前を
+  書き続けると、同じ部品に 2 つの名前を持つ状態が増えるので採らない。すべての段を同じ規則
+  (0.17 で保存した SoundFont Note Player の段は 0.15 では読めない) にそろえる。
+  **利用者決定 (2026-11-14、統括経由)**: 推奨どおり。すべての段を新しい名前で保存し、0.15 へ戻したときの互換は保証しない。
+- **ユーザープリセットの段名 (仕様)**: ユーザープリセット (`effetune_presets.json`) に旧名で保存された段は、
+  プリセットを読み込むだけではファイル上の名前が旧名のまま残る。読み込んだ段の見出しは新しい名前になり、
+  動作も変わらないので、ファイルの書き換えはしない (サブ PC 担当の実機確認、依頼 37b)。
+- サブ PC 担当の実機確認 (依頼 37b、候補 `a4bb8a04…9a91d`) で、旧名の段は開いた直後・プリセット読み込み後・再起動後の
+  いずれも「SoundFont Note Player」と表示され、「?」も開き、状態ファイルも新しい名前になった。
+  利用者の採用判断 (2026-11-14、統括経由) を受けて、この候補を 0.17.0-miv.1 として承認した。
+
+## 21. 0.19.0-miv.1 への更新 (2026-11-26)
+
+対象は `deps-903`（backlog §1.903）。この作業は説明書・公開文書・生成器と生成回帰の更新。
+設計担当による `config/miv-sound.rs` の VERSION / UPSTREAM_TAG の変更を保持し、DOCS_VERSION を `v0.19.0` にした。
+
+- 上流範囲は EffeTune Mixwright `v0.17.0` → `v0.19.0`（release `855ca5a9c931cfc67055c0f4aed77f157a0f7b38`）。
+  派生版 `G:\home\miv-sound` の `miv-0.19` は merge `42c7d49`、後続修正 `346c8b0`。
+  `external/effetune` は `0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d`（EffeTune 2.19.0）。
+  同commitの日本語原文・LICENSE・4画像を新 snapshot `third_party/effetune-docs/0ffa5c70/` に保存し、旧 snapshot は保持する。
+  SOURCE.md に Mixwright release・submodule commit・mIV Sound `0.19.0-miv.1`・Docs version `v0.19.0` を記録した。
+- **利用者決定 (2026-11-26、統括経由)**:
+  1. 歌詞は派生版の方式を維持し、利用者から見える変更は行わない。
+  2. **Headphone EQ は AutoEQ ダウンロードを含めて同梱する**。検索欄の初回フォーカスで
+     `https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/INDEX.md`、機種選択またはAutoEQリンク読込で測定CSVを取得する。
+     本文なしのGETで、検索語は端末内で照合する。音声・設定・端末内のファイル名や内容は送らない。
+     IPアドレスと通常のブラウザー要求情報（User-Agent、プラグインのlocal pageのOrigin / Referer）は通信先に伝わる。
+     他のリポジトリ／サイトのリンクは拒否し、ローカル測定ファイルの読込も維持する。
+  3. **Distortion Correction は追加候補から隠す**。必要な測定ページとマイクをmIV Soundは同梱しない。
+     保存済みのものは読み込めるが「Measurement not available」と表示する。**Live Audio Send / Receive は引き続き除去する**。
+     SoundFont Player の従来の扱いは維持する。
+  4. **0.19 → 0.17 のダウングレード互換は保証しない**。15Band PEQにMaster gain (`mg`) が追加された。
+     Master gainを変更したインスタンスに0.17の単体エフェクトプリセットを適用すると、現在のMaster gainが残る。
+     この上流挙動・制限を採用し、旧プリセットの適用時にMaster gainをリセットする独自処理は加えない。
+- 歌詞のmerge衝突では、上流の `EffeTune.NowPlayingLyrics` と ProcessContext による時計を派生版から除いた。
+  mIVのbridgeのProcessContextはメディアの再生位置ではないため、従来の派生版の歌詞・時計を維持する。
+  mIV host と `vst3-host` は変更しない。
+- WebView CSP の外部接続許可の追加先はAutoEQだけ。文字列は
+  `connect-src 'self' blob: https://raw.githubusercontent.com/jaakkopasanen/AutoEq/;`。
+  `headphone_eq.js` の一覧fetch・CSV fetch・検索処理と `tools/build-ui-assets.mjs` のCSP・URL制限・placeholderを再確認した。
+- 生成説明書はHeadphone EQを追加し、15Band PEQのMasterとPreamp読込を反映する。
+  Distortion Correction・Live Audio Receive / Send、独立版のブラウザ曲情報・測定画面からのコピー操作は除外・訂正する。
+  SoundFont Note Playerの旧公開URL、歌詞・Counter、既存フラグメントを維持する。
+  privacyの日英に通信の契機・取得先・送信内容と、測定カーブの保存を追記する。
+  製品ページの「安心して使えます」は今回も成立するため、カードは変更しない。
+- 派生版の後続修正 (設計担当の実ビルドで判明): `801ca2a` (WebView smoke の `--distortion-measurement` の引数を派生版の解析へ戻す)。
+- 候補: `b903e76a6b68f785aa3a96cb2b6b88eda34323305a918565bf65607d9f5e7334` (派生版 `801ca2a`、`scripts/build-miv-sound.ps1`、設計担当)。
+- ctest: 139 件すべて成功 (同じ候補、設計担当が run-heavy 経由で実行)。
+- 独立レビュー (gpt-6.1-sol / xhigh): 1 回目 REJECT (P1 lifecycle テストの残った assertion、P2 15Band PEQ の旧プリセット (上の 4 で受け入れ)、
+  P3 CSP の置換が replace-once でない)。修正後の 2 回目は派生版の修正と本書・説明書・privacy を対象にし、説明書の目次の版番号の指摘
+  (公開文書の規則と §1.737 の既存設計の食い違い、v5.7.0 から出荷済み) を別件に分けて ACCEPT。
+- サブ PC の実機確認 (サブ PC 担当の観測、`C:\home\mimageviewer-subpc\deps903\results\notes.md`): A〜G は期待どおり。
+  音を耳で聞く確認と一部の表示は未確認。観測のうち次の 2 つは設計担当がコードで仕様と判定した。
+  Headphone EQ の目標名「<測定名> target」は、AutoEQ の CSV の target 列 (同じ測定元・測定機材の目標) を読む上流の作り。
+  p37 を開いてレイテンシが 2 倍になったのは、U.Preset 一覧のダブルクリックがプリセットを置き換えず、Section 付きで
+  末尾に追加するため (上流の `preset-manager.js`、0.17 から無変更)。SoundFont Note Player が 2 段になり、3967→7934 サンプルになった。
+- 承認: 利用者の採用判断 (2026-11-26、統括経由。耳で聞く確認は未実施と明記して確認) を受け、候補 `b903e76a…7334` を
+  `-Approve` した (0.19.0-miv.1、`third_party/miv-sound/0.19.0-miv.1/`、バックアップ `C:\home\mimageviewer_vendor_backup\miv-sound-0.19.0-miv.1\`)。
+  派生版 `miv-0.19` は未 push (公開作業のときに push する)。
+  2 回目の独立レビューまでの作業ではRust/C++のビルド・テスト、製品起動、コミットは行っていない。
+- 文書の検証: `test_gen_effetune_docs.py` **44件成功**、生成器 `--check` **139ファイル＋301一致**、
+  sitemap `--check` **220 URL一致**、`check_site_cards.py` **53枚・超過0**、`git diff --check` **成功**。
+  既存134 HTMLの650 IDに欠落なし。新snapshotの日本語原文30ファイル・LICENSE・4画像は参照元とバイト一致。
+  変更したテキストはUTF-8 BOMなし・改行混在なし。コミット後のsitemapの日付確定は設計担当へ引き継ぐ。

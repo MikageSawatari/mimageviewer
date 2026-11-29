@@ -1,11 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::cover_auto_material::AutoMaterial;
+use crate::cover_identity::CoverIdentity;
+
+// RW migration invalidates capability snapshots held by separate RO connections.
+static THUMBNAIL_SCHEMA_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 const CATALOG_VERSION: &str = "2";
 const PDF_LAYOUT_DIMS_META_KEY: &str = "pdf_layout_dims_version";
@@ -54,11 +60,22 @@ pub fn db_path_for(cache_dir: &Path, folder_path: &Path) -> PathBuf {
 // キャッシュエントリ
 // -----------------------------------------------------------------------
 
+/// Reconstruct absolute page keys from the reader's source, never meta.folder_path.
+fn cover_drive_for(folder: &Path) -> Option<char> {
+    let value = folder.to_string_lossy();
+    let bytes = value.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        .then(|| char::from(bytes[0].to_ascii_lowercase()))
+}
+
 #[derive(Clone)]
 pub struct CacheEntry {
     pub mtime: i64,
     pub file_size: i64,
     pub jpeg_data: Vec<u8>,
+    /// The page represented by these pixels, independently of display rotation.
+    pub cover: CoverIdentity,
+    pub auto_material: AutoMaterial,
     /// 元画像 / PDF thumbnail raster のピクセル寸法 (幅, 高さ)。
     /// 旧バージョンで保存されたエントリには NULL が入るため Option で表現する。
     pub source_dims: Option<(u32, u32)>,
@@ -67,6 +84,16 @@ pub struct CacheEntry {
     pub layout_dims: Option<(u32, u32)>,
     pub folder_provenance: Option<FolderThumbProvenance>,
     pub selection_proof: Option<FolderSelectionProof>,
+}
+
+/// Worker-only inventory: representative invalidation must not fetch raster blobs.
+#[derive(Clone)]
+pub(crate) struct ThumbnailHeader {
+    pub(crate) filename: String,
+    pub(crate) cover: CoverIdentity,
+    pub(crate) auto_material: AutoMaterial,
+    pub(crate) folder_provenance: Option<FolderThumbProvenance>,
+    pub(crate) selection_proof: Option<FolderSelectionProof>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +235,36 @@ pub enum VideoMeta {
     Unreadable,
 }
 
+/// A duration-only catalog row, retaining the exact source identity for listing snapshots.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VideoDurationFact {
+    pub(crate) filename: String,
+    pub(crate) mtime: i64,
+    pub(crate) file_size: i64,
+    pub(crate) readable: bool,
+    pub(crate) duration_secs: Option<f64>,
+}
+
+/// Stored page counts retain every component of their cache identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ContainerPageCountFact {
+    pub(crate) filename: String,
+    pub(crate) kind: i64,
+    pub(crate) mtime: i64,
+    pub(crate) file_size: i64,
+    pub(crate) fingerprint: i64,
+    pub(crate) page_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PdfPageCountFact {
+    pub(crate) filename: String,
+    pub(crate) mtime: i64,
+    pub(crate) file_size: i64,
+    pub(crate) page_count: u32,
+    pub(crate) password_required: bool,
+}
+
 /// 保存済みサムネのバイト列からヘッダのみで `(w, h)` を取り出す。
 /// フォーマットは auto-detect (`with_guessed_format`)。これは旧バージョンが JPEG で
 /// 保存していたエントリ ([`decode_thumb_to_color_image`] が "WebP or old JPEG" の
@@ -262,6 +319,11 @@ struct CatalogAccessInner {
     audio_art_notice: AudioArtCacheNotice,
 }
 
+/// Ordinary listing and parent-thumbnail requests use the same persisted stamp.
+pub(crate) fn file_stamp(meta: &std::fs::Metadata) -> (i64, i64) {
+    (crate::ui_helpers::mtime_secs(meta), meta.len() as i64)
+}
+
 /// Captured before handing a general catalog job to a worker. A job may
 /// display source pixels after maintenance, but must never adopt a newer epoch
 /// in order to recreate or populate catalogs deleted since its acceptance.
@@ -295,9 +357,34 @@ impl CatalogWork {
         CatalogDb::open_existing_read_only_admitted(&self.cache_dir, folder, self.admission)
     }
 
-    /// Collection's new namespace has no legacy thumbnail schema. Publish only
-    /// readers with all current columns, never a reader of a newly created file
-    /// whose writer has not installed `thumbnails` yet.
+    /// Existing-file update only. Retain this job's admission; maintenance must
+    /// never let a delayed deletion recreate an old catalog or its directories.
+    pub(crate) fn open_existing_for_update(
+        &self,
+        folder: &Path,
+    ) -> rusqlite::Result<Option<CatalogDb>> {
+        let access = self.access();
+        let _lease = access.lease(self.admission)?;
+        let path = db_path_for(&self.cache_dir, folder);
+        if !catalog_file_exists(&path)? {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let generation = THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire);
+        let columns = ThumbnailColumns::detect(&conn)?;
+        Ok(Some(CatalogDb::from_connection(
+            conn,
+            access.clone(),
+            self.admission,
+            generation,
+            columns,
+            cover_drive_for(folder),
+        )))
+    }
+
+    /// Lazy Collection and ordinary-parent lookups require the current columns.
+    /// Publish one complete schema snapshot, never a reader of a newly created
+    /// file whose writer has not installed `thumbnails` yet. Do not migrate on lookup.
     pub(crate) fn open_existing_collection_parent(
         &self,
         identity: &Path,
@@ -309,6 +396,7 @@ impl CatalogWork {
             return Ok(None);
         }
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let schema_generation = THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire);
         // One statement/snapshot decides the immutable reader capabilities.
         // An incomplete valid SQLite file is a miss, not a cached legacy reader.
         let columns = {
@@ -337,8 +425,9 @@ impl CatalogWork {
             conn,
             access.clone(),
             self.admission,
-            true,
-            true,
+            schema_generation,
+            ThumbnailColumns::from_names(&columns),
+            cover_drive_for(identity),
         )))
     }
 
@@ -730,35 +819,47 @@ pub fn lookup_audio_art(
     };
     let conn = db.phase()?;
     let has_absence: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_art_absence')", [], |row| row.get(0))?;
-    let sql = if has_absence {
-        "SELECT thumb_data, source_width, source_height FROM thumbnails WHERE filename=?1 AND mtime=?2 AND file_size=?3 UNION ALL SELECT NULL, NULL, NULL FROM audio_art_absence WHERE filename=?1 AND mtime=?2 AND file_size=?3 LIMIT 1"
+    let cover_column = if db.thumbnail_columns(&conn)?.cover {
+        "cover_key"
     } else {
-        "SELECT thumb_data, source_width, source_height FROM thumbnails WHERE filename=?1 AND mtime=?2 AND file_size=?3 LIMIT 1"
+        "NULL"
+    };
+    let sql = if has_absence {
+        format!(
+            "SELECT thumb_data, source_width, source_height, {cover_column} FROM thumbnails WHERE filename=?1 AND mtime=?2 AND file_size=?3 UNION ALL SELECT NULL, NULL, NULL, NULL FROM audio_art_absence WHERE filename=?1 AND mtime=?2 AND file_size=?3 LIMIT 1"
+        )
+    } else {
+        format!(
+            "SELECT thumb_data, source_width, source_height, {cover_column} FROM thumbnails WHERE filename=?1 AND mtime=?2 AND file_size=?3 LIMIT 1"
+        )
     };
     let row = conn
         .query_row(
-            sql,
+            &sql,
             params![key, stamp.mtime_secs, stamp.file_size],
             |row| {
                 Ok((
                     row.get::<_, Option<Vec<u8>>>(0)?,
                     row.get::<_, Option<u32>>(1)?,
                     row.get::<_, Option<u32>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
         .optional()?;
     Ok(match row {
-        Some((Some(jpeg_data), width, height)) => AudioArtCached::Pixels(CacheEntry {
+        Some((Some(jpeg_data), width, height, cover)) => AudioArtCached::Pixels(CacheEntry {
             mtime: stamp.mtime_secs,
             file_size: stamp.file_size,
             jpeg_data,
+            cover: CoverIdentity::from_sql(cover.as_deref(), db.cover_drive),
+            auto_material: AutoMaterial::NotAutomatic,
             source_dims: valid_dims(width, height),
             layout_dims: None,
             folder_provenance: None,
             selection_proof: None,
         }),
-        Some((None, _, _)) => AudioArtCached::NoArt,
+        Some((None, _, _, _)) => AudioArtCached::NoArt,
         None => AudioArtCached::Miss,
     })
 }
@@ -799,7 +900,7 @@ pub fn save_audio_art_pixels_with_cancel_check(
     ensure_audio_art_schema(&conn)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM audio_art_absence WHERE filename=?1", [key])?;
-    tx.execute("INSERT OR REPLACE INTO thumbnails (filename,mtime,file_size,width,height,thumb_data,source_width,source_height) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)", params![key,entry.mtime,entry.file_size,width,height,entry.jpeg_data,entry.source_dims.map(|d| d.0),entry.source_dims.map(|d| d.1)])?;
+    tx.execute("INSERT OR REPLACE INTO thumbnails (filename,mtime,file_size,width,height,thumb_data,source_width,source_height,cover_key,auto_crops) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![key,entry.mtime,entry.file_size,width,height,entry.jpeg_data,entry.source_dims.map(|d| d.0),entry.source_dims.map(|d| d.1),CoverIdentity::Unrotatable.to_sql(db.cover_drive),entry.auto_material.encode()])?;
     if should_cancel() {
         return Ok(false);
     }
@@ -904,9 +1005,65 @@ pub struct CatalogDb {
     admission: CatalogAdmission,
     /// Immutable identity for worker-only CacheOnly continuation, not connection state.
     database_path: Option<PathBuf>,
-    has_layout_dims_columns: bool,
-    has_folder_proof_columns: bool,
+    thumbnail_columns: Mutex<(u64, ThumbnailColumns)>,
+    /// Opened source folder's drive, independent of the shared database path.
+    cover_drive: Option<char>,
     read_only: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ThumbnailColumns {
+    layout: bool,
+    proof: bool,
+    cover: bool,
+    auto_material: bool,
+}
+
+impl ThumbnailColumns {
+    const CURRENT: Self = Self {
+        layout: true,
+        proof: true,
+        cover: true,
+        auto_material: true,
+    };
+
+    fn from_names(columns: &HashSet<String>) -> Self {
+        Self {
+            layout: columns.contains("layout_width") && columns.contains("layout_height"),
+            proof: columns.contains("folder_provenance") && columns.contains("selection_proof"),
+            cover: columns.contains("cover_key"),
+            auto_material: columns.contains("auto_crops"),
+        }
+    }
+
+    fn detect(conn: &Connection) -> rusqlite::Result<Self> {
+        let mut statement = conn.prepare("SELECT name FROM pragma_table_info('thumbnails')")?;
+        let names = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        Ok(Self::from_names(&names))
+    }
+
+    fn is_current(self) -> bool {
+        self.layout && self.proof && self.cover && self.auto_material
+    }
+}
+
+/// NULL is legacy absence only; modern automatic keys require a stored kind.
+fn decode_auto_material(filename: &str, value: Option<&str>) -> Option<AutoMaterial> {
+    match value {
+        Some(value) => AutoMaterial::decode(value),
+        None => (!crate::thumb_loader::representative_auto_crop_key_parts(filename).is_some_and(
+            |(_, token, _)| {
+                token.starts_with("|autocrop:v3:")
+                    || token.starts_with("|autocrop:v3f:")
+                    || token.starts_with("|autocrop:v4:")
+                    || token.starts_with("|autocrop:v4f:")
+                    || token.starts_with("|autocrop:v4r:")
+            },
+        ))
+        .then_some(AutoMaterial::NotAutomatic),
+    }
 }
 
 /// journal mode の変更は排他ロックを要求するため、**`busy_timeout` が効かない**。SQLite は
@@ -1009,7 +1166,8 @@ impl CatalogDb {
         if cancel() || !catalog_file_exists(path)? {
             return Ok(None);
         }
-        let db = Self::open_read_only_at_path(path, self.access.clone(), admission)?;
+        let db =
+            Self::open_read_only_at_path(path, self.access.clone(), admission, self.cover_drive)?;
         if cancel() {
             return Ok(None);
         }
@@ -1020,8 +1178,9 @@ impl CatalogDb {
         connection: Connection,
         access: std::sync::Arc<CatalogAccess>,
         admission: CatalogAdmission,
-        has_layout_dims_columns: bool,
-        has_folder_proof_columns: bool,
+        schema_generation: u64,
+        columns: ThumbnailColumns,
+        cover_drive: Option<char>,
     ) -> Self {
         let read_only = connection
             .is_readonly(rusqlite::DatabaseName::Main)
@@ -1037,14 +1196,38 @@ impl CatalogDb {
             access,
             admission,
             database_path,
-            has_layout_dims_columns,
-            has_folder_proof_columns,
+            thumbnail_columns: Mutex::new((schema_generation, columns)),
+            cover_drive,
             read_only,
         }
     }
 
+    fn thumbnail_columns(&self, conn: &Connection) -> rusqlite::Result<ThumbnailColumns> {
+        let generation = THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire);
+        let mut cached = self.thumbnail_columns.lock().unwrap();
+        if cached.0 != generation {
+            // A migrated writer (including every App catalog-cache producer)
+            // already knows all supported columns. Other catalogs' migrations
+            // must not introduce schema SQL into its UI-side warm reads.
+            // Only a legacy RO capability snapshot can gain missing columns;
+            // those handles are opened/read by the thumbnail I/O workers.
+            if !cached.1.is_current() {
+                cached.1 = ThumbnailColumns::detect(conn)?;
+            }
+            cached.0 = generation;
+        }
+        Ok(cached.1)
+    }
+
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Synthetic catalog namespaces retain their physical source separately.
+    /// Apply before publishing this handle so all readers use the same drive.
+    pub(crate) fn with_cover_source_folder(mut self, folder: &Path) -> Self {
+        self.cover_drive = cover_drive_for(folder);
+        self
     }
 
     pub(crate) fn record_cache_error(&self, detail: impl Into<String>) {
@@ -1070,8 +1253,13 @@ impl CatalogDb {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        let db = Self::open_read_only_at_path(&db_path, access.clone(), admission)
-            .map_err(|error| error.to_string())?;
+        let db = Self::open_read_only_at_path(
+            &db_path,
+            access.clone(),
+            admission,
+            cover_drive_for(folder_path),
+        )
+        .map_err(|error| error.to_string())?;
         if matches!(db.revision_state(), CatalogProofState::Present(_)) {
             failed_legacy_initializations()
                 .lock()
@@ -1106,9 +1294,14 @@ impl CatalogDb {
                 .lock()
                 .unwrap()
                 .remove(&db_path);
-            return Self::open_read_only_at_path(&db_path, access.clone(), admission)
-                .map(Some)
-                .map_err(|error| error.to_string());
+            return Self::open_read_only_at_path(
+                &db_path,
+                access.clone(),
+                admission,
+                cover_drive_for(folder_path),
+            )
+            .map(Some)
+            .map_err(|error| error.to_string());
         }
         crate::logger::log(format!(
             "folder selection legacy catalog initialization failed: {}: {}",
@@ -1215,8 +1408,9 @@ impl CatalogDb {
             conn,
             access.clone(),
             admission,
-            true,
-            true,
+            THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire),
+            ThumbnailColumns::CURRENT,
+            cover_drive_for(folder_path),
         ))
     }
 
@@ -1241,26 +1435,34 @@ impl CatalogDb {
         if !catalog_file_exists(&db_path)? {
             return Ok(None);
         }
-        Self::open_read_only_at_path(&db_path, access.clone(), admission).map(Some)
+        Self::open_read_only_at_path(
+            &db_path,
+            access.clone(),
+            admission,
+            cover_drive_for(folder_path),
+        )
+        .map(Some)
     }
 
     fn open_read_only_at_path(
         db_path: &Path,
         access: std::sync::Arc<CatalogAccess>,
         admission: CatalogAdmission,
+        cover_drive: Option<char>,
     ) -> rusqlite::Result<Self> {
         let _lease = access.lease(admission)?;
         let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let has_layout_dims_columns = thumbnail_column_exists(&conn, "layout_width")?
-            && thumbnail_column_exists(&conn, "layout_height")?;
-        let has_folder_proof_columns = thumbnail_column_exists(&conn, "folder_provenance")?
-            && thumbnail_column_exists(&conn, "selection_proof")?;
+        // Capture the epoch before detection: a migration racing the query
+        // leaves an older epoch and is therefore rechecked on the worker read.
+        let schema_generation = THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire);
+        let columns = ThumbnailColumns::detect(&conn)?;
         Ok(Self::from_connection(
             conn,
             access.clone(),
             admission,
-            has_layout_dims_columns,
-            has_folder_proof_columns,
+            schema_generation,
+            columns,
+            cover_drive,
         ))
     }
 
@@ -1268,25 +1470,12 @@ impl CatalogDb {
     /// (4,628 枚のカタログで 157 MiB)、5 万枚のフォルダでは寸法を知るためだけに
     /// 1.7 GB を運ぶことになる。整数列だけで答えられる問いにはこちらを使う。
     ///
+    /// `page_dims` があるキーは、最後の WebP 保存より新しい寸法として優先する。
     /// 値の `None` は「行はあるが寸法列が NULL」(寸法列より前に保存された古いエントリ) を、
     /// key の不在は「行が無い」を表す。blob からの復元が要る呼び出し側は、前者のときだけ
     /// `load_one` で個別に取り直す。
     pub fn load_source_dims(&self) -> rusqlite::Result<HashMap<String, Option<(u32, u32)>>> {
-        let conn = self.phase()?;
-        let mut stmt =
-            conn.prepare("SELECT filename, source_width, source_height FROM thumbnails WHERE substr(filename,1,9) <> 'audioart:'")?;
-        let mut map = HashMap::new();
-        let iter = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<u32>>(1)?,
-                row.get::<_, Option<u32>>(2)?,
-            ))
-        })?;
-        for (filename, width, height) in iter.flatten() {
-            map.insert(filename, valid_dims(width, height));
-        }
-        Ok(map)
+        self.load_source_dims_for_stamp(None)
     }
 
     /// EPUB page dimensions belonging to one immutable converted generation.
@@ -1296,13 +1485,38 @@ impl CatalogDb {
         mtime: i64,
         file_size: i64,
     ) -> rusqlite::Result<HashMap<String, Option<(u32, u32)>>> {
+        self.load_source_dims_for_stamp(Some((mtime, file_size)))
+    }
+
+    fn load_source_dims_for_stamp(
+        &self,
+        stamp: Option<(i64, i64)>,
+    ) -> rusqlite::Result<HashMap<String, Option<(u32, u32)>>> {
         let conn = self.phase()?;
-        let mut stmt = conn.prepare(
-            "SELECT filename, source_width, source_height FROM thumbnails \
-             WHERE mtime = ?1 AND file_size = ?2 AND substr(filename,1,9) <> 'audioart:'",
+        // Read-only legacy/Collection catalogs must stay readable without creating tables.
+        let has_page_dims: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='page_dims')",
+            [],
+            |row| row.get(0),
         )?;
+        let filter = if stamp.is_some() {
+            "mtime = ?1 AND file_size = ?2 AND "
+        } else {
+            ""
+        };
+        let mut sql = format!(
+            "SELECT filename, source_width, source_height FROM thumbnails WHERE {filter}substr(filename,1,9) <> 'audioart:'"
+        );
+        if has_page_dims {
+            // One SELECT snapshot, with newer dimensions-only records visited last.
+            sql.push_str(&format!(
+                " UNION ALL SELECT filename, source_width, source_height FROM page_dims WHERE {filter}substr(filename,1,9) <> 'audioart:'"
+            ));
+        }
+        let mut stmt = conn.prepare(&sql)?;
         let mut map = HashMap::new();
-        let iter = stmt.query_map(rusqlite::params![mtime, file_size], |row| {
+        let values = stamp.map(|(mtime, size)| [mtime, size]);
+        let iter = stmt.query_map(rusqlite::params_from_iter(values.iter().flatten()), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<u32>>(1)?,
@@ -1315,22 +1529,101 @@ impl CatalogDb {
         Ok(map)
     }
 
-    /// DB 内の全エントリを HashMap<filename, CacheEntry> として返す（一括 SELECT）。
-    pub fn load_all(&self) -> rusqlite::Result<HashMap<String, CacheEntry>> {
+    /// Record current page dimensions while preserving any previously saved WebP,
+    /// including its original stamp. A later WebP INSERT removes this row atomically.
+    pub fn save_page_dims(
+        &self,
+        filename: &str,
+        mtime: i64,
+        file_size: i64,
+        source_dims: Option<(u32, u32)>,
+        layout_dims: Option<(u32, u32)>,
+    ) -> rusqlite::Result<()> {
         let conn = self.phase()?;
-        let layout_columns = if self.has_layout_dims_columns {
-            "layout_width, layout_height"
+        conn.execute(
+            "INSERT OR REPLACE INTO page_dims \
+             (filename, mtime, file_size, source_width, source_height, layout_width, layout_height) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                filename,
+                mtime,
+                file_size,
+                source_dims.map(|dims| dims.0),
+                source_dims.map(|dims| dims.1),
+                layout_dims.map(|dims| dims.0),
+                layout_dims.map(|dims| dims.1),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn thumbnail_headers(&self) -> rusqlite::Result<Vec<ThumbnailHeader>> {
+        let conn = self.phase()?;
+        let columns = self.thumbnail_columns(&conn)?;
+        let cover = if columns.cover { "cover_key" } else { "NULL" };
+        let material = if columns.auto_material {
+            "auto_crops"
         } else {
-            "NULL, NULL"
+            "NULL"
         };
-        let proof_columns = if self.has_folder_proof_columns {
+        let proof = if columns.proof {
             "folder_provenance, selection_proof"
         } else {
             "NULL, NULL"
         };
         let sql = format!(
+            "SELECT filename, {cover}, {material}, {proof} FROM thumbnails WHERE substr(filename,1,9) <> 'audioart:'"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut headers = Vec::new();
+        for row in rows {
+            let (filename, cover, material, provenance, proof) = row?;
+            let Some(auto_material) = decode_auto_material(&filename, material.as_deref()) else {
+                continue;
+            };
+            headers.push(ThumbnailHeader {
+                filename,
+                cover: CoverIdentity::from_sql(cover.as_deref(), self.cover_drive),
+                auto_material,
+                folder_provenance: provenance.and_then(|value| serde_json::from_str(&value).ok()),
+                selection_proof: proof.and_then(|value| serde_json::from_str(&value).ok()),
+            });
+        }
+        Ok(headers)
+    }
+
+    /// DB 内の全エントリを HashMap<filename, CacheEntry> として返す（一括 SELECT）。
+    pub fn load_all(&self) -> rusqlite::Result<HashMap<String, CacheEntry>> {
+        let conn = self.phase()?;
+        let columns = self.thumbnail_columns(&conn)?;
+        let layout_columns = if columns.layout {
+            "layout_width, layout_height"
+        } else {
+            "NULL, NULL"
+        };
+        let proof_columns = if columns.proof {
+            "folder_provenance, selection_proof"
+        } else {
+            "NULL, NULL"
+        };
+        let cover_column = if columns.cover { "cover_key" } else { "NULL" };
+        let material_column = if columns.auto_material {
+            "auto_crops"
+        } else {
+            "NULL"
+        };
+        let sql = format!(
             "SELECT filename, mtime, file_size, thumb_data, source_width, source_height, \
-                    {layout_columns}, {proof_columns} FROM thumbnails WHERE substr(filename,1,9) <> 'audioart:'"
+                    {layout_columns}, {proof_columns}, {cover_column}, {material_column} FROM thumbnails WHERE substr(filename,1,9) <> 'audioart:'"
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut map = HashMap::new();
@@ -1346,6 +1639,8 @@ impl CatalogDb {
                 row.get::<_, Option<u32>>(7)?,
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         })?;
         for item in iter.flatten() {
@@ -1360,7 +1655,12 @@ impl CatalogDb {
                 layout_h,
                 provenance,
                 proof,
+                cover,
+                material,
             ) = item;
+            let Some(auto_material) = decode_auto_material(&filename, material.as_deref()) else {
+                continue;
+            };
             let source_dims = match (src_w, src_h) {
                 (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
                 _ => None,
@@ -1371,6 +1671,8 @@ impl CatalogDb {
                     mtime,
                     file_size,
                     jpeg_data,
+                    cover: CoverIdentity::from_sql(cover.as_deref(), self.cover_drive),
+                    auto_material,
                     source_dims,
                     layout_dims: valid_dims(layout_w, layout_h),
                     folder_provenance: provenance
@@ -1382,25 +1684,94 @@ impl CatalogDb {
         Ok(map)
     }
 
+    /// Thumbnail payload existence without reading or decoding it. Dimensions-only
+    /// rows with NULL pixels do not count, matching the rows accepted by `load_all`.
+    pub fn contains_filename(&self, filename: &str) -> rusqlite::Result<bool> {
+        let conn = self.phase()?;
+        let mut statement = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM thumbnails WHERE filename = ?1 AND thumb_data IS NOT NULL)",
+        )?;
+        statement.query_row(params![filename], |row| row.get(0))
+    }
+
+    /// Compare the fields owned by a video seed without decoding unrelated
+    /// thumbnail metadata or allocating a second copy of its stored pixels.
+    pub fn matches_video_seed(
+        &self,
+        filename: &str,
+        mtime: i64,
+        file_size: i64,
+        thumb_data: &[u8],
+        cover: &CoverIdentity,
+    ) -> rusqlite::Result<bool> {
+        let conn = self.phase()?;
+        let columns = self.thumbnail_columns(&conn)?;
+        let cover_column = if columns.cover { "cover_key" } else { "NULL" };
+        let sql = format!(
+            "SELECT mtime, file_size, thumb_data, {cover_column} FROM thumbnails \
+             WHERE filename = ?1 AND thumb_data IS NOT NULL"
+        );
+        let mut statement = conn.prepare_cached(&sql)?;
+        statement
+            .query_row(params![filename], |row| {
+                if row.get::<_, i64>(0)? != mtime || row.get::<_, i64>(1)? != file_size {
+                    return Ok(false);
+                }
+                let pixels = row.get_ref(2)?;
+                let rusqlite::types::ValueRef::Blob(pixels) = pixels else {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        2,
+                        "thumb_data".to_owned(),
+                        pixels.data_type(),
+                    ));
+                };
+                if pixels != thumb_data {
+                    return Ok(false);
+                }
+                let stored_cover = row.get::<_, Option<String>>(3)?;
+                Ok(CoverIdentity::from_sql(stored_cover.as_deref(), self.cover_drive) == *cover)
+            })
+            .optional()
+            .map(|matches| matches.unwrap_or(false))
+    }
+
+    /// Read only row names under a literal prefix, including `%` and `_` in names.
+    pub fn list_filenames_with_prefix(&self, prefix: &str) -> rusqlite::Result<Vec<String>> {
+        let conn = self.phase()?;
+        let mut statement =
+            conn.prepare("SELECT filename FROM thumbnails WHERE substr(filename, 1, ?1) = ?2")?;
+        let rows = statement.query_map(params![prefix.chars().count() as i64, prefix], |row| {
+            row.get(0)
+        })?;
+        rows.collect()
+    }
+
     /// 単一エントリのみ取り出す。`load_all` を呼ぶほどではないが特定 key だけ確認したい
     /// 場合用 (例: 仮想フォルダ進入時の親 catalog からの seed lookup)。
     pub fn load_one(&self, filename: &str) -> rusqlite::Result<Option<CacheEntry>> {
         let conn = self.phase()?;
-        let layout_columns = if self.has_layout_dims_columns {
+        let columns = self.thumbnail_columns(&conn)?;
+        let layout_columns = if columns.layout {
             "layout_width, layout_height"
         } else {
             "NULL, NULL"
         };
-        let proof_columns = if self.has_folder_proof_columns {
+        let proof_columns = if columns.proof {
             "folder_provenance, selection_proof"
         } else {
             "NULL, NULL"
         };
+        let cover_column = if columns.cover { "cover_key" } else { "NULL" };
+        let material_column = if columns.auto_material {
+            "auto_crops"
+        } else {
+            "NULL"
+        };
         let sql = format!(
             "SELECT mtime, file_size, thumb_data, source_width, source_height, \
-                    {layout_columns}, {proof_columns} FROM thumbnails WHERE filename = ?1"
+                    {layout_columns}, {proof_columns}, {cover_column}, {material_column} FROM thumbnails WHERE filename = ?1"
         );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let mut iter = stmt.query_map(params![filename], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -1412,11 +1783,27 @@ impl CatalogDb {
                 row.get::<_, Option<u32>>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
         if let Some(item) = iter.next() {
-            let (mtime, file_size, jpeg_data, src_w, src_h, layout_w, layout_h, provenance, proof) =
-                item?;
+            let (
+                mtime,
+                file_size,
+                jpeg_data,
+                src_w,
+                src_h,
+                layout_w,
+                layout_h,
+                provenance,
+                proof,
+                cover,
+                material,
+            ) = item?;
+            let Some(auto_material) = decode_auto_material(filename, material.as_deref()) else {
+                return Ok(None);
+            };
             let source_dims = match (src_w, src_h) {
                 (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
                 _ => None,
@@ -1425,6 +1812,8 @@ impl CatalogDb {
                 mtime,
                 file_size,
                 jpeg_data,
+                cover: CoverIdentity::from_sql(cover.as_deref(), self.cover_drive),
+                auto_material,
                 source_dims,
                 layout_dims: valid_dims(layout_w, layout_h),
                 folder_provenance: provenance.and_then(|value| serde_json::from_str(&value).ok()),
@@ -1450,21 +1839,47 @@ impl CatalogDb {
         prefix: &str,
         stamp: Option<(i64, i64)>,
     ) -> rusqlite::Result<Option<(String, CacheEntry)>> {
+        self.load_latest_with_prefix_filtered(prefix, stamp, false)
+    }
+
+    /// Cache-only approximation must not copy a row with a representative crop identity.
+    pub(crate) fn load_latest_uncropped_with_prefix_matching(
+        &self,
+        prefix: &str,
+        stamp: Option<(i64, i64)>,
+    ) -> rusqlite::Result<Option<(String, CacheEntry)>> {
+        self.load_latest_with_prefix_filtered(prefix, stamp, true)
+    }
+
+    fn load_latest_with_prefix_filtered(
+        &self,
+        prefix: &str,
+        stamp: Option<(i64, i64)>,
+        uncropped_only: bool,
+    ) -> rusqlite::Result<Option<(String, CacheEntry)>> {
         let conn = self.phase()?;
-        let layout_columns = if self.has_layout_dims_columns {
+        let columns = self.thumbnail_columns(&conn)?;
+        let layout_columns = if columns.layout {
             "layout_width, layout_height"
         } else {
             "NULL, NULL"
         };
-        let proof_columns = if self.has_folder_proof_columns {
+        let proof_columns = if columns.proof {
             "folder_provenance, selection_proof"
         } else {
             "NULL, NULL"
         };
+        let cover_column = if columns.cover { "cover_key" } else { "NULL" };
+        let material_column = if columns.auto_material {
+            "auto_crops"
+        } else {
+            "NULL"
+        };
         let sql = format!(
             "SELECT filename, mtime, file_size, thumb_data, source_width, source_height, \
-                    {layout_columns}, {proof_columns} FROM thumbnails \
+                    {layout_columns}, {proof_columns}, {cover_column}, {material_column} FROM thumbnails \
              WHERE substr(filename, 1, ?1) = ?2 AND (?3 IS NULL OR (mtime = ?3 AND file_size = ?4)) \
+             AND (?5 = 0 OR (instr(filename, '|crop:') = 0 AND instr(filename, '|autocrop:') = 0)) \
              ORDER BY mtime DESC, file_size DESC, filename DESC \
              LIMIT 1"
         );
@@ -1474,7 +1889,8 @@ impl CatalogDb {
                 prefix.chars().count() as i64,
                 prefix,
                 stamp.map(|stamp| stamp.0),
-                stamp.map(|stamp| stamp.1)
+                stamp.map(|stamp| stamp.1),
+                uncropped_only
             ],
             |row| {
                 Ok((
@@ -1488,6 +1904,8 @@ impl CatalogDb {
                     row.get::<_, Option<u32>>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
                 ))
             },
         )?;
@@ -1503,7 +1921,12 @@ impl CatalogDb {
                 layout_h,
                 provenance,
                 proof,
+                cover,
+                material,
             ) = item?;
+            let Some(auto_material) = decode_auto_material(&filename, material.as_deref()) else {
+                return Ok(None);
+            };
             let source_dims = match (src_w, src_h) {
                 (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
                 _ => None,
@@ -1514,6 +1937,8 @@ impl CatalogDb {
                     mtime,
                     file_size,
                     jpeg_data,
+                    cover: CoverIdentity::from_sql(cover.as_deref(), self.cover_drive),
+                    auto_material,
                     source_dims,
                     layout_dims: valid_dims(layout_w, layout_h),
                     folder_provenance: provenance
@@ -1529,6 +1954,7 @@ impl CatalogDb {
     ///
     /// `width` / `height` はキャッシュされる WebP サムネイルの寸法、
     /// `source_dims` は元画像 / PDF raster のピクセル寸法 (未取得なら None)。
+    /// `cover` identifies the page represented by the unrotated pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn save(
         &self,
@@ -1539,6 +1965,8 @@ impl CatalogDb {
         height: u32,
         source_dims: Option<(u32, u32)>,
         jpeg_data: &[u8],
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<()> {
         self.save_with_layout_dims(
             filename,
@@ -1549,6 +1977,8 @@ impl CatalogDb {
             source_dims,
             None,
             jpeg_data,
+            cover,
+            auto_material,
         )
     }
 
@@ -1564,6 +1994,8 @@ impl CatalogDb {
         source_dims: Option<(u32, u32)>,
         layout_dims: Option<(u32, u32)>,
         jpeg_data: &[u8],
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<()> {
         self.save_with_folder_proof(
             filename,
@@ -1576,6 +2008,8 @@ impl CatalogDb {
             jpeg_data,
             None,
             None,
+            cover,
+            auto_material,
         )
     }
 
@@ -1592,6 +2026,8 @@ impl CatalogDb {
         jpeg_data: &[u8],
         provenance: Option<FolderThumbProvenance>,
         proof: Option<&FolderSelectionProof>,
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<()> {
         let conn = self.phase()?;
         let src_w: Option<u32> = source_dims.map(|(w, _)| w);
@@ -1609,8 +2045,8 @@ impl CatalogDb {
         conn.execute(
             "INSERT OR REPLACE INTO thumbnails \
               (filename, mtime, file_size, width, height, thumb_data, source_width, source_height, \
-               layout_width, layout_height, folder_provenance, selection_proof) \
-              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+               layout_width, layout_height, folder_provenance, selection_proof, cover_key, auto_crops) \
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 filename,
                 mtime,
@@ -1623,7 +2059,9 @@ impl CatalogDb {
                 layout_w,
                 layout_h,
                 provenance_json,
-                proof_json
+                proof_json,
+                cover.to_sql(self.cover_drive),
+                auto_material.encode()
             ],
         )?;
         Ok(())
@@ -1645,6 +2083,8 @@ impl CatalogDb {
         file_size: i64,
         source_dims: Option<(u32, u32)>,
         jpeg_data: &[u8],
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<bool> {
         self.save_thumb_bytes_with_layout_dims(
             filename,
@@ -1653,6 +2093,8 @@ impl CatalogDb {
             source_dims,
             None,
             jpeg_data,
+            cover,
+            auto_material,
         )
     }
 
@@ -1665,6 +2107,8 @@ impl CatalogDb {
         source_dims: Option<(u32, u32)>,
         layout_dims: Option<(u32, u32)>,
         jpeg_data: &[u8],
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<bool> {
         let Some((w, h)) = decode_thumb_dims(jpeg_data) else {
             // 寸法が取れない (= 壊れたバイト列) なら保存を断念。SQLite スキーマ上
@@ -1680,6 +2124,8 @@ impl CatalogDb {
             source_dims,
             layout_dims,
             jpeg_data,
+            cover,
+            auto_material,
         )?;
         Ok(true)
     }
@@ -1693,6 +2139,8 @@ impl CatalogDb {
         layout_dims: Option<(u32, u32)>,
         data: &[u8],
         proof: Option<&FolderSelectionProof>,
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<bool> {
         let Some((width, height)) = decode_thumb_dims(data) else {
             return Ok(false);
@@ -1708,6 +2156,8 @@ impl CatalogDb {
             data,
             Some(FolderThumbProvenance::AutoSelected),
             proof,
+            cover,
+            auto_material,
         )?;
         Ok(true)
     }
@@ -1719,6 +2169,8 @@ impl CatalogDb {
         file_size: i64,
         source_dims: Option<(u32, u32)>,
         data: &[u8],
+        cover: &CoverIdentity,
+        auto_material: AutoMaterial,
     ) -> rusqlite::Result<bool> {
         let Some((width, height)) = decode_thumb_dims(data) else {
             return Ok(false);
@@ -1734,6 +2186,8 @@ impl CatalogDb {
             data,
             Some(FolderThumbProvenance::Seeded),
             None,
+            cover,
+            auto_material,
         )?;
         Ok(true)
     }
@@ -1750,6 +2204,18 @@ impl CatalogDb {
             params![filename],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn delete_exact_keys(&self, filenames: &[String]) -> rusqlite::Result<()> {
+        let conn = self.phase()?;
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut statement = tx.prepare("DELETE FROM thumbnails WHERE filename = ?1")?;
+            for filename in filenames {
+                statement.execute(params![filename])?;
+            }
+        }
+        tx.commit()
     }
 
     /// Worker-owned pin refresh publication. Check cancellation inside the catalog write
@@ -1782,10 +2248,10 @@ impl CatalogDb {
             tx.execute(
                 "INSERT OR REPLACE INTO thumbnails \
                  (filename, mtime, file_size, width, height, thumb_data, source_width, source_height, \
-                  layout_width, layout_height, folder_provenance, selection_proof) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL, ?7, NULL)",
+                  layout_width, layout_height, folder_provenance, selection_proof, cover_key, auto_crops) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL, ?7, NULL, ?8, ?9)",
                 params![key, entry.mtime, entry.file_size, width, height, entry.jpeg_data,
-                    serde_json::to_string(&FolderThumbProvenance::Seeded).unwrap()],
+                    serde_json::to_string(&FolderThumbProvenance::Seeded).unwrap(), entry.cover.to_sql(self.cover_drive), entry.auto_material.encode()],
             )?;
         }
         if cancel.load(Ordering::Relaxed) {
@@ -1795,20 +2261,28 @@ impl CatalogDb {
         Ok(true)
     }
 
-    /// `existing` に含まれないファイル名の行を削除する（削除済みファイルの掃除）。
+    /// 存続 inventory に対応しない行を両表から削除する。EPUB pin は pending identity
+    /// に対応する解決済み世代も保持するが、読取キー・stamp の完全一致は変えない。
     pub fn delete_missing(&self, existing: &HashSet<String>) -> rusqlite::Result<()> {
         let conn = self.phase()?;
-        let db_names: Vec<String> = {
-            let mut stmt = conn.prepare(
-                "SELECT filename FROM thumbnails WHERE substr(filename,1,9) <> 'audioart:'",
-            )?;
-            stmt.query_map([], |r| r.get(0))?.flatten().collect()
-        };
-        for name in db_names {
-            if !existing.contains(&name) {
-                conn.execute("DELETE FROM thumbnails WHERE filename = ?1", params![name])?;
+        let tx = conn.unchecked_transaction()?;
+        for table in ["thumbnails", "page_dims"] {
+            let db_names: Vec<String> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT filename FROM {table} WHERE substr(filename,1,9) <> 'audioart:'"
+                ))?;
+                stmt.query_map([], |r| r.get(0))?.flatten().collect()
+            };
+            for name in db_names {
+                if !crate::thumbnail_cache_key::inventory_retains_key(existing, &name) {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE filename = ?1"),
+                        params![name],
+                    )?;
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1983,6 +2457,63 @@ impl CatalogDb {
         .optional()
     }
 
+    /// Read a folder's duration facts in one query without probing or changing its schema.
+    pub(crate) fn load_video_duration_facts(&self) -> rusqlite::Result<Vec<VideoDurationFact>> {
+        let conn = self.phase()?;
+        let mut stmt = conn.prepare(
+            "SELECT filename, mtime, file_size, readable, duration_secs FROM video_meta",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(VideoDurationFact {
+                filename: row.get(0)?,
+                mtime: row.get(1)?,
+                file_size: row.get(2)?,
+                readable: row.get(3)?,
+                duration_secs: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Two read-only SELECTs; never initialize or migrate page-count tables.
+    pub(crate) fn load_listing_page_count_facts(
+        &self,
+    ) -> rusqlite::Result<(Vec<ContainerPageCountFact>, Vec<PdfPageCountFact>)> {
+        let conn = self.phase()?;
+        let mut containers = conn.prepare(
+            "SELECT filename, kind, mtime, file_size, fingerprint, page_count FROM container_page_meta",
+        )?;
+        let containers = containers
+            .query_map([], |row| {
+                let count: Option<i64> = row.get(5)?;
+                Ok(ContainerPageCountFact {
+                    filename: row.get(0)?,
+                    kind: row.get(1)?,
+                    mtime: row.get(2)?,
+                    file_size: row.get(3)?,
+                    fingerprint: row.get(4)?,
+                    page_count: count.and_then(|value| u32::try_from(value).ok()),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut pdfs = conn.prepare(
+            "SELECT filename, mtime, file_size, page_count, password_required FROM pdf_meta",
+        )?;
+        let pdfs = pdfs
+            .query_map([], |row| {
+                let count: i64 = row.get(3)?;
+                Ok(PdfPageCountFact {
+                    filename: row.get(0)?,
+                    mtime: row.get(1)?,
+                    file_size: row.get(2)?,
+                    page_count: u32::try_from(count).unwrap_or(0),
+                    password_required: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((containers, pdfs))
+    }
+
     pub fn get_video_meta(
         &self,
         filename: &str,
@@ -2115,6 +2646,10 @@ impl CatalogDb {
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    let previous_schema: i64 = conn.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+    // The INSERT trigger is the common WebP publication boundary, including
+    // direct SQL from audio-art and pin batches. Its DELETE is part of the same
+    // SQLite statement/transaction; dimensions-only writes never touch WebPs.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
              key   TEXT PRIMARY KEY,
@@ -2132,8 +2667,23 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              layout_width   INTEGER,
               layout_height  INTEGER,
               folder_provenance TEXT,
-              selection_proof TEXT
+              selection_proof TEXT,
+              cover_key TEXT,
+              auto_crops TEXT
          );
+         CREATE TABLE IF NOT EXISTS page_dims (
+             filename       TEXT    NOT NULL PRIMARY KEY,
+             mtime          INTEGER NOT NULL,
+             file_size      INTEGER NOT NULL,
+             source_width   INTEGER,
+             source_height  INTEGER,
+             layout_width   INTEGER,
+             layout_height  INTEGER
+         );
+         CREATE TRIGGER IF NOT EXISTS thumbnail_replaces_page_dims
+         AFTER INSERT ON thumbnails BEGIN
+             DELETE FROM page_dims WHERE filename = NEW.filename;
+         END;
          CREATE TABLE IF NOT EXISTS pdf_meta (
              filename          TEXT    NOT NULL PRIMARY KEY,
              mtime             INTEGER NOT NULL,
@@ -2198,6 +2748,18 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     // バージョン不一致（スキーマ変更）の場合は全削除して再生成
+    add_thumbnail_column_if_missing(
+        conn,
+        "cover_key",
+        "ALTER TABLE thumbnails ADD COLUMN cover_key TEXT",
+    )?;
+
+    add_thumbnail_column_if_missing(
+        conn,
+        "auto_crops",
+        "ALTER TABLE thumbnails ADD COLUMN auto_crops TEXT",
+    )?;
+
     let version: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = 'version'", [], |r| {
             r.get(0)
@@ -2209,6 +2771,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('version', ?1)",
             params![CATALOG_VERSION],
         )?;
+    }
+    let current_schema: i64 = conn.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+    if current_schema != previous_schema {
+        THUMBNAIL_SCHEMA_GENERATION.fetch_add(1, Ordering::Release);
     }
     Ok(())
 }
@@ -2723,7 +3289,7 @@ fn delete_legacy_folder_cache_under_delete(
             params![scope.prefix.len(), scope.prefix],
         )?;
     }
-    for table in ["pdf_meta", "container_page_meta", "video_meta"] {
+    for table in ["pdf_meta", "container_page_meta", "video_meta", "page_dims"] {
         let present: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
             [table],
@@ -2805,15 +3371,825 @@ mod tests {
             conn,
             std::sync::Arc::new(CatalogAccess::new()),
             CatalogAdmission::Admitted(0),
-            true,
-            true,
+            THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire),
+            ThumbnailColumns::CURRENT,
+            Some('c'),
         )
+    }
+
+    #[test]
+    fn listing_page_count_bulk_read_preserves_identity_on_read_only_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("books");
+        let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+        writer
+            .set_container_page_meta("images", ContainerPageKind::Folder, 12, 0, 77, Some(3))
+            .unwrap();
+        writer
+            .set_container_page_meta("book.zip", ContainerPageKind::Zip, 13, 42, 78, Some(9))
+            .unwrap();
+        writer
+            .set_container_page_meta("ordinary", ContainerPageKind::Folder, 14, 0, 77, None)
+            .unwrap();
+        writer.set_pdf_meta("book.pdf", 15, 43, 10, false).unwrap();
+        writer.set_pdf_meta("locked.pdf", 16, 44, 11, true).unwrap();
+        writer.set_pdf_meta("book.epub", 17, 45, 12, false).unwrap();
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        let schema_before: i64 = reader
+            .phase()
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |row| row.get(0))
+            .unwrap();
+        let (mut containers, mut pdfs) = reader.load_listing_page_count_facts().unwrap();
+        containers.sort_by(|a, b| a.filename.cmp(&b.filename));
+        pdfs.sort_by(|a, b| a.filename.cmp(&b.filename));
+        assert_eq!(containers.len(), 3);
+        assert_eq!(
+            containers[0],
+            ContainerPageCountFact {
+                filename: "book.zip".into(),
+                kind: ContainerPageKind::Zip as i64,
+                mtime: 13,
+                file_size: 42,
+                fingerprint: 78,
+                page_count: Some(9),
+            }
+        );
+        assert_eq!(containers[1].file_size, 0);
+        assert_eq!(containers[2].page_count, None);
+        assert_eq!(pdfs.len(), 3);
+        assert_eq!(
+            pdfs[2],
+            PdfPageCountFact {
+                filename: "locked.pdf".into(),
+                mtime: 16,
+                file_size: 44,
+                page_count: 11,
+                password_required: true,
+            }
+        );
+        assert!(
+            reader
+                .phase()
+                .unwrap()
+                .execute("DELETE FROM pdf_meta", [])
+                .is_err()
+        );
+        let schema_after: i64 = reader
+            .phase()
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema_before, schema_after);
+    }
+
+    #[test]
+    fn listing_page_count_bulk_read_does_not_migrate_missing_tables() {
+        let temp = tempfile::tempdir().unwrap();
+        for table in ["container_page_meta", "pdf_meta"] {
+            let folder = temp.path().join(table);
+            let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+            writer
+                .phase()
+                .unwrap()
+                .execute_batch(&format!("DROP TABLE {table}"))
+                .unwrap();
+            let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+                .unwrap()
+                .unwrap();
+            assert!(reader.load_listing_page_count_facts().is_err());
+            let count: i64 = writer
+                .phase()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+    }
+
+    #[test]
+    fn video_duration_bulk_read_keeps_source_identity_and_uses_read_only_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("media");
+        let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+        writer.phase().unwrap().execute_batch(
+            "INSERT INTO video_meta (filename, mtime, file_size, readable, duration_secs) VALUES
+             ('movie.mp4', 12, 34, 1, 6.25),
+             ('empty.mp3', 0, 0, 1, NULL),
+             ('broken.mp4', 56, 78, 0, NULL);",
+        ).unwrap();
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        let schema_before: i64 = reader
+            .phase()
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |row| row.get(0))
+            .unwrap();
+        let mut rows = reader.load_video_duration_facts().unwrap();
+        rows.sort_by(|a, b| a.filename.cmp(&b.filename));
+        assert_eq!(
+            rows,
+            vec![
+                VideoDurationFact {
+                    filename: "broken.mp4".into(),
+                    mtime: 56,
+                    file_size: 78,
+                    readable: false,
+                    duration_secs: None
+                },
+                VideoDurationFact {
+                    filename: "empty.mp3".into(),
+                    mtime: 0,
+                    file_size: 0,
+                    readable: true,
+                    duration_secs: None
+                },
+                VideoDurationFact {
+                    filename: "movie.mp4".into(),
+                    mtime: 12,
+                    file_size: 34,
+                    readable: true,
+                    duration_secs: Some(6.25)
+                },
+            ]
+        );
+        assert!(
+            reader
+                .phase()
+                .unwrap()
+                .execute("DELETE FROM video_meta", [])
+                .is_err()
+        );
+        let schema_after: i64 = reader
+            .phase()
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema_before, schema_after);
+    }
+
+    #[test]
+    fn video_duration_read_does_not_initialize_missing_catalog_or_migrate_old_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing");
+        assert!(
+            CatalogDb::open_existing_read_only(temp.path(), &missing)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!db_path_for(temp.path(), &missing).exists());
+
+        let folder = temp.path().join("old");
+        let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+        writer
+            .phase()
+            .unwrap()
+            .execute("DROP TABLE video_meta", [])
+            .unwrap();
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        assert!(reader.load_video_duration_facts().is_err());
+        let count: i64 = writer
+            .phase()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='video_meta'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 0,
+            "read-only duration loading must not migrate the catalog"
+        );
+    }
+
+    #[test]
+    fn auto_material_literal_zip_page_null_row_is_a_hit_with_auto_off() {
+        let db = open_in_memory();
+        let pixels = encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+            .unwrap()
+            .0;
+        for key in [
+            "cover|autocrop:v2:rtl#pin:001.jpg",
+            "cover|autocrop:v2:ltr",
+            "cover|autocrop:v3:rtl#pin:001.jpg",
+            "cover|autocrop:v3:ltr",
+            "cover|autocrop:v3f:rtl",
+        ] {
+            let request = crate::thumb_loader::LoadRequest {
+                path: PathBuf::from("book.zip"),
+                zip_entry: Some(key.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                crate::thumb_loader::cache_key_for_request(&request).unwrap(),
+                key
+            );
+            assert!(crate::thumb_loader::representative_auto_crop_key_parts(key).is_none());
+            db.save(
+                key,
+                1,
+                2,
+                2,
+                3,
+                None,
+                &pixels,
+                &CoverIdentity::Unknown,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.phase()
+                .unwrap()
+                .execute(
+                    "UPDATE thumbnails SET auto_crops=NULL WHERE filename=?1",
+                    [key],
+                )
+                .unwrap();
+            assert_eq!(
+                db.load_one(key).unwrap().unwrap().auto_material,
+                AutoMaterial::NotAutomatic
+            );
+            assert_eq!(db.load_all().unwrap()[key].jpeg_data, pixels);
+            assert_eq!(
+                db.load_latest_with_prefix(key)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .auto_material,
+                AutoMaterial::NotAutomatic
+            );
+        }
+    }
+
+    #[test]
+    fn auto_material_complete_catalog_reads_do_not_redetect_columns() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("drive-list");
+        let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+        writer
+            .save(
+                "thumb",
+                1,
+                2,
+                2,
+                3,
+                None,
+                b"pixels",
+                &CoverIdentity::Unknown,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        for db in [&writer, &reader] {
+            assert_ne!(db.thumbnail_columns.lock().unwrap().0, 0);
+            let conn = db.phase().unwrap();
+            conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Pragma { .. }
+                | AuthAction::Read {
+                    table_name: "pragma_table_info",
+                    ..
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }));
+            assert!(
+                ThumbnailColumns::detect(&conn).is_err(),
+                "the test must forbid schema detection"
+            );
+        }
+        for migrated_elsewhere in [false, true] {
+            if migrated_elsewhere {
+                // Simulate an unrelated worker migration while UI keeps its
+                // complete writer / warm reader. It must not add schema SQL.
+                let _other = CatalogDb::open(temp.path(), &temp.path().join("other")).unwrap();
+            }
+            for db in [&writer, &reader] {
+                assert!(db.load_one("thumb").unwrap().is_some());
+                assert!(db.load_all().unwrap().contains_key("thumb"));
+                assert!(db.load_latest_with_prefix("thumb").unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn auto_material_roundtrip_reopen_and_folder_copy_preserves_each_kind() {
+        use crate::cover_auto_material::AutoCropResults;
+        use crate::folder_thumb_pins::CoverCrop;
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("books");
+        let crop = CoverCrop::new([500_000, 0, 1_000_000, 1_000_000]).unwrap();
+        let materials = [
+            AutoMaterial::Automatic(AutoCropResults::new([crop, None, crop, None])),
+            AutoMaterial::NotAutomatic,
+            AutoMaterial::LegacyV1,
+        ];
+        let bytes = encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 5), 8, 80.0)
+            .unwrap()
+            .0;
+        let db = CatalogDb::open(temp.path(), &folder).unwrap();
+        for (index, material) in materials.iter().copied().enumerate() {
+            db.save_thumb_bytes_with_layout_dims(
+                &format!("zipthumb:child{index}|autocrop:v3:rtl"),
+                1,
+                2,
+                Some((2000, 1200)),
+                Some((600_000, 400_000)),
+                &bytes,
+                &CoverIdentity::Unknown,
+                material,
+            )
+            .unwrap();
+        }
+        drop(db);
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        let parent = CatalogDb::open(temp.path(), &temp.path().join("parent")).unwrap();
+        let all = reader.load_all().unwrap();
+        for (index, material) in materials.iter().copied().enumerate() {
+            let key = format!("zipthumb:child{index}|autocrop:v3:rtl");
+            assert_eq!(all[&key].auto_material, material);
+            let entry = reader.load_one(&key).unwrap().unwrap();
+            assert_eq!(entry.auto_material, material);
+            assert_eq!(
+                reader
+                    .load_latest_with_prefix(&key)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .auto_material,
+                material
+            );
+            let parent_key = format!("folderthumb:auto-v3:{index}|autocrop:v3:rtl");
+            assert!(
+                parent
+                    .save_auto_folder_bytes(
+                        &parent_key,
+                        1,
+                        2,
+                        entry.source_dims,
+                        entry.layout_dims,
+                        &entry.jpeg_data,
+                        None,
+                        &entry.cover,
+                        entry.auto_material,
+                    )
+                    .unwrap()
+            );
+            let copied = parent.load_one(&parent_key).unwrap().unwrap();
+            assert_eq!(copied.auto_material, material);
+            assert_eq!(copied.jpeg_data, bytes);
+            assert_eq!(copied.source_dims, entry.source_dims);
+            assert_eq!(copied.layout_dims, entry.layout_dims);
+        }
+    }
+
+    #[test]
+    fn auto_material_v3_null_and_malformed_are_misses_in_all_readers() {
+        let db = open_in_memory();
+        for (key, value) in [
+            ("zipthumb:null|autocrop:v3:rtl", None),
+            ("folderthumb:null|autocrop:v3f:rtl", None),
+            (
+                "folderthumb:bad|autocrop:v3f:ltr",
+                Some("automatic-v1:-;-;-"),
+            ),
+            ("zipthumb:bad|autocrop:v3:ltr", Some("automatic-v1:-;-;-")),
+            ("zipthumb:pinned|autocrop:v3:rtl#pin:page", None),
+            ("zipthumb:null|autocrop:v4:rtl", None),
+            ("folderthumb:null|autocrop:v4f:rtl", None),
+            ("zipthumb:bad|autocrop:v4:ltr", Some("automatic-v1:-;-;-")),
+            ("folderthumb:bad|autocrop:v4f:ltr", Some("broken")),
+            ("archivethumb:rar:null.rar|autocrop:v4r:rtl", None),
+            ("archivethumb:rar:bad.cbr|autocrop:v4r:ltr", Some("broken")),
+            ("zipdir:null/|autocrop:v4r:rtl#pin:cover", None),
+            ("zipdir:bad/|autocrop:v4r:ltr", Some("automatic-v1:-;-;-")),
+            (
+                "pdfthumb:pinned|autocrop:v4:rtl#pin:pdf|page|1|generation:17:4096",
+                None,
+            ),
+            ("zipthumb:legacy-bad|autocrop:v2:ltr", Some("broken")),
+            ("ordinary-malformed", Some("broken")),
+        ] {
+            db.save(
+                key,
+                1,
+                2,
+                2,
+                3,
+                None,
+                b"pixels",
+                &CoverIdentity::Unknown,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.phase()
+                .unwrap()
+                .execute(
+                    "UPDATE thumbnails SET auto_crops=?1 WHERE filename=?2",
+                    params![value, key],
+                )
+                .unwrap();
+            assert!(db.load_one(key).unwrap().is_none());
+            assert!(!db.load_all().unwrap().contains_key(key));
+            assert!(db.load_latest_with_prefix(key).unwrap().is_none());
+            assert!(
+                !db.thumbnail_headers()
+                    .unwrap()
+                    .iter()
+                    .any(|header| header.filename == key)
+            );
+        }
+    }
+
+    #[test]
+    fn cover_rotation_header_inventory_uses_legacy_columns_without_fetching_blobs() {
+        let db = open_in_memory();
+        db.phase()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE thumbnails;
+            CREATE TABLE thumbnails(filename TEXT PRIMARY KEY, thumb_data TEXT);
+            INSERT INTO thumbnails VALUES('ordinary.jpg', 'not a raster blob');",
+            )
+            .unwrap();
+        let legacy = ThumbnailColumns::detect(&db.phase().unwrap()).unwrap();
+        *db.thumbnail_columns.lock().unwrap() =
+            (THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire), legacy);
+        let headers = db.thumbnail_headers().unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].filename, "ordinary.jpg");
+        assert_eq!(headers[0].cover, CoverIdentity::Legacy);
+        assert_eq!(headers[0].auto_material, AutoMaterial::NotAutomatic);
+        db.delete_exact_keys(&["ordinary.jpg-more".into()]).unwrap();
+        assert_eq!(db.thumbnail_headers().unwrap().len(), 1);
+        db.delete_exact_keys(&["ordinary.jpg".into()]).unwrap();
+        assert!(db.thumbnail_headers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cover_rotation_existing_update_never_creates_or_reacquires_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("absent-cache");
+        let folder = temp.path().join("book-parent");
+        let work = CatalogWork::capture(&cache);
+        assert!(work.open_existing_for_update(&folder).unwrap().is_none());
+        assert!(!cache.exists());
+        let db = work.open(&folder).unwrap();
+        db.save(
+            "keep",
+            1,
+            2,
+            3,
+            4,
+            None,
+            b"not decoded",
+            &CoverIdentity::Unknown,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        let update = work.open_existing_for_update(&folder).unwrap().unwrap();
+        assert_eq!(update.thumbnail_headers().unwrap().len(), 1);
+        assert_eq!(delete_all_cache(&cache), 1);
+        assert!(work.open_existing_for_update(&folder).is_err());
+        assert!(!db_path_for(&cache, &folder).exists());
+    }
+
+    #[test]
+    fn auto_material_legacy_v1_v2_null_rows_are_hits_in_all_readers() {
+        let db = open_in_memory();
+        for key in [
+            "zipthumb:old|autocrop:v1:rtl",
+            "zipthumb:old|autocrop:v2:rtl",
+            "folderthumb:old|autocrop:v2f:ltr",
+            "zipthumb:pinned|autocrop:v2:rtl#pin:page",
+        ] {
+            db.save(
+                key,
+                1,
+                2,
+                2,
+                3,
+                None,
+                b"legacy",
+                &CoverIdentity::Unknown,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.phase()
+                .unwrap()
+                .execute(
+                    "UPDATE thumbnails SET auto_crops=NULL WHERE filename=?1",
+                    [key],
+                )
+                .unwrap();
+            assert_eq!(
+                db.load_one(key).unwrap().unwrap().auto_material,
+                AutoMaterial::NotAutomatic
+            );
+            assert_eq!(
+                db.load_all().unwrap()[key].auto_material,
+                AutoMaterial::NotAutomatic
+            );
+            assert_eq!(
+                db.load_latest_with_prefix(key)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .auto_material,
+                AutoMaterial::NotAutomatic
+            );
+        }
+    }
+
+    #[test]
+    fn auto_material_existing_readonly_handle_refreshes_after_other_handle_migration() {
+        use crate::cover_auto_material::AutoCropResults;
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("books");
+        let path = db_path_for(temp.path(), &folder);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta VALUES ('version','2');
+            CREATE TABLE thumbnails (filename TEXT PRIMARY KEY, mtime INTEGER, file_size INTEGER,
+                width INTEGER, height INTEGER, thumb_data BLOB, source_width INTEGER, source_height INTEGER);
+            INSERT INTO thumbnails VALUES ('old',1,2,3,4,X'0102',30,40);").unwrap();
+        drop(old);
+        let reader = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reader.load_one("old").unwrap().unwrap().auto_material,
+            AutoMaterial::NotAutomatic
+        );
+        assert!(
+            !reader
+                .thumbnail_columns(&reader.phase().unwrap())
+                .unwrap()
+                .auto_material
+        );
+        let writer = CatalogDb::open(temp.path(), &folder).unwrap();
+        let material = AutoMaterial::Automatic(AutoCropResults::new([None; 4]));
+        let key = "zipthumb:book|autocrop:v3:rtl";
+        writer
+            .save(
+                key,
+                1,
+                2,
+                3,
+                4,
+                None,
+                b"pixels",
+                &CoverIdentity::Unknown,
+                material,
+            )
+            .unwrap();
+        assert_eq!(
+            reader.load_one(key).unwrap().unwrap().auto_material,
+            material
+        );
+        assert_eq!(reader.load_all().unwrap()[key].auto_material, material);
+        assert_eq!(
+            reader
+                .load_latest_with_prefix(key)
+                .unwrap()
+                .unwrap()
+                .1
+                .auto_material,
+            material
+        );
+    }
+
+    #[test]
+    fn video_seed_match_checks_each_owned_field_without_decoding_other_metadata() {
+        let db = open_in_memory();
+        let cover = CoverIdentity::Page("c:/books/clip.mp4".into());
+        let pixels = b"stored video pixels";
+        db.save(
+            "seed",
+            17,
+            4096,
+            8,
+            12,
+            None,
+            pixels,
+            &cover,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        assert!(
+            db.matches_video_seed("seed", 17, 4096, pixels, &cover)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("missing", 17, 4096, pixels, &cover)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("seed", 18, 4096, pixels, &cover)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("seed", 17, 8192, pixels, &cover)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("seed", 17, 4096, b"changed pixels", &cover)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("seed", 17, 4096, pixels, &CoverIdentity::Legacy)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed(
+                "seed",
+                17,
+                4096,
+                pixels,
+                &CoverIdentity::Page("c:/books/other.mp4".into())
+            )
+            .unwrap()
+        );
+
+        // The video seed contract does not consume dimensions, auto-crop material
+        // or selection proof. A full worker load remains responsible for those.
+        db.phase().unwrap().execute(
+            "UPDATE thumbnails SET source_width='invalid integer', auto_crops='invalid material', selection_proof='invalid proof' WHERE filename='seed'", [],
+        ).unwrap();
+        assert!(db.load_one("seed").is_err());
+        assert!(
+            db.matches_video_seed("seed", 17, 4096, pixels, &cover)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn video_seed_match_decodes_raw_cover_values_like_full_entry_load() {
+        let mut db = open_in_memory();
+        let pixels = b"video pixels";
+        db.save(
+            "seed",
+            1,
+            2,
+            8,
+            12,
+            None,
+            pixels,
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        for raw in [
+            None,
+            Some("u"),
+            Some("n"),
+            Some("p:d:/external/clip.mp4"),
+            Some("q:/books/clip.mp4"),
+            Some("future:value"),
+        ] {
+            db.phase()
+                .unwrap()
+                .execute(
+                    "UPDATE thumbnails SET cover_key=?1 WHERE filename='seed'",
+                    params![raw],
+                )
+                .unwrap();
+            let expected = db.load_one("seed").unwrap().unwrap().cover;
+            assert!(
+                db.matches_video_seed("seed", 1, 2, pixels, &expected)
+                    .unwrap(),
+                "{raw:?}"
+            );
+            let different = if expected == CoverIdentity::Legacy {
+                CoverIdentity::Unknown
+            } else {
+                CoverIdentity::Legacy
+            };
+            assert!(
+                !db.matches_video_seed("seed", 1, 2, pixels, &different)
+                    .unwrap(),
+                "{raw:?}"
+            );
+        }
+        db.phase()
+            .unwrap()
+            .execute(
+                "UPDATE thumbnails SET cover_key='q:/books/clip.mp4' WHERE filename='seed'",
+                [],
+            )
+            .unwrap();
+        db.cover_drive = Some('e');
+        let expected = db.load_one("seed").unwrap().unwrap().cover;
+        assert_eq!(expected, CoverIdentity::Page("e:/books/clip.mp4".into()));
+        assert!(
+            db.matches_video_seed("seed", 1, 2, pixels, &expected)
+                .unwrap()
+        );
+        db.cover_drive = None;
+        let expected = db.load_one("seed").unwrap().unwrap().cover;
+        assert_eq!(expected, CoverIdentity::Unknown);
+        assert!(
+            db.matches_video_seed("seed", 1, 2, pixels, &expected)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn video_seed_match_accepts_legacy_cover_schema_and_rejects_null_pixels() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE thumbnails (filename TEXT PRIMARY KEY, mtime INTEGER, file_size INTEGER, thumb_data BLOB, source_width INTEGER, source_height INTEGER);
+            INSERT INTO thumbnails VALUES ('legacy',1,2,X'0102',8,12);
+            INSERT INTO thumbnails VALUES ('dims-only',1,2,NULL,8,12);").unwrap();
+        let db = CatalogDb::from_connection(
+            conn,
+            std::sync::Arc::new(CatalogAccess::new()),
+            CatalogAdmission::Admitted(0),
+            THUMBNAIL_SCHEMA_GENERATION.load(Ordering::Acquire),
+            ThumbnailColumns::default(),
+            Some('c'),
+        );
+        let expected = db.load_one("legacy").unwrap().unwrap().cover;
+        assert_eq!(expected, CoverIdentity::Legacy);
+        assert!(
+            db.matches_video_seed("legacy", 1, 2, &[1, 2], &expected)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("legacy", 1, 2, &[1, 2], &CoverIdentity::Unknown)
+                .unwrap()
+        );
+        assert!(
+            !db.matches_video_seed("dims-only", 1, 2, &[], &CoverIdentity::Legacy)
+                .unwrap()
+        );
+        assert!(!db.contains_filename("dims-only").unwrap());
+        assert!(
+            !db.matches_video_seed("missing", 1, 2, &[], &CoverIdentity::Legacy)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn filename_inventory_uses_literal_unicode_prefix_without_reading_payloads() {
+        let db = open_in_memory();
+        let prefix = "folderthumb:日本%_本#pin:";
+        let first = format!("{prefix}first");
+        let second = format!("{prefix}second");
+        let wildcard_neighbor = "folderthumb:日本XX本#pin:other";
+        let case_neighbor = "folderthumb:日本%_本#PIN:other";
+        // Invalid payload columns must not affect these filename-only reads.
+        for key in [
+            first.as_str(),
+            second.as_str(),
+            wildcard_neighbor,
+            case_neighbor,
+        ] {
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO thumbnails (filename, mtime, file_size, width, height, thumb_data) VALUES (?1, 1, 2, 3, 4, 'invalid pixels')",
+                params![key],
+            ).unwrap();
+        }
+        assert!(db.contains_filename(&first).unwrap());
+        assert!(!db.contains_filename(prefix).unwrap());
+        let mut keys = db.list_filenames_with_prefix(prefix).unwrap();
+        keys.sort();
+        assert_eq!(keys, vec![first, second]);
+        assert!(db.list_filenames_with_prefix("absent").unwrap().is_empty());
+        assert_eq!(db.list_filenames_with_prefix("").unwrap().len(), 4);
+        db.save_page_dims("dims-only", 1, 2, Some((3, 4)), None)
+            .unwrap();
+        assert!(!db.contains_filename("dims-only").unwrap());
+        assert!(db.list_filenames_with_prefix("dims-").unwrap().is_empty());
     }
 
     #[test]
     fn pin_materialization_batch_rolls_back_delete_when_seed_fails() {
         let db = open_in_memory();
-        db.save("old", 1, 1, 1, 1, None, b"old").unwrap();
+        db.save(
+            "old",
+            1,
+            1,
+            1,
+            1,
+            None,
+            b"old",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         db.conn.lock().unwrap().execute_batch("CREATE TRIGGER reject_seed BEFORE INSERT ON thumbnails WHEN NEW.filename = 'seed' BEGIN SELECT RAISE(ABORT, 'rejected seed'); END;").unwrap();
         let mut bytes = Vec::new();
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
@@ -2830,6 +4206,8 @@ mod tests {
             mtime: 2,
             file_size: 2,
             jpeg_data: bytes,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
             source_dims: None,
             layout_dims: None,
             folder_provenance: Some(FolderThumbProvenance::Seeded),
@@ -2850,7 +4228,18 @@ mod tests {
     #[test]
     fn pin_materialization_cancelled_owner_cannot_delete_newer_seed() {
         let db = std::sync::Arc::new(open_in_memory());
-        db.save("newer", 2, 2, 1, 1, None, b"newer").unwrap();
+        db.save(
+            "newer",
+            2,
+            2,
+            1,
+            1,
+            None,
+            b"newer",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         let guard = db.conn.lock().unwrap();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_db = db.clone();
@@ -2886,10 +4275,32 @@ mod tests {
             "folderthumb:auto-v2:numeric:d3:child#pin:video",
             "folderthumb:auto-v3:numeric:d3:C:\\child#pin:folder",
         ] {
-            db.save(key, 1, 2, 1, 1, None, b"bytes").unwrap();
+            db.save(
+                key,
+                1,
+                2,
+                1,
+                1,
+                None,
+                b"bytes",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
             expected += 1;
             assert_eq!(revision(&db).revision, expected, "insert {key}");
-            db.save(key, 2, 3, 1, 1, None, b"bytes2").unwrap();
+            db.save(
+                key,
+                2,
+                3,
+                1,
+                1,
+                None,
+                b"bytes2",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
             expected += 1;
             assert_eq!(revision(&db).revision, expected, "replace {key}");
             db.delete_one(key).unwrap();
@@ -2904,9 +4315,22 @@ mod tests {
             1,
             None,
             b"bytes",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
-        db.save("image.jpg", 1, 2, 1, 1, None, b"bytes").unwrap();
+        db.save(
+            "image.jpg",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"bytes",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         assert_eq!(
             revision(&db).revision,
             expected,
@@ -2943,8 +4367,18 @@ mod tests {
         let folder = temp.path().join("folder");
         let db = CatalogDb::open(&cache, &folder).unwrap();
         let first_instance = revision(&db).instance_id;
-        db.save("zipthumb:book.zip", 1, 2, 1, 1, None, b"bytes")
-            .unwrap();
+        db.save(
+            "zipthumb:book.zip",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"bytes",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         let before = revision(&db).revision;
         db.delete_missing(&HashSet::new()).unwrap();
         assert_eq!(revision(&db).revision, before + 1);
@@ -3030,7 +4464,17 @@ mod tests {
         // Opening an old schema may prune released rows; triggers were installed
         // before that migration. Exercise a fresh row through the public writer.
         writable
-            .save("zipthumb:book.zip", 1, 2, 1, 1, None, b"bytes")
+            .save(
+                "zipthumb:book.zip",
+                1,
+                2,
+                1,
+                1,
+                None,
+                b"bytes",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         let before = revision(&writable).revision;
         writable.delete_one("zipthumb:book.zip").unwrap();
@@ -3271,7 +4715,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("music");
         let db = std::sync::Arc::new(CatalogDb::open(temp.path(), &folder).unwrap());
-        db.save("photo.jpg", 1, 2, 1, 1, None, b"pixels").unwrap();
+        db.save(
+            "photo.jpg",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"pixels",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         assert_eq!(delete_all_cache(temp.path()), 1);
         assert!(!db_path_for(temp.path(), &folder).exists());
         assert!(db.load_one("photo.jpg").is_err());
@@ -3300,6 +4755,8 @@ mod tests {
             mtime: 7,
             file_size: 13,
             jpeg_data: encode_thumb_webp(&image, 2, 80.0).unwrap().0,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
             source_dims: Some((2, 3)),
             layout_dims: None,
             folder_provenance: None,
@@ -3312,14 +4769,25 @@ mod tests {
         save_audio_art_absence(temp.path(), &c, &cn, stamp, admission, &cancel).unwrap();
         save_audio_art_absence(temp.path(), &d, &dn, stamp, admission, &cancel).unwrap();
         let db = CatalogDb::open(temp.path(), &c.parent).unwrap();
-        db.save("photo.jpg", 1, 1, 1, 1, None, b"photo").unwrap();
+        db.save(
+            "photo.jpg",
+            1,
+            1,
+            1,
+            1,
+            None,
+            b"photo",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         assert_eq!(db.load_all().unwrap().len(), 1);
         assert_eq!(db.load_source_dims().unwrap().len(), 1);
         assert!(db.load_source_dims_matching(7, 13).unwrap().is_empty());
         db.delete_missing(&HashSet::new()).unwrap();
         assert!(matches!(
             lookup_audio_art(temp.path(), &c, &ck, stamp, admission).unwrap(),
-            AudioArtCached::Pixels(_)
+            AudioArtCached::Pixels(entry) if entry.cover == CoverIdentity::Unrotatable
         ));
         assert!(matches!(
             lookup_audio_art(temp.path(), &d, &dk, stamp, admission).unwrap(),
@@ -3412,6 +4880,8 @@ mod tests {
             layout_dims: None,
             folder_provenance: None,
             selection_proof: None,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
         };
         save_audio_art_pixels(temp.path(), &scope, &key, &entry, admission, &cancel).unwrap();
         assert!(matches!(
@@ -3455,8 +4925,18 @@ mod tests {
         ));
         assert!(!db_path_for(temp.path(), &scope.parent).exists());
         let db = CatalogDb::open(temp.path(), &scope.parent).unwrap();
-        db.save("original.jpg", 1, 2, 1, 1, None, b"released")
-            .unwrap();
+        db.save(
+            "original.jpg",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"released",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         assert!(matches!(
             lookup_audio_art(temp.path(), &scope, &key, stamp, admission).unwrap(),
             AudioArtCached::Miss
@@ -3552,7 +5032,18 @@ mod tests {
             let parent = Path::new(r"C:\clear-wal");
             let path = db_path_for(temp.path(), parent);
             let db = CatalogDb::open(temp.path(), parent).unwrap();
-            db.save("photo.jpg", 1, 2, 1, 1, None, b"cached").unwrap();
+            db.save(
+                "photo.jpg",
+                1,
+                2,
+                1,
+                1,
+                None,
+                b"cached",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
             let reader = CatalogDb::open_existing_read_only(temp.path(), parent)
                 .unwrap()
                 .unwrap();
@@ -3624,7 +5115,19 @@ mod tests {
         let parent = Path::new(r"C:\same-folder");
         let cleared = CatalogDb::open(&cleared_cache, parent).unwrap();
         let other = CatalogDb::open(&other_cache, parent).unwrap();
-        other.save("keep.jpg", 1, 2, 1, 1, None, b"keep").unwrap();
+        other
+            .save(
+                "keep.jpg",
+                1,
+                2,
+                1,
+                1,
+                None,
+                b"keep",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
         let other_path = db_path_for(&other_cache, parent);
         let wal = catalog_test_sidecar(&other_path, "-wal");
         let before = std::fs::read(&wal).unwrap();
@@ -3738,7 +5241,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("music");
         let db = CatalogDb::open(temp.path(), &parent).unwrap();
-        db.save("photo.jpg", 1, 2, 1, 1, None, b"released").unwrap();
+        db.save(
+            "photo.jpg",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"released",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         assert_eq!(delete_old_cache(temp.path(), 365), 0);
         assert!(db.is_retired());
         let entry = db
@@ -3772,6 +5286,10 @@ mod tests {
         let dk = d.key_for(&d.parent.join("song.mp3"));
         save_audio_art_absence(temp.path(), &c, &ck, stamp, admitted, &cancel).unwrap();
         save_audio_art_absence(temp.path(), &d, &dk, stamp, admitted, &cancel).unwrap();
+        let db = CatalogDb::open(temp.path(), &c.parent).unwrap();
+        db.save_page_dims("page_0000", 1, 2, Some((1600, 900)), None)
+            .unwrap();
+        drop(db);
         let deletion = access.begin_delete(CatalogDeleteOperation::All).unwrap();
         deletion.retire_connections();
         assert!(delete_folder_cache_under_delete(temp.path(), &c.parent).unwrap());
@@ -3785,6 +5303,19 @@ mod tests {
             lookup_audio_art(temp.path(), &d, &dk, stamp, new).unwrap(),
             AudioArtCached::NoArt
         ));
+        let db = CatalogDb::open_existing_read_only(temp.path(), &d.parent)
+            .unwrap()
+            .unwrap();
+        assert!(db.load_source_dims().unwrap().is_empty());
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM page_dims", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -3916,6 +5447,8 @@ mod tests {
             layout_dims: None,
             folder_provenance: None,
             selection_proof: None,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
         };
         save_audio_art_pixels(temp.path(), &scope, &key, &entry, admission, &cancel).unwrap();
         let calls = std::cell::Cell::new(0);
@@ -3995,7 +5528,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("music");
         let db = std::sync::Arc::new(CatalogDb::open(temp.path(), &parent).unwrap());
-        db.save("photo.jpg", 1, 2, 1, 1, None, b"released").unwrap();
+        db.save(
+            "photo.jpg",
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"released",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         let access = CatalogAccess::for_cache_dir(temp.path());
         let deletion = access.begin_delete(CatalogDeleteOperation::All).unwrap();
         deletion.retire_connections();
@@ -4024,7 +5568,17 @@ mod tests {
         assert!(db.load_one("photo.jpg").is_err());
         let in_memory = open_in_memory();
         in_memory
-            .save("photo.jpg", 1, 2, 1, 1, None, b"pixels")
+            .save(
+                "photo.jpg",
+                1,
+                2,
+                1,
+                1,
+                None,
+                b"pixels",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         assert!(
             in_memory
@@ -4056,6 +5610,595 @@ mod tests {
         assert!(columns.contains("source_height"));
         assert!(columns.contains("layout_width"));
         assert!(columns.contains("layout_height"));
+        assert!(columns.contains("cover_key"));
+    }
+
+    #[test]
+    fn cover_identity_additive_migration_preserves_legacy_rows_and_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("photos");
+        let path = db_path_for(temp.path(), &folder);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('version', '2');
+             CREATE TABLE thumbnails (
+                 filename TEXT PRIMARY KEY, mtime INTEGER, file_size INTEGER,
+                 width INTEGER, height INTEGER, thumb_data BLOB,
+                 source_width INTEGER, source_height INTEGER,
+                 layout_width INTEGER, layout_height INTEGER,
+                 folder_provenance TEXT, selection_proof TEXT
+             );
+             INSERT INTO thumbnails VALUES
+                 ('image.jpg', 1, 2, 3, 4, X'0102', 30, 40, NULL, NULL, NULL, NULL);",
+        )
+        .unwrap();
+        drop(conn);
+
+        // The lazy reader must accept the pre-cover schema without migrating it.
+        let work = CatalogWork::capture(temp.path());
+        let reader = work
+            .open_existing_collection_parent(&folder)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reader.load_all().unwrap()["image.jpg"].cover,
+            CoverIdentity::Legacy
+        );
+        assert_eq!(
+            reader.load_one("image.jpg").unwrap().unwrap().cover,
+            CoverIdentity::Legacy
+        );
+        assert_eq!(
+            reader
+                .load_latest_with_prefix("image")
+                .unwrap()
+                .unwrap()
+                .1
+                .cover,
+            CoverIdentity::Legacy
+        );
+        assert!(!thumbnail_column_exists(&reader.phase().unwrap(), "cover_key").unwrap());
+        drop(reader);
+
+        let db = CatalogDb::open(temp.path(), &folder).unwrap();
+        let entry = db.load_one("image.jpg").unwrap().unwrap();
+        assert_eq!(entry.jpeg_data, [1, 2]);
+        assert_eq!(entry.cover, CoverIdentity::Legacy);
+        let conn = db.phase().unwrap();
+        assert!(thumbnail_column_exists(&conn, "cover_key").unwrap());
+        let version: String = conn
+            .query_row("SELECT value FROM meta WHERE key='version'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, "2");
+        assert_eq!(CATALOG_VERSION, "2");
+    }
+
+    #[test]
+    fn cover_identity_round_trips_all_catalog_readers() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = PathBuf::from(r"C:\photos");
+        let db = CatalogDb::open(temp.path(), &folder).unwrap();
+        let covers = [
+            CoverIdentity::Legacy,
+            CoverIdentity::Unknown,
+            CoverIdentity::Unrotatable,
+            CoverIdentity::Page("c:/book.zip::nested/001.png".into()),
+        ];
+        for (index, cover) in covers.iter().enumerate() {
+            db.save(
+                &format!("row{index}"),
+                1,
+                2,
+                3,
+                4,
+                None,
+                b"pixels",
+                cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        }
+        drop(db);
+        let db = CatalogDb::open_existing_read_only(temp.path(), &folder)
+            .unwrap()
+            .unwrap();
+        let all = db.load_all().unwrap();
+        for (index, cover) in covers.iter().enumerate() {
+            let key = format!("row{index}");
+            assert_eq!(&all[&key].cover, cover);
+            assert_eq!(&db.load_one(&key).unwrap().unwrap().cover, cover);
+            assert_eq!(
+                &db.load_latest_with_prefix_matching(&key, Some((1, 2)))
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .cover,
+                cover
+            );
+        }
+    }
+
+    #[test]
+    fn cover_identity_audio_art_reads_legacy_schema_with_and_without_absence_table() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = AudioArtCatalogScope::new(&temp.path().join("music"));
+        let key = scope.key_for(&scope.parent.join("song.mp3"));
+        let path = db_path_for(temp.path(), &scope.parent);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE thumbnails (
+                filename TEXT PRIMARY KEY, mtime INTEGER, file_size INTEGER,
+                thumb_data BLOB, source_width INTEGER, source_height INTEGER
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO thumbnails VALUES (?1, 1, 2, X'0102', 30, 40)",
+            [&key],
+        )
+        .unwrap();
+        let stamp = AudioArtSourceStamp {
+            mtime_secs: 1,
+            file_size: 2,
+        };
+        let admission = CatalogAccess::for_cache_dir(temp.path()).admit();
+        for has_absence in [false, true] {
+            if has_absence {
+                ensure_audio_art_schema(&conn).unwrap();
+            }
+            let AudioArtCached::Pixels(entry) =
+                lookup_audio_art(temp.path(), &scope, &key, stamp, admission).unwrap()
+            else {
+                panic!("legacy audio thumbnail must remain readable");
+            };
+            assert_eq!(entry.cover, CoverIdentity::Legacy);
+            assert_eq!(entry.jpeg_data, [1, 2]);
+            assert_eq!(entry.source_dims, Some((30, 40)));
+        }
+        assert!(!thumbnail_column_exists(&conn, "cover_key").unwrap());
+    }
+
+    #[test]
+    fn cover_identity_is_written_by_every_thumbnail_save_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = Path::new(r"D:\books");
+        let db = CatalogDb::open(temp.path(), folder).unwrap();
+        for (cover, encoded_cover, moved_cover) in [
+            (
+                CoverIdentity::Page("d:/book.zip::001.png".into()),
+                "q:/book.zip::001.png",
+                CoverIdentity::Page("e:/book.zip::001.png".into()),
+            ),
+            (
+                CoverIdentity::Page("c:/cache/book.zip::001.png".into()),
+                "p:c:/cache/book.zip::001.png",
+                CoverIdentity::Page("c:/cache/book.zip::001.png".into()),
+            ),
+        ] {
+            let data = encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+                .unwrap()
+                .0;
+            db.save(
+                "save",
+                1,
+                2,
+                2,
+                3,
+                None,
+                &data,
+                &cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.save_with_layout_dims(
+                "layout",
+                1,
+                2,
+                2,
+                3,
+                None,
+                None,
+                &data,
+                &cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.save_with_folder_proof(
+                "proof",
+                1,
+                2,
+                2,
+                3,
+                None,
+                None,
+                &data,
+                None,
+                None,
+                &cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            assert!(
+                db.save_thumb_bytes(
+                    "bytes",
+                    1,
+                    2,
+                    None,
+                    &data,
+                    &cover,
+                    AutoMaterial::NotAutomatic
+                )
+                .unwrap()
+            );
+            assert!(
+                db.save_thumb_bytes_with_layout_dims(
+                    "bytes_layout",
+                    1,
+                    2,
+                    None,
+                    None,
+                    &data,
+                    &cover,
+                    AutoMaterial::NotAutomatic
+                )
+                .unwrap()
+            );
+            assert!(
+                db.save_auto_folder_bytes(
+                    "auto",
+                    1,
+                    2,
+                    None,
+                    None,
+                    &data,
+                    None,
+                    &cover,
+                    AutoMaterial::NotAutomatic
+                )
+                .unwrap()
+            );
+            assert!(
+                db.save_seeded_folder_bytes(
+                    "seed",
+                    1,
+                    2,
+                    None,
+                    &data,
+                    &cover,
+                    AutoMaterial::NotAutomatic
+                )
+                .unwrap()
+            );
+            let entry = CacheEntry {
+                mtime: 1,
+                file_size: 2,
+                jpeg_data: data,
+                cover: cover.clone(),
+                auto_material: AutoMaterial::NotAutomatic,
+                source_dims: None,
+                layout_dims: None,
+                folder_provenance: None,
+                selection_proof: None,
+            };
+            assert!(
+                db.commit_pin_materializations(
+                    &[],
+                    &[("pin".into(), entry)],
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+            );
+            let rows = db.load_all().unwrap();
+            assert_eq!(rows.len(), 8);
+            for entry in rows.values() {
+                assert_eq!(entry.cover, cover);
+            }
+            let encoded: Vec<String> = db
+                .phase()
+                .unwrap()
+                .prepare("SELECT cover_key FROM thumbnails")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(encoded, vec![encoded_cover; 8]);
+            let moved = CatalogDb::open_existing_read_only(temp.path(), Path::new(r"E:\books"))
+                .unwrap()
+                .unwrap();
+            for entry in moved.load_all().unwrap().values() {
+                assert_eq!(entry.cover, moved_cover);
+            }
+        }
+    }
+
+    #[test]
+    fn cover_identity_shared_drive_catalog_rebases_every_reader_and_maintenance_successor() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = Path::new(r"D:\books");
+        let moved = Path::new(r"E:\books");
+        assert_eq!(
+            db_path_for(temp.path(), original),
+            db_path_for(temp.path(), moved)
+        );
+        let source_cover = CoverIdentity::Page("d:/books/book.zip::nested/001.png".into());
+        let writer = CatalogDb::open(temp.path(), original).unwrap();
+        writer
+            .save(
+                "cover",
+                1,
+                2,
+                3,
+                4,
+                None,
+                b"pixels",
+                &source_cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let expected = CoverIdentity::Page("e:/books/book.zip::nested/001.png".into());
+        let work = CatalogWork::capture(temp.path());
+        let readers = [
+            CatalogDb::open(temp.path(), moved).unwrap(),
+            CatalogDb::open_existing_read_only(temp.path(), moved)
+                .unwrap()
+                .unwrap(),
+            CatalogDb::open_for_folder_selection(temp.path(), moved)
+                .unwrap()
+                .unwrap(),
+            work.open_existing_collection_parent(moved)
+                .unwrap()
+                .unwrap(),
+        ];
+        for reader in &readers {
+            assert_eq!(reader.load_all().unwrap()["cover"].cover, expected);
+            assert_eq!(reader.load_one("cover").unwrap().unwrap().cover, expected);
+            assert_eq!(
+                reader
+                    .load_latest_with_prefix("cov")
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .cover,
+                expected
+            );
+            assert_eq!(
+                reader
+                    .load_latest_with_prefix_matching("cov", Some((1, 2)))
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .cover,
+                expected
+            );
+        }
+        assert_eq!(
+            writer.load_one("cover").unwrap().unwrap().cover,
+            source_cover
+        );
+        let access = CatalogAccess::for_cache_dir(temp.path());
+        let deletion = access.begin_delete(CatalogDeleteOperation::All).unwrap();
+        deletion.retire_connections();
+        drop(deletion);
+        for reader in &readers {
+            assert_eq!(
+                reader
+                    .resume_cache_only_after_maintenance("cover", &|| false)
+                    .unwrap()
+                    .unwrap()
+                    .cover,
+                expected
+            );
+        }
+        let reverse = CatalogDb::open(temp.path(), moved).unwrap();
+        reverse
+            .save(
+                "cover",
+                1,
+                2,
+                3,
+                4,
+                None,
+                b"pixels",
+                &expected,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let original_reader = CatalogDb::open_existing_read_only(temp.path(), original)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original_reader.load_one("cover").unwrap().unwrap().cover,
+            source_cover
+        );
+    }
+
+    #[test]
+    fn cover_identity_drive_less_reader_does_not_refresh_current_drive_relative_rows() {
+        let db = open_in_memory().with_cover_source_folder(Path::new(r"D:\books"));
+        let drive_cover = CoverIdentity::Page("d:/books/book.zip::001.png".into());
+        db.save(
+            "drive",
+            1,
+            2,
+            3,
+            4,
+            None,
+            b"pixels",
+            &drive_cover,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        let db = db.with_cover_source_folder(Path::new("__synthetic__"));
+        db.save(
+            "absolute",
+            1,
+            2,
+            3,
+            4,
+            None,
+            b"pixels",
+            &drive_cover,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        let unc_cover = CoverIdentity::Page("//server/share/book.zip::001.png".into());
+        db.save(
+            "unc",
+            1,
+            2,
+            3,
+            4,
+            None,
+            b"pixels",
+            &unc_cover,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        assert_eq!(
+            db.load_one("drive").unwrap().unwrap().cover,
+            CoverIdentity::Unknown
+        );
+        assert_eq!(
+            db.load_all().unwrap()["drive"].cover,
+            CoverIdentity::Unknown
+        );
+        assert_eq!(
+            db.load_latest_with_prefix("drive")
+                .unwrap()
+                .unwrap()
+                .1
+                .cover,
+            CoverIdentity::Unknown
+        );
+        assert_eq!(db.load_one("absolute").unwrap().unwrap().cover, drive_cover);
+        assert_eq!(db.load_one("unc").unwrap().unwrap().cover, unc_cover);
+    }
+
+    #[test]
+    fn cover_identity_converted_archive_read_location_round_trips_same_and_other_drive() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Path::new(r"D:\library");
+        let db = CatalogDb::open(temp.path(), library).unwrap();
+        for (key, archive, encoded) in [
+            (
+                "other",
+                r"C:\cache\converted.zip",
+                "p:c:/cache/converted.zip::normalized/cover.png",
+            ),
+            (
+                "same",
+                r"D:\cache\converted.zip",
+                "q:/cache/converted.zip::normalized/cover.png",
+            ),
+        ] {
+            // A converted book stores the actual cache ZIP page, not its original RAR path.
+            let location = crate::thumb_loader::ReadLocation::ArchiveEntry {
+                archive: PathBuf::from(archive),
+                entry: "normalized/cover.png".into(),
+            };
+            let cover = crate::thumb_loader::cover_identity_for_location(
+                &location,
+                Some(Path::new(r"D:\unused-books")),
+            );
+            assert_eq!(
+                cover,
+                CoverIdentity::Page(crate::adjustment_db::zip_entry_key(
+                    Path::new(archive),
+                    "normalized/cover.png"
+                ))
+            );
+            db.save(
+                key,
+                1,
+                2,
+                3,
+                4,
+                None,
+                b"pixels",
+                &cover,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            let stored: String = db
+                .phase()
+                .unwrap()
+                .query_row(
+                    "SELECT cover_key FROM thumbnails WHERE filename=?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, encoded);
+            assert_eq!(db.load_one(key).unwrap().unwrap().cover, cover);
+            let reader = CatalogDb::open_existing_read_only(temp.path(), library)
+                .unwrap()
+                .unwrap();
+            assert_eq!(reader.load_all().unwrap()[key].cover, cover);
+            assert_eq!(reader.load_one(key).unwrap().unwrap().cover, cover);
+            assert_eq!(
+                reader
+                    .load_latest_with_prefix(key)
+                    .unwrap()
+                    .unwrap()
+                    .1
+                    .cover,
+                cover
+            );
+        }
+        // The other-drive source is external to the catalog and remains absolute even
+        // when its original library's shared catalog is reopened under a new drive.
+        let moved = CatalogDb::open_existing_read_only(temp.path(), Path::new(r"E:\library"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            moved.load_one("other").unwrap().unwrap().cover,
+            CoverIdentity::Page("c:/cache/converted.zip::normalized/cover.png".into())
+        );
+    }
+
+    #[test]
+    fn cover_identity_audio_lookup_uses_opened_scope_drive() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = AudioArtCatalogScope::new(Path::new(r"E:\music"));
+        let key = scope.key_for(&scope.parent.join("song.mp3"));
+        let db = CatalogDb::open(temp.path(), &scope.parent).unwrap();
+        // Audio's dedicated writer always writes Unrotatable. Exercise its custom
+        // SQL reader too, with a drive-relative current row at the shared boundary.
+        db.save(
+            &key,
+            1,
+            2,
+            3,
+            4,
+            None,
+            b"pixels",
+            &CoverIdentity::Page("e:/music/cover.jpg".into()),
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        let AudioArtCached::Pixels(entry) = lookup_audio_art(
+            temp.path(),
+            &scope,
+            &key,
+            AudioArtSourceStamp {
+                mtime_secs: 1,
+                file_size: 2,
+            },
+            CatalogAccess::for_cache_dir(temp.path()).admit(),
+        )
+        .unwrap() else {
+            panic!("expected current audio row")
+        };
+        assert_eq!(
+            entry.cover,
+            CoverIdentity::Page("e:/music/cover.jpg".into())
+        );
     }
 
     #[test]
@@ -4072,6 +6215,8 @@ mod tests {
             473,
             Some((595_276, 841_890)),
             b"development-v1",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
         db.conn
@@ -4096,6 +6241,8 @@ mod tests {
                 Some((327, 473)),
                 Some((595_276, 841_890)),
                 b"fixed",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
             )
             .unwrap();
         drop(migrated);
@@ -4118,8 +6265,18 @@ mod tests {
         let cache_dir = tmp.path().join("cache");
         let folder = tmp.path().join("photos");
         let db = CatalogDb::open(&cache_dir, &folder).unwrap();
-        db.save("image.jpg", 1, 10, 8, 8, Some((4000, 3000)), b"image")
-            .unwrap();
+        db.save(
+            "image.jpg",
+            1,
+            10,
+            8,
+            8,
+            Some((4000, 3000)),
+            b"image",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         db.save(
             "pdfthumb:book.pdf",
             1,
@@ -4128,6 +6285,8 @@ mod tests {
             8,
             Some((327, 473)),
             b"legacy-pdf",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
         db.conn
@@ -4159,6 +6318,8 @@ mod tests {
             192,
             Some((4000, 3000)),
             b"fake_webp",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
 
@@ -4184,6 +6345,8 @@ mod tests {
             Some((273, 416)),
             Some((468_600, 714_360)),
             b"fake_webp",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
 
@@ -4253,7 +6416,12 @@ mod tests {
         let all = db.load_all().unwrap();
         assert_eq!(all["image.jpg"].source_dims, Some((4000, 3000)));
         assert_eq!(all["image.jpg"].layout_dims, None);
+        assert_eq!(all["image.jpg"].cover, CoverIdentity::Legacy);
         assert_eq!(db.load_one("image.jpg").unwrap().unwrap().layout_dims, None);
+        assert_eq!(
+            db.load_one("image.jpg").unwrap().unwrap().cover,
+            CoverIdentity::Legacy
+        );
         assert_eq!(
             db.load_latest_with_prefix("image")
                 .unwrap()
@@ -4262,15 +6430,44 @@ mod tests {
                 .layout_dims,
             None
         );
+        assert_eq!(
+            db.load_latest_with_prefix("image")
+                .unwrap()
+                .unwrap()
+                .1
+                .cover,
+            CoverIdentity::Legacy
+        );
+        assert!(!thumbnail_column_exists(&db.phase().unwrap(), "cover_key").unwrap());
     }
 
     #[test]
     fn catalog_save_overwrites() {
         let db = open_in_memory();
-        db.save("img.jpg", 100, 500, 128, 96, None, b"data1")
-            .unwrap();
-        db.save("img.jpg", 200, 600, 128, 96, None, b"data2")
-            .unwrap();
+        db.save(
+            "img.jpg",
+            100,
+            500,
+            128,
+            96,
+            None,
+            b"data1",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "img.jpg",
+            200,
+            600,
+            128,
+            96,
+            None,
+            b"data2",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let map = db.load_all().unwrap();
         assert_eq!(map.len(), 1);
@@ -4281,8 +6478,18 @@ mod tests {
     #[test]
     fn catalog_source_dims_none() {
         let db = open_in_memory();
-        db.save("no_dims.jpg", 100, 500, 128, 96, None, b"data")
-            .unwrap();
+        db.save(
+            "no_dims.jpg",
+            100,
+            500,
+            128,
+            96,
+            None,
+            b"data",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let map = db.load_all().unwrap();
         assert_eq!(map["no_dims.jpg"].source_dims, None);
@@ -4293,10 +6500,30 @@ mod tests {
         // Callers use the difference to decide whether reading a thumbnail is worth it:
         // a missing row has nothing to recover, an empty one predates the columns.
         let db = open_in_memory();
-        db.save("wide.jpg", 1, 10, 128, 96, Some((4000, 3000)), b"thumb")
-            .unwrap();
-        db.save("legacy.jpg", 2, 20, 128, 96, None, b"thumb")
-            .unwrap();
+        db.save(
+            "wide.jpg",
+            1,
+            10,
+            128,
+            96,
+            Some((4000, 3000)),
+            b"thumb",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "legacy.jpg",
+            2,
+            20,
+            128,
+            96,
+            None,
+            b"thumb",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let dims = db.load_source_dims().unwrap();
         assert_eq!(dims.get("wide.jpg"), Some(&Some((4000, 3000))));
@@ -4308,11 +6535,42 @@ mod tests {
     #[test]
     fn source_dims_query_agrees_with_the_full_load_it_replaces() {
         let db = open_in_memory();
-        db.save("a.jpg", 1, 10, 128, 96, Some((1200, 1800)), b"a")
-            .unwrap();
-        db.save("b.jpg", 2, 20, 128, 96, Some((1800, 1200)), b"b")
-            .unwrap();
-        db.save("c.jpg", 3, 30, 128, 96, None, b"c").unwrap();
+        db.save(
+            "a.jpg",
+            1,
+            10,
+            128,
+            96,
+            Some((1200, 1800)),
+            b"a",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "b.jpg",
+            2,
+            20,
+            128,
+            96,
+            Some((1800, 1200)),
+            b"b",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "c.jpg",
+            3,
+            30,
+            128,
+            96,
+            None,
+            b"c",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let full = db.load_all().unwrap();
         let dims = db.load_source_dims().unwrap();
@@ -4323,13 +6581,442 @@ mod tests {
     }
 
     #[test]
+    fn page_dims_preserves_old_webp_and_returns_new_dimensions() {
+        let db = open_in_memory();
+        db.save(
+            "page_0000",
+            1,
+            10,
+            8,
+            12,
+            Some((800, 1200)),
+            b"old_webp",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save_page_dims(
+            "page_0000",
+            2,
+            20,
+            Some((1600, 900)),
+            Some((800_000, 450_000)),
+        )
+        .unwrap();
+        let webp = db.load_one("page_0000").unwrap().unwrap();
+        assert_eq!((webp.mtime, webp.file_size), (1, 10));
+        assert_eq!(webp.jpeg_data, b"old_webp");
+        assert_eq!(webp.source_dims, Some((800, 1200)));
+        assert_eq!(db.load_all().unwrap().len(), 1);
+        assert_eq!(
+            db.load_source_dims().unwrap()["page_0000"],
+            Some((1600, 900))
+        );
+        let stored: (i64, i64, u32, u32) = db.conn.lock().unwrap().query_row(
+            "SELECT mtime, file_size, layout_width, layout_height FROM page_dims WHERE filename='page_0000'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(stored, (2, 20, 800_000, 450_000));
+    }
+
+    #[test]
+    fn page_dims_updates_legacy_null_dimensions_without_replacing_webp() {
+        let db = open_in_memory();
+        db.save(
+            "page.jpg",
+            1,
+            10,
+            8,
+            12,
+            None,
+            b"legacy_webp",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save_page_dims("page.jpg", 1, 10, Some((1200, 800)), None)
+            .unwrap();
+        assert_eq!(
+            db.load_source_dims().unwrap()["page.jpg"],
+            Some((1200, 800))
+        );
+        assert_eq!(
+            db.load_source_dims_matching(1, 10).unwrap()["page.jpg"],
+            Some((1200, 800))
+        );
+        let webp = db.load_one("page.jpg").unwrap().unwrap();
+        assert_eq!(webp.jpeg_data, b"legacy_webp");
+        assert_eq!(webp.source_dims, None);
+    }
+
+    #[test]
+    fn page_dims_matching_filters_each_epub_generation_before_merging() {
+        let db = open_in_memory();
+        db.save(
+            "page_0000",
+            1,
+            10,
+            8,
+            12,
+            Some((800, 1200)),
+            b"old",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save_page_dims("page_0000", 2, 20, Some((1600, 900)), None)
+            .unwrap();
+        db.save_page_dims("page_0001", 2, 20, Some((900, 1600)), None)
+            .unwrap();
+        let old = db.load_source_dims_matching(1, 10).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old["page_0000"], Some((800, 1200)));
+        let new = db.load_source_dims_matching(2, 20).unwrap();
+        assert_eq!(new.len(), 2);
+        assert_eq!(new["page_0000"], Some((1600, 900)));
+        assert_eq!(new["page_0001"], Some((900, 1600)));
+        assert!(db.load_source_dims_matching(1, 20).unwrap().is_empty());
+        assert!(db.load_source_dims_matching(2, 10).unwrap().is_empty());
+        // No WebP is synthesized for dimensions-only pages.
+        assert!(db.load_one("page_0001").unwrap().is_none());
+    }
+
+    #[test]
+    fn webp_save_entry_points_replace_page_dims_atomically() {
+        let db = open_in_memory();
+        let bytes = encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+            .unwrap()
+            .0;
+        let keys = [
+            "save",
+            "layout",
+            "bytes",
+            "bytes_layout",
+            "auto",
+            "seed",
+            "pin",
+        ];
+        for key in keys {
+            db.save_page_dims(key, 1, 10, Some((900, 1600)), None)
+                .unwrap();
+        }
+        db.save(
+            "save",
+            2,
+            20,
+            2,
+            3,
+            Some((1600, 900)),
+            &bytes,
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save_with_layout_dims(
+            "layout",
+            2,
+            20,
+            2,
+            3,
+            Some((1600, 900)),
+            Some((160_000, 90_000)),
+            &bytes,
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        assert!(
+            db.save_thumb_bytes(
+                "bytes",
+                2,
+                20,
+                Some((1600, 900)),
+                &bytes,
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic
+            )
+            .unwrap()
+        );
+        assert!(
+            db.save_thumb_bytes_with_layout_dims(
+                "bytes_layout",
+                2,
+                20,
+                Some((1600, 900)),
+                None,
+                &bytes,
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic
+            )
+            .unwrap()
+        );
+        assert!(
+            db.save_auto_folder_bytes(
+                "auto",
+                2,
+                20,
+                Some((1600, 900)),
+                None,
+                &bytes,
+                None,
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic
+            )
+            .unwrap()
+        );
+        assert!(
+            db.save_seeded_folder_bytes(
+                "seed",
+                2,
+                20,
+                Some((1600, 900)),
+                &bytes,
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic
+            )
+            .unwrap()
+        );
+        let entry = CacheEntry {
+            mtime: 2,
+            file_size: 20,
+            jpeg_data: bytes,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
+            source_dims: None,
+            layout_dims: None,
+            folder_provenance: None,
+            selection_proof: None,
+        };
+        assert!(
+            db.commit_pin_materializations(&[], &[("pin".into(), entry)], &AtomicBool::new(false))
+                .unwrap()
+        );
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM page_dims", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        for key in keys {
+            let dims = db.load_source_dims().unwrap();
+            assert_eq!(
+                dims[key],
+                if key == "pin" {
+                    None
+                } else {
+                    Some((1600, 900))
+                },
+                "{key}"
+            );
+        }
+
+        db.save_page_dims("save", 3, 30, Some((100, 200)), None)
+            .unwrap();
+        db.conn.lock().unwrap().execute_batch("CREATE TRIGGER reject_dims_delete BEFORE DELETE ON page_dims BEGIN SELECT RAISE(ABORT, 'reject deletion'); END;").unwrap();
+        assert!(
+            db.save(
+                "save",
+                4,
+                40,
+                1,
+                1,
+                Some((1, 1)),
+                b"rejected",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic
+            )
+            .is_err()
+        );
+        assert_eq!(db.load_one("save").unwrap().unwrap().mtime, 2);
+        assert_eq!(db.load_source_dims().unwrap()["save"], Some((100, 200)));
+    }
+
+    #[test]
+    fn audio_art_webp_insert_also_replaces_same_key_page_dims() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = AudioArtCatalogScope::new(&temp.path().join("music"));
+        let key = scope.key_for(&scope.parent.join("song.mp3"));
+        let db = CatalogDb::open(temp.path(), &scope.parent).unwrap();
+        db.save_page_dims(&key, 1, 10, Some((1, 2)), None).unwrap();
+        let entry = CacheEntry {
+            mtime: 2,
+            file_size: 20,
+            jpeg_data: encode_thumb_webp(&image::DynamicImage::new_rgb8(2, 3), 3, 80.0)
+                .unwrap()
+                .0,
+            source_dims: Some((2, 3)),
+            layout_dims: None,
+            folder_provenance: None,
+            selection_proof: None,
+            cover: CoverIdentity::Legacy,
+            auto_material: AutoMaterial::NotAutomatic,
+        };
+        assert!(
+            save_audio_art_pixels(
+                temp.path(),
+                &scope,
+                &key,
+                &entry,
+                CatalogAccess::for_cache_dir(temp.path()).admit(),
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM page_dims", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn page_dims_read_only_and_collection_readers_allow_missing_table() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("pages");
+        for with_page_dims in [true, false] {
+            let db = CatalogDb::open(temp.path(), &folder).unwrap();
+            db.save(
+                "page_0000",
+                1,
+                10,
+                1,
+                1,
+                Some((800, 1200)),
+                b"old",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.save_page_dims("page_0000", 2, 20, Some((1600, 900)), None)
+                .unwrap();
+            if !with_page_dims {
+                db.conn
+                    .lock()
+                    .unwrap()
+                    .execute_batch(
+                        "DROP TRIGGER thumbnail_replaces_page_dims; DROP TABLE page_dims;",
+                    )
+                    .unwrap();
+            }
+            drop(db);
+            let access = CatalogWork::capture(temp.path());
+            let ordinary = CatalogDb::open_existing_read_only(temp.path(), &folder)
+                .unwrap()
+                .unwrap();
+            let collection = access
+                .open_existing_collection_parent(&folder)
+                .unwrap()
+                .unwrap();
+            for reader in [&ordinary, &collection] {
+                assert!(reader.is_read_only());
+                let expected = if with_page_dims {
+                    Some((1600, 900))
+                } else {
+                    Some((800, 1200))
+                };
+                assert_eq!(reader.load_source_dims().unwrap()["page_0000"], expected);
+                assert_eq!(
+                    reader.load_source_dims_matching(1, 10).unwrap()["page_0000"],
+                    Some((800, 1200))
+                );
+                assert_eq!(
+                    reader
+                        .load_source_dims_matching(2, 20)
+                        .unwrap()
+                        .contains_key("page_0000"),
+                    with_page_dims
+                );
+                let has_table: bool = reader
+                    .conn
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='page_dims')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(has_table, with_page_dims);
+            }
+        }
+    }
+
+    #[test]
+    fn page_dims_delete_missing_preserves_present_keys_and_webp() {
+        let db = open_in_memory();
+        db.save(
+            "keep",
+            1,
+            10,
+            1,
+            1,
+            Some((800, 1200)),
+            b"old",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        for key in ["keep", "dims_only", "remove"] {
+            db.save_page_dims(key, 2, 20, Some((1600, 900)), None)
+                .unwrap();
+        }
+        db.delete_missing(&HashSet::from(["keep".into(), "dims_only".into()]))
+            .unwrap();
+        let dims = db.load_source_dims().unwrap();
+        assert_eq!(dims.len(), 2);
+        assert_eq!(dims["keep"], Some((1600, 900)));
+        assert_eq!(dims["dims_only"], Some((1600, 900)));
+        assert_eq!(db.load_one("keep").unwrap().unwrap().jpeg_data, b"old");
+        db.delete_missing(&HashSet::new()).unwrap();
+        assert!(db.load_source_dims().unwrap().is_empty());
+    }
+
+    #[test]
     fn catalog_delete_missing() {
         let db = open_in_memory();
-        db.save("keep.jpg", 100, 500, 128, 96, None, b"a").unwrap();
-        db.save("remove.jpg", 200, 600, 128, 96, None, b"b")
-            .unwrap();
-        db.save("also_remove.jpg", 300, 700, 128, 96, None, b"c")
-            .unwrap();
+        db.save(
+            "keep.jpg",
+            100,
+            500,
+            128,
+            96,
+            None,
+            b"a",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "remove.jpg",
+            200,
+            600,
+            128,
+            96,
+            None,
+            b"b",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "also_remove.jpg",
+            300,
+            700,
+            128,
+            96,
+            None,
+            b"c",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let existing: HashSet<String> = ["keep.jpg".to_string()].into_iter().collect();
         db.delete_missing(&existing).unwrap();
@@ -4340,10 +7027,150 @@ mod tests {
     }
 
     #[test]
+    fn catalog_delete_missing_retains_epub_pin_generations_in_both_tables() {
+        let db = open_in_memory();
+        let pending = "folderthumb:auto-v2:numeric:d3:child#pin:pdfpage|book.epub|-|2|generation-pending|generation-pending";
+        let first = format!("{pending}|generation:17:4096");
+        let second = format!("{pending}|generation:18:8192");
+        let changed_pin = first.replace("|-|2|", "|-|3|");
+        let zip_stem = "zipdir:dir/#pin:pdfpage|literal|generation-pending|generation-pending";
+        let zip_mimic = format!("{zip_stem}|generation:17:4096");
+        let audio = "audioart:scope:v1:album.mp3";
+        for key in [
+            first.as_str(),
+            second.as_str(),
+            changed_pin.as_str(),
+            zip_mimic.as_str(),
+            "sibling.jpg",
+            audio,
+        ] {
+            db.save(
+                key,
+                1,
+                2,
+                8,
+                12,
+                Some((800, 1200)),
+                b"opaque pixels",
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+            db.save_page_dims(key, 1, 2, Some((1600, 2400)), None)
+                .unwrap();
+        }
+        db.delete_missing(&HashSet::from([
+            pending.into(),
+            zip_stem.into(),
+            "sibling.jpg".into(),
+        ]))
+        .unwrap();
+        for table in ["thumbnails", "page_dims"] {
+            let names = |db: &CatalogDb| -> HashSet<String> {
+                let conn = db.conn.lock().unwrap();
+                let mut stmt = conn
+                    .prepare(&format!("SELECT filename FROM {table}"))
+                    .unwrap();
+                let names = stmt
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                names
+            };
+            assert_eq!(
+                names(&db),
+                HashSet::from([
+                    first.clone(),
+                    second.clone(),
+                    "sibling.jpg".into(),
+                    audio.into()
+                ]),
+                "{table} must use the same retention rule and leave audio scope alone"
+            );
+        }
+        db.delete_missing(&HashSet::new()).unwrap();
+        for table in ["thumbnails", "page_dims"] {
+            let count: i64 = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                count, 1,
+                "empty inventory must leave only audio-art in {table}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_epub_pin_generations_still_require_exact_lookup_and_stamp() {
+        let db = open_in_memory();
+        let pending = "pdfthumb:book.epub#pin:pdfpage||-|2|generation-pending|generation-pending";
+        let first = format!("{pending}|generation:17:4096");
+        let second = format!("{pending}|generation:18:8192");
+        for (key, mtime, size, pixels) in [
+            (&first, 17, 4096, b"first".as_slice()),
+            (&second, 18, 8192, b"second".as_slice()),
+        ] {
+            db.save(
+                key,
+                mtime,
+                size,
+                8,
+                12,
+                Some((800, 1200)),
+                pixels,
+                &CoverIdentity::Legacy,
+                AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        }
+        db.delete_missing(&HashSet::from([pending.into()])).unwrap();
+        assert_eq!(db.load_one(&first).unwrap().unwrap().jpeg_data, b"first");
+        assert_eq!(db.load_one(&second).unwrap().unwrap().jpeg_data, b"second");
+        assert!(db.load_one(pending).unwrap().is_none());
+        assert!(
+            db.load_one(&format!("{pending}|generation:19:16384"))
+                .unwrap()
+                .is_none()
+        );
+        let first_dims = db.load_source_dims_matching(17, 4096).unwrap();
+        assert!(first_dims.contains_key(&first));
+        assert!(!first_dims.contains_key(&second));
+        assert!(db.load_source_dims_matching(17, 8192).unwrap().is_empty());
+    }
+
+    #[test]
     fn catalog_delete_one_removes_only_target() {
         let db = open_in_memory();
-        db.save("a.jpg", 1, 10, 8, 8, None, b"a").unwrap();
-        db.save("b.jpg", 1, 10, 8, 8, None, b"b").unwrap();
+        db.save(
+            "a.jpg",
+            1,
+            10,
+            8,
+            8,
+            None,
+            b"a",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+        db.save(
+            "b.jpg",
+            1,
+            10,
+            8,
+            8,
+            None,
+            b"b",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         db.delete_one("a.jpg").unwrap();
         let map = db.load_all().unwrap();
         assert_eq!(map.len(), 1);
@@ -4357,8 +7184,18 @@ mod tests {
     #[test]
     fn catalog_load_latest_with_prefix_picks_newest_matching_pin_entry() {
         let db = open_in_memory();
-        db.save("folderthumb:child", 10, 1, 8, 8, None, b"base")
-            .unwrap();
+        db.save(
+            "folderthumb:child",
+            10,
+            1,
+            8,
+            8,
+            None,
+            b"base",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         db.save(
             "folderthumb:child#pin:image|cover|-|-|20|2",
             20,
@@ -4367,10 +7204,22 @@ mod tests {
             8,
             None,
             b"pin",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
         )
         .unwrap();
-        db.save("folderthumb:child-other", 99, 9, 8, 8, None, b"other")
-            .unwrap();
+        db.save(
+            "folderthumb:child-other",
+            99,
+            9,
+            8,
+            8,
+            None,
+            b"other",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
 
         let (filename, entry) = db
             .load_latest_with_prefix("folderthumb:child#pin:")
@@ -4464,7 +7313,18 @@ mod tests {
         let writer = CatalogDb::open(&cache, temp.path()).unwrap();
         let ui = CatalogDb::open(&cache, temp.path()).unwrap();
         let pin_key = "folderthumb:auto-v3:numeric:d3:child#pin:video";
-        ui.save(pin_key, 1, 2, 1, 1, None, b"pin").unwrap();
+        ui.save(
+            pin_key,
+            1,
+            2,
+            1,
+            1,
+            None,
+            b"pin",
+            &CoverIdentity::Legacy,
+            AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
         ui.conn
             .lock()
             .unwrap()
@@ -5236,5 +8096,114 @@ mod tests {
             Some((10, false)),
             "safe 経路の確信 (password_required=false) で上書きされる"
         );
+    }
+}
+
+#[cfg(test)]
+mod s1_writeback_order_tests {
+    use super::*;
+    use crate::thumb_loader::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, RwLock, mpsc};
+
+    #[test]
+    fn virtual_parent_publication_precedes_finalized_at_the_worker_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("book.zip");
+        std::fs::write(&path, b"already developed RAW page").unwrap();
+        let cache = temp.path().join("catalogs");
+        let page = Arc::new(CatalogDb::open(&cache, &path).unwrap());
+        let parent = Arc::new(CatalogDb::open(&cache, temp.path()).unwrap());
+        let meta = std::fs::metadata(&path).unwrap();
+        let stamp = (crate::ui_helpers::mtime_secs(&meta), meta.len() as i64);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        parent
+            .phase()
+            .unwrap()
+            .authorizer(Some(move |auth: AuthContext<'_>| {
+                if matches!(
+                    auth.action,
+                    AuthAction::Insert {
+                        table_name: "thumbnails"
+                    }
+                ) {
+                    entered_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+                Authorization::Allow
+            }));
+        let mut req = LoadRequest {
+            path: path.clone(),
+            zip_entry: Some("first.cr2".into()),
+            mtime: stamp.0,
+            file_size: stamp.1,
+            raw_source: LoadRequestSource::RawHalfDeveloped {
+                image: image::DynamicImage::new_rgb8(8, 12),
+                developed_dims: [16, 24],
+                decode_ms: 40.0,
+                folder_selection_proof: None,
+            },
+            virtual_folder_parent: Some(Box::new(crate::thumb_loader::VirtualFolderParent {
+                source_path: path,
+                parent_catalog: parent.clone(),
+                parent_key: "zipthumb:book.zip".into(),
+                target_key: "first.cr2".into(),
+                target_idx: 0,
+                items_gen: 0,
+                parent_entry_mtime: stamp.0,
+                parent_entry_size: stamp.1,
+            })),
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let done = Arc::new(AtomicUsize::new(0));
+            process_load_request(
+                &mut req,
+                &RwLock::new(std::collections::HashMap::new()),
+                &tx,
+                Some(&page),
+                64,
+                75,
+                64,
+                CacheDecision {
+                    policy: crate::settings::CachePolicy::Always,
+                    threshold_ms: 0,
+                    size_threshold: 0,
+                    webp_always: true,
+                    zip_always: true,
+                    pdf_always: true,
+                    cache_book_cover_only: false,
+                },
+                &done,
+                &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+                None,
+                &Arc::new(AtomicUsize::new(0)),
+                &Arc::new(AtomicUsize::new(1)),
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(done.load(Ordering::Relaxed), 1);
+        });
+        // The authorizer holds the actual parent INSERT, without timing sleeps.
+        // Even when pixels are already delivered, Finalized must still be withheld.
+        let entered = entered_rx.recv_timeout(std::time::Duration::from_secs(10));
+        let before_save: Vec<_> = rx.try_iter().collect();
+        let _ = release_tx.send(());
+        worker.join().unwrap();
+        assert!(
+            entered.is_ok(),
+            "worker must reach parent publication: {entered:?}"
+        );
+        assert!(before_save.iter().any(|msg| msg.pixels().is_some()));
+        assert!(before_save.iter().all(|msg| !msg.is_finalized()));
+        assert!(rx.try_iter().any(|msg| msg.is_finalized()));
+        assert!(parent.load_one("zipthumb:book.zip").unwrap().is_some());
     }
 }

@@ -1,7 +1,302 @@
 use super::*;
 use std::collections::HashMap;
 
+#[cfg(all(test, windows))]
+mod duration_762_context_tests {
+    use super::*;
+
+    #[test]
+    fn duration_762_proof_and_cache_follow_mount_park_and_drop_without_sibling_changes() {
+        let mut app = crate::app::setup_app_for_test();
+        let proof = ListingMetaScanProof {
+            generation: app.items_generation,
+            items_len: app.items.len(),
+            requirements: ListingMetaRequirements {
+                page_count: false,
+                duration: true,
+                ai: true,
+            },
+        };
+        app.listing_meta_scan_proof = Some(proof);
+        app.details_lazy_meta
+            .insert("source-media".into(), DetailsLazyMeta::default());
+        let mut sibling = ViewerContextBundle::empty();
+        sibling.set_items_generation(app.items_generation.wrapping_add(1));
+        let sibling_proof = ListingMetaScanProof {
+            generation: sibling.items_generation,
+            items_len: sibling.items.len(),
+            requirements: ListingMetaRequirements {
+                page_count: false,
+                duration: true,
+                ai: true,
+            },
+        };
+        assert_ne!(proof, sibling_proof);
+        sibling.listing_meta_scan_proof = Some(sibling_proof);
+        sibling
+            .details_lazy_meta
+            .insert("sibling-media".into(), DetailsLazyMeta::default());
+        app.swap_viewer_context_bundle(&mut sibling);
+        assert_eq!(app.listing_meta_scan_proof, Some(sibling_proof));
+        assert!(app.details_lazy_meta.contains_key("sibling-media"));
+        assert_eq!(sibling.listing_meta_scan_proof, Some(proof));
+        assert!(sibling.details_lazy_meta.contains_key("source-media"));
+        app.swap_viewer_context_bundle(&mut sibling);
+        drop(sibling);
+        assert_eq!(app.listing_meta_scan_proof, Some(proof));
+        assert!(app.details_lazy_meta.contains_key("source-media"));
+        assert!(!app.details_lazy_meta.contains_key("sibling-media"));
+    }
+
+    #[test]
+    fn duration_762_fork_keeps_source_proof_and_starts_without_metadata_proof() {
+        let mut app = crate::app::setup_app_for_test();
+        let proof = ListingMetaScanProof {
+            generation: app.items_generation,
+            items_len: app.items.len(),
+            requirements: ListingMetaRequirements {
+                page_count: false,
+                duration: true,
+                ai: true,
+            },
+        };
+        app.listing_meta_scan_proof = Some(proof);
+        app.details_lazy_meta
+            .insert("source-media".into(), DetailsLazyMeta::default());
+        let fork = app.split_current_context_preserving_main_grid();
+        assert_eq!(app.listing_meta_scan_proof, Some(proof));
+        assert!(app.details_lazy_meta.contains_key("source-media"));
+        assert_eq!(fork.listing_meta_scan_proof, None);
+        assert!(fork.details_lazy_meta.is_empty());
+        drop(fork);
+        assert_eq!(app.listing_meta_scan_proof, Some(proof));
+    }
+
+    #[test]
+    fn facet_835_context_reproof_and_bundle_drop_keep_sibling_requirements() {
+        let mut app = crate::app::setup_app_for_test();
+        app.duration_facet_requested = true;
+        app.ai_model_facet_requested = true;
+        let source_proof = app.listing_meta_scan_snapshot();
+        assert!(source_proof.requirements.duration && source_proof.requirements.ai);
+        app.complete_listing_meta_scan(Some(source_proof));
+
+        let mut sibling = ViewerContextBundle::empty();
+        sibling.set_items_generation(app.items_generation.wrapping_add(1));
+        let sibling_proof = ListingMetaScanProof {
+            generation: sibling.items_generation,
+            items_len: sibling.items.len(),
+            requirements: source_proof.requirements,
+        };
+        sibling.listing_meta_scan_proof = Some(sibling_proof);
+        app.swap_viewer_context_bundle(&mut sibling);
+        assert_eq!(sibling.listing_meta_scan_proof, Some(source_proof));
+
+        app.bump_items_generation();
+        assert!(!app.duration_scan_ready() && !app.ai_model_facet_ready());
+        let replacement_proof = app.listing_meta_scan_snapshot();
+        assert_ne!(replacement_proof, sibling_proof);
+        assert_eq!(
+            app.complete_listing_meta_scan(Some(replacement_proof)),
+            source_proof.requirements
+        );
+        assert!(app.duration_scan_ready() && app.ai_model_facet_ready());
+        assert_eq!(sibling.listing_meta_scan_proof, Some(source_proof));
+
+        app.swap_viewer_context_bundle(&mut sibling);
+        assert_eq!(app.listing_meta_scan_proof, Some(source_proof));
+        assert_eq!(sibling.listing_meta_scan_proof, Some(replacement_proof));
+        drop(sibling);
+        assert_eq!(app.listing_meta_scan_proof, Some(source_proof));
+        assert!(app.duration_scan_ready() && app.ai_model_facet_ready());
+
+        let fork = app.split_current_context_preserving_main_grid();
+        assert!(fork.listing_meta_scan_proof.is_none());
+        assert_eq!(app.listing_meta_scan_proof, Some(source_proof));
+        drop(fork);
+        assert!(app.duration_scan_ready() && app.ai_model_facet_ready());
+    }
+}
+
+#[cfg(windows)]
+fn clear_independent_zip_list_choices(
+    zip_nav: &mut Option<crate::zip_tree::ZipNavState>,
+    snapshot: &mut Option<crate::snapshot::SnapshotState>,
+) {
+    // The saved list can be restored later, so its authority belongs to this
+    // same ownership boundary even while the active list has no ZIP nav.
+    if let Some(nav) = zip_nav.as_mut() {
+        nav.clear_list_choices();
+    }
+    if let Some(nav) = snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.saved_zip_nav.as_mut())
+    {
+        nav.clear_list_choices();
+    }
+}
+
 impl App {
+    #[cfg(all(test, windows))]
+    pub(super) fn retire_cover_context_for_test(&mut self, id: ViewerContextId) {
+        self.viewer_contexts.table.begin_retire(id).unwrap();
+    }
+    #[cfg(all(test, windows))]
+    pub(super) fn cover_cache_context_rows_for_test(
+        &self,
+        id: ViewerContextId,
+    ) -> Vec<(bool, bool, bool, bool)> {
+        let state = match self.viewer_contexts.table.slots.get(&id).unwrap() {
+            Slot::AtRest(state) | Slot::Retiring(state) => state,
+        };
+        state
+            .thumbnails
+            .iter()
+            .enumerate()
+            .map(|(idx, thumbnail)| {
+                (
+                    matches!(thumbnail, ThumbnailState::Evicted),
+                    state.requested.contains_key(&idx),
+                    state.thumb_pixels.contains_key(&idx),
+                    state.auto_aspect.samples.contains_key(&idx),
+                )
+            })
+            .collect()
+    }
+    pub(super) fn append_parked_cover_cache_inputs(
+        &self,
+        inputs: &mut super::cover_rotation_cache::CoverCacheInputs,
+    ) {
+        #[cfg(windows)]
+        for slot in self.viewer_contexts.table.slots.values() {
+            let state = match slot {
+                Slot::AtRest(state) | Slot::Retiring(state) => state,
+            };
+            inputs.grid(
+                &state.items,
+                &state.thumbnails,
+                Some(&state.requested),
+                state.archive_source_override.as_deref(),
+                &state.converted_archive_cache_paths,
+                &state.thumbnail_pool_catalog,
+                state.current_color_cache_map.as_ref(),
+                &self.settings,
+                self.folder_thumb_pin_db.as_ref(),
+            );
+            if let Some(snapshot) = &state.snapshot {
+                for (items, thumbs, sources) in [
+                    (
+                        &snapshot.saved_items,
+                        &snapshot.saved_thumbnails,
+                        &snapshot.saved_converted_archive_sources,
+                    ),
+                    (
+                        &snapshot.list_view_items,
+                        &snapshot.list_view_thumbnails,
+                        &snapshot.list_view_converted_archive_sources,
+                    ),
+                ] {
+                    inputs.grid(
+                        items,
+                        thumbs,
+                        None,
+                        None,
+                        sources,
+                        &state.thumbnail_pool_catalog,
+                        state.current_color_cache_map.as_ref(),
+                        &self.settings,
+                        self.folder_thumb_pin_db.as_ref(),
+                    );
+                }
+            }
+            if let Some(session) = state.top_level_grid_view.smart_folder_session() {
+                session.append_cover_cache_inputs(
+                    inputs,
+                    &self.settings,
+                    self.folder_thumb_pin_db.as_ref(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn evict_parked_automatic_covers(
+        &mut self,
+        completed: &[crate::cover_rotation_cache::InvalidationCompletion],
+    ) {
+        #[cfg(windows)]
+        {
+            let main = self.viewer_context_main();
+            let mut color_keys = std::collections::HashSet::new();
+            for (id, slot) in &mut self.viewer_contexts.table.slots {
+                let state = match slot {
+                    Slot::AtRest(state) | Slot::Retiring(state) => state,
+                };
+                super::cover_rotation_cache::clear_deleted_cover_memory(
+                    state.current_color_cache_map.as_ref(),
+                    &state.thumbnail_pool_catalog,
+                    completed,
+                );
+                let matching = super::cover_rotation_cache::affected_cover_indices(
+                    &state.items,
+                    &state.thumbnails,
+                    &state.requested,
+                    state.archive_source_override.as_deref(),
+                    &state.thumbnail_pool_catalog,
+                    completed,
+                );
+                if matching.is_empty() {
+                    continue;
+                }
+                for queue in [&state.reload_queue, &state.heavy_io_queue]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(mut queue) = queue.0.lock() {
+                        queue.retain(|request| {
+                            !request
+                                .grid_index()
+                                .is_some_and(|idx| matching.contains(&idx))
+                        });
+                    }
+                }
+                for idx in matching {
+                    if *id == main
+                        && state
+                            .items
+                            .get(idx)
+                            .is_some_and(super::color_filter::color_filter_representative_supported)
+                    {
+                        color_keys.insert(state.items[idx].perf_key());
+                    }
+                    state.requested.remove(&idx);
+                    state.thumb_pixels.remove(&idx);
+                    state.thumb_edit_preview_layers.remove(&idx);
+                    state.thumb_adjust_tex.remove(&idx);
+                    state.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+                    state.auto_aspect.samples.remove(&idx);
+                    state.thumbnail_standins.remove(idx);
+                    if let Some(thumbnail) = state.thumbnails.get_mut(idx) {
+                        *thumbnail = ThumbnailState::Evicted;
+                    }
+                }
+                state.auto_aspect.streak = None;
+                state.auto_aspect.cached_sample_gate = None;
+            }
+            if !color_keys.is_empty() {
+                for key in color_keys {
+                    let revision = self
+                        .color_filter
+                        .palettes
+                        .representative_revisions
+                        .entry(key)
+                        .or_default();
+                    *revision = revision.wrapping_add(1);
+                }
+                self.mark_color_filter_scope_dirty();
+            }
+        }
+    }
+
     /// Terminal ownership boundary, shared by accepted viewer closes and context retirement.
     /// Content-only close/reopen never comes here. Workers/list adoption remain alive.
     pub(super) fn retire_viewer_reopen_requests(&mut self, id: ViewerContextId) {
@@ -60,6 +355,16 @@ pub(crate) enum ContextResidence {
     Retiring,
     Retired,
     Unknown,
+}
+
+/// Semantic work for the restored source projection, completed only after the
+/// fork table has published its stable identities. Not part of either bundle.
+#[cfg(windows)]
+struct DirectMediaMainRestore {
+    owner: ViewerContextId,
+    basis_generation: u64,
+    origin: PathBuf,
+    selected: Option<usize>,
 }
 
 enum Projection {
@@ -156,6 +461,9 @@ enum PendingTransition {
 /// not published before a successful finalizer (I8).
 struct ContextTable<P> {
     projection: Projection,
+    /// The foreground owner remains unchanged while service callbacks project other payloads.
+    /// Only the outermost scoped mount records and clears this identity.
+    scoped_mount_original: Option<ViewerContextId>,
     slots: HashMap<ViewerContextId, Slot<P>>,
     main: ViewerContextId,
     window_of: HashMap<ViewerContextId, u64>,
@@ -171,6 +479,7 @@ impl<P> ContextTable<P> {
         let main = ViewerContextId(0);
         Self {
             projection: Projection::Mounted(main),
+            scoped_mount_original: None,
             slots: HashMap::new(),
             main,
             window_of: HashMap::new(),
@@ -199,6 +508,29 @@ impl<P> ContextTable<P> {
         match self.projection {
             Projection::Mounted(id) => Some(id),
             Projection::Building { .. } => None,
+        }
+    }
+
+    fn foreground_id(&self) -> Option<ViewerContextId> {
+        assert!(self.pending.is_none());
+        self.scoped_mount_original.or_else(|| self.mounted_id())
+    }
+
+    /// Returns whether this scope owns the record and must clear it after restoring its mount.
+    fn enter_mount_scope(&mut self, original: ViewerContextId) -> bool {
+        assert!(self.pending.is_none());
+        if self.scoped_mount_original.is_some() {
+            false
+        } else {
+            self.scoped_mount_original = Some(original);
+            true
+        }
+    }
+
+    fn leave_mount_scope(&mut self, original: ViewerContextId, outermost: bool) {
+        assert_eq!(self.mounted_id(), Some(original));
+        if outermost {
+            assert_eq!(self.scoped_mount_original.take(), Some(original));
         }
     }
 
@@ -747,6 +1079,11 @@ fn reset_audio_art_terminal_rows(
 }
 
 impl App {
+    /// App-wide edit drafts belong to the foreground owner, not a temporary service projection.
+    pub(crate) fn page_edit_tools_owned_by_projected_context(&self) -> bool {
+        self.foreground_viewer_context_id() == Some(self.projected_viewer_context_id())
+    }
+
     /// Includes buffered read results; inspection never mounts a context or drains it.
     pub(super) fn has_tag_prewarm_work(&self) -> bool {
         if self
@@ -802,6 +1139,7 @@ impl App {
     pub(crate) fn has_page_edit_producers(&self) -> bool {
         if self.local_adjust_lut_pending.is_some()
             || self.local_adjust_segmentation_pending.is_some()
+            || self.mask_detect.context.pending.is_some()
         {
             return true;
         }
@@ -812,6 +1150,7 @@ impl App {
             };
             if bundle.local_adjust_lut_pending.is_some()
                 || bundle.local_adjust_segmentation_pending.is_some()
+                || bundle.mask_detect_context.pending.is_some()
             {
                 return true;
             }
@@ -822,6 +1161,7 @@ impl App {
     pub(crate) fn poll_all_page_edit_producers(&mut self, ctx: &egui::Context) {
         self.poll_local_adjust_lut_load(ctx);
         self.poll_local_adjust_segmentation(ctx);
+        self.poll_mask_detect(ctx);
         #[cfg(windows)]
         {
             let owners = self
@@ -834,7 +1174,8 @@ impl App {
                         Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
                     };
                     (bundle.local_adjust_lut_pending.is_some()
-                        || bundle.local_adjust_segmentation_pending.is_some())
+                        || bundle.local_adjust_segmentation_pending.is_some()
+                        || bundle.mask_detect_context.pending.is_some())
                     .then_some(*id)
                 })
                 .collect::<Vec<_>>();
@@ -842,6 +1183,7 @@ impl App {
                 self.with_owner_viewer_context(owner, |app| {
                     app.poll_local_adjust_lut_load(ctx);
                     app.poll_local_adjust_segmentation(ctx);
+                    app.poll_mask_detect(ctx);
                 });
             }
         }
@@ -854,8 +1196,9 @@ impl App {
         accepted: bool,
     ) {
         let mut cancelled = false;
+        let mut detection_cancelled = false;
         macro_rules! cancel {
-            ($state:expr) => {{
+            ($state:expr, $detect:ident $(.$nested:ident)*) => {{
                 let state = $state;
                 if state
                     .local_adjust_lut_pending
@@ -873,16 +1216,23 @@ impl App {
                     state.local_adjust_segmentation_pending = None;
                     cancelled = true;
                 }
+                if state.$detect$(.$nested)*.pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.local_document_differs(key, layers))
+                {
+                    state.$detect$(.$nested)*.pending = None;
+                    detection_cancelled = true;
+                }
             }};
         }
-        cancel!(&mut *self);
+        cancel!(&mut *self, mask_detect.context);
         #[cfg(windows)]
         if accepted {
             for slot in self.viewer_contexts.table.slots.values_mut() {
                 let bundle = match slot {
                     Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
                 };
-                cancel!(bundle);
+                cancel!(bundle, mask_detect_context);
             }
         }
         if cancelled {
@@ -892,6 +1242,9 @@ impl App {
             self.show_feedback_warning(
                 "LUT／マスク生成結果を破棄しました。レイヤーが変更されています".to_owned(),
             );
+        }
+        if detection_cancelled {
+            self.show_feedback_toast("画像が変わったため中止しました".into());
         }
     }
 
@@ -1146,6 +1499,92 @@ impl App {
             .extend(keys.iter().cloned());
     }
 
+    /// Only refreshable old book materials lose their request/pixels in their own context.
+    /// New identity-bearing pixels follow the shared angle owner without reloading.
+    pub(crate) fn evict_legacy_cover_thumbnails(&mut self) {
+        let mut changed = self.reconcile_restored_cover_thumbnails();
+        #[cfg(windows)]
+        {
+            let main = self.viewer_context_main();
+            let mut color_filter_keys = std::collections::HashSet::new();
+            for (id, slot) in self.viewer_contexts.table.slots.iter_mut() {
+                let state = match slot {
+                    Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
+                };
+                let matching = state
+                    .items
+                    .iter()
+                    .zip(&state.thumbnails)
+                    .enumerate()
+                    .filter_map(|(idx, (item, thumbnail))| {
+                        super::cover_rotation::legacy_book_cover_needs_reload(
+                            item,
+                            thumbnail,
+                            &self.rotation_page_keys,
+                        )
+                        .then_some(idx)
+                    })
+                    .collect::<std::collections::HashSet<_>>();
+                if matching.is_empty() {
+                    continue;
+                }
+                changed = true;
+                for queue in [&state.reload_queue, &state.heavy_io_queue]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(mut pending) = queue.0.lock() {
+                        pending.retain(|request| {
+                            !request
+                                .grid_index()
+                                .is_some_and(|idx| matching.contains(&idx))
+                        });
+                    }
+                }
+                for idx in matching {
+                    if *id == main
+                        && let Some(item) = state.items.get(idx)
+                        && super::color_filter::color_filter_representative_supported(item)
+                    {
+                        color_filter_keys.insert(item.perf_key());
+                    }
+                    state.requested.remove(&idx);
+                    state.thumb_pixels.remove(&idx);
+                    state.thumb_edit_preview_layers.remove(&idx);
+                    state.thumb_adjust_tex.remove(&idx);
+                    state.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+                    state.thumbnail_standins.remove(idx);
+                    if let Some(thumbnail) = state.thumbnails.get_mut(idx) {
+                        *thumbnail = ThumbnailState::Evicted;
+                    }
+                }
+            }
+            // Color filtering retains its existing main-only authority while main is parked.
+            if !color_filter_keys.is_empty() {
+                for key in color_filter_keys {
+                    let revision = self
+                        .color_filter
+                        .palettes
+                        .representative_revisions
+                        .entry(key)
+                        .or_default();
+                    *revision = revision.wrapping_add(1);
+                }
+                self.mark_color_filter_scope_dirty();
+            }
+        }
+        if changed {
+            if let Some(ctx) = self
+                .edit_preview_repaint_ctx
+                .as_ref()
+                .cloned()
+                .or_else(|| crate::page_edit_write_epoch::PAGE_EDIT_WRITES.repaint_context())
+            {
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Reopen baked representatives in every owner before consuming the shared refresh keys.
     pub(super) fn evict_pinned_adjustment_materializations(
         &mut self,
@@ -1201,6 +1640,7 @@ impl App {
                         state.thumb_edit_preview_layers.remove(&idx);
                         state.thumb_adjust_tex.remove(&idx);
                         state.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+                        state.thumbnail_standins.remove(idx);
                         if let Some(thumbnail) = state.thumbnails.get_mut(idx) {
                             *thumbnail = ThumbnailState::Evicted;
                         }
@@ -1542,6 +1982,7 @@ pub(in crate::app) struct ViewerContextBundle {
     archive_source_override: Option<PathBuf>,
     zip_nav: Option<crate::zip_tree::ZipNavState>,
     pub(in crate::app) list_order: Option<Arc<super::ListOrderSnapshot>>,
+    pub(in crate::app) folder_order: Box<crate::folder_order::FolderOrderState>,
     stack_mode_requested: bool,
     stack_view: Option<std::sync::Arc<crate::filename_stack::StackView>>,
     stack_showing_flat: bool,
@@ -1574,6 +2015,7 @@ pub(in crate::app) struct ViewerContextBundle {
     facet_name_cache_pending: Option<facet_name_filter::FacetNameCachePending>,
     facet_name_cache_failed_generation: Option<u64>,
     thumbnails: Vec<ThumbnailState>,
+    thumbnail_standins: Box<super::thumbnail_standin::ThumbnailStandins>,
     image_metas: Vec<Option<(i64, i64)>>,
     video_thumb_overrides: std::collections::HashMap<String, PathBuf>,
     auto_aspect: crate::auto_aspect::AutoAspectState,
@@ -1599,6 +2041,7 @@ pub(in crate::app) struct ViewerContextBundle {
     details_meta_pending: Option<DetailsMetaPending>,
     details_lazy_visible_revision: u64,
     details_image_dims_state: LazyColumnState,
+    listing_meta_scan_proof: Option<super::ListingMetaScanProof>,
     metadata_cache: std::collections::HashMap<String, Option<crate::png_metadata::AiMetadata>>,
     exif_cache: std::collections::HashMap<String, Option<crate::exif_reader::ExifInfo>>,
     xmp_cache: std::collections::HashMap<String, Option<crate::xmp_reader::XmpTweetInfo>>,
@@ -1622,6 +2065,7 @@ pub(in crate::app) struct ViewerContextBundle {
     rx: mpsc::Receiver<ThumbMsg>,
     cancel_token: Arc<AtomicBool>,
     reload_queue: Option<Arc<NotifyQueue>>,
+    thumbnail_pool_catalog: super::ThumbnailPoolCatalog,
     heavy_io_queue: Option<Arc<NotifyQueue>>,
     // worker が out-of-keep skip / 優先度計算に読む共有 atomic も per-context にする。
     // global のままだと (a) detached ロードの初期化 (0,0 store) が main の keep range を
@@ -1659,12 +2103,13 @@ pub(in crate::app) struct ViewerContextBundle {
     current_folder_last_mtime: Option<std::time::SystemTime>,
     current_folder_signature: Option<folder_scan::FolderScanSignature>,
     folder_observation: Option<FolderObservation>,
+    spread_presentation_source: super::SpreadPresentationSource,
     current_folder_watch: Option<CurrentFolderWatch>,
     current_folder_watch_failed: Option<PathBuf>,
     external_rescan_pending: Option<ExternalRescanPending>,
     folder_refresh_pending: Option<book_append_refresh::FolderRefreshRequest>,
-    folder_pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
-    converted_archive_cache_paths: std::collections::HashMap<String, ConvertedArchiveSourceState>,
+    folder_pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    converted_archive_cache_paths: super::ConvertedArchiveSources,
     converted_archive_pin_root_states:
         std::collections::HashMap<String, ConvertedArchivePinRootState>,
     converted_archive_cache_paths_pending: Option<ConvertedArchiveCachePathsPending>,
@@ -1692,7 +2137,7 @@ pub(in crate::app) struct ViewerContextBundle {
     video_seek_strip_runtime: crate::app::native_video::VideoSeekStripRuntime,
     video_seek_strip_wave_holdover: Option<crate::app::native_video::HeldSeekStripWaveWorker>,
     video_seek_strip_next_session_id: u64,
-    panorama_state: Option<crate::panorama::PanoramaState>,
+    fs_exclusive_view: crate::fs_exclusive_view::FsExclusiveView,
     /// 現在の通常動画項目の拡大率と中心。presenter へ渡す値 snapshot の正本であり、
     /// context を mount した間だけ App field へ投影する。
     video_zoom_state: Option<crate::video::zoom_view::VideoZoomState>,
@@ -1784,12 +2229,15 @@ pub(in crate::app) struct ViewerContextBundle {
     video_presentation_transition: PresentationTransitionOwner,
     fs_zoom: f32,
     fs_pan: egui::Vec2,
+    fs_initial_placement_request: Option<crate::ui_fullscreen::FsInitialPlacementRequest>,
+    fs_page_scroll_animation: Option<crate::ui_fullscreen::in_page_scroll::FsPageScrollAnimation>,
+    fs_automatic_initial_view: Option<crate::ui_fullscreen::FsAutomaticInitialView>,
     fs_zoom_active: bool,
     fs_zoom_aiming: bool,
     fs_zoom_factor: f32,
     fs_pdf_rerender_demand: PdfRerenderDemand,
     fs_continuous_fit_reference: crate::ui_fullscreen::ContinuousSpecifiedFitReference,
-    fs_pan_drag_start: Option<(egui::Pos2, egui::Vec2)>,
+    fs_canvas_drag: crate::plane_view::FsCanvasDrag,
     fs_vertical_scroll: f32,
     fs_seek_drag_active: bool,
     fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture,
@@ -1799,7 +2247,6 @@ pub(in crate::app) struct ViewerContextBundle {
     page_turn_presentation: crate::ui_fullscreen::PageTurnPresentation,
     continuous_page_transitions: std::collections::HashMap<usize, ContinuousPageTransition>,
     fs_free_rotation: f32,
-    fs_rotation_drag_start: Option<(egui::Pos2, f32)>,
     analysis_zoom: f32,
     analysis_pan: egui::Vec2,
     analysis_pan_drag_start: Option<(egui::Pos2, egui::Vec2)>,
@@ -1818,6 +2265,7 @@ pub(in crate::app) struct ViewerContextBundle {
     singleton_spread_endpoint_preferences: crate::settings::SingletonSpreadEndpointPreferences,
     page_alone_preferences: crate::settings::PageAlonePreferences,
     pub(super) spread_shift: super::spread_shift_owner::ViewerSpreadShift,
+    pub(super) spread_step: Option<super::spread_shift_owner::SpreadStep>,
     pub(super) book_composition: super::book_composition_runtime::ViewerBookComposition,
     pub(super) composition_editor: super::book_composition_editor::CompositionEditorState,
     pub(super) book_composition_permission:
@@ -1846,7 +2294,7 @@ pub(in crate::app) struct ViewerContextBundle {
     fs_load_skip_signature: Option<String>,
     fs_holdover_tex: Option<FsHoldover>,
     fs_boundary_hint: Option<crate::ui_fullscreen::FsBoundaryHint>,
-    virtual_folder_writeback: Option<VirtualFolderWriteback>,
+    virtual_folder_parent: Option<Box<VirtualFolderParent>>,
     pdf_prefetch_grace_until: Option<std::time::Instant>,
     thumb_pixels: std::collections::HashMap<usize, std::sync::Arc<egui::ColorImage>>,
     thumb_edit_preview_layers: std::collections::HashMap<
@@ -1891,6 +2339,7 @@ pub(in crate::app) struct ViewerContextBundle {
     local_adjust_effect_picker_dialog_open: bool,
     local_adjust_lut_pending: Option<LocalAdjustLutLoadPending>,
     local_adjust_segmentation_pending: Option<LocalAdjustSegmentationPending>,
+    mask_detect_context: Box<mask_detect::MaskDetectContextState>,
     adjustment_page_params: std::collections::HashMap<usize, crate::adjustment::AdjustParams>,
     local_adjust_page_layers:
         std::collections::HashMap<usize, local_adjust_core::LocalAdjustmentLayers>,
@@ -1940,6 +2389,10 @@ pub(in crate::app) struct ViewerContextBundle {
 
 #[cfg(windows)]
 impl ViewerContextBundle {
+    #[cfg(test)]
+    pub(crate) fn panorama_state(&self) -> Option<&crate::panorama::PanoramaState> {
+        self.fs_exclusive_view.panorama_state()
+    }
     fn take_page_edit_commits(
         &mut self,
         boundary: page_edit_owner::PageEditBoundary,
@@ -2374,6 +2827,30 @@ impl ContextAsyncOwner {
 
 #[cfg(windows)]
 impl<'a> ContextRef<'a> {
+    pub(in crate::app) fn folder_order(self) -> &'a crate::folder_order::FolderOrderState {
+        match self.source {
+            ContextRefSource::Mounted(app) => &app.folder_order,
+            ContextRefSource::AtRest(bundle) => &bundle.folder_order,
+        }
+    }
+
+    pub(in crate::app) fn collection_grid_request_stamp_is_current(
+        self,
+        context_id: ViewerContextId,
+        stamp: top_level_grid_view::CollectionGridRequestStamp,
+    ) -> bool {
+        let view = match self.source {
+            ContextRefSource::Mounted(app) => &app.top_level_grid_view,
+            ContextRefSource::AtRest(bundle) => &bundle.top_level_grid_view,
+        };
+        super::collection_grid::collection_grid_request_stamp_matches(
+            context_id,
+            view,
+            self.items_generation(),
+            stamp,
+        )
+    }
+
     pub(in crate::app) fn grid_scroll(self) -> &'a super::GridScrollState {
         match self.source {
             ContextRefSource::Mounted(app) => &app.grid_scroll,
@@ -2429,6 +2906,7 @@ impl<'a> ContextRef<'a> {
         match self.source {
             ContextRefSource::Mounted(app) => app.viewer_texture_caches(),
             ContextRefSource::AtRest(bundle) => super::vram_accounting::ViewerTextureCaches {
+                fs_exclusive_view: &bundle.fs_exclusive_view,
                 fs_lanczos_cache: &bundle.fs_lanczos_cache,
                 similar_panel: &bundle.similar_panel,
                 fs_cache: &bundle.fs_cache,
@@ -2778,6 +3256,7 @@ impl ViewerContextBundle {
     /// one-shot worker だが、owner の消滅後に CPU / GPU / AI 処理を続ける理由がないので、
     /// 各 worker が既に監視している cancel token を立てる。
     fn cancel_all_context_work(&mut self) {
+        self.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::None;
         self.page_overview.close();
         if let Some(pending) = self.external_rescan_pending.take() {
             pending.cancel_and_retire();
@@ -2871,6 +3350,8 @@ const _: () = {
 impl ViewerContextBundle {
     fn set_items_generation(&mut self, items_generation: u64) {
         if self.items_generation != items_generation {
+            self.virtual_folder_parent = None;
+            retire_spread_step(&mut self.spread_step);
             self.page_overview.close();
             self.requested.clear();
             crate::thumb_loader::cancel_raw_thumb_tickets(&self.raw_thumb_develop);
@@ -2887,6 +3368,7 @@ impl ViewerContextBundle {
             self.fullscreen_page_layout.clear();
         }
         self.items_generation = items_generation;
+        self.thumbnail_standins.set_generation(items_generation);
         self.fs_cache.set_items_generation(items_generation);
         self.fs_pending.set_items_generation(items_generation);
         self.raw_pages.set_items_generation(items_generation);
@@ -2915,6 +3397,7 @@ impl ViewerContextBundle {
             archive_source_override: None,
             zip_nav: None,
             list_order: None,
+            folder_order: Default::default(),
             stack_mode_requested: false,
             stack_view: None,
             stack_showing_flat: false,
@@ -2943,6 +3426,7 @@ impl ViewerContextBundle {
             facet_name_cache_pending: None,
             facet_name_cache_failed_generation: None,
             thumbnails: Vec::new(),
+            thumbnail_standins: Default::default(),
             image_metas: Vec::new(),
             video_thumb_overrides: std::collections::HashMap::new(),
             auto_aspect: crate::auto_aspect::AutoAspectState::default(),
@@ -2970,6 +3454,7 @@ impl ViewerContextBundle {
             details_meta_pending: None,
             details_lazy_visible_revision: 0,
             details_image_dims_state: LazyColumnState::Disabled,
+            listing_meta_scan_proof: None,
             metadata_cache: std::collections::HashMap::new(),
             exif_cache: std::collections::HashMap::new(),
             xmp_cache: std::collections::HashMap::new(),
@@ -2982,6 +3467,7 @@ impl ViewerContextBundle {
             rx,
             cancel_token: Arc::new(AtomicBool::new(false)),
             reload_queue: None,
+            thumbnail_pool_catalog: super::ThumbnailPoolCatalog::None,
             heavy_io_queue: None,
             scroll_hint: Arc::new(AtomicUsize::new(0)),
             visible_end_shared: Arc::new(AtomicUsize::new(0)),
@@ -3009,12 +3495,13 @@ impl ViewerContextBundle {
             current_folder_last_mtime: None,
             current_folder_signature: None,
             folder_observation: None,
+            spread_presentation_source: super::SpreadPresentationSource::Other,
             current_folder_watch: None,
             current_folder_watch_failed: None,
             external_rescan_pending: None,
             folder_refresh_pending: None,
             folder_pin_map: std::collections::HashMap::new(),
-            converted_archive_cache_paths: std::collections::HashMap::new(),
+            converted_archive_cache_paths: super::ConvertedArchiveSources::default(),
             converted_archive_pin_root_states: std::collections::HashMap::new(),
             converted_archive_cache_paths_pending: None,
             current_color_cache_map: None,
@@ -3031,7 +3518,7 @@ impl ViewerContextBundle {
             video_seek_strip_runtime: crate::app::native_video::VideoSeekStripRuntime::Closed,
             video_seek_strip_wave_holdover: None,
             video_seek_strip_next_session_id: 1,
-            panorama_state: None,
+            fs_exclusive_view: crate::fs_exclusive_view::FsExclusiveView::None,
             video_zoom_state: None,
             native_video_mouse_seek_holds:
                 crate::app::native_video::NativeVideoMouseSeekHolds::default(),
@@ -3099,13 +3586,16 @@ impl ViewerContextBundle {
             video_presentation_transition: PresentationTransitionOwner::default(),
             fs_zoom: 1.0,
             fs_pan: egui::Vec2::ZERO,
+            fs_initial_placement_request: None,
+            fs_page_scroll_animation: None,
+            fs_automatic_initial_view: None,
             fs_zoom_active: false,
             fs_zoom_aiming: false,
             fs_zoom_factor: 1.0,
             fs_pdf_rerender_demand: PdfRerenderDemand::default(),
             fs_continuous_fit_reference:
                 crate::ui_fullscreen::ContinuousSpecifiedFitReference::Legacy,
-            fs_pan_drag_start: None,
+            fs_canvas_drag: crate::plane_view::FsCanvasDrag::default(),
             fs_vertical_scroll: 0.0,
             fs_seek_drag_active: false,
             fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture::Idle,
@@ -3115,7 +3605,6 @@ impl ViewerContextBundle {
             page_turn_presentation: Default::default(),
             continuous_page_transitions: std::collections::HashMap::new(),
             fs_free_rotation: 0.0,
-            fs_rotation_drag_start: None,
             analysis_zoom: 1.0,
             analysis_pan: egui::Vec2::ZERO,
             analysis_pan_drag_start: None,
@@ -3128,6 +3617,7 @@ impl ViewerContextBundle {
                 crate::settings::SingletonSpreadEndpointPreferences::default(),
             page_alone_preferences: crate::settings::PageAlonePreferences::default(),
             spread_shift: Default::default(),
+            spread_step: None,
             book_composition: Default::default(),
             composition_editor: Default::default(),
             book_composition_permission: Default::default(),
@@ -3155,7 +3645,7 @@ impl ViewerContextBundle {
             fs_load_skip_signature: None,
             fs_holdover_tex: None,
             fs_boundary_hint: None,
-            virtual_folder_writeback: None,
+            virtual_folder_parent: None,
             pdf_prefetch_grace_until: None,
             thumb_pixels: std::collections::HashMap::new(),
             thumb_edit_preview_layers: std::collections::HashMap::new(),
@@ -3196,6 +3686,7 @@ impl ViewerContextBundle {
             local_adjust_effect_picker_dialog_open: false,
             local_adjust_lut_pending: None,
             local_adjust_segmentation_pending: None,
+            mask_detect_context: Box::default(),
             adjustment_page_params: std::collections::HashMap::new(),
             local_adjust_page_layers: std::collections::HashMap::new(),
             local_adjust_pages: std::collections::HashSet::new(),
@@ -3240,6 +3731,7 @@ impl ViewerContextBundle {
 impl App {
     #[cfg(windows)]
     pub(in crate::app) fn pause_mounted_background_work_keep_current_frame(&mut self) {
+        self.retire_exclusive_view_for_owner_change("context_pause");
         self.grid_scroll.renew_session();
         if let Some(holdover) = self.fs_holdover_tex.as_mut() {
             holdover.finish_navigation_diagnostic("context_parked");
@@ -3281,7 +3773,11 @@ impl App {
             // already owns its independent list loses passive observation here.
             self.retire_passive_folder_observation();
         }
-        self.viewer_presentation = ViewerPresentation::DetachedWindow;
+        self.commit_viewer_session(
+            ViewerPresentation::DetachedWindow,
+            true,
+            "activate_independent_detached",
+        );
         self.ensure_mounted_detached_session_binding(window_id);
         self.detached_viewer_independent_active = true;
         self.detached_viewer_open_next_still_detached_once = false;
@@ -3347,6 +3843,7 @@ impl App {
             archive_source_override,
             zip_nav,
             list_order,
+            folder_order,
             stack_mode_requested,
             stack_view,
             stack_showing_flat,
@@ -3375,6 +3872,7 @@ impl App {
             facet_name_cache_pending,
             facet_name_cache_failed_generation,
             thumbnails,
+            thumbnail_standins,
             image_metas,
             video_thumb_overrides,
             auto_aspect,
@@ -3400,6 +3898,7 @@ impl App {
             details_meta_pending,
             details_lazy_visible_revision,
             details_image_dims_state,
+            listing_meta_scan_proof,
             metadata_cache,
             exif_cache,
             xmp_cache,
@@ -3412,6 +3911,7 @@ impl App {
             rx,
             cancel_token,
             reload_queue,
+            thumbnail_pool_catalog,
             heavy_io_queue,
             scroll_hint,
             visible_end_shared,
@@ -3439,6 +3939,7 @@ impl App {
             current_folder_last_mtime,
             current_folder_signature,
             folder_observation,
+            spread_presentation_source,
             current_folder_watch,
             current_folder_watch_failed,
             external_rescan_pending,
@@ -3461,7 +3962,7 @@ impl App {
             video_seek_strip_runtime,
             video_seek_strip_wave_holdover,
             video_seek_strip_next_session_id,
-            panorama_state,
+            fs_exclusive_view,
             video_zoom_state,
             native_video_mouse_seek_holds,
             panorama_intent,
@@ -3526,12 +4027,15 @@ impl App {
             video_presentation_transition,
             fs_zoom,
             fs_pan,
+            fs_initial_placement_request,
+            fs_page_scroll_animation,
+            fs_automatic_initial_view,
             fs_zoom_active,
             fs_zoom_aiming,
             fs_zoom_factor,
             fs_pdf_rerender_demand,
             fs_continuous_fit_reference,
-            fs_pan_drag_start,
+            fs_canvas_drag,
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
@@ -3541,7 +4045,6 @@ impl App {
             page_turn_presentation,
             continuous_page_transitions,
             fs_free_rotation,
-            fs_rotation_drag_start,
             analysis_zoom,
             analysis_pan,
             analysis_pan_drag_start,
@@ -3553,6 +4056,7 @@ impl App {
             singleton_spread_endpoint_preferences,
             page_alone_preferences,
             spread_shift,
+            spread_step,
             book_composition,
             composition_editor,
             book_composition_permission,
@@ -3580,7 +4084,7 @@ impl App {
             fs_load_skip_signature,
             fs_holdover_tex,
             fs_boundary_hint,
-            virtual_folder_writeback,
+            virtual_folder_parent,
             pdf_prefetch_grace_until,
             thumb_pixels,
             thumb_edit_preview_layers,
@@ -3621,6 +4125,7 @@ impl App {
             local_adjust_effect_picker_dialog_open,
             local_adjust_lut_pending,
             local_adjust_segmentation_pending,
+            mask_detect_context,
             adjustment_page_params,
             local_adjust_page_layers,
             local_adjust_pages,
@@ -3669,6 +4174,7 @@ impl App {
         swap_field!(archive_source_override);
         swap_field!(zip_nav);
         swap_field!(list_order);
+        swap_field!(folder_order);
         swap_field!(stack_mode_requested);
         swap_field!(stack_view);
         swap_field!(stack_showing_flat);
@@ -3697,6 +4203,7 @@ impl App {
         swap_field!(facet_name_cache_pending);
         swap_field!(facet_name_cache_failed_generation);
         swap_field!(thumbnails);
+        swap_field!(thumbnail_standins);
         swap_field!(image_metas);
         swap_field!(video_thumb_overrides);
         swap_field!(auto_aspect);
@@ -3722,6 +4229,7 @@ impl App {
         swap_field!(details_meta_pending);
         swap_field!(details_lazy_visible_revision);
         swap_field!(details_image_dims_state);
+        swap_field!(listing_meta_scan_proof);
         swap_field!(metadata_cache);
         swap_field!(exif_cache);
         swap_field!(xmp_cache);
@@ -3737,6 +4245,7 @@ impl App {
         swap_field!(rx);
         swap_field!(cancel_token);
         swap_field!(reload_queue);
+        swap_field!(thumbnail_pool_catalog);
         swap_field!(heavy_io_queue);
         swap_field!(scroll_hint);
         swap_field!(visible_end_shared);
@@ -3763,6 +4272,7 @@ impl App {
         swap_field!(current_folder_last_mtime);
         swap_field!(current_folder_signature);
         swap_field!(folder_observation);
+        swap_field!(spread_presentation_source);
         swap_field!(current_folder_watch);
         swap_field!(current_folder_watch_failed);
         swap_field!(external_rescan_pending);
@@ -3793,7 +4303,7 @@ impl App {
         swap_field!(video_seek_strip_runtime);
         swap_field!(video_seek_strip_wave_holdover);
         swap_field!(video_seek_strip_next_session_id);
-        swap_field!(panorama_state);
+        swap_field!(fs_exclusive_view);
         swap_field!(video_zoom_state);
         swap_field!(native_video_mouse_seek_holds);
         swap_field!(panorama_intent);
@@ -3859,12 +4369,15 @@ impl App {
         swap_field!(video_presentation_transition);
         swap_field!(fs_zoom);
         swap_field!(fs_pan);
+        swap_field!(fs_initial_placement_request);
+        swap_field!(fs_page_scroll_animation);
+        swap_field!(fs_automatic_initial_view);
         swap_field!(fs_zoom_active);
         swap_field!(fs_zoom_aiming);
         swap_field!(fs_zoom_factor);
         swap_field!(fs_pdf_rerender_demand);
         swap_field!(fs_continuous_fit_reference);
-        swap_field!(fs_pan_drag_start);
+        swap_field!(fs_canvas_drag);
         swap_field!(fs_vertical_scroll);
         swap_field!(fs_seek_drag_active);
         swap_field!(fs_seek_gesture);
@@ -3874,7 +4387,6 @@ impl App {
         swap_field!(page_turn_presentation);
         swap_field!(continuous_page_transitions);
         swap_field!(fs_free_rotation);
-        swap_field!(fs_rotation_drag_start);
         swap_field!(analysis_zoom);
         swap_field!(analysis_pan);
         swap_field!(analysis_pan_drag_start);
@@ -3886,6 +4398,7 @@ impl App {
         swap_field!(singleton_spread_endpoint_preferences);
         swap_field!(page_alone_preferences);
         swap_field!(spread_shift);
+        swap_field!(spread_step);
         swap_field!(book_composition);
         swap_field!(composition_editor);
         swap_field!(book_composition_permission);
@@ -3913,7 +4426,7 @@ impl App {
         swap_field!(fs_load_skip_signature);
         swap_field!(fs_holdover_tex);
         swap_field!(fs_boundary_hint);
-        swap_field!(virtual_folder_writeback);
+        swap_field!(virtual_folder_parent);
         swap_field!(pdf_prefetch_grace_until);
         swap_field!(thumb_pixels);
         swap_field!(thumb_edit_preview_layers);
@@ -3954,6 +4467,8 @@ impl App {
         swap_field!(local_adjust_effect_picker_dialog_open);
         swap_field!(local_adjust_lut_pending);
         swap_field!(local_adjust_segmentation_pending);
+        // Catalog stays App-common; exchange the context's single state owner.
+        std::mem::swap(&mut self.mask_detect.context, mask_detect_context);
         swap_field!(adjustment_page_params);
         swap_field!(local_adjust_page_layers);
         swap_field!(local_adjust_pages);
@@ -3991,6 +4506,7 @@ impl App {
         swap_field!(music_bookmarks);
         swap_field!(music_bookmarks_loaded_for);
         swap_field!(last_loop_pos);
+        self.catch_up_converted_archive_sources();
 
         // 旧実装はここで thumbnail request owner を無条件 clear していた (worker queue が
         // App-global で、swap 後の bookkeeping を信用できなかったため)。detached 窓が 1 枚でも
@@ -4019,7 +4535,60 @@ impl App {
     pub(in crate::app) fn split_current_context_preserving_main_grid(
         &mut self,
     ) -> Box<ViewerContextBundle> {
+        let restore = self.capture_direct_media_main_restore();
+        let payload = self.split_current_context_preserving_main_grid_payload();
+        self.finish_direct_media_main_restore(restore);
+        payload
+    }
+
+    #[cfg(windows)]
+    fn capture_direct_media_main_restore(&self) -> Option<DirectMediaMainRestore> {
+        let snapshot = self.snapshot.as_ref()?;
+        let crate::snapshot::SnapshotSourceLabel::DirectMedia {
+            basis_generation, ..
+        } = &snapshot.source_label
+        else {
+            return None;
+        };
+        Some(DirectMediaMainRestore {
+            owner: self.projected_viewer_context_id(),
+            basis_generation: *basis_generation,
+            origin: snapshot.origin.clone(),
+            selected: snapshot.saved_selected,
+        })
+    }
+
+    #[cfg(windows)]
+    fn finish_direct_media_main_restore(&mut self, restore: Option<DirectMediaMainRestore>) {
+        let Some(restore) = restore else {
+            return;
+        };
+        assert_eq!(self.projected_viewer_context_id(), restore.owner);
+        let record_matches_basis = self.folder_observation.as_ref().is_some_and(|record| {
+            record.generation == restore.basis_generation
+                && record.source == restore.origin
+                && self.current_folder.as_ref() == Some(&record.source)
+        });
+        self.bump_items_generation();
+        if record_matches_basis {
+            let projection_key = self.current_folder_projection_key(&restore.origin);
+            let record = self.folder_observation.as_mut().unwrap();
+            record.generation = self.items_generation;
+            record.projection_key = projection_key;
+        }
+        self.bump_render_epoch_only();
+        self.reconcile_restored_cover_thumbnails();
+        self.move_grid_cursor(restore.selected, crate::app::GridCursorIntent::Automatic);
+        self.viewer_navigation_caches.invalidate();
+    }
+
+    #[cfg(windows)]
+    fn split_current_context_preserving_main_grid_payload(&mut self) -> Box<ViewerContextBundle> {
         // This boundary executes only after the table admitted the successful fork.
+        // Depth belongs to the original main fullscreen identity. Retire its request
+        // and callback slot before moving viewer state to a new owner. Panorama's
+        // existing state/intent transfer below remains unchanged.
+        self.retire_exclusive_view_for_owner_change("fork_exclusive_owner");
         // The transient reader and its return lifetime move as one owner; the main
         // projection receives the unchanged, already prepared physical basis.
         let direct_owner = self.direct_media_reader_active().then(|| {
@@ -4060,6 +4629,7 @@ impl App {
             archive_source_override,
             zip_nav,
             list_order,
+            folder_order,
             stack_mode_requested,
             stack_view,
             stack_showing_flat,
@@ -4088,6 +4658,7 @@ impl App {
             facet_name_cache_pending,
             facet_name_cache_failed_generation,
             thumbnails,
+            thumbnail_standins,
             image_metas,
             video_thumb_overrides,
             auto_aspect,
@@ -4114,6 +4685,7 @@ impl App {
             details_meta_pending,
             details_lazy_visible_revision,
             details_image_dims_state,
+            listing_meta_scan_proof,
             metadata_cache,
             exif_cache,
             xmp_cache,
@@ -4126,6 +4698,7 @@ impl App {
             rx,
             cancel_token,
             reload_queue,
+            thumbnail_pool_catalog,
             heavy_io_queue,
             scroll_hint,
             visible_end_shared,
@@ -4152,6 +4725,7 @@ impl App {
             current_folder_last_mtime,
             current_folder_signature,
             folder_observation,
+            spread_presentation_source,
             current_folder_watch,
             current_folder_watch_failed,
             external_rescan_pending,
@@ -4174,7 +4748,7 @@ impl App {
             video_seek_strip_runtime,
             video_seek_strip_wave_holdover,
             video_seek_strip_next_session_id,
-            panorama_state,
+            fs_exclusive_view,
             video_zoom_state,
             native_video_mouse_seek_holds,
             panorama_intent,
@@ -4239,12 +4813,15 @@ impl App {
             video_presentation_transition,
             fs_zoom,
             fs_pan,
+            fs_initial_placement_request,
+            fs_page_scroll_animation,
+            fs_automatic_initial_view,
             fs_zoom_active,
             fs_zoom_aiming,
             fs_zoom_factor,
             fs_pdf_rerender_demand,
             fs_continuous_fit_reference,
-            fs_pan_drag_start,
+            fs_canvas_drag,
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
@@ -4254,7 +4831,6 @@ impl App {
             page_turn_presentation,
             continuous_page_transitions,
             fs_free_rotation,
-            fs_rotation_drag_start,
             analysis_zoom,
             analysis_pan,
             analysis_pan_drag_start,
@@ -4266,6 +4842,7 @@ impl App {
             singleton_spread_endpoint_preferences,
             page_alone_preferences,
             spread_shift,
+            spread_step,
             book_composition,
             composition_editor,
             book_composition_permission,
@@ -4293,7 +4870,7 @@ impl App {
             fs_load_skip_signature,
             fs_holdover_tex,
             fs_boundary_hint,
-            virtual_folder_writeback,
+            virtual_folder_parent,
             pdf_prefetch_grace_until,
             thumb_pixels,
             thumb_edit_preview_layers,
@@ -4356,6 +4933,7 @@ impl App {
             display_epub_source,
             fullscreen_epub_source,
             favorite_view_context,
+            folder_order,
             archive_source_override,
             zip_nav,
             stack_mode_requested,
@@ -4375,6 +4953,7 @@ impl App {
             facet_name_cache_generation,
             facet_name_cache_failed_generation,
             thumbnails,
+            thumbnail_standins,
             image_metas,
             auto_aspect,
             selected,
@@ -4400,6 +4979,7 @@ impl App {
             current_folder_last_mtime,
             current_folder_signature,
             folder_observation,
+            spread_presentation_source,
             top_level_grid_view,
             snapshot,
             global_search_subfolder_restore,
@@ -4416,6 +4996,12 @@ impl App {
             reading_history_return_from,
             bookmark_view_state,
         );
+        // A fork starts without a transient origin; the source context is unchanged.
+        retire_spread_step(spread_step);
+        // Its duplicated cache must not retain the source effective projection.
+        if self.spread_step.is_some() {
+            *spread_display_units_cache = Default::default();
+        }
 
         *grid_scroll = self.grid_scroll.fork();
 
@@ -4437,7 +5023,7 @@ impl App {
             video_seek_strip_runtime,
             video_seek_strip_wave_holdover,
             video_seek_strip_next_session_id,
-            panorama_state,
+            fs_exclusive_view,
             video_zoom_state,
             native_video_mouse_seek_holds,
             // 意図は 360 state と同じ側へ動く。渡した viewer が 360 を続けるので、
@@ -4469,12 +5055,15 @@ impl App {
             video_presentation_transition,
             fs_zoom,
             fs_pan,
+            fs_initial_placement_request,
+            fs_page_scroll_animation,
+            fs_automatic_initial_view,
             fs_zoom_active,
             fs_zoom_aiming,
             fs_zoom_factor,
             fs_pdf_rerender_demand,
             fs_continuous_fit_reference,
-            fs_pan_drag_start,
+            fs_canvas_drag,
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
@@ -4484,7 +5073,6 @@ impl App {
             page_turn_presentation,
             continuous_page_transitions,
             fs_free_rotation,
-            fs_rotation_drag_start,
             analysis_zoom,
             analysis_pan,
             analysis_pan_drag_start,
@@ -4565,6 +5153,7 @@ impl App {
             details_meta_pending,
             details_lazy_visible_revision,
             details_image_dims_state,
+            listing_meta_scan_proof,
             video_thumb_overrides,
             metadata_cache,
             exif_cache,
@@ -4577,6 +5166,7 @@ impl App {
             rx,
             cancel_token,
             reload_queue,
+            thumbnail_pool_catalog,
             heavy_io_queue,
             scroll_hint,
             visible_end_shared,
@@ -4609,6 +5199,7 @@ impl App {
             singleton_spread_endpoint_preferences,
             page_alone_preferences,
             spread_shift,
+            spread_step,
             book_composition,
             // A fork keeps the exact editor request with its original context. Its new
             // sibling starts Closed; the mount-independent operation owner never changes.
@@ -4622,7 +5213,7 @@ impl App {
             fs_nav_after_pdf_enumerate,
             pending_auto_fs_open,
             pdf_placeholder_count,
-            virtual_folder_writeback,
+            virtual_folder_parent,
             pdf_prefetch_grace_until,
             thumb_pixels,
             thumb_edit_preview_layers,
@@ -4663,40 +5254,34 @@ impl App {
             ai_classify_cache,
         );
         if let Some((mut snapshot, surface)) = direct_owner {
-            let basis_generation = match &snapshot.source_label {
-                crate::snapshot::SnapshotSourceLabel::DirectMedia {
-                    basis_generation, ..
-                } => *basis_generation,
-                _ => unreachable!("direct media owner has direct media source"),
-            };
-            let record_matches_basis = self.folder_observation.as_ref().is_some_and(|record| {
-                record.generation == basis_generation
-                    && record.source == snapshot.origin
-                    && self.current_folder.as_ref() == Some(&record.source)
-            });
+            let mut restored_order = snapshot.saved_folder_order.clone();
+            restored_order.order_revision = self
+                .folder_order
+                .order_revision
+                .max(restored_order.order_revision)
+                .checked_add(1)
+                .expect("folder order revision exhausted");
+            self.folder_order = restored_order;
             self.items = std::mem::take(&mut snapshot.saved_items);
             self.thumbnails = std::mem::take(&mut snapshot.saved_thumbnails);
+            self.converted_archive_cache_paths =
+                std::mem::take(&mut snapshot.saved_converted_archive_sources);
+            self.catch_up_converted_archive_sources();
             self.image_metas = std::mem::take(&mut snapshot.saved_image_metas);
             self.visible_indices = std::mem::take(&mut snapshot.saved_visible_indices);
             self.page_identity_index = snapshot.saved_page_identity_index.clone();
             self.projection_recipe = snapshot.saved_projection_recipe.clone();
+            self.spread_presentation_source = snapshot
+                .saved_viewing_state
+                .spread_presentation_source
+                .clone();
             self.grid_scroll
                 .set_position(snapshot.saved_scroll_offset_y);
             self.zip_nav = snapshot.saved_zip_nav.take();
             self.top_level_grid_view = top_level_grid_view::TopLevelGridView::default();
-            // Appended target removal leaves every basis index stable. Retain its
-            // metadata/edit caches and invalidate only generation-bound main work.
-            self.bump_items_generation();
-            if record_matches_basis {
-                self.folder_observation.as_mut().unwrap().generation = self.items_generation;
-            }
-            self.bump_render_epoch_only();
-            self.move_grid_cursor(
-                snapshot.saved_selected,
-                crate::app::GridCursorIntent::Automatic,
-            );
-            self.viewer_navigation_caches.invalidate();
-            // The generation setter retires requests and owned CPU images together.
+            // The payload movement is complete here. Generation retirement,
+            // observation rebind and cursor publication belong to the stable
+            // source projection after finish_fork, not this table operation.
             let basis_len = self.items.len();
             self.checked.retain(|idx| *idx < basis_len);
             self.rating_cache.retain(|idx, _| *idx < basis_len);
@@ -4709,6 +5294,7 @@ impl App {
         if let Some(record) = parked.folder_observation.as_mut() {
             record.generation = parked.items_generation;
         }
+        clear_independent_zip_list_choices(&mut parked.zip_nav, &mut parked.snapshot);
         parked
     }
 
@@ -4722,7 +5308,24 @@ impl App {
         idx: usize,
         items_generation: u64,
     ) -> Box<ViewerContextBundle> {
-        let mut detached = self.split_current_context_preserving_main_grid();
+        let restore = self.capture_direct_media_main_restore();
+        let payload = self.split_materialized_physical_context_payload(
+            physical_context,
+            idx,
+            items_generation,
+        );
+        self.finish_direct_media_main_restore(restore);
+        payload
+    }
+
+    #[cfg(windows)]
+    fn split_materialized_physical_context_payload(
+        &mut self,
+        physical_context: &Path,
+        idx: usize,
+        items_generation: u64,
+    ) -> Box<ViewerContextBundle> {
+        let mut detached = self.split_current_context_preserving_main_grid_payload();
 
         detached.view_trim_mode = self.view_trim_mode;
         detached.view_trim_book_preference = self.view_trim_book_preference;
@@ -4731,6 +5334,7 @@ impl App {
         detached.view_trim_book_settings = self.view_trim_book_settings.clone();
         detached.view_trim_page_overrides = self.view_trim_page_overrides.clone();
         detached.spread_mode = self.spread_mode;
+        detached.spread_presentation_source = self.spread_presentation_source.clone();
         detached.final_cover_spread_preference = self.final_cover_spread_preference;
         detached.singleton_spread_endpoint_preferences = self.singleton_spread_endpoint_preferences;
         detached.page_alone_preferences = self.page_alone_preferences;
@@ -4960,7 +5564,7 @@ impl App {
     ) -> Box<ViewerContextBundle> {
         match (policy, spec.take()) {
             (ForkPolicy::LiveMediaPark { .. }, Some(ProductionForkSpec::LiveMedia)) => {
-                self.split_current_context_preserving_main_grid()
+                self.split_current_context_preserving_main_grid_payload()
             }
             (_, Some(spec)) => self.fork_materialized_payload(spec),
             _ => panic!("viewer-context fork plan was missing"),
@@ -4974,7 +5578,7 @@ impl App {
             items_generation,
         } = spec
         {
-            self.split_materialized_physical_context_for_detached_scope(
+            self.split_materialized_physical_context_payload(
                 &physical_context,
                 idx,
                 items_generation,
@@ -4999,6 +5603,10 @@ impl App {
 
     pub(in crate::app) fn mounted_viewer_context_id(&self) -> Option<ViewerContextId> {
         self.viewer_contexts.table.mounted_id()
+    }
+
+    pub(in crate::app) fn foreground_viewer_context_id(&self) -> Option<ViewerContextId> {
+        self.viewer_contexts.table.foreground_id()
     }
 
     /// Identity of the payload currently projected onto `App`, including a context being built.
@@ -5166,21 +5774,6 @@ impl App {
         self.viewer_contexts.table.ids()
     }
 
-    /// A deletion mutates the shared archive ZIP store. Apply the same source-owner transition
-    /// to parked/retiring payloads without mounting them or resetting their viewer state.
-    pub(in crate::app) fn invalidate_converted_archive_sources_in_parked_contexts(&mut self) {
-        for slot in self.viewer_contexts.table.slots.values_mut() {
-            let bundle = match slot {
-                Slot::AtRest(bundle) | Slot::Retiring(bundle) => bundle,
-            };
-            Self::invalidate_converted_archive_source_owner(
-                &mut bundle.converted_archive_cache_paths,
-                &mut bundle.converted_archive_cache_paths_pending,
-                &mut bundle.top_level_grid_view,
-            );
-        }
-    }
-
     pub(crate) fn invalidate_removed_epub_generations(
         &mut self,
         removed: &[crate::epub_cache::GenerationRow],
@@ -5272,18 +5865,22 @@ impl App {
         }
     }
 
-    /// A global final-cover setting is shared by every viewer context, while the geometry and
+    /// Final-cover defaults and the browser root are shared, while the geometry and
     /// interaction owners it changes are context-local. Reset parked owners in place without
     /// mounting them or cancelling unrelated workers; their navigation demand is rebound by the
     /// normal renderer after that context is mounted again.
-    pub(crate) fn invalidate_final_cover_spread_display_in_parked_contexts(&mut self) {
+    pub(crate) fn invalidate_final_cover_spread_display_in_parked_contexts(
+        &mut self,
+        change: &super::FinalCoverSharedInputChange<'_>,
+    ) {
         for id in self.viewer_contexts.table.other_ids() {
             let Some(bundle) = self.viewer_contexts.table.at_rest_mut(id) else {
                 continue;
             };
-            if bundle.final_cover_spread_preference
-                != crate::settings::FinalCoverSpreadPreference::FollowGlobal
-            {
+            if !change.affects(
+                &bundle.spread_presentation_source,
+                bundle.final_cover_spread_preference,
+            ) {
                 continue;
             }
             if bundle.spread_mode.has_cover() {
@@ -5303,6 +5900,9 @@ impl App {
             bundle.fullscreen_page_layout.clear();
             bundle.fs_vertical_scroll = 0.0;
             bundle.fs_pan = egui::Vec2::ZERO;
+            bundle.fs_initial_placement_request = None;
+            bundle.fs_page_scroll_animation = None;
+            bundle.fs_automatic_initial_view = None;
             bundle.fs_free_rotation = 0.0;
             bundle.fs_vertical_cache_keep_set.clear();
             bundle.continuous_page_transitions.clear();
@@ -5343,6 +5943,9 @@ impl App {
             bundle.fullscreen_page_layout.clear();
             bundle.fs_vertical_scroll = 0.0;
             bundle.fs_pan = egui::Vec2::ZERO;
+            bundle.fs_initial_placement_request = None;
+            bundle.fs_page_scroll_animation = None;
+            bundle.fs_automatic_initial_view = None;
             bundle.fs_free_rotation = 0.0;
             bundle.fs_vertical_cache_keep_set.clear();
             bundle.continuous_page_transitions.clear();
@@ -5370,6 +5973,7 @@ impl App {
             {
                 continue;
             }
+            retire_spread_step(&mut bundle.spread_step);
             bundle.similar_panel.reset_info_target();
             bundle.similar_panel.preview.invalidate();
             bundle
@@ -5385,6 +5989,9 @@ impl App {
             bundle.fullscreen_page_layout.clear();
             bundle.fs_vertical_scroll = 0.0;
             bundle.fs_pan = egui::Vec2::ZERO;
+            bundle.fs_initial_placement_request = None;
+            bundle.fs_page_scroll_animation = None;
+            bundle.fs_automatic_initial_view = None;
             bundle.fs_free_rotation = 0.0;
             bundle.fs_vertical_cache_keep_set.clear();
             bundle.continuous_page_transitions.clear();
@@ -5475,6 +6082,22 @@ impl App {
         result
     }
 
+    /// The outgoing session/output must be retired before replacing this reader's host.
+    pub(in crate::app) fn replace_mounted_detached_window_binding(&mut self, old: u64) -> u64 {
+        let mounted = self
+            .mounted_viewer_context_id()
+            .expect("host exchange is mounted");
+        if let Some((owner, residence)) = self.locate_window_context(old) {
+            assert_eq!((owner, residence), (mounted, ContextResidence::Mounted));
+            assert_eq!(self.unbind_window(old), Some(mounted));
+        }
+        assert!(self.viewer_context_window(mounted).is_none());
+        let new = self.allocate_detached_viewer_window_id();
+        self.bind_window(mounted, new)
+            .expect("replacement host has one binding");
+        new
+    }
+
     #[track_caller]
     pub(in crate::app) fn reserve_window_binding_for_build(&mut self, window_id: u64) {
         self.viewer_contexts
@@ -5542,6 +6165,7 @@ impl App {
         let ops = self.viewer_contexts.table.plan_mount(id)?;
         self.execute_viewer_context_ops(ops, None);
         self.viewer_contexts.table.finish_mount();
+        let outermost = self.viewer_contexts.table.enter_mount_scope(original);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         let ops = self
             .viewer_contexts
@@ -5550,6 +6174,9 @@ impl App {
             .expect("mounted viewer-context owner disappeared");
         self.execute_viewer_context_ops(ops, None);
         self.viewer_contexts.table.finish_mount();
+        self.viewer_contexts
+            .table
+            .leave_mount_scope(original, outermost);
         match result {
             Ok(value) => Ok(value),
             Err(payload) => std::panic::resume_unwind(payload),
@@ -5636,6 +6263,7 @@ impl App {
     ) -> Option<ViewerContextId> {
         match outcome {
             BuildOutcome::Commit => {
+                clear_independent_zip_list_choices(&mut self.zip_nav, &mut self.snapshot);
                 let ops = self.viewer_contexts.table.plan_commit_build();
                 self.execute_viewer_context_ops(ops, None);
                 let finished = self.viewer_contexts.table.finish_commit_build();
@@ -5696,10 +6324,12 @@ impl App {
             .as_ref()
             .filter(|source_key| source_key.owner_context_id == source)
             .cloned();
+        let restore = self.capture_direct_media_main_restore();
         let (id, ops) = self.viewer_contexts.table.plan_fork(policy);
         self.execute_viewer_context_ops(ops, Some(spec));
         let finished = self.viewer_contexts.table.finish_fork();
         assert_eq!(finished, id);
+        self.finish_direct_media_main_restore(restore);
         self.publish_mounted_context_rating_writes_at_boundary("fork_incoming");
         // Music analysis lives on App, outside the viewer bundle. Transfer its exact
         // source and worker inbox only when the same player and applied track moved.
@@ -5810,10 +6440,49 @@ impl App {
         )
     }
 
+    pub(in crate::app) fn fork_materialized_still_context_with_seed(
+        &mut self,
+        physical_context: &Path,
+        idx: usize,
+        seed: super::DetachedWindowSeed,
+    ) -> ViewerContextId {
+        let id = self.fork_materialized_still_context(physical_context, idx);
+        if seed.placement.is_some()
+            || seed.purpose == super::detached_window_manager::DetachedWindowPurpose::BrowserView
+        {
+            self.with_viewer_context(id, |app| {
+                app.commit_viewer_session(
+                    super::ViewerPresentation::DetachedWindow,
+                    true,
+                    "browser_materialized_binding",
+                );
+                app.ensure_detached_viewer_window_id_with_seed(seed);
+            })
+            .expect("new materialized context must mount for its creation seed");
+        }
+        id
+    }
+
     pub(in crate::app) fn retire_context<D>(
         &mut self,
         id: ViewerContextId,
         _reason: &'static str,
+        digest: impl FnOnce(ContextMut<'_>) -> D,
+    ) -> Result<D, RetireError> {
+        let close_owner = self.viewer_context_window(id).and_then(|window_id| {
+            self.capture_detached_close_owner(
+                Self::detached_session_lease(window_id),
+                ViewerCloseCause::Replaced,
+            )
+        });
+        self.retire_context_with_close_owner(id, _reason, close_owner, digest)
+    }
+
+    pub(in crate::app) fn retire_context_with_close_owner<D>(
+        &mut self,
+        id: ViewerContextId,
+        _reason: &'static str,
+        close_owner: Option<super::DetachedCloseOwner>,
         digest: impl FnOnce(ContextMut<'_>) -> D,
     ) -> Result<D, RetireError> {
         let reason = _reason;
@@ -5836,7 +6505,7 @@ impl App {
         self.cancel_rating_membership_restore_for_context(id);
         if retiring_window == self.active_detached_window_id() {
             self.begin_active_detached_session_close(reason);
-            self.finish_active_detached_session_close(reason);
+            self.finish_active_detached_session_close_owned(close_owner, reason);
         }
         let value = {
             let payload = self.viewer_contexts.table.retiring_slot_mut(id).unwrap();
@@ -5875,9 +6544,26 @@ impl App {
         finish: impl FnOnce(&mut Self),
         digest: impl FnOnce(ContextMut<'_>) -> D,
     ) -> Result<D, RetireContextError> {
+        let owner = self.viewer_context_window(id).and_then(|window_id| {
+            self.capture_detached_close_owner(
+                Self::detached_session_lease(window_id),
+                ViewerCloseCause::Replaced,
+            )
+        });
+        self.close_and_retire_context_with_close_owner(id, reason, owner, finish, digest)
+    }
+
+    pub(in crate::app) fn close_and_retire_context_with_close_owner<D>(
+        &mut self,
+        id: ViewerContextId,
+        reason: &'static str,
+        owner: Option<super::DetachedCloseOwner>,
+        finish: impl FnOnce(&mut Self),
+        digest: impl FnOnce(ContextMut<'_>) -> D,
+    ) -> Result<D, RetireContextError> {
         self.with_viewer_context_state(id, finish)
             .map_err(RetireContextError::Mount)?;
-        self.retire_context(id, reason, digest)
+        self.retire_context_with_close_owner(id, reason, owner, digest)
             .map_err(RetireContextError::Retire)
     }
 
@@ -5891,6 +6577,7 @@ impl App {
         // delivery in that same bundle rather than handing it to the new main.
         self.retire_passive_folder_observation();
         let ops = self.viewer_contexts.table.plan_promote();
+        clear_independent_zip_list_choices(&mut self.zip_nav, &mut self.snapshot);
         self.execute_viewer_context_ops(ops, None);
         let stashed = self.viewer_contexts.table.finish_promote();
         self.publish_mounted_context_rating_writes_at_boundary("promote_incoming");
@@ -5939,6 +6626,10 @@ impl App {
         ViewerContextId::single_context()
     }
 
+    pub(in crate::app) fn foreground_viewer_context_id(&self) -> Option<ViewerContextId> {
+        Some(ViewerContextId::single_context())
+    }
+
     pub(in crate::app) fn with_viewer_context<R>(
         &mut self,
         id: ViewerContextId,
@@ -5975,6 +6666,13 @@ impl App {
 
     pub(super) fn stop_rating_boundary_trace_for_test() {
         VIEWER_CONTEXT_RATING_BOUNDARY_TRACE.with(|trace| *trace.borrow_mut() = None);
+    }
+
+    /// An unmounted empty bundle for tests in separate files that swap a sibling in and out.
+    /// Those files are not inline cfg(test) items, so audit rule A3 keeps them from naming
+    /// `ViewerContextBundle` associated functions directly.
+    pub(in crate::app) fn empty_viewer_context_bundle_for_test() -> Box<ViewerContextBundle> {
+        Box::new(ViewerContextBundle::empty())
     }
 
     pub(in crate::app) fn begin_mounted_detached_session_for_test(
@@ -6042,6 +6740,7 @@ impl App {
             image_dims: None,
             rotation: crate::rotation_db::Rotation::None,
             zoom_pan: None,
+            automatic_initial_view: None,
             free_rotation: 0.0,
             image_rect_norm: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             image_content_bbox: None,
@@ -6113,10 +6812,597 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    include!("spread_step_context_tests.rs");
     use super::*;
     use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
+
+    #[cfg(windows)]
+    #[test]
+    fn page_edit_920_scoped_mount_keeps_outer_foreground_through_nested_reentry() {
+        let mut app = crate::app::setup_app_for_test();
+        let main = app.viewer_context_main();
+        app.address = "foreground".into();
+        let first = app.build_window_context_for_test(19201, |owner| {
+            owner.address = "first".into();
+        });
+        let second = app.build_window_context_for_test(19202, |owner| {
+            owner.address = "second".into();
+        });
+        app.conceal_mode = true;
+        assert!(app.page_edit_tools_owned_by_projected_context());
+
+        app.with_viewer_context_state(first, |owner| {
+            assert_eq!(owner.mounted_viewer_context_id(), Some(first));
+            assert_eq!(owner.foreground_viewer_context_id(), Some(main));
+            assert!(!owner.page_edit_tools_owned_by_projected_context());
+            assert_eq!(owner.address, "first");
+            assert!(
+                owner.conceal_mode,
+                "the draft mode remains foreground-owned"
+            );
+            owner
+                .with_viewer_context_state(second, |nested| {
+                    assert_eq!(nested.projected_viewer_context_id(), second);
+                    assert_eq!(nested.foreground_viewer_context_id(), Some(main));
+                    assert!(!nested.page_edit_tools_owned_by_projected_context());
+                    assert_eq!(nested.address, "second");
+                })
+                .unwrap();
+            owner
+                .with_viewer_context_state(first, |nested| {
+                    assert_eq!(nested.foreground_viewer_context_id(), Some(main));
+                    assert!(!nested.page_edit_tools_owned_by_projected_context());
+                })
+                .unwrap();
+            owner
+                .with_viewer_context_state(main, |nested| {
+                    assert_eq!(nested.foreground_viewer_context_id(), Some(main));
+                    assert!(nested.page_edit_tools_owned_by_projected_context());
+                    assert_eq!(nested.address, "foreground");
+                })
+                .unwrap();
+            assert_eq!(owner.foreground_viewer_context_id(), Some(main));
+            assert!(!owner.page_edit_tools_owned_by_projected_context());
+        })
+        .unwrap();
+
+        assert_eq!(app.mounted_viewer_context_id(), Some(main));
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+        assert!(app.page_edit_tools_owned_by_projected_context());
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+        assert!(app.conceal_mode);
+        assert_eq!(app.address, "foreground");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_edit_920_scoped_mount_panic_restores_and_clears_only_outer_scope() {
+        let mut app = crate::app::setup_app_for_test();
+        let main = app.viewer_context_main();
+        let first = app.build_window_context_for_test(19203, |_| {});
+        let second = app.build_window_context_for_test(19204, |_| {});
+        app.with_viewer_context_state(first, |owner| {
+            let panic = catch_unwind(AssertUnwindSafe(|| {
+                let _ = owner.with_viewer_context_state(second, |nested| {
+                    assert_eq!(nested.foreground_viewer_context_id(), Some(main));
+                    panic!("nested page edit owner panic");
+                });
+            }));
+            assert!(panic.is_err());
+            assert_eq!(owner.projected_viewer_context_id(), first);
+            assert_eq!(owner.foreground_viewer_context_id(), Some(main));
+            assert_eq!(
+                owner.viewer_contexts.table.scoped_mount_original,
+                Some(main)
+            );
+        })
+        .unwrap();
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let _ = app.with_viewer_context(first, |owner| {
+                owner
+                    .with_viewer_context_state(second, |_| {
+                        panic!("unwind through both mount scopes");
+                    })
+                    .unwrap();
+            });
+        }));
+        assert!(panic.is_err());
+        assert_eq!(app.mounted_viewer_context_id(), Some(main));
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+        assert!(app.page_edit_tools_owned_by_projected_context());
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_edit_920_rejected_mount_leaves_foreground_scope_unchanged() {
+        let mut app = crate::app::setup_app_for_test();
+        let main = app.viewer_context_main();
+        let first = app.build_window_context_for_test(19205, |_| {});
+        let retiring = app.build_window_context_for_test(19206, |_| {});
+        app.viewer_contexts.table.begin_retire(retiring).unwrap();
+        let unknown = ViewerContextId::for_test(u64::MAX);
+        for id in [retiring, unknown] {
+            assert!(
+                app.with_viewer_context_state(id, |_| panic!("rejected callback"))
+                    .is_err()
+            );
+            assert_eq!(app.foreground_viewer_context_id(), Some(main));
+            assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+        }
+        app.with_viewer_context_state(first, |owner| {
+            for id in [retiring, unknown] {
+                assert!(
+                    owner
+                        .with_viewer_context_state(id, |_| panic!("rejected nested callback"))
+                        .is_err()
+                );
+                assert_eq!(owner.projected_viewer_context_id(), first);
+                assert_eq!(owner.foreground_viewer_context_id(), Some(main));
+                assert_eq!(
+                    owner.viewer_contexts.table.scoped_mount_original,
+                    Some(main)
+                );
+            }
+        })
+        .unwrap();
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_edit_920_build_commit_abort_and_promote_follow_mounted_owner_without_scope() {
+        let mut app = crate::app::setup_app_for_test();
+        let main = app.viewer_context_main();
+        let built = app
+            .build_viewer_context("page_edit_920_commit", |owner, reserved| {
+                assert_eq!(owner.mounted_viewer_context_id(), None);
+                assert_eq!(owner.projected_viewer_context_id(), reserved);
+                assert_eq!(owner.foreground_viewer_context_id(), None);
+                assert!(!owner.page_edit_tools_owned_by_projected_context());
+                assert!(
+                    owner
+                        .with_viewer_context_state(main, |_| panic!("building callback"))
+                        .is_err()
+                );
+                assert!(owner.viewer_contexts.table.scoped_mount_original.is_none());
+                BuildOutcome::Commit
+            })
+            .unwrap();
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+        assert!(app.page_edit_tools_owned_by_projected_context());
+        assert_eq!(
+            app.build_viewer_context("page_edit_920_abort", |owner, _| {
+                assert_eq!(owner.foreground_viewer_context_id(), None);
+                assert!(!owner.page_edit_tools_owned_by_projected_context());
+                BuildOutcome::Abort("page_edit_920_test")
+            }),
+            None
+        );
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+
+        // A persistent mount is not a service scope and must establish its own foreground.
+        let ops = app.viewer_contexts.table.plan_mount(built).unwrap();
+        app.execute_viewer_context_ops(ops, None);
+        app.viewer_contexts.table.finish_mount();
+        assert_eq!(app.foreground_viewer_context_id(), Some(built));
+        assert!(app.page_edit_tools_owned_by_projected_context());
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+        app.with_viewer_context_state(main, |owner| {
+            assert_eq!(owner.foreground_viewer_context_id(), Some(built));
+            assert!(!owner.page_edit_tools_owned_by_projected_context());
+        })
+        .unwrap();
+        let ops = app.viewer_contexts.table.plan_mount(main).unwrap();
+        app.execute_viewer_context_ops(ops, None);
+        app.viewer_contexts.table.finish_mount();
+        assert_eq!(app.foreground_viewer_context_id(), Some(main));
+
+        assert_eq!(
+            app.stash_mounted_and_start_fresh("page_edit_920_promote"),
+            main
+        );
+        let fresh = app.viewer_context_main();
+        assert_ne!(fresh, main);
+        assert_eq!(app.foreground_viewer_context_id(), Some(fresh));
+        assert!(app.page_edit_tools_owned_by_projected_context());
+        assert!(app.viewer_contexts.table.scoped_mount_original.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spread_step_context_swap_park_mount_sibling_and_presentation_ownership() {
+        let mut app = crate::app::setup_app_for_test();
+        seed_step_context(&mut app, 1);
+        let sibling = app.build_window_context_for_test(1796, |owner| seed_step_context(owner, 3));
+        for presentation in [
+            super::super::ViewerPresentation::DetachedWindow,
+            super::super::ViewerPresentation::Fullscreen,
+            super::super::ViewerPresentation::MainWindow,
+        ] {
+            app.viewer_presentation = presentation;
+            assert_eq!(app.spread_step.unwrap().start_idx, 1);
+            app.with_viewer_context(sibling, |owner| {
+                assert_eq!(owner.spread_step.unwrap().start_idx, 3);
+                super::super::spread_shift_owner::retire_spread_step(&mut owner.spread_step);
+            })
+            .unwrap();
+            assert_eq!(app.spread_step.unwrap().start_idx, 1);
+            app.with_viewer_context(sibling, |owner| {
+                assert!(owner.spread_step.is_none());
+                owner.spread_step =
+                    Some(super::super::spread_shift_owner::SpreadStep { start_idx: 3 });
+            })
+            .unwrap();
+        }
+        let mut parked = ViewerContextBundle::empty();
+        app.swap_viewer_context_bundle(&mut parked);
+        assert!(app.spread_step.is_none());
+        assert_eq!(parked.spread_step.unwrap().start_idx, 1);
+        app.swap_viewer_context_bundle(&mut parked);
+        assert_eq!(app.spread_step.unwrap().start_idx, 1);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn spread_step_context_both_generation_setters_retire_only_changed_owner() {
+        let mut app = crate::app::setup_app_for_test();
+        seed_step_context(&mut app, 1);
+        let generation = app.items_generation;
+        app.set_items_generation(generation);
+        assert!(app.spread_step.is_some());
+        app.set_items_generation(generation + 1);
+        assert!(app.spread_step.is_none());
+        let mut parked = ViewerContextBundle::empty();
+        parked.spread_step = Some(super::super::spread_shift_owner::SpreadStep { start_idx: 3 });
+        let generation = parked.items_generation;
+        parked.set_items_generation(generation);
+        assert!(parked.spread_step.is_some());
+        parked.set_items_generation(generation + 1);
+        assert!(parked.spread_step.is_none());
+    }
+    #[cfg(windows)]
+    fn seed_zip_list_choices_for_test(app: &mut App, source: &Path) {
+        let tree = Arc::new(crate::zip_tree::ZipTree::build(
+            source.to_path_buf(),
+            ["A/page.jpg", "B/page.jpg"]
+                .into_iter()
+                .map(|name| crate::zip_loader::ZipImageEntry {
+                    entry_name: name.into(),
+                    uncompressed_size: 0,
+                    mtime: 0,
+                    container_ancestry: Vec::new(),
+                })
+                .collect(),
+        ));
+        let mut nav = crate::zip_tree::ZipNavState::new(tree);
+        nav.choose_current_list(Some(4));
+        nav.enter("A/");
+        let (items, metas) = nav.materialize_current(crate::settings::SortOrder::FileName);
+        app.current_folder = Some(source.to_path_buf());
+        app.thumbnails = vec![ThumbnailState::Pending; items.len()];
+        app.image_metas = metas;
+        app.visible_indices = (0..items.len()).collect();
+        app.items = items;
+        app.zip_nav = Some(nav.clone());
+        app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+        // Model a physical child while its origin list remains saved.
+        app.zip_nav = Some(nav);
+        app.fullscreen_idx = Some(0);
+    }
+
+    #[cfg(windows)]
+    fn assert_zip_list_choices_for_test(app: &App, expected: bool) {
+        for nav in [
+            app.zip_nav.as_ref().unwrap(),
+            app.snapshot
+                .as_ref()
+                .unwrap()
+                .saved_zip_nav
+                .as_ref()
+                .unwrap(),
+        ] {
+            assert_eq!(nav.chosen_list_return_plan().is_some(), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1676_choice_registry_forks_clear_child_and_preserve_main_saved_nav() {
+        for live in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let source = app.tmp.path().join("choice-fork.zip");
+            seed_zip_list_choices_for_test(&mut app, &source);
+            let main = app.viewer_context_main();
+            let plan = app
+                .zip_nav
+                .as_ref()
+                .unwrap()
+                .chosen_list_return_plan()
+                .unwrap();
+            let child = if live {
+                app.bind_window(main, 91676).unwrap();
+                app.fork_mounted_live_media_context(91676)
+            } else {
+                app.fork_materialized_still_context(&source, 0)
+            };
+            assert_zip_list_choices_for_test(&app, true);
+            assert!(
+                app.zip_nav
+                    .as_ref()
+                    .unwrap()
+                    .matches_list_return_plan(&plan)
+            );
+            app.with_viewer_context_state(child, |owner| {
+                let nav = owner
+                    .zip_nav
+                    .as_ref()
+                    .expect("fork retains its physical ZIP nav");
+                assert!(nav.chosen_list_return_plan().is_none());
+                if live {
+                    assert_zip_list_choices_for_test(owner, false);
+                    owner.deactivate_snapshot();
+                    assert!(owner.snapshot.is_none());
+                    let restored = owner.zip_nav.as_ref().expect("saved ZIP nav restored");
+                    assert_eq!(restored.current(), &["A".to_owned()]);
+                    assert!(restored.chosen_list_return_plan().is_none());
+                } else {
+                    // A physical book fork leaves the source fixed-list lifetime
+                    // in main; it intentionally has no snapshot to restore.
+                    assert!(owner.snapshot.is_none());
+                }
+            })
+            .unwrap();
+            assert_zip_list_choices_for_test(&app, true);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1676_choice_registry_build_and_promote_clear_only_independent_owner() {
+        let mut app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("choice-main.zip");
+        seed_zip_list_choices_for_test(&mut app, &source);
+        let old_main = app.viewer_context_main();
+        // The first real capture may have started sidecar preparation. Repeating
+        // that producer inside Building would be rejected by its existing modal
+        // gate, so give the new owner the already captured read model instead.
+        let child_snapshot = app.snapshot.clone();
+        let child_nav = app.zip_nav.clone();
+        let child_items = app.items.clone();
+        let child_thumbnails = app.thumbnails.clone();
+        let child_metas = app.image_metas.clone();
+        let child_visible = app.visible_indices.clone();
+        let child = app.build_window_context_for_test(91677, |owner| {
+            owner.current_folder = Some(source.clone());
+            owner.items = child_items;
+            owner.thumbnails = child_thumbnails;
+            owner.image_metas = child_metas;
+            owner.visible_indices = child_visible;
+            owner.zip_nav = child_nav;
+            owner.snapshot = child_snapshot;
+            assert_zip_list_choices_for_test(owner, true);
+        });
+        assert_zip_list_choices_for_test(&app, true);
+        app.with_viewer_context_state(child, |owner| {
+            assert_zip_list_choices_for_test(owner, false);
+        })
+        .unwrap();
+        assert_eq!(
+            app.stash_mounted_and_start_fresh("choice_promote"),
+            old_main
+        );
+        assert!(app.zip_nav.is_none());
+        assert!(app.snapshot.is_none(), "promote creates an empty new main");
+        app.with_viewer_context_state(old_main, |owner| {
+            assert_zip_list_choices_for_test(owner, false);
+            owner.deactivate_snapshot();
+            assert!(owner.snapshot.is_none());
+            let restored = owner
+                .zip_nav
+                .as_ref()
+                .expect("promoted saved ZIP nav restored");
+            assert_eq!(restored.current(), &["A".to_owned()]);
+            assert!(restored.chosen_list_return_plan().is_none());
+        })
+        .unwrap();
+        app.with_viewer_context_state(child, |owner| {
+            assert_zip_list_choices_for_test(owner, false);
+            owner.deactivate_snapshot();
+            assert!(owner.snapshot.is_none());
+            let restored = owner
+                .zip_nav
+                .as_ref()
+                .expect("built saved ZIP nav restored");
+            assert_eq!(restored.current(), &["A".to_owned()]);
+            assert!(restored.chosen_list_return_plan().is_none());
+        })
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1676_choice_independent_close_preserves_main_live_terminal_and_sibling_queues() {
+        for parked in [false, true] {
+            for terminal in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                let ctx = egui::Context::default();
+                app.settings.auto_fullscreen_zip_pdf = true;
+                let source = app.tmp.path().join("choice-close-main.zip");
+                seed_zip_list_choices_for_test(&mut app, &source);
+                // Keep the seeded physical book active instead of its fixed-list fixture.
+                app.snapshot = None;
+                let plan = app.chosen_zip_list_return().unwrap();
+                let child_nav = app.zip_nav.clone();
+                let child_items = app.items.clone();
+                let child =
+                    app.build_active_context_for_test(Some(91678), DetachedSource::Book, |owner| {
+                        owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                        owner.detached_viewer_independent_active = true;
+                        owner.current_folder = Some(source.clone());
+                        owner.zip_nav = child_nav;
+                        owner.items = child_items;
+                        owner.thumbnails = vec![ThumbnailState::Pending; owner.items.len()];
+                        owner.image_metas = vec![None; owner.items.len()];
+                        owner.visible_indices = (0..owner.items.len()).collect();
+                        owner.fullscreen_idx = Some(0);
+                    });
+                app.update_detached_window_runtime_flags(91678, false, "choice_close_fixture");
+                if parked {
+                    app.transition_detached_window_state(
+                        91678,
+                        DetachedWindowState::Parked,
+                        "choice_close_parked",
+                    );
+                }
+                let queue = |idx| {
+                    Arc::new((
+                        Mutex::new(vec![LoadRequest {
+                            idx,
+                            ..Default::default()
+                        }]),
+                        Condvar::new(),
+                    ))
+                };
+                let main_reload = queue(31);
+                let main_heavy = queue(32);
+                app.reload_queue = Some(main_reload.clone());
+                app.heavy_io_queue = Some(main_heavy.clone());
+                let sibling_reload = queue(41);
+                let sibling_heavy = queue(42);
+                let sibling_cancel = Arc::new(AtomicBool::new(false));
+                let sibling = app.build_window_context_for_test(91679, |owner| {
+                    owner.items = vec![GridItem::Image(source.with_file_name("sibling.png"))];
+                    owner.visible_indices = vec![0];
+                    owner.selected = Some(0);
+                    owner.grid_scroll.set_position(321.0);
+                    owner.cancel_token = sibling_cancel.clone();
+                    owner.reload_queue = Some(sibling_reload.clone());
+                    owner.heavy_io_queue = Some(sibling_heavy.clone());
+                });
+                app.with_viewer_context_state(child, |owner| {
+                    assert!(
+                        owner
+                            .zip_nav
+                            .as_ref()
+                            .unwrap()
+                            .chosen_list_return_plan()
+                            .is_none()
+                    );
+                    assert!(owner.chosen_zip_list_return().is_none());
+                    assert!(owner.close_return_origin().is_none());
+                    assert!(!owner.pending_return_to_parent.is_pending());
+                })
+                .unwrap();
+                if terminal {
+                    let main = app.viewer_context_main();
+                    app.transfer_terminal_close_return(main, ViewerCloseCause::User);
+                    assert!(matches!(
+                        app.pending_return_to_parent.state,
+                        FullscreenCloseState::Terminal(_)
+                    ));
+                } else {
+                    app.handle_fullscreen_close_request();
+                    assert!(matches!(
+                        app.pending_return_to_parent.state,
+                        FullscreenCloseState::LiveZipListReturn(_)
+                    ));
+                }
+                // Keep the actual Terminal recipe identity, not merely its enum tag.
+                let terminal_pointer = match &app.pending_return_to_parent.state {
+                    FullscreenCloseState::Terminal(request) => {
+                        Some(std::ptr::from_ref(request.as_ref()))
+                    }
+                    _ => None,
+                };
+                let snapshot = |owner: &App| {
+                    (
+                        owner.items.clone(),
+                        owner.visible_indices.clone(),
+                        owner.selected,
+                        owner.items_generation,
+                        owner.grid_scroll.clone(),
+                        Arc::as_ptr(&owner.cancel_token),
+                        owner.cancel_token.load(Ordering::Relaxed),
+                        [
+                            owner.reload_queue.as_ref().unwrap(),
+                            owner.heavy_io_queue.as_ref().unwrap(),
+                        ]
+                        .map(|queue| {
+                            (
+                                Arc::as_ptr(queue),
+                                queue
+                                    .0
+                                    .lock()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|request| request.idx)
+                                    .collect::<Vec<_>>(),
+                            )
+                        }),
+                    )
+                };
+                let main_before = snapshot(&app);
+                let sibling_before = app
+                    .with_viewer_context_state(sibling, |owner| snapshot(owner))
+                    .unwrap();
+                let viewport = App::detached_image_window_viewport_id(91678);
+                ctx.set_embed_viewports(false);
+                ctx.run_ui(Default::default(), |ui| {
+                    ctx.show_viewport_deferred(
+                        viewport,
+                        egui::ViewportBuilder::default(),
+                        |_, _| {},
+                    );
+                    app.capture_detached_viewport_registration(ui.ctx(), 91678);
+                })
+                .drop_without_applying_deltas();
+                // Invoke the real OS-close handler without polling main's unrelated pending nav.
+                assert_eq!(
+                    eframe::App::on_viewport_close_requested(&mut app.app, &ctx, viewport),
+                    eframe::ViewportCloseResponse::RetirementTransferred
+                );
+                assert!(app.with_viewer_context_ref(child, |_| ()).is_none());
+                assert_eq!(
+                    snapshot(&app),
+                    main_before,
+                    "parked={parked} terminal={terminal}"
+                );
+                assert!(
+                    app.zip_nav
+                        .as_ref()
+                        .unwrap()
+                        .matches_list_return_plan(&plan)
+                );
+                match (&app.pending_return_to_parent.state, terminal_pointer) {
+                    (FullscreenCloseState::LiveZipListReturn(request), None) => {
+                        assert!(
+                            app.zip_nav
+                                .as_ref()
+                                .unwrap()
+                                .matches_list_return_plan(request)
+                        );
+                    }
+                    (FullscreenCloseState::Terminal(request), Some(pointer)) => {
+                        assert_eq!(std::ptr::from_ref(request.as_ref()), pointer);
+                    }
+                    (state, _) => {
+                        panic!("main continuation changed after independent close: {state:?}")
+                    }
+                }
+                assert_eq!(
+                    app.with_viewer_context_state(sibling, |owner| snapshot(owner))
+                        .unwrap(),
+                    sibling_before
+                );
+                assert!(!sibling_cancel.load(Ordering::Relaxed));
+            }
+        }
+    }
 
     #[cfg(windows)]
     fn seed_grid_scroll_owner_for_test(
@@ -6300,6 +7586,7 @@ mod tests {
     ) -> Arc<super::super::ListOrderSnapshot> {
         Arc::new(super::super::ListOrderSnapshot {
             owner,
+            scope: super::super::ListOrderScope::Folder,
             entries: Arc::from([super::super::ListOrderEntry {
                 path: folder.to_path_buf(),
                 kind: super::super::ListOrderEntryKind::Folder,
@@ -6347,6 +7634,63 @@ mod tests {
             &other_snapshot
         ));
         assert_eq!(app.list_order_position().unwrap().1, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_parent_bundle_swap_keeps_each_context_correspondence() {
+        let mut app = crate::app::setup_app_for_test();
+        let db = Arc::new(
+            crate::catalog::CatalogDb::open(&app.tmp.path().join("catalogs"), app.tmp.path())
+                .unwrap(),
+        );
+        let binding = |name: &str, generation| {
+            Box::new(VirtualFolderParent {
+                source_path: PathBuf::from(name),
+                parent_catalog: db.clone(),
+                parent_key: format!("pdfthumb:{name}"),
+                target_key: "page_0000".into(),
+                target_idx: 0,
+                items_gen: generation,
+                parent_entry_mtime: 7,
+                parent_entry_size: 9,
+            })
+        };
+        app.set_items_generation(12);
+        app.virtual_folder_parent = Some(binding("main.pdf", 12));
+        let mut sibling = ViewerContextBundle::empty();
+        sibling.set_items_generation(34);
+        sibling.virtual_folder_parent = Some(binding("sibling.pdf", 34));
+        for _ in 0..2 {
+            app.swap_viewer_context_bundle(&mut sibling);
+            assert_eq!(
+                app.virtual_folder_parent.as_ref().unwrap().source_path,
+                Path::new("sibling.pdf")
+            );
+            assert_eq!(app.virtual_folder_parent.as_ref().unwrap().items_gen, 34);
+            assert_eq!(
+                sibling.virtual_folder_parent.as_ref().unwrap().items_gen,
+                12
+            );
+            app.swap_viewer_context_bundle(&mut sibling);
+            assert_eq!(
+                app.virtual_folder_parent.as_ref().unwrap().source_path,
+                Path::new("main.pdf")
+            );
+            assert_eq!(app.virtual_folder_parent.as_ref().unwrap().items_gen, 12);
+            assert_eq!(
+                sibling.virtual_folder_parent.as_ref().unwrap().items_gen,
+                34
+            );
+        }
+        app.set_items_generation(12);
+        sibling.set_items_generation(34);
+        assert!(app.virtual_folder_parent.is_some());
+        assert!(sibling.virtual_folder_parent.is_some());
+        app.bump_items_generation();
+        sibling.set_items_generation(35);
+        assert!(app.virtual_folder_parent.is_none());
+        assert!(sibling.virtual_folder_parent.is_none());
     }
 
     #[cfg(windows)]
@@ -6488,6 +7832,7 @@ mod tests {
             proof: Some(FolderRescanProof {
                 baseline: None,
                 projection_key: 0,
+                order_revision: app.folder_order.order_revision,
                 subscription: Some((epoch, 0)),
             }),
             cause,
@@ -7059,10 +8404,12 @@ mod tests {
                 },
                 generation_id: app.items_generation,
                 saved_items: vec![basis.clone()],
+                saved_folder_order: app.folder_order.clone(),
                 saved_projection_recipe: app.projection_recipe.clone(),
                 saved_viewing_state: app.capture_snapshot_viewing_state(),
                 saved_page_identity_index: app.page_identity_index.clone(),
                 saved_thumbnails: vec![ThumbnailState::Pending],
+                saved_converted_archive_sources: Default::default(),
                 saved_image_metas: vec![None],
                 saved_visible_indices: vec![0],
                 saved_scroll_offset_y: 0.0,
@@ -7071,6 +8418,7 @@ mod tests {
                 list_view_items: vec![basis.clone(), direct],
                 list_view_projection_recipe: app.projection_recipe.clone(),
                 list_view_thumbnails: vec![ThumbnailState::Pending; 2],
+                list_view_converted_archive_sources: Default::default(),
                 list_view_image_metas: vec![None; 2],
                 list_view_page_identity_index: app.page_identity_index.clone(),
                 pre_snapshot_search_origin: None,
@@ -7236,6 +8584,7 @@ mod tests {
             let revision = app.details_cell_content_revisions.tags;
             let projected = app.projected_viewer_context_id();
             let summary = crate::books::BookAppendSummary {
+                ai_notes: Default::default(),
                 shelf: None,
                 book_name: "book".into(),
                 folder,
@@ -7672,7 +9021,11 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         app.items = vec![GridItem::Image(app.tmp.path().join("main.png"))];
         app.fullscreen_idx = Some(0);
-        app.adopt_page_turn_animation_settings(true, 400);
+        app.adopt_page_turn_animation_settings(
+            true,
+            400,
+            crate::settings::PageTurnAnimationStyle::Slide,
+        );
         app.settings.save();
         let main = app.page_turn_destination();
         app.page_turn_presentation.seed_operation_for_test(main, 41);
@@ -7692,8 +9045,16 @@ mod tests {
             let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
             assert!(!stored.page_turn_animation_enabled);
             assert_eq!(stored.page_turn_animation_duration_ms, 400);
+            assert_eq!(
+                stored.page_turn_animation_style,
+                crate::settings::PageTurnAnimationStyle::Slide
+            );
             assert!(!owner.settings.page_turn_animation_enabled);
             assert_eq!(owner.settings.page_turn_animation_duration_ms, 400);
+            assert_eq!(
+                owner.settings.page_turn_animation_style,
+                crate::settings::PageTurnAnimationStyle::Slide
+            );
             assert_eq!(owner.page_turn_presentation.operation_for_test(), None);
             assert_eq!(owner.items, before_items);
             assert_eq!(owner.fullscreen_idx, Some(0));
@@ -7702,6 +9063,10 @@ mod tests {
         })
         .unwrap();
         assert!(!app.settings.page_turn_animation_enabled);
+        assert_eq!(
+            app.settings.page_turn_animation_style,
+            crate::settings::PageTurnAnimationStyle::Slide
+        );
         assert_eq!(app.page_turn_presentation.operation_for_test(), None);
         assert_eq!(app.page_turn_destination(), main);
         assert_eq!(app.fullscreen_idx, Some(0));
@@ -7710,10 +9075,80 @@ mod tests {
         app.install_preferences_settings(preferences);
         app.with_viewer_context(sibling, |owner| {
             assert!(owner.settings.page_turn_animation_enabled);
+            assert_eq!(
+                owner.settings.page_turn_animation_style,
+                crate::settings::PageTurnAnimationStyle::Slide
+            );
             assert_eq!(owner.items.len(), 1);
             assert_eq!(owner.fullscreen_idx, Some(0));
         })
         .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_turn_animation_overflow_style_selection_cancels_all_contexts() {
+        use crate::settings::PageTurnAnimationStyle::{Curl, Slide};
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(app.tmp.path().join("main.png"))];
+        app.fullscreen_idx = Some(0);
+        app.adopt_page_turn_animation_settings(true, 400, Curl);
+        let main = app.page_turn_destination();
+        app.page_turn_presentation.seed_operation_for_test(main, 41);
+        let before_main_items = app.items.clone();
+        let before_main_input = app.input_seq;
+        let sibling = app.build_window_context_for_test(91772, |owner| {
+            owner.items = vec![GridItem::Image(PathBuf::from("c:/fixtures/sibling.png"))];
+            owner.fullscreen_idx = Some(0);
+        });
+        app.with_viewer_context(sibling, |owner| {
+            let destination = owner.page_turn_destination();
+            owner
+                .page_turn_presentation
+                .seed_operation_for_test(destination, 73);
+            // HUD activation and its exclusive panel transition are tested by
+            // ui_fullscreen. Mount ownership stays inside the app module here.
+            owner.fs_overflow_panel_state = FsOverflowPanelState::PageTurnAnimation;
+            let before_items = owner.items.clone();
+            let before_input = owner.input_seq;
+            assert_eq!(
+                owner.page_turn_presentation.operation_for_test(),
+                Some((destination, 73))
+            );
+            owner.set_page_turn_animation(Some(Slide));
+            assert!(owner.settings.page_turn_animation_enabled);
+            assert_eq!(owner.settings.page_turn_animation_style, Slide);
+            assert_eq!(owner.settings.page_turn_animation_duration_ms, 400);
+            assert_eq!(owner.page_turn_presentation.operation_for_test(), None);
+            assert_eq!(owner.page_turn_destination(), destination);
+            assert_eq!(owner.items, before_items);
+            assert_eq!(owner.fullscreen_idx, Some(0));
+            assert_eq!(owner.input_seq, before_input);
+            assert_eq!(
+                owner.fs_overflow_panel_state,
+                FsOverflowPanelState::PageTurnAnimation
+            );
+            assert_eq!(
+                owner
+                    .fs_feedback_toast
+                    .as_ref()
+                    .map(|toast| toast.0.as_str()),
+                Some("[ページめくりアニメーション スライド]")
+            );
+            let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+            assert!(stored.page_turn_animation_enabled);
+            assert_eq!(stored.page_turn_animation_style, Slide);
+            assert_eq!(stored.page_turn_animation_duration_ms, 400);
+        })
+        .unwrap();
+        assert!(app.settings.page_turn_animation_enabled);
+        assert_eq!(app.settings.page_turn_animation_style, Slide);
+        assert_eq!(app.settings.page_turn_animation_duration_ms, 400);
+        assert_eq!(app.page_turn_presentation.operation_for_test(), None);
+        assert_eq!(app.page_turn_destination(), main);
+        assert_eq!(app.items, before_main_items);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.input_seq, before_main_input);
     }
 
     #[cfg(windows)]
@@ -8227,6 +9662,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel();
         (
             FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: PathBuf::from("c:/trace/pending"),
@@ -8404,7 +9840,7 @@ mod tests {
         let mut rating = crate::app::setup_app_for_test();
         let source = tempfile::tempdir().unwrap();
         std::fs::write(source.path().join("keep.jpg"), []).unwrap();
-        rating.load_folder(source.path().to_path_buf());
+        rating.load_folder_and_finish_for_test(source.path().to_path_buf());
         rating.enter_rating_view(5);
         assert!(rating.rating_view_pending.is_some());
         let rating_address = rating.address.clone();
@@ -8451,11 +9887,34 @@ mod tests {
             .split_once("\n}\n")
             .unwrap()
             .0;
-        let fields = bundle
+        let mut fields = bundle
             .lines()
             .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name))
             .filter(|name| name.ends_with("pending"))
             .collect::<std::collections::BTreeSet<_>>();
+        // The detection aggregate is still a context-owned producer. Boxing it
+        // must not hide newly added waits from this inventory.
+        assert!(bundle.contains("mask_detect_context: Box<mask_detect::MaskDetectContextState>"));
+        let detection_source = include_str!("mask_detect.rs").replace("\r\n", "\n");
+        let detection = detection_source
+            .split_once("pub(crate) struct MaskDetectContextState {")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        let nested_waits = detection
+            .lines()
+            .filter_map(|line| line.trim().split_once(':').map(|(name, _)| name))
+            .filter(|name| name.ends_with("pending"))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            nested_waits,
+            ["pub(crate) pending"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+        fields.insert("mask_detect_context.pending");
         let registered = [
             "external_rescan_pending",
             "folder_nav_pending",
@@ -8481,6 +9940,7 @@ mod tests {
             // Parking must not use the document-open cancellation inventory for them.
             "local_adjust_lut_pending",
             "local_adjust_segmentation_pending",
+            "mask_detect_context.pending",
             "stack_script_pending",
             "facet_name_cache_pending",
             "details_meta_pending",
@@ -9176,7 +10636,9 @@ mod tests {
             }
         }
 
-        app.invalidate_final_cover_spread_display_in_parked_contexts();
+        app.invalidate_final_cover_spread_display_in_parked_contexts(
+            &crate::app::FinalCoverSharedInputChange::GlobalDefault,
+        );
 
         assert!(
             app.similar_panel.has_info_target_for_test(),

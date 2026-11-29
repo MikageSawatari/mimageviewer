@@ -162,6 +162,10 @@ pub fn spawn_caption_worker(
     std::thread::Builder::new()
         .name("caption-job".into())
         .spawn(move || {
+            // UI capture keeps only the setting. Resolve the default on this worker,
+            // once, before any image/book rotation consumer uses the environment.
+            let mut config = config;
+            resolve_caption_books_root(&mut config, crate::books::default_books_root);
             let result = run_worker(
                 &config,
                 &worker_cancel,
@@ -181,6 +185,12 @@ pub fn spawn_caption_worker(
         lifetime,
         cancel,
     })
+}
+
+fn resolve_caption_books_root(config: &mut CaptionWorkerConfig, default: impl FnOnce() -> PathBuf) {
+    if config.book_cover_env.books_root.is_none() {
+        config.book_cover_env.books_root = Some(default());
+    }
 }
 
 fn send_event(
@@ -750,7 +760,6 @@ fn stage_event(stage: &str, started: Instant, success: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::OnceLock;
     use std::time::Duration;
 
     fn config(root: &Path) -> CaptionWorkerConfig {
@@ -804,44 +813,7 @@ mod tests {
     }
 
     fn fake_worker() -> &'static Path {
-        use sha2::{Digest as _, Sha256};
-
-        static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
-        FIXTURE.get_or_init(|| {
-            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let source = manifest.join("tests/support/vlm_fake_worker.rs");
-            let hash = Sha256::digest(include_bytes!("../../tests/support/vlm_fake_worker.rs"));
-            // Reuse the transport tests' content-addressed standalone fake.
-            let root = manifest.join("target/vlm-fake-worker");
-            let directory = root.join(format!("{hash:x}"));
-            let executable = directory.join("vlm-fake-worker.exe");
-            if executable.is_file() {
-                return executable;
-            }
-            std::fs::create_dir_all(&root).unwrap();
-            let staging = tempfile::Builder::new()
-                .prefix(".build-")
-                .tempdir_in(&root)
-                .unwrap();
-            let output = std::process::Command::new("rustc")
-                .env("TEMP", staging.path())
-                .env("TMP", staging.path())
-                .args(["--edition=2024", "--crate-name=vlm_fake_worker"])
-                .arg(source)
-                .arg("-o")
-                .arg(staging.path().join("vlm-fake-worker.exe"))
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if let Err(error) = std::fs::rename(staging.path(), &directory) {
-                assert!(executable.is_file(), "fake worker publish: {error}");
-            }
-            executable
-        })
+        vlm_worker::fake_worker_for_test()
     }
 
     fn next(worker: &CaptionWorker) -> CaptionWorkerEvent {
@@ -1107,7 +1079,10 @@ mod tests {
         let book = root.join("book");
         std::fs::create_dir_all(&book).unwrap();
         let path = image(&book);
-        config.book_cover_env.books_root = Some(root);
+        assert!(config.book_cover_env.books_root.is_none());
+        // Exercise the worker's default-root boundary without writing to the real bookshelf.
+        resolve_caption_books_root(&mut config, || root);
+        resolve_caption_books_root(&mut config, || panic!("resolved root must be reused"));
         let rotations = RotationDb::open_at(&config.rotation_db_path).unwrap();
         rotations.set(&path, Rotation::Cw90).unwrap();
         let db = CaptionDb::open_at(&config.caption_db_path).unwrap();
@@ -1338,6 +1313,15 @@ mod tests {
             epub_read: None,
             pdf_password: None,
             preloaded_bytes: None,
+            persistent_source: crate::folder_thumb_pins::FolderPinSource::File {
+                rel: source.file_name().unwrap().to_string_lossy().into_owned(),
+                kind: crate::folder_thumb_pins::FileKind::Image,
+            },
+            rotation_key: None,
+            cover_crop: None,
+            edit_preview_key: None,
+            zip_dir_prefix: None,
+            auto_cover_crop: Err(crate::thumb_loader::AutoCoverSkip::Off),
         })
     }
 

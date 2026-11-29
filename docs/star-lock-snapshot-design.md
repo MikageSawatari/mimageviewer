@@ -290,6 +290,18 @@ MVP で disable する理由: `SearchContainer` は単一 path に正規化で�
 
 ### 4.6 フルスクリーン navigation の snapshot mode
 
+#### 物理フォルダ entry の worker 読込（§1.913、実装・検証待ち）
+
+main の Image/Video/Audio の親と Folder entry は、既存の pane pending の
+`SnapshotEntryOpen(Box<SnapshotEntryOpenContinuation>)` に source proof と移動の種類を預けて走査する。
+全画面では採用まで表示を維持し、要求 ID 付きの `FsNavigationPurpose::SnapshotEntry` が入力と表示単位を所有する。
+採用時だけ Ordinary の FolderItems に戻し、既存の close → 読込 → 対象の葉（無ければ最初の playable）→ open を
+`pre_scan=Some(scan)` で再開する。スライドショーは採用時も再生中のときだけ再開する。
+一覧の葉は採用で全画面を開き、Folder entry は一覧だけ替える。受付拒否では lock を解き、スライドショーの次の時刻を置き直す。
+true close は遅い結果を退役し、sequence を ViewerExited で終える。採用以外の終端は鍵の一致する sequence だけ Superseded。
+一覧の項目入力と 500 ms の待機表示は既存の場所移動の規則を使う。ZIP/PDF と直接 open、main 以外の同期経路は維持する。
+詳細は [設計と実装記録](snapshot-move-worker-scan-913-plan.md)。
+
 #### `SnapshotKey` 厳密定義 (= P1-1 解決の前提)
 
 `SnapshotKey` は path を normalize した hash 可能な値で、Windows の path 比較の落とし穴を全部解消する:

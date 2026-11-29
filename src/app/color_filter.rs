@@ -3,7 +3,7 @@ use super::*;
 struct ColorScanWorkItem {
     key: crate::color_search::ColorPaletteKey,
     req: LoadRequest,
-    pin_source: Option<crate::folder_thumb_pins::FolderPinSource>,
+    pin_source: Option<crate::folder_thumb_pins::FolderPin>,
 }
 
 const COLOR_SCAN_CONFIRM_MISSING_THRESHOLD: usize = 2_000;
@@ -29,18 +29,26 @@ pub(super) fn color_filter_representative_supported(item: &GridItem) -> bool {
 fn color_representative_key(
     item: &GridItem,
     storage_key: &str,
-    pin: Option<&crate::folder_thumb_pins::FolderPinSource>,
+    pin: Option<&crate::folder_thumb_pins::FolderPin>,
     pin_stamp: Option<crate::folder_thumb_pins::FolderPinMutationStamp>,
     depth: u32,
     revision: u64,
 ) -> String {
     // The root selection plus DB revision identifies cascade selections without UI-thread
     // stat/DB lookups. The worker resolves the canonical #pin: storage suffix as usual.
-    format!(
-        "{}|representative:{storage_key:?}#pin:{pin:?}|cascade:{:?}:{depth}|thumb:{revision}",
+    // Keep the released Option<FolderPinSource> spelling exactly when no crop
+    // exists; wrapping it in FolderPin would invalidate existing pinned palettes.
+    let source = pin.map(|pin| &pin.source);
+    let mut key = format!(
+        "{}|representative:{storage_key:?}#pin:{source:?}|cascade:{:?}:{depth}|thumb:{revision}",
         item.perf_key(),
         pin.and(pin_stamp)
-    )
+    );
+    if let Some(crop) = pin.and_then(|pin| pin.cover_crop) {
+        let [x0, y0, x1, y1] = crop.values();
+        key.push_str(&format!("|crop:{x0},{y0},{x1},{y1}"));
+    }
+    key
 }
 
 fn color_scan_cache_decision(req: &LoadRequest, cache_decision: CacheDecision) -> CacheDecision {
@@ -54,6 +62,7 @@ fn color_scan_cache_decision(req: &LoadRequest, cache_decision: CacheDecision) -
         webp_always: false,
         pdf_always: false,
         zip_always: false,
+        cache_book_cover_only: cache_decision.cache_book_cover_only,
     }
 }
 
@@ -70,7 +79,7 @@ fn color_representative_catalog_cache(
     cache_map: &std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
     catalog: Option<&Arc<crate::catalog::CatalogDb>>,
 ) -> Option<Arc<std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>>> {
-    if !color_representative_request(req) {
+    if !color_representative_request(req) || req.catalog_target.is_retired() {
         return None;
     }
     let key = crate::thumb_loader::cache_key_for_request(req)?;
@@ -134,27 +143,45 @@ impl App {
 
     pub(crate) fn clear_color_filter_for_new_items(&mut self) {
         self.color_filter.clear_for_new_items();
-        self.color_filter_scope_refresh_pending = false;
+        self.color_filter_scope_refresh_pending = None;
     }
 
     pub(crate) fn refresh_color_filter_for_scope_change(&mut self, ctx: &egui::Context) {
-        self.color_filter_scope_refresh_pending = false;
+        self.refresh_color_filter_for_scope_change_with_selection(
+            ctx,
+            VisibleSelectionPolicy::General,
+        );
+    }
+
+    pub(crate) fn refresh_color_filter_for_scope_change_with_selection(
+        &mut self,
+        ctx: &egui::Context,
+        selection_policy: VisibleSelectionPolicy,
+    ) {
+        self.color_filter_scope_refresh_pending = None;
         if self.color_filter.enabled {
             self.color_filter.applied_scope_signature = None;
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
-            self.ensure_color_scan_for_current_scope(ctx);
+            self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
         }
     }
 
     pub(crate) fn mark_color_filter_scope_dirty(&mut self) {
+        self.mark_color_filter_scope_dirty_with_selection(VisibleSelectionPolicy::General);
+    }
+
+    pub(crate) fn mark_color_filter_scope_dirty_with_selection(
+        &mut self,
+        selection_policy: VisibleSelectionPolicy,
+    ) {
         if !self.color_filter.enabled {
             return;
         }
         self.color_filter.applied_scope_signature = None;
         self.color_filter.confirmation = None;
         self.color_filter.confirmed_large_scan_scope = None;
-        self.color_filter_scope_refresh_pending = true;
+        self.color_filter_scope_refresh_pending = Some(selection_policy);
     }
 
     pub(crate) fn confirm_large_color_scan(&mut self, ctx: &egui::Context) {
@@ -162,7 +189,7 @@ impl App {
             return;
         };
         self.color_filter.confirmed_large_scan_scope = Some(confirmation.scope_signature);
-        self.ensure_color_scan_for_current_scope(ctx);
+        self.ensure_color_scan_for_current_scope_with_selection(ctx, confirmation.selection_policy);
     }
 
     pub(crate) fn cancel_large_color_scan_confirmation(&mut self) {
@@ -170,7 +197,7 @@ impl App {
         self.color_filter.confirmed_large_scan_scope = None;
         self.color_filter.enabled = false;
         self.color_filter.applied_scope_signature = None;
-        self.color_filter_scope_refresh_pending = false;
+        self.color_filter_scope_refresh_pending = None;
         self.rebuild_visible_indices();
     }
 
@@ -193,7 +220,7 @@ impl App {
         self.color_filter.set_query_rgb(rgb);
         self.color_filter.enabled = true;
         self.color_filter.applied_scope_signature = None;
-        self.color_filter_scope_refresh_pending = false;
+        self.color_filter_scope_refresh_pending = None;
         self.ensure_color_scan_for_current_scope(ctx);
         self.show_feedback_toast(format!("[画像色 {}]", crate::color_search::hex_rgb(rgb)));
     }
@@ -251,16 +278,16 @@ impl App {
     }
 
     pub(crate) fn poll_color_scan(&mut self, ctx: &egui::Context) {
-        if self.color_filter_scope_refresh_pending {
-            self.color_filter_scope_refresh_pending = false;
+        if let Some(selection_policy) = self.color_filter_scope_refresh_pending.take() {
             if self.color_filter.enabled {
-                self.ensure_color_scan_for_current_scope(ctx);
+                self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
             }
         }
 
         let Some(mut pending) = self.color_filter.pending.take() else {
             return;
         };
+        let selection_policy = pending.selection_policy;
 
         let mut finished = None;
         let mut disconnected = false;
@@ -317,7 +344,7 @@ impl App {
             match disposition {
                 crate::color_search::ScanDisposition::Drop => {
                     self.color_filter.applied_scope_signature = None;
-                    self.rebuild_visible_indices();
+                    self.rebuild_visible_indices_with_selection(selection_policy);
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "color",
@@ -337,7 +364,7 @@ impl App {
                 crate::color_search::ScanDisposition::Apply => {
                     self.color_filter.applied_scope_signature = Some(scope_signature);
                     self.color_filter.palettes.last_scope_signature = Some(scope_signature);
-                    self.rebuild_visible_indices();
+                    self.rebuild_visible_indices_with_selection(selection_policy);
                     if crate::perf::is_enabled() {
                         crate::perf::event(
                             "color",
@@ -368,13 +395,13 @@ impl App {
                             ],
                         );
                     }
-                    self.ensure_color_scan_for_current_scope(ctx);
+                    self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
                 }
             }
             ctx.request_repaint();
         } else if disconnected {
             self.color_filter.applied_scope_signature = None;
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             if crate::perf::is_enabled() {
                 crate::perf::event(
                     "color",
@@ -403,6 +430,17 @@ impl App {
     }
 
     pub(crate) fn ensure_color_scan_for_current_scope(&mut self, ctx: &egui::Context) {
+        self.ensure_color_scan_for_current_scope_with_selection(
+            ctx,
+            VisibleSelectionPolicy::General,
+        );
+    }
+
+    pub(crate) fn ensure_color_scan_for_current_scope_with_selection(
+        &mut self,
+        ctx: &egui::Context,
+        selection_policy: VisibleSelectionPolicy,
+    ) {
         if !self.color_filter.enabled {
             return;
         }
@@ -411,23 +449,23 @@ impl App {
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
             self.color_filter.applied_scope_signature = None;
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         }
         let Some(scope_signature) = self.color_current_scope_signature() else {
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
             self.color_filter.applied_scope_signature = None;
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         };
 
-        if self
-            .color_filter
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.scope_signature == scope_signature)
+        if let Some(pending) = self.color_filter.pending.as_mut()
+            && pending.scope_signature == scope_signature
         {
+            // Palette extraction is query-independent. A newer request for the
+            // same scope owns how its eventual visibility publication selects.
+            pending.selection_policy = selection_policy;
             return;
         }
 
@@ -447,7 +485,7 @@ impl App {
                     &[("scope", serde_json::Value::from(scope_signature))],
                 );
             }
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         }
         if work_items.len() >= COLOR_SCAN_CONFIRM_MISSING_THRESHOLD
@@ -464,9 +502,10 @@ impl App {
             self.color_filter.confirmation = Some(crate::color_search::ColorScanConfirmation {
                 scope_signature,
                 missing: work_items.len(),
+                selection_policy,
             });
             self.color_filter.applied_scope_signature = None;
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             if !same_confirmation {
                 self.show_feedback_warning(format!(
                     "画像色: {} 件のスキャン確認が必要です (画像色メニュー)",
@@ -493,7 +532,7 @@ impl App {
 
         let Some(cache_map) = self.current_color_cache_map.as_ref().cloned() else {
             self.color_filter.applied_scope_signature = None;
-            self.rebuild_visible_indices();
+            self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         };
 
@@ -501,7 +540,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let scan_id = self.color_filter.palettes.active_scan_id.wrapping_add(1);
         self.color_filter.palettes.active_scan_id = scan_id;
-        let pending = crate::color_search::ColorScanPending {
+        let pending = Box::new(crate::color_search::ColorScanPending {
             scan_id,
             scope_signature,
             total: work_items.len(),
@@ -509,7 +548,8 @@ impl App {
             cancel: Arc::clone(&cancel),
             rx,
             started_at: std::time::Instant::now(),
-        };
+            selection_policy,
+        });
         let catalog = self.current_color_catalog.clone();
         let thumb_px = self.settings.thumb_px;
         let thumb_quality = self.settings.thumb_quality;
@@ -563,7 +603,7 @@ impl App {
             Err(e) => {
                 crate::logger::log(format!("color_scan: failed to spawn worker: {e}"));
                 self.color_filter.applied_scope_signature = None;
-                self.rebuild_visible_indices();
+                self.rebuild_visible_indices_with_selection(selection_policy);
                 if crate::perf::is_enabled() {
                     crate::perf::event(
                         "color",
@@ -581,6 +621,7 @@ impl App {
         &self,
         idx: usize,
         scope_signature: Option<crate::color_search::ScanScopeSignature>,
+        crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
     ) -> bool {
         if !self.color_filter.enabled {
             return true;
@@ -591,7 +632,9 @@ impl App {
         if self.color_filter.applied_scope_signature != Some(scope_signature) {
             return true;
         }
-        let Some((key, mtime, file_size)) = self.color_identity_for_idx(idx) else {
+        let Some((key, mtime, file_size)) =
+            self.color_identity_for_idx_with_crop_scope(idx, crop_scope)
+        else {
             return false;
         };
         let Some(entry) = self
@@ -612,6 +655,7 @@ impl App {
         &mut self,
     ) -> Option<crate::color_search::ScanScopeSignature> {
         let indices = self.color_scan_candidate_indices();
+        let crop_scope = self.thumbnail_auto_crop_scope();
         if indices.is_empty() {
             return None;
         }
@@ -619,7 +663,7 @@ impl App {
         for idx in indices {
             let item = self.items.get(idx)?;
             let key = self
-                .color_identity_for_idx(idx)
+                .color_identity_for_idx_with_crop_scope(idx, &crop_scope)
                 .map(|identity| identity.0)
                 .unwrap_or_else(|| item.perf_key());
             let (mtime, file_size) = self
@@ -675,9 +719,12 @@ impl App {
 
     fn color_missing_work_items(&mut self) -> Vec<ColorScanWorkItem> {
         let indices = self.color_scan_candidate_indices();
+        let crop_scope = self.thumbnail_auto_crop_scope();
         let mut work = Vec::new();
         for idx in indices {
-            let Some((key, req)) = self.color_work_identity_for_idx(idx) else {
+            let Some((key, req)) =
+                self.color_work_identity_for_idx_with_crop_scope(idx, &crop_scope)
+            else {
                 continue;
             };
             if self
@@ -711,6 +758,22 @@ impl App {
         &self,
         idx: usize,
     ) -> Option<(crate::color_search::ColorPaletteKey, i64, i64)> {
+        self.color_identity_for_idx_with_crop_scope(idx, &self.thumbnail_auto_crop_scope())
+    }
+
+    #[cfg(test)]
+    fn color_work_identity_for_idx(
+        &self,
+        idx: usize,
+    ) -> Option<(crate::color_search::ColorPaletteKey, LoadRequest)> {
+        self.color_work_identity_for_idx_with_crop_scope(idx, &self.thumbnail_auto_crop_scope())
+    }
+
+    fn color_identity_for_idx_with_crop_scope(
+        &self,
+        idx: usize,
+        crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
+    ) -> Option<(crate::color_search::ColorPaletteKey, i64, i64)> {
         let item = self.items.get(idx)?;
         if !color_filter_item_supported(item) {
             return None;
@@ -723,14 +786,39 @@ impl App {
                 Some(self.settings.folder_thumb_sort),
                 self.settings.folder_thumb_depth,
             )?;
-            let storage_key = crate::thumb_loader::representative_cache_key_for_policy(
-                &storage_key,
-                self.listing_file_type_visibility(),
-            );
             let pin = item.container_path().and_then(|path| {
                 self.folder_pin_map
                     .get(&crate::path_key::normalize_keep_drive(path))
             });
+            let auto = cover_auto_crop_for_item(
+                crop_scope,
+                item,
+                self.archive_source_override.as_deref(),
+                self.current_folder.as_deref(),
+            )
+            .filter(|_| {
+                pin.is_none_or(|pin| {
+                    let mut probe = LoadRequest {
+                        cover_crop: pin.cover_crop,
+                        ..Default::default()
+                    };
+                    match &pin.source {
+                        crate::folder_thumb_pins::FolderPinSource::ZipEntry { entry, .. } => {
+                            probe.zip_entry = Some(entry.clone())
+                        }
+                        crate::folder_thumb_pins::FolderPinSource::File { rel, .. } => {
+                            probe.path = PathBuf::from(rel)
+                        }
+                        _ => {}
+                    }
+                    auto_crop_leaf_allowed(&probe)
+                })
+            });
+            let storage_key = crate::thumb_loader::representative_cache_key_for_policy_with_auto(
+                &storage_key,
+                self.listing_file_type_visibility(),
+                auto,
+            );
             color_representative_key(
                 item,
                 &storage_key,
@@ -752,9 +840,10 @@ impl App {
         Some((key, mtime, file_size))
     }
 
-    fn color_work_identity_for_idx(
+    fn color_work_identity_for_idx_with_crop_scope(
         &self,
         idx: usize,
+        crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
     ) -> Option<(crate::color_search::ColorPaletteKey, LoadRequest)> {
         let item = self.items.get(idx)?;
         if !color_filter_item_supported(item) {
@@ -762,7 +851,7 @@ impl App {
         }
         let (mtime, file_size) = self.image_metas.get(idx).copied().flatten()?;
         let empty_pins = std::collections::HashMap::new();
-        let mut req = make_load_request_with_visibility(
+        let mut req = make_load_request_with_crop_scope(
             item,
             idx,
             mtime,
@@ -783,10 +872,15 @@ impl App {
             self.video_pin_db.as_ref(),
             self.use_full_path_cache_keys(),
             self.listing_file_type_visibility(),
+            crop_scope,
         )?;
         req.relative_page_provenance = self.relative_page_provenance_for_idx(idx);
         self.attach_viewer_thumbnail_context(&mut req);
-        Some((self.color_identity_for_idx(idx)?.0, req))
+        Some((
+            self.color_identity_for_idx_with_crop_scope(idx, crop_scope)?
+                .0,
+            req,
+        ))
     }
 
     fn color_view_kind(&self) -> &'static str {
@@ -841,6 +935,7 @@ fn run_color_scan_worker(
         let mtime = item.req.mtime;
         let file_size = item.req.file_size;
         if let Some(source) = item.pin_source {
+            let auto = item.req.auto_cover_crop;
             let container = item.req.path.clone();
             let base_key = item
                 .req
@@ -869,6 +964,8 @@ fn run_color_scan_worker(
                 None,
                 password.as_deref(),
             );
+            item.req
+                .set_auto_cover_crop(auto.filter(|_| auto_crop_leaf_allowed(&item.req)));
         }
         let palette = load_palette_for_request(
             item.req,
@@ -969,7 +1066,7 @@ fn load_palette_for_request(
         req.force_cache = false;
     }
     // Pin resolution has already supplied the canonical #pin: key. This lookup stays on
-    // the color worker and leaves ordinary images' released cache_map -> decode path intact.
+    // the color worker; ordinary images use the shared cache_map -> catalog -> source path.
     let catalog_cache = color_representative_catalog_cache(&req, cache_map, catalog);
     crate::thumb_loader::process_load_request(
         &mut req,
@@ -1021,6 +1118,7 @@ mod tests {
             webp_always: true,
             pdf_always: true,
             zip_always: true,
+            cache_book_cover_only: false,
         }
     }
 
@@ -1093,8 +1191,8 @@ mod tests {
             COLOR_SCAN_CONFIRM_MISSING_THRESHOLD
         );
         assert!(env.color_filter.pending.is_none());
-        assert!(env.passes_color_filter_for_scope(0, scope));
-        assert!(env.passes_color_filter_for_scope(1, scope));
+        assert!(env.passes_color_filter_for_scope(0, scope, &env.thumbnail_auto_crop_scope()));
+        assert!(env.passes_color_filter_for_scope(1, scope, &env.thumbnail_auto_crop_scope()));
         env.cancel_large_color_scan_confirmation();
         assert!(!env.color_filter.enabled);
     }
@@ -1135,7 +1233,8 @@ mod tests {
             crate::folder_thumb_pins::FolderPinSource::PdfPage {
                 pdf_rel: String::new(),
                 page: 3,
-            },
+            }
+            .into(),
         );
         assert_eq!(env.color_missing_work_items().len(), 2);
         // UI construction must not stat/open this nonexistent PDF, even when pinned.
@@ -1171,7 +1270,7 @@ mod tests {
             owner.image_metas = vec![Some((10, 20)); 2];
         });
         env.color_filter.enabled = true;
-        env.color_filter_scope_refresh_pending = false;
+        env.color_filter_scope_refresh_pending = None;
         let scope = env.color_current_scope_signature();
         env.with_viewer_context(sibling, |owner| {
             owner.invalidate_color_representative(0);
@@ -1182,13 +1281,83 @@ mod tests {
                     .representative_revisions
                     .is_empty()
             );
-            assert!(!owner.color_filter_scope_refresh_pending);
+            assert!(owner.color_filter_scope_refresh_pending.is_none());
         })
         .unwrap();
         assert_eq!(env.color_current_scope_signature(), scope);
         env.invalidate_color_representative(0);
         assert_eq!(env.color_filter.palettes.representative_revisions.len(), 1);
-        assert!(env.color_filter_scope_refresh_pending);
+        assert!(env.color_filter_scope_refresh_pending.is_some());
+    }
+
+    #[test]
+    fn cover_auto_color_identity_follows_binding_and_manual_range_without_source_io() {
+        let mut app = representative_app();
+        let off = app.color_identity_for_idx(0).unwrap().0;
+        app.settings.thumb_cover_auto_crop_binding = crate::settings::ReadingDirection::Ltr;
+        assert_eq!(app.color_identity_for_idx(0).unwrap().0, off);
+        app.settings.thumb_cover_auto_crop = true;
+        let ltr = app.color_identity_for_idx(0).unwrap().0;
+        assert_ne!(ltr, off);
+        assert!(ltr.contains("|autocrop:v4:ltr"));
+        app.settings.default_reading_direction = crate::settings::ReadingDirection::Rtl;
+        assert_eq!(app.color_identity_for_idx(0).unwrap().0, ltr);
+        app.settings.default_reading_direction = crate::settings::ReadingDirection::Ltr;
+        assert_eq!(app.color_identity_for_idx(0).unwrap().0, ltr);
+        let (_, request) = app.color_work_identity_for_idx(0).unwrap();
+        assert_eq!(
+            request.auto_cover_crop,
+            Some(crate::cover_auto_crop::AutoCropIdentity::new(
+                crate::settings::ReadingDirection::Ltr
+            ))
+        );
+        app.settings.thumb_cover_auto_crop_binding = crate::settings::ReadingDirection::Rtl;
+        assert_ne!(app.color_identity_for_idx(0).unwrap().0, ltr);
+        let path = app.items[0].container_path().unwrap().to_owned();
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&path),
+            crate::folder_thumb_pins::FolderPin {
+                source: crate::folder_thumb_pins::FolderPinSource::ZipEntry {
+                    zip_rel: String::new(),
+                    entry: "cover.jpg".into(),
+                },
+                cover_crop: crate::folder_thumb_pins::CoverCrop::new([0, 0, 500_000, 1_000_000])
+                    .unwrap(),
+            },
+        );
+        let manual = app.color_identity_for_idx(0).unwrap().0;
+        assert!(!manual.contains("|autocrop:"));
+        app.settings.thumb_cover_auto_crop_binding = crate::settings::ReadingDirection::Ltr;
+        assert_eq!(app.color_identity_for_idx(0).unwrap().0, manual);
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_color_keys_and_work_resolve_item_locations() {
+        use crate::settings::{FavoriteCoverAutoCropPreference, FavoriteEntry};
+        let mut app = setup_app_for_test();
+        let root = app.tmp.path().join("photos");
+        let mut favorite = FavoriteEntry::new("photos".into(), root.clone());
+        favorite.cover_auto_crop = FavoriteCoverAutoCropPreference::Off;
+        app.settings.favorites = vec![favorite];
+        app.settings.thumb_cover_auto_crop = true;
+        app.items = vec![
+            GridItem::ZipFile(root.join("book.zip")),
+            GridItem::ZipFile(app.tmp.path().join("book.zip")),
+        ];
+        app.image_metas = vec![Some((17, 23)); 2];
+        let scope = app.thumbnail_auto_crop_scope();
+        for idx in 0..2 {
+            let palette = app
+                .color_identity_for_idx_with_crop_scope(idx, &scope)
+                .unwrap()
+                .0;
+            let (work_palette, request) = app
+                .color_work_identity_for_idx_with_crop_scope(idx, &scope)
+                .unwrap();
+            assert_eq!(palette, work_palette);
+            assert_eq!(palette.contains("|autocrop:"), idx == 1);
+            assert_eq!(request.auto_cover_crop.is_some(), idx == 1);
+        }
     }
 
     #[test]
@@ -1201,8 +1370,11 @@ mod tests {
             zip_rel: String::new(),
             dir_prefix: "chapter/".into(),
         };
-        let key = |pin, stamp| {
-            color_representative_key(&item, "zipthumb:book.zip", pin, Some(stamp), 3, 0)
+        let key = |pin: Option<&crate::folder_thumb_pins::FolderPinSource>, stamp| {
+            let pin = pin.map(|source: &crate::folder_thumb_pins::FolderPinSource| {
+                crate::folder_thumb_pins::FolderPin::from(source.clone())
+            });
+            color_representative_key(&item, "zipthumb:book.zip", pin.as_ref(), Some(stamp), 3, 0)
         };
         let before = db.mutation_stamp();
         let pinned = key(Some(&source), before);
@@ -1267,7 +1439,7 @@ mod tests {
             vec![ColorScanWorkItem {
                 key: "test".into(),
                 req,
-                pin_source,
+                pin_source: pin_source.map(Into::into),
             }],
             cache_map,
             catalog,
@@ -1372,6 +1544,8 @@ mod tests {
                         stale.file_size,
                         stale.source_dims,
                         &stale.jpeg_data,
+                        &stale.cover,
+                        stale.auto_material,
                     )
                     .unwrap();
                 }
@@ -1523,6 +1697,8 @@ mod tests {
         ));
         let (jpeg_data, _, _) = crate::catalog::encode_thumb_webp(&image, 8, 100.0).unwrap();
         crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: crate::cover_identity::CoverIdentity::Legacy,
             mtime,
             file_size,
             jpeg_data,
@@ -1534,7 +1710,7 @@ mod tests {
     }
 
     #[test]
-    fn color_catalog_fallback_does_not_change_normal_image_pixels() {
+    fn color_fixed_catalog_hit_with_sparse_memory_and_source_only_preserves_source_pixels() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("image.png");
         image::RgbaImage::from_pixel(8, 8, image::Rgba([255u8, 0, 0, 255]))
@@ -1555,9 +1731,28 @@ mod tests {
             req.file_size,
             green.source_dims,
             &green.jpeg_data,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            green.auto_material,
         )
         .unwrap();
-        let palette = scan_one(req, None, Default::default(), Some(db));
+        let palette = scan_one(req.clone(), None, Default::default(), Some(db.clone()));
+        assert!(crate::color_search::palette_matches(
+            &palette,
+            crate::color_search::srgb_to_lab([0, 255, 0]),
+            6.0
+        ));
+        assert!(!crate::color_search::palette_matches(
+            &palette,
+            crate::color_search::srgb_to_lab([255, 0, 0]),
+            6.0
+        ));
+        assert_eq!(
+            db.load_one("image.png").unwrap().unwrap().jpeg_data,
+            green.jpeg_data
+        );
+        let mut source = req;
+        source.source_policy = crate::thumb_loader::LoadSourcePolicy::SourceOnly;
+        let palette = scan_one(source, None, Default::default(), Some(db));
         assert!(crate::color_search::palette_matches(
             &palette,
             crate::color_search::srgb_to_lab([255, 0, 0]),
@@ -1591,7 +1786,7 @@ mod tests {
         };
         let pins = std::collections::HashMap::from([(
             crate::path_key::normalize_keep_drive(&path),
-            source.clone(),
+            crate::folder_thumb_pins::FolderPin::from(source.clone()),
         )]);
         let pinned = apply_folder_thumb_pin(
             req.clone(),
@@ -1620,6 +1815,8 @@ mod tests {
             pinned.file_size,
             blue.source_dims,
             &blue.jpeg_data,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            blue.auto_material,
         )
         .unwrap();
         let palette = scan_one(
@@ -1671,6 +1868,8 @@ mod tests {
         ));
         let (bytes, _, _) = crate::catalog::encode_thumb_webp(&image, 8, 100.0).unwrap();
         let entry = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: crate::cover_identity::CoverIdentity::Legacy,
             mtime: 10,
             file_size: 20,
             jpeg_data: bytes.clone(),
@@ -1695,8 +1894,16 @@ mod tests {
         db.set_pdf_meta("nonexistent.pdf", 10, 20, 1, false)
             .unwrap();
         assert!(
-            db.save_thumb_bytes("pdfthumb:nonexistent.pdf", 10, 20, Some((8, 8)), &bytes)
-                .unwrap()
+            db.save_thumb_bytes(
+                "pdfthumb:nonexistent.pdf",
+                10,
+                20,
+                Some((8, 8)),
+                &bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic
+            )
+            .unwrap()
         );
         let catalog = scan_one(req, None, Default::default(), Some(db));
         assert!(crate::color_search::palette_matches(
@@ -1754,6 +1961,8 @@ mod tests {
         ));
         let (bytes, _, _) = crate::catalog::encode_thumb_webp(&green, 8, 100.0).unwrap();
         let entry = crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: crate::cover_identity::CoverIdentity::Legacy,
             mtime: req.mtime - 1,
             file_size: req.file_size,
             jpeg_data: bytes,
@@ -1769,6 +1978,8 @@ mod tests {
             entry.file_size,
             entry.source_dims,
             &entry.jpeg_data,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            entry.auto_material,
         )
         .unwrap();
         let cover = scan_one(
@@ -1888,6 +2099,238 @@ mod tests {
     }
 
     #[test]
+    fn section1741_color_late_pin_catalog_read_keeps_captured_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let work = crate::catalog::CatalogWork::capture(&cache);
+        let req = LoadRequest {
+            catalog_target: crate::thumb_loader::RequestCatalog::Parent {
+                row: crate::thumb_loader::ParentRow {
+                    source: temp.path().join("book.zip"),
+                    folder: temp.path().to_owned(),
+                    row_key: "zipthumb:book.zip".into(),
+                },
+                work: work.clone(),
+            }
+            .for_pinned(),
+            cache_key_override: Some("zipthumb:book.zip#pin:entry".into()),
+            mtime: 1,
+            file_size: 2,
+            ..Default::default()
+        };
+        crate::catalog::delete_all_cache(&cache);
+        let fixed = Arc::new(
+            crate::catalog::CatalogDb::open(&cache, Path::new("__search_results__")).unwrap(),
+        );
+        let entry = cache_entry([0, 255, 0], 1, 2);
+        fixed
+            .save_thumb_bytes(
+                req.cache_key_override.as_deref().unwrap(),
+                1,
+                2,
+                entry.source_dims,
+                &entry.jpeg_data,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                entry.auto_material,
+            )
+            .unwrap();
+        assert!(req.catalog_target.is_retired());
+        assert!(
+            color_representative_catalog_cache(&req, &Default::default(), Some(&fixed)).is_none()
+        );
+    }
+
+    #[test]
+    fn section1741_color_pinned_zip_ignores_existing_unpinned_parent_row() {
+        late_pin_color_scan_uses_fixed(false, true);
+    }
+
+    #[test]
+    fn section1741_color_pinned_zip_saves_fixed_without_unpinned_parent_row() {
+        late_pin_color_scan_uses_fixed(false, false);
+    }
+
+    #[test]
+    fn section1741_color_pinned_pdf_ignores_existing_unpinned_parent_row() {
+        late_pin_color_scan_uses_fixed(true, true);
+    }
+
+    #[test]
+    fn section1741_color_pinned_pdf_saves_fixed_without_unpinned_parent_row() {
+        late_pin_color_scan_uses_fixed(true, false);
+    }
+
+    fn late_pin_color_scan_uses_fixed(pdf: bool, seed_unpinned: bool) {
+        use crate::thumb_loader::RequestCatalog;
+        use std::io::Write;
+
+        // Both released MultiParent color-filter entry points admit without resolving pins.
+        for smart in [false, true] {
+            let mut app = setup_app_for_test();
+            let parent = app.tmp.path().join("F01");
+            std::fs::create_dir(&parent).unwrap();
+            let path = parent.join(if pdf { "book.pdf" } else { "book.zip" });
+            if pdf {
+                // Rendering is supplied at the normal worker boundary below.
+                std::fs::write(&path, b"fake PDF backend source").unwrap();
+            } else {
+                let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+                for (name, rgb) in [("cover.png", [255, 0, 0]), ("pinned.png", [0, 0, 255])] {
+                    zip.start_file(name, zip::write::SimpleFileOptions::default())
+                        .unwrap();
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                        16,
+                        12,
+                        image::Rgb(rgb),
+                    ))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                    zip.write_all(png.get_ref()).unwrap();
+                }
+                zip.finish().unwrap();
+            }
+            let stamp = crate::catalog::file_stamp(&std::fs::metadata(&path).unwrap());
+            app.current_folder = Some(if smart {
+                super::super::smart_folder::smart_folder_synthetic_path(uuid::Uuid::new_v4())
+            } else {
+                subfolder_expansion_synthetic_path()
+            });
+            app.items_are_subfolder_expansion_view = !smart;
+            app.items = vec![if pdf {
+                GridItem::PdfFile(path.clone())
+            } else {
+                GridItem::ZipFile(path.clone())
+            }];
+            app.image_metas = vec![Some(stamp)];
+            let pin = if pdf {
+                crate::folder_thumb_pins::FolderPinSource::PdfPage {
+                    pdf_rel: String::new(),
+                    page: 2,
+                }
+            } else {
+                crate::folder_thumb_pins::FolderPinSource::ZipEntry {
+                    zip_rel: String::new(),
+                    entry: "pinned.png".into(),
+                }
+            };
+            app.folder_pin_map.insert(
+                crate::path_key::normalize_keep_drive(&path),
+                pin.clone().into(),
+            );
+            assert_eq!(app.thumb_storage_scope(), ThumbStorageScope::MultiParent);
+            let (_, req) = app.color_work_identity_for_idx(0).unwrap();
+            let RequestCatalog::Parent { row, work } = &req.catalog_target else {
+                panic!("color admission must defer pin resolution");
+            };
+            let row_key = row.row_key.clone();
+            let work = work.clone();
+            let original_key = crate::thumb_loader::cache_key_for_request(&req)
+                .unwrap()
+                .into_owned();
+            assert_eq!(
+                req.parent_request_key.as_deref(),
+                Some(original_key.as_str())
+            );
+            let parent_db = seed_unpinned.then(|| work.open(&parent).unwrap());
+            let green = cache_entry([0, 255, 0], stamp.0, stamp.1);
+            if let Some(db) = &parent_db {
+                db.save_thumb_bytes(
+                    &row_key,
+                    stamp.0,
+                    stamp.1,
+                    green.source_dims,
+                    &green.jpeg_data,
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    green.auto_material,
+                )
+                .unwrap();
+            }
+            let fixed = Arc::new(work.open(app.current_folder.as_deref().unwrap()).unwrap());
+            let pinned = apply_folder_thumb_pin(
+                req.clone(),
+                &path,
+                &original_key,
+                false,
+                if pdf {
+                    ContainerKindForPin::PdfFile
+                } else {
+                    ContainerKindForPin::ZipFile
+                },
+                &app.folder_pin_map,
+                &Default::default(),
+                None,
+                None,
+                None,
+            );
+            let RequestCatalog::Fixed {
+                work: Some(pin_work),
+            } = &pinned.catalog_target
+            else {
+                panic!("resolved pin must use the list's Fixed catalog");
+            };
+            assert_eq!(pin_work.identity(), work.identity());
+            assert!(pinned.parent_row.is_none());
+            assert_eq!(pinned.parent_request_key, req.parent_request_key);
+            let pinned_key = crate::thumb_loader::cache_key_for_request(&pinned)
+                .unwrap()
+                .into_owned();
+            assert!(pinned_key.contains("#pin:"));
+            let scan = || scan_one(req, Some(pin), Default::default(), Some(fixed.clone()));
+            let palette = if pdf {
+                crate::thumb_loader::with_test_pdf_render_result(
+                    crate::pdf_loader::RenderResult {
+                        image: image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                            16,
+                            12,
+                            image::Rgb([0, 0, 255]),
+                        )),
+                        content_type: crate::pdf_loader::PdfPageContentType::Vector,
+                        page_count: 3,
+                        page_size_points: crate::pdf_loader::PdfPageSizePoints {
+                            width: 160.0,
+                            height: 120.0,
+                        },
+                    },
+                    scan,
+                )
+            } else {
+                scan()
+            };
+            assert!(crate::color_search::palette_matches(
+                &palette,
+                crate::color_search::srgb_to_lab([0, 0, 255]),
+                6.0
+            ));
+            assert!(!crate::color_search::palette_matches(
+                &palette,
+                crate::color_search::srgb_to_lab([0, 255, 0]),
+                6.0
+            ));
+            assert!(!crate::color_search::palette_matches(
+                &palette,
+                crate::color_search::srgb_to_lab([255, 0, 0]),
+                6.0
+            ));
+            let saved = fixed
+                .load_one(&pinned_key)
+                .unwrap()
+                .expect("pinned row saved to Fixed");
+            assert_eq!((saved.mtime, saved.file_size), stamp);
+            assert!(fixed.load_one(&row_key).unwrap().is_none());
+            assert!(fixed.load_one(&original_key).unwrap().is_none());
+            if let Some(db) = &parent_db {
+                let rows = db.load_all().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[&row_key].jpeg_data, green.jpeg_data);
+                assert_eq!((rows[&row_key].mtime, rows[&row_key].file_size), stamp);
+            } else {
+                assert!(!crate::catalog::db_path_for(work.identity().0, &parent).exists());
+            }
+        }
+    }
+
+    #[test]
     fn color_request_admission_keeps_projected_viewer_ticket() {
         let mut app = crate::app::tests::phase_c_support::setup_app();
         app.items = vec![GridItem::PdfPage {
@@ -1903,5 +2346,50 @@ mod tests {
         assert_eq!(request.items_gen, app.items_generation);
         app.bump_render_epoch_only();
         assert!(request.pdf_render_validity.is_stale());
+    }
+}
+
+#[cfg(test)]
+mod cover_crop_identity_tests {
+    use super::*;
+    use crate::folder_thumb_pins::{CoverCrop, FolderPin, FolderPinSource};
+
+    #[test]
+    fn color_representative_no_crop_keys_preserve_released_literal_spelling() {
+        // Literal output of color_representative_key at c4e92e5df, before FolderPin.
+        // A relative filename keeps the production perf_key identical on every OS.
+        let item = GridItem::PdfFile(PathBuf::from("book.pdf"));
+        let pin = FolderPin::from(FolderPinSource::PdfPage {
+            pdf_rel: String::new(),
+            page: 1,
+        });
+        assert_eq!(
+            color_representative_key(&item, "pdfthumb:book.pdf", Some(&pin), None, 3, 0),
+            r##"pdffile::book.pdf|representative:"pdfthumb:book.pdf"#pin:Some(PdfPage { pdf_rel: "", page: 1 })|cascade:None:3|thumb:0"##
+        );
+        assert_eq!(
+            color_representative_key(&item, "pdfthumb:book.pdf", None, None, 3, 0),
+            r##"pdffile::book.pdf|representative:"pdfthumb:book.pdf"#pin:None|cascade:None:3|thumb:0"##
+        );
+    }
+
+    #[test]
+    fn cover_crop_color_filter_identity_tracks_range_changes_on_the_same_page() {
+        let item = GridItem::PdfFile(PathBuf::from("C:/books/book.pdf"));
+        let mut pin = FolderPin::from(FolderPinSource::PdfPage {
+            pdf_rel: String::new(),
+            page: 1,
+        });
+        let key = |pin: &FolderPin| {
+            color_representative_key(&item, "pdfthumb:book.pdf", Some(pin), None, 3, 0)
+        };
+        let original = key(&pin);
+        pin.cover_crop = CoverCrop::new([0, 0, 500_000, 1_000_000]).unwrap();
+        let first = key(&pin);
+        assert_ne!(first, original);
+        pin.cover_crop = CoverCrop::new([500_000, 0, 1_000_000, 1_000_000]).unwrap();
+        assert_ne!(key(&pin), first);
+        pin.cover_crop = None;
+        assert_eq!(key(&pin), original);
     }
 }

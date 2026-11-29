@@ -417,6 +417,9 @@ impl App {
         // Successful restores publish ledger entries incrementally below; they
         // do not require an authoritative ledger reload. Captions are shared
         // across viewer contexts and must still reflect the committed copies.
+        if report.store_mutations.combine_index_stale() {
+            self.image_combine.index.mark_stale();
+        }
         self.caption_display.invalidate_rotation_keys(
             report
                 .store_mutations
@@ -424,8 +427,8 @@ impl App {
                 .iter()
                 .map(String::as_str),
         );
-        if report.store_mutations.ai_captions_changed() {
-            self.notify_caption_changed();
+        if report.store_mutations.derived_text_changed() {
+            self.notify_derived_text_changed();
         }
         if report.store_mutations.caption_display_stale() {
             self.caption_display.clear();
@@ -487,7 +490,7 @@ impl App {
     /// Worker が直接更新した destination page について、DB の miss まで materialize する
     /// read-once cache だけを page key 単位で失効させる。idx-keyed page state と rating / tags
     /// は後続の `finish_book_page_edit_mapping` が既存の ownership 境界で処理する。
-    fn invalidate_content_restore_destination_caches(
+    pub(crate) fn invalidate_content_restore_destination_caches(
         &mut self,
         presence: &crate::content_identity::RestorePresence,
     ) {
@@ -503,7 +506,7 @@ impl App {
         let rotation_indices = (0..self.items.len())
             .filter(|&idx| {
                 self.rotation_key_for_idx(idx)
-                    .is_some_and(|key| presence.rotations.contains(&key))
+                    .is_some_and(|key| presence.rotations.contains_key(&key))
             })
             .collect::<Vec<_>>();
         for idx in rotation_indices {
@@ -539,7 +542,7 @@ impl App {
         self.local_adjust_page_keys
             .extend(presence.local_adjustments);
         self.comic_page_keys.extend(presence.comics);
-        self.rotation_page_keys.extend(presence.rotations);
+        self.update_rotation_page_owner(presence.rotations);
         self.export_crop_page_keys.extend(presence.crops);
     }
 
@@ -895,10 +898,65 @@ mod tests {
     }
 
     #[test]
+    fn image_combine_restore_completion_reloads_recipe_index_without_ledger_reload() {
+        let mut app = crate::app::setup_app_for_test();
+        if let Some(pending) = app.content_identity_index_load_pending.take() {
+            pending.cancel();
+        }
+        app.settings.edit_restore_prompt_enabled = true;
+        app.content_identity_ledger_state =
+            crate::content_identity::ContentIdentityLedgerState::Ready;
+        app.image_combine
+            .index
+            .set_keys_for_test(Default::default());
+        let output = app.tmp.path().join("restored.png");
+        let recipe = crate::image_combine::CombineRecipe {
+            v: 1,
+            options: Default::default(),
+            format: crate::image_combine::CombineFormat::Png,
+            items: vec![crate::image_combine::CombineItemSpec {
+                composition_identity: None,
+                annotation_space: None,
+                source: crate::image_combine::CombineSourceRef::File {
+                    path: app.tmp.path().join("source.png"),
+                },
+                label_override: None,
+            }],
+        };
+        let data_dir = app.tmp.path().to_path_buf();
+        crate::image_combine::store::save_recipe(&data_dir, &output, &recipe).unwrap();
+        let mut effects = crate::rename_key_migration::StoreMutationEffects::default();
+        effects.record_rows_changed(
+            crate::rename_key_migration::STORES
+                .iter()
+                .find(|descriptor| descriptor.file == "combine.db")
+                .unwrap(),
+            1,
+        );
+        let (tx, rx) = mpsc::channel();
+        tx.send(crate::content_identity::ContentRestoreReport {
+            store_mutations: effects,
+            ..Default::default()
+        })
+        .unwrap();
+        app.content_identity_restore_pending = Some(ContentIdentityRestorePending { rx });
+        let ctx = egui::Context::default();
+        app.poll_content_identity_restore(&ctx);
+        assert!(app.content_identity_index_load_pending.is_none());
+        let key = crate::adjustment_db::normalize_path(&output);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.image_combine.index.contains_or_unloaded(&key) {
+            assert!(app.image_combine.index.poll(&data_dir, &ctx).is_none());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
     fn caption_restore_completion_clears_shared_display_without_ledger_reload() {
         let mut app = crate::app::setup_app_for_test();
         let index_data = app.tmp.path().join("caption-index");
-        let caption_epoch = app.caption_epoch_for_test(&index_data);
+        let derived_text_epoch = app.derived_text_epoch_for_test(&index_data);
         // Model a completed startup load, with no earlier loader still owned.
         if let Some(pending) = app.content_identity_index_load_pending.take() {
             pending.cancel();
@@ -933,7 +991,7 @@ mod tests {
             app.caption_display
                 .seed_for_test("d:/images/other-viewer.jpg");
             let epoch = app.caption_display.epoch_for_test();
-            let before = caption_epoch.load(std::sync::atomic::Ordering::Acquire);
+            let before = derived_text_epoch.load(std::sync::atomic::Ordering::Acquire);
             let (tx, rx) = mpsc::channel();
             tx.send(crate::content_identity::ContentRestoreReport {
                 // An actual store commit owns invalidation even without any
@@ -947,8 +1005,8 @@ mod tests {
             app.poll_content_identity_restore(&egui::Context::default());
 
             assert_eq!(
-                caption_epoch.load(std::sync::atomic::Ordering::Acquire),
-                before + u64::from(mutation.ai_captions_changed())
+                derived_text_epoch.load(std::sync::atomic::Ordering::Acquire),
+                before + u64::from(mutation.derived_text_changed())
             );
             assert!(app.content_identity_restore_pending.is_none());
             assert!(app.content_identity_index_load_pending.is_none());
@@ -988,7 +1046,8 @@ mod tests {
             zip_rel: String::new(),
             entry: "cover.jpg".to_string(),
         };
-        app.folder_pin_map.insert(pin_key.clone(), pin.clone());
+        app.folder_pin_map
+            .insert(pin_key.clone(), pin.clone().into());
         let ctx = egui::Context::default();
         let epoch = app.collection_thumbnail_source_epoch;
         for (changes, expected_epoch) in [(0, epoch), (2, epoch.wrapping_add(1))] {
@@ -1006,7 +1065,11 @@ mod tests {
             app.content_identity_restore_pending = Some(ContentIdentityRestorePending { rx });
             app.poll_content_identity_restore(&ctx);
             assert_eq!(app.collection_thumbnail_source_epoch, expected_epoch);
-            assert_eq!(app.folder_pin_map.get(&pin_key), Some(&pin));
+            assert_eq!(
+                app.folder_pin_map.get(&pin_key).map(|pin| &pin.source),
+                Some(&pin)
+            );
+            assert_eq!(app.folder_pin_map[&pin_key].cover_crop, None);
         }
     }
 

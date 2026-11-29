@@ -749,10 +749,11 @@ pub(crate) struct CollectionGridPreparedInstall {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CollectionGridThumbnailSources {
+    pub(crate) cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
     pub(crate) video_sidecars: std::collections::HashMap<String, PathBuf>,
     pub(crate) video_pin_blobs: std::sync::Arc<std::collections::HashMap<PathBuf, Vec<u8>>>,
     pub(crate) folder_pin_map:
-        std::collections::HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
+        std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
     pub(crate) video_folder_pin_seeds: std::sync::Arc<
         Vec<(
             super::smart_folder::PreparedVideoFolderPinSeed,
@@ -804,6 +805,7 @@ pub(crate) fn collection_pin_blob_sizes_fit_retention_budget(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionGridPrepareReuseKey {
+    pub(crate) cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     pub(crate) order: crate::collection_store::CollectionPrepareReuseKey,
     pub(crate) sidecar_scan_fingerprint: i64,
@@ -826,6 +828,9 @@ impl CollectionGridPrepareReuseKey {
         thumbnail_source_epoch: u64,
     ) -> Self {
         Self {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                settings,
+            ),
             file_type_visibility: settings.file_type_visibility.clone(),
             order: crate::collection_store::CollectionPrepareReuseKey::new(
                 collection_id,
@@ -1536,6 +1541,32 @@ impl super::App {
         }
     }
 
+    /// Sort/settings reloads may only scan a physical directory. Enumeration owns
+    /// unfinished containers; accepted document pages keep their fixed page order.
+    /// Derive this from the source owners, never from the backing path's extension
+    /// (a real directory can itself be named `book.epub` or `book.rar`).
+    pub(super) fn current_sort_reload_is_physical_directory(&self) -> bool {
+        self.current_grid_reload_is_physical()
+            && self.zip_enumerate_pending.is_none()
+            && self.pdf_enumerate_pending.is_none()
+            && self.zip_nav.is_none()
+            // Empty document rows cannot distinguish an empty suffix-named
+            // directory; keep that name-based classification deferred to §1.418.
+            && !(self.items.is_empty() && matches!(
+                self.projection_recipe,
+                super::book_materialization::ProjectionRecipe::Book(
+                    super::book_materialization::BookScope::Document(_)
+                )
+            ))
+            && !self.items.first().is_some_and(|item| {
+                matches!(item, crate::grid_item::GridItem::PdfPage { .. })
+                    && self
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, crate::grid_item::GridItem::PdfPage { .. }))
+            })
+    }
+
     /// 現在の最上位一覧を、その surface が所有する再入場経路で更新する。
     pub(crate) fn reload_top_level_grid(&mut self, ctx: &egui::Context) {
         let surface = self.top_level_grid_view.surface().clone();
@@ -2036,10 +2067,36 @@ impl TopLevelGridView {
         display_unit_step: bool,
         wrap: bool,
     ) -> bool {
+        self.accumulate_collection_manual_navigation_with_landing(
+            delta,
+            landing,
+            still_only,
+            display_unit_step,
+            wrap,
+            None,
+        )
+    }
+
+    pub(in crate::app) fn accumulate_collection_manual_navigation_with_landing(
+        &mut self,
+        delta: i32,
+        landing: super::ManualMediaNavigationLanding,
+        still_only: bool,
+        display_unit_step: bool,
+        wrap: bool,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
         self.collection_navigation_pending
             .as_mut()
             .is_some_and(|pending| {
-                pending.accumulate_manual(delta, landing, still_only, display_unit_step, wrap)
+                pending.accumulate_manual_with_landing(
+                    delta,
+                    landing,
+                    still_only,
+                    display_unit_step,
+                    wrap,
+                    page_landing,
+                )
             })
     }
 

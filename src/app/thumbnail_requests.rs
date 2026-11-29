@@ -37,6 +37,9 @@ enum Phase {
     },
 }
 struct Request {
+    cover_scope: Option<crate::cover_source_scope::CoverSourceScope>,
+    automatic_cover_request: Option<crate::thumb_loader::LoadRequest>,
+    refresh_legacy_cover: bool,
     id: ThumbnailRequestId,
     items_gen: u64,
     kind: ThumbnailRequestKind,
@@ -102,6 +105,40 @@ pub(crate) struct ThumbnailRequestProjection {
     pub(crate) worker_pending: bool,
 }
 impl ThumbnailRequests {
+    pub(crate) fn begin_for_request(
+        &mut self,
+        req: &crate::thumb_loader::LoadRequest,
+        kind: ThumbnailRequestKind,
+        edit_preview_epoch: Option<u64>,
+    ) -> Option<ThumbnailRequestId> {
+        let id = self.begin(req.idx, req.items_gen, kind, edit_preview_epoch)?;
+        let r = self.entries.get_mut(&req.idx)?.request_mut()?;
+        r.cover_scope = req.cover_scope.clone();
+        r.automatic_cover_request = req.auto_cover_crop.map(|_| {
+            let mut admitted = req.clone();
+            // The caller assigns the returned ID after admission. These retained
+            // facts already belong to the reservation created above.
+            admitted.request_id = id;
+            admitted
+        });
+        r.refresh_legacy_cover = req.refresh_legacy_cover;
+        Some(id)
+    }
+    pub(crate) fn cover_facts(
+        &self,
+        idx: usize,
+        id: ThumbnailRequestId,
+    ) -> Option<(Option<crate::cover_source_scope::CoverSourceScope>, bool)> {
+        let r = self.entries.get(&idx)?.request()?;
+        (r.id == id).then(|| (r.cover_scope.clone(), r.refresh_legacy_cover))
+    }
+    /// Immutable admission facts, never a fresh source/DB lookup on the UI thread.
+    pub(crate) fn automatic_cover_requests(&self) -> Vec<crate::thumb_loader::LoadRequest> {
+        self.entries
+            .values()
+            .filter_map(|slot| slot.request()?.automatic_cover_request.clone())
+            .collect()
+    }
     /// Normal and Upgrade share admission: changing the producer alone never releases a wait.
     pub(crate) fn admission(
         &mut self,
@@ -141,6 +178,9 @@ impl ThumbnailRequests {
         self.entries.insert(
             idx,
             Slot::Request(Request {
+                cover_scope: None,
+                automatic_cover_request: None,
+                refresh_legacy_cover: false,
                 id,
                 items_gen,
                 kind,
@@ -705,6 +745,9 @@ mod diagnostic_projection_tests {
             items_gen,
             input_seq: 0,
             payload: ThumbMsgPayload::SourcePixels(ThumbPixels {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Legacy,
+                converted_source_binding: None,
                 image: egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
                 origin: ThumbLoadOrigin::SourceGenerated {
                     evaluated_display_px: 128,

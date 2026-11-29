@@ -443,9 +443,10 @@ mod tests {
             app.tmp.path().join("favorite"),
         )];
         app.settings.tags = vec![crate::settings::TagDef::new("target tag definition".into())];
-        app.settings
-            .video_resume_positions
-            .insert("target.mp4".into(), 12.5);
+        app.settings.video_resume_positions.insert(
+            "target.mp4".into(),
+            crate::settings::VideoResumePosition::Media(12.5),
+        );
         assert!(app.settings.save_checked());
         let target_db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
         app.settings = target_db.load_into_settings().unwrap();
@@ -1272,7 +1273,7 @@ mod tests {
             app.settings.show_toolbar_sort = true;
             app.settings.toolbar_sort_items = vec![SortOrder::RatingDesc];
             app.settings.toolbar_sort_display = ToolbarSectionDisplay::Buttons;
-            app.load_folder_with_scan(folder, None);
+            app.load_folder_and_finish_for_test(folder);
             app.finish_page_identity_preparation_for_test();
             let mut fonts_ready = false;
             let mut harness = crate::test_ui::builder()

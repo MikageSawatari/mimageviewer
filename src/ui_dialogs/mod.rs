@@ -9,6 +9,10 @@
 
 mod about;
 pub(crate) mod agent_integration;
+mod clear_history;
+pub(crate) mod depth_addon;
+pub(crate) mod mangajanai_addon;
+mod model_addon;
 #[doc(hidden)]
 pub use about::{draw_avif_license_snapshot_fixture, draw_raw_license_snapshot_fixture};
 pub(crate) mod archive_cache_manager;
@@ -22,16 +26,22 @@ pub(crate) mod collections;
 pub mod content_restore;
 pub(crate) mod context_menu;
 mod context_shortcuts;
+pub(crate) mod cover_crop;
 pub(crate) mod editing_addon;
 pub(crate) mod epub_batch_convert;
 pub(crate) mod epub_convert;
 pub(crate) mod export_batch;
 mod fav_add;
+pub(crate) mod image_combine;
+pub(crate) use fav_add::FavoriteAddFlags;
 pub(crate) mod favorites_editor;
 pub mod file_organize;
 mod first_setup;
+mod folder_order_reset;
 #[doc(hidden)]
 pub use first_setup::draw_first_setup_dialog;
+#[cfg(windows)]
+pub(crate) mod asr_addon;
 #[cfg(windows)]
 pub(crate) mod caption_delete;
 #[cfg(windows)]
@@ -42,6 +52,10 @@ pub mod network_data_dir_notice;
 pub(crate) mod new_folder;
 mod omitted_entries;
 mod open_folder;
+#[cfg(windows)]
+pub(crate) mod transcript_delete;
+#[cfg(windows)]
+pub(crate) mod transcript_job;
 #[doc(hidden)]
 pub use omitted_entries::draw_omitted_entries_snapshot_fixture;
 mod pdf_password;
@@ -121,7 +135,7 @@ fn startup_dialog_footer_height(ui: &eframe::egui::Ui, labels: &[&str], spacing:
         + 2.0
 }
 
-fn startup_dialog_button_rows_height(ui: &eframe::egui::Ui, labels: &[&str]) -> f32 {
+pub(crate) fn startup_dialog_button_rows_height(ui: &eframe::egui::Ui, labels: &[&str]) -> f32 {
     use eframe::egui;
     let mut height = 0.0_f32;
     let mut row_height = 0.0_f32;

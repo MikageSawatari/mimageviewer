@@ -1,14 +1,54 @@
 # Behavioral regression suite using real Git/nextest and a disposable tiny crate.
+# -AuditOnly tests the audit helper with a mock launcher; no Cargo is started.
 # No commits, application launches, normal profile data, or tool installations.
 [CmdletBinding()]
-param([switch] $Benchmark)
+param([switch] $Benchmark, [switch] $AuditOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'test-tools-common.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+function Test-MivViewerContextAudit {
+    # Shadow the process launcher in this scope; no Cargo process can start.
+    $calls = New-Object 'System.Collections.Generic.List[string]'
+    $failStage = ''
+    $throwStage = ''
+    function Invoke-MivTool {
+        param([string] $File, [string[]] $Arguments, [string] $RepoRoot)
+        if ($File -ne 'cargo' -or $RepoRoot -ne 'audit-fixture') { throw 'Unexpected audit invocation' }
+        $calls.Add(($Arguments -join ' '))
+        if ($Arguments[0] -eq $throwStage) { throw 'mock start failure' }
+        $code = if ($Arguments[0] -eq $failStage) { 37 } else { 0 }
+        return [pscustomobject]@{ ExitCode = $code; StdOut = 'mock stdout'; StdErr = 'mock stderr' }
+    }
+    $output = @(Invoke-MivViewerContextAudit 'audit-fixture' 6>&1)
+    $result = $output[-1]
+    if ($result -ne 0 -or $output.Count -ne 2 -or $output[0].ToString() -ne '[viewer-context-audit] PASS: tests and source audit.' -or ($calls -join '|') -ne 'test --locked -p viewer_context_audit|run --locked -p viewer_context_audit') {
+        throw '[test-test-tools] audit success commands/order changed'
+    }
+    foreach ($stage in @('test', 'run')) {
+        $calls.Clear()
+        $failStage = $stage
+        $output = @(Invoke-MivViewerContextAudit 'audit-fixture' 6>&1)
+        $result = $output[-1]
+        $expectedCount = if ($stage -eq 'test') { 1 } else { 2 }
+        if ($result -ne 37 -or $calls.Count -ne $expectedCount) { throw '[test-test-tools] audit continued after failure or hid its exit code' }
+        $text = $output -join "`n"
+        if (-not $text.Contains('mock stdout') -or -not $text.Contains('mock stderr') -or -not $text.Contains('[viewer-context-audit] FAIL:') -or $text.Contains('[viewer-context-audit] PASS:')) { throw '[test-test-tools] audit failure diagnostics were lost' }
+    }
+    $calls.Clear()
+    $failStage = ''
+    $throwStage = 'test'
+    $output = @(Invoke-MivViewerContextAudit 'audit-fixture' 6>&1)
+    if ($output[-1] -eq 0 -or $calls.Count -ne 1 -or -not ($output -join "`n").Contains('mock start failure')) { throw '[test-test-tools] audit start failure was accepted' }
+    Write-Host '[test-test-tools] mocked viewer context audit: order, locked commands, one-line success, failures and launch error PASS'
+}
+Test-MivViewerContextAudit
+if ($AuditOnly) { exit 0 }
+& (Join-Path $PSScriptRoot 'test-setup-test-dlls.ps1')
 $fixture = Join-Path $repo ('target/test-tools-regression-' + [guid]::NewGuid().ToString('N'))
 [void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'src'))
 [void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'tests'))
 [void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'helper/src'))
+[void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'viewer_context_audit/src'))
 [void] [IO.Directory]::CreateDirectory((Join-Path $fixture '.cargo'))
 $utf8 = New-Object Text.UTF8Encoding($false)
 function Write-Fixture { param([string] $Path, [string] $Text); [IO.File]::WriteAllText((Join-Path $fixture $Path), $Text, $utf8) }
@@ -21,6 +61,16 @@ function Run-Script {
     return $result
 }
 function Count-Runs { return @(Get-ChildItem (Join-Path $fixture 'target/test-lib-full/runs') -Directory -ErrorAction SilentlyContinue).Count }
+# Test wrappers now require the same six vendor inputs as the real repository.
+function New-FixtureFfmpegInputs {
+    param([string] $Root)
+    $directory = Join-Path $Root 'vendor/ffmpeg/bin'
+    [void] [IO.Directory]::CreateDirectory($directory)
+    foreach ($dll in @('avcodec-61.dll', 'avformat-61.dll', 'avutil-59.dll', 'avfilter-10.dll', 'swscale-8.dll', 'swresample-5.dll')) {
+        [IO.File]::WriteAllText((Join-Path $directory $dll), 'fake FFmpeg input; tiny crate does not import it', $utf8)
+    }
+}
+New-FixtureFfmpegInputs $fixture
 Assert-That ((Get-MivTextHash 'abc') -eq 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') 'SHA-256 known vector mismatch'
 # Observe both flushed pipes before allowing the child to exit, then check capture.
 $streamProbe = Join-Path $fixture 'target/stream-probe'
@@ -135,8 +185,12 @@ Write-Fixture 'Cargo.toml' @'
 name = "mimageviewer"
 version = "0.0.0"
 edition = "2021"
+autotests = false
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 [workspace]
-members = ["helper"]
+members = ["helper", "viewer_context_audit"]
 [features]
 extra = []
 '@
@@ -151,10 +205,13 @@ $foo = @'
 #[test] fn beta() { assert_eq!(3 + 3, 6); }
 '@
 Write-Fixture 'src/foo.rs' $foo
+Write-Fixture 'tests/integration.rs' 'mod sample;'
 Write-Fixture 'tests/sample.rs' '#[test] fn integration() { assert_eq!(4 + 4, 8); }'
 Write-Fixture 'helper/Cargo.toml' "[package]`nname = `"miv-test-helper`"`nversion = `"0.0.0`"`nedition = `"2021`"`n"
 Write-Fixture 'helper/src/lib.rs' '#[test] fn helper() { assert_eq!(5 + 5, 10); }'
-Write-Fixture '.gitignore' "target/`nvendor/`n"
+Write-Fixture 'viewer_context_audit/Cargo.toml' "[package]`nname = `"viewer_context_audit`"`nversion = `"0.0.0`"`nedition = `"2021`"`n"
+Write-Fixture 'viewer_context_audit/src/main.rs' 'fn main() { if std::env::var("MIV_AUDIT_FIXTURE_FAIL").is_ok() { std::process::exit(37); } }'
+Write-Fixture '.gitignore' "target/`nvendor/`nhtdocs/mimageviewer/manual/ignored.html`n"
 Write-Fixture '.cargo/config.toml' @'
 [env]
 FFMPEG_DIR = { value = "unused-fixture-directory" }
@@ -177,6 +234,15 @@ $stagedId = Get-MivSourceId $fixture
 Write-Fixture 'src/foo.rs' $foo
 Assert-That ((Get-MivSourceId $fixture) -ne $stagedId) 'worktree contents behind a staged edit were not detected'
 Assert-That ((Get-MivSourceId $fixture) -eq $id1) 'fingerprint depends on staging instead of tested bytes'
+[void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'htdocs/mimageviewer/manual'))
+Write-Fixture 'htdocs/mimageviewer/manual/index.html' '<main class="content"><h1>Help</h1></main>'
+$manualSourceId = Get-MivSourceId $fixture
+Write-Fixture 'htdocs/mimageviewer/manual/index.html' '<main class="content"><h1>Updated help</h1></main>'
+Assert-That ((Get-MivSourceId $fixture) -ne $manualSourceId) 'bundled help did not invalidate the success receipt'
+Remove-Item -LiteralPath (Join-Path $fixture 'htdocs/mimageviewer/manual/index.html')
+Write-Fixture 'htdocs/mimageviewer/manual/ignored.html' '<main class="content"><h1>Ignored help input</h1></main>'
+Assert-That ((Get-MivSourceId $fixture) -ne $id1) 'ignored bundled help did not invalidate the success receipt'
+Remove-Item -LiteralPath (Join-Path $fixture 'htdocs/mimageviewer/manual/ignored.html')
 [void] (Invoke-MivGit $fixture @('add', '--', 'src/foo.rs'))
 $indexBefore = (Get-FileHash -LiteralPath $index).Hash
 $unicodeName = 'src/' + [char]0x8A66 + [char]0x9A13 + '.rs'
@@ -324,11 +390,43 @@ try {
 } finally { $locked.Dispose() }
 Write-Host '[test-test-tools] stat cache: identity, warm read avoidance, size/mtime/creation/racy changes, ForceHash, corruption and I/O failures PASS'
 
+# Planning must not stage DLLs; execution must stop before nextest on missing input.
+$missingVendor = Join-Path $fixture 'vendor/ffmpeg/bin/avcodec-61.dll'
+$vendorContent = [IO.File]::ReadAllText($missingVendor)
+[IO.File]::Delete($missingVendor)
+try {
+    $planOnly = Run-Script 'test-focused.ps1' @('-Path', 'src/foo.rs', '-PlanOnly')
+    Assert-That ($planOnly.ExitCode -eq 0 -and $planOnly.StdOut.Contains('Plan only')) 'PlanOnly tried to stage DLLs'
+    $missingFocused = Run-Script 'test-focused.ps1' @('-Path', 'src/foo.rs')
+    Assert-That ($missingFocused.ExitCode -ne 0 -and $missingFocused.StdOut.Contains('bash scripts/setup-ffmpeg.sh')) 'focused tests ignored missing DLL inputs'
+    $missingFull = Run-Script 'test-lib-full.ps1' @('-MinimumTests', '3')
+    Assert-That ($missingFull.ExitCode -ne 0 -and $missingFull.StdErr.Contains('setup-ffmpeg.sh')) 'full library tests swallowed the DLL staging error'
+    Assert-That ((Count-Runs) -eq 0) 'missing DLLs started nextest'
+} finally { [IO.File]::WriteAllText($missingVendor, $vendorContent, $utf8) }
+
 $run1 = Run-Script 'test-lib-full.ps1' @('-MinimumTests', '3')
 Assert-That ($run1.ExitCode -eq 0 -and $run1.StdOut.Contains('MISS')) "initial miss failed: $($run1.StdOut) $($run1.StdErr)"
 $count1 = Count-Runs
 $run2 = Run-Script 'test-lib-full.ps1' @('-MinimumTests', '3')
 Assert-That ($run2.ExitCode -eq 0 -and $run2.StdOut.Contains('HIT') -and (Count-Runs) -eq $count1) "hit ran tests: $($run2.StdOut)"
+Assert-That ($run2.StdOut.IndexOf('[viewer-context-audit] PASS:') -ge 0 -and $run2.StdOut.IndexOf('[viewer-context-audit] PASS:') -lt $run2.StdOut.IndexOf('[test-lib-full] HIT:')) 'library HIT bypassed the audit'
+$auditReceiptsBefore = @(Get-ChildItem (Join-Path $fixture 'target/test-lib-full') -File -Filter '*.json').Count
+$auditFailBefore = [Environment]::GetEnvironmentVariable('MIV_AUDIT_FIXTURE_FAIL', 'Process')
+try {
+    $env:MIV_AUDIT_FIXTURE_FAIL = '1'
+    $auditFullFailure = Run-Script 'test-lib-full.ps1' @('-MinimumTests', '3')
+    Assert-That ($auditFullFailure.ExitCode -ne 0 -and $auditFullFailure.StdOut.Contains('[viewer-context-audit] FAIL:') -and -not $auditFullFailure.StdOut.Contains('[test-lib-full] HIT:') -and (Count-Runs) -eq $count1) 'audit failure reused a library receipt or started nextest'
+    Assert-That (@(Get-ChildItem (Join-Path $fixture 'target/test-lib-full') -File -Filter '*.json').Count -eq $auditReceiptsBefore) 'audit failure wrote a success receipt'
+    foreach ($auditPath in @('src/foo.rs', 'src/app/tests.rs')) {
+        $auditFocusedFailure = Run-Script 'test-focused.ps1' @('-Path', $auditPath)
+        Assert-That ($auditFocusedFailure.ExitCode -eq 5 -and $auditFocusedFailure.StdOut.Contains('[viewer-context-audit] FAIL:')) "focused audit failure was not distinct: $auditPath"
+        $auditPlan = Run-Script 'test-focused.ps1' @('-Path', $auditPath, '-PlanOnly')
+        $planExit = if ($auditPath -eq 'src/foo.rs') { 0 } else { 2 }
+        Assert-That ($auditPlan.ExitCode -eq $planExit -and $auditPlan.StdOut.Contains('Audit plan:') -and -not $auditPlan.StdOut.Contains('[viewer-context-audit]')) 'PlanOnly ran the audit'
+    }
+    $emptyPlan = Get-MivFocusedPlan $fixture @()
+    Assert-That ($emptyPlan.Entries.Count -eq 0 -and $emptyPlan.BroadPaths.Count -eq 0) 'empty selection planned an audit target'
+} finally { [Environment]::SetEnvironmentVariable('MIV_AUDIT_FIXTURE_FAIL', $auditFailBefore, 'Process') }
 # Config-declared variables must be discovered, not just a hardcoded allowlist.
 foreach ($probe in @(
     @('LIBSQLITE3_FLAGS', 'SQLITE_MAX_ATTACHED=21'), @('FFMPEG_DIR', 'other-fixture-directory'),
@@ -350,9 +448,11 @@ foreach ($probe in @(
         Assert-That ($envHit.ExitCode -eq 0 -and $envHit.StdOut.Contains('HIT') -and (Count-Runs) -eq ($runsBefore + 1)) "environment state was not reusable: $name"
     } finally { [Environment]::SetEnvironmentVariable($name, $before) }
 }
-# Model manually copied DLLs beside the test executable; this tiny crate does
-# not import them, so identity behavior is checked without loading fake DLLs.
+# Legacy deps DLLs are still runtime inputs even though staging now targets
+# the base profile directory. This tiny crate does not import these fake DLLs.
 $nativeDlls = @('avcodec-61.dll', 'avfilter-10.dll', 'avformat-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')
+# Cargo 1.100's build-dir layout no longer creates target/debug/deps.
+[void] [IO.Directory]::CreateDirectory((Join-Path $fixture 'target/debug/deps'))
 foreach ($dll in $nativeDlls) { Write-Fixture "target/debug/deps/$dll" 'native-fixture-v1' }
 $dllBaseline = Run-Script 'test-lib-full.ps1' @('-MinimumTests', '3')
 Assert-That ($dllBaseline.ExitCode -eq 0 -and $dllBaseline.StdOut.Contains('MISS')) 'DLL additions did not invalidate receipt'
@@ -421,19 +521,74 @@ Write-Fixture 'src/foo.rs' $foo
 $focused = Run-Script 'test-focused.ps1' @('-Path', 'src/foo.rs')
 Assert-That ($focused.ExitCode -eq 0 -and $focused.StdOut.Contains('PASS: 2 tests')) "module filter failed: $($focused.StdOut)"
 $integration = Run-Script 'test-focused.ps1' @('-Path', 'tests/sample.rs')
-Assert-That ($integration.ExitCode -eq 0 -and $integration.StdOut.Contains('--test sample') -and $integration.StdOut.Contains('PASS: 1 tests')) 'integration target selection failed'
+Assert-That ($integration.ExitCode -eq 0 -and $integration.StdOut.Contains('--test integration') -and $integration.StdOut.Contains('test(/^sample::/)') -and $integration.StdOut.Contains('PASS: 1 tests')) 'integration module selection failed'
+$integrationPlan = Get-MivFocusedPlan $fixture @('tests/sample.rs')
+Assert-That ($integrationPlan.BroadPaths.Count -eq 0 -and $integrationPlan.Entries.Count -eq 1 -and ($integrationPlan.Entries[0].Selection -join ' ') -eq '-p mimageviewer --test integration' -and $integrationPlan.Entries[0].Filter -eq 'test(/^sample::/)') 'integration module plan mismatch'
+foreach ($sharedIntegrationPath in @('tests/integration.rs', 'tests/common/mod.rs', 'tests/support/ui_harness.rs', 'tests/snapshots/example.png')) {
+    $sharedIntegrationPlan = Get-MivFocusedPlan $fixture @($sharedIntegrationPath)
+    Assert-That ($sharedIntegrationPlan.Entries.Count -eq 0 -and $sharedIntegrationPlan.BroadPaths -contains $sharedIntegrationPath) "shared integration path was not broad: $sharedIntegrationPath"
+}
 $crate = Run-Script 'test-focused.ps1' @('-Path', 'helper/src/lib.rs')
 Assert-That ($crate.ExitCode -eq 0 -and $crate.StdOut.Contains('-p miv-test-helper') -and $crate.StdOut.Contains('PASS: 1 tests')) "workspace crate selection failed: $($crate.StdOut)"
+$manualPlan = Get-MivFocusedPlan $fixture @('htdocs/mimageviewer/manual/index.html', 'htdocs/mimageviewer/manual/sound/index.html')
+Assert-That ($manualPlan.BroadPaths.Count -eq 0 -and $manualPlan.Entries.Count -eq 1 -and ($manualPlan.Entries[0].Selection -join ' ') -eq '-p mimageviewer-mcp' -and $manualPlan.Entries[0].Filter -eq 'all()') 'bundled manual did not select MCP tests'
 $zero = Run-Script 'test-focused.ps1' @('-Path', 'src/missing_module.rs')
 Assert-That ($zero.ExitCode -eq 4) "zero-match did not return nextest exit 4: $($zero.StdOut) $($zero.StdErr)"
 $broad = Run-Script 'test-focused.ps1' @('-Path', 'src/app/tests.rs')
-Assert-That ($broad.ExitCode -eq 2 -and $broad.StdOut.Contains('test-lib-full.ps1')) 'cross-cutting tests did not require a deliberate full/filter choice'
+Assert-That ($broad.ExitCode -eq 2 -and $broad.StdOut.Contains('test-lib-full.ps1') -and $broad.StdOut.Contains('[viewer-context-audit] PASS:')) 'cross-cutting tests did not audit before requiring a deliberate full/filter choice'
+# Typing selection is additive. Broad/shared paths still require the same
+# deliberate full/filter choice, even when a typing entry is available.
+$typingFilter = 'test(/(^|::)typing_/)'
+foreach ($typingPath in $script:MivTypingProductPaths) {
+    $typingPlan = Get-MivFocusedPlan $fixture @($typingPath)
+    $typingEntries = @($typingPlan.Entries | Where-Object { $_.Filter -eq $typingFilter })
+    Assert-That ($typingEntries.Count -eq 1 -and ($typingEntries[0].Selection -join ' ') -eq '-p mimageviewer --lib') "typing selection missing: $typingPath"
+}
+$typingBroad = Get-MivFocusedPlan $fixture @('src/app.rs')
+$typingFacet = Get-MivFocusedPlan $fixture @('src/app/facet_name_filter.rs', 'src/tags_db.rs')
+Assert-That (@($typingFacet.Entries | Where-Object { $_.Filter -eq $typingFilter }).Count -eq 1) 'facet debounce/cache and tag DB must select typing exactly once'
+$typingFacetOnly = Get-MivFocusedPlan $fixture @('src/app/facet_name_filter.rs')
+Assert-That ($typingFacetOnly.Entries.Count -eq 1 -and $typingFacetOnly.Entries[0].Filter -eq $typingFilter) 'facet module without inline tests selected an empty per-file filter'
+Assert-That ($typingBroad.BroadPaths -contains 'src/app.rs') 'typing selection weakened a broad path'
+$typingBroadRun = Run-Script 'test-focused.ps1' @('-Path', 'src/app.rs', '-PlanOnly')
+Assert-That ($typingBroadRun.ExitCode -eq 2) 'typing selection changed broad exit code'
+$typingFamily = Get-MivFocusedPlan $fixture @('src/app/tests/typing/mod.rs', 'src/app/tests/typing/probes.rs')
+Assert-That ($typingFamily.Entries.Count -eq 1 -and $typingFamily.Entries[0].Filter -eq $typingFilter) 'typing paths selected an empty per-file filter or duplicated the family'
+$typingProbePath = 'src/typing_inventory_probe.rs'
+foreach ($source in @(
+    'crate::ime_focus::add_singleline(ui, draft, None, configure);',
+    'ime_focus::show_singleline(ui, draft, None, configure);',
+    'super::add_sized_singleline(ui, size, draft, None, configure);',
+    "use crate::ime_focus::{add_singleline};`nadd_singleline(`nui, draft, None, configure);",
+    'use crate::ime_focus::show_singleline as field; field(ui, draft, None, configure);'
+)) {
+    Write-Fixture $typingProbePath $source
+    $typingPlan = Get-MivFocusedPlan $fixture @($typingProbePath, 'src/keymap.rs')
+    Assert-That (@($typingPlan.Entries | Where-Object { $_.Filter -eq $typingFilter }).Count -eq 1) 'helper caller or alias did not select typing exactly once'
+}
+Write-Fixture $typingProbePath '// no helper call or import'
+$typingNegative = Get-MivFocusedPlan $fixture @($typingProbePath)
+Assert-That (@($typingNegative.Entries | Where-Object { $_.Filter -eq $typingFilter }).Count -eq 0) 'unrelated source selected typing'
+[IO.File]::Delete((Join-Path $fixture $typingProbePath))
+# Parse the exact regular-expression filterset with real nextest in the tiny
+# fixture; no application crate or main workspace is built by this regression.
+Write-Fixture $typingProbePath '#[test] fn typing_plan_probe() {}'
+$typingLibPath = Join-Path $fixture 'src/lib.rs'
+$typingLibBefore = [IO.File]::ReadAllText($typingLibPath, [Text.Encoding]::UTF8)
+try {
+    [IO.File]::AppendAllText($typingLibPath, "`nmod typing_inventory_probe;`n", $utf8)
+    $typingRun = Run-Script 'test-focused.ps1' @('-Path', 'src/app/tests/typing/probes.rs')
+    Assert-That ($typingRun.ExitCode -eq 0 -and $typingRun.StdOut.Contains('PASS: 1 tests')) 'typing regex filterset did not run the tiny fixture test'
+} finally {
+    [IO.File]::WriteAllText($typingLibPath, $typingLibBefore, $utf8)
+    [IO.File]::Delete((Join-Path $fixture $typingProbePath))
+}
 $docs = Run-Script 'test-focused.ps1' @('-Path', 'docs/example.md')
 Assert-That ($docs.ExitCode -eq 2 -and $docs.StdOut.Contains('docs/example.md')) 'unmapped documentation was silently dropped'
 # Use a PS entry script for array arguments (powershell.exe -File does not bind
 # a multi-element string[] reliably). Mix one selectable and one unsupported path.
 $focusedRunsBefore = @(Get-ChildItem (Join-Path $fixture 'target/test-focused/runs') -Directory).Count
-foreach ($unsupported in @('testdata/input.wav', 'scripts/tool.ps1', 'crates/unsupported-patch/src/lib.rs', 'vendor/egui/src/lib.rs', '.config/nextest.toml', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'helper/build.rs', 'helper/Cargo.toml', 'helper/fixture.bin', 'docs/example.md')) {
+foreach ($unsupported in @('testdata/input.wav', 'scripts/tool.ps1', 'crates/unsupported-patch/src/lib.rs', 'vendor/egui/src/lib.rs', '.config/nextest.toml', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'helper/build.rs', 'helper/Cargo.toml', 'helper/fixture.bin', 'docs/example.md', 'tests/integration.rs', 'tests/common/mod.rs')) {
     $mixedPlan = Get-MivFocusedPlan $fixture @('src/foo.rs', $unsupported)
     Assert-That ($mixedPlan.Entries.Count -eq 1 -and $mixedPlan.BroadPaths -contains $unsupported) "mixed plan omitted unsupported path: $unsupported"
     $entryScript = Join-Path $fixture 'target/mixed-focused.ps1'
@@ -454,10 +609,12 @@ if ($Benchmark) {
     foreach ($dir in @('src', 'testimage/flat', 'testimage/nested/sub')) {
         [void] [IO.Directory]::CreateDirectory((Join-Path $benchRoot $dir))
     }
+    New-FixtureFfmpegInputs $benchRoot
     [void] (Invoke-MivGit $benchRoot @('init', '-q'))
     [void] (Invoke-MivGit (Join-Path $benchRoot 'testimage/nested') @('init', '-q'))
-    [IO.File]::WriteAllText((Join-Path $benchRoot '.gitignore'), "target/`ntestimage/`n", $utf8)
-    [IO.File]::WriteAllText((Join-Path $benchRoot 'Cargo.toml'), "[package]`nname = `"mimageviewer`"`nversion = `"0.0.0`"`nedition = `"2021`"`n[workspace]`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $benchRoot '.gitignore'), "target/`nvendor/`ntestimage/`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $benchRoot 'Cargo.toml'), "[package]`nname = `"mimageviewer`"`nversion = `"0.0.0`"`nedition = `"2021`"`n[workspace]`nmembers = [`"viewer_context_audit`"]`n", $utf8)
+    Copy-Item -LiteralPath (Join-Path $fixture 'viewer_context_audit') -Destination $benchRoot -Recurse
     [IO.File]::WriteAllText((Join-Path $benchRoot 'src/lib.rs'), '#[test] fn benchmark_fixture() { assert_eq!(2 + 2, 4); }', $utf8)
     $benchLock = Invoke-MivTool 'cargo' @('generate-lockfile', '--offline') $benchRoot
     Assert-That ($benchLock.ExitCode -eq 0) 'cannot prepare benchmark lockfile'

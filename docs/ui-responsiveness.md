@@ -1,5 +1,235 @@
 # UI スレッドの応答性 (Ctrl+↑↓ 連打が引っかからないために)
 
+## 魚眼ズームの写しと出力 (§1.917)
+
+画面素材の写しは共有 `ColorMipCopier` のGPU blit/mip生成だけで、UIではreadback/poll(Wait)を行わない。
+写しの確保・encode・submitを含むCPU時間を `plane_view/color_copy` へ記録する。
+キャプチャ・コピー・Ctrl+Eの既存workerが描画・readbackを行い、`plane_view/export_draw` / `readback` を記録する。
+perf extrasは有効時だけ作る。UIに新しいファイル読込・走査・CPUデコード・GPU待機は追加しない。
+通常のrenderer登録待ちは所有viewportの次pass要求だけで進める。snapshotが素材をArcで保持し、workerはlive Appを参照しない。
+実行時間・VRAMの実測と実機の受入は未実施。
+
+## 外部リンクと起動先・場所のフォルダ走査（§1.861・§1.853、実装・検証待ち）
+
+URL・外部プレイヤー・ツイート・Google マップの Shell 呼び出しは、COM STA を初期化した短命の
+`external-open-*` worker に置く。UI は HTTP(S) の検査と投入だけを行い、終了時も join しない。
+マップと AI アプリの失敗、Web の AI のコピー結果を App 共通の受信口へ返し、early return 前の root poll で警告・トーストを出す。
+`ext/open_end` の分類は予約キー `kind` と衝突しない `target_kind` に記録する。
+
+起動引数・activation・agent・main のブックマークと既定の場所は、既存 `startup-open-resolve` が解決から
+実フォルダの走査まで担当し、UI は分類済みの `pre_scan` を採用する。拡張子が ZIP/PDF/EPUB に見える実フォルダも含む。
+走査設定はツリーと共通の `FolderScanPolicy` に控える。採用前の設定・Susie 公開拡張子世代の不一致や走査中の
+世代変更では、pending を取り出さず受信口だけ差し替え、解決済み payload を保持して走査だけ続ける。
+要求の受付・履歴・取消・lease・診断・走査開始時刻は取り直さない。spawn 失敗・切断で UI の同期 fallback は行わない。
+既定の場所も typed input として同じ resolver に載せ、明示初期起動先からの fallback は一度だけとする。
+Remote 取得では明示入力だけ延期し、既定の場所は既存の返却時の一覧優先・空なら既定先という分岐に戻す。
+
+入力停止・待機表示・同じブックマークの期限免除は `main_startup_scan_elapsed()` から読む。
+main の走査中だけ旧一覧の項目入力を止め、500 ms 後に既存の移動待ち表示を出す。解決中と兄弟 context は止めない。
+400 ms のパス確認通知は解決中だけとし、走査とその継続はブックマークの45秒の解決期限に数えない。
+検索外の `dispatch_location_jump` / `dispatch_address_input` の Physical も既存 `DirectNavigation` worker に載せる。
+§1.853 の C・D・E は、`load_folder_with_scan_claimed_with_search_origin` の唯一の未走査分岐で
+main の既定を worker へ反転した。フォルダを開く・親移動・コレクションの物理元・ダイアログ・本棚・
+検索の戻り／兄弟移動・合成一覧からの退出・ZIP 作成後の親・「元の場所へ」も、同じ呼び出しの引数を
+`DirectNavigationContinuation` に保持し、走査済みの同じ呼び出しで採用する。受付と test-script の要求数は一度だけ。
+走査の前後と採用前の policy／Susie 世代の照合は起動 resolver と共有し、不一致は同じ要求の受信口だけを交換する。
+実フォルダの読み直しは mtime が無い場合も既存の staged preflight を使う。
+フォルダを開く効果と検索の積み上げは採用時だけ確定し、合成一覧の表示状態も退出の採用まで保つ。
+待ちの間の一覧のキーは捨て、移動の入力は後勝ちにする（2026-11-26 利用者決定）。
+全画面から親へ戻る C5 は同じ worker を使い、全画面のまま `CloseReturn` sequence で待つ。
+読み込み中の表示は出さず、ページ送り・ジャンプ・スクロールは断る。拡大・回転・★は現在のページへ適用する。
+完了は通常の末尾に加え embedded／native の全画面の合流点でも回収する。
+同期の例外は理由付きの TrayClose・変換キャッシュの読直し・PlayTest・ReleaseCheck。
+★固定の物理フォルダ移動は §1.913 で worker 化し、`SnapshotLeafOpen` を撤去した（自動検証は未実施）。
+main 以外の context は従来の同期経路を維持する。★固定の葉を開いて再開する続きは後継の §1.913 で実装した。
+C5・検索の戻り・合成一覧の退出は §1.853 の対象である。
+`nav/startup_resolve_scan` に解決・走査時間と件数・source/outcome を記録する。Rust 検証・実機計測は未実施。
+詳細は [設計書 §1・§3・§6](ui-sync-853-plan.md)。C・D・E のコンパイル・自動テスト・実機計測は未実施。
+貼り付け (§1.859) の worker 化は本書 §4 と同設計書 §2 を参照。
+
+ヘルプの「AI で調べる」（§1.894）の型付き AI アプリ URL と、AI 連携の窓の Codex 設定も同じ
+`external-open-*` worker に乗せる。Web の AI はその worker 内で、画像コピーと共有する世代照合付きの
+テキスト書き込みを終え、結果を App の共通受信口へ送ってから開く。UI は世代の予約だけで mutex を待たない。
+登録検出はサブメニュー描画から AI 連携の窓と共通の worker を始め、結果の採用も描画時の `try_recv` だけで行う。
+追加部分の自動検証と実行時の挙動は未確認。共有 runner とサブ PC で確認予定。
+
+## 操作スクリプトの準備（§1.363 段1〜5）
+
+起動時・設定ON時の本文読み込み、コンパイル、`slots()` の評価と、Open/Resetのファイル操作は
+Appのloader所有の単一FIFO workerで行う。読み込みも同じ列へ入れ、書き換えとその後のReloadの順序を保つ。
+AppのROOT passは要求投入と全状態での結果drain、Loading世代の照合、失敗通知だけを行う。
+環境設定のページはメモリ上の状態・最大20スロット・on_event有無を毎frame写して表示する。
+存在確認・create_new・読み書き・エディタ起動・コンパイルをUIへ持ち込まず、完了待ち・終了join・ファイル監視はしない。
+有効化・初回確認は環境設定の下書き→OKで確定し、2つの子モーダルの間は親の入力・窓操作を止める。
+状態の写しの変換と並びの検査は保持済みの値だけを使う。段5の自動検証・独立レビュー・実機は未確認。
+ファイル処理の所有・順序・世代・終了は[非同期設計](async-architecture.md)を参照。
+
+段2aの入力受付は `App::run_script_slot` に集約する。読み込み済みASTだけをUIで評価し、
+段1の上限内で返した並びを同じフレームで既存キーと共用の実行関数へ渡す。
+状態の写しと対象の比較は在メモリ値だけを読み、レーティング・タグ・回転のcache missでDBを読まない。
+見開き・分割の境界が採用済み構成から確定しない場合は `()` を渡す。
+`script/run` は所要ms・Rhai操作数・評価結果を記録する。新しい待機・pending・周期起床は作らない。
+
+段3の動画・音声も同じ実行境界を使う。状態の写しはキャッシュ中のplayerの再生状態・時計・
+取得済みinfoの長さだけを読み、読み込み中の長さは未確定とする。nativeの入力可否は既存overlayの
+snapshotを読む。操作は既存のキー実行関数と保存・シーク・キャプチャworker受付を共有し、
+新しい同期I/O・デコード・GPUアップロード・待ち・常設のpendingを追加しない。
+
+段4のr11〜r13イベントは、一覧ROOT・viewer所有pass・native ROOTでキーより前に検出する。
+OFF／on_event無しは利用資格・native playerのsnapshot・識別の収集を行わない。main専用baseline・ROOT frame番号・
+直近10実行時刻はbundle外で、別context・利用不可のpassからは更新しない。状態が変わらないframeにも検出済み番号を記録する。
+イベント識別はtyped item由来の入れ物と共用scalar、強いcomposition Arcのみ。reader order列・Search条件・展開rootsを
+毎frame複製しない。同じcomposition allocationはO(1)、別allocationの時だけ意味の全件比較を行い、等しくても新Arcへ
+基準を進める。prepared rotationsのCOWで外側Arcが変わった場合も1回は意味の比較が必要。
+`script/event_detect` は利用資格通過後の識別構築と比較のms・eventsを記録し、Rhai評価・操作の時間は含まない。
+イベントがある時だけ既存snapshot（navigation列の複製を含む）を作って評価し、全件validate後に共用のAを実行、同frameで
+識別を取り直す。r12のOpenOnly2操作は検出集合のopenを事前検査し、openを含まない遅れPageからの再実行を許さない。新しい識別や追跡状態は足さない。
+rolling 1秒10起動の超過はそのframe分を捨て、後で再生しない。検出に新しいI/O・decode・GPU upload・待ちは無い。
+実行はr13の利用者決定により、既存キーと同じsettings.save/spread_db同期更新をUIスレッドのI/O禁止の例外として保つ。
+イベントからの呼び出しは1秒10回まで、1回の並びは最大16操作。保存の回数と費用は返された操作の並びによる。
+イベントからもキーと同じ保存の費用を払い、重い保存環境では短い引っかかりが起こり得る。保存経路をworkerへ移す変更は行わない。
+`script/event_execute`はsnapshot・Rhai評価を含め、全件validate前から操作（同期保存を含む）と同frame取り直し完了までのms/actionsを記録する。
+actionsは実dispatcherへの呼出し回数（拒否された呼出しを含む・未実行suffixを除く）で、評価/validation拒否は0。
+途中rejectも取り直し後に終端を記録する。無効時は追加timerのInstantを取得せず、検出無し/上限dropでは区間を出さない。
+r13の動画9操作（再生/ループ/全シーク）はEOF/次採用を促進し得るため不可。後方3種もEOFから再生を始めるため、条件を増やさず一律不可とする設計担当の決定を反映した。
+残る動画4操作はMute/VolumeUp/VolumeDown/SeekStripToggle（音楽のStripは既存非対応）。
+既存の段2b要求照合は従来のO(N)識別を維持し、scalar生成だけ共用する。旧release計測（指示書共有cf1fce276、5万件）は
+構築1.1〜2.2ms（p95最大3.4ms）、保持heap概算約15MB、比較1〜1.5msで、イベント検出へその列を持ち込まない根拠である。
+既存ignored `perf_operation_script_page_identity` に5万件の変更なしevent識別の構築＋比較（μs）の行を追加した。
+ClaudeCodeの791529cf1 release計測では、変更なしevent識別が中央値0.8〜0.9μs・p95最大2.1μs。設計担当共有では初回はテストのimport誤りでコンパイルできず、importのみ修正後に8377e5fb7で関連252テスト成功。
+r13の後、47fdcb264で関連253テスト成功（設計担当がrun-heavyで実行）、独立実装レビューは3回目でACCEPT。event_execute費用の実測・実機は未実施。入れ物表、A監査、テスト依頼は
+[操作スクリプト計画§16](operation-script-plan.md#operation-script-stage4) を参照。
+
+## スタック用スクリプトのファイル操作（§1.843）
+
+環境設定の「スクリプトを開く」「既定に戻す」は `filename_stack_script` の enqueue API だけを呼ぶ。
+AI の照合付き書き込みと共通の単一 FIFO worker が、ファイルの作成・置き換え・エディタ起動を受付順に行う。
+UI はファイル I/O・共有の書き手の完了待ち・完了監視を行わず、新しいモーダル状態も持たない。
+AI 側の読取り・コンパイル・結果待ちは agent worker に留める。開く操作は worker で COM STA を初期化する
+既存の `open_with::shell_execute_open` を表示ありで使う。反映はスタック表示の開き直し・フォルダ再読込を使い、
+表示中のスタックのライブ再構成や専用 repaint は足さない。
+
+## 本のページ数バッジとページ数順 (§1.883)
+
+サムネイルのページ数は可視 + 先読み範囲だけを既存 details-meta worker で数え、
+既存 catalog の記録を再利用する。UI は最後のメモリ値を読むだけで I/O をしない。
+判定設定の fingerprint と EPUB の一覧世代は取り直しだけに使い、その間も最後の値を表示する。
+Susie のプール差し替えでは旧 session を破棄して NotRequested に戻し、完了の証明は立てない。
+RAR と画像フォルダの走査にも job の取消を伝える。
+ZipDir の数は build / project 時に集計済みの ZipTree ノードが所有し、UI では prefix の深さだけで読む。
+ZipDir は取得需要にも worker target にも含めない。
+ページ数順は表示設定と独立した全件要件を既存 worker / proof へ渡し、取得後も自動整列せず更新・再選択で並べ直す。
+catalog facts は必要な worker 走査だけで長さと同じ read-only 接続から読み、UI は stamp / fingerprint の合うメモリまたは準備済み snapshot だけを使う。
+`details_meta/load_done`・`load_cancelled` の種類別ページ数件数と cache hit・失敗・ms、
+200 ms 以上の `page_count_slow` と `listing/page_count_facts` で費用を確認できる。
+段 2 の実測・cargo 検証は設計担当の実施待ち。
+
+## 一覧の動画・音声長さ順と絞り込み (§1.762)
+
+一覧は分かっている長さだけで直ちに並べ、長さの取得を待たない。後着の長さで自動では
+並べ直さず、利用者の更新・長さ順の再選択・開き直しで採用する。長さ順の選択・再選択は
+worker 走査へ通す。catalog の一括読み取りは、共通・live・保存済みお気に入りのどれかが
+長さ順である可能性がある要求だけ worker で行い、UI 同期走査や materialize から DB を開かない。
+
+全動画・音声の長さとAI絞り込み用のメタデータ (§1.835) は、既存 details-meta worker が
+表示集合に依らず一覧全体から取得する。可視 Normal / 画面外 Low の優先度を維持し、
+表示集合の外では全体要件に含まれる長さ／AIだけを取得する。長さだけの要求でAI・日時・寸法・
+ページ数を増やさず、AIだけの要求で動画probeを増やさない。各メニューに進捗と停止 / 再開を表示する。
+一覧世代・件数と要件の証明が揃うまで、未証明の条件だけを素通しにする。停止中も証明済みの条件は保つ。
+facet変更は表示集合を作り直し、自動更新の監視や一覧全体の読み直しを起こさない。
+条件を緩めて新たに現れる行の通常列は、既存の表示集合走査内で未充足を検出し、既存の予算付き
+AllRequirementsで補充する。全体proof・cache・停止状態を保持し、追加のUI全走査・I/O・App状態は作らない。
+条件の縮小と完了後のrebuildでは不要な再開を立てない。
+読み込みのモーダル化は一覧の即時表示と
+通常操作を妨げるため採らず、自動整列をしないことで選択保護や再整列待ちの状態を増やさない。
+
+## ドライブ移動の worker 解決とツールバーのドライブ欄（§1.793）
+
+`GridOpenCurrentDriveRoot` / `GridOpenDriveC..Z` / `GridSwitchDriveC..Z` とツールバーのドライブ欄は、UI では A/B のメモリの記録だけから要求を作り、行き先の `resolve_openable_path_detailed` は短命の `drive-jump-resolve` worker で行う。解決後は種類 (ディレクトリ / コンテナ) を保ったまま、検索の外は `DirectoryScanRoute::Worker`、検索中は種類つきの検索を抜ける移動へ渡す。ディレクトリは完了から worker 走査開始まで UI の stat／走査を行わない。要求は主一覧の要求の一覧 (`MainListRequestOwner::DriveJump`) に参加し、後の受付で退く。ドライブ欄の描画は記録のキーを読むだけで、ドライブ列挙・存在確認・ボリューム名の取得をしない。計測は `nav/drive_jump_resolve` (ms・request_kind・outcome)。
+
+コンテナを開く既存経路全体から UI I/O を除いたわけではない。通常 PDF は、`prepared_pages == None && allow_placeholder` のときに呼ぶ `peek_pdf_meta_cache` が UI で `metadata` を1回行う。warm catalog／メタキャッシュの hit 判定より前なので **warm miss でも発生**し、prepared-pages 経路や placeholder を許可しない場合は省く。EPUB の pinned stamp 経路とは異なり、全 PDF／EPUB 入口に共通する stat ではない。SmartFolder の PDF preflight にも placeholder を許可したときの同じ照会が残る。
+
+通常の主一覧 ZIP は staged preflight の worker で変換キャッシュ検証と列挙を行う。ただし列挙後の UI の `prepare_zip_grid_with_nav` には、pin DB と内部ディレクトリのキーがある場合の SQLite SELECT が残り、内部 `ZipDir` pin (`zip_rel` が空) の cascade 解決では `metadata` も行う (内部 `ZipEntry` pin はこの stat を省く)。また、SmartFolder の非 RAR 変換書庫など `try_archive_cache_lookup` を UI から通る既存経路では、cache DB があれば元ファイルの `metadata` と DB 照会を行う。取得行の stamp 一致時はキャッシュ ZIP の `exists`、不一致時は古いキャッシュファイルの削除、有効性に応じた DB の DELETE／最終アクセス UPDATE も残る。通常の staged preflight はキャッシュ検証を worker で行い、prepared／proven な ZIP の受け渡しは再照会を省くため、全 ZIP 入口で UI の cache lookup が発生するという意味ではない。
+
+これらは環境次第で UI が止まり得る既知の制限で、今回は修正しない。実機での停止時間は未測定。条件とソースの対応は [drive-tabs-793-plan.md](drive-tabs-793-plan.md) §2.3 を参照。
+
+## 静止画 scaler の先行作成と待ちの計装（§1.776 案 B-B）
+
+初回通常 present 後に、設定済みの NIS / Anime4K を低優先度 worker で作る。
+`gpu/scaler_prebuild` は `phase=begin/end`、`scaler_kind=nis/anime4k`、`trigger=startup`、
+`ms`、終了時の `result=ready/failed/already` を記録する。JSONL の `kind` は event 名の予約欄なので、
+種類には `scaler_kind` を使う。
+初回 context 取得時の既存 `lanczos_regenerate` / `final_prepare_native_submitted` は
+`pipeline_source=prebuilt/waited/inline` と `pipeline_wait_ms` を持つ。
+Anime4K の取得は `resampler_create_ms`、NIS は `pipeline_create_ms` に含み、待ち時間を合計へ二重加算しない。
+共有済みの取得では過去の作成内訳を今回の作成として転載しない。
+
+作成中に全画面が来た場合は残りを同期的に待つ（利用者が指定した動作）。
+通常の queue 操作との競合は ignored GPU 計測 `measure_776b_anime4k_ui_queue_overlap` で調べる。
+背景作成と実 API 呼出しの時刻区間を照合し、終了をまたぐ呼出しも最大値から除外しない。
+計測結果と限界は [B-B 実装記録](impl-776b-prebuild-result.md)。
+
+## 全画面の帰路から走査開始までの待ちの計装（§1.801）
+
+`nav/close_nav_stage` はmainのclose帰路消費・即時applyに限り、型付きの小区間と早期returnの理由を記録する。
+`sync/lock_wait` は取得まで5 ms以上のときだけ資源名・operationを記録する。
+`lf_scan.ms` はloader入口からの時間ではなく、`load_folder_end.ms` の開始点も実走査直前である。
+AIの `upscale_end` も画素正規化・結果送信の前なので、UI再開時刻だけで推論lock待ちと断定しない。
+候補の到達表、計装条件、headless検証と限界は [調査記録](section801-close-navigation-investigation.md)。原因修正は未実装。
+
+## ★固定の次のフォルダの事前走査（§1.913、実装・検証待ち）
+
+main の物理フォルダ entry は、既存 pane pending の `SnapshotEntryOpen` が source proof と
+`SnapshotEntryMove` を所有して worker へ渡す。完了は通常 nav の末尾・embedded の early return・native の背景で回収する。
+全画面は採用まで前の表示単位を保持し、要求 ID 付き `SnapshotEntry` sequence で対象変更を止める。
+採用時だけ Ordinary の FolderItems に戻し、同じ読込本体へ `Some(scan)` を渡す。一覧の待ちは既存の場所移動の入力制限と 500 ms の表示を使う。
+採用では modal・main navigation・snapshot の世代と entry・sequence の鍵・走査 policy を照合し、policy 不一致だけ同じ要求で再走査する。
+移動元の PDF の CommittedVerification は、この要求または C5 が移動元を保持する間だけ保留する。
+true close は worker を退役して ViewerExited、失敗・取消・置換は鍵の一致する sequence だけ Superseded で終える。
+失敗・異常切断はログと既存の通知で終え、再試行や UI 同期走査への fallback は行わない。
+受付で ROOT Focus を出さず、main focus guard の keep 条件は変えない。main 以外・ZIP/PDF・現在 items の直接 open は従来どおり。
+計測は `nav/folder_open_scan` の `purpose=snapshot-entry` と `origin/after/slideshow/rescan`、採用は `nav/lf_scan` の `pre_scanned=true`。
+詳細と静的確認・未実施の検証は [設計書 §7](snapshot-move-worker-scan-913-plan.md#7-記録) を参照。
+
+## 直接移動のフォルダ事前走査（§1.805）
+
+main 一覧のお気に入り・アドレス欄 Enter (検索外)・最近開いたフォルダのメニューを対象とし、
+拒否判定と owner 受理を済ませてから、既存の folder open worker にフィールドなしの
+`DirectNavigation` を渡す。元 navigation を保持し、完了は通常 nav 裁定から ExplicitList・
+Navigation owner の pre-scan 付き読込へ戻す。走査済みパスの再分類を省く変更は撤回し、
+ツリー・GridFolderCandidate の従来の完了経路を維持する。
+走査待ちは旧一覧を表示し、項目入力を履歴移動待ちと同じ gate で止める。移動入力は後勝ちとし、
+通常 nav 裁定では、拒否された後続でも走査待ちを取り消す (r10、ツリーと同じ規則)。
+裁定を通らない受理された後続も、claim 成功時の owner_context が main のとき、および共通退役
+(retained が Pane の場合も含む) で DirectNavigation を退役する。
+DFS 新規受付と saved-group の既知の拒否判定後の受付では DirectNavigation だけを取り消し、
+ツリーの待ちの扱いは変えない。直接移動の受付では DFS・累積・所有 sequence を退役する。
+Esc・スタック切替キーを止めるのは直接移動の走査待ち専用の停止理由だけとし、他の停止理由は変えない。
+待機表示だけに 500 ms の猶予を置く。対象入口は全画面予約を作らないので、予約の移送・消去は加えない。
+worker の `nav/folder_open_scan` と採用側の `nav/lf_scan` (`pre_scanned=true`) を分けて計測する。
+利用者ログの最大約590 msが調査の起点であり、この変更後の実機計測は未実施。
+一覧フォルダ・親への移動・コレクション物理元・フォルダを開くダイアログ・コンテキストメニューの
+同期走査は維持する。即時全画面close経路・`load_folder` 系・detached も対象外。
+詳細は [設計書](direct-navigation-worker-scan-plan.md) を参照。
+§1.853 で検索外の場所移動・特殊な場所のアドレス入力の Physical にも同じ経路を拡張した (上記)。
+
+## 本を閉じるときの catalog 全行読み込みの撤去（§1.800 S1）
+
+通常一覧の `resume_loading_items_after_sidecar` は空の控えを作り、画像 BLOB の
+`load_all` を UI で行わない。DB 未ヒットの読みはサムネイル worker が鍵1件で行う。
+`sli_catalog_prepare` は控えの用意だけを計測し、`entries` も控えの件数を表す。
+合成一覧の準備済みの写しと、未準備の合成一覧（★一覧など）の従来の UI `load_all` は維持する。
+この既存I/Oをworkerへ移すことは本件の範囲外。少数行のドライブ一覧も変更しない。
+
+既存 seed を worker へ移す案は、ピン更新・pool 再作成・正本の更新との順序を複雑にするため採らない。
+seed は従来の位置・順序を維持し、照合用に仮想先頭ページ1件と動画ピン対象ごとの DB 読みを加える。
+仮想seedが無効なら存在確認を省く。動画seed照合はstamp・WebP・coverだけを読み、存在確認・
+`load_one` とともにSQLの `prepare_cached` を使って繰返しprepareの費用を省く。
+`sli_virtual_seed` / `sli_video_pin_seed` は時間と追加読み件数 `reads` を記録する。
+この既存同期ループ自体の worker 化は別課題。catalog が空でピンが多い場合も含めて
+全行読み込み＋seed の合計を比較する。UI の writeback は撤去し、worker の
+`virtual_writeback` に `ms` と `copied` を出す。
+
 ## 本棚順の即時表示と保存（§1.683）
 
 上下操作はメモリのrowsだけを交換する。順序ファイルのbounded read、JSON検証、フォルダ/ページ数列挙、内容digestと集合の再照合、temp保存・flush/sync・atomic replaceは製本workerで行う。UIは単一receiverを非blockingでpollし、最新の完全表示を次の一件へ集約する。idleの周期I/O・周期repaintは増やさない。管理行は可視行だけ描画し、本identityでwidgetを維持する。[所有・失敗契約](book-order-plan.md)。
@@ -23,6 +253,43 @@ overlayの段階名と経過時間は常時timelineのmemory snapshotを使う�
 その同期停止を解消したとは扱わない。GPU driver内の停止も診断だけで、backend fallbackは別設計。
 
 ---
+
+## 3D 写真の書き出し（2026-11-07、段 C）
+
+設定画面と進行画面は単一モーダル操作。UI は resident texture の Arc・表示幾何・設定を
+凍結し、既存 core と同じ OS 保存ダイアログで出力先を選ぶ。保存ダイアログ以外の待機は
+UI へ持ち込まない。オフスクリーン GPU 描画・同期読み戻し・GIF/APNG/H.264 encode・
+mux・ファイル公開は `depth-export` worker に置き、画面用 uniform は共有しない。
+進行と終端は worker が repaint を通知し、UI の常時 poll / timer / 待機は不要。
+モーダル中は3D自動運動の連続 repaint も停止する。取消は atomic flag、UI では join しない。
+実機での画質・所要時間・保存ダイアログの操作感は自動テストとは別に確認する。
+
+## ブラウザ連携の準備・登録・保存先操作（§1.818）
+
+`App::browser_integration` が process-global の単一 owner を持つ。UI は設定の snapshot と操作を渡し、環境は worker で取得する。
+`try_recv` で非 blocking poll して状態を描く。既知フォルダの照会、資格・exe の確認、
+保存先の祖先／junction の解決、copy/hash、manifest・registry、世代の整理、フォルダ picker／
+フォルダを開く処理は worker で行う。場所▼も解決済み保存先だけを使い、描画中に存在確認しない。
+
+同時に受け付ける操作は一件。処理中の追加操作は断り、完了は設定画面の寿命から独立した
+root の process-global poll で early return 前に回収する。worker は完了時に ROOT の repaint を要求し、
+UI の待機・busy loop・常時 repaint は追加しない。登録結果を live Settings へ採用後、
+worker の2キー transaction で保存し、UI から同期の全体設定保存を新たに呼ばない。
+
+通常の終了は root の既存継続で非同期に待ち、結果を採用・保存してから再開する。
+OFF の読み取り準備は通常終了・最終 fence の待機対象にせず、ON の起動時更新だけを待つ。
+フォルダ picker も同じ worker が持つため、終了受付で一律に同期受信する方式は採らない。
+通常の受付を迂回した最終 on_exit だけは、既発行 worker の receiver を回収して live Settings を
+確定する。既存の終了保存より前の所有境界の fence であり、描画中に registry／FS の同期作業を
+移す例外ではない。通常のポーリングや描画に待機・時間窓・再試行は追加しない。
+この最終 fence は ChooseFolder の picker も同期受信し得る。受付迂回との組み合わせは
+まれな終了の割り切りとして扱い、追加の仕組みは設けない。
+
+native messaging の受信・画像保存・MOTW・launcher の終了待ちは別プロセスの中継 exe、
+専用 pipe の接続・通信は listener / peer worker が担う。App は保存済みファイルを既存の
+非同期 open と復元 owner で開き、ブラウザの取得や通信完了を UI スレッドで待たない。
+所有・停止の詳細は [非同期アーキテクチャ](async-architecture.md)、実装と未確認事項は
+[実装計画](browser-to-miv-impl-plan.md) を参照する。
 
 ## 1. 原則: UI スレッドで避けるべき処理
 
@@ -433,6 +700,20 @@ constructor単体・headless測定であり実アプリの最大frameを示さ�
 
 ## 3. GPU テクスチャアップロード
 
+3D 写真（段 B、2026-11-07、実装・独立レビュー中）は元画像全量を CPU へ戻さない。
+表示 source を GPU で blit / mip生成し、504×504と長辺最大1536のガイドだけを
+bounded readbackする。UI は `map_async` と `PollType::Poll` / 非blocking receiverだけを使い、
+待機・decode・推論・ファイルI/Oを加えない。readback完了後の bounded画素コピーと、
+worker結果の小さい `R16Float` uploadだけをUIで行い、深度mapの採用・uploadは1 frame最大1件とする。
+ReadingBackは可視viewportだけ継続repaint、推論完了はworkerが要求元viewportを起こす。
+自動運動は可視中に再描画し、マウス追従は収束後に止める。通常sourceの再準備は既存の
+final/edit/upload ownerへ戻し、3D専用のdecode/upload列を増やさない。
+深度待ち（素材NotYetを含む）は2Dを保ったまま非モーダルの状態箱で知らせる。150msの提示gateは
+仕事の生存判定に使わず、gate到達用の遅延wakeと、箱が見える間だけの33msバー再描画を持つ。
+Ready / Failed / OFF、およびhidden / minimizedでは箱由来の再描画を予約しない。
+Dの取消・ページ送りは既存の要求ownerに任せ、同期の初期化待ち・推論待ちを追加しない。
+検証の完了状況は [3D設計 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位) を参照。
+
 `ctx.load_texture(name, ColorImage, options)` は UI スレッドで同期実行され、内部で
 wgpu の queue.write_texture が走る。20MP RGBA (78MB) で 26-58ms かかる。
 
@@ -478,6 +759,136 @@ sourceのFinalizedが先に届いても画像の採用/破棄まで再enqueueを
 ---
 
 ## 4. 新機能追加時のチェックリスト
+
+tags.db の初回書込み前バックアップ（§1.935）は、読み取り専用の別接続の snapshot 固定だけを
+呼出元で行い、全ページのコピーと世代回しを低優先度の短命 worker へ渡す。
+import の毎 frame の判定は registry の `try_lock` で競合・in-flight を busy として返し、
+sleep や完了待ちは行わない。バックアップ時間は既存の接続解放の5秒期限に含めない。
+`db_backup/start`・`end` に開始・終了、所要 ms・コピーの bytes・結果を記録する。
+UI からの既存書込み経路では snapshot 固定の短い同期 I/O は残る。コピー全体は UI に載せない。
+詳細は [設計](db-backup-async-design.md)。コンパイル・自動テスト・実行時の計測は共有 runner での確認待ち。
+
+マスクの自動検出（§1.914 段 2、実装・検証状況は §23）は同梱 YuNet と追加の Ultralytics detect / segment を使い、モデルの準備・前処理・推論・後処理を検出 worker に置く。
+検出器一覧の `read_dir`（各 entry は `file_type()` を使う）・json・ONNX メタデータと形の読み取りは別の一覧 worker に置く。
+CPU・最適化なしの一時 Session は worker 内で作って閉じ、動的分類数の確認推論もそこでだけ行う。
+一覧の結果は App 共通の owner に保持し、UI は「読み込み中」の表示と受信だけを行う。フォルダの作成と Explorer 起動も worker。
+UI が捕捉するソース画素は Arc の clone だけとし、受信は `try_recv`、取消はフラグで行って完了を待たない。
+結果の図形追加と輪郭パッチの範囲書き込み、Undo の複製と表示用マスクの更新は既存の手描き 1 操作と同じ経路で、検出 1 回につき 1 回だけ行う。
+パッチのための画像全体走査を足さず、補正レイヤーの `alpha_mut()` はパッチのループ外で 1 回だけ呼ぶ。
+再合成・補完・保存も各ツールの既存 worker を使い、消しゴムの検出完了では補完を始めない。
+推論層の計装に加え、`mask_detect/start`・`mask_detect/apply` と共有の `mask/texture_rebuild` を記録する。
+開始・セッション準備・推論・後処理・追加は共通の `trace_label`（呼出元のツール名）で追う。
+`ai/external_session_prepare` は worker 内のファイル照合・独立 lock 待ち・cache 取得 / load を計り、推論 callback は含めない。
+`cache=hit/loaded` で取得と新規 load を区別し、準備失敗も記録する。検出層は label の値を解釈しない。
+補正レイヤーの既存 `mask_preview_rebuild` も継続する。大画像での反映費用と実機の応答性は未測定。
+Ultralytics は `ai/detect_ultralytics_preprocess`・`_inference`・`_postprocess` に形式・入力サイズ・件数・ms と共通 label を記録する。
+詳細と未実施の検証は [自動検出計画 §6.1・§7.4・§10・§23](auto-conceal-detection-plan.md) を参照。
+
+画像の結合 (§1.904 stage B) はbatchと同じsnapshotの1件関数・6ms予算を使い、準備失敗を対象ごとに保持する。
+既知のsnapshot同期読込 (§1.177) を広げず、decode・合成・縮小・フォント計測・描画・encode・保存は専用workerへ置く。
+プレビューは長辺1600px以内、generation一致の結果を1回だけtextureへ送る。設定・並びの変更はRenderを間引き、素材は読み直さない。
+明示操作のプリセット保存は既存のsave_checkedと同じ扱い。layout / preview_load / preview_render / item / encodeのperfイベントを置く。
+今回の実行測定・コンパイル・自動検証は共有runnerへ引き継ぐ。
+
+
+§1.362 段 A の一括エクスポートは、出力先の作成・正規化・衝突判定、元の日時、
+デコード・編集合成・リサイズ・メタデータ検査・エンコード・書き込みを既存の専用workerに置く。
+UI準備に足した情報はsource_dir/source_extのパス・文字列演算だけ。
+既存の6ms予算で読む編集snapshot、保存先初期候補のis_dir確認、開始操作のsettings.saveは既存経路を維持する。
+新しい待機・UIのファイル読込・デコード・GPU操作は追加しない。
+取消tokenはデコードと合成へ引き継ぎ、書込前に確認する。`export_batch/prepare` と
+`export_batch/item` に準備、各処理区間、寸法・形式・結果を記録する。
+終了結果のpollは非blockingで、警告付き終了を保持しても一覧更新は終端採用時の1回だけ。
+自動検証・実機操作・性能測定は未実施で、設計担当の共有runnerへ引き継ぐ。
+
+段 B の透かしも同じ一括 worker が所有する。フォント・ロゴは開始時に 1 回読み、
+ロゴのデコード、アルファを考慮した縮小、文字描画と straight RGBA 合成は UI から呼ばない。
+同寸法のロゴは直前の縮小結果を再利用し、`export_batch/item` の `watermark_ms` に合成区間を記録する。
+素材読み込みは `export_batch/prepare` の時間に含む。UI の拡張子確認は文字列演算だけで、
+存在確認の metadata は短命 `export-logo-check` スレッドに置く。ダイアログの `logo_check` は
+確認ごとの専用 receiver を 1 つだけ持ち、選び直しや閉じる操作で旧 receiver を捨てる。
+UI は try_recv だけで採用し、確認中も開始可能。画像の実読込は worker が開始時に行う。
+段 B のコンパイル・自動テスト・実機確認は未実行。共有 runner での検証に引き継ぐ。
+
+段 C のプリセット呼び出しは `BatchExportOptions` の clone だけで、画像の透かしなら
+既存の `begin_logo_check` で確認ごとの receiver を置き換える。保存・削除の明示操作だけは
+設計書 §8 のとおり既存の設定保存経路 `Settings::save_checked()` を同期で呼ぶ。
+専用の書き込み worker や待機は追加せず、失敗はログと通知に残しメモリ上の変更を保持する。
+段 C のコンパイル・自動テスト・snapshot PNG の生成は共有 runner へ引き継ぐ (実装担当では未実行)。
+
+Ctrl+S / Ctrl+T（案 C）の最終列に対応する読書位置索引は検索workerで準備し、
+`search / page_identity_prepare` に `surface`・`items`・`ms` を記録する。
+Ctrl+S空クエリの空列だけは定数サイズの準備を同期実行する。完成結果の条件一致を確認し、
+限定された検索recipeの採用時に公開するため、索引準備だけを理由に検索欄を無効化しない。
+物理一覧のhydration/input gateは維持する。契約は[async-architecture.md](async-architecture.md)参照。
+タグ結果一覧で欄を空にした場合も、条件照合済みの空の列・索引を既存の再検索採用で公開する。
+検索前の一覧はその場で読み直さず、Esc / × で閉じたときに復元する。初回や子の一覧での空欄は一覧を変えない。
+設計担当が関連テストを実行予定。実機・性能測定は未確認。実装担当は依頼によりcargo検証を実行していない。
+
+§1.464 のツリー D&D は ROOT の表示済み pass の形と在メモリの受付情報だけで判定し、callback はファイルシステムに触らない。ボリューム照会・実体パス検証・転送は Shell worker に置く。
+本棚パスの `book_root_path()` は既定で同期の既知フォルダ解決へ到達するため、毎 pass の述語・行の形・「貼り付け」の有効判定には含めない。利用者決定により、転送の投入時とツリーの「貼り付け」を押した時だけ、既存の操作境界と同じ関数を一回呼んで本棚自身・配下を拒否する。起動前 pin・resolver の共有・受付の保留は作らない。Ctrl+V は既存の `current_favorite_target()` で確認済みなので共通貼り付け関数から繰り返さない。
+ツリーの右クリック「貼り付け」・一覧の Ctrl+V・一覧メニューの「貼り付け」は `start_shell_paste` に集約し、Shell の bind・query・`InvokeCommand` を常駐 `shell-paste` STA thread へ投入する。`OleInitialize` とメッセージポンプを保ち、呼び出しが戻った後も Shell の転送 proxy が使う apartment を生かす。UI は初期化・呼び出し・終了を待たない。worker が Shell に渡す時点のクリップボードを使い、読み取り・照合はしない。貼り付け中の追加要求と整理・D&D 転送の受付、mIV 自身のファイルの切り取り・コピーは通知して断る。画像・テキストのコピー、外部アプリのクリップボード変更は止めない。完了は転送完了ではなく動詞の呼び出しの完了で、root poll で修飾キーを同期し、失敗時は自分の番号の選択要求だけを取り下げる。ツリーの形式照会は従来どおりメニューを開いた時だけ行う。[設計 §2・§5.13](ui-sync-853-plan.md) と [ツリー設計 §7](folder-tree-dnd-plan.md) を参照。コンパイル・Rust テスト・実 Shell 検証は未実施。
+
+Shell 貼り付け完了時の前面の返却は独立レビューの P2-1・P2-2 を受けて外し、R3-3 は未修正。
+root owner が main でも操作の由来は示せず、`InvokeCommand` の戻りも Shell UI 終了・転送完了の証拠にはならない。
+`0a065beed`・`e0036a17a` の復帰判定は試して外した案で、現在は前面を変えない診断だけを持つ。
+main HWND は bind と invocation の owner に渡すが、サブ PC 担当の Claude の perf ログでは戻り時にも
+`focused:false` で約 0.9 秒戻らなかった。理由は未特定で、(a) 進捗窓が残る、(b) main が disabled、(c) その他を
+サブ PC の再確認で判別してから構造的な直し方を決める。[設計 §5.13](ui-sync-853-plan.md) を参照。
+perf 有効時だけ、本物の `InvokeCommand` 直前と戻り直後 (計測出力・menu 破棄より前) に読み取り、
+`shell_paste/foreground_after_invoke` へ開始時の前面、終了時の前面/root owner のクラス名と根が main か、
+visible/enabled・process/thread 比較・前面 NULL かを一行で出す。未呼び出し時の診断 event は無い。
+`shell_paste/end` の `focus_return` は削除し、R3-2 の `outcome=invoked|failed|start_failed|disconnected` は維持する。
+`invoked` は呼び出し成功のみで転送の成否・中止を含まない。今回のコンパイル・テスト・レビュー・実機確認は未実施。
+
+文字起こし表示（T1区切り3）のDB SELECTと署名取得は単一readerで行い、UI/presenterは不変のsnapshotとArc本文だけを使う。
+再生原点は既存decoderから取得し、描画で再probeしない。nativeとmusicは可変高一覧rendererを共有する。
+Fenwick索引で可視行を探し、その行だけ全文をlayoutする。高さの変更はpass末尾にまとめて採用し、
+幅/fontの変更でもmanual anchorとpauseを維持する。source/tab/panel閉鎖では一時状態を破棄する。
+job状態・appliedの変化だけでDBを再読込せず、本文Arcも保持する。nativeの同値snapshotは再送しない。
+`transcript/display_render` のms・全行数・layout行数と、明示実行用の5,000行perf testで描画を計測できる。
+
+文字起こし（T1区切り2）の受付は保持済み一覧からパスを捕捉するだけ。GPU列挙、モデル検査/取得、
+FFmpeg probe/変換、文字起こしDB参照・署名再確認・保存、
+削除件数の集計とtransactionは背景workerで行う。取得/削除/作成のroot pollはtry_recvだけを使い、
+UIではjoin・pipe待ち・ファイル存在確認をしない。音声トラックの選択は再生と共通のメモリ値を受付時に捕捉し、
+workerのprobe後に共通resolverへ渡す。変換と推論は別threadのpipe背圧で接続する。
+中止はcancelとkillを通知し、commit済み保存と終了の通知を残してownerを終える。
+作成の小窓は閉じても継続するmodeless。窓/1本の推論・抽出・保存にはperf eventを置く。
+抽出だけのdevbinでの測定は、実機UIの応答性を測った証拠とは区別する。
+
+表紙の手動範囲（§1.764）の準備は、論理コンテナ・明示ページ・設定値と既存 handle だけを UI で捕捉する。
+ピン解決・stat・書庫列挙・既定本棚パスの解決・画像 decode/縮小を一つの `cover-crop-prepare` worker で行う。
+準備全体を perf event で計測し、完了時に repaint、UI は非blocking poll と世代照合だけを行う。
+閉じた modal の結果は破棄し、UI で worker を待たない。回転はメモリのページ角度 owner だけを引く。
+保存は既存のピン書込み経路を使い、同一transaction内でsourceを先にUPSERTし、範囲・束縛を別UPDATEで書く。
+失敗はログとトーストで通知する。
+自動切り出しも同じ準備 worker 内で行う。UI では ON/OFF・既定綴じ方向と編集 preview DB の handle だけを捕捉する。
+固定ページの有効な preview 照合、近傍ページの寸法先読み、高さ256の raster 解析は worker の仕事である。
+判定用decode（JPEGは高さ1024以上の最小DCT倍率、PDFは高さ1024、その他は全体）はworker・範囲画面・評価器で共有する。
+workerは4方向の範囲と全体画素を一度作って運び、UIは在メモリの保存回転を引いて純粋な `auto_crop_view` で範囲を選ぶ。
+画像フォルダの判定は専用設定ON時だけ、代表選択で読んだ一覧から最大8枚×256KiBの寸法をworkerで取る（再走査なし）。
+撮影情報による写真の判定もworker・範囲画面の準備スレッドで同じhelperを使い、既存のデコードのEXIF解析を再利用する。本文の写真比率による見送りはしない。UI側へ新しいI/Oや判定を持ち込まない。
+本文の保存回転変更（§1.773、表紙計画§29）ではUIは変更keys・typed source・設定値・既存handleだけを捕捉する。
+本/代表の照合、catalogヘッダ読取、厳密キー削除、workerのmemory除去は短命workerに置き、全cache再帰scan・画像decode・親のための子生成を足さない。
+SQL中はmap/queue lockを持たない。新しい要求抑止やmodalを作らず、処理中は既存textureを保つ。
+Appが完了通知を非blockingで受けた後、対象のmemoryとowner別の要求・CPU待ち・textureだけを退避する。通知のslot・catalog・keyは同じ行の一組で照合し、UIで保存先を問い合わせない。ZIP・変換書庫の失効単位は外側書庫とし、pinの実効prefixで絞らない。
+通知は元contextの移動/parkで捨てず、本・代表別のUIセッション番号を進める。新しい常駐actor・retry timer・終了待合せは設けない。
+保持Loadedは採用時の番号をcloneし、snapshot / Smart / direct-sourceの状態を全て戻してから在メモリ照合する。
+Smartはsaved aspect samples代入後に照合し、最終Loadedにsamplesを整える。復元時のDB読取・decode・全context clearはしない。
+自動keyはv4/v4fへ更新するだけで、本文proofや素材codec/schemaの変更はしない。旧v3/v3fを移行せず、K2のv1互換を保つ。
+親への専用通知は追加せず、次の通常読取が既存catalog revisionで再選択する。子が保存される前、Off/Auto非保存時の別代表/無しは受入れた制約とする。
+ZIP は最大8×256KBの先頭読み、PDF/EPUB は代表と同じ password・`ReadTarget` の `PageSizes` を使う。
+直接読むRAR/CBR（§1.778）は同じthumbnail heavy I/O workerの1仕事の中で、ZIPと共通の選択helperから最大8枚を選ぶ。
+一覧のunpacked_sizeだけで1枚32MiB・合計64MiB以内の集合を決め、1回のopenで対象だけ展開し、entryごとにcancelを確認する。
+範囲画面の準備thread・評価器も同じsamplerを使い、UIのI/O・別jobによる後追い差し替え・待機状態は増やさない。
+`thumb/auto_cover_sample`でformat、selected、read、skipped_limit、bytes、list_ms、read_ms、outcomeを記録する。
+`thumb/auto_cover_crop`にはsample_msとcancelled/read-failedのreasonを含める。キャッシュhit時は標本を読まず、このsample eventも出さない。
+判定したAutomatic素材の保存閾値には標本読み取り・判定用decode・判定の実測時間を加える。閾値や常時保存の形式規則は維持する。
+低位の読み取り境界でデータ破損とOS読取失敗・cancelを分類し、中断はcatalogへ保存しない。
+ReadFailedは切らない画をSourcePixelsで送り、既存の非保存Finalizedで終える。PDFのHarvestOnCancelは完了した結果を捨てない。
+通常のサムネイル生成では cache miss の時だけ判定し、`CacheOnly` や idle の周期起床に解析を足さない。
+設定変更の反映には既存の種類表示変更と同じ一覧読み直しを使い、専用の live rebuild 状態を追加しない。
 
 AI 説明文の削除（§1.730）は UI で既存一覧の対象を捕捉するだけとし、説明文 DB の open、
 存在・status の集計、単一 transaction の DELETE を worker 上に置く。root は完了 channel を
@@ -611,6 +1022,24 @@ OS が諦めるまで UI をブロックし得る。この制約は利用者が�
 - 画像補正のように常時長いパネルは、ヘッダを固定し、本文 `ScrollArea` の親領域を明示確保する。
   さらに左余白とスクロールバー分の右余白を別に取り、ボタンやスライダーがバーに重ならない幅で配置する。
 
+隠蔽加工・消しゴムの静止画編集では、通常のキャンバス描画を理由に毎 pass の repaint を要求しない
+（§1.921）。`render_fullscreen_viewport` の両モードの通常描画分岐と `draw_erase_panel` 末尾にあった
+無条件要求が、入力なしでも次の pass を作っていた。入力イベントがブラシ位置・ドラッグ・パネル操作を、
+既存の pending の poll・結果採用（local／conceal は待機中 50 ms）と消しゴム worker の完了通知が
+素材準備・合成を、`draw_bucket_region_flash` が有限の点滅をそれぞれ起こす。新しい poll や timer は足さない。
+見開きから単ページへの移行など、overlay を描かない既存の遷移分岐は維持する。
+補正レイヤーの通常描画分岐には同型の無条件要求がない。空の各編集パネルとパネルなし、隠蔽の静止ポインタを
+ROOT＋immediate fullscreen の非対話 backend テストで比較する。新規テストの実行と実機の idle 計測は未実施。
+
+`ui/fs_viewport_breakdown` は従来どおり全画面描画が 8 ms を超えた場合に出し、描画した `viewport`、
+編集モード、当該 viewport の `prev_frame_causes`（`file:line reason`）を含む。
+原因は fullscreen closure 内で採取する。`Context` の clone は viewport stack を共有するため、
+`show_viewport_immediate` の後では ROOT の原因を読むことになる。採取・JSON 構築は perf 有効時だけ行う。
+ROOT の `tail_repaint` が空でも、子 viewport の要求がない証明にはならない。
+Area の可視履歴は egui の `Memory::areas` が viewport ごとに持つため、ROOT と全画面を交互に描くことだけでは
+初回可視判定を繰り返さない。Area の有限 fade、tooltip の待ち、ScrollArea の慣性・バー変化、
+viewport command による明示要求、egui-winit の OS 入力起床は、無条件要求と区別してログを読む。
+
 ### 4.2 意図的な例外: native ファイル D&D のモーダルブロック
 
 ドラッグ操作の OLE モーダル区間は残る。非同期を選択して Drop から早期復帰する target では、
@@ -688,6 +1117,7 @@ intent sequence で関連する操作を照合する。navigation の再試行�
 | A | 20MP JPEG prefetch 15 枚が UI スレッドで連続 GPU アップロード (1秒に 478ms 占有) | 1 フレーム 1 枚ペーシング、現在ページのみ即時 | `fs_upload_backlog` | [src/app.rs `poll_prefetch`](../src/app.rs) |
 | B | `load_folder` の `read_dir` + per-entry metadata が UI スレッドで 100-200ms | DFS スレッドで事前スキャンして結果を渡す | `ScannedDir` / `load_folder_with_scan` | [src/app.rs `spawn_folder_nav`, `scan_directory`](../src/app.rs) |
 | B' | B で移した `scan_directory` が `p.is_dir()` per-entry 呼びで 970ms | `entry.file_type()` に置換 | - | [src/app.rs](../src/app.rs), [src/folder_tree.rs `sorted_subdirs`](../src/folder_tree.rs) |
+| B'' | お気に入り等の直接移動で UI の同期走査が最大約590 ms（利用者ログ） | main のお気に入り・アドレス欄 Enter・最近開いたフォルダだけを共通 worker へ移し、通常 nav 裁定で pre-scan 採用 | `FolderOpenScanPurpose::DirectNavigation` | [設計書](direct-navigation-worker-scan-plan.md) |
 | D | Ctrl+F / Ctrl+S 検索が UI スレッドで XMP/PNG メタ + SQLite を同期実行 | 検索ごと worker thread、結果 merge | `SearchPending` / `FavSearchPending` | [src/app.rs `execute_search`, `execute_favsearch`](../src/app.rs) |
 | E | `ensure_metadata_loaded` が `open_fullscreen` のたびに AI/EXIF/XMP を UI スレッドで同期読み (20MP JPEG で 100ms+) | 1 worker で 3 パーサーを順次実行、結果をキャッシュ merge | `MetadataLoadPending` | [src/app.rs `start_metadata_load`, `run_metadata_load`](../src/app.rs) |
 

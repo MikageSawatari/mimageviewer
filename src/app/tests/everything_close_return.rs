@@ -90,6 +90,7 @@ fn open(app: &mut App, ctx: &egui::Context, row: &GridItem, auto: bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !app.everything_has_physical_child() {
         app.settle_open_path_classification_for_test();
+        app.poll_direct_navigation_scan_for_test(ctx);
         if matches!(row, GridItem::PdfFile(_)) {
             // Inject only enumeration completion, retaining production open/install ownership.
             if let Some(pending) = app.pdf_enumerate_pending.as_mut() {
@@ -790,5 +791,179 @@ fn section1708_physical_result_open_retires_search_focus_without_resubmitting() 
             "child Enter must not resubmit Everything"
         );
         assert!(app.global_search.pending.is_none());
+    }
+}
+
+// Master bec01bf11 has the same zip_nav_enter/show_current_level bodies.
+// No search origin yields no folder-history entry, so show_current_level
+// returns after enter already moved nav. The ignored contract asserts the
+// desired consistency until that separate backlog item is fixed.
+#[test]
+#[ignore = "pre-existing master bug: Everything without search origin; separate backlog item"]
+fn investigation_master_everything_no_origin_zipdir_rows_match_nav() {
+    let mut app = setup_app_for_test();
+    let ctx = egui::Context::default();
+    app.indexer_init = IndexerInit::Unavailable;
+    app.settings.auto_fullscreen_zip_pdf = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    assert!(app.current_folder.is_none());
+    let root = app.tmp.path().to_path_buf();
+    let (row, backing) = fixture(&mut app, &root, Book::Zip);
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(2, 2)
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&backing).unwrap());
+    for name in ["A/001.png", "B/001.png"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, image.get_ref()).unwrap();
+    }
+    zip.finish().unwrap();
+    adopt(
+        &mut app,
+        &ctx,
+        "master no origin control",
+        dataset(vec![row.clone()]),
+    );
+    assert!(app.top_level_grid_view.return_to().is_none());
+    open(&mut app, &ctx, &row, false);
+    assert!(app.main_folder_history_available());
+    assert!(app.folder_nav_current_entry().is_none());
+    assert!(app.zip_nav.as_ref().unwrap().at_root());
+    assert!(
+        app.items
+            .iter()
+            .all(|item| matches!(item, GridItem::ZipDir { .. }))
+    );
+    let generation = app.items_generation;
+    // The released OFF path must adopt rows for the level entered by nav.
+    app.zip_nav_enter("A/");
+    app.finish_page_identity_preparation_for_test();
+    assert_eq!(app.zip_nav.as_ref().unwrap().current(), &["A"]);
+    assert_eq!(
+        app.items,
+        vec![GridItem::ZipImage {
+            zip_path: backing,
+            entry_name: "A/001.png".into(),
+        }]
+    );
+    assert!(app.items_generation > generation);
+    assert!(app.fullscreen_idx.is_none());
+    assert!(!app.sidecar_restore_active());
+    assert!(
+        app.zip_nav
+            .as_ref()
+            .unwrap()
+            .chosen_list_return_plan()
+            .is_none()
+    );
+}
+
+#[test]
+fn section1853_close_focus_everything_sync_close_keeps_entry_frame_target_and_no_adoption_focus() {
+    fn frame(
+        ctx: &egui::Context,
+        target: egui::ViewportId,
+        run: impl FnOnce(),
+    ) -> Vec<egui::ViewportId> {
+        ctx.begin_pass(egui::RawInput {
+            viewport_id: target,
+            viewports: [
+                (egui::ViewportId::ROOT, egui::ViewportInfo::default()),
+                (
+                    target,
+                    egui::ViewportInfo {
+                        parent: (target != egui::ViewportId::ROOT)
+                            .then_some(egui::ViewportId::ROOT),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        run();
+        let output = ctx.end_pass();
+        let targets = output
+            .viewport_output
+            .iter()
+            .flat_map(|(target, viewport)| {
+                viewport.commands.iter().filter_map(move |command| {
+                    matches!(command, egui::ViewportCommand::Focus).then_some(*target)
+                })
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        targets
+    }
+    for child in [false, true] {
+        for immediate in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            // Image-folder close return requires both direct-open settings.
+            app.settings.auto_fullscreen_zip_pdf = true;
+            app.settings.auto_fullscreen_image_folders = true;
+            app.settings.detached_viewer_open_images_in_window = false;
+            let root = app.tmp.path().to_path_buf();
+            app.current_folder = Some(root.clone());
+            let (row, _) = fixture(&mut app, &root, Book::Folder);
+            adopt(&mut app, &ctx, "close focus", dataset(vec![row.clone()]));
+            open(&mut app, &ctx, &row, true);
+            assert!(app.everything_book_close_return_available());
+            assert!(app.auto_open_for_current_container());
+            let target = if child {
+                app.fullscreen_viewport_id()
+            } else {
+                egui::ViewportId::ROOT
+            };
+            assert_eq!(
+                frame(&ctx, target, || {
+                    let outcome = app.handle_fullscreen_close_request();
+                    assert_eq!(outcome, FullscreenCloseRequestOutcome::ReturnAccepted);
+                    app.route_fullscreen_close_entry_focus(
+                        &ctx,
+                        outcome,
+                        true,
+                        "everything-close-focus-test",
+                    );
+                    let nav = app
+                        .take_pending_return_to_parent_nav_with_focus(&ctx)
+                        .expect("accepted Everything close must dispatch its return");
+                    assert!(matches!(
+                        nav,
+                        crate::ui_main::AddressBarNav::EverythingResults
+                    ));
+                    if immediate {
+                        assert!(app.apply_fullscreen_close_nav_immediate_with_focus(&ctx, nav));
+                    } else {
+                        app.post_render_main_navigation(
+                            &ctx,
+                            update_phases::MainFrameNavigation {
+                                fullscreen_close_nav: Some(nav),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }),
+                vec![target]
+            );
+            // return_from_everything_child closes at finish_everything_edit_boundary;
+            // its retained result worker only restores the list afterwards.
+            assert!(!app.viewer_session_blocks_main_window());
+            assert_eq!(app.fullscreen_idx, None);
+            assert!(!app.fs_close_return_navigation_wait_active());
+            assert_everything_return_only_for_test(&app);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.everything_has_physical_child() {
+                assert!(frame(&ctx, target, || app.poll_search_page_edit_prepare(&ctx)).is_empty());
+                assert!(Instant::now() < deadline, "Everything return did not adopt");
+                std::thread::yield_now();
+            }
+            assert_eq!(app.fullscreen_idx, None);
+            assert_eq!(app.items[app.selected.unwrap()], row);
+            assert!(frame(&ctx, target, || {}).is_empty());
+        }
     }
 }

@@ -30,6 +30,7 @@ enum BookTargetRoute {
     FullscreenOpen {
         metadata_boundary: FsMetadataBoundary,
         resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
     },
     FullscreenNavigation,
     ContinuousSeek,
@@ -40,6 +41,16 @@ enum BookTargetRoute {
     },
 }
 
+impl BookTargetRoute {
+    fn zip_dfs_continuation(&self) -> Option<BookDfsContinuation> {
+        match self {
+            Self::ZipDfs(continuation) => Some(*continuation),
+            Self::DeferredBook(deferred) => deferred.zip_dfs_continuation(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OpenIntent {
     context_id: u64,
@@ -48,6 +59,8 @@ struct OpenIntent {
     history_trigger: HistoryTrigger,
     materialization: FsOpenMaterialization,
     contract: FsPageLoadContract,
+    /// Belongs to this navigation episode and follows its existing retirement.
+    landing: Option<crate::ui_fullscreen::FsPageLanding>,
     purpose: BookTargetPurpose,
     route: BookTargetRoute,
     // Only a manual endpoint wrap owns an origin. Logical identities survive
@@ -428,6 +441,37 @@ impl ViewerPresentationPermission {
 }
 
 impl App {
+    /// A pending exact open keeps selection during list hydration, but only while
+    /// its existing composition owner still identifies this context and page.
+    pub(super) fn composition_explicit_open_selection(&self) -> Option<usize> {
+        let (intent, candidates) = match &self.book_composition_permission.open {
+            OpenPermission::Checking { intent, candidates }
+            | OpenPermission::Ready { intent, candidates }
+            | OpenPermission::Resuming { intent, candidates } => (intent, candidates),
+            _ => return None,
+        };
+        let BookTargetRoute::FullscreenOpen {
+            viewer_adoption, ..
+        } = &intent.route
+        else {
+            return None;
+        };
+        if !viewer_adoption.owns_file_selection()
+            || intent.context_id != self.spread_shift_context_id().serial()
+            || intent.items_generation != self.items_generation
+        {
+            return None;
+        }
+        let current = self.source_composition_candidate(intent.idx)?;
+        candidates
+            .iter()
+            .any(|candidate| {
+                candidate.occurrence().item_index == intent.idx
+                    && candidate.correlation.identity == current.identity
+            })
+            .then_some(intent.idx)
+    }
+
     pub(crate) fn defer_book_projection_open(&mut self, deferred: DeferredFsReopen) {
         let scope = self
             .book_composition
@@ -887,14 +931,20 @@ impl App {
             self.book_composition_permission.open = OpenPermission::Idle;
         }
     }
-    pub(crate) fn has_book_dfs_continuation(&self) -> bool {
-        matches!(
-            self.book_composition_permission.open,
-            OpenPermission::ContinueDfs(_)
-        )
+    pub(crate) fn has_book_projection_open_continuation(&self) -> bool {
+        match &self.book_composition_permission.open {
+            OpenPermission::ContinueDfs(_) => true,
+            OpenPermission::AwaitingProjection { deferred, .. } => {
+                matches!(
+                    deferred.target,
+                    super::DeferredFsTarget::CurrentArchiveBook(_)
+                ) && self.book_deferred_open_wait_active()
+            }
+            _ => false,
+        }
     }
     pub(crate) fn has_book_dfs_open_continuation(&self) -> bool {
-        matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::ZipDfs(_)))
+        matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if intent.route.zip_dfs_continuation().is_some())
     }
     pub(crate) fn has_book_slideshow_continuation(&self) -> bool {
         matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::Slideshow { .. }))
@@ -1118,18 +1168,23 @@ impl App {
             _ => return,
         };
         if intent.purpose == BookTargetPurpose::FirstInBook {
+            let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
+                if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
             if let Some(item_index) = projection
                 .resolved
                 .visible_pages
-                .first()
+                .iter()
                 .map(|page| page.item_index)
+                .find(|idx| !archive_book || self.visible_indices.contains(idx))
             {
                 intent.idx = item_index;
                 intent.items_generation = new_generation;
                 let demand = self.book_target_presentation_demand(item_index);
                 self.begin_qualified_book_unit(intent, demand);
-            } else if let BookTargetRoute::ZipDfs(continuation) = &intent.route {
-                self.book_composition_permission.open = OpenPermission::ContinueDfs(*continuation);
+            } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
+                self.book_composition_permission.open = OpenPermission::ContinueDfs(continuation);
+            } else if archive_book {
+                self.handle_deferred_fs_open_outcome(super::DeferredFsOpenOutcome::ArchiveBookList);
             }
             return;
         }
@@ -1151,6 +1206,11 @@ impl App {
                 self.begin_qualified_book_unit(intent, demand);
             }
             PageStatus::HiddenByComposition if intent.purpose == BookTargetPurpose::Explicit => {
+                if let BookTargetRoute::DeferredBook(deferred) = &intent.route {
+                    if self.refuse_deferred_saved_book_page((**deferred).clone()) {
+                        return;
+                    }
+                }
                 self.handle_deferred_fs_open_outcome(
                     super::DeferredFsOpenOutcome::RequiredTargetHidden,
                 )
@@ -1304,7 +1364,81 @@ impl App {
         metadata_boundary: FsMetadataBoundary,
         resume_notice: Option<BookResumeNotice>,
     ) -> bool {
-        self.defer_book_composition_target_route(
+        self.defer_book_composition_fullscreen_open_with_adoption(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            metadata_boundary,
+            resume_notice,
+            super::ViewerOpenAdoption::ContextContinuation,
+        )
+    }
+
+    pub(super) fn defer_book_composition_fullscreen_open_with_adoption(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+    ) -> bool {
+        self.defer_book_composition_fullscreen_open_with_adoption_and_landing(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            metadata_boundary,
+            resume_notice,
+            viewer_adoption,
+            None,
+        )
+    }
+
+    pub(super) fn defer_book_composition_fullscreen_open_with_adoption_and_landing(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.defer_book_composition_fullscreen_open_with_admission(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            metadata_boundary,
+            resume_notice,
+            viewer_adoption,
+            landing,
+        )
+        .handled
+    }
+
+    pub(super) fn defer_book_composition_fullscreen_open_with_admission(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> super::ActionRouteResult {
+        self.defer_book_composition_target_route_with_admission(
             idx,
             history_trigger,
             materialization,
@@ -1313,8 +1447,10 @@ impl App {
             BookTargetRoute::FullscreenOpen {
                 metadata_boundary,
                 resume_notice,
+                viewer_adoption,
             },
             Vec::new(),
+            landing,
         )
     }
     pub(crate) fn defer_book_composition_navigation_open(
@@ -1325,7 +1461,26 @@ impl App {
         contract: FsPageLoadContract,
         purpose: BookTargetPurpose,
     ) -> bool {
-        self.defer_book_composition_target_route(
+        self.defer_book_composition_navigation_open_with_landing(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            None,
+        )
+    }
+
+    pub(crate) fn defer_book_composition_navigation_open_with_landing(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.defer_book_composition_target_route_with_landing(
             idx,
             history_trigger,
             materialization,
@@ -1333,6 +1488,7 @@ impl App {
             purpose,
             BookTargetRoute::FullscreenNavigation,
             Vec::new(),
+            landing,
         )
     }
     pub(crate) fn capture_book_navigation_origin(
@@ -1370,6 +1526,23 @@ impl App {
         purpose: BookTargetPurpose,
         navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
     ) -> bool {
+        self.defer_book_composition_wrapped_navigation_with_landing(
+            idx,
+            contract,
+            purpose,
+            navigation_origin,
+            None,
+        )
+    }
+
+    pub(crate) fn defer_book_composition_wrapped_navigation_with_landing(
+        &mut self,
+        idx: usize,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
         let route = if self
             .fullscreen_idx
             .is_some_and(|current| self.continuous_reading_active_for_idx(current))
@@ -1378,7 +1551,7 @@ impl App {
         } else {
             BookTargetRoute::FullscreenNavigation
         };
-        self.defer_book_composition_target_route(
+        self.defer_book_composition_target_route_with_landing(
             idx,
             HistoryTrigger::UserChosen,
             FsOpenMaterialization::Eager,
@@ -1386,6 +1559,7 @@ impl App {
             purpose,
             route,
             navigation_origin,
+            landing,
         )
     }
 
@@ -1674,9 +1848,9 @@ impl App {
         &mut self,
         intent: OpenIntent,
         demand: Vec<PresentationOccurrence>,
-    ) {
+    ) -> super::ActionAdmission {
         let Some(service) = self.book_composition_service.clone() else {
-            return;
+            return super::ActionAdmission::Rejected;
         };
         let demand = intent.presentation_demand(demand);
         let mut candidates = Vec::with_capacity(demand.len());
@@ -1684,7 +1858,7 @@ impl App {
             let Some(candidate) = self.presentation_candidate(occurrence.item_index) else {
                 self.show_feedback_warning("開こうとしたページが見つかりません".into());
                 self.book_composition_permission.open = OpenPermission::Idle;
-                return;
+                return super::ActionAdmission::Rejected;
             };
             let correlation = self
                 .book_composition_permission
@@ -1702,6 +1876,7 @@ impl App {
             });
         }
         self.book_composition_permission.open = OpenPermission::Checking { intent, candidates };
+        super::ActionAdmission::Accepted
     }
 
     fn defer_book_composition_target_route(
@@ -1714,6 +1889,53 @@ impl App {
         route: BookTargetRoute,
         navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
     ) -> bool {
+        self.defer_book_composition_target_route_with_landing(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            route,
+            navigation_origin,
+            None,
+        )
+    }
+
+    fn defer_book_composition_target_route_with_landing(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        route: BookTargetRoute,
+        navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.defer_book_composition_target_route_with_admission(
+            idx,
+            history_trigger,
+            materialization,
+            contract,
+            purpose,
+            route,
+            navigation_origin,
+            landing,
+        )
+        .handled
+    }
+
+    fn defer_book_composition_target_route_with_admission(
+        &mut self,
+        idx: usize,
+        history_trigger: HistoryTrigger,
+        materialization: FsOpenMaterialization,
+        contract: FsPageLoadContract,
+        purpose: BookTargetPurpose,
+        route: BookTargetRoute,
+        navigation_origin: Vec<crate::book_resume_db::ReadingPosition>,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> super::ActionRouteResult {
         let context_id = self.spread_shift_context_id().serial();
         self.book_composition_permission
             .bind(context_id, self.items_generation);
@@ -1723,10 +1945,10 @@ impl App {
             && self.composed_book_layout().is_none()
         {
             self.book_composition_permission.open = OpenPermission::Idle;
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if self.book_composition_service.is_none() || self.presentation_candidate(idx).is_none() {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         let mut intent = OpenIntent {
             context_id,
@@ -1735,6 +1957,7 @@ impl App {
             history_trigger,
             materialization,
             contract,
+            landing,
             purpose,
             route: route.clone(),
             navigation_origin,
@@ -1776,15 +1999,16 @@ impl App {
                 && accepted.items_generation == intent.items_generation
                 && accepted.idx == intent.idx
                 && accepted.history_trigger == intent.history_trigger
+                && accepted.landing == intent.landing
             {
                 intent = accepted.clone();
             }
         }
         let demand = intent.presentation_demand(self.book_target_presentation_demand(idx));
-        if matches!(&self.book_composition_permission.open, OpenPermission::Ready { intent: accepted, candidates } | OpenPermission::Resuming { intent: accepted, candidates } if accepted.context_id == intent.context_id && accepted.items_generation == intent.items_generation && accepted.idx == intent.idx && accepted.history_trigger == intent.history_trigger && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
+        if matches!(&self.book_composition_permission.open, OpenPermission::Ready { intent: accepted, candidates } | OpenPermission::Resuming { intent: accepted, candidates } if accepted.context_id == intent.context_id && accepted.items_generation == intent.items_generation && accepted.idx == intent.idx && accepted.history_trigger == intent.history_trigger && accepted.landing == intent.landing && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
         {
             if self.book_composition.is_pending() {
-                return true;
+                return super::ActionRouteResult::new(true, super::ActionAdmission::Accepted);
             }
             let Some(snapshot) = self
                 .book_composition_service
@@ -1792,13 +2016,13 @@ impl App {
                 .unwrap()
                 .current_candidate_snapshot()
             else {
-                self.begin_qualified_book_unit(intent, demand);
-                return true;
+                let admission = self.begin_qualified_book_unit(intent, demand);
+                return super::ActionRouteResult::new(true, admission);
             };
             let current = matches!(&self.book_composition_permission.open, OpenPermission::Ready { candidates, .. } | OpenPermission::Resuming { candidates, .. } if candidates.iter().all(|candidate| candidate.is_current(&snapshot)));
             if !current {
-                self.begin_qualified_book_unit(intent, demand);
-                return true;
+                let admission = self.begin_qualified_book_unit(intent, demand);
+                return super::ActionRouteResult::new(true, admission);
             }
             if !matches!(
                 route,
@@ -1809,11 +2033,11 @@ impl App {
             ) {
                 self.book_composition_permission.open = OpenPermission::Idle;
             }
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         if matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent: pending, candidates } if *pending == intent && candidates.iter().map(|candidate| candidate.occurrence()).eq(demand.iter().copied()))
         {
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Accepted);
         }
         if let Some(candidates) = self.qualify_book_unit_from_current_projection(&intent, &demand) {
             self.publish_qualified_book_candidates(&candidates);
@@ -1824,10 +2048,10 @@ impl App {
                 }
                 _ => OpenPermission::Resuming { intent, candidates },
             };
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
-        self.begin_qualified_book_unit(intent, demand);
-        true
+        let admission = self.begin_qualified_book_unit(intent, demand);
+        super::ActionRouteResult::new(true, admission)
     }
 
     pub(crate) fn poll_book_presentation_permission(&mut self, ctx: &egui::Context) {
@@ -1982,10 +2206,19 @@ impl App {
                 && candidate.is_allowed()
         });
         if !target_allowed {
+            let archive_book = matches!(&intent.route, BookTargetRoute::DeferredBook(deferred)
+                if matches!(deferred.target, super::DeferredFsTarget::CurrentArchiveBook(_)));
             match intent.purpose {
-                BookTargetPurpose::Explicit => self.handle_deferred_fs_open_outcome(
-                    super::DeferredFsOpenOutcome::RequiredTargetHidden,
-                ),
+                BookTargetPurpose::Explicit => {
+                    if let BookTargetRoute::DeferredBook(deferred) = &intent.route {
+                        if self.refuse_deferred_saved_book_page((**deferred).clone()) {
+                            return;
+                        }
+                    }
+                    self.handle_deferred_fs_open_outcome(
+                        super::DeferredFsOpenOutcome::RequiredTargetHidden,
+                    );
+                }
                 BookTargetPurpose::Next
                 | BookTargetPurpose::Previous
                 | BookTargetPurpose::FirstInBook => {
@@ -1996,6 +2229,10 @@ impl App {
                         .find(|candidate| {
                             candidate.occurrence().role == PresentationRole::Navigation
                                 && candidate.is_allowed()
+                                && (!archive_book
+                                    || self
+                                        .visible_indices
+                                        .contains(&candidate.occurrence().item_index))
                         })
                         .map(|candidate| candidate.occurrence().item_index)
                     {
@@ -2050,9 +2287,13 @@ impl App {
                                 let demand = self.book_target_presentation_demand(target);
                                 self.begin_qualified_book_unit(intent, demand);
                             }
-                        } else if let BookTargetRoute::ZipDfs(continuation) = &intent.route {
+                        } else if let Some(continuation) = intent.route.zip_dfs_continuation() {
                             self.book_composition_permission.open =
-                                OpenPermission::ContinueDfs(*continuation);
+                                OpenPermission::ContinueDfs(continuation);
+                        } else if archive_book {
+                            self.handle_deferred_fs_open_outcome(
+                                super::DeferredFsOpenOutcome::ArchiveBookList,
+                            );
                         } else {
                             self.close_fullscreen();
                         }
@@ -2116,7 +2357,8 @@ impl App {
             BookTargetRoute::FullscreenOpen {
                 metadata_boundary,
                 resume_notice,
-            } => self.open_fullscreen_with_metadata_boundary(
+                viewer_adoption,
+            } => self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
                 intent.idx,
                 intent.history_trigger,
                 intent.materialization,
@@ -2124,14 +2366,18 @@ impl App {
                 None,
                 *metadata_boundary,
                 resume_notice.clone(),
+                *viewer_adoption,
+                intent.landing,
             ),
-            BookTargetRoute::FullscreenNavigation => self.complete_book_navigation_target(
-                ctx,
-                intent.idx,
-                intent.history_trigger,
-                intent.contract,
-                intent.purpose,
-            ),
+            BookTargetRoute::FullscreenNavigation => self
+                .complete_book_navigation_target_with_landing(
+                    ctx,
+                    intent.idx,
+                    intent.history_trigger,
+                    intent.contract,
+                    intent.purpose,
+                    intent.landing,
+                ),
             BookTargetRoute::ContinuousSeek => {
                 self.seek_to_continuous_page_with_contract(ctx, intent.idx, intent.contract)
             }
@@ -2156,3 +2402,11 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/manual_nav_wrap_book.rs"]
 mod manual_nav_wrap_book;
+
+#[cfg(test)]
+#[path = "../ui_fullscreen/in_page_scroll/permission_landing_tests.rs"]
+mod scroll_landing_tests;
+
+#[cfg(test)]
+#[path = "page_edit_permission_admission_tests.rs"]
+mod page_edit_admission_tests;

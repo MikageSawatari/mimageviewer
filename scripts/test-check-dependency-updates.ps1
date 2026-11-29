@@ -29,6 +29,11 @@ Assert-Equal $mimalloc.Count 1 'one mimalloc patch row'
 Assert-Equal $mimalloc[0].Path 'vendor/libmimalloc-sys' 'mimalloc patch path'
 Assert-Equal $mimalloc[0].Kind 'patch.crates-io' 'mimalloc patch kind'
 Assert-Equal (Get-PatchRecords $mimalloc[0].Path) 'vendor/libmimalloc-sys/PATCHES.md' 'mimalloc patch record'
+$egui = @(Get-LocalCrates $sections | Where-Object { $_.Name -eq 'egui' })
+Assert-Equal $egui.Count 1 'one egui patch row'
+Assert-Equal $egui[0].Path 'vendor/egui' 'egui patch path'
+Assert-Equal $egui[0].Kind 'patch.crates-io' 'egui patch kind'
+Assert-Equal (Get-PatchRecords $egui[0].Path) 'vendor/egui/PATCHES.md' 'egui patch record (includes section 1.691)'
 
 # Mock only process/network/filesystem inputs. Keep JSON decoding, enumeration,
 # version comparison, bash discovery, setup output parsing and table cells real.
@@ -149,16 +154,23 @@ try {
     $fixtures = @(
         @{ Name = 'PDFium'; Script = 'scripts/setup-pdfium.sh'; Text = "Latest release: chromium/8100`nNew version available: chromium/8100"; Latest = 'chromium/8100' },
         @{ Name = 'FFmpeg'; Script = 'scripts/setup-ffmpeg.sh'; Text = "Matched asset: ffmpeg-fixture.zip`nUp to date."; Latest = 'ffmpeg-fixture.zip' },
+        @{ Name = 'FFmpeg'; Script = 'scripts/setup-ffmpeg.sh'; Text = "Matched asset: ffmpeg-fixture.zip`nUp to date. Current is newer than the newest published versioned asset: ffmpeg-fixture.zip"; Latest = 'ffmpeg-fixture.zip' },
         @{ Name = 'LibRaw'; Script = 'scripts/setup-libraw.sh'; Text = "Current LibRaw: 0.22.3; latest release: 0.23.0`nNew version available."; Latest = '0.23.0' }
     )
     foreach ($fixture in $fixtures) {
         $setupText = $fixture.Text
         Add-SetupCheck $fixture.Name $fixture.Script 'fixture-missing-version' $knownBash
         Assert-Equal $rows[$rows.Count - 1].Latest $fixture.Latest 'successful setup check parsing'
+        if ($fixture.Name -eq 'FFmpeg') {
+            Assert-Equal $rows[$rows.Count - 1].Notes 'up to date; scripts/setup-ffmpeg.sh check' 'FFmpeg setup summary'
+        }
     }
     $setupCode = 1
     Add-SetupCheck 'PDFium' 'scripts/setup-pdfium.sh' 'vendor/pdfium/VERSION' $knownBash
     Assert-Equal $rows[$rows.Count - 1].Latest 'unavailable' 'query failure after discovery'
+    $setupText = 'Cannot compare versions: current=fixture-current matched=fixture-matched'
+    Add-SetupCheck 'FFmpeg' 'scripts/setup-ffmpeg.sh' 'vendor/ffmpeg/VERSION' $knownBash
+    Assert-Equal $rows[$rows.Count - 1].Notes 'scripts/setup-ffmpeg.sh check failed; check network and gh availability' 'incomparable FFmpeg check fails'
     Write-Output 'Git bash discovery and setup row tests passed'
 } finally {
     $env:ProgramFiles = $oldProgramFiles

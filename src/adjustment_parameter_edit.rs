@@ -34,6 +34,7 @@ impl AdjustmentParameterEdit {
             midtone: _,
             auto_mode: _,
             upscale_model: _,
+            manga_upscale: _,
             denoise_model: _,
             post_filter: _,
             creative_lut: _,
@@ -43,7 +44,7 @@ impl AdjustmentParameterEdit {
         // Model/filter selections are explicit choices when they change.
         changed_fields!(before, after, latest;
             brightness, contrast, gamma, saturation, temperature, black_point,
-            white_point, midtone, auto_mode, upscale_model, denoise_model,
+            white_point, midtone, auto_mode, upscale_model, manga_upscale, denoise_model,
             post_filter, smart_sharpen
         );
         let crate::creative_lut::CreativeLutSelection { id: _, strength: _ } = &after.creative_lut;
@@ -102,6 +103,26 @@ fn apply_control_points(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_parameter_edit_changes_only_the_edited_choice() {
+        let before = AdjustParams::default();
+        let mut after = before.clone();
+        after.brightness = 25.0;
+        let mut latest = before.clone();
+        latest.manga_upscale = Some("mono:2x".into());
+        AdjustmentParameterEdit {
+            before: before.clone(),
+            after,
+        }
+        .apply(&mut latest);
+        assert_eq!(latest.manga_upscale.as_deref(), Some("mono:2x"));
+        let mut after = before.clone();
+        after.manga_upscale = Some("all:4x".into());
+        AdjustmentParameterEdit { before, after }.apply(&mut latest);
+        assert_eq!(latest.brightness, 25.0);
+        assert_eq!(latest.manga_upscale.as_deref(), Some("all:4x"));
+    }
+
     use super::*;
     use crate::colorize::{ColorizeMode, ColorizePalette};
 

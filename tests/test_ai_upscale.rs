@@ -3,14 +3,16 @@
 //! 全モデルがサンプル画像で正常に動作することを確認する。
 //!
 //! 実行方法:
-//!   cargo test --test test_ai_upscale -- --nocapture
+//!   cargo test -p mimageviewer --test integration test_ai_upscale:: -- --nocapture
 //!
 //! 環境変数 TEST_IMAGE_PATH でテスト用画像を指定できる:
-//!   TEST_IMAGE_PATH="D:\path\to\image.jpg" cargo test --test test_ai_upscale -- --nocapture
+//!   TEST_IMAGE_PATH="D:\path\to\image.jpg" cargo test -p mimageviewer --test integration test_ai_upscale:: -- --nocapture
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+use crate::test_gpu_group;
 
 /// テスト用画像のパスを返す。
 /// 環境変数 TEST_IMAGE_PATH があればそれを使い、なければデフォルトのテスト画像を生成。
@@ -65,6 +67,7 @@ fn test_runtime_and_model_loading() {
     let models_dir = find_models_dir();
     println!("Models directory: {}", models_dir.display());
 
+    test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().expect("Failed to create AiRuntime");
 
     // 全推論モデルのロードテスト
@@ -135,6 +138,7 @@ fn test_upscale_all_models() {
     let small = img.resize_exact(64, 64, image::imageops::FilterType::Triangle);
     println!("Test image: {}x{}", small.width(), small.height());
 
+    test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
 
@@ -215,6 +219,7 @@ fn test_upscale_full_size() {
         return;
     }
 
+    test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
 

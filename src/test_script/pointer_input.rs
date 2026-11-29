@@ -2112,6 +2112,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let interrupt = Arc::new(super::super::InterruptState::default());
         let bridge = RunnerBridge {
+            gamepad: super::super::gamepad_input::WorkerState::default(),
             published_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             observation: Arc::new(std::sync::Mutex::new(Default::default())),
             tx,

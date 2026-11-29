@@ -344,6 +344,7 @@ fn missing_or_hidden_page_is_removed_before_pairing() {
             &nav,
             app.spread_mode,
             None,
+            None,
             PageAloneSettings::default(),
             &missing.page_overrides,
             |_, _| false,
@@ -1602,6 +1603,8 @@ fn same_generation_reader_order_change_retires_hidden_position_ranges() {
 
 #[test]
 fn continuous_actual_paint_never_uses_checking_or_hidden_cached_resources() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     for cache in ["raw", "processed", "thumbnail", "holdover"] {
         let data = tempfile::tempdir().unwrap();
         let (service, owner) =
@@ -2250,6 +2253,7 @@ fn explicit_directives_preserve_boundaries_and_blank_priority_for_all_automatic_
                             &nav,
                             mode,
                             None,
+                            None,
                             page_alone,
                             &overrides,
                             |_, i| i == at,
@@ -2773,6 +2777,7 @@ fn book_composition_boundary_remainder_at_forced_last_keeps_last_preference() {
                 &[0, 1, 2, 3, 4],
                 mode,
                 None,
+                None,
                 PageAloneSettings {
                     after_cover: false,
                     last: true,
@@ -2821,6 +2826,7 @@ fn book_composition_empty_override_boundaries_keep_automatic_placement() {
                 &[0, 1, 2, 3, 4],
                 mode,
                 (kind == 2).then_some(3),
+                None,
                 PageAloneSettings::default(),
                 &HashMap::new(),
                 |_, idx| kind == 0 && idx == 3,

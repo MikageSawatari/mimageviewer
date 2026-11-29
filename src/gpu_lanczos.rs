@@ -5,6 +5,7 @@
 
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     sync::Arc,
     time::Instant,
@@ -22,7 +23,10 @@ use crate::{
     source_coverage::SourceCoverage,
 };
 use crate::{
-    gpu_anime4k::{Anime4kJob, Anime4kPlan, Anime4kResampler, STILL_IMAGE_ANIME4K_VARIANT},
+    gpu_anime4k::{
+        Anime4kCreationTimings, Anime4kJob, Anime4kPlan, Anime4kResampler,
+        STILL_IMAGE_ANIME4K_VARIANT,
+    },
     settings::AnimeUpscaleSourceLimit,
 };
 
@@ -226,12 +230,21 @@ pub(crate) struct TestPaintProvenance {
     pub(crate) page: usize,
 }
 
+/// The producer/selector's actual page-material role. Provisional materials
+/// stand in for the completed page; resampling preserves this classification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullscreenPageMaterialKind {
+    Complete,
+    Provisional,
+}
+
 #[derive(Clone)]
 pub(crate) enum FullscreenPaintResource {
     Direct {
         source: egui::TextureHandle,
         coverage: SourceCoverage,
         display_basis: MaterialDisplayBasis,
+        page_material_kind: FullscreenPageMaterialKind,
         #[cfg(test)]
         test_paint_provenance: Option<TestPaintProvenance>,
         #[cfg(all(windows, feature = "test-script"))]
@@ -243,6 +256,7 @@ pub(crate) enum FullscreenPaintResource {
         generation: FullscreenPaintSourceGeneration,
         coverage: SourceCoverage,
         display_basis: MaterialDisplayBasis,
+        page_material_kind: FullscreenPageMaterialKind,
         #[cfg(test)]
         test_paint_provenance: Option<TestPaintProvenance>,
         #[cfg(all(windows, feature = "test-script"))]
@@ -256,6 +270,7 @@ pub(crate) enum FullscreenPaintResource {
         output: Arc<LanczosOutput>,
         coverage: SourceCoverage,
         display_basis: MaterialDisplayBasis,
+        page_material_kind: FullscreenPageMaterialKind,
         #[cfg(test)]
         test_paint_provenance: Option<TestPaintProvenance>,
         #[cfg(all(windows, feature = "test-script"))]
@@ -295,6 +310,7 @@ impl FullscreenPaintResource {
             material,
             coverage: self.source_coverage(),
             display_basis: self.display_basis(),
+            page_material_kind: self.page_material_kind(),
             #[cfg(test)]
             test_paint_provenance: self.test_paint_provenance().cloned(),
             #[cfg(all(windows, feature = "test-script"))]
@@ -309,6 +325,7 @@ impl FullscreenPaintResource {
             source,
             coverage: SourceCoverage::FullSource,
             display_basis,
+            page_material_kind: FullscreenPageMaterialKind::Complete,
             #[cfg(test)]
             test_paint_provenance: None,
             #[cfg(all(windows, feature = "test-script"))]
@@ -349,11 +366,41 @@ impl FullscreenPaintResource {
             generation,
             coverage: SourceCoverage::FullSource,
             display_basis,
+            page_material_kind: FullscreenPageMaterialKind::Complete,
             #[cfg(test)]
             test_paint_provenance: None,
             #[cfg(all(windows, feature = "test-script"))]
             test_script_content_proof: None,
         }
+    }
+
+    pub(crate) fn page_material_kind(&self) -> FullscreenPageMaterialKind {
+        match self {
+            Self::Direct {
+                page_material_kind, ..
+            }
+            | Self::Resampleable {
+                page_material_kind, ..
+            }
+            | Self::Lanczos {
+                page_material_kind, ..
+            } => *page_material_kind,
+        }
+    }
+
+    pub(crate) fn with_page_material_kind(mut self, value: FullscreenPageMaterialKind) -> Self {
+        match &mut self {
+            Self::Direct {
+                page_material_kind, ..
+            }
+            | Self::Resampleable {
+                page_material_kind, ..
+            }
+            | Self::Lanczos {
+                page_material_kind, ..
+            } => *page_material_kind = value,
+        }
+        self
     }
 
     pub(crate) fn source_texture(&self) -> &egui::TextureHandle {
@@ -675,7 +722,8 @@ impl FullscreenPaintResource {
                 let original =
                     Self::resampleable_for_source(*source_id, source.clone(), *generation)
                         .with_source_coverage(self.source_coverage())
-                        .with_display_basis(self.display_basis());
+                        .with_display_basis(self.display_basis())
+                        .with_page_material_kind(self.page_material_kind());
                 #[cfg(test)]
                 let original = if let Some(proof) = self.test_paint_provenance().cloned() {
                     original.with_test_paint_provenance(proof)
@@ -702,6 +750,7 @@ impl FullscreenPaintResource {
             output,
             coverage: self.source_coverage(),
             display_basis: self.display_basis(),
+            page_material_kind: self.page_material_kind(),
             #[cfg(test)]
             test_paint_provenance: self.test_paint_provenance().cloned(),
             #[cfg(all(windows, feature = "test-script"))]
@@ -783,6 +832,7 @@ pub(crate) struct FullscreenPresentationResource {
     material: PresentationMaterial,
     coverage: SourceCoverage,
     display_basis: MaterialDisplayBasis,
+    page_material_kind: FullscreenPageMaterialKind,
     #[cfg(test)]
     test_paint_provenance: Option<TestPaintProvenance>,
     #[cfg(all(windows, feature = "test-script"))]
@@ -800,6 +850,10 @@ enum PresentationMaterial {
 }
 
 impl FullscreenPresentationResource {
+    pub(crate) fn page_material_kind(&self) -> FullscreenPageMaterialKind {
+        self.page_material_kind
+    }
+
     pub(crate) fn display_basis(&self) -> MaterialDisplayBasis {
         self.display_basis
     }
@@ -1045,6 +1099,13 @@ impl From<FullscreenPaintResource> for FullscreenPaintPayload {
 }
 
 impl FullscreenPaintPayload {
+    pub(crate) fn page_material_kind(&self) -> FullscreenPageMaterialKind {
+        match self {
+            Self::NormalResource(resource) => resource.page_material_kind(),
+            Self::PresentationMaterial(resource) => resource.page_material_kind(),
+        }
+    }
+
     pub(crate) fn display_basis(&self) -> MaterialDisplayBasis {
         match self {
             Self::NormalResource(resource) => resource.display_basis(),
@@ -1160,6 +1221,7 @@ impl FullscreenPaintPayload {
         &self,
         cache: &mut GpuLanczosCache,
         render_state: Option<&egui_wgpu::RenderState>,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         logical_scale: f32,
         pixels_per_point: f32,
         visible_region: Option<VisibleRegionRequest>,
@@ -1171,6 +1233,7 @@ impl FullscreenPaintPayload {
             Self::NormalResource(resource) => {
                 let (resource, event) = cache.resolve(
                     render_state,
+                    store,
                     resource,
                     logical_scale,
                     pixels_per_point,
@@ -1809,10 +1872,198 @@ pub(crate) struct LanczosGenerationStats {
     pub(crate) blur_factor: f32,
     pub(crate) texture_fetches: u64,
     pub(crate) encode_submit_cpu_ms: f64,
+    timings: LanczosGenerationTimings,
     pub(crate) regeneration_count: u64,
     pub(crate) scale_branch: FullscreenPaintScaleBranch,
     /// Source-pixel origin and size when an upscale was generated from the visible region.
     pub(crate) visible_source_region: Option<[f32; 4]>,
+}
+
+/// CPU wall times only: these do not attribute time inside the driver to compilation.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct LanczosCreationTimings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bind_group_layout_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pipeline_layout_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lanczos3_shader_module_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_upscale_shader_module_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nis_shader_module_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixel_aa_shader_module_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vertical_pipeline_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    horizontal_pipeline_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_upscale_vertical_pipeline_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visible_upscale_horizontal_pipeline_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nis_upscale_pipeline_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixel_aa_pipeline_ms: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LanczosPipelineBranch {
+    Downscale,
+    VisibleUpscale,
+    Nis,
+    PixelArt,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+struct LanczosBranchCreationTimings {
+    branch: LanczosPipelineBranch,
+    steps: LanczosCreationTimings,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ResamplerCreationTimings {
+    Lanczos3(LanczosCreationTimings),
+    Anime4k(Anime4kCreationTimings),
+}
+
+impl ResamplerCreationTimings {
+    fn perf_value(self) -> serde_json::Value {
+        match self {
+            Self::Lanczos3(timings) => serde_json::json!({
+                "kind": "lanczos3", "steps": timings,
+            }),
+            Self::Anime4k(timings) => serde_json::json!({
+                "kind": "anime4k", "steps": timings.perf_value(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LanczosGenerationTimings {
+    resampler_create_ms: f64,
+    creation: Option<ResamplerCreationTimings>,
+    pipeline_create_ms: f64,
+    branch_creation: Option<LanczosBranchCreationTimings>,
+    prepare_job_ms: f64,
+    register_texture_ms: f64,
+    encode_ms: f64,
+    submit_ms: f64,
+    pipeline_source: Option<crate::scaler_pipeline_store::PipelineSource>,
+    pipeline_wait_ms: f64,
+}
+
+impl LanczosGenerationTimings {
+    fn creation_breakdown(self) -> Option<serde_json::Value> {
+        let mut value = match (self.creation, self.branch_creation) {
+            (Some(creation), _) => creation.perf_value(),
+            (None, Some(_)) => serde_json::json!({"kind": "lanczos3"}),
+            (None, None) => return None,
+        };
+        if let Some(branch) = self.branch_creation {
+            value["branch"] = serde_json::json!(branch);
+        }
+        Some(value)
+    }
+
+    fn accounted_ms(self) -> f64 {
+        self.resampler_create_ms
+            + self.pipeline_create_ms
+            + self.prepare_job_ms
+            + self.register_texture_ms
+            + self.encode_ms
+            + self.submit_ms
+    }
+}
+
+// The recorder itself only reads Instant and stores a scalar; the measured work is unchanged.
+pub(crate) fn measure_resampler_cpu_ms<T>(elapsed_ms: &mut f64, run: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = run();
+    *elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    result
+}
+
+fn get_or_create_resampler<'a, T>(
+    slot: &'a mut Option<Box<T>>,
+    timings: &mut LanczosGenerationTimings,
+    create: impl FnOnce() -> (T, ResamplerCreationTimings),
+) -> &'a mut T {
+    slot.get_or_insert_with(|| {
+        measure_resampler_cpu_ms(&mut timings.resampler_create_ms, || {
+            let (resampler, creation) = create();
+            timings.creation = Some(creation);
+            Box::new(resampler)
+        })
+    })
+    .as_mut()
+}
+
+impl LanczosGenerationStats {
+    /// One shared field builder for the production event and headless regression tests.
+    pub(crate) fn perf_fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let region = |axis: usize| {
+            self.visible_source_region
+                .map(|region| region[axis].into())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let mut fields = vec![
+            ("source_w", self.source_size[0].into()),
+            ("source_h", self.source_size[1].into()),
+            ("target_w", self.target_size[0].into()),
+            ("target_h", self.target_size[1].into()),
+            ("scale_branch", self.scale_branch.as_str().into()),
+            ("visible_source_x", region(0)),
+            ("visible_source_y", region(1)),
+            ("visible_source_w", region(2)),
+            ("visible_source_h", region(3)),
+            ("smoothing_percent", self.smoothing_percent.into()),
+            ("blur_factor", f64::from(self.blur_factor).into()),
+            ("texture_fetches", self.texture_fetches.into()),
+            ("encode_submit_cpu_ms", self.encode_submit_cpu_ms.into()),
+            ("regeneration_count", self.regeneration_count.into()),
+        ];
+        self.append_timing_fields(&mut fields);
+        fields
+    }
+
+    /// Shared with the existing prewarm submission event, which consumes Generated stats
+    /// before a later normal cache hit can emit another regeneration event.
+    pub(crate) fn append_timing_fields(&self, fields: &mut Vec<(&'static str, serde_json::Value)>) {
+        fields.extend([
+            ("resampler_created", self.timings.creation.is_some().into()),
+            (
+                "resampler_create_ms",
+                self.timings.resampler_create_ms.into(),
+            ),
+            (
+                "pipeline_created",
+                self.timings.branch_creation.is_some().into(),
+            ),
+            ("pipeline_create_ms", self.timings.pipeline_create_ms.into()),
+            ("prepare_job_ms", self.timings.prepare_job_ms.into()),
+            (
+                "register_texture_ms",
+                self.timings.register_texture_ms.into(),
+            ),
+            ("encode_ms", self.timings.encode_ms.into()),
+            ("submit_ms", self.timings.submit_ms.into()),
+            (
+                "unaccounted_ms",
+                (self.encode_submit_cpu_ms - self.timings.accounted_ms()).into(),
+            ),
+        ]);
+        if let Some(source) = self.timings.pipeline_source {
+            fields.push(("pipeline_source", source.as_str().into()));
+            fields.push(("pipeline_wait_ms", self.timings.pipeline_wait_ms.into()));
+        }
+        if let Some(breakdown) = self.timings.creation_breakdown() {
+            fields.push(("resampler_create_breakdown", breakdown));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1852,8 +2103,10 @@ enum LanczosTargetDecision {
 
 #[derive(Default)]
 pub(crate) struct GpuLanczosCache {
-    resampler: Option<Lanczos3Resampler>,
-    anime_resampler: Option<Anime4kResampler>,
+    // Keep creation telemetry and lazy pipelines off the App stack.
+    resampler: Option<Box<Lanczos3Resampler>>,
+    anime_resampler: Option<Arc<Anime4kResampler>>,
+    nis: Option<Arc<NisPipelineSet>>,
     entries: HashMap<LanczosCacheKey, LanczosCacheEntry>,
     use_clock: u64,
     regeneration_count: u64,
@@ -1971,12 +2224,14 @@ impl GpuLanczosCache {
     pub(crate) fn execute_prewarm(
         &mut self,
         render_state: &egui_wgpu::RenderState,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         plan: NativePrewarmPlan,
         claim: impl FnOnce(NativeAllocationBytes) -> bool,
     ) -> NativePrewarmExecution {
         self.execute_prewarm_with_policy(
             render_state,
+            store,
             resource,
             plan,
             NativePrewarmPolicy::Ordinary,
@@ -2026,6 +2281,7 @@ impl GpuLanczosCache {
     pub(crate) fn execute_prewarm_with_policy(
         &mut self,
         render_state: &egui_wgpu::RenderState,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         plan: NativePrewarmPlan,
         policy: NativePrewarmPolicy,
@@ -2073,7 +2329,7 @@ impl GpuLanczosCache {
                     && candidate.generation == plan.key.generation)
         });
         let (output, event) =
-            self.generate_with_source(render_state, resource, plan.key, plan.work, &source);
+            self.generate_with_source(render_state, store, resource, plan.key, plan.work, &source);
         match event {
             Some(LanczosPerfEvent::Generated(stats)) => NativePrewarmExecution::Submitted {
                 output_texture_id: output.paint_texture_id(),
@@ -2086,6 +2342,7 @@ impl GpuLanczosCache {
     pub(crate) fn resolve(
         &mut self,
         render_state: Option<&egui_wgpu::RenderState>,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         logical_scale: f32,
         pixels_per_point: f32,
@@ -2153,12 +2410,13 @@ impl GpuLanczosCache {
             record_native_lookup(Some(render_state), resource, Some(key), "hit");
             return (resource.clone(), None);
         }
-        self.resolve_key(render_state, resource, key)
+        self.resolve_key(render_state, store, resource, key)
     }
 
     fn resolve_key(
         &mut self,
         render_state: &egui_wgpu::RenderState,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         key: LanczosCacheKey,
     ) -> (FullscreenPaintResource, Option<LanczosPerfEvent>) {
@@ -2183,12 +2441,78 @@ impl GpuLanczosCache {
             Ok(plan) => plan,
             Err(_) => return (resource.original_resampleable(), None),
         };
-        self.generate(render_state, resource, key, plan)
+        self.generate(render_state, store, resource, key, plan)
+    }
+
+    fn anime_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
+        timings: &mut LanczosGenerationTimings,
+    ) -> &Arc<Anime4kResampler> {
+        self.anime_resampler.get_or_insert_with(|| {
+            let start = Instant::now();
+            let acquired = store.map(|store| store.get_anime4k(device));
+            let source = acquired
+                .as_ref()
+                .map(|a| a.source)
+                .unwrap_or(crate::scaler_pipeline_store::PipelineSource::Inline);
+            timings.pipeline_wait_ms = acquired.as_ref().map_or(0.0, |a| a.wait_ms);
+            let ready = acquired.and_then(|a| a.value);
+            let source = if ready.is_some() {
+                source
+            } else {
+                crate::scaler_pipeline_store::PipelineSource::Inline
+            };
+            let ready = ready.unwrap_or_else(|| {
+                Arc::new(Anime4kResampler::new(device, STILL_IMAGE_ANIME4K_VARIANT))
+            });
+            timings.resampler_create_ms = start.elapsed().as_secs_f64() * 1000.0;
+            timings.pipeline_source = Some(source);
+            if source == crate::scaler_pipeline_store::PipelineSource::Inline {
+                timings.creation = Some(ResamplerCreationTimings::Anime4k(ready.creation_timings));
+            }
+            ready
+        })
+    }
+
+    fn nis_pipeline_set(
+        &mut self,
+        device: &wgpu::Device,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
+        timings: &mut LanczosGenerationTimings,
+    ) -> &Arc<NisPipelineSet> {
+        self.nis.get_or_insert_with(|| {
+            let start = Instant::now();
+            let acquired = store.map(|store| store.get_nis(device));
+            let source = acquired
+                .as_ref()
+                .map(|a| a.source)
+                .unwrap_or(crate::scaler_pipeline_store::PipelineSource::Inline);
+            timings.pipeline_wait_ms = acquired.as_ref().map_or(0.0, |a| a.wait_ms);
+            let ready = acquired.and_then(|a| a.value);
+            let source = if ready.is_some() {
+                source
+            } else {
+                crate::scaler_pipeline_store::PipelineSource::Inline
+            };
+            let ready = ready.unwrap_or_else(|| Arc::new(NisPipelineSet::new(device)));
+            timings.pipeline_create_ms = start.elapsed().as_secs_f64() * 1000.0;
+            timings.pipeline_source = Some(source);
+            if source == crate::scaler_pipeline_store::PipelineSource::Inline {
+                timings.branch_creation = Some(LanczosBranchCreationTimings {
+                    branch: LanczosPipelineBranch::Nis,
+                    steps: ready.creation_timings,
+                });
+            }
+            ready
+        })
     }
 
     fn generate(
         &mut self,
         render_state: &egui_wgpu::RenderState,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         key: LanczosCacheKey,
         plan: LanczosWorkPlan,
@@ -2203,42 +2527,61 @@ impl GpuLanczosCache {
             };
             source_texture.clone()
         };
-        self.generate_with_source(render_state, resource, key, plan, &source_texture)
+        self.generate_with_source(render_state, store, resource, key, plan, &source_texture)
     }
 
     fn generate_with_source(
         &mut self,
         render_state: &egui_wgpu::RenderState,
+        store: Option<&crate::scaler_pipeline_store::ScalerPipelineStore>,
         resource: &FullscreenPaintResource,
         key: LanczosCacheKey,
         plan: LanczosWorkPlan,
         source_texture: &wgpu::Texture,
     ) -> (FullscreenPaintResource, Option<LanczosPerfEvent>) {
         let started = Instant::now();
+        let mut timings = LanczosGenerationTimings::default();
         let job = match plan {
-            LanczosWorkPlan::AnimeUpscale(plan) => self
-                .anime_resampler
-                .get_or_insert_with(|| {
-                    Anime4kResampler::new(&render_state.device, STILL_IMAGE_ANIME4K_VARIANT)
+            LanczosWorkPlan::AnimeUpscale(plan) => {
+                let resampler = self.anime_pipeline(&render_state.device, store, &mut timings);
+                measure_resampler_cpu_ms(&mut timings.prepare_job_ms, || {
+                    resampler
+                        .prepare_job(&render_state.device, source_texture, plan)
+                        .map(LanczosWorkJob::AnimeUpscale)
                 })
-                .prepare_job(&render_state.device, source_texture, plan)
-                .map(LanczosWorkJob::AnimeUpscale),
+            }
+            LanczosWorkPlan::NisUpscale(plan) => {
+                let pipelines = self.nis_pipeline_set(&render_state.device, store, &mut timings);
+                pipelines
+                    .prepare_job(&render_state.device, source_texture, plan, &mut timings)
+                    .map(LanczosWorkJob::NisUpscale)
+            }
             plan => {
-                let resampler = self
-                    .resampler
-                    .get_or_insert_with(|| Lanczos3Resampler::new(&render_state.device));
+                let resampler = get_or_create_resampler(&mut self.resampler, &mut timings, || {
+                    let resampler = Lanczos3Resampler::new(&render_state.device);
+                    let creation = ResamplerCreationTimings::Lanczos3(resampler.creation_timings);
+                    (resampler, creation)
+                });
                 match plan {
                     LanczosWorkPlan::Full(plan) => resampler
-                        .prepare_job(&render_state.device, source_texture, plan)
+                        .prepare_job(&render_state.device, source_texture, plan, &mut timings)
                         .map(LanczosWorkJob::Full),
                     LanczosWorkPlan::VisibleUpscale(plan) => resampler
-                        .prepare_visible_upscale_job(&render_state.device, source_texture, plan)
+                        .prepare_visible_upscale_job(
+                            &render_state.device,
+                            source_texture,
+                            plan,
+                            &mut timings,
+                        )
                         .map(LanczosWorkJob::VisibleUpscale),
-                    LanczosWorkPlan::NisUpscale(plan) => resampler
-                        .prepare_nis_upscale_job(&render_state.device, source_texture, plan)
-                        .map(LanczosWorkJob::NisUpscale),
+                    LanczosWorkPlan::NisUpscale(_) => unreachable!(),
                     LanczosWorkPlan::PixelArtUpscale(plan) => resampler
-                        .prepare_pixel_aa_job(&render_state.device, source_texture, plan)
+                        .prepare_pixel_aa_job(
+                            &render_state.device,
+                            source_texture,
+                            plan,
+                            &mut timings,
+                        )
                         .map(LanczosWorkJob::PixelArtUpscale),
                     LanczosWorkPlan::AnimeUpscale(_) => unreachable!(),
                 }
@@ -2248,12 +2591,23 @@ impl GpuLanczosCache {
             Ok(job) => job,
             Err(_) => return (resource.original_resampleable(), None),
         };
-        let texture_id = render_state.renderer.write().register_native_texture(
-            &render_state.device,
-            job.output_view(),
-            wgpu::FilterMode::Linear,
-        );
-        self.submit_job(render_state, resource, key, plan, job, texture_id, started)
+        let texture_id = measure_resampler_cpu_ms(&mut timings.register_texture_ms, || {
+            render_state.renderer.write().register_native_texture(
+                &render_state.device,
+                job.output_view(),
+                wgpu::FilterMode::Linear,
+            )
+        });
+        self.submit_job(
+            render_state,
+            resource,
+            key,
+            plan,
+            job,
+            texture_id,
+            started,
+            timings,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2266,8 +2620,9 @@ impl GpuLanczosCache {
         job: LanczosWorkJob,
         texture_id: egui::TextureId,
         started: Instant,
+        timings: LanczosGenerationTimings,
     ) -> (FullscreenPaintResource, Option<LanczosPerfEvent>) {
-        self.encode_and_finish(rs, resource, key, plan, job, texture_id, started)
+        self.encode_and_finish(rs, resource, key, plan, job, texture_id, started, timings)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2280,30 +2635,17 @@ impl GpuLanczosCache {
         job: LanczosWorkJob,
         texture_id: egui::TextureId,
         started: Instant,
+        timings: LanczosGenerationTimings,
     ) -> (FullscreenPaintResource, Option<LanczosPerfEvent>) {
+        let mut timings = timings;
+        let encoded = Instant::now();
         let mut encoder = rs.device.create_command_encoder(&Default::default());
         match &job {
-            LanczosWorkJob::Full(job) => {
-                self.resampler.as_ref().unwrap().encode(&mut encoder, job);
+            LanczosWorkJob::Full(job) | LanczosWorkJob::VisibleUpscale(job) => {
+                job.encode(&mut encoder)
             }
-            LanczosWorkJob::VisibleUpscale(job) => {
-                self.resampler
-                    .as_ref()
-                    .unwrap()
-                    .encode_visible_upscale(&mut encoder, job);
-            }
-            LanczosWorkJob::NisUpscale(job) => {
-                self.resampler
-                    .as_ref()
-                    .unwrap()
-                    .encode_nis_upscale(&mut encoder, job);
-            }
-            LanczosWorkJob::PixelArtUpscale(job) => {
-                self.resampler
-                    .as_ref()
-                    .unwrap()
-                    .encode_pixel_aa(&mut encoder, job);
-            }
+            LanczosWorkJob::NisUpscale(job) => job.encode(&mut encoder),
+            LanczosWorkJob::PixelArtUpscale(job) => job.encode(&mut encoder),
             LanczosWorkJob::AnimeUpscale(job) => {
                 self.anime_resampler
                     .as_ref()
@@ -2311,7 +2653,10 @@ impl GpuLanczosCache {
                     .encode(&mut encoder, job);
             }
         }
-        rs.queue.submit(Some(encoder.finish()));
+        // Command-buffer finish belongs to encode, not queue.submit.
+        let commands = encoder.finish();
+        timings.encode_ms = encoded.elapsed().as_secs_f64() * 1000.0;
+        measure_resampler_cpu_ms(&mut timings.submit_ms, || rs.queue.submit(Some(commands)));
         let output_texture = job.into_output_texture();
         let output = Arc::new(LanczosOutput::new(
             texture_id,
@@ -2319,9 +2664,10 @@ impl GpuLanczosCache {
             output_texture,
             rs.clone(),
         ));
-        self.finish_generation(resource, key, plan, output, started)
+        self.finish_generation(resource, key, plan, output, started, timings)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_generation(
         &mut self,
         resource: &FullscreenPaintResource,
@@ -2329,6 +2675,7 @@ impl GpuLanczosCache {
         plan: LanczosWorkPlan,
         output: Arc<LanczosOutput>,
         started: Instant,
+        timings: LanczosGenerationTimings,
     ) -> (FullscreenPaintResource, Option<LanczosPerfEvent>) {
         self.regeneration_count = self.regeneration_count.wrapping_add(1);
         let stats = LanczosGenerationStats {
@@ -2338,6 +2685,7 @@ impl GpuLanczosCache {
             blur_factor: plan.blur_factor(),
             texture_fetches: plan.texture_fetches(),
             encode_submit_cpu_ms: started.elapsed().as_secs_f64() * 1000.0,
+            timings,
             regeneration_count: self.regeneration_count,
             scale_branch: key.scale_branch,
             visible_source_region: plan.visible_source_region(),
@@ -3082,109 +3430,290 @@ fn axis_fetch_count_region(
         .sum()
 }
 
+#[derive(Clone)]
+struct LanczosTwoPassPipelines {
+    vertical: wgpu::RenderPipeline,
+    horizontal: wgpu::RenderPipeline,
+}
+
+// Viewer-context owned, created and used on the UI thread. Each cell is an independent
+// resource family, not one part of a split request state. Jobs carry ready handles.
 struct Lanczos3Resampler {
+    creation_timings: LanczosCreationTimings,
     bind_group_layout: wgpu::BindGroupLayout,
-    vertical_pipeline: wgpu::RenderPipeline,
-    horizontal_pipeline: wgpu::RenderPipeline,
-    visible_upscale_vertical_pipeline: wgpu::RenderPipeline,
-    visible_upscale_horizontal_pipeline: wgpu::RenderPipeline,
-    nis_upscale_pipeline: wgpu::RenderPipeline,
-    pixel_aa_pipeline: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    downscale: OnceCell<LanczosTwoPassPipelines>,
+    visible_upscale: OnceCell<LanczosTwoPassPipelines>,
+    pixel_art: OnceCell<wgpu::RenderPipeline>,
+}
+
+fn measure_creation_step<T>(elapsed_ms: &mut Option<f64>, run: impl FnOnce() -> T) -> T {
+    let mut ms = 0.0;
+    let value = measure_resampler_cpu_ms(&mut ms, run);
+    *elapsed_ms = Some(ms);
+    value
+}
+
+fn get_or_create_pipeline<'a, T>(
+    cell: &'a OnceCell<T>,
+    timings: &mut LanczosGenerationTimings,
+    branch: LanczosPipelineBranch,
+    create: impl FnOnce(&mut LanczosCreationTimings) -> T,
+) -> &'a T {
+    cell.get_or_init(|| {
+        measure_resampler_cpu_ms(&mut timings.pipeline_create_ms, || {
+            let mut steps = LanczosCreationTimings::default();
+            let ready = create(&mut steps);
+            timings.branch_creation = Some(LanczosBranchCreationTimings { branch, steps });
+            ready
+        })
+    })
+}
+
+fn create_resampler_layouts(
+    device: &wgpu::Device,
+    creation_timings: &mut LanczosCreationTimings,
+) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout) {
+    let bind_group_layout =
+        measure_creation_step(&mut creation_timings.bind_group_layout_ms, || {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        });
+    let layout = measure_creation_step(&mut creation_timings.pipeline_layout_ms, || {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        })
+    });
+    (bind_group_layout, layout)
+}
+
+pub(crate) struct NisPipelineSet {
+    // Snapshot the actual modules used below; they are dropped after creation.
+    #[cfg(test)]
+    pub(crate) shader_uses_dxbc: bool,
+    pub(crate) creation_timings: LanczosCreationTimings,
+    bind_group_layout: wgpu::BindGroupLayout,
+    _pipeline_layout: wgpu::PipelineLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl NisPipelineSet {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        #[cfg(test)]
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut creation_timings = LanczosCreationTimings::default();
+        let (bind_group_layout, layout) = create_resampler_layouts(device, &mut creation_timings);
+        let shaders = measure_creation_step(&mut creation_timings.nis_shader_module_ms, || {
+            crate::gpu_still_shaders::ResamplerShaders::new(
+                device,
+                NIS_UPSCALE_SHADER,
+                Some(crate::gpu_still_shaders::Family::Nis),
+            )
+        });
+        let pipeline = measure_creation_step(&mut creation_timings.nis_upscale_pipeline_ms, || {
+            shaders.create_pipeline(device, &layout, "fs_nis", wgpu::TextureFormat::Rgba8Unorm)
+        });
+        Self {
+            #[cfg(test)]
+            shader_uses_dxbc: shaders.uses_dxbc(),
+            creation_timings,
+            bind_group_layout,
+            _pipeline_layout: layout,
+            pipeline,
+        }
+    }
+    fn prepare_job(
+        self: &Arc<Self>,
+        device: &wgpu::Device,
+        source: &wgpu::Texture,
+        plan: NisUpscalePlan,
+        timings: &mut LanczosGenerationTimings,
+    ) -> Result<NisJob, ()> {
+        if source.format() != wgpu::TextureFormat::Rgba8Unorm
+            || [source.width(), source.height()] != plan.source_size
+        {
+            return Err(());
+        }
+        let started = Instant::now();
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let output_texture =
+            create_target_texture(device, plan.target_size, wgpu::TextureFormat::Rgba8Unorm);
+        let output_view = output_texture.create_view(&Default::default());
+        let uniform = nis_params_uniform(device, plan);
+        let bind_group = create_bind_group(device, &self.bind_group_layout, &source_view, &uniform);
+        let job = NisJob {
+            pipelines: Arc::clone(self),
+            output_texture,
+            output_view,
+            bind_group,
+            _uniform: uniform,
+        };
+        timings.prepare_job_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(job)
+    }
 }
 
 impl Lanczos3Resampler {
     fn new(device: &wgpu::Device) -> Self {
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(LANCZOS3_SHADER)),
-        });
-        let visible_upscale_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(VISIBLE_UPSCALE_LANCZOS3_SHADER)),
-        });
-        let nis_upscale_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(NIS_UPSCALE_SHADER)),
-        });
-        let pixel_aa_upscale_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(PIXEL_AA_UPSCALE_SHADER)),
-        });
+        #[cfg(test)]
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut creation_timings = LanczosCreationTimings::default();
+        let (bind_group_layout, layout) = create_resampler_layouts(device, &mut creation_timings);
         Self {
-            vertical_pipeline: create_pipeline(
-                device,
-                &layout,
-                &shader,
-                "fs_vertical",
-                wgpu::TextureFormat::Rgba16Float,
-            ),
-            horizontal_pipeline: create_pipeline(
-                device,
-                &layout,
-                &shader,
-                "fs_horizontal",
-                wgpu::TextureFormat::Rgba8Unorm,
-            ),
-            visible_upscale_vertical_pipeline: create_pipeline(
-                device,
-                &layout,
-                &visible_upscale_shader,
-                "fs_vertical",
-                wgpu::TextureFormat::Rgba16Float,
-            ),
-            visible_upscale_horizontal_pipeline: create_pipeline(
-                device,
-                &layout,
-                &visible_upscale_shader,
-                "fs_horizontal",
-                wgpu::TextureFormat::Rgba8Unorm,
-            ),
-            nis_upscale_pipeline: create_pipeline(
-                device,
-                &layout,
-                &nis_upscale_shader,
-                "fs_nis",
-                wgpu::TextureFormat::Rgba8Unorm,
-            ),
-            pixel_aa_pipeline: create_pipeline(
-                device,
-                &layout,
-                &pixel_aa_upscale_shader,
-                "fs_pixel_aa",
-                wgpu::TextureFormat::Rgba8Unorm,
-            ),
+            creation_timings,
             bind_group_layout,
+            pipeline_layout: layout,
+            downscale: OnceCell::new(),
+            visible_upscale: OnceCell::new(),
+            pixel_art: OnceCell::new(),
         }
+    }
+
+    fn downscale_pipelines(
+        &self,
+        device: &wgpu::Device,
+        timings: &mut LanczosGenerationTimings,
+    ) -> &LanczosTwoPassPipelines {
+        get_or_create_pipeline(
+            &self.downscale,
+            timings,
+            LanczosPipelineBranch::Downscale,
+            |steps| {
+                let shader = measure_creation_step(&mut steps.lanczos3_shader_module_ms, || {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(LANCZOS3_SHADER)),
+                    })
+                });
+                LanczosTwoPassPipelines {
+                    vertical: measure_creation_step(&mut steps.vertical_pipeline_ms, || {
+                        create_pipeline(
+                            device,
+                            &self.pipeline_layout,
+                            &shader,
+                            "fs_vertical",
+                            wgpu::TextureFormat::Rgba16Float,
+                        )
+                    }),
+                    horizontal: measure_creation_step(&mut steps.horizontal_pipeline_ms, || {
+                        create_pipeline(
+                            device,
+                            &self.pipeline_layout,
+                            &shader,
+                            "fs_horizontal",
+                            wgpu::TextureFormat::Rgba8Unorm,
+                        )
+                    }),
+                }
+            },
+        )
+    }
+
+    fn visible_upscale_pipelines(
+        &self,
+        device: &wgpu::Device,
+        timings: &mut LanczosGenerationTimings,
+    ) -> &LanczosTwoPassPipelines {
+        get_or_create_pipeline(
+            &self.visible_upscale,
+            timings,
+            LanczosPipelineBranch::VisibleUpscale,
+            |steps| {
+                let shader =
+                    measure_creation_step(&mut steps.visible_upscale_shader_module_ms, || {
+                        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: None,
+                            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(
+                                VISIBLE_UPSCALE_LANCZOS3_SHADER,
+                            )),
+                        })
+                    });
+                LanczosTwoPassPipelines {
+                    vertical: measure_creation_step(
+                        &mut steps.visible_upscale_vertical_pipeline_ms,
+                        || {
+                            create_pipeline(
+                                device,
+                                &self.pipeline_layout,
+                                &shader,
+                                "fs_vertical",
+                                wgpu::TextureFormat::Rgba16Float,
+                            )
+                        },
+                    ),
+                    horizontal: measure_creation_step(
+                        &mut steps.visible_upscale_horizontal_pipeline_ms,
+                        || {
+                            create_pipeline(
+                                device,
+                                &self.pipeline_layout,
+                                &shader,
+                                "fs_horizontal",
+                                wgpu::TextureFormat::Rgba8Unorm,
+                            )
+                        },
+                    ),
+                }
+            },
+        )
+    }
+
+    fn pixel_art_pipelines(
+        &self,
+        device: &wgpu::Device,
+        timings: &mut LanczosGenerationTimings,
+    ) -> &wgpu::RenderPipeline {
+        get_or_create_pipeline(
+            &self.pixel_art,
+            timings,
+            LanczosPipelineBranch::PixelArt,
+            |steps| {
+                let shader = measure_creation_step(&mut steps.pixel_aa_shader_module_ms, || {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(PIXEL_AA_UPSCALE_SHADER)),
+                    })
+                });
+                measure_creation_step(&mut steps.pixel_aa_pipeline_ms, || {
+                    create_pipeline(
+                        device,
+                        &self.pipeline_layout,
+                        &shader,
+                        "fs_pixel_aa",
+                        wgpu::TextureFormat::Rgba8Unorm,
+                    )
+                })
+            },
+        )
     }
 
     fn prepare_job(
@@ -3192,12 +3721,15 @@ impl Lanczos3Resampler {
         device: &wgpu::Device,
         source: &wgpu::Texture,
         plan: LanczosPlan,
+        timings: &mut LanczosGenerationTimings,
     ) -> Result<LanczosJob, ()> {
         if source.format() != wgpu::TextureFormat::Rgba8Unorm
             || [source.width(), source.height()] != plan.source_size
         {
             return Err(());
         }
+        let ready = self.downscale_pipelines(device, timings);
+        let started = Instant::now();
         let source_view = source.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: 0,
             mip_level_count: Some(1),
@@ -3228,7 +3760,8 @@ impl Lanczos3Resampler {
             &intermediate_view,
             &horizontal_uniform,
         );
-        Ok(LanczosJob {
+        let job = LanczosJob {
+            pipelines: ready.clone(),
             _intermediate_texture: intermediate_texture,
             intermediate_view,
             output_texture,
@@ -3237,22 +3770,9 @@ impl Lanczos3Resampler {
             horizontal_bind_group,
             _vertical_uniform: vertical_uniform,
             _horizontal_uniform: horizontal_uniform,
-        })
-    }
-
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder, job: &LanczosJob) {
-        self.encode_pass(
-            encoder,
-            &job.intermediate_view,
-            &self.vertical_pipeline,
-            &job.vertical_bind_group,
-        );
-        self.encode_pass(
-            encoder,
-            &job.output_view,
-            &self.horizontal_pipeline,
-            &job.horizontal_bind_group,
-        );
+        };
+        timings.prepare_job_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(job)
     }
 
     fn prepare_visible_upscale_job(
@@ -3260,12 +3780,15 @@ impl Lanczos3Resampler {
         device: &wgpu::Device,
         source: &wgpu::Texture,
         plan: VisibleUpscalePlan,
+        timings: &mut LanczosGenerationTimings,
     ) -> Result<LanczosJob, ()> {
         if source.format() != wgpu::TextureFormat::Rgba8Unorm
             || [source.width(), source.height()] != plan.source_size
         {
             return Err(());
         }
+        let ready = self.visible_upscale_pipelines(device, timings);
+        let started = Instant::now();
         let source_view = source.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: 0,
             mip_level_count: Some(1),
@@ -3306,7 +3829,8 @@ impl Lanczos3Resampler {
             &intermediate_view,
             &horizontal_uniform,
         );
-        Ok(LanczosJob {
+        let job = LanczosJob {
+            pipelines: ready.clone(),
             _intermediate_texture: intermediate_texture,
             intermediate_view,
             output_texture,
@@ -3315,60 +3839,9 @@ impl Lanczos3Resampler {
             horizontal_bind_group,
             _vertical_uniform: vertical_uniform,
             _horizontal_uniform: horizontal_uniform,
-        })
-    }
-
-    fn encode_visible_upscale(&self, encoder: &mut wgpu::CommandEncoder, job: &LanczosJob) {
-        self.encode_pass(
-            encoder,
-            &job.intermediate_view,
-            &self.visible_upscale_vertical_pipeline,
-            &job.vertical_bind_group,
-        );
-        self.encode_pass(
-            encoder,
-            &job.output_view,
-            &self.visible_upscale_horizontal_pipeline,
-            &job.horizontal_bind_group,
-        );
-    }
-
-    fn prepare_nis_upscale_job(
-        &self,
-        device: &wgpu::Device,
-        source: &wgpu::Texture,
-        plan: NisUpscalePlan,
-    ) -> Result<NisJob, ()> {
-        if source.format() != wgpu::TextureFormat::Rgba8Unorm
-            || [source.width(), source.height()] != plan.source_size
-        {
-            return Err(());
-        }
-        let source_view = source.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        let output_texture =
-            create_target_texture(device, plan.target_size, wgpu::TextureFormat::Rgba8Unorm);
-        let output_view = output_texture.create_view(&Default::default());
-        let uniform = nis_params_uniform(device, plan);
-        let bind_group = create_bind_group(device, &self.bind_group_layout, &source_view, &uniform);
-        Ok(NisJob {
-            output_texture,
-            output_view,
-            bind_group,
-            _uniform: uniform,
-        })
-    }
-
-    fn encode_nis_upscale(&self, encoder: &mut wgpu::CommandEncoder, job: &NisJob) {
-        self.encode_pass(
-            encoder,
-            &job.output_view,
-            &self.nis_upscale_pipeline,
-            &job.bind_group,
-        );
+        };
+        timings.prepare_job_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(job)
     }
 
     fn prepare_pixel_aa_job(
@@ -3376,12 +3849,15 @@ impl Lanczos3Resampler {
         device: &wgpu::Device,
         source: &wgpu::Texture,
         plan: PixelArtUpscalePlan,
+        timings: &mut LanczosGenerationTimings,
     ) -> Result<PixelAaJob, ()> {
         if source.format() != wgpu::TextureFormat::Rgba8Unorm
             || [source.width(), source.height()] != plan.source_size
         {
             return Err(());
         }
+        let ready = self.pixel_art_pipelines(device, timings);
+        let started = Instant::now();
         let source_view = source.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: 0,
             mip_level_count: Some(1),
@@ -3392,53 +3868,47 @@ impl Lanczos3Resampler {
         let output_view = output_texture.create_view(&Default::default());
         let uniform = pixel_aa_params_uniform(device, plan);
         let bind_group = create_bind_group(device, &self.bind_group_layout, &source_view, &uniform);
-        Ok(PixelAaJob {
+        let job = PixelAaJob {
+            pipeline: ready.clone(),
             output_texture,
             output_view,
             bind_group,
             _uniform: uniform,
-        })
-    }
-
-    fn encode_pixel_aa(&self, encoder: &mut wgpu::CommandEncoder, job: &PixelAaJob) {
-        self.encode_pass(
-            encoder,
-            &job.output_view,
-            &self.pixel_aa_pipeline,
-            &job.bind_group,
-        );
-    }
-
-    fn encode_pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        pipeline: &wgpu::RenderPipeline,
-        bind_group: &wgpu::BindGroup,
-    ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        };
+        timings.prepare_job_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(job)
     }
 }
 
+fn encode_lanczos_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bind_group: &wgpu::BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
 struct LanczosJob {
+    pipelines: LanczosTwoPassPipelines,
     _intermediate_texture: wgpu::Texture,
     intermediate_view: wgpu::TextureView,
     output_texture: wgpu::Texture,
@@ -3450,6 +3920,7 @@ struct LanczosJob {
 }
 
 struct NisJob {
+    pipelines: Arc<NisPipelineSet>,
     output_texture: wgpu::Texture,
     output_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
@@ -3457,10 +3928,45 @@ struct NisJob {
 }
 
 struct PixelAaJob {
+    pipeline: wgpu::RenderPipeline,
     output_texture: wgpu::Texture,
     output_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     _uniform: wgpu::Buffer,
+}
+
+impl LanczosJob {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        encode_lanczos_pass(
+            encoder,
+            &self.intermediate_view,
+            &self.pipelines.vertical,
+            &self.vertical_bind_group,
+        );
+        encode_lanczos_pass(
+            encoder,
+            &self.output_view,
+            &self.pipelines.horizontal,
+            &self.horizontal_bind_group,
+        );
+    }
+}
+
+impl NisJob {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        encode_lanczos_pass(
+            encoder,
+            &self.output_view,
+            &self.pipelines.pipeline,
+            &self.bind_group,
+        );
+    }
+}
+
+impl PixelAaJob {
+    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        encode_lanczos_pass(encoder, &self.output_view, &self.pipeline, &self.bind_group);
+    }
 }
 
 enum LanczosWorkJob {
@@ -3656,6 +4162,14 @@ fn create_pipeline(
 mod prewarm_tests;
 
 #[cfg(test)]
+#[path = "gpu_lanczos/measurement_tests.rs"]
+mod measurement_tests;
+
+#[cfg(all(test, windows))]
+#[path = "gpu_lanczos/dxbc_gpu_tests.rs"]
+mod gpu_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3685,6 +4199,77 @@ mod tests {
             FullscreenPaintScaleBranch::OriginalOneToOne
         );
         assert!(physical_scale_is_near_integer(0.5, 2.0));
+    }
+
+    #[test]
+    fn page_material_kind_survives_prepare_capture_and_native_reconstruction() {
+        let ctx = egui::Context::default();
+        let texture = metadata_only_texture(&ctx, [60, 80], egui::TextureOptions::LINEAR);
+        let direct = FullscreenPaintResource::direct(texture.clone());
+        let source = FullscreenPaintResource::resampleable(
+            2,
+            texture,
+            FullscreenPaintSourceGeneration { items: 4, input: 7 },
+        );
+        assert_eq!(
+            direct.page_material_kind(),
+            FullscreenPageMaterialKind::Complete
+        );
+        assert_eq!(
+            source.page_material_kind(),
+            FullscreenPageMaterialKind::Complete
+        );
+
+        // The same allocation can be selected as either a loaded page or a stand-in.
+        // Its dimensions, ID and resampling output must never determine that choice.
+        let native = test_native_resource(source.clone(), [30, 40]);
+        for kind in [
+            FullscreenPageMaterialKind::Complete,
+            FullscreenPageMaterialKind::Provisional,
+        ] {
+            let source = source.clone().with_page_material_kind(kind);
+            let native = source.with_lanczos(Arc::clone(native.lanczos_output().unwrap()), 0);
+            for resource in [
+                direct.clone().with_page_material_kind(kind),
+                source,
+                native.clone(),
+                native.original_resampleable(),
+            ] {
+                assert_eq!(resource.page_material_kind(), kind);
+                let payload = FullscreenPaintPayload::from(resource);
+                assert_eq!(payload.page_material_kind(), kind);
+                let mut cache = GpuLanczosCache::default();
+                let (prepared, _) = payload.prepare(
+                    &mut cache,
+                    None,
+                    None,
+                    0.5,
+                    1.0,
+                    None,
+                    PostFilter::None,
+                    0,
+                    AnimeUpscaleSourceLimit::default(),
+                );
+                assert_eq!(prepared.page_material_kind(), kind);
+                let captured = payload.capture_presentation(&ctx);
+                assert_eq!(captured.page_material_kind(), kind);
+                let held = FullscreenPaintPayload::PresentationMaterial(captured);
+                assert_eq!(held.page_material_kind(), kind);
+                assert_eq!(held.capture_presentation(&ctx).page_material_kind(), kind);
+                let (prepared_held, _) = held.prepare(
+                    &mut cache,
+                    None,
+                    None,
+                    2.0,
+                    1.0,
+                    None,
+                    PostFilter::None,
+                    0,
+                    AnimeUpscaleSourceLimit::default(),
+                );
+                assert_eq!(prepared_held.page_material_kind(), kind);
+            }
+        }
     }
 
     #[test]
@@ -5343,6 +5928,7 @@ mod tests {
         let (prepared, event) = payload.prepare(
             &mut cache,
             None,
+            None,
             1.0,
             2.0,
             None,
@@ -5523,6 +6109,7 @@ mod tests {
             let mut cache = GpuLanczosCache::default();
             let (prepared, event) = cache.resolve(
                 None,
+                None,
                 &original,
                 scale,
                 1.0,
@@ -5542,6 +6129,7 @@ mod tests {
 
     #[test]
     fn ordinary_prepare_output_limit_fallback_captures_actual_managed_allocation() {
+        crate::test_gpu_group::assert_gpu_test_group();
         // A real headless state gets past the ordinary renderer-availability gate.
         // No surface/window, texture upload, resampler or presentation is created.
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -5583,6 +6171,7 @@ mod tests {
         for first in [true, false] {
             let (prepared, event) = cache.resolve(
                 Some(&render_state),
+                None,
                 &original,
                 2.0,
                 1.0,
@@ -6044,6 +6633,7 @@ mod tests {
 
     #[test]
     fn back_native_execution_rechecks_no_removal_before_backing_claim_or_mutation() {
+        crate::test_gpu_group::assert_gpu_test_group();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
         let instance = wgpu::Instance::new(descriptor);
@@ -6090,6 +6680,7 @@ mod tests {
         assert!(matches!(
             cache.execute_prewarm_with_policy(
                 &rs,
+                None,
                 &resource,
                 plan,
                 NativePrewarmPolicy::NoRemoval,
@@ -6107,6 +6698,7 @@ mod tests {
         assert!(matches!(
             cache.execute_prewarm_with_policy(
                 &rs,
+                None,
                 &resource,
                 plan,
                 NativePrewarmPolicy::NoRemoval,
@@ -6132,7 +6724,7 @@ mod tests {
             ),
         );
         assert!(matches!(
-            cache.execute_prewarm(&rs, &resource, plan, |_| true),
+            cache.execute_prewarm(&rs, None, &resource, plan, |_| true),
             NativePrewarmExecution::Submitted { .. }
         ));
         assert!(!cache.entries.contains_key(&old));
@@ -6142,6 +6734,7 @@ mod tests {
         assert!(matches!(
             empty.execute_prewarm_with_policy(
                 &rs,
+                None,
                 &resource,
                 plan,
                 NativePrewarmPolicy::NoRemoval,

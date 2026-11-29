@@ -3,13 +3,30 @@
 //! Composition, helper focus contracts and retries belong to egui-ime.
 //! Keyboard ownership, diagnostic records and logging remain in this crate.
 
+#[cfg(test)]
+#[path = "app/tests/typing/probes.rs"]
+pub(crate) mod typing_probe;
+
 use egui_ime::TextInputDiagnosticKeyPolicy;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use egui_ime::{
     focused_text_input, ime_composing_with_pending_events, ime_input_active_in_viewport,
-    install_ime_input_policy, recovering_text_input,
+    recovering_text_input,
 };
+
+/// Install the shared pre-input ownership policies before the context's first pass.
+/// Both plugins are idempotent by type, including repeated test setup calls.
+pub(crate) fn install_ime_input_policy(ctx: &egui::Context) {
+    egui_ime::install_ime_input_policy(ctx);
+    crate::keyboard_input::install_popup_escape_policy(ctx);
+}
+
+pub(crate) fn track_drag_value_focus(response: &egui::Response) {
+    begin_pass_diagnostics(&response.ctx);
+    egui_ime::track_drag_value_focus(response);
+    observe_helper_widget(&response.ctx, response.id);
+}
 
 const TEXT_INPUT_KEY_DIAGNOSTIC_ID: &str = "miv_text_input_key_diagnostic";
 const TEXT_INPUT_KEY_DIAGNOSTIC_STARTED_ID: &str = "miv_text_input_key_diagnostic_started";
@@ -482,6 +499,7 @@ pub(crate) fn ime_input_active(ctx: &egui::Context) -> bool {
 /// 二重化する一方、本アプリの文字入力は folder path、tag、bookmark name 等の補助用途であるため
 /// 採用しない。ただし、このような focus / key routing の不具合は本アプリ側の責務であり、
 /// IMM32 の範囲で修正する。「完全な IME には TSF が必要」を未修正の理由にしてはならない。
+#[cfg_attr(test, track_caller)]
 pub(crate) fn show_singleline<'text>(
     ui: &mut egui::Ui,
     text: &'text mut dyn egui::TextBuffer,
@@ -490,10 +508,43 @@ pub(crate) fn show_singleline<'text>(
 ) -> egui::widgets::text_edit::TextEditOutput {
     begin_pass_diagnostics(ui.ctx());
     let output = egui_ime::show_singleline(ui, text, focus_request, configure);
+    #[cfg(test)]
+    typing_probe::field(&output.response, std::panic::Location::caller());
     observe_helper_widget(ui.ctx(), output.response.id);
     output
 }
 
+/// Transfer the already-admitted pending owner to the helper's actual focus.
+pub(crate) fn activate_reserved_focus(ui: &egui::Ui, id: egui::Id) -> bool {
+    begin_pass_diagnostics(ui.ctx());
+    if !egui_ime::activate_reserved_focus(ui, id) {
+        return false;
+    }
+    if let Some(crate::keyboard_input::KeyboardOwner::TextInput {
+        viewport,
+        widget_id,
+        phase: crate::keyboard_input::TextInputPhase::PendingFocus,
+    }) = crate::keyboard_input::cached_keyboard_owner(ui.ctx())
+        && viewport == ui.ctx().viewport_id()
+        && widget_id == id
+    {
+        crate::keyboard_input::cache_keyboard_owner(
+            ui.ctx(),
+            crate::keyboard_input::KeyboardOwner::TextInput {
+                viewport,
+                widget_id,
+                phase: crate::keyboard_input::TextInputPhase::Focused,
+            },
+        );
+    }
+    true
+}
+
+pub(crate) fn end_text_input(ctx: &egui::Context, id: egui::Id) {
+    egui_ime::end_text_input(ctx, id);
+}
+
+#[cfg_attr(test, track_caller)]
 pub(crate) fn add_singleline<'text>(
     ui: &mut egui::Ui,
     text: &'text mut dyn egui::TextBuffer,
@@ -502,11 +553,14 @@ pub(crate) fn add_singleline<'text>(
 ) -> egui::Response {
     begin_pass_diagnostics(ui.ctx());
     let response = egui_ime::add_singleline(ui, text, focus_request, configure);
+    #[cfg(test)]
+    typing_probe::field(&response, std::panic::Location::caller());
     observe_helper_widget(ui.ctx(), response.id);
     response
 }
 
 /// Keep password-field diagnostic details redacted while recording ownership.
+#[cfg_attr(test, track_caller)]
 pub(crate) fn add_singleline_sensitive<'text>(
     ui: &mut egui::Ui,
     text: &'text mut dyn egui::TextBuffer,
@@ -515,10 +569,13 @@ pub(crate) fn add_singleline_sensitive<'text>(
 ) -> egui::Response {
     begin_pass_diagnostics(ui.ctx());
     let response = egui_ime::add_singleline_sensitive(ui, text, focus_request, configure);
+    #[cfg(test)]
+    typing_probe::field(&response, std::panic::Location::caller());
     observe_helper_widget(ui.ctx(), response.id);
     response
 }
 
+#[cfg_attr(test, track_caller)]
 pub(crate) fn add_sized_singleline<'text>(
     ui: &mut egui::Ui,
     size: egui::Vec2,
@@ -528,6 +585,8 @@ pub(crate) fn add_sized_singleline<'text>(
 ) -> egui::Response {
     begin_pass_diagnostics(ui.ctx());
     let response = egui_ime::add_sized_singleline(ui, size, text, focus_request, configure);
+    #[cfg(test)]
+    typing_probe::field(&response, std::panic::Location::caller());
     observe_helper_widget(ui.ctx(), response.id);
     response
 }
@@ -541,6 +600,36 @@ mod tests {
         let ctx = egui::Context::default();
         install_ime_input_policy(&ctx);
         ctx
+    }
+
+    #[test]
+    fn drag_value_facade_observes_normal_numeric_editing_for_diagnostics() {
+        let ctx = test_context();
+        let mut value = 17;
+        let mut field = egui::Id::NULL;
+        ctx.run_ui(Default::default(), |ui| {
+            let response = ui.add(egui::DragValue::new(&mut value));
+            field = response.id;
+            response.request_focus();
+            track_drag_value_focus(&response);
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(
+            viewport_raw_input(egui::ViewportId::ROOT, vec![key_event(egui::Key::ArrowUp)]),
+            |ui| {
+                // App's viewport entry starts diagnostics before DragValue can
+                // consume the arrow in its internal numeric editor.
+                begin_pass_diagnostics(&ctx);
+                let response = ui.add(egui::DragValue::new(&mut value));
+                track_drag_value_focus(&response);
+                record_text_owner(&ctx, field);
+                let diagnostic = diagnostic_for_pass(&ctx).unwrap();
+                assert!(diagnostic.field_seen_after);
+                assert_eq!(diagnostic.field_id_after, Some(field));
+                assert!(!diagnostic_is_anomalous(&diagnostic, Some(field)));
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     fn key_event(key: egui::Key) -> egui::Event {
@@ -1280,6 +1369,12 @@ mod tests {
             reason: "アプリ全体の Tab focus policy を直接検証する低レベル test fixture",
         },
         RawTextEditExemption {
+            path: "src/app.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 1,
+            reason: "色覚シミュレーションのキーが文字入力のフォーカス中に抑止されることを検証する test fixture",
+        },
+        RawTextEditExemption {
             path: "src/keymap.rs",
             line_anchor: "singleline(&mut text)",
             expected_occurrences: 4,
@@ -1302,12 +1397,6 @@ mod tests {
             line_anchor: "singleline(&mut self.color_filter.hex_input)",
             expected_occurrences: 1,
             reason: "RRGGBB 専用の ASCII 制約入力で日本語自由入力ではない",
-        },
-        RawTextEditExemption {
-            path: "src/ui_main.rs",
-            line_anchor: "singleline(&mut self.address)",
-            expected_occurrences: 1,
-            reason: "snapshot 表示中だけ描く disabled 読み取り専用欄",
         },
         RawTextEditExemption {
             path: "src/ui_text.rs",

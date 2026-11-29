@@ -81,7 +81,7 @@ fn capture_composed_flat(ctx: &egui::Context, app: &mut App, anchor: usize) -> A
 
 #[test]
 fn page_turn_merge_master_coverless_tail_builder_preserves_vacant_leaf_motion() {
-    use crate::page_turn_animation::{PageMaterial, project_prepared};
+    use crate::page_turn_animation::PageMaterial;
 
     let _serial = crate::key_input::lock_test_input();
     for direction in [CompositionDirection::Ltr, CompositionDirection::Rtl] {
@@ -168,7 +168,8 @@ fn page_turn_merge_master_coverless_tail_builder_preserves_vacant_leaf_motion() 
             assert_eq!(canonical.pages[usize::from(right)].occurrence, Some(0));
 
             for (outgoing, incoming, forward) in [(&pair, &tail, true), (&tail, &pair, false)] {
-                let leaf = prepare_leaf(outgoing, incoming, forward).unwrap();
+                let leaf = prepare_leaf(outgoing, incoming, forward, PageTurnAnimationStyle::Curl)
+                    .unwrap();
                 let incoming_ids = leaf
                     .incoming
                     .pages
@@ -178,15 +179,7 @@ fn page_turn_merge_master_coverless_tail_builder_preserves_vacant_leaf_motion() 
                 assert_eq!(incoming_ids.len(), incoming.pages.len());
                 let mut previous_angle = 0.0;
                 for progress in [0.0, 0.25, 0.6, 0.95, 1.0] {
-                    let projection = project_prepared(
-                        &leaf.outgoing,
-                        &leaf.incoming,
-                        leaf.direction,
-                        leaf.recipe,
-                        progress,
-                        false,
-                    )
-                    .unwrap();
+                    let projection = leaf.project(progress, false).unwrap();
                     assert_eq!(projection.finished, progress == 1.0);
                     assert!(projection.meshes.iter().all(|mesh| {
                         mesh.mesh.texture_id == egui::TextureId::default()
@@ -293,8 +286,7 @@ fn page_turn_merge_master_coverless_tail_builder_preserves_vacant_leaf_motion() 
 
 #[test]
 fn page_turn_merge_master_explicit_singletons_project_without_automatic_cover_proof() {
-    use crate::page_turn_animation::project_prepared;
-
+    let _input = crate::key_input::lock_test_input();
     for direction in [CompositionDirection::Ltr, CompositionDirection::Rtl] {
         for cover in [false, true] {
             for reordered_hidden in [false, true] {
@@ -333,7 +325,7 @@ fn page_turn_merge_master_explicit_singletons_project_without_automatic_cover_pr
                 let first = capture_composed_flat(&ctx, &mut app, 0);
                 let pair = capture_composed_flat(&ctx, &mut app, 1);
                 assert_eq!(
-                    first.layout[0].formation,
+                    first.binding.layout.formation,
                     SpreadDisplayUnitFormation::Singleton(
                         SpreadDisplaySingletonCause::ExplicitAlone,
                     )
@@ -348,7 +340,7 @@ fn page_turn_merge_master_explicit_singletons_project_without_automatic_cover_pr
                     },
                     "explicit Alone uses the effective first endpoint policy"
                 );
-                assert_eq!(pair.layout[1].pages, vec![1, 2]);
+                assert_eq!(pair.binding.layout.pages, vec![1, 2]);
                 let canonical = canonical_unit(&first).unwrap_or_else(|reason| {
                     panic!("{direction:?}/cover={cover}/hidden={reordered_hidden}: {reason}")
                 });
@@ -363,19 +355,11 @@ fn page_turn_merge_master_explicit_singletons_project_without_automatic_cover_pr
                 );
                 for (outgoing, incoming, forward) in [(&first, &pair, true), (&pair, &first, false)]
                 {
-                    let leaf = prepare_leaf(outgoing, incoming, forward).unwrap_or_else(|reason| {
+                    let leaf = prepare_leaf(outgoing, incoming, forward, PageTurnAnimationStyle::Curl).unwrap_or_else(|reason| {
                         panic!("{direction:?}/cover={cover}/hidden={reordered_hidden}/forward={forward}: {reason}")
                     });
                     for progress in [0.0, 0.25, 0.6, 1.0] {
-                        let projection = project_prepared(
-                            &leaf.outgoing,
-                            &leaf.incoming,
-                            leaf.direction,
-                            leaf.recipe,
-                            progress,
-                            false,
-                        )
-                        .unwrap();
+                        let projection = leaf.project(progress, false).unwrap();
                         assert!(!projection.meshes.is_empty());
                         assert_eq!(projection.finished, progress == 1.0);
                     }
@@ -507,6 +491,7 @@ fn page_turn_merge_master_cached_incoming_requires_every_presentation_permission
 
 #[test]
 fn page_turn_merge_master_alone_first_middle_last_follow_one_endpoint_policy() {
+    let _input = crate::key_input::lock_test_input();
     for direction in [CompositionDirection::Ltr, CompositionDirection::Rtl] {
         for cover in [false, true] {
             for animation in [false, true] {
@@ -1004,7 +989,15 @@ fn page_turn_merge_master_slideshow_barrier_commits_grid_and_deadline_once() {
             app.begin_page_turn_viewer_frame(ctx, false, None);
             let state = app.prepare_fullscreen_state(ctx, 2, FsPageTurnDecision::normal());
             draw_current(&mut app, ui, ctx);
-            app.sync_slideshow_anchor_for_frame(ctx, 2, &state);
+            app.sync_slideshow_anchor_for_frame(
+                ctx,
+                2,
+                &state,
+                SlideshowTimerPass::ViewerRender {
+                    viewport: ctx.viewport_id(),
+                    visible: true,
+                },
+            );
         });
         assert_eq!(app.slideshow_next_at, deadline);
         assert!(

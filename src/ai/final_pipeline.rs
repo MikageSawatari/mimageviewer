@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::upscale_selection::{AiResultInfo, FinalAiSelection};
 use super::{ModelKind, model_manager::ModelManager, runtime::AiRuntime};
 
 pub(crate) trait FinalAiProgressSink {
@@ -14,16 +15,18 @@ impl FinalAiProgressSink for NoFinalAiProgress {}
 
 pub(crate) struct FinalAiExecutionRequest {
     pub(crate) source: Arc<egui::ColorImage>,
-    pub(crate) adjust_before_ai: Option<crate::adjustment::AdjustParams>,
     pub(crate) denoise_kind: Option<ModelKind>,
     pub(crate) upscale_kind: Option<ModelKind>,
     pub(crate) background_mode: u8,
+    pub(crate) snapshot: Arc<crate::mangajanai_addon::Snapshot>,
+    pub(crate) info: AiResultInfo,
 }
 
 pub(crate) struct FinalAiExecutionOutput {
     pub(crate) image: egui::ColorImage,
     pub(crate) source_size: [usize; 2],
     pub(crate) used_upscale: bool,
+    pub(crate) info: AiResultInfo,
 }
 
 pub(crate) enum FinalAiExecutionError {
@@ -31,7 +34,32 @@ pub(crate) enum FinalAiExecutionError {
     Failed(super::failure::FinalAiFailure),
 }
 
-pub(crate) fn effective_upscale_request(
+/// AI stages admitted for the original input canvas. Result provenance overrides
+/// `upscale` with the worker's `used_upscale`; denoise remains the input-range fact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FinalAiStages {
+    pub(crate) denoise: bool,
+    pub(crate) upscale: bool,
+    pub(crate) info: AiResultInfo,
+}
+
+pub(crate) fn final_ai_stages_in_range(
+    mode: crate::settings::AiFeatureMode,
+    params: &crate::adjustment::AdjustParams,
+    [width, height]: [usize; 2],
+    upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
+    denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
+) -> FinalAiStages {
+    FinalAiStages {
+        info: AiResultInfo::default(),
+        denoise: effective_denoise_request(mode, params).is_some()
+            && crate::ai::upscale::should_process_rect(width as u32, height as u32, denoise_limit),
+        upscale: effective_upscale_request(mode, params).is_some()
+            && crate::ai::upscale::should_process_rect(width as u32, height as u32, upscale_limit),
+    }
+}
+
+pub(crate) fn effective_base_upscale_request(
     mode: crate::settings::AiFeatureMode,
     params: &crate::adjustment::AdjustParams,
 ) -> Option<Option<ModelKind>> {
@@ -46,6 +74,18 @@ pub(crate) fn effective_upscale_request(
     }
 }
 
+/// Compatibility projection for candidate-only callers. Concrete resolution is worker-only.
+pub(crate) fn effective_upscale_request(
+    mode: crate::settings::AiFeatureMode,
+    params: &crate::adjustment::AdjustParams,
+) -> Option<Option<ModelKind>> {
+    if super::upscale_selection::upscale_candidate(mode, params) {
+        Some(effective_base_upscale_request(mode, params).flatten())
+    } else {
+        None
+    }
+}
+
 pub(crate) fn effective_denoise_request(
     mode: crate::settings::AiFeatureMode,
     params: &crate::adjustment::AdjustParams,
@@ -55,10 +95,11 @@ pub(crate) fn effective_denoise_request(
         .flatten()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct SelectedFinalAiModels {
     pub(crate) denoise: Option<ModelKind>,
     pub(crate) upscale: Option<ModelKind>,
+    pub(crate) info: AiResultInfo,
 }
 
 /// `category_override` は「表示側が既に分類済みならその答えを使う」ための入口。
@@ -71,33 +112,59 @@ pub(crate) fn select_final_ai_models(
     upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
+    snapshot: Arc<crate::mangajanai_addon::Snapshot>,
 ) -> Option<SelectedFinalAiModels> {
-    let [width, height] = source.size;
-    let upscale_request = effective_upscale_request(mode, params);
-    let denoise_request = effective_denoise_request(mode, params);
-    let upscale_in_range = upscale_request.is_some()
-        && crate::ai::upscale::should_process_rect(width as u32, height as u32, upscale_limit);
-    let denoise_in_range = denoise_request.is_some()
-        && crate::ai::upscale::should_process_rect(width as u32, height as u32, denoise_limit);
-    if !upscale_in_range && !denoise_in_range {
-        return None;
-    }
-    let denoise = denoise_in_range.then_some(denoise_request).flatten();
-    let upscale = if upscale_in_range {
-        match upscale_request.expect("in-range upscale has a request") {
-            Some(kind) => Some(kind),
-            None => {
-                let category = category_override.unwrap_or_else(|| {
-                    let source = crate::app::color_image_to_dynamic(source);
-                    crate::ai::classify::classify_heuristic(&source)
-                });
-                mode.auto_upscale_model(category)
-            }
-        }
-    } else {
-        None
+    let selection = FinalAiSelection {
+        params: params.clone(),
+        mode,
+        upscale_limit,
+        denoise_limit,
+        snapshot,
     };
-    (denoise.is_some() || upscale.is_some()).then_some(SelectedFinalAiModels { denoise, upscale })
+    assert!(
+        !selection.preparing(),
+        "AI admission must await MangaJaNai verification"
+    );
+    let stages = final_ai_stages_in_range(mode, params, source.size, upscale_limit, denoise_limit);
+    let denoise = stages
+        .denoise
+        .then(|| effective_denoise_request(mode, params))
+        .flatten();
+    let info = super::upscale_selection::resolve_upscale(source, &selection, category_override);
+    (denoise.is_some() || info.upscale_model.is_some() || info.manga_unavailable.is_some())
+        .then_some(SelectedFinalAiModels {
+            denoise,
+            upscale: info.upscale_model,
+            info,
+        })
+}
+
+/// All inputs are logical until this worker boundary. Pixel-dependent selection is
+/// made after color adjustment, before background compositing and denoise.
+pub(crate) fn prepare_final_ai(
+    source: Arc<egui::ColorImage>,
+    adjust_before_ai: bool,
+    selection: &FinalAiSelection,
+) -> (Arc<egui::ColorImage>, SelectedFinalAiModels) {
+    let source = if adjust_before_ai && !selection.params.is_color_identity() {
+        Arc::new(crate::adjustment::apply_adjustments_fast(
+            &source,
+            &selection.params,
+        ))
+    } else {
+        source
+    };
+    let models = select_final_ai_models(
+        &source,
+        &selection.params,
+        selection.mode,
+        selection.upscale_limit,
+        selection.denoise_limit,
+        None,
+        selection.snapshot.clone(),
+    )
+    .unwrap_or_default();
+    (source, models)
 }
 
 pub(crate) fn execute_selected_final_ai(
@@ -107,11 +174,49 @@ pub(crate) fn execute_selected_final_ai(
     cancel: &Arc<AtomicBool>,
     progress: &dyn FinalAiProgressSink,
 ) -> Result<FinalAiExecutionOutput, FinalAiExecutionError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(FinalAiExecutionError::Cancelled);
+    }
     let source_size = request.source.size;
-    let denoise_load = load_requested_model(runtime, manager, request.denoise_kind, progress);
-    let upscale_load = load_requested_model(runtime, manager, request.upscale_kind, progress);
+    let denoise_load = load_requested_model(
+        runtime,
+        manager,
+        request.denoise_kind,
+        &request.snapshot,
+        progress,
+    );
+    let upscale_load = load_requested_model(
+        runtime,
+        manager,
+        request.upscale_kind,
+        &request.snapshot,
+        progress,
+    );
     let denoise_model = denoise_load.as_ref().ok().copied().flatten();
     let upscale_model = upscale_load.as_ref().ok().copied().flatten();
+    if request.upscale_kind.is_some_and(ModelKind::is_mangajanai) && upscale_model.is_none() {
+        return Err(FinalAiExecutionError::Failed(
+            upscale_load.err().unwrap_or_else(|| {
+                super::failure::FinalAiFailure::model_unavailable(
+                    "verified MangaJaNai model is unavailable",
+                )
+            }),
+        ));
+    }
+    let mut info = request.info;
+    info.upscale_model = upscale_model;
+    if denoise_model.is_none()
+        && upscale_model.is_none()
+        && request.denoise_kind.is_none()
+        && request.upscale_kind.is_none()
+    {
+        return Ok(FinalAiExecutionOutput {
+            image: (*request.source).clone(),
+            source_size,
+            used_upscale: false,
+            info,
+        });
+    }
     if denoise_model.is_none() && upscale_model.is_none() {
         return Err(FinalAiExecutionError::Failed(
             denoise_load
@@ -127,28 +232,13 @@ pub(crate) fn execute_selected_final_ai(
     if cancel.load(Ordering::Relaxed) {
         return Err(FinalAiExecutionError::Cancelled);
     }
-    let source = request.adjust_before_ai.as_ref().map_or_else(
-        || Arc::clone(&request.source),
-        |params| {
-            Arc::new(crate::adjustment::apply_adjustments_fast(
-                &request.source,
-                params,
-            ))
-        },
-    );
-    if cancel.load(Ordering::Relaxed) {
-        return Err(FinalAiExecutionError::Cancelled);
-    }
+    let source = request.source;
     let background = if request.background_mode == 1 {
         [255, 255, 255]
     } else {
         [0, 0, 0]
     };
-    let mut image = if upscale_model.is_some() {
-        crate::app::color_image_to_dynamic_composited(&source, background)
-    } else {
-        crate::app::color_image_to_dynamic(&source)
-    };
+    let mut image = final_ai_input(&source, upscale_model.is_some(), background);
 
     if let Some(kind) = denoise_model {
         let tile_progress = |completed, total| progress.denoising(completed, total);
@@ -167,6 +257,7 @@ pub(crate) fn execute_selected_final_ai(
                     image: denoised,
                     source_size,
                     used_upscale: false,
+                    info,
                 });
             }
             Err(_error) if cancel.load(Ordering::Relaxed) => {
@@ -199,9 +290,37 @@ pub(crate) fn execute_selected_final_ai(
             image: crate::app::clamp_color_image_for_gpu(result.image),
             source_size,
             used_upscale: result.used_upscale,
+            info: AiResultInfo {
+                upscale_model: result.used_upscale.then_some(kind),
+                ..info
+            },
         }),
         Err(_) if cancel.load(Ordering::Relaxed) => Err(FinalAiExecutionError::Cancelled),
         Err(error) => Err(FinalAiExecutionError::Failed(error.into())),
+    }
+}
+
+pub(crate) fn final_ai_input(
+    source: &egui::ColorImage,
+    upscale: bool,
+    background: [u8; 3],
+) -> image::DynamicImage {
+    if upscale {
+        crate::app::color_image_to_dynamic_composited(source, background)
+    } else {
+        crate::app::color_image_to_dynamic(source)
+    }
+}
+
+pub(crate) fn model_path_for_request(
+    manager: &ModelManager,
+    kind: ModelKind,
+    snapshot: &crate::mangajanai_addon::Snapshot,
+) -> Option<std::path::PathBuf> {
+    if kind.is_mangajanai() {
+        snapshot.path(kind).map(std::path::Path::to_path_buf)
+    } else {
+        manager.model_path(kind)
     }
 }
 
@@ -209,6 +328,7 @@ fn load_requested_model(
     runtime: &AiRuntime,
     manager: &ModelManager,
     kind: Option<ModelKind>,
+    snapshot: &crate::mangajanai_addon::Snapshot,
     progress: &dyn FinalAiProgressSink,
 ) -> Result<Option<ModelKind>, super::failure::FinalAiFailure> {
     let Some(kind) = kind else {
@@ -218,7 +338,8 @@ fn load_requested_model(
     if runtime.is_loaded(kind) {
         return Ok(Some(kind));
     }
-    let Some(path) = manager.model_path(kind) else {
+    let path = model_path_for_request(manager, kind, snapshot);
+    let Some(path) = path else {
         return Ok(None);
     };
     match runtime.load_model(kind, &path) {

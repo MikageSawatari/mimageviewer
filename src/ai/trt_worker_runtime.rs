@@ -79,7 +79,9 @@ pub fn run_infer_worker() -> ! {
     }
 
     // ハンドシェイク: 起動成功を親に通知
-    emit_resp(&WorkerResp::ok_simple(0));
+    let mut handshake = WorkerResp::ok_simple(0);
+    handshake.data_dir = Some(crate::data_dir::get());
+    emit_resp(&handshake);
     crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
 
     let mm = super::model_manager::ModelManager::new();
@@ -392,6 +394,11 @@ fn handle_load_model(
     let Some(kind) = ModelKind::from_str(kind_str) else {
         return WorkerResp::err(format!("unknown model_kind: {kind_str}"));
     };
+    if kind.is_mangajanai() {
+        return WorkerResp::err(format!(
+            "model is not supported by TensorRT worker: {kind_str}"
+        ));
+    }
     let model_path = match mm.model_path(kind) {
         Some(p) => p,
         None => {
@@ -423,4 +430,31 @@ fn emit_resp(resp: &WorkerResp) {
 /// `main.rs` から呼ぶ判定: 子プロセスならこれが true。
 pub fn is_worker_invocation() -> bool {
     std::env::args().any(|a| a == TRT_INFER_WORKER_ARG)
+}
+
+#[cfg(test)]
+mod mangajanai_tests {
+    use super::*;
+
+    #[test]
+    fn mangajanai_load_model_rejects_before_model_resolution_or_runtime_use() {
+        let runtime = super::super::runtime::AiRuntime::empty_for_test();
+        let manager = super::super::model_manager::ModelManager::new();
+        for entry in crate::mangajanai_addon::MODELS {
+            let response = handle_load_model(&runtime, &manager, entry.kind.as_str());
+            assert!(!response.ok);
+            assert!(
+                response
+                    .error
+                    .unwrap()
+                    .contains("not supported by TensorRT worker")
+            );
+            assert!(!runtime.is_loaded(entry.kind));
+        }
+        for kind in super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS {
+            // Preserve the accepted names and routing contract of all five models.
+            assert_eq!(ModelKind::from_str(kind.as_str()), Some(kind));
+            assert!(!kind.is_mangajanai());
+        }
+    }
 }

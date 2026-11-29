@@ -1,4 +1,163 @@
+§1.917: `plane_view_lens_settings_light` / `plane_view_lens_settings_dark` (420×100) と
+`plane_export_size_choices_dark` (460×230、テスト名 `plane_export_size_choices_snapshot_dark`) を追加する。
+環境設定の1行と書き出しの寸法の選択は製品と同じ renderer を使う。PNGは未生成・未目視・比較未実行。
+設計担当が共有 runner で対象3件を生成・目視し、更新指定なしで比較する。
+書き出しダイアログ全体の魚眼向け文言・バリエーションと寸法表示も受入で確認する。
+
+§1.843 第 2 段では、AI 連携の許可補足・見せる情報・許す操作にキー・リング・マウスボタン・ジェスチャーを加える。
+更新対象は既存の `agent_integration_window_{disabled,read,open,organize,records}_{light,dark}` の10枚。
+2026-11-25 に設計担当が共有 runner で再生成し、目視と通常比較 (10 件成功)、glyph lint を行った。
+
+§1.362 段 A は lib の `ui_dialogs::export_batch::tests::gpu_tests` に
+`batch_export_snapshot_default` / `batch_export_snapshot_expanded` /
+`batch_export_snapshot_thumbnail_warning` を追加した。1093×614、製品の純粋 renderer を使い、
+App・実ファイル・worker は使わない。設計担当が生成・目視した3枚で本文高の不足が判明した。
+一括ダイアログ側の高さ指定と描画分割を修正し、長文の下端到達と短文の自然高の配置検査を追加した。
+修正後の配置検査・PNG再生成・比較は実装担当では未実施。
+設計担当が `UPDATE_SNAPSHOTS=1` で対象3件を再生成・目視し、更新指定なしで比較する。
+小画面100%/200%の操作行・×・実wheelによる末尾到達は別のheadless回帰で検査する。
+
+§1.880 は `folder_cell_background_settings_light` / `folder_cell_background_settings_dark`
+(720×520) と `folder_cell_background_cells_light` / `folder_cell_background_cells_dark`
+(630×500) の4定義を追加する。環境設定の本体 renderer と実際のセル painter を使う。
+セル見本は代表画像あり・アイコンのみ・検索結果・選択中・画像・書庫内フォルダ・チェック中・本・ドライブを描く。
+App・実ファイル・worker は使わず、代表画像はメモリ内の単色テクスチャ。
+PNG の生成・目視・通常比較は未実施で、ClaudeCode が行う。`integration` の `ui_snapshot::` モジュールは既存の gpu group 対象。
+
 # UI スナップショットテスト運用方針
+
+§1.893 の最小幅回帰としてlibの `preferences_context_menu_layout_narrow_pdf_page_snapshot` を追加する。
+`preferences_context_menu_layout_narrow_pdf_page` は624ptの環境設定から左ツリーと間隔を除いた
+436×700の領域に、Windowと同じ余白・右パネルのスクロールバー・PDF内ページ場面を描く。
+本体の純粋rendererを使い、Appや実ファイルは使わない。nextestのgpu groupへ完全名で登録した。
+既存の `preferences_context_menu_layout` / `preferences_context_menu_layout_open_with` も更新候補。
+PNG生成・目視・通常比較は設計担当が行う。全場面×2幅の配置と操作は別のheadless検査で扱う。
+初回差分について設計担当は配置検査の成功とsnapshot 3件の不一致を報告した（新規1件はbaselineなし）。
+既定幅の中央揃えと狭幅の注記前の隙間を追補修正した。2回目の実装担当の引き継ぎ時点では、
+PNG生成・目視・比較と強化した配置検査は未実施だった。
+その後、設計担当（ClaudeCode）が `b91578e54` までのPNG生成・目視・比較を実施し、
+配置検査とスナップショットテスト2件、および `ui_dialogs::preferences::` / `context_menu` の517件が成功した。
+変異A（項目欄の固定高・中央寄せ）、B（`end_row` 削除）、C（注記のWrap）は各々狙った検査で失敗した。
+`open_with` はスクロール位置の違いを含め、一部が約5px移動している（独立レビュー担当の画像観察）。
+実機は未確認。独立レビュー: REVISE (P2・P3)、3 回目で対応。
+3回目では文字Galleyの行数で複数行を判定し、1.4倍の全場面×2幅の配置・操作検査を追加した。
+3回目の実装担当の引き継ぎ時点では、PNG比較と配置/操作・関連テストは未実施だった。
+3回目ではPNGを追加・更新していない。その後、設計担当が `ca7dd7500` で
+`ui_dialogs::preferences::` / `context_menu` の518件の成功と、スナップショット3枚に差分が無いことを確かめた。
+実機は未確認。
+
+§1.363 段5は、環境設定の本体rendererへ固定の読み込み結果を渡す
+`ui_dialogs::preferences::operation_script::tests::operation_script_preferences_snapshot_light` /
+`operation_script_preferences_snapshot_dark` の2件（560×690）を追加する。App・実ファイル・workerは使わない。
+libの2件はnextestのgpu groupへ登録する。設計担当が初回の2枚を生成・目視し、レイアウトの崩れがないと報告した。
+自動で動く処理の説明とボタン名の括弧を変更した後も、設計担当が `UPDATE_SNAPSHOTS=1` で再生成し2件成功と報告した。
+今回の同一フレーム入力テストの変更では描画・PNGを変更していない。変更後のテストと更新指定なしの画像比較は実装担当では未実行。
+下書きの確定・子の確認・ファイル操作の順序・狭い画面の到達性は別の回帰テストで検査する。
+同一フレームの入力は `Harness::input_mut().events` にまとめる。kittest 0.37の `.click()` / `key_press()` は
+キューの各イベントを別フレームで処理するため、それらを続けても同一フレームにならない。
+ポインタのhoverとpressを先に成立させ、トリガーを動かすreleaseとキーを同じRawInputへ渡す。
+
+§1.890 / §1.857 の変更は `prefs-890-857-862-plan.md` を参照。低コントラスト確認の PNG は追加せず、文言と遷移を headless テストで検査する。既定色の4枚は変更なしの見込み。狭幅の折り返しとラベル付きコンボの分離は既存 fixture の比較が必要で、PNG の生成・比較・目視は未実施 (コンパイル禁止の委任条件)。変更が出たものだけ設計担当が生成して目視する。
+
+§1.843 の AI 連携は、既存の `agent_integration_window_{disabled,read,open,organize,records}_{light,dark}`
+の10枚を更新対象にする。新しい許可2つと補足、3区画の表示、確認なしで実行する範囲の説明を追加した。
+disabled / read は新しいチェックをOFF、open / organize / records はONにして描く。
+新しいPNGや登録確認画面の更新は不要。1093×614 / 1366×728、100% / 200%の閉じる操作と末尾への
+スクロールの検査は、既存のheadlessテストで全許可ONを扱う。
+2026-11-23 に設計担当が更新指定ありで10枚を生成・目視し、更新指定なしの通常比較 (266件) も通った。
+
+同日の `stack_script` 追加では、同じ10枚の許可補足・公開情報・許す操作に、本文の読み書きを含める。
+設定許可 OFF では本文を見せないこと、ON でも連携無効なら渡さないことを既存の権限組合せテストで検査する。
+環境設定のスタック用ボタンは処理先だけの変更で、表示文言とレイアウトは変えない。
+**この追加後の PNG は未更新・未目視で、通常比較も未実施**。上記266件の成功は追加前の記録として保持し、
+今回の証拠には再利用しない。生成・目視・通常比較と小画面の headless 回帰は統括へ引き継ぐ。
+
+§1.858 段2・§1.860 は `hover_860_drop_targets_light` / `hover_860_drop_targets_dark`
+（350×340）を追加する。App・worker・実ファイルを使わず、本体と共通のツリー行、
+サムネイルセル、詳細行の背景描画に固定の落とし先を渡し、通常行／セルと並べる。
+強調対象のパスと場所、外部だけの強調、変更時だけの再描画は別の headless 回帰で検査する。
+**PNG は未生成・未目視、比較も未実行**。設計担当が共有 runner で対象2件を生成し、
+明暗の塗り・枠・文字の判読性と欠け・重なりを確認してから、更新指定なしで比較する。
+`integration` の `ui_snapshot::` モジュールは既存の `gpu` group 対象である。
+
+§1.818 段階7のブラウザ連携は、純粋 renderer に固定の worker snapshot と入力文字列を渡す。
+`browser818_preferences_light`、`browser818_preferences_dark_long_path`、
+`browser818_preferences_unavailable`、`browser818_preferences_processing` の4定義（560×460）を追加した。
+App・実環境・レジストリ・フォルダ picker は使用しない。`integration` の `ui_snapshot::` モジュールは既存の gpu group 対象。
+PNG は未生成・未目視。設計担当が対象4件だけ `UPDATE_SNAPSHOTS=1` で生成し、欠け・重なり・明暗・長いパスを目視後、通常比較を行う。
+設定の採用、worker 完了の回収、場所▼の条件と順序は別の状態／handler 回帰で検査する。
+
+§1.823〜§1.826 の拡張では、環境設定fixtureの定義を更新した。既存の
+`fullscreen_in_page_scroll_settings_light_default` / `fullscreen_in_page_scroll_settings_dark_enabled`
+は540×220から540×340へ拡大し、滑らかな移動と N 字 / Z 字の移動量の行を加える。
+新規に `fullscreen_scroll_then_turn_settings_light` / `fullscreen_wheel_zoom_settings_dark`
+の2定義（各540×340）を加え、ホイールの追加2選択の説明を描く。
+enabled fixtureは滑らかな移動ON・移動量50%・横優先を使い、既定fixtureはOFF・85%・縦優先を保つ。
+**今回のPNGは未生成・未目視で、更新指定なしの比較も未実施**。下記の§1.474の成功記録を今回の証拠として再利用しない。
+4件は実snapshot時にGPU rendererを作るため、nextestの `gpu` group 対象として登録する。
+設定UIからOKを経た反映と実handlerの操作は別のheadless回帰で検査する。実装・検証状況は
+[拡張設計の実装記録](fullscreen-scroll-page-turn-plan.md#11-実装記録)に集約する。
+
+§1.474 のページ内スクロールは、環境設定の3項目を明／暗で描く
+`fullscreen_in_page_scroll_settings_light_default`（540×220、27,932 bytes）と
+`fullscreen_in_page_scroll_settings_dark_enabled`（540×220、29,450 bytes）、
+読み順の小パネル `fullscreen_overflow_panel_reading_order`（720×340、16,461 bytes）を追加した。
+既存の `fullscreen_overflow_panel_root` / `fullscreen_overflow_panel_page_turn_on`（各720×440）と
+`fullscreen_overflow_panel_root_tall`（720×680）は読み順の行を加えて更新した。
+tall は11行すべてを表示し、短い画面の root はスクロールする。
+`preferences_viewer_notice_visibility`（560×360）も、同じ設定ページに3行増えた分の
+スクロールバーの長さだけを更新した。差は右端の30ピクセル（x=544..551、y=42..47）で本文は同一。
+7枚は計285,387 bytes。実装担当が、3項目・説明文・選択表示・戻る・閉じる・tallの全行を実際のPNGで目視し、
+設計担当 (ClaudeCode) も新規3枚と root / root_tall を目視して、欠けや重なりがないことを確認した。
+`UPDATE_SNAPSHOTS=1` は関係するlibの9件だけに指定し、更新後の通常比較も9/9成功。
+integrationの `cargo test --test ui_snapshot -- --test-threads=2` も更新指定なしで259/259成功し、他のPNG変更はない。
+行高・制約時の末尾到達・各選択と保存・キー／ホイールの所有は別のheadless回帰で検査する。
+製品アプリは起動していない。実行結果と全画像の一覧は[設計書 §7](fullscreen-in-page-scroll-plan.md#implementation-record)に記録する。
+
+入力履歴 popup の表示面テーマ追従（2026-11-14、v5.2.0 の退行修正）は、既存の Dark と同じ純粋 fixture に
+`ResolvedTheme::Light` を渡す `search_history_popup_light` を追加する。明るい popup 背景・文字・選択行と
+欠け・重なりがないことを目視した。既存 PNG (`search_history_popup_dark` を含む) は変わらない。
+
+§1.764の自動切り出しは `cover_auto_crop_small_100_light` / `cover_auto_crop_small_200_dark` の2枚を追加する。
+1093×614、UI倍率100%/200%で、製品と同じ純粋rendererに自動設定ON・手動範囲ありを渡す。
+「手動の範囲を解除すると、自動の判定に戻ります。」の全文、固定操作行、画像全体とhandleを実装担当が目視した。
+2枚は計165,429 bytes。既存の手動用2枚は更新しない。生成画素のみを使い、App・worker・製品アプリを起動しない。
+共有のサムネイル設定を描く `preferences_favorite_view_state_dark` は、新しいcheckboxと説明に合わせ1枚だけ更新した。
+620×260、77,887 bytes。実装担当が追加文の全文、後続の文字サイズ等の項目、scrollbarを目視確認した。
+独立レビューと外部画像による検出精度の受入れは設計担当が別に行う。検証結果は[表紙範囲設計 §16](cover-crop-plan.md#16-第2段自動の実装引き継ぎ2026-11-12)へ記録する。
+
+§1.764 の手動表紙範囲は `cover_crop_small_100_light` / `cover_crop_small_200_dark` の2枚を追加。
+1093×614の物理領域で、200% は546.5×307の論理領域として検査する。2枚は計150,038 bytes。
+製品と共通の純粋 Window renderer に生成画像を渡し、App・worker・製品アプリを起動しない。
+実装担当と独立 reviewer が、100% の全説明文・画像・handle、200% の初期表示での画像全体・handle・固定操作行を目視した。
+200% の補足文は同じ本文を下へスクロールして読む。headless 回帰は本文 clip と handle 全体、補足文への wheel 到達、
+各操作の実クリック、無効な範囲の OK 後のエラー表示・DB 不変を100%/200%で検査する。
+新規2件の更新後、更新指定なしの `ui_snapshot` 251件が成功。既存 PNG の変更はない。
+これは実機の操作感・実 IME・GPU 表示の受入れではない。検証の正本は [表紙範囲設計 §15](cover-crop-plan.md#15-第1段手動の実装と検証2026-11-11)。
+
+§1.732 はフォルダを含む削除の必須確認に合わせ、環境設定の説明文と既存の
+`preferences_recycle_bin_delete_confirmation`（560×230、61,954 bytes）だけを更新した。
+実装担当と独立 reviewer が全文・折り返し・余白を目視し、欠けや重なりがないことを確認した。
+`preferences_folder_edit_restore`（620×680）も再生成して比較し、従来 PNG と byte 単位で一致した。
+2件の更新指定なしの通常比較も成功した。純粋な設定描画 fixture で、製品アプリの起動は含まない。
+一覧セルのレイアウト・チェック印の描画は変えていない。検証記録は
+[フォルダ選択の設計 §7](folder-check-selection-plan.md#7-実装と検証の記録2026-11-10)を参照。
+
+§1.759 は `tests/ui_snapshot.rs::exif_gps_maps_dark` で、製品と共通の EXIF renderer に
+固定の撮影位置を渡す。`exif_gps_maps_dark.png` は300×165、12,267 bytesの1枚。
+GPS の緯度・経度と「Google マップで開く」の文字欠け・重なりがないことを生成後に目視確認し、
+更新指定なしの通常比較も1件成功した。App・worker・製品起動は含めず、ブラウザーも開かない。
+写真切替・見開き左右・欠損／不正／非表示・固定の失敗通知は、lib の `gps_maps_panel_*` で
+記録用 opener を注入して別に検査する。
+
+3D写真 段C（2026-11-07）は `depth_export_settings_small_dark` /
+`depth_export_progress_small_dark` の2枚（1093×614、55,224 / 29,457 bytes）を追加した。
+設定の各選択・既定4ループ・固定操作行・タイトル×、進行数と取消の表示を実装担当と
+独立reviewerが目視した。`depth_export_small_viewport_keeps_actions_visible_and_reaches_settings`
+は1093×614と546.5×307（200%相当の論理面積）でスクロール末尾・固定操作行と
+保存／取消／タイトル×の実クリックを検査する。進行表示は短文の自然高を維持する。
+純描画fixtureで、App・worker・製品アプリは起動しない。UPDATEなしのdepth関連6/6成功、
+既存535枚のSHA-256変更0。実行ログと段C全体の検証は[3D計画 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位)に集約する。
 
 §1.730 は共通 modal の Confirm を純粋描画する `caption_delete_confirmation_snapshot` で
 `caption_delete_confirmation_dark.png` 1枚を保持する。App・DB・worker は fixture に含めない。
@@ -27,6 +186,12 @@ fixtureから描く `folder_location_menu_dark`（260×230、10,055 bytes）を�
 「フォルダバーを隠す」を操作できることと背面へのwheel非伝播をheadless検査する。
 並び順・欠損・重複・表示OFFは共通列挙のstateテスト、実フォルダ取得はKnown Folder APIの
 専用テストで分ける。更新指定なしの対象PNG比較は成功。製品起動・実機検収の証拠とはしない。
+
+§1.464 のツリー行の貼り付けメニューは、`folder_tree_paste_menu_dark`（有効・Dark）、
+`folder_tree_paste_menu_light`（有効・Light）、`folder_tree_paste_menu_disabled_dark`（無効・Dark）の
+3枚（各260×130、計14,764 bytes）を追加する。固定のフォルダ行を右クリックし、製品と共通の
+popup rendererで「貼り付け」の文字・明暗・無効表示を描く。有効/無効はfixtureの引数で渡し、
+App・実環境のクリップボード・ファイルシステム・Shellには触れない。PNGは設計担当が生成し、3枚の文字の欠け・重なりと無効の淡色表示を目視確認した。既存PNGの変更はない。
 
 v5受入B（2026-11-04）の登録確認は`agent_registration_confirmation_small_light`
 （1093×614、70,109 bytes）を1枚追加する。実環境・設定ファイル・登録workerを使わない
@@ -64,6 +229,12 @@ ON・100%・1行のフォルダ代表画像あり／なし、ZIP、VIDEO表示�
 形式と名前・評価・長さの分離、設定の説明・既存操作が表示範囲に収まることを確認した。
 
 ## 目的
+
+§1.925 段Cは `tests/ui_snapshot.rs` の `mangajanai_panel_dark`、
+`mangajanai_download_small_light`、`mangajanai_preferences_dark` を追加する。
+純描画fixtureだけを使い、App・worker・モデルファイル・製品起動は含まない。
+取得画面の1093×614と546.5×307の操作行・タイトル×はgeometryとクリックのテストでも検査する。
+実装担当はPNGを生成していない。UPDATE_SNAPSHOTS=1での生成・目視・通常比較は設計担当へ引き継ぐ。
 
 §1.672 の実親移動は `physical_parent_folder_bar_dark`（760×90）の1枚で、
 論理親と独立したフォルダ＋上矢印ボタンのON表示を保持する。本体共通のpainterと
@@ -152,10 +323,10 @@ egui の描画結果を PNG スナップショットとして保存し、意図�
 
 ```bash
 # 通常実行 (既存スナップショットと比較)
-cargo test --test ui_snapshot
+cargo test -p mimageviewer --test integration ui_snapshot::
 
 # 意図的に見た目を変更した場合のスナップショット更新
-UPDATE_SNAPSHOTS=1 cargo test --test ui_snapshot
+UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::
 ```
 
 更新後は `tests/snapshots/*.png` の差分を必ず目視確認してからコミットする。
@@ -466,7 +637,7 @@ PNGは初回設定/書庫変換確認の1093×614・100%/200%の代表4枚と、
 1. 対象の UI コードが `fn(ui: &mut egui::Ui, ...)` の形になっていることを確認。
    そうでなければ先に `ui_*` モジュールに切り出す (ui_susie_diagnostic.rs を参考に)。
 2. `tests/ui_snapshot.rs` に新しい `#[test]` を追加。
-3. `UPDATE_SNAPSHOTS=1 cargo test --test ui_snapshot` で PNG を生成。
+3. `UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::` で PNG を生成。
 4. 生成された PNG を目視で確認 (想定通りの描画か)。
 5. PNG と `.rs` の変更を一緒にコミット。
 
@@ -572,3 +743,30 @@ UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --lib local_adjust_panel_snapshot
 integrationの `book_manager_window_close_and_mode_controls_in_small_viewport` は12条件で×と方式ボタンを検査し、
 geometryの全組合せへPNGを増やさない。
 更新モードを外した `ui_snapshot` 全224件の通常比較も成功した。
+
+検索欄の入力履歴（§1.756、2026-11-11）は、本体の共有部品を使う
+`toolbar_pinned_search_history_light`（560×100）、`search_history_popup_dark`（440×240）、
+`folder_address_history_light`（560×120）の3枚を追加した。計18,852 bytes。
+既存の常設欄2枚・Everythingバー3枚・フォルダバー設定/整理先3枚・フォルダバー配置10枚、
+計18枚を更新した。新規と更新の21枚は計729,735 bytesで、実装担当が全枚を目視し、
+明暗・狭幅・150%で▼と文字、枠、右側操作、一覧の末尾に欠けや重なりがないことを確認した。
+フォルダバーは全36条件のgeometry/hit検査を維持し、従来の23名を保持する。
+履歴ボタンの移設でnormal/middleのinlineがrowとは異なる配置になるため、
+現在は23名・23種類の画素配置を検査する（0.37採用時の22種類から1種類増加）。
+更新指定あり/なしのintegration `ui_snapshot` は各251件成功した。
+既存の整理先画像3枚はlibの該当25件でも通常比較を確認した。
+新しい部品のfixtureも本体フォントを使い、glyphとaccessibilityの検査を無効にしない。
+製品GUIの起動・実IMEの検収ではなく、設計担当の画像確認と実機確認は別に行う。
+
+§1.756の設計担当の目視後、常設欄は履歴なしと同じ欄全体の幅へ戻し、履歴行は左揃え・
+通常行の塗りなしへ修正した。`toolbar_pinned_search_light` / `toolbar_pinned_search_narrow_dark` /
+`toolbar_pinned_search_history_light` / `search_history_popup_dark` の4枚だけを再更新（計61,794 bytes）。
+実装担当が4枚を目視し、通常幅の折り返し、狭幅、選択行と通常行の区別を確認した。
+一時バーとフォルダバーの既存PNGは変更していない。更新指定あり/なしで各251件成功。
+追補の検証記録は設計書§12。
+
+画像の結合 (§1.904 stage B) は `tests/ui_snapshot.rs` に
+`image_combine_dialog_default_light` / `image_combine_dialog_band_dark` / `image_combine_dialog_small_200` を定義する。
+1093×614で製品と同じWindow・メモリ内の色見本を使い、App・worker・実ファイルは使わない。
+PNGの生成・目視・通常比較は共有runnerへ引き継ぐ。既存の `tools_menu_dark/light` と右クリックメニューの見本も新項目の追加対象。
+小画面の末尾到達と固定操作行、Enter/Esc、generationと進捗の採用は別のheadlessテストで検査する。

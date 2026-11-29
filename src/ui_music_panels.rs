@@ -18,6 +18,319 @@ use crate::app::App;
 use crate::fs_animation::FsCacheEntry;
 use crate::grid_item::GridItem;
 use crate::ui_fullscreen::MusicChromeViewState;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MusicLeftPanelTab {
+    #[default]
+    Jump,
+    Transcript,
+}
+
+/// 音楽ビューの表示セッションだけの状態。App の既存 close 境界からも破棄する。
+#[derive(Default)]
+pub(crate) struct MusicTranscriptPanelSession {
+    owner: Option<egui::Id>,
+    tab: MusicLeftPanelTab,
+    transcript: crate::transcript_panel::TranscriptPanelState,
+}
+impl MusicTranscriptPanelSession {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+    fn bind(&mut self, owner: egui::Id) {
+        if self.owner != Some(owner) {
+            self.reset();
+            self.owner = Some(owner);
+        }
+    }
+}
+
+fn draw_music_left_panel_tabs(
+    ui: &mut egui::Ui,
+    header: egui::Rect,
+    session: &mut MusicTranscriptPanelSession,
+) {
+    let mut header_ui = ui.new_child(egui::UiBuilder::new().max_rect(header));
+    header_ui.horizontal(|ui| {
+        for (tab, label) in [
+            (MusicLeftPanelTab::Jump, "ジャンプ"),
+            (MusicLeftPanelTab::Transcript, "文字起こし"),
+        ] {
+            if ui.selectable_label(session.tab == tab, label).clicked() {
+                if session.tab != tab {
+                    session.transcript.reset();
+                }
+                session.tab = tab;
+            }
+        }
+    });
+}
+#[cfg(test)]
+mod transcript_session_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn music_transcript_composite_harness(
+        dark: bool,
+        missing: bool,
+    ) -> egui_kittest::Harness<'static, MusicTranscriptPanelSession> {
+        use crate::transcript_display::{TranscriptDataState, TranscriptSnapshot};
+        let snapshot = if missing {
+            TranscriptSnapshot {
+                key: "sample.flac".into(),
+                ..Default::default()
+            }
+        } else {
+            TranscriptSnapshot {
+                key:"sample.flac".into(),state:TranscriptDataState::Stale,
+                segments:std::sync::Arc::new(vec![
+                    (1000,4000,"この音声ファイルの文字起こしを表示しています。長い文も途中で省略せず、幅に合わせて折り返します。".into()),
+                    (5000,9000,"今再生している行を強調し、再生位置に合わせて一覧を送ります。".into()),
+                    (10000,14000,"一覧を手で送った後は、再生位置へ戻るボタンで自動送りを再開できます。".into()),
+                ]),
+                used_audio_stream:Some(0),applied_audio_stream:Some(0),
+                ..Default::default()
+            }
+        };
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 460.0))
+            .build_ui_state(
+                move |root_ui, session| {
+                    crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                        let ctx = root_ui.ctx().clone();
+                        crate::os_theme::apply_resolved(
+                            &ctx,
+                            if dark {
+                                crate::os_theme::ResolvedTheme::Dark
+                            } else {
+                                crate::os_theme::ResolvedTheme::Light
+                            },
+                        );
+                        root_ui.painter().rect_filled(
+                            ctx.content_rect(),
+                            0.0,
+                            ctx.global_style().visuals.panel_fill,
+                        );
+                        let main_text_color = ctx.global_style().visuals.text_color();
+                        let left = egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(MUSIC_LEFT_PANEL_WIDTH, 460.0),
+                        );
+                        let right = egui::Rect::from_min_size(
+                            egui::pos2(320.0, 0.0),
+                            egui::vec2(320.0, 460.0),
+                        );
+                        for (panel, is_left) in [(left, true), (right, false)] {
+                            root_ui.painter().rect_filled(panel, 0.0, PANEL_BG);
+                            let edge = if is_left {
+                                [panel.right_top(), panel.right_bottom()]
+                            } else {
+                                [panel.left_top(), panel.left_bottom()]
+                            };
+                            root_ui
+                                .painter()
+                                .line_segment(edge, egui::Stroke::new(1.0, PANEL_DIVIDER));
+                        }
+                        let mut left_ui = root_ui.new_child(egui::UiBuilder::new().max_rect(left));
+                        left_ui.set_clip_rect(left);
+                        crate::os_theme::apply_dark_ui(&mut left_ui);
+                        draw_music_left_panel_tabs(
+                            &mut left_ui,
+                            egui::Rect::from_min_max(
+                                left.min + egui::vec2(8.0, 4.0),
+                                egui::pos2(left.right() - 32.0, 30.0),
+                            ),
+                            session,
+                        );
+                        let body = egui::Rect::from_min_max(
+                            left.min + egui::vec2(8.0, 40.0),
+                            left.max - egui::vec2(8.0, 6.0),
+                        );
+                        let mut body_ui = left_ui.new_child(egui::UiBuilder::new().max_rect(body));
+                        body_ui.set_clip_rect(body);
+                        crate::transcript_panel::draw_transcript_panel_body(
+                            &mut body_ui,
+                            &snapshot,
+                            1.5,
+                            &mut session.transcript,
+                        );
+                        let mut right_ui = root_ui.new_child(
+                            egui::UiBuilder::new().max_rect(right.shrink2(egui::vec2(12.0, 8.0))),
+                        );
+                        right_ui.set_clip_rect(right);
+                        crate::os_theme::apply_dark_ui(&mut right_ui);
+                        right_ui.label(egui::RichText::new("情報").strong());
+                        right_ui.add_space(12.0);
+                        info_row(
+                            &mut right_ui,
+                            "文字起こし",
+                            &crate::transcript_panel::summary_value(&snapshot),
+                            &mut None,
+                        );
+                        assert_eq!(
+                            ctx.global_style().visuals.dark_mode,
+                            dark,
+                            "音楽パネルの暗色設定を main へ漏らさない"
+                        );
+                        assert_eq!(ctx.global_style().visuals.text_color(), main_text_color);
+                    });
+                },
+                MusicTranscriptPanelSession {
+                    tab: MusicLeftPanelTab::Transcript,
+                    ..Default::default()
+                },
+            )
+    }
+
+    #[test]
+    fn music_transcript_panels_dark_snapshot() {
+        let mut harness = music_transcript_composite_harness(true, false);
+        harness.run_steps(8);
+        harness.snapshot("music_transcript_panels_dark");
+    }
+
+    #[test]
+    fn music_transcript_panels_light_snapshot() {
+        let mut harness = music_transcript_composite_harness(false, false);
+        harness.run_steps(8);
+        harness.snapshot("music_transcript_panels_light");
+    }
+
+    #[test]
+    fn music_transcript_missing_composite_keeps_tab_notice_and_right_summary_visible() {
+        for dark in [true, false] {
+            let mut harness = music_transcript_composite_harness(dark, true);
+            harness.run_steps(6);
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 460.0));
+            // 右の行ラベルも同じ名前なので、タブを button として特定する。
+            assert!(
+                bounds.contains_rect(
+                    harness
+                        .get_by_role_and_label(egui::accesskit::Role::Button, "文字起こし")
+                        .rect()
+                )
+            );
+            let notice = harness
+                .get_by_label("文字起こしはまだありません。一覧の右クリックで作れます")
+                .rect();
+            assert!(bounds.contains_rect(notice));
+            assert!(notice.right() <= MUSIC_LEFT_PANEL_WIDTH);
+            let summary = harness.get_by_label("なし").rect();
+            assert!(summary.left() >= 320.0);
+            assert!(bounds.contains_rect(summary));
+        }
+    }
+
+    #[test]
+    fn music_transcript_session_is_owned_by_context_and_source_and_resets_on_close() {
+        let mut session = MusicTranscriptPanelSession::default();
+        let a = egui::Id::unique((1, "a.mp4"));
+        session.bind(a);
+        session.tab = MusicLeftPanelTab::Transcript;
+        session.bind(a);
+        assert_eq!(session.tab, MusicLeftPanelTab::Transcript);
+        session.bind(egui::Id::unique((2, "a.mp4")));
+        assert_eq!(session.tab, MusicLeftPanelTab::Jump);
+        session.tab = MusicLeftPanelTab::Transcript;
+        session.bind(egui::Id::unique((2, "b.mp4")));
+        assert_eq!(session.tab, MusicLeftPanelTab::Jump);
+        session.tab = MusicLeftPanelTab::Transcript;
+        session.reset();
+        assert_eq!(session.tab, MusicLeftPanelTab::Jump);
+        assert!(session.owner.is_none());
+    }
+    #[test]
+    fn music_transcript_tab_is_always_visible_and_clickable_in_small_panel() {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(320.0, 240.0))
+            .build_ui_state(
+                |ui, session| {
+                    draw_music_left_panel_tabs(
+                        ui,
+                        egui::Rect::from_min_size(egui::pos2(8.0, 4.0), egui::vec2(270.0, 26.0)),
+                        session,
+                    );
+                },
+                MusicTranscriptPanelSession::default(),
+            );
+        harness.run_steps(4);
+        for label in ["ジャンプ", "文字起こし"] {
+            assert!(harness.get_by_label(label).rect().right() < 288.0);
+        }
+        harness.get_by_label("文字起こし").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().tab, MusicLeftPanelTab::Transcript);
+        harness.get_by_label("ジャンプ").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().tab, MusicLeftPanelTab::Jump);
+    }
+
+    #[test]
+    fn music_transcript_tab_reopens_and_switches_source_at_current_gap() {
+        let snapshot = crate::transcript_display::TranscriptSnapshot {
+            key: "sample.flac".into(),
+            state: crate::transcript_display::TranscriptDataState::Available,
+            segments: std::sync::Arc::new(
+                (0..300)
+                    .map(|row| (row * 2000, row * 2000 + 1000, format!("発話{row}")))
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(320.0, 460.0))
+            .build_ui_state(
+                |ui,
+                 (session, snapshot, position): &mut (
+                    MusicTranscriptPanelSession,
+                    crate::transcript_display::TranscriptSnapshot,
+                    f64,
+                )| {
+                    session.bind(egui::Id::unique((1, &snapshot.key)));
+                    draw_music_left_panel_tabs(
+                        ui,
+                        egui::Rect::from_min_size(egui::pos2(8.0, 4.0), egui::vec2(270.0, 26.0)),
+                        session,
+                    );
+                    if session.tab == MusicLeftPanelTab::Transcript {
+                        let body = egui::Rect::from_min_max(
+                            egui::pos2(8.0, 40.0),
+                            egui::pos2(312.0, 454.0),
+                        );
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+                        child.set_clip_rect(body);
+                        crate::transcript_panel::draw_transcript_panel_body(
+                            &mut child,
+                            snapshot,
+                            *position,
+                            &mut session.transcript,
+                        );
+                    }
+                },
+                (MusicTranscriptPanelSession::default(), snapshot, 119.5),
+            );
+        harness.run_steps(4);
+        for boundary in 0..3 {
+            if boundary == 1 {
+                // パネルのclose/hideは既存のsession境界で破棄する。
+                harness.state_mut().0.reset();
+                harness.state_mut().2 = 399.5;
+            } else if boundary == 2 {
+                harness.state_mut().1.key = "next.flac".into();
+            }
+            harness.run_steps(2);
+            assert_eq!(harness.state().0.tab, MusicLeftPanelTab::Jump);
+            harness.get_by_label("文字起こし").click();
+            harness.run_steps(2);
+            let (following, layout) = harness.state().0.transcript.scroll_state_for_test();
+            assert!(following);
+            assert!(layout.unwrap().offset.y > if boundary == 0 { 1000.0 } else { 5000.0 });
+        }
+    }
+}
 // 音楽ビューはメイン egui ctx (アプリテーマ = Light になり得る) に描くため、egui 既定の
 // `on_hover_text` はツールチップが明色になる。動画 native HUD (専用ダーク ctx) と見た目を
 // 揃えるため、ctx テーマに依らずダーク枠で描く `hover_tip_dark` を使う。
@@ -136,8 +449,18 @@ pub(crate) fn draw_music_audio_track_selector(
             #[cfg(feature = "test-script")]
             None,
         );
+        if let Some(rect) = menu_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         // A popup above the HUD owns wheel input for the entire frame.
+        let before = ui.ctx().input(|input| input.events.len());
         consume_music_popup_wheel(ui.ctx());
+        // This list advances from raw events, unlike the speed popup's ScrollArea.
+        ui.ctx().input_mut(|input| {
+            if input.events.len() < before {
+                crate::wheel_input::finish_raw_wheel_consumption(input);
+            }
+        });
     }
     ui.ctx().data_mut(|data| data.insert_temp(id, open));
     #[cfg(feature = "test-script")]
@@ -769,7 +1092,11 @@ impl App {
     /// を再計算するため `apply_music_loop_mode` を必ず通す (旧区間の target 残留を防ぐ、Codex P2)。
     pub(crate) fn music_seek_to(&mut self, fs_idx: usize, secs: f64) {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-            player.seek(secs.max(0.0), crate::video::SeekOrigin::User);
+            player.seek(
+                secs.max(0.0),
+                crate::video::SeekPlayback::PreserveIntent,
+                crate::video::SeekOrigin::User,
+            );
         }
         self.apply_music_loop_mode(fs_idx);
     }
@@ -778,9 +1105,10 @@ impl App {
     /// 動画 `seek_relative` の音声版。seek 後のループ target 再計算のため `music_seek_to` に集約する。
     pub(crate) fn music_seek_relative(&mut self, fs_idx: usize, delta_secs: f64) {
         let (pos, dur) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => {
-                (player.position().max(0.0), player.duration().max(0.0))
-            }
+            Some(FsCacheEntry::Video { player, .. }) => (
+                player.user_seek_base_secs().max(0.0),
+                player.duration().max(0.0),
+            ),
             _ => return,
         };
         let target = if dur > 0.0 {
@@ -792,10 +1120,17 @@ impl App {
     }
 
     /// 頭出し (先頭 0.0 へ seek + 即再生)。下 HUD の 頭出しボタンと W キー (VideoSeekStart) の
-    /// 共通実体。ユーザー seek 自体が再生開始を要求する。先に内部 Play を送ると
+    /// 共通実体。明示的な再生開始として seek する。先に内部 Play を送ると
     /// EOF が Seeking へ進んでしまい、UserPlay の登録境界を失うため送らない。
     pub(crate) fn music_seek_start(&mut self, fs_idx: usize) {
-        self.music_seek_to(fs_idx, 0.0);
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            player.seek(
+                0.0,
+                crate::video::SeekPlayback::StartPlayback,
+                crate::video::SeekOrigin::User,
+            );
+        }
+        self.apply_music_loop_mode(fs_idx);
     }
 
     /// 音楽ビューの下 HUD の前/次ファイルボタンの実体。動画 HUD の ↑↓ ボタン
@@ -827,7 +1162,10 @@ impl App {
     /// filter/dedup 済み) を使う。
     pub(crate) fn music_marker_jump(&mut self, fs_idx: usize, forward: bool) {
         let starts = self.music_bookmark_starts_for(fs_idx);
-        let pos = self.music_player_position(fs_idx).unwrap_or(0.0);
+        let pos = self
+            .fs_video_player(fs_idx)
+            .map(|player| player.user_seek_base_secs().max(0.0))
+            .unwrap_or(0.0);
         match music_marker_target(&starts, pos, forward) {
             Some(MusicMarkerJump::Marker(t)) => {
                 self.music_seek_to(fs_idx, t);
@@ -864,14 +1202,15 @@ impl App {
 
     /// 現在の再生位置にブックマークを追加する (B キー)。近接重複 (±1s) は避ける。
     pub(crate) fn add_music_bookmark_at_current(&mut self, fs_idx: usize) {
-        let Some(pos) = self.music_player_position(fs_idx) else {
+        let Some(player) = self.fs_video_player(fs_idx) else {
             return;
         };
+        let pos = player.user_seek_base_secs().max(0.0);
         self.add_music_bookmark_at(fs_idx, pos);
     }
 
     /// 指定秒にブックマークを追加する。近接重複 (±1s) は避ける。パネルヘッダの
-    /// ブックマークボタン (`AddBookmarkAt { target_secs }` コマンド) からも使う。
+    /// 任意位置を指定する `AddBookmarkAt { target_secs }` コマンドからも使う。
     fn add_music_bookmark_at(&mut self, fs_idx: usize, secs: f64) {
         let Some(path) = self.fs_music_source_for_idx(fs_idx) else {
             return;
@@ -1034,6 +1373,7 @@ impl App {
         fs_idx: usize,
     ) {
         // 背景 + 左端区切り線。
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, panel_rect);
         ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
         ui.painter().line_segment(
             [panel_rect.left_top(), panel_rect.left_bottom()],
@@ -1151,6 +1491,9 @@ impl App {
             .map(|it| it.name().to_string())
             .unwrap_or_default();
         let stars = self.get_rating(fs_idx);
+        let transcript_summary = crate::transcript_panel::summary_value(
+            &self.transcript_snapshot_for_player(ctx, fs_idx),
+        );
         let mut set_rating: Option<u8> = None;
         let mut open_external_url: Option<String> = None;
 
@@ -1188,6 +1531,12 @@ impl App {
                         .strong(),
                 );
                 ui.add_space(6.0);
+                info_row(
+                    ui,
+                    "文字起こし",
+                    &transcript_summary,
+                    &mut open_external_url,
+                );
                 if let Some(p) = probe.as_ref() {
                     if !p.format_name.is_empty() {
                         info_row(ui, "形式", &p.format_name, &mut open_external_url);
@@ -1308,6 +1657,13 @@ impl App {
         };
         let has_chapters = !chapters.is_empty();
         let entries = build_music_jump_entries(&self.music_bookmarks, &chapters);
+        let transcript_snapshot = self.transcript_snapshot_for_player(ctx, fs_idx);
+        let owner = egui::Id::unique((self.virtual_list_context_id(), &transcript_snapshot.key));
+        let mut panel_session = std::mem::take(&mut *self.music_transcript_panel);
+        panel_session.bind(owner);
+        if !show_panel {
+            panel_session.reset();
+        }
 
         // 借用衝突を避けるためダイアログ state を self から取り出し、末尾で書き戻す。
         let mut title_edit = self.music_bookmark_title_edit.take();
@@ -1326,33 +1682,61 @@ impl App {
         // ── 左端ホバー一覧パネル本体 ──
         if show_panel {
             let opts = music_jump_panel_options(has_chapters);
-            egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
+            let left_panel = egui::Area::new(egui::Id::unique(("music_jump_panel", fs_idx)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(panel_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.set_min_size(panel_rect.size());
                     // ScrollArea スクロールバー等の ambient テーマ依存要素を、動画 overlay
                     // (既定ダーク ctx) と揃えてダーク描画する。メイン ctx が Light テーマでも
                     // 暗いパネル上に明色スクロールバーが出ないようにする。
                     crate::os_theme::apply_dark_ui(ui);
-                    draw_native_jump_panel_body(
-                        ui,
-                        panel_rect,
-                        &opts,
-                        0.0,
-                        position_secs,
-                        &entries,
-                        &empty_tex,
-                        None,
-                        &mut title_edit,
-                        &mut bulk,
-                        &mut commands,
+                    ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
+                    let header = egui::Rect::from_min_max(
+                        panel_rect.min + egui::vec2(8.0, 4.0),
+                        egui::pos2(panel_rect.right() - 32.0, panel_rect.top() + 30.0),
                     );
+                    draw_music_left_panel_tabs(ui, header, &mut panel_session);
+                    let body_rect = egui::Rect::from_min_max(
+                        panel_rect.min + egui::vec2(0.0, 34.0),
+                        panel_rect.max,
+                    );
+                    match panel_session.tab {
+                        MusicLeftPanelTab::Jump => draw_native_jump_panel_body(
+                            ui,
+                            body_rect,
+                            &opts,
+                            0.0,
+                            position_secs,
+                            &entries,
+                            &empty_tex,
+                            None,
+                            &mut title_edit,
+                            &mut bulk,
+                            &mut commands,
+                        ),
+                        MusicLeftPanelTab::Transcript => {
+                            let body_rect = body_rect.shrink2(egui::vec2(8.0, 6.0));
+                            let mut child =
+                                ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+                            child.set_clip_rect(body_rect);
+                            if let Some(target_secs) =
+                                crate::transcript_panel::draw_transcript_panel_body(
+                                    &mut child,
+                                    &transcript_snapshot,
+                                    position_secs,
+                                    &mut panel_session.transcript,
+                                )
+                            {
+                                commands.push(NativeOverlayCommand::Seek { target_secs });
+                            }
+                        }
+                    }
                     if explicit_open {
-                        // 共有 body の右側はブックマーク / 一括ボタンが使うため、タイトル直後に
-                        // music 専用の明示クローズを置く。
+                        // 本文の登録ボタンとは分け、タブ行の右端に明示クローズを置く。
                         let close_rect = egui::Rect::from_min_size(
-                            panel_rect.min + egui::vec2(102.0, 6.0),
+                            panel_rect.right_top() + egui::vec2(-30.0, 6.0),
                             egui::vec2(24.0, 24.0),
                         );
                         let close_response = ui
@@ -1373,10 +1757,13 @@ impl App {
                         close_left_requested = close_response.clicked();
                     }
                 });
+            crate::cvd_sim::exclude_indicator_left_panel(ctx, left_panel.response.rect);
         }
         if close_left_requested {
             self.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
+            panel_session.reset();
         }
+        *self.music_transcript_panel = panel_session;
 
         // ── 中央モーダル (改名 / 一括登録) は開いている間常に描く ──
         // 背後 timeline / パネルへクリックが漏れないよう半透明バックドロップで吸収する。
@@ -1388,6 +1775,7 @@ impl App {
                 .order(egui::Order::Middle)
                 .fixed_pos(full_rect.min)
                 .show(ctx, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                     ui.painter().rect_filled(
                         full_rect,
                         0.0,
@@ -1432,6 +1820,9 @@ impl App {
                 }
                 NativeOverlayCommand::AddBookmarkAt { target_secs } => {
                     self.add_music_bookmark_at(fs_idx, target_secs)
+                }
+                NativeOverlayCommand::AddBookmarkCurrent => {
+                    self.add_music_bookmark_at_current(fs_idx)
                 }
                 NativeOverlayCommand::DeleteBookmark { id } => {
                     self.delete_music_bookmark(fs_idx, id)
@@ -1504,6 +1895,7 @@ impl App {
         // するが、モーダル仕様として HUD 側でも明示的に止める (Codex 5c-A P2、多層防御)。
         presentation: MusicHudPresentation,
     ) -> [egui::Rect; 2] {
+        crate::cvd_sim::add_indicator_obstacle(ui.ctx(), hud_rect);
         let interactive = presentation == MusicHudPresentation::Interactive;
         let pos = chrome.position_secs;
         let dur = chrome.duration_secs;
@@ -2395,14 +2787,14 @@ fn draw_music_playback_row(
     // 速度ボタン幅は動画 native HUD の speed_w (= btn_size * 1.55) に揃える (Inc 7 ③)。
     if let Some(spd_r) = layout.rects[MusicHudItem::Speed as usize] {
         // モーダル中 (`!interactive`) は popup 開閉 (自 state) を汚さないようダミーに逃がす
-        // (B1 の音量と同趣旨、多層防御)。popup rect は音楽では使わないので sink に捨てる。
+        // (B1 の音量と同趣旨、多層防御)。描いた popup の実矩形を表示の配置にも渡す。
         let mut dummy_speed_popup = false;
         let speed_popup_open = if interactive {
             &mut *speed_popup_state
         } else {
             &mut dummy_speed_popup
         };
-        let mut speed_popup_rect_sink = None;
+        let mut speed_popup_rect = None;
         let speed_id = ui.scope_id().with(("music_hud_speed", fs_idx));
         let speed_popup_id = ui.scope_id().with(("music_hud_speed_popup", fs_idx));
         set_speed = ui
@@ -2421,10 +2813,13 @@ fn draw_music_playback_row(
                     hud_rect.width(),
                     hud_rect.top(),
                     speed_popup_open,
-                    &mut speed_popup_rect_sink,
+                    &mut speed_popup_rect,
                 )
             })
             .inner;
+        if let Some(rect) = speed_popup_rect {
+            crate::cvd_sim::add_indicator_obstacle(ui.ctx(), rect);
+        }
         if *speed_popup_open {
             consume_music_popup_wheel(ui.ctx());
         }

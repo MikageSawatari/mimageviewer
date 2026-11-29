@@ -25,6 +25,7 @@ use super::path_guard::{
     ResolveError, ResolvedPath, page_identity_from_resolved, resolve_existing,
 };
 use super::raw_flights::{RemoteRawFlightError, RemoteRawFlights, RemoteRawIdentity};
+use super::read_only_db::LateCreatedReadOnlyDb;
 use super::thumbnail::WorkerContext;
 
 const CONTAINER_ENTRY_LIMIT: usize = 100_000;
@@ -532,7 +533,18 @@ fn decode_remote_source(
     if let Some(bytes) = preloaded_zip_bytes {
         // The request already verified this representative's payload after its
         // RAW admission decision. Reuse those bytes in the ordinary loader.
+        let cover = crate::thumb_loader::cover_identity_for_location(
+            &crate::thumb_loader::ReadLocation::ArchiveEntry {
+                archive: request.path.clone(),
+                entry: request
+                    .zip_entry
+                    .clone()
+                    .expect("preloaded ZIP entry was selected"),
+            },
+            request.books_root.as_deref(),
+        );
         crate::thumb_loader::load_one_cached(
+            None,
             &request.path,
             request.zip_entry.as_deref(),
             Some(bytes),
@@ -568,6 +580,12 @@ fn decode_remote_source(
             request.raw_source.clone(),
             Some(&raw_handoff),
             None,
+            cover,
+            None,
+            None,
+            None,
+            None,
+            None,
         );
     } else {
         crate::thumb_loader::process_load_request(
@@ -599,7 +617,7 @@ fn decode_remote_source(
         crate::thumb_loader::ThumbMsgPayload::Pixels(pixels)
         | crate::thumb_loader::ThumbMsgPayload::SourcePixels(pixels)
         | crate::thumb_loader::ThumbMsgPayload::ProvisionalPixels(pixels) => {
-            Some((pixels.image, pixels.source_dims))
+            Some((pixels.image, pixels.source_dims, pixels.cover))
         }
         crate::thumb_loader::ThumbMsgPayload::Canceled => {
             saw_canceled = true;
@@ -608,7 +626,7 @@ fn decode_remote_source(
         _ => None,
     });
     let drain_ms = drain_started.elapsed().as_secs_f64() * 1000.0;
-    let (color_image, decoded_source_dims) = loaded.ok_or_else(|| {
+    let (color_image, decoded_source_dims, cover) = loaded.ok_or_else(|| {
         remote_source_decode_error(
             saw_canceled || shared_cancel.load(Ordering::Acquire),
             zip_directory,
@@ -618,6 +636,7 @@ fn decode_remote_source(
         raster: RemoteSourceRaster {
             pixels: Arc::new(color_image),
             decoded_source_dims,
+            cover,
         },
         load_request_ms,
         drain_ms,
@@ -836,6 +855,7 @@ fn remote_auto_trim_cache_key(
 
 pub(super) struct ContainerEngine {
     settings: Arc<crate::settings::Settings>,
+    readers: Option<Arc<super::SharedReaders>>,
     raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
     raw_flights: Arc<RemoteRawFlights>,
     listing_settings: RemoteListingSettingsSource,
@@ -843,8 +863,8 @@ pub(super) struct ContainerEngine {
     stats: Arc<Mutex<crate::stats::ThumbStats>>,
     pdf_passwords: crate::pdf_passwords::PdfPasswordStore,
     pdf_page_counts: Mutex<HashMap<PdfIdentity, u32>>,
-    spread_db: Mutex<Result<Option<crate::spread_db::SpreadDb>, String>>,
-    view_trim_db: Mutex<Result<Option<crate::view_trim_db::ViewTrimDb>, String>>,
+    spread_db: LateCreatedReadOnlyDb<crate::spread_db::SpreadDb>,
+    view_trim_db: LateCreatedReadOnlyDb<crate::view_trim_db::ViewTrimDb>,
     resume_reader: Option<ResumeReader>,
     adjustment_settings: AdjustmentSettingsSource,
     creative_lut_cache: Mutex<RemoteCreativeLutCache>,
@@ -887,11 +907,11 @@ impl RemoteReadingSettingsSource {
                 crate::settings_db::with_db_result(|db| db.load_remote_reading_settings(fallback))
             }
             #[cfg(test)]
-            Self::Snapshot(settings) => Ok(*settings),
+            Self::Snapshot(settings) => Ok(settings.clone()),
             #[cfg(test)]
             Self::CountedSnapshot(settings, reads) => {
                 reads.fetch_add(1, Ordering::Relaxed);
-                Ok(*settings)
+                Ok(settings.clone())
             }
         }
     }
@@ -1254,6 +1274,7 @@ impl RemoteSourceDecodeIdentity {
 struct RemoteSourceRaster {
     pixels: Arc<egui::ColorImage>,
     decoded_source_dims: Option<(u32, u32)>,
+    cover: crate::cover_identity::CoverIdentity,
 }
 
 #[derive(Clone)]
@@ -1553,11 +1574,10 @@ impl RemoteSourceSingleFlight {
     fn acquire(&self, identity: &RemoteSourceDecodeIdentity) -> RemoteSourceAcquire {
         Self::debug_assert_can_wait(identity);
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if state
-            .handoff
-            .as_ref()
-            .is_some_and(|handoff| handoff.identity == *identity)
-        {
+        if state.handoff.as_ref().is_some_and(|handoff| {
+            handoff.identity == *identity
+                && handoff.raster.cover != crate::cover_identity::CoverIdentity::Legacy
+        }) {
             return RemoteSourceAcquire::Handoff(state.handoff.as_ref().unwrap().raster.clone());
         }
         // This is a one-slot hand-off, not a cache. Any different identity releases it now.
@@ -1811,8 +1831,22 @@ impl RemoteSourceSingleFlight {
     }
 }
 
+fn validate_remote_ai_result_identity(
+    current: Option<&RemoteAiResultIdentity>,
+    expected: &RemoteAiResultIdentity,
+) -> Result<(), RemoteAiRunError> {
+    if current == Some(expected) {
+        Ok(())
+    } else {
+        Err(RemoteAiRunError::Superseded(
+            "source, edits, or AI settings changed while the job was running".to_owned(),
+        ))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct RemoteAiNativeCacheKey {
+    manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     page_key: String,
     mtime: i64,
     file_size: i64,
@@ -1831,6 +1865,7 @@ struct RemoteAiNativeCacheKey {
 
 #[derive(Clone, PartialEq)]
 struct RemoteAiResultIdentity {
+    manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
     composite: RemoteCompositeCacheKey,
     ai_feature_mode: crate::settings::AiFeatureMode,
     ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
@@ -1842,8 +1877,13 @@ struct RemoteAiResultIdentity {
 }
 
 impl RemoteAiResultIdentity {
-    fn from_prepared(prepared: &RemotePreparedComposite, background_mode: u8) -> Self {
+    fn from_prepared(
+        prepared: &RemotePreparedComposite,
+        background_mode: u8,
+        manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
+    ) -> Self {
         Self {
+            manga_snapshot,
             composite: prepared.key.clone(),
             ai_feature_mode: prepared.settings.ai_feature_mode,
             ai_upscale_limit: prepared.settings.ai_upscale_limit,
@@ -1857,6 +1897,7 @@ impl RemoteAiResultIdentity {
 }
 
 struct RemoteAiNativeCacheEntry {
+    info: crate::ai::upscale_selection::AiResultInfo,
     key: RemoteAiNativeCacheKey,
     pixels: Arc<egui::ColorImage>,
     used_upscale: bool,
@@ -1884,10 +1925,17 @@ impl RemoteAiNativeCache {
         }
     }
 
-    fn get(&mut self, key: &RemoteAiNativeCacheKey) -> Option<(Arc<egui::ColorImage>, bool)> {
+    fn get(
+        &mut self,
+        key: &RemoteAiNativeCacheKey,
+    ) -> Option<(
+        Arc<egui::ColorImage>,
+        bool,
+        crate::ai::upscale_selection::AiResultInfo,
+    )> {
         let position = self.entries.iter().position(|entry| entry.key == *key)?;
         let entry = self.entries.remove(position)?;
-        let result = (Arc::clone(&entry.pixels), entry.used_upscale);
+        let result = (Arc::clone(&entry.pixels), entry.used_upscale, entry.info);
         self.entries.push_back(entry);
         Some(result)
     }
@@ -1897,6 +1945,7 @@ impl RemoteAiNativeCache {
         key: RemoteAiNativeCacheKey,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
+        info: crate::ai::upscale_selection::AiResultInfo,
         max_entries: usize,
         max_bytes: u64,
     ) {
@@ -1914,6 +1963,7 @@ impl RemoteAiNativeCache {
             self.bytes = self.bytes.saturating_sub(previous.bytes);
         }
         self.entries.push_back(RemoteAiNativeCacheEntry {
+            info,
             key,
             pixels,
             used_upscale,
@@ -2028,19 +2078,28 @@ enum ResumeReader {
     Error(super::session::UiReadError),
     #[cfg(test)]
     Saved(crate::book_resume_db::ReadingPosition),
+    #[cfg(test)]
+    Positions(
+        std::collections::HashMap<
+            crate::book_resume_key::BookResumeKey,
+            crate::book_resume_db::ReadingPosition,
+        >,
+    ),
 }
 
 impl ResumeReader {
     fn read_book_resume(
         &self,
-        path: &Path,
+        key: &crate::book_resume_key::BookResumeKey,
     ) -> Result<Option<crate::book_resume_db::ReadingPosition>, super::session::UiReadError> {
         match self {
-            Self::Session(session) => session.read_book_position(path),
+            Self::Session(session) => session.read_book_position_key(key),
             #[cfg(test)]
             Self::Error(error) => Err(*error),
             #[cfg(test)]
             Self::Saved(saved) => Ok(Some(saved.clone())),
+            #[cfg(test)]
+            Self::Positions(positions) => Ok(positions.get(key).cloned()),
         }
     }
 }
@@ -2296,6 +2355,8 @@ struct ValidatedPageContext {
     record_history: bool,
     record_resume: bool,
     bookmark_supported: bool,
+    resume_key: Option<crate::book_resume_key::BookResumeKey>,
+    history_has_position: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2322,8 +2383,46 @@ struct RecomputedFolderListing {
     sort_order: crate::settings::SortOrder,
     sort_notice: Option<String>,
     thumb_aspect_height_ratio: f64,
-    sort_locked: bool,
+    sort_lock: RecomputedFolderSortLock,
     auto_fullscreen_image_folders_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecomputedFolderSortLock {
+    Unlocked,
+    PhysicalBook,
+    ManualFolder,
+}
+
+impl RecomputedFolderSortLock {
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Unlocked => None,
+            Self::PhysicalBook => Some(super::BOOK_SORT_LOCK_REASON),
+            Self::ManualFolder => Some(super::MANUAL_FOLDER_SORT_LOCK_REASON),
+        }
+    }
+
+    fn physical_book(self) -> bool {
+        self == Self::PhysicalBook
+    }
+}
+
+impl RecomputedFolderListing {
+    fn sort_state(&self) -> mimageviewer_ipc::RemoteGridSortState {
+        if self.sort_lock == RecomputedFolderSortLock::ManualFolder {
+            super::remote_manual_folder_sort_state()
+        } else {
+            super::remote_grid_sort_state(
+                if self.sort_lock.physical_book() {
+                    crate::app::BOOK_READING_PAGE_ORDER
+                } else {
+                    self.sort_order
+                },
+                self.sort_lock.reason(),
+            )
+        }
+    }
 }
 
 fn read_complete_folder_ratings(
@@ -2621,6 +2720,7 @@ impl ContainerEngine {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn new_with_session(
         settings: crate::settings::Settings,
         session: super::session::SessionHandle,
@@ -2631,14 +2731,6 @@ impl ContainerEngine {
             )
             .expect("RAW develop worker startup"),
         );
-        Self::new_with_session_and_raw_executor(settings, session, raw_develop_executor)
-    }
-
-    pub(super) fn new_with_session_and_raw_executor(
-        settings: crate::settings::Settings,
-        session: super::session::SessionHandle,
-        raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
-    ) -> Self {
         Self::new_inner(
             settings,
             Some(ResumeReader::Session(session.clone())),
@@ -2648,6 +2740,25 @@ impl ContainerEngine {
             RemoteReadingSettingsSource::Live,
             Some(raw_develop_executor),
         )
+    }
+
+    pub(super) fn new_with_session_and_raw_executor(
+        settings: crate::settings::Settings,
+        session: super::session::SessionHandle,
+        readers: Arc<super::SharedReaders>,
+        raw_develop_executor: Arc<crate::raw::RawDevelopExecutor>,
+    ) -> Self {
+        let mut engine = Self::new_inner(
+            settings,
+            Some(ResumeReader::Session(session.clone())),
+            Some(session),
+            AdjustmentSettingsSource::Live,
+            RemoteListingSettingsSource::Live,
+            RemoteReadingSettingsSource::Live,
+            Some(raw_develop_executor),
+        );
+        engine.readers = Some(readers);
+        engine
     }
 
     pub(super) fn raw_flights(&self) -> Arc<RemoteRawFlights> {
@@ -2688,23 +2799,16 @@ impl ContainerEngine {
         reading_settings: RemoteReadingSettingsSource,
         raw_develop_executor: Option<Arc<crate::raw::RawDevelopExecutor>>,
     ) -> Self {
-        let spread_db_path = crate::data_dir::get().join("spread.db");
-        let spread_db = crate::spread_db::SpreadDb::open_existing_read_only_at(&spread_db_path)
-            .map_err(|error| {
-                crate::logger::log(format!(
-                    "remote_ipc: spread DB read-only open failed: {error}"
-                ));
-                error.to_string()
-            });
-        let view_trim_db_path = crate::data_dir::get().join("view_trim.db");
-        let view_trim_db =
-            crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&view_trim_db_path)
-                .map_err(|error| {
-                    crate::logger::log(format!(
-                        "remote_ipc: view trim DB read-only open failed: {error}"
-                    ));
-                    error.to_string()
-                });
+        let spread_db = LateCreatedReadOnlyDb::new(
+            crate::data_dir::get().join("spread.db"),
+            crate::spread_db::SpreadDb::open_existing_read_only_at,
+            "spread",
+        );
+        let view_trim_db = LateCreatedReadOnlyDb::new(
+            crate::data_dir::get().join("view_trim.db"),
+            crate::view_trim_db::ViewTrimDb::open_existing_read_only_at,
+            "view trim",
+        );
         let raw_develop_executor = raw_develop_executor.unwrap_or_else(|| {
             Arc::new(
                 crate::raw::RawDevelopExecutor::new(
@@ -2720,13 +2824,14 @@ impl ContainerEngine {
             ),
             raw_develop_executor,
             settings: Arc::new(settings),
+            readers: None,
             listing_settings,
             reading_settings,
             stats: Arc::new(Mutex::new(crate::stats::ThumbStats::new())),
             pdf_passwords: crate::pdf_passwords::PdfPasswordStore::load(),
             pdf_page_counts: Mutex::new(HashMap::new()),
-            spread_db: Mutex::new(spread_db),
-            view_trim_db: Mutex::new(view_trim_db),
+            spread_db,
+            view_trim_db,
             resume_reader,
             adjustment_settings,
             creative_lut_cache: Mutex::new(RemoteCreativeLutCache::default()),
@@ -2787,6 +2892,7 @@ impl ContainerEngine {
             .load(&settings)
             .map_err(remote_listing_settings_error)?;
         live.apply_to(&mut settings);
+        settings.sort_order = super::remote_sort_order(settings.sort_order);
         Ok(settings)
     }
 
@@ -2796,8 +2902,19 @@ impl ContainerEngine {
         settings: &crate::settings_db::AdjustmentRenderSettings,
         context: &WorkerContext,
     ) -> Result<RemoteEditSnapshot, MediaError> {
+        // A normal worker always retains each reader, including missing/error states.
+        // Only explicit without_databases() contexts use the legacy one-shot None arms.
         let erase = match context.mask_db.as_ref() {
-            Some(db) => load_mask_snapshot(db, page_key)?,
+            Some(reader) => {
+                let guard = reader.read();
+                let db = guard
+                    .as_ref()
+                    .map_err(|error| remote_edit_db_open_error("erase", error))?;
+                db.as_ref()
+                    .map(|db| load_mask_snapshot(db, page_key))
+                    .transpose()?
+                    .flatten()
+            }
             None => {
                 let db = crate::mask_db::MaskDb::open_readonly()
                     .map_err(|error| remote_edit_db_open_error("erase", error))?;
@@ -2805,9 +2922,17 @@ impl ContainerEngine {
             }
         };
         let local_adjust = match context.local_adjust_db.as_ref() {
-            Some(db) => db
-                .get_layers_checked(page_key)
-                .map_err(|error| remote_edit_db_read_error("local-adjust", error))?,
+            Some(reader) => {
+                let guard = reader.read();
+                let db = guard
+                    .as_ref()
+                    .map_err(|error| remote_edit_db_open_error("local-adjust", error))?;
+                db.as_ref()
+                    .map(|db| db.get_layers_checked(page_key))
+                    .transpose()
+                    .map_err(|error| remote_edit_db_read_error("local-adjust", error))?
+                    .flatten()
+            }
             None => {
                 let db = crate::local_adjust_db::LocalAdjustDb::open_readonly(
                     &crate::local_adjust_db::LocalAdjustDb::db_path(),
@@ -2818,7 +2943,16 @@ impl ContainerEngine {
             }
         };
         let conceal = match context.conceal_db.as_ref() {
-            Some(db) => load_conceal_snapshot(db, page_key)?,
+            Some(reader) => {
+                let guard = reader.read();
+                let db = guard
+                    .as_ref()
+                    .map_err(|error| remote_edit_db_open_error("conceal", error))?;
+                db.as_ref()
+                    .map(|db| load_conceal_snapshot(db, page_key))
+                    .transpose()?
+                    .flatten()
+            }
             None => {
                 let db = crate::conceal_db::ConcealDb::open_readonly(
                     &crate::conceal_db::ConcealDb::db_path(),
@@ -2828,10 +2962,18 @@ impl ContainerEngine {
             }
         };
         let comic = match context.comic_db.as_ref() {
-            Some(db) => db
-                .get_checked(page_key)
-                .map_err(|error| remote_edit_db_read_error("comic", error))?
-                .unwrap_or_default(),
+            Some(reader) => {
+                let guard = reader.read();
+                let db = guard
+                    .as_ref()
+                    .map_err(|error| remote_edit_db_open_error("comic", error))?;
+                db.as_ref()
+                    .map(|db| db.get_checked(page_key))
+                    .transpose()
+                    .map_err(|error| remote_edit_db_read_error("comic", error))?
+                    .flatten()
+                    .unwrap_or_default()
+            }
             None => {
                 let db = crate::comic_db::ComicDb::open_readonly()
                     .map_err(|error| remote_edit_db_open_error("comic", error))?;
@@ -2841,9 +2983,17 @@ impl ContainerEngine {
             }
         };
         let export_crop = match context.crop_db.as_ref() {
-            Some(db) => db
-                .get_checked(page_key)
-                .map_err(|error| remote_edit_db_read_error("export-crop", error))?,
+            Some(reader) => {
+                let guard = reader.read();
+                let db = guard
+                    .as_ref()
+                    .map_err(|error| remote_edit_db_open_error("export-crop", error))?;
+                db.as_ref()
+                    .map(|db| db.get_checked(page_key))
+                    .transpose()
+                    .map_err(|error| remote_edit_db_read_error("export-crop", error))?
+                    .flatten()
+            }
             None => {
                 let db = crate::export_crop::CropDb::open_readonly(
                     &crate::export_crop::CropDb::db_path(),
@@ -3032,24 +3182,14 @@ impl ContainerEngine {
         } else {
             HashMap::new()
         };
-        let selected_page = if preview.is_some_and(|preview| {
-            preview.scope == mimageviewer_ipc::RemoteAdjustmentScope::Standard
-        }) {
-            None
-        } else {
-            page.as_ref()
-        };
-        let mut params = resolve_remote_effective_params(
+        let params = resolve_remote_params_with_preview(
             &identity,
-            selected_page,
+            page.as_ref(),
             &settings.favorites,
             &favorite_params,
             &settings.global_preset,
-        );
-        if let Some(preview) = preview {
-            params = super::apply_remote_adjustment_values(params, &preview.values)
-                .map_err(|message| media_error(MediaErrorCode::BadRequest, message))?;
-        }
+            preview,
+        )?;
         let lut_entry = params.creative_lut.id.and_then(|id| {
             settings
                 .creative_luts
@@ -3187,14 +3327,7 @@ impl ContainerEngine {
             effective_address: request.address,
             root_name: absolute_root_name(&resolved.logical),
             thumb_aspect_height_ratio: listing.thumb_aspect_height_ratio,
-            sort_state: super::remote_grid_sort_state(
-                if listing.sort_locked {
-                    crate::app::BOOK_READING_PAGE_ORDER
-                } else {
-                    listing.sort_order
-                },
-                listing.sort_locked.then_some(super::BOOK_SORT_LOCK_REASON),
-            ),
+            sort_state: listing.sort_state(),
             sort_notice: listing.sort_notice.clone(),
             entries,
             scan_ms: listing.scan_ms,
@@ -3218,6 +3351,91 @@ impl ContainerEngine {
         request: &mut RemoteWriteRequest,
     ) -> Result<(), RemoteWriteError> {
         self.validate_write_request_admitted(request, current_catalog_admission())
+    }
+
+    /// Only the worker can construct a progress payload. The UI receives the
+    /// validated scope/index/identity, never a client-supplied persistence key.
+    pub(super) fn qualified_write_payload(
+        &self,
+        mut request: RemoteWriteRequest,
+    ) -> Result<super::session::RemoteWritePayload, RemoteWriteError> {
+        if let RemoteWriteRequest::RecordReadingProgress {
+            address,
+            context_address,
+            page_index,
+            page_number,
+            page_count,
+            record_resume,
+            record_history,
+        } = &mut request
+        {
+            self.canonicalize_write_address(address)?;
+            self.canonicalize_write_address(context_address)?;
+            let validated =
+                self.validate_page_context(address, context_address, current_catalog_admission())?;
+            if !validated.record_resume && !validated.record_history {
+                return Err(RemoteWriteError::new(
+                    RemoteWriteErrorCode::Unsupported,
+                    "この一覧は読書位置の記録対象ではありません",
+                ));
+            }
+            *page_index = validated.page_index;
+            *page_number = validated.page_number;
+            *page_count = validated.page_count;
+            *record_resume = validated.record_resume;
+            *record_history = validated.record_history;
+            let resume = if validated.record_resume {
+                let container = Path::new(&context_address.path);
+                let identity = match &address.subresource {
+                    RemoteSubresource::File => crate::book_resume_db::PageIdentity::Image {
+                        path: crate::path_key::normalize_keep_drive(Path::new(&address.path)),
+                    },
+                    RemoteSubresource::ZipEntry { entry_name } => {
+                        crate::book_resume_db::PageIdentity::Archive {
+                            container: crate::path_key::normalize_keep_drive(container),
+                            entry_name: entry_name.replace('\\', "/"),
+                        }
+                    }
+                    RemoteSubresource::PdfPage { page_number } => {
+                        crate::book_resume_db::PageIdentity::Document {
+                            container: crate::path_key::normalize_keep_drive(container),
+                            page_num: *page_number as usize,
+                        }
+                    }
+                    RemoteSubresource::ZipDirectory { .. } => {
+                        unreachable!("validated page is not a directory")
+                    }
+                };
+                Some(super::session::ValidatedRemoteResume {
+                    key: validated.resume_key.unwrap_or_else(|| {
+                        crate::book_resume_key::BookResumeKey::legacy(container)
+                    }),
+                    identity,
+                    raw_index: validated.page_index as usize,
+                })
+            } else {
+                None
+            };
+            Ok(super::session::RemoteWritePayload::ReadingProgress {
+                request,
+                validated: super::session::ValidatedRemoteReadingProgress {
+                    resume,
+                    history_has_position: validated.history_has_position,
+                },
+            })
+        } else {
+            let is_directory = self.validate_write_request_target_admitted(
+                &mut request,
+                current_catalog_admission(),
+            )?;
+            Ok(match is_directory {
+                Some(is_directory) => super::session::RemoteWritePayload::ReadingSettings {
+                    request,
+                    is_directory,
+                },
+                None => super::session::RemoteWritePayload::Request(request),
+            })
+        }
     }
 
     pub(super) fn composition_write_admission(
@@ -3407,6 +3625,16 @@ impl ContainerEngine {
         request: &mut RemoteWriteRequest,
         catalog_admission: crate::catalog::CatalogAdmission,
     ) -> Result<(), RemoteWriteError> {
+        self.validate_write_request_target_admitted(request, catalog_admission)
+            .map(|_| ())
+    }
+
+    /// Preserve the worker-validated physical kind through the UI write queue.
+    fn validate_write_request_target_admitted(
+        &self,
+        request: &mut RemoteWriteRequest,
+        catalog_admission: crate::catalog::CatalogAdmission,
+    ) -> Result<Option<bool>, RemoteWriteError> {
         // Video progress resolves its path in the media-specific validation below and writes
         // that exact logical result back; avoid a second filesystem resolution here.
         if !matches!(request, RemoteWriteRequest::RecordVideoProgress { .. })
@@ -3417,6 +3645,7 @@ impl ContainerEngine {
         if let Some(context_address) = request.context_address_mut() {
             self.canonicalize_write_address(context_address)?;
         }
+        let mut reading_target_is_directory = None;
         match request {
             RemoteWriteRequest::SetViewMode { address, .. }
             | RemoteWriteRequest::SetSpread { address, .. }
@@ -3439,6 +3668,7 @@ impl ContainerEngine {
                     }
                     RemoteSubresource::ZipEntry { .. } | RemoteSubresource::PdfPage { .. } => false,
                 };
+                reading_target_is_directory = Some(is_directory);
                 supported.then_some(()).ok_or_else(|| {
                     RemoteWriteError::new(
                         RemoteWriteErrorCode::Unsupported,
@@ -3635,14 +3865,10 @@ impl ContainerEngine {
                             ));
                         }
                         let listing = self.recompute_folder_listing(&resolved.logical)?;
-                        if crate::app::physical_page_order_locked(
-                            &self.settings,
-                            &resolved.logical,
-                            &listing.items,
-                        ) {
+                        if let Some(reason) = listing.sort_lock.reason() {
                             return Err(RemoteWriteError::new(
                                 RemoteWriteErrorCode::Unsupported,
-                                super::BOOK_SORT_LOCK_REASON,
+                                reason,
                             ));
                         }
                         Ok(())
@@ -3676,7 +3902,8 @@ impl ContainerEngine {
                     }
                 }
             }
-        }
+        }?;
+        Ok(reading_target_is_directory)
     }
 
     fn canonicalize_write_address(
@@ -4135,6 +4362,16 @@ impl ContainerEngine {
         self.recompute_folder_listing_with_rating_read(folder, read_complete_folder_ratings)
     }
 
+    /// Main-process IPC worker read, serialized behind the App actor's accepted
+    /// saves and renames. SharedReaders may receive its handle after IPC startup.
+    fn read_folder_order(&self, folder: &Path) -> crate::folder_order::FolderOrderListingInput {
+        let handle = self
+            .readers
+            .as_ref()
+            .and_then(|readers| readers.folder_order());
+        crate::folder_order::FolderOrderListingInput::read_worker(handle.as_ref(), folder)
+    }
+
     fn recompute_folder_listing_with_rating_read(
         &self,
         folder: &Path,
@@ -4162,14 +4399,23 @@ impl ContainerEngine {
             )
         };
         let materialize_started = Instant::now();
+        let folder_order = self.read_folder_order(folder);
+        let manual_notice = folder_order.error().map(|error| {
+            crate::logger::log(format!(
+                "remote_ipc: folder order unavailable for {}: {error}; using base order",
+                folder.display()
+            ));
+            "手動順を読み込めなかったため通常の並び順で表示しました".to_owned()
+        });
         let materialized = crate::app::folder_scan::materialize_local_folder_listing_with_order(
             folder,
             scan,
             &settings,
+            folder_order,
             crate::rating_sort::ListingOrderRequest::from_settings(&settings),
             read_rating,
         );
-        let sort_notice = if matches!(
+        let rating_notice = if matches!(
             materialized.rating_order,
             crate::app::folder_scan::FolderRatingOrder::Failed
         ) {
@@ -4181,10 +4427,24 @@ impl ContainerEngine {
         } else {
             None
         };
+        let sort_notice = match (manual_notice, rating_notice) {
+            (Some(manual), Some(rating)) => Some(format!("{manual}\n{rating}")),
+            (manual, rating) => manual.or(rating),
+        };
         let materialize_ms = materialize_started.elapsed().as_secs_f64() * 1000.0;
         let thumb_aspect_height_ratio = folder_thumb_aspect_height_ratio(&settings, folder);
-        let sort_locked =
-            crate::app::physical_page_order_locked(&settings, folder, &materialized.items);
+        let sort_lock =
+            if crate::app::physical_page_order_locked(&settings, folder, &materialized.items) {
+                RecomputedFolderSortLock::PhysicalBook
+            } else if materialized.folder_order.applies_to_physical_listing(
+                &settings,
+                folder,
+                &materialized.items,
+            ) {
+                RecomputedFolderSortLock::ManualFolder
+            } else {
+                RecomputedFolderSortLock::Unlocked
+            };
         let auto_fullscreen_image_folders_enabled =
             settings.auto_fullscreen_image_folders_enabled();
         Ok(RecomputedFolderListing {
@@ -4199,7 +4459,7 @@ impl ContainerEngine {
             sort_order: settings.sort_order,
             sort_notice,
             thumb_aspect_height_ratio,
-            sort_locked,
+            sort_lock,
             auto_fullscreen_image_folders_enabled,
         })
     }
@@ -4319,7 +4579,22 @@ impl ContainerEngine {
             ));
         }
         let effective_segments = tree.collapse_redundant(&requested_segments);
-        let root_segments = tree.collapse_redundant(&[]);
+        let resume_nav = crate::zip_tree::ZipNavState::restore_prefix(
+            Arc::new(tree.raw_source().clone()),
+            requested_prefix,
+        )
+        .ok_or_else(|| {
+            RemoteWriteError::new(
+                RemoteWriteErrorCode::BadRequest,
+                "ZIP 内の本の場所が不正です",
+            )
+        })?;
+        let resume_key = crate::book_resume_key::BookResumeKey::for_archive(
+            &resolved.logical,
+            &resolved.logical,
+            &resume_nav,
+        )
+        .map_err(|error| RemoteWriteError::new(RemoteWriteErrorCode::BadRequest, error))?;
         let (items, _) = crate::app::book_materialization::materialize_archive_level(
             tree,
             &effective_segments,
@@ -4346,11 +4621,11 @@ impl ContainerEngine {
         let projection = if matches!(order, PageContextOrder::Canonical) {
             None
         } else {
-            let scope =
-                crate::book_scope::BookScopeKey::archive(&resolved.logical, &effective_segments)
-                    .map_err(|error| {
-                        RemoteWriteError::new(RemoteWriteErrorCode::BadRequest, error)
-                    })?;
+            let scope = crate::book_scope::BookScopeKey::archive(
+                &resolved.logical,
+                resume_nav.current_raw(),
+            )
+            .map_err(|error| RemoteWriteError::new(RemoteWriteErrorCode::BadRequest, error))?;
             self.remote_book_projection(
                 resolved,
                 scope.clone(),
@@ -4399,12 +4674,14 @@ impl ContainerEngine {
             index,
             image_count,
             items.iter().all(|item| item.has_page_data()),
-            effective_segments == root_segments,
+            true,
             true,
         )
         .map(|mut context| {
             context.page_number =
                 u32::try_from(image_position.saturating_add(1)).unwrap_or(u32::MAX);
+            context.resume_key = Some(resume_key);
+            context.history_has_position = resume_nav.at_root();
             context
         })
     }
@@ -4517,8 +4794,11 @@ impl ContainerEngine {
             Ok(resolved) => resolved,
             Err(error) => return thumbnail_error_from_media(error),
         };
-        let rotation =
-            context.rotation_for_remote_page(&resolved.logical, &request.address.subresource);
+        let rotation = if is_remote_book_thumbnail(&request.address, &resolved) {
+            crate::rotation_db::Rotation::None
+        } else {
+            context.rotation_for_remote_page(&resolved.logical, &request.address.subresource)
+        };
         let raw_thumbnail = std::fs::metadata(&resolved.canonical)
             .ok()
             .and_then(|metadata| {
@@ -5338,7 +5618,7 @@ impl ContainerEngine {
 
         for (page_index, page) in request.pages.iter().enumerate() {
             let page_result = (|| -> Result<
-                (PagePayload, (RemoteAddress, u32, RemoteAiResultIdentity, Option<crate::zip_loader::RemoteImageCandidate>)),
+                ((PagePayload, crate::ai::upscale_selection::AiResultInfo), (RemoteAddress, u32, RemoteAiResultIdentity, Option<crate::zip_loader::RemoteImageCandidate>)),
                 RemoteAiRunError,
             > {
             check_remote_ai_cancel(cancel)?;
@@ -5399,6 +5679,18 @@ impl ContainerEngine {
             .ok_or_else(|| {
                 RemoteAiRunError::Failed("address does not identify an image page".to_owned())
             })?;
+            let manga_snapshot = if prepared.params.manga_overlay().is_some()
+                && prepared.settings.ai_feature_mode != crate::settings::AiFeatureMode::Disabled {
+                let source = self.session.as_ref().and_then(|session| session.ai_bridge())
+                    .map(|bridge| bridge.manga_source)
+                    .ok_or_else(|| RemoteAiRunError::Failed("MangaJaNai owner is unavailable".to_owned()))?;
+                progress.update(mimageviewer_ipc::RemoteAiJobState::LoadingModel, None);
+                Some(source.admit(&prepared.params, prepared.settings.ai_feature_mode, cancel)
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI job was cancelled".to_owned()))?)
+            } else { None };
+            let selection_snapshot = manga_snapshot.clone().unwrap_or_else(|| Arc::new(
+                crate::mangajanai_addon::Snapshot { generation: 0, state: crate::mangajanai_addon::InstallationState::Missing }
+            ));
             let (source, decoded_source_dims) = if let Some(spec) = raw_spec {
                 let developed = raw_pins.get(&spec.identity).expect("admitted RAW is pinned");
                 let dims = [developed.image.width() as usize, developed.image.height() as usize];
@@ -5442,27 +5734,33 @@ impl ContainerEngine {
             let materialized = self
                 .execute_remote_edits(source, prepared.edits.clone(), cancel)
                 .map_err(remote_ai_media_error)?;
-            let selected = crate::ai::final_pipeline::select_final_ai_models(
-                &materialized.pixels,
-                &prepared.params,
-                prepared.settings.ai_feature_mode,
-                prepared.settings.ai_upscale_limit,
-                prepared.settings.ai_denoise_limit,
-                None,
-            )
-            .ok_or_else(|| RemoteAiRunError::NotApplicable {
-                code: RemoteAiTerminalCode::SizeGate,
-                message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です"
-                    .to_owned(),
-                page_index,
-            })?;
+            let ai_selection = crate::ai::upscale_selection::FinalAiSelection {
+                params: prepared.params.clone(), mode: prepared.settings.ai_feature_mode,
+                upscale_limit: prepared.settings.ai_upscale_limit,
+                denoise_limit: prepared.settings.ai_denoise_limit,
+                snapshot: selection_snapshot.clone(),
+            };
+            let (adjusted, selected) = crate::ai::final_pipeline::prepare_final_ai(
+                Arc::clone(&materialized.pixels), true, &ai_selection,
+            );
+            if selected.denoise.is_none() && selected.upscale.is_none() && selected.info.manga_unavailable.is_none() {
+                return Err(RemoteAiRunError::NotApplicable {
+                    code: RemoteAiTerminalCode::SizeGate,
+                    message: "AI が無効か、元画像が設定された処理サイズ上限の対象外です".to_owned(), page_index,
+                });
+            }
             // Animated/vector/size-gated pages become page-local NotApplicable outcomes above
             // without initializing or loading the shared runtime. Remaining pages continue, and
             // only an applicable final-AI request claims the bridge.
-            let resources = resources_for_remote(self, cancel)
-                .ok_or_else(|| RemoteAiRunError::Failed("AI runtime is unavailable".to_owned()))?;
-
+            let resources = if selected.denoise.is_some() || selected.upscale.is_some() {
+                Some(resources_for_remote(self, cancel)
+                    .ok_or_else(|| RemoteAiRunError::Failed("AI runtime is unavailable".to_owned()))?)
+            } else { None };
+            let background_mode = resources.as_ref().map(|resources| resources.background_mode)
+                .or_else(|| self.session.as_ref().and_then(|session| session.ai_bridge()).map(|bridge| bridge.background_mode()))
+                .ok_or_else(|| RemoteAiRunError::Failed("AI owner is unavailable".to_owned()))?;
             let native_key = RemoteAiNativeCacheKey {
+                manga_snapshot: manga_snapshot.clone(),
                 page_key: prepared.key.page_key.clone(),
                 mtime,
                 file_size,
@@ -5474,13 +5772,9 @@ impl ContainerEngine {
                 ai_upscale_limit: prepared.settings.ai_upscale_limit,
                 ai_denoise_limit: prepared.settings.ai_denoise_limit,
                 ai_backend: prepared.settings.ai_backend.clone(),
-                background_mode: resources.background_mode,
+                background_mode,
                 pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-                model_epoch: remote_ai_model_epoch(
-                    &resources.runtime,
-                    &resources.manager,
-                    selected,
-                ),
+                model_epoch: resources.as_ref().map_or([0; 32], |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot)),
             };
             let (max_entries, max_bytes) =
                 remote_ai_native_budget(&prepared.settings).unwrap_or((0, 0));
@@ -5494,7 +5788,7 @@ impl ContainerEngine {
                 cache.enforce_budget(max_entries, max_bytes);
                 cache.get(&native_key)
             };
-            let (native_pixels, used_upscale) = match cached {
+            let (native_pixels, used_upscale, info) = match cached {
                 Some(hit) => hit,
                 None => {
                     let progress_adapter = ContainerFinalAiProgress {
@@ -5502,16 +5796,16 @@ impl ContainerEngine {
                         page_index,
                         page_count,
                     };
-                    let output = crate::ai::final_pipeline::execute_selected_final_ai(
+                    let output = if let Some(resources) = &resources { crate::ai::final_pipeline::execute_selected_final_ai(
                         &resources.runtime,
                         &resources.manager,
                         crate::ai::final_pipeline::FinalAiExecutionRequest {
-                            source: Arc::clone(&materialized.pixels),
-                            adjust_before_ai: (!prepared.params.is_color_identity())
-                                .then(|| prepared.params.clone()),
+                            source: adjusted,
+                                                snapshot: selection_snapshot,
+                            info: selected.info,
                             denoise_kind: selected.denoise,
                             upscale_kind: selected.upscale,
-                            background_mode: resources.background_mode,
+                            background_mode,
                         },
                         cancel,
                         &progress_adapter,
@@ -5523,7 +5817,9 @@ impl ContainerEngine {
                         crate::ai::final_pipeline::FinalAiExecutionError::Failed(error) => {
                             RemoteAiRunError::Failed(error.to_string())
                         }
-                    })?;
+                    })? } else {
+                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info }
+                    };
                     let pixels = Arc::new(output.image);
                     self.remote_ai_native_cache
                         .lock()
@@ -5532,10 +5828,11 @@ impl ContainerEngine {
                             native_key,
                             Arc::clone(&pixels),
                             output.used_upscale,
+                            output.info,
                             max_entries,
                             max_bytes,
                         );
-                    (pixels, output.used_upscale)
+                    (pixels, output.used_upscale, output.info)
                 }
             };
 
@@ -5658,24 +5955,26 @@ impl ContainerEngine {
                 encode_remote_page_jpeg(&image.pixels, page.target_px, view_trim_bbox)
                     .ok_or_else(|| RemoteAiRunError::Failed("JPEG encoding failed".to_owned()))?;
             Ok((
-                PagePayload {
+                (PagePayload {
                     bytes,
                     content_type: "image/jpeg".to_owned(),
                     width,
                     height,
                     identity: image.identity.clone(),
-                },
+                }, info),
                 (
                     image.identity,
                     page.target_px,
-                    RemoteAiResultIdentity::from_prepared(&prepared, resources.background_mode),
+                    RemoteAiResultIdentity::from_prepared(&prepared, background_mode, manga_snapshot),
                     selection,
                 ),
             ))
             })();
             match page_result {
-                Ok((payload, identity)) => {
-                    results.push(super::ai_job::RemoteAiPageExecutionOutcome::Ready(payload));
+                Ok(((payload, info), identity)) => {
+                    results.push(super::ai_job::RemoteAiPageExecutionOutcome::Ready(
+                        payload, info,
+                    ));
                     identities.push(identity);
                 }
                 Err(RemoteAiRunError::NotApplicable { code, message, .. }) => {
@@ -5697,8 +5996,8 @@ impl ContainerEngine {
         let current_background = self
             .session
             .as_ref()
-            .and_then(|session| session.remote_ai_resources(cancel))
-            .map(|resources| resources.background_mode)
+            .and_then(|session| session.ai_bridge())
+            .map(|bridge| bridge.background_mode())
             .ok_or_else(|| RemoteAiRunError::Superseded("AI runtime was detached".to_owned()))?;
         let current_settings = self
             .adjustment_render_settings()
@@ -5746,13 +6045,20 @@ impl ContainerEngine {
                     ),
                 })?
                 .map(|prepared| {
-                    RemoteAiResultIdentity::from_prepared(&prepared, current_background)
+                    RemoteAiResultIdentity::from_prepared(
+                        &prepared,
+                        current_background,
+                        if expected.manga_snapshot.is_some() {
+                            self.session
+                                .as_ref()
+                                .and_then(|session| session.ai_bridge())
+                                .map(|bridge| bridge.manga_source.snapshot())
+                        } else {
+                            None
+                        },
+                    )
                 });
-            if current.as_ref() != Some(&expected) {
-                return Err(RemoteAiRunError::Superseded(
-                    "source, edits, or AI settings changed while the job was running".to_owned(),
-                ));
-            }
+            validate_remote_ai_result_identity(current.as_ref(), &expected)?;
         }
         Ok(results)
     }
@@ -5891,13 +6197,36 @@ impl ContainerEngine {
         resume_source: &crate::app::file_type_resume::LegacyResumeSource,
         canonical_slots: Option<&[usize]>,
     ) -> ResumePageResolution {
+        self.resume_page_for_items_key(
+            container,
+            container_path,
+            &crate::book_resume_key::BookResumeKey::legacy(container_path),
+            items,
+            resume_supported,
+            policy,
+            resume_source,
+            canonical_slots,
+        )
+    }
+
+    fn resume_page_for_items_key(
+        &self,
+        container: &RemoteAddress,
+        container_path: &Path,
+        key: &crate::book_resume_key::BookResumeKey,
+        items: &[crate::grid_item::GridItem],
+        resume_supported: bool,
+        policy: &crate::file_type_visibility::FileTypeVisibility,
+        resume_source: &crate::app::file_type_resume::LegacyResumeSource,
+        canonical_slots: Option<&[usize]>,
+    ) -> ResumePageResolution {
         if !resume_supported {
             return ResumePageResolution::Unavailable;
         }
         let Some(reader) = self.resume_reader.as_ref() else {
             return ResumePageResolution::Unavailable;
         };
-        let saved = match reader.read_book_resume(container_path) {
+        let saved = match reader.read_book_resume(key) {
             Ok(saved) => saved,
             Err(error) => {
                 crate::logger::log(format!(
@@ -5960,6 +6289,19 @@ impl ContainerEngine {
         Option<ContainerResumeRefusal>,
         ContainerOpenMode,
     ) {
+        self.container_resume_fields_for_scope(auto_open, resume, false)
+    }
+
+    fn container_resume_fields_for_scope(
+        &self,
+        auto_open: bool,
+        resume: ResumePageResolution,
+        inner: bool,
+    ) -> (
+        Option<RemoteAddress>,
+        Option<ContainerResumeRefusal>,
+        ContainerOpenMode,
+    ) {
         match resume {
             ResumePageResolution::Page(page) => {
                 (Some(page), None, self.container_open_mode(auto_open))
@@ -5967,7 +6309,15 @@ impl ContainerEngine {
             ResumePageResolution::VisibilityRefused(reason)
                 if self.settings.book_open_resume.resumes() =>
             {
-                (None, Some(reason), ContainerOpenMode::Grid)
+                (
+                    None,
+                    Some(reason),
+                    if inner && auto_open {
+                        ContainerOpenMode::FirstPage
+                    } else {
+                        ContainerOpenMode::Grid
+                    },
+                )
             }
             _ => (None, None, self.container_open_mode(auto_open)),
         }
@@ -6047,7 +6397,8 @@ impl ContainerEngine {
         let complete_book_eligible =
             canonical_image_book && entries.len() == total && !byte_truncated;
         let shift_scope = listing
-            .sort_locked
+            .sort_lock
+            .physical_book()
             .then(|| crate::book_scope::BookScopeKey::folder(&resolved.logical).ok())
             .flatten();
         let spread = self.spread_payload_with_read(
@@ -6057,7 +6408,7 @@ impl ContainerEngine {
             Some(&source_items),
             None,
             SpreadDefaultSource::Directory {
-                book_locked: listing.sort_locked,
+                book_locked: listing.sort_lock.physical_book(),
                 canonical_image_book,
             },
             complete_book_eligible,
@@ -6259,12 +6610,22 @@ impl ContainerEngine {
             ));
         }
         let effective_segments = tree.collapse_redundant(&requested_segments);
-        let root_segments = tree.collapse_redundant(&[]);
+        let resume_nav = crate::zip_tree::ZipNavState::restore_prefix(
+            Arc::new(composition_source.clone()),
+            &requested_prefix,
+        )
+        .ok_or_else(|| media_error(MediaErrorCode::BadRequest, "ZIP 内の本の場所が不正です"))?;
+        let resume_key = crate::book_resume_key::BookResumeKey::for_archive(
+            &resolved.logical,
+            &resolved.logical,
+            &resume_nav,
+        )
+        .map_err(|error| media_error(MediaErrorCode::BadRequest, error))?;
         let effective_prefix = zip_prefix(&effective_segments);
         let (items, _) =
             tree.materialize_level(&effective_segments, crate::app::BOOK_READING_PAGE_ORDER);
         let scope =
-            crate::book_scope::BookScopeKey::archive(&resolved.logical, &effective_segments)
+            crate::book_scope::BookScopeKey::archive(&resolved.logical, resume_nav.current_raw())
                 .map_err(|_| media_error(MediaErrorCode::BadRequest, "本の場所が不正です"))?;
         let raw_pages = || {
             items
@@ -6317,21 +6678,26 @@ impl ContainerEngine {
             && items
                 .iter()
                 .all(|item| matches!(item, crate::grid_item::GridItem::ZipImage { .. }));
-        let at_resume_root = effective_segments == root_segments;
-        let resume = self.resume_page_for_items(
+        let at_resume_root = resume_nav.at_root();
+        let resume = self.resume_page_for_items_key(
             &address,
             &resolved.logical,
+            &resume_key,
             &items,
-            at_resume_root,
+            true,
             &policy,
             &crate::app::file_type_resume::LegacyResumeSource::General,
             projection
                 .as_ref()
                 .map(|projection| projection.output_to_input.as_slice()),
         );
-        let (resume_page, resume_refusal, open_mode) = self.container_resume_fields(
-            at_resume_root && self.settings.effective_auto_fullscreen_zip_pdf(),
+        let (resume_page, resume_refusal, open_mode) = self.container_resume_fields_for_scope(
+            self.settings.effective_auto_fullscreen_zip_pdf()
+                && items
+                    .iter()
+                    .any(|item| matches!(item, crate::grid_item::GridItem::ZipImage { .. })),
             resume,
+            !at_resume_root,
         );
         let mut budget = ContainerEntryBudget::new(super::REMOTE_LIST_RESPONSE_BUDGET_BYTES);
         let mut bounded_items = Vec::new();
@@ -6684,6 +7050,11 @@ impl ContainerEngine {
         };
         let (stored, final_cover_preference, singleton_placement_preference, page_alone_preference) =
             self.stored_spread_state(&key.exact, key.fallback.as_deref())?;
+        let browser_directory = crate::browser_view_policy::is_browser_view_directory(
+            &resolved.logical,
+            matches!(default_source, SpreadDefaultSource::Directory { .. }),
+            reading_settings.browser_view_output_dir.as_deref(),
+        );
         let source_items = source_items.unwrap_or(items);
         let use_book_defaults = match default_source {
             SpreadDefaultSource::Legacy { use_book_defaults } => use_book_defaults,
@@ -6692,7 +7063,10 @@ impl ContainerEngine {
                 ..
             } => canonical_image_book,
         };
-        let (default_mode, default_direction) = if let SpreadDefaultSource::Directory {
+        let (default_mode, default_direction) = if browser_directory {
+            let defaults = crate::app::SpreadRestoreDefaults::NON_BOOK;
+            (defaults.spread_mode(), defaults.reading_direction())
+        } else if let SpreadDefaultSource::Directory {
             book_locked: false,
             canonical_image_book: true,
         } = default_source
@@ -6722,7 +7096,8 @@ impl ContainerEngine {
         };
         // The open operation owns the target used for count, direction and dimensions.
         // A viewing classification does not override an inherited document direction.
-        let document_direction = if composition.is_none()
+        let document_direction = if !browser_directory
+            && composition.is_none()
             && stored.needs_document_direction(reading_settings.follow_document_reading_direction)
         {
             if is_epub_path(&resolved.logical) {
@@ -6749,7 +7124,13 @@ impl ContainerEngine {
         } else {
             None
         };
-        let reading = stored.resolve_reading(
+        // Other stored preferences remain active; only page composition is ignored.
+        let stored_reading = if browser_directory {
+            crate::spread_db::StoredSpreadState::default()
+        } else {
+            stored
+        };
+        let reading = stored_reading.resolve_reading(
             default_mode,
             default_direction,
             reading_settings.follow_document_reading_direction,
@@ -6811,8 +7192,8 @@ impl ContainerEngine {
         } else {
             self.cached_landscape_flags_with_read(&resolved.logical, items, read)
         };
-        let final_cover_enabled =
-            final_cover_preference.effective(reading_settings.final_cover_spread_enabled);
+        let final_cover_enabled = final_cover_preference
+            .effective(!browser_directory && reading_settings.final_cover_spread_enabled);
         let singleton_placement_enabled = singleton_placement_preference.effective(
             crate::settings::SingletonSpreadEndpointSettings {
                 first: reading_settings.singleton_spread_first_enabled,
@@ -7044,10 +7425,7 @@ impl ContainerEngine {
         ),
         MediaError,
     > {
-        let db = self
-            .spread_db
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let db = self.spread_db.read();
         let db = db.as_ref().map_err(|error| {
             media_error(
                 MediaErrorCode::Internal,
@@ -7126,7 +7504,9 @@ impl ContainerEngine {
             &page_address.subresource,
         )
         .ok_or_else(|| media_error(MediaErrorCode::BadRequest, "表示トリム対象が不正です"))?;
-        let db_guard = lock_with_remote_page_wait(&self.view_trim_db, wait_stage, None);
+        let db_guard = self
+            .view_trim_db
+            .read_with_lock(|state| lock_with_remote_page_wait(state, wait_stage, None));
         let db = match db_guard.as_ref() {
             Ok(db) => db,
             Err(error) => {
@@ -7192,10 +7572,7 @@ impl ContainerEngine {
                 &partner.subresource,
             )
             .ok_or_else(|| media_error(MediaErrorCode::BadRequest, "表示トリム対象が不正です"))?;
-            let db = self
-                .view_trim_db
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let db = self.view_trim_db.read();
             let partner_override = db
                 .as_ref()
                 .ok()
@@ -7832,6 +8209,7 @@ impl ContainerEngine {
             file_size = size;
         }
         let mut request = crate::thumb_loader::LoadRequest {
+            books_root: self.settings.book_root.clone(),
             file_type_visibility: self
                 .current_file_type_visibility()
                 .map_err(|error| media_error(MediaErrorCode::RenderFailed, error.to_string()))?,
@@ -8177,6 +8555,20 @@ impl ContainerEngine {
                                 developed.image.width(),
                                 developed.image.height(),
                             )),
+                            cover: crate::thumb_loader::cover_identity_for_location(
+                                &request.zip_entry.as_ref().map_or_else(
+                                    || {
+                                        crate::thumb_loader::ReadLocation::File(
+                                            request.path.clone(),
+                                        )
+                                    },
+                                    |entry| crate::thumb_loader::ReadLocation::ArchiveEntry {
+                                        archive: request.path.clone(),
+                                        entry: entry.clone(),
+                                    },
+                                ),
+                                request.books_root.as_deref(),
+                            ),
                         },
                         load_request_ms: started.elapsed().as_secs_f64() * 1000.0,
                         drain_ms: 0.0,
@@ -8213,7 +8605,13 @@ impl ContainerEngine {
         let RemoteSourceRaster {
             pixels: color_image,
             decoded_source_dims,
+            cover,
         } = source_load.raster;
+        let rotation = if !full_page && is_remote_book_thumbnail(address, resolved) {
+            context.rotation_for_remote_cover(&cover)
+        } else {
+            rotation
+        };
         if let Some(stage) = source_stage.as_mut() {
             stage.finish_with_outcome(
                 RemotePageStageMetrics::buffer(color_image.size[0], color_image.size[1], 4),
@@ -8729,9 +9127,9 @@ fn hash_remote_edit_value<T: serde::Serialize>(
     Ok(())
 }
 
-fn remote_edit_db_open_error(kind: &str, error: rusqlite::Error) -> MediaError {
+fn remote_edit_db_open_error(kind: &str, error: impl std::fmt::Display) -> MediaError {
     crate::logger::log(format!(
-        "remote_ipc: {kind} DB reopen failed for edit materialization: {error}"
+        "remote_ipc: {kind} DB unavailable for edit materialization: {error}"
     ));
     media_error(
         MediaErrorCode::Internal,
@@ -8781,6 +9179,51 @@ fn remote_adjustment_identity(
         }),
         RemoteSubresource::ZipDirectory { .. } => None,
     }
+}
+
+fn resolve_remote_params_with_preview(
+    identity: &RemoteAdjustmentIdentity,
+    page: Option<&crate::adjustment::AdjustParams>,
+    favorites: &[crate::settings::FavoriteEntry],
+    favorite_params: &HashMap<uuid::Uuid, crate::adjustment::AdjustParams>,
+    global: &crate::adjustment::AdjustParams,
+    preview: Option<&mimageviewer_ipc::RemoteAdjustmentPreview>,
+) -> Result<crate::adjustment::AdjustParams, MediaError> {
+    let selected_page = if preview
+        .is_some_and(|value| value.scope == mimageviewer_ipc::RemoteAdjustmentScope::Standard)
+    {
+        None
+    } else {
+        page
+    };
+    let params = resolve_remote_effective_params(
+        identity,
+        selected_page,
+        favorites,
+        favorite_params,
+        global,
+    );
+    if let Some(preview) = preview {
+        super::apply_remote_adjustment_values(params, &preview.values)
+            .map_err(|message| media_error(MediaErrorCode::BadRequest, message))
+    } else {
+        Ok(params)
+    }
+}
+#[cfg(test)]
+pub(crate) fn remote_preview_params_for_test(
+    path: &Path,
+    page: Option<&crate::adjustment::AdjustParams>,
+    global: &crate::adjustment::AdjustParams,
+    preview: &mimageviewer_ipc::RemoteAdjustmentPreview,
+) -> crate::adjustment::AdjustParams {
+    let identity = RemoteAdjustmentIdentity {
+        page_key: path.to_string_lossy().into_owned(),
+        location_path: path.parent().unwrap().to_owned(),
+        compiled_book: false,
+    };
+    resolve_remote_params_with_preview(&identity, page, &[], &HashMap::new(), global, Some(preview))
+        .unwrap_or_else(|_| panic!("valid preview"))
 }
 
 fn resolve_remote_effective_params(
@@ -8910,6 +9353,7 @@ fn remote_ai_model_epoch(
     runtime: &crate::ai::runtime::AiRuntime,
     manager: &crate::ai::model_manager::ModelManager,
     selected: crate::ai::final_pipeline::SelectedFinalAiModels,
+    snapshot: &crate::mangajanai_addon::Snapshot,
 ) -> [u8; 32] {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
@@ -8920,7 +9364,9 @@ fn remote_ai_model_epoch(
     for kind in [selected.denoise, selected.upscale].into_iter().flatten() {
         digest.update(format!("{kind:?}").as_bytes());
         digest.update(runtime.trt_route_generation(kind).digest_bytes());
-        if let Some(path) = manager.model_path(kind) {
+        if let Some(path) =
+            crate::ai::final_pipeline::model_path_for_request(manager, kind, snapshot)
+        {
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
             if let Ok(metadata) = std::fs::metadata(path) {
                 digest.update(metadata.len().to_le_bytes());
@@ -9186,6 +9632,8 @@ fn validated_context(
         record_history,
         record_resume,
         bookmark_supported,
+        resume_key: None,
+        history_has_position: record_resume,
     })
 }
 
@@ -9486,6 +9934,13 @@ fn is_zip_path(path: &Path) -> bool {
         .is_some_and(|extension| {
             crate::folder_tree::is_zip_extension(&extension.to_ascii_lowercase())
         })
+}
+
+fn is_remote_book_thumbnail(address: &RemoteAddress, resolved: &ResolvedPath) -> bool {
+    matches!(address.subresource, RemoteSubresource::ZipDirectory { .. })
+        || (matches!(address.subresource, RemoteSubresource::File)
+            && (is_archive_container(resolved)
+                || crate::folder_tree::is_paged_document_path(&resolved.logical)))
 }
 
 fn is_archive_container(resolved: &ResolvedPath) -> bool {
@@ -9925,6 +10380,7 @@ fn thumbnail_error(code: ThumbnailErrorCode, message: impl Into<String>) -> Thum
 
 #[cfg(test)]
 pub(super) mod tests {
+    include!("browser870_container_tests.rs");
     fn audit_enumeration<T>(
         budget: Option<usize>,
         run: impl FnOnce() -> T,
@@ -10003,7 +10459,7 @@ pub(super) mod tests {
         session.install_book_composition_service(Some(service.clone()));
         let mut engine = ContainerEngine::new(Default::default());
         engine.session = Some(session);
-        *engine.spread_db.lock().unwrap() = Ok(None);
+        engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
         let address = RemoteAddress::file(root.to_string_lossy().into_owned());
         let resolved = engine.resolve(&address).unwrap();
         let projection = engine
@@ -10264,7 +10720,7 @@ pub(super) mod tests {
         session.install_book_composition_service(Some(service.clone()));
         let mut engine = ContainerEngine::new(Default::default());
         engine.session = Some(session);
-        *engine.spread_db.lock().unwrap() = Ok(None);
+        engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
         let db_path = temp.path().join("view_trim.db");
         let db = crate::view_trim_db::ViewTrimDb::open_at(&db_path).unwrap();
         db.set_book_state(
@@ -10292,7 +10748,7 @@ pub(super) mod tests {
             },
         )
         .unwrap();
-        *engine.view_trim_db.lock().unwrap() =
+        *engine.view_trim_db.state.lock().unwrap() =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
                 .map_err(|error| error.to_string());
         let address = RemoteAddress::file(root.to_string_lossy().into_owned());
@@ -10480,7 +10936,7 @@ pub(super) mod tests {
                 ..Default::default()
             });
             engine.session = Some(session);
-            *engine.spread_db.lock().unwrap() = Ok(None);
+            engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
             let request = ContainerRequest {
                 address: RemoteAddress::file(root.to_string_lossy().into_owned()),
                 spread_mode: Some(RemoteSpreadMode::Single),
@@ -10651,7 +11107,7 @@ pub(super) mod tests {
                 final_cover_spread_enabled: false,
                 ..Default::default()
             });
-            *engine.spread_db.lock().unwrap() = Ok(None);
+            engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
             engine.session = Some(session);
             let page = RemoteAddress::file(root.join("000.png").to_string_lossy().into_owned());
             let resolved_page = engine.resolve(&page).unwrap();
@@ -10805,7 +11261,7 @@ pub(super) mod tests {
             session.install_spread_shift_service(Some(shifts));
             let mut engine = ContainerEngine::new(Default::default());
             engine.session = Some(session);
-            *engine.spread_db.lock().unwrap() = Ok(None);
+            engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
             let address = RemoteAddress::file(root.to_string_lossy().into_owned());
             let binding = RemoteWriteRequest::SetSpread {
                 address: address.clone(),
@@ -11169,7 +11625,7 @@ pub(super) mod tests {
                 .unwrap();
         session.install_spread_shift_service(Some(shift_service));
         let mut engine = ContainerEngine::new(crate::settings::Settings::default());
-        *engine.spread_db.lock().unwrap() = Ok(None);
+        engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
         engine.session = Some(session);
         let address = RemoteAddress {
             path: root.to_string_lossy().into_owned(),
@@ -11442,6 +11898,8 @@ pub(super) mod tests {
                 8,
                 Some((8, 8)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         }
@@ -11805,6 +12263,8 @@ pub(super) mod tests {
                     8,
                     Some((8, 8)),
                     &webp,
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
             let response = engine.thumbnail(
@@ -12707,6 +13167,7 @@ pub(super) mod tests {
     #[test]
     fn remote_physical_rating_order_is_an_immutable_listing_until_explicit_recompute() {
         let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let actor = FolderOrderActorFixture::start();
         let folder = data_dir.path().join("rating-order");
         std::fs::create_dir_all(&folder).unwrap();
         let a = folder.join("a.png");
@@ -12723,7 +13184,8 @@ pub(super) mod tests {
             favorites: vec![FavoriteEntry::new("Ratings".to_owned(), folder.clone())],
             ..Default::default()
         };
-        let engine = ContainerEngine::new(settings);
+        let mut engine = ContainerEngine::new(settings);
+        actor.attach(&mut engine);
         let request = FolderListRequest {
             address: RemoteAddress::file(folder.to_string_lossy().into_owned()),
         };
@@ -12774,18 +13236,426 @@ pub(super) mod tests {
         assert_eq!(names(&second.items), ["a.png", "b.png"]);
     }
 
+    struct FolderOrderActorFixture(Option<crate::folder_order::FolderOrderService>);
+
+    impl FolderOrderActorFixture {
+        fn start() -> Self {
+            let settings_path = crate::data_dir::get().join("settings.db");
+            if !settings_path.try_exists().unwrap() {
+                drop(crate::settings_db::SettingsDb::create_new(&crate::data_dir::get()).unwrap());
+            }
+            let service = crate::folder_order::FolderOrderService::start_at(
+                crate::data_dir::get().join(crate::folder_order::DB_NAME),
+            )
+            .unwrap();
+            Self(Some(service))
+        }
+
+        fn handle(&self) -> &crate::folder_order::FolderOrderHandle {
+            &self.0.as_ref().unwrap().handle
+        }
+
+        fn attach(&self, engine: &mut ContainerEngine) {
+            let readers = super::super::SharedReaders::open(&engine.settings).unwrap();
+            readers.install_folder_order(self.handle().clone());
+            engine.readers = Some(readers);
+        }
+
+        fn save(folder: &Path, names: &[&str]) -> Self {
+            let actor = Self::start();
+            actor.queue_save(folder, names, 1);
+            actor
+        }
+
+        fn queue_save(&self, folder: &Path, names: &[&str], revision: u64) {
+            let scan = crate::app::folder_scan::scan_directory_with_settings(
+                folder,
+                &crate::settings::Settings::default(),
+            )
+            .unwrap();
+            self.handle()
+                .save(
+                    folder,
+                    crate::folder_order::FolderOrderSave {
+                        listing_order: names
+                            .iter()
+                            .map(|name| crate::path_key::normalize_keep_drive(&folder.join(name)))
+                            .collect(),
+                        inventory: scan.folder_order_inventory,
+                        revision,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    impl Drop for FolderOrderActorFixture {
+        fn drop(&mut self) {
+            if let Some(service) = self.0.take() {
+                service.shutdown();
+            }
+        }
+    }
+
+    #[test]
+    fn remote_manual_folder_order_matches_pc_across_categories_and_locks_sort() {
+        use crate::settings::{GridDisplayOrder, GridItemDisplayKind as Kind};
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-order");
+        std::fs::create_dir_all(folder.join("z-folder")).unwrap();
+        std::fs::create_dir_all(folder.join("a-folder")).unwrap();
+        for name in ["m.zip", "b.png", "a.png", "z.mp4"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let actor = FolderOrderActorFixture::save(&folder, &["b.png", "z.mp4", "z-folder"]);
+        for grid_display_order in [
+            GridDisplayOrder::default(),
+            GridDisplayOrder::from_rows([
+                vec![Kind::VideoAudio],
+                vec![Kind::Image],
+                vec![Kind::Archive],
+                vec![Kind::Folder],
+            ]),
+        ] {
+            let settings = crate::settings::Settings {
+                sort_order: crate::settings::SortOrder::FileName,
+                details_sort_key: crate::settings::DetailsSortKey::Size,
+                grid_display_order,
+                favorites: vec![FavoriteEntry::new("Manual".to_owned(), folder.clone())],
+                ..Default::default()
+            };
+            let scan =
+                crate::app::folder_scan::scan_directory_with_settings(&folder, &settings).unwrap();
+            let base = crate::app::materialize_local_folder_listing(
+                &folder,
+                scan.clone_for_projection(),
+                &settings,
+                crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+            );
+            let input = crate::folder_order::FolderOrderListingInput::read_worker(
+                Some(actor.handle()),
+                &folder,
+            );
+            let local =
+                crate::app::materialize_local_folder_listing(&folder, scan, &settings, input);
+            let expected = local
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(&expected[..3], ["b.png", "z.mp4", "z-folder"]);
+            let unknown_base = base
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .filter(|name| !["b.png", "z.mp4", "z-folder"].contains(&name.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(&expected[3..], unknown_base);
+            let mut engine = ContainerEngine::new(settings);
+            actor.attach(&mut engine);
+            let address = RemoteAddress::file(folder.to_string_lossy().into_owned());
+            let FolderListResponse::Success(payload) = engine.folder_list(FolderListRequest {
+                address: address.clone(),
+            }) else {
+                panic!("manual folder listing failed");
+            };
+            assert_eq!(
+                payload
+                    .entries
+                    .iter()
+                    .map(|entry| &entry.name)
+                    .collect::<Vec<_>>(),
+                expected.iter().collect::<Vec<_>>()
+            );
+            assert_eq!(payload.sort_state.selected, "manual");
+            assert_eq!(payload.sort_state.options.len(), 1);
+            assert_eq!(payload.sort_state.options[0].value, "manual");
+            assert_eq!(
+                payload.sort_state.locked_reason.as_deref(),
+                Some(super::super::MANUAL_FOLDER_SORT_LOCK_REASON)
+            );
+            assert_eq!(payload.sort_notice, None);
+            let mut request = RemoteWriteRequest::SetSortOrder {
+                scope: mimageviewer_ipc::RemoteGridScope::Address { address },
+                sort_order: "FileName".to_owned(),
+            };
+            let error = engine.validate_write_request(&mut request).unwrap_err();
+            assert_eq!(error.code, RemoteWriteErrorCode::Unsupported);
+            assert_eq!(error.message, super::super::MANUAL_FOLDER_SORT_LOCK_REASON);
+        }
+    }
+
+    #[test]
+    fn remote_manual_folder_record_does_not_override_fixed_physical_book_order() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("image-book");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["001.png", "002.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let actor = FolderOrderActorFixture::save(&folder, &["002.png", "001.png"]);
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            auto_fullscreen_zip_pdf: true,
+            auto_fullscreen_image_folders: true,
+            favorites: vec![FavoriteEntry::new("Book".to_owned(), folder.clone())],
+            ..Default::default()
+        });
+        actor.attach(&mut engine);
+        let listing = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(listing.sort_lock, RecomputedFolderSortLock::PhysicalBook);
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["001.png", "002.png"]
+        );
+        assert_ne!(listing.sort_state().selected, "manual");
+    }
+
+    #[test]
+    fn remote_manual_order_actor_initializes_missing_store_without_recording() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-empty-store");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["b.png", "a.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let database = data_dir.path().join(crate::folder_order::DB_NAME);
+        assert!(!database.exists());
+        let actor = FolderOrderActorFixture::start();
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            ..Default::default()
+        });
+        actor.attach(&mut engine);
+        assert_eq!(
+            engine.read_folder_order(&folder),
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None))
+        );
+        assert!(database.exists());
+        let listing = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(listing.sort_notice, None);
+        assert_eq!(listing.sort_lock, RecomputedFolderSortLock::Unlocked);
+        assert_eq!(
+            engine.read_folder_order(&folder),
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None))
+        );
+    }
+
+    #[test]
+    fn remote_manual_order_actor_open_failure_keeps_base_listing_and_original_database() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-read-error");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["b.png", "a.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let database = data_dir.path().join(crate::folder_order::DB_NAME);
+        let corrupt = b"unreadable folder order database";
+        std::fs::write(&database, corrupt).unwrap();
+        let actor = FolderOrderActorFixture::start();
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            favorites: vec![FavoriteEntry::new("Folder".to_owned(), folder.clone())],
+            ..Default::default()
+        });
+        actor.attach(&mut engine);
+        let input = engine.read_folder_order(&folder);
+        assert!(input.is_read());
+        assert!(input.error().is_some());
+        let FolderListResponse::Success(payload) = engine.folder_list(FolderListRequest {
+            address: RemoteAddress::file(folder.to_string_lossy().into_owned()),
+        }) else {
+            panic!("read failure must retain the base listing");
+        };
+        assert_eq!(
+            payload
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png"]
+        );
+        assert_eq!(payload.sort_state.selected, "FileName");
+        assert!(
+            payload
+                .sort_notice
+                .as_deref()
+                .unwrap()
+                .contains("手動順を読み込めなかった")
+        );
+        assert_eq!(std::fs::read(database).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn remote_manual_order_fifo_read_observes_latest_save_without_completion_wait() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-fifo");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let actor = FolderOrderActorFixture::start();
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            ..Default::default()
+        });
+        actor.attach(&mut engine);
+        // Neither Save waits for a completion or performs a client read. Each
+        // recompute must issue its own FIFO actor read behind the accepted Save.
+        actor.queue_save(&folder, &["b.png", "a.png"], 1);
+        let first = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(
+            first
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["b.png", "a.png"]
+        );
+        actor.queue_save(&folder, &["a.png", "b.png"], 2);
+        let second = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(
+            second
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png"]
+        );
+        assert_eq!(first.sort_state().selected, "manual");
+        assert_eq!(second.sort_state().selected, "manual");
+        assert_eq!(second.sort_notice, None);
+        assert_eq!(
+            first
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["b.png", "a.png"]
+        );
+    }
+
+    #[test]
+    fn remote_manual_order_closed_actor_keeps_base_without_reopening_existing_database() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-closed-actor");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let mut actor = FolderOrderActorFixture::save(&folder, &["b.png", "a.png"]);
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            ..Default::default()
+        });
+        actor.attach(&mut engine);
+        assert_eq!(
+            engine
+                .recompute_folder_listing(&folder)
+                .unwrap()
+                .sort_state()
+                .selected,
+            "manual"
+        );
+        actor.0.take().unwrap().shutdown();
+        let database = data_dir.path().join(crate::folder_order::DB_NAME);
+        let saved_database = std::fs::read(&database).unwrap();
+        let input = engine.read_folder_order(&folder);
+        assert!(input.is_read());
+        assert!(input.error().is_some());
+        // A direct second opener would still find the active b,a record here.
+        let listing = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png"]
+        );
+        assert_eq!(listing.sort_lock, RecomputedFolderSortLock::Unlocked);
+        assert!(listing.sort_notice.is_some());
+        assert_eq!(std::fs::read(database).unwrap(), saved_database);
+    }
+
+    #[test]
+    fn remote_manual_order_registration_after_engine_creation_reaches_same_engine() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-late-registration");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let actor = FolderOrderActorFixture::save(&folder, &["b.png", "a.png"]);
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            ..Default::default()
+        });
+        let readers = super::super::SharedReaders::open(&engine.settings).unwrap();
+        engine.readers = Some(Arc::clone(&readers));
+        let unavailable = engine.read_folder_order(&folder);
+        assert!(unavailable.is_read());
+        assert!(unavailable.error().is_some());
+        readers.install_folder_order(actor.handle().clone());
+        let listing = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["b.png", "a.png"]
+        );
+        assert_eq!(listing.sort_state().selected, "manual");
+        assert_eq!(listing.sort_notice, None);
+    }
+
+    #[test]
+    fn remote_manual_order_without_registered_actor_retains_typed_error_and_base_listing() {
+        let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let folder = data_dir.path().join("manual-no-actor");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            sort_order: crate::settings::SortOrder::FileName,
+            ..Default::default()
+        });
+        let input = engine.read_folder_order(&folder);
+        assert!(input.is_read());
+        assert!(input.error().is_some());
+        let listing = engine.recompute_folder_listing(&folder).unwrap();
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.name().into_owned())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png"]
+        );
+        assert_eq!(listing.sort_lock, RecomputedFolderSortLock::Unlocked);
+        assert!(listing.sort_notice.is_some());
+        assert!(!data_dir.path().join(crate::folder_order::DB_NAME).exists());
+    }
+
     #[test]
     fn remote_physical_rating_read_failure_returns_name_order_with_visible_notice() {
         let data_dir = crate::data_dir::TestDataDirGuard::new();
+        let actor = FolderOrderActorFixture::start();
         let folder = data_dir.path().join("rating-read-failure");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("b.png"), b"image-b").unwrap();
         std::fs::write(folder.join("a.png"), b"image-a").unwrap();
-        let engine = ContainerEngine::new(crate::settings::Settings {
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
             sort_order: crate::settings::SortOrder::RatingDesc,
             favorites: vec![FavoriteEntry::new("Ratings".to_owned(), folder.clone())],
             ..Default::default()
         });
+        actor.attach(&mut engine);
         let FolderListResponse::Success(payload) = engine.folder_list_with_rating_read(
             FolderListRequest {
                 address: RemoteAddress::file(folder.to_string_lossy().into_owned()),
@@ -13237,6 +14107,8 @@ pub(super) mod tests {
                 60,
                 Some((120, 60)),
                 b"old",
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let _pin = crate::pdf_loader::pin_epub_for_test(&epub, 802, pdf.len() as u64);
@@ -13264,7 +14136,17 @@ pub(super) mod tests {
         let (old_webp, _, _) = crate::catalog::encode_thumb_webp(&portrait, 96, 75.0).unwrap();
         let (new_webp, _, _) = crate::catalog::encode_thumb_webp(&landscape, 96, 75.0).unwrap();
         catalog
-            .save("page_0000", 901, pdf.len() as i64, 48, 96, None, &old_webp)
+            .save(
+                "page_0000",
+                901,
+                pdf.len() as i64,
+                48,
+                96,
+                None,
+                &old_webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         let _pin = crate::pdf_loader::pin_epub_for_test(&epub, 901, pdf.len() as u64);
         let resolves = crate::pdf_loader::RemoteResolveTestCounter::for_path(&epub);
@@ -13274,7 +14156,17 @@ pub(super) mod tests {
             Box::new(move || {
                 crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &path)
                     .unwrap()
-                    .save("page_0000", 902, pdf.len() as i64, 96, 48, None, &new_webp)
+                    .save(
+                        "page_0000",
+                        902,
+                        pdf.len() as i64,
+                        96,
+                        48,
+                        None,
+                        &new_webp,
+                        &crate::cover_identity::CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
                     .unwrap();
             }),
         );
@@ -13328,7 +14220,17 @@ pub(super) mod tests {
         let (old_webp, _, _) = crate::catalog::encode_thumb_webp(&landscape, 96, 75.0).unwrap();
         let (new_webp, _, _) = crate::catalog::encode_thumb_webp(&portrait, 96, 75.0).unwrap();
         catalog
-            .save("page_0000", 903, pdf.len() as i64, 96, 48, None, &old_webp)
+            .save(
+                "page_0000",
+                903,
+                pdf.len() as i64,
+                96,
+                48,
+                None,
+                &old_webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         open_parent_catalog(&epub)
             .unwrap()
@@ -13342,7 +14244,17 @@ pub(super) mod tests {
             Box::new(move || {
                 crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &path)
                     .unwrap()
-                    .save("page_0000", 904, pdf.len() as i64, 48, 96, None, &new_webp)
+                    .save(
+                        "page_0000",
+                        904,
+                        pdf.len() as i64,
+                        48,
+                        96,
+                        None,
+                        &new_webp,
+                        &crate::cover_identity::CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
                     .unwrap();
             }),
         );
@@ -13607,6 +14519,8 @@ pub(super) mod tests {
                 96,
                 Some((48, 96)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let engine = ContainerEngine::new(crate::settings::Settings {
@@ -13696,6 +14610,7 @@ pub(super) mod tests {
             raster: RemoteSourceRaster {
                 pixels: Arc::new(egui::ColorImage::new([2, 1], vec![color; 2])),
                 decoded_source_dims: Some((2, 1)),
+                cover: crate::cover_identity::CoverIdentity::Page("test-page.png".into()),
             },
             load_request_ms: 1.0,
             drain_ms: 0.5,
@@ -14250,6 +15165,36 @@ pub(super) mod tests {
         assert_eq!(decodes.load(Ordering::Acquire), 1);
         assert_eq!(second.outcome, RemoteSourceLoadOutcome::Handoff);
         assert!(Arc::ptr_eq(&first.raster.pixels, &second.raster.pixels));
+        assert_eq!(first.raster.cover, second.raster.cover);
+    }
+
+    #[test]
+    fn remote_source_handoff_rereads_legacy_pixels_with_their_replacement_identity() {
+        let flight = Arc::new(RemoteSourceSingleFlight::default());
+        let identity = source_test_identity("book.zip", 64, false);
+        let first = flight
+            .load(identity.clone(), Arc::new(AtomicBool::new(false)), |_| {
+                let mut decoded = source_test_decoded(egui::Color32::RED);
+                decoded.raster.cover = crate::cover_identity::CoverIdentity::Legacy;
+                Ok(decoded)
+            })
+            .unwrap();
+        let second = flight
+            .load(identity, Arc::new(AtomicBool::new(false)), |_| {
+                Ok(source_test_decoded(egui::Color32::BLUE))
+            })
+            .unwrap();
+        assert_eq!(second.outcome, RemoteSourceLoadOutcome::Decoded);
+        assert!(!Arc::ptr_eq(&first.raster.pixels, &second.raster.pixels));
+        assert_eq!(
+            first.raster.cover,
+            crate::cover_identity::CoverIdentity::Legacy
+        );
+        assert_eq!(second.raster.pixels.pixels[0], egui::Color32::BLUE);
+        assert_eq!(
+            second.raster.cover,
+            crate::cover_identity::CoverIdentity::Page("test-page.png".into())
+        );
     }
 
     #[test]
@@ -14868,6 +15813,8 @@ pub(super) mod tests {
                     144,
                     Some((503, 727)),
                     b"thumb",
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
         }
@@ -14979,6 +15926,372 @@ pub(super) mod tests {
         assert_eq!(
             engine.cached_landscape_flags(&zip_path, &items),
             [true, false]
+        );
+    }
+
+    #[test]
+    fn remote_book_thumbnail_rereads_upgraded_legacy_cover_and_rotates_its_page() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let folder = data.path().join("remote-cover-identity");
+        std::fs::create_dir_all(&folder).unwrap();
+        let zip_path = folder.join("book.zip");
+        write_remote_ai_test_zip(
+            &zip_path,
+            &[("chapter/page.png", &remote_ai_test_png(96, 48))],
+        );
+        let pdf_path = folder.join("book.pdf");
+        std::fs::write(&pdf_path, minimal_remote_pdf_with_direction(72, 144)).unwrap();
+        let _pdf = crate::pdf_loader::RemotePdfTestBackend::for_path(&pdf_path);
+        let rotation_db = crate::rotation_db::RotationDb::open().unwrap();
+        let context = WorkerContext::open();
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Always,
+            ..Default::default()
+        });
+        let webp =
+            crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(96, 48), 96, 80.0)
+                .unwrap()
+                .0;
+        for (path, subresource, catalog_folder, cache_key, page_key) in [
+            (
+                &zip_path,
+                RemoteSubresource::File,
+                &folder,
+                container_thumb_key(crate::thumb_loader::CACHE_KEY_ZIP, &zip_path).unwrap(),
+                crate::adjustment_db::zip_entry_key(&zip_path, "chapter/page.png"),
+            ),
+            (
+                &zip_path,
+                RemoteSubresource::ZipDirectory {
+                    prefix: "chapter/".into(),
+                },
+                &zip_path,
+                crate::grid_item::zipdir_cache_key("chapter/"),
+                crate::adjustment_db::zip_entry_key(&zip_path, "chapter/page.png"),
+            ),
+            (
+                &pdf_path,
+                RemoteSubresource::File,
+                &folder,
+                container_thumb_key(crate::thumb_loader::CACHE_KEY_PDF, &pdf_path).unwrap(),
+                crate::edit_source::page_key_for_pdf(&pdf_path, 0),
+            ),
+        ] {
+            let metadata = std::fs::metadata(path).unwrap();
+            let catalog = crate::catalog::CatalogDb::open(
+                &crate::catalog::default_cache_dir(),
+                catalog_folder,
+            )
+            .unwrap();
+            rotation_db
+                .set_key(
+                    &crate::adjustment_db::normalize_path(path),
+                    crate::rotation_db::Rotation::Cw90,
+                )
+                .unwrap();
+            rotation_db
+                .set_key(&page_key, crate::rotation_db::Rotation::Cw90)
+                .unwrap();
+            let request = mimageviewer_ipc::ThumbnailRequest {
+                address: RemoteAddress {
+                    path: path.to_string_lossy().into_owned(),
+                    subresource,
+                },
+                source_address: None,
+                target_px: 64,
+            };
+            for (cover, expected_dims) in [
+                (crate::cover_identity::CoverIdentity::Legacy, (64, 32)),
+                (
+                    crate::cover_identity::CoverIdentity::Page(page_key.clone()),
+                    (32, 64),
+                ),
+            ] {
+                // Same source stamp and decode identity: only the desktop-written row changes.
+                catalog
+                    .save_thumb_bytes(
+                        &cache_key,
+                        crate::ui_helpers::mtime_secs(&metadata),
+                        metadata.len() as i64,
+                        Some((96, 48)),
+                        &webp,
+                        &cover,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
+                    .unwrap();
+                let response = engine.thumbnail(&request, &context);
+                let ThumbnailResponse::Success { webp_bytes } = response else {
+                    panic!("{request:?}: {response:?}");
+                };
+                let actual = image::load_from_memory(&webp_bytes).unwrap();
+                assert_eq!(
+                    (actual.width(), actual.height()),
+                    expected_dims,
+                    "{request:?}"
+                );
+                assert_eq!(catalog.load_one(&cache_key).unwrap().unwrap().cover, cover);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_cover_only_zip_pdf_requests_save_covers_and_page_dimensions() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let cache_dir = crate::catalog::default_cache_dir();
+        for cover_only in [false, true] {
+            let folder = data.path().join(format!("remote-cover-only-{cover_only}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let zip_path = folder.join("book.zip");
+            write_remote_ai_test_zip(&zip_path, &[("page.png", &remote_ai_test_png(96, 48))]);
+            let pdf_path = folder.join("book.pdf");
+            std::fs::write(&pdf_path, minimal_remote_pdf_with_direction(72, 144)).unwrap();
+            let _pdf = crate::pdf_loader::RemotePdfTestBackend::for_path(&pdf_path);
+            let engine = ContainerEngine::new(crate::settings::Settings {
+                cache_policy: crate::settings::CachePolicy::Always,
+                cache_book_cover_only: cover_only,
+                ..Default::default()
+            });
+            for (path, page, page_key, cover_key) in [
+                (
+                    &zip_path,
+                    RemoteSubresource::ZipEntry {
+                        entry_name: "page.png".into(),
+                    },
+                    "page.png".to_owned(),
+                    container_thumb_key(crate::thumb_loader::CACHE_KEY_ZIP, &zip_path).unwrap(),
+                ),
+                (
+                    &pdf_path,
+                    RemoteSubresource::PdfPage { page_number: 0 },
+                    crate::grid_item::pdf_page_cache_key(0),
+                    container_thumb_key(crate::thumb_loader::CACHE_KEY_PDF, &pdf_path).unwrap(),
+                ),
+            ] {
+                for subresource in [page, RemoteSubresource::File] {
+                    let response = engine.thumbnail(
+                        &mimageviewer_ipc::ThumbnailRequest {
+                            address: RemoteAddress {
+                                path: path.to_string_lossy().into_owned(),
+                                subresource,
+                            },
+                            source_address: None,
+                            target_px: 64,
+                        },
+                        &WorkerContext::without_databases(),
+                    );
+                    let ThumbnailResponse::Success { webp_bytes } = response else {
+                        panic!("cover_only={cover_only}: {response:?}");
+                    };
+                    assert!(image::load_from_memory(&webp_bytes).is_ok());
+                }
+                let pages = crate::catalog::CatalogDb::open(&cache_dir, path).unwrap();
+                assert_eq!(pages.load_one(&page_key).unwrap().is_some(), !cover_only);
+                let metadata = std::fs::metadata(path).unwrap();
+                let dims = pages
+                    .load_source_dims_matching(
+                        crate::ui_helpers::mtime_secs(&metadata),
+                        metadata.len() as i64,
+                    )
+                    .unwrap();
+                let (width, height) = dims[&page_key].expect("viewed pages retain dimensions");
+                assert_eq!(width > height, path == &zip_path);
+                let covers = crate::catalog::CatalogDb::open(&cache_dir, &folder).unwrap();
+                let cover = covers.load_one(&cover_key).unwrap().unwrap();
+                let page_identity = match page_key.as_str() {
+                    "page.png" => crate::adjustment_db::zip_entry_key(path, "page.png"),
+                    _ => crate::edit_source::page_key_for_pdf(path, 0),
+                };
+                assert_eq!(
+                    cover.cover,
+                    crate::cover_identity::CoverIdentity::Page(page_identity)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_cover_only_preloaded_decode_uses_the_same_page_save_policy() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let png = remote_ai_test_png(96, 48);
+        for cover_only in [false, true] {
+            let path = data.path().join(format!("preloaded-{cover_only}.zip"));
+            write_remote_ai_test_zip(&path, &[("page.png", &png)]);
+            let catalog = Arc::new(
+                crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &path)
+                    .unwrap(),
+            );
+            let settings = crate::settings::Settings {
+                cache_policy: crate::settings::CachePolicy::Always,
+                cache_book_cover_only: cover_only,
+                ..Default::default()
+            };
+            let cache_map = Arc::new(RwLock::new(HashMap::new()));
+            for override_key in [None, Some("zipthumb:book.zip#pin:page".to_owned())] {
+                let request = crate::thumb_loader::LoadRequest {
+                    path: path.clone(),
+                    zip_entry: Some("page.png".into()),
+                    cache_key_override: override_key.clone(),
+                    mtime: 17,
+                    file_size: png.len() as i64,
+                    ..Default::default()
+                };
+                let decoded = decode_remote_source(
+                    request,
+                    Arc::clone(&cache_map),
+                    Some(Arc::clone(&catalog)),
+                    64,
+                    80,
+                    64,
+                    remote_page_cache_decision(false, &settings),
+                    Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
+                    &Arc::new(AtomicBool::new(false)),
+                    false,
+                    Some(png.clone()),
+                )
+                .unwrap();
+                assert_eq!(decoded.raster.decoded_source_dims, Some((96, 48)));
+                assert_eq!(
+                    decoded.raster.cover,
+                    crate::cover_identity::CoverIdentity::Page(
+                        crate::adjustment_db::zip_entry_key(&path, "page.png")
+                    )
+                );
+                let key = override_key.as_deref().unwrap_or("page.png");
+                let saves_webp = !cover_only || override_key.is_some();
+                assert_eq!(catalog.load_one(key).unwrap().is_some(), saves_webp);
+                assert_eq!(cache_map.read().unwrap().contains_key(key), saves_webp);
+                assert_eq!(
+                    catalog
+                        .load_source_dims_matching(17, png.len() as i64)
+                        .unwrap()[key],
+                    Some((96, 48))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn remote_cover_only_preserves_rar_nested_and_exif_landscape_classification() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        // Stored raster is portrait; orientation 6 makes its displayed dimensions landscape.
+        let jpeg = remote_ai_test_jpeg(48, 96);
+        let exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let mut oriented_jpeg = jpeg[..2].to_vec();
+        oriented_jpeg.extend_from_slice(&[0xff, 0xe1]);
+        oriented_jpeg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        oriented_jpeg.extend_from_slice(exif);
+        oriented_jpeg.extend_from_slice(&jpeg[2..]);
+        let mut results = Vec::new();
+        for cover_only in [false, true] {
+            let folder = data.path().join(format!("landscape-{cover_only}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let rar = folder.join("book.rar");
+            std::fs::write(&rar, crate::rar_loader::direct_read_test_fixture_bytes()).unwrap();
+            let nested = folder.join("nested.zip");
+            let inner = remote_ai_test_zip_bytes(&[("page.png", &remote_ai_test_png(96, 48))]);
+            write_remote_ai_test_zip(&nested, &[("inner.zip", &inner)]);
+            let exif_zip = folder.join("exif.zip");
+            write_remote_ai_test_zip(&exif_zip, &[("page.jpg", &oriented_jpeg)]);
+            let engine = ContainerEngine::new(crate::settings::Settings {
+                cache_policy: crate::settings::CachePolicy::Always,
+                cache_book_cover_only: cover_only,
+                ..Default::default()
+            });
+            let mut flags = Vec::new();
+            for (path, entry_name, expected_dims) in [
+                (&rar, "page.png", (64, 48)),
+                (&nested, "inner.zip/page.png", (96, 48)),
+                (&exif_zip, "page.jpg", (96, 48)),
+            ] {
+                let address = RemoteAddress {
+                    path: path.to_string_lossy().into_owned(),
+                    subresource: RemoteSubresource::ZipEntry {
+                        entry_name: entry_name.into(),
+                    },
+                };
+                // A direct RAR is admitted by an archive job before the image request.
+                // Supply the same resolved backing here; a bare file resolution is not
+                // a Remote archive container and correctly rejects ZipEntry addresses.
+                let resolved = if path == &rar {
+                    ResolvedPath::with_archive_backing(path, &address.path, path).unwrap()
+                } else {
+                    resolve_existing(&address.path).unwrap()
+                };
+                let loaded = engine
+                    .load_image(
+                        &address,
+                        &resolved,
+                        64,
+                        RemoteImageLoadKind::Thumbnail(current_catalog_admission()),
+                        crate::rotation_db::Rotation::None,
+                        false,
+                        &WorkerContext::without_databases(),
+                        None,
+                        None,
+                    )
+                    .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+                assert!(!loaded.pixels.pixels.is_empty());
+                let catalog =
+                    crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), path)
+                        .unwrap();
+                assert_eq!(catalog.load_one(entry_name).unwrap().is_some(), !cover_only);
+                assert_eq!(
+                    catalog.load_source_dims().unwrap()[entry_name],
+                    Some(expected_dims)
+                );
+                let items = [crate::grid_item::GridItem::ZipImage {
+                    zip_path: path.clone(),
+                    entry_name: entry_name.into(),
+                }];
+                let (landscape, audit) =
+                    audit_enumeration(None, || engine.cached_landscape_flags(path, &items));
+                assert_eq!(landscape, [true]);
+                assert!(
+                    audit.zip_probes.is_empty(),
+                    "saved dimensions must avoid header fallback"
+                );
+                flags.extend(landscape);
+            }
+            results.push(flags);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_cover_only_raw_without_preview_still_reads_saved_page_thumbnail() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let (path, mut settings) = review2_cached_raw_zip();
+        settings.cache_book_cover_only = true;
+        let catalog =
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &path).unwrap();
+        let before = catalog.load_one("chapter/page.cr2").unwrap().unwrap();
+        let engine = ContainerEngine::new(settings);
+        let response = engine.thumbnail(
+            &mimageviewer_ipc::ThumbnailRequest {
+                address: RemoteAddress {
+                    path: path.to_string_lossy().into_owned(),
+                    subresource: RemoteSubresource::ZipEntry {
+                        entry_name: "chapter/page.cr2".into(),
+                    },
+                },
+                source_address: None,
+                target_px: 8,
+            },
+            &WorkerContext::without_databases(),
+        );
+        let ThumbnailResponse::Success { webp_bytes } = response else {
+            panic!("RAW without preview must use its saved page row: {response:?}");
+        };
+        let image = image::load_from_memory(&webp_bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (8, 8));
+        assert_eq!(
+            catalog
+                .load_one("chapter/page.cr2")
+                .unwrap()
+                .unwrap()
+                .jpeg_data,
+            before.jpeg_data
         );
     }
 
@@ -15126,6 +16439,8 @@ pub(super) mod tests {
                 8,
                 Some((8, 8)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         drop(catalog);
@@ -15751,6 +17066,7 @@ pub(super) mod tests {
         });
         *engine
             .view_trim_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
@@ -15855,13 +17171,14 @@ pub(super) mod tests {
             margin_fit_enabled: true,
             ..Default::default()
         });
-        *engine.view_trim_db.lock().unwrap() = Ok(None);
+        engine.view_trim_db = LateCreatedReadOnlyDb::missing_fixture();
         let mut live = crate::settings_db::RemoteReadingSettings::from_settings(&engine.settings);
         live.auto_view_trim_default_enabled = true;
         live.margin_fit_enabled = false;
         live.fullscreen_fit_mode = crate::settings::FullscreenFitMode::Page;
         let reads = Arc::new(AtomicUsize::new(0));
-        engine.reading_settings = RemoteReadingSettingsSource::CountedSnapshot(live, reads.clone());
+        engine.reading_settings =
+            RemoteReadingSettingsSource::CountedSnapshot(live.clone(), reads.clone());
         let left = favorite_address(&favorite, "book/left.png");
         let right = favorite_address(&favorite, "book/right.png");
         let resolved = engine.resolve(&left).unwrap();
@@ -15877,7 +17194,7 @@ pub(super) mod tests {
         );
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         live.auto_view_trim_default_enabled = false;
-        engine.reading_settings = RemoteReadingSettingsSource::Snapshot(live);
+        engine.reading_settings = RemoteReadingSettingsSource::Snapshot(live.clone());
         assert!(matches!(
             engine
                 .remote_view_trim_plan(
@@ -15891,8 +17208,8 @@ pub(super) mod tests {
         ));
         // A failed open must never turn into a missing row and inherit global Auto.
         live.auto_view_trim_default_enabled = true;
-        engine.reading_settings = RemoteReadingSettingsSource::Snapshot(live);
-        *engine.view_trim_db.lock().unwrap() = Err("fixture open failure".into());
+        engine.reading_settings = RemoteReadingSettingsSource::Snapshot(live.clone());
+        *engine.view_trim_db.state.lock().unwrap() = Err("fixture open failure".into());
         assert!(matches!(
             engine
                 .remote_view_trim_plan(
@@ -15928,7 +17245,7 @@ pub(super) mod tests {
             margin_fit_enabled: true,
             ..Default::default()
         });
-        *engine.view_trim_db.lock().unwrap() =
+        *engine.view_trim_db.state.lock().unwrap() =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
                 .map_err(|error| error.to_string());
         let page = favorite_address(&favorite, "book/page.png");
@@ -15994,6 +17311,7 @@ pub(super) mod tests {
         });
         *engine
             .view_trim_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
@@ -16068,6 +17386,7 @@ pub(super) mod tests {
         });
         *engine
             .view_trim_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
@@ -16157,6 +17476,7 @@ pub(super) mod tests {
         crate::settings_db::with_db_result(|db| db.save_full(&engine.settings)).unwrap();
         *engine
             .view_trim_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             crate::view_trim_db::ViewTrimDb::open_existing_read_only_at(&db_path)
@@ -16387,8 +17707,77 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn mangajanai_remote_native_key_result_info_and_completion_supersession() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        use crate::mangajanai_addon::{InstallationState, Snapshot};
+        let installed = Arc::new(Snapshot::installed_for_test(1));
+        let missing = Arc::new(Snapshot {
+            generation: 2,
+            state: InstallationState::Missing,
+        });
+        let mut native = remote_ai_cache_key("manga");
+        native.manga_snapshot = Some(installed.clone());
+        let mut changed = native.clone();
+        changed.manga_snapshot = Some(missing.clone());
+        assert!(native != changed);
+        let info = AiResultInfo {
+            upscale_model: Some(crate::ai::ModelKind::UpscaleRealCugan4x),
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        };
+        let pixels = Arc::new(egui::ColorImage::filled([2, 3], egui::Color32::WHITE));
+        let mut cache = RemoteAiNativeCache::default();
+        cache.insert(native.clone(), pixels.clone(), true, info, 2, 1024);
+        assert_eq!(cache.get(&native).unwrap().2, info);
+        assert!(cache.get(&changed).is_none());
+        let expected = RemoteAiResultIdentity {
+            manga_snapshot: Some(installed),
+            composite: RemoteCompositeCacheKey {
+                page_key: "manga".into(),
+                mtime: 1,
+                file_size: 1,
+                raw_brightness: None,
+                target_px: 1024,
+                rotation: crate::rotation_db::Rotation::None,
+                params: crate::adjustment::AdjustParams {
+                    manga_upscale: Some("all:auto".into()),
+                    ..Default::default()
+                },
+                lut_entry: None,
+                edit_fingerprint: [0; 32],
+            },
+            ai_feature_mode: crate::settings::AiFeatureMode::HighQuality,
+            ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+            ai_backend: None,
+            retained_max_entries: 2,
+            retained_max_mib: 8,
+            background_mode: 0,
+        };
+        assert!(validate_remote_ai_result_identity(Some(&expected), &expected).is_ok());
+        let mut current = expected.clone();
+        current.manga_snapshot = Some(missing);
+        assert!(matches!(
+            validate_remote_ai_result_identity(Some(&current), &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+        current.manga_snapshot = Some(Arc::new(Snapshot {
+            generation: 3,
+            state: InstallationState::Checking,
+        }));
+        assert!(matches!(
+            validate_remote_ai_result_identity(Some(&current), &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+        assert!(matches!(
+            validate_remote_ai_result_identity(None, &expected),
+            Err(RemoteAiRunError::Superseded(_))
+        ));
+    }
+
     fn remote_ai_cache_key(page_key: &str) -> RemoteAiNativeCacheKey {
         RemoteAiNativeCacheKey {
+            manga_snapshot: None,
             page_key: page_key.to_owned(),
             mtime: 1,
             file_size: 2,
@@ -16611,6 +18000,7 @@ pub(super) mod tests {
             remote_ai_cache_key("one"),
             Arc::clone(&pixels),
             false,
+            Default::default(),
             1,
             bytes * 2,
         );
@@ -16618,6 +18008,7 @@ pub(super) mod tests {
             remote_ai_cache_key("two"),
             Arc::clone(&pixels),
             true,
+            Default::default(),
             1,
             bytes * 2,
         );
@@ -16631,13 +18022,21 @@ pub(super) mod tests {
             remote_ai_cache_key("three"),
             Arc::clone(&pixels),
             false,
+            Default::default(),
             3,
             bytes,
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.entries[0].key.page_key, "three");
 
-        cache.insert(remote_ai_cache_key("disabled"), pixels, false, 0, bytes);
+        cache.insert(
+            remote_ai_cache_key("disabled"),
+            pixels,
+            false,
+            Default::default(),
+            0,
+            bytes,
+        );
         assert!(cache.entries.is_empty());
     }
 
@@ -16651,6 +18050,7 @@ pub(super) mod tests {
                 remote_ai_cache_key(page_key),
                 Arc::clone(&pixels),
                 false,
+                Default::default(),
                 2,
                 bytes * 2,
             );
@@ -16948,6 +18348,7 @@ pub(super) mod tests {
             edit_fingerprint: [0; 32],
         };
         let result = RemoteAiResultIdentity {
+            manga_snapshot: None,
             composite,
             ai_feature_mode: crate::settings::AiFeatureMode::Light,
             ai_upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
@@ -17259,6 +18660,514 @@ pub(super) mod tests {
             ),
             ResumePageResolution::Page(grid_item_address(&address, &items[0]).unwrap())
         );
+    }
+
+    #[test]
+    fn section1675_inner_resume_root_rows_pc_and_remote_converted_source() {
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::book_resume_key::BookResumeKey;
+        let mut app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("converted.7z");
+        std::fs::write(&source, b"prepared converted source").unwrap();
+        let backing = app.tmp.path().join("converted-cache.zip");
+        write_remote_ai_test_zip(
+            &backing,
+            &[
+                ("01.jpg", b"one"),
+                ("02.jpg", b"two"),
+                ("03.jpg", b"three"),
+                ("A/01.jpg", b"inner one"),
+                ("A/02.jpg", b"inner two"),
+            ],
+        );
+        let source_key = BookResumeKey::legacy(&source);
+        let backing_key = BookResumeKey::legacy(&backing);
+        let inner_key = BookResumeKey::archive(&source, &["A".into()]).unwrap();
+        let identity = |entry: &str| PageIdentity::Archive {
+            container: crate::path_key::normalize_keep_drive(&source),
+            entry_name: entry.into(),
+        };
+        // The identities are all valid logical pages. Picking the wrong legacy key
+        // therefore resumes a different page instead of merely falling back.
+        let rows = [
+            (
+                backing_key,
+                ReadingPosition {
+                    page: 1,
+                    identity: Some(identity("01.jpg")),
+                },
+            ),
+            (
+                source_key,
+                ReadingPosition {
+                    page: 2,
+                    identity: Some(identity("02.jpg")),
+                },
+            ),
+            (
+                inner_key,
+                ReadingPosition {
+                    page: 1,
+                    identity: Some(identity("A/02.jpg")),
+                },
+            ),
+        ];
+        for (key, saved) in &rows {
+            app.persist_book_resume_key_with_identity(
+                key.clone(),
+                saved.page,
+                None,
+                saved.identity.clone(),
+            );
+        }
+        let session = super::super::session::SessionHandle::new();
+        app.set_remote_session_handle(session.clone());
+        session.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "converted-resume".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: None,
+            },
+        });
+        app.poll_remote_session(&egui::Context::default());
+        let mut settings = app.settings.clone();
+        settings.auto_fullscreen_zip_pdf = true;
+        settings.book_open_resume = crate::settings::ResumeMode::Resume;
+        let mut engine = ContainerEngine::new(settings);
+        engine.resume_reader = Some(ResumeReader::Session(session));
+        let root = RemoteAddress::file(source.to_string_lossy().into_owned());
+        let inner = RemoteAddress {
+            path: root.path.clone(),
+            subresource: RemoteSubresource::ZipDirectory {
+                prefix: "A/".into(),
+            },
+        };
+        let expected = [
+            zip_entry_address(&root, "02.jpg"),
+            zip_entry_address(&inner, "A/02.jpg"),
+        ];
+        let resolved = ResolvedPath::with_archive_backing(&source, &root.path, &backing).unwrap();
+        let worker = std::thread::spawn(move || {
+            [root, inner].map(|address| {
+                engine
+                    .enumerate_zip(
+                        &ContainerRequest {
+                            address,
+                            spread_mode: None,
+                            reading_direction: None,
+                            force_single_page: true,
+                        },
+                        &resolved,
+                    )
+                    .unwrap()
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !worker.is_finished() {
+            app.service_remote_session(&egui::Context::default());
+            assert!(
+                Instant::now() < deadline,
+                "converted typed resume reads did not settle"
+            );
+            std::thread::yield_now();
+        }
+        for (payload, expected_page) in worker.join().unwrap().into_iter().zip(expected) {
+            assert_eq!(payload.open_mode, ContainerOpenMode::ResumePage);
+            assert_eq!(payload.resume_refusal, None);
+            assert_eq!(payload.resume_page, Some(expected_page));
+        }
+        for (key, saved) in rows {
+            assert_eq!(
+                app.book_resume_db.as_ref().unwrap().get_position_key(&key),
+                Some(saved),
+                "Remote reads preserve both released root rows and the shared logical inner row"
+            );
+        }
+    }
+
+    #[test]
+    fn section1675_remote_inner_resume_keys_and_refusal_preserve_root_contract() {
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::book_resume_key::BookResumeKey;
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("scoped.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("root.jpg", b"root"),
+                ("A/01.jpg", b"one"),
+                ("A/02.jpg", b"two"),
+                ("a/01.jpg", b"lower one"),
+                ("a/02.jpg", b"lower two"),
+                ("B/child/01.jpg", b"branch"),
+            ],
+        );
+        let mut settings = crate::settings::Settings::default();
+        settings.auto_fullscreen_zip_pdf = true;
+        settings.book_open_resume = crate::settings::ResumeMode::Resume;
+        let mut engine = ContainerEngine::new(settings);
+        let saved = |entry: &str| ReadingPosition {
+            page: 999,
+            identity: Some(PageIdentity::Archive {
+                container: crate::path_key::normalize_keep_drive(&archive),
+                entry_name: entry.into(),
+            }),
+        };
+        engine.resume_reader = Some(ResumeReader::Positions(
+            [
+                (BookResumeKey::legacy(&archive), saved("root.jpg")),
+                (
+                    BookResumeKey::archive(&archive, &["A".into()]).unwrap(),
+                    saved("A/02.jpg"),
+                ),
+                (
+                    BookResumeKey::archive(&archive, &["a".into()]).unwrap(),
+                    saved("a/01.jpg"),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let address = |prefix: &str| RemoteAddress {
+            path: archive.to_string_lossy().into_owned(),
+            subresource: if prefix.is_empty() {
+                RemoteSubresource::File
+            } else {
+                RemoteSubresource::ZipDirectory {
+                    prefix: prefix.into(),
+                }
+            },
+        };
+        let enumerate = |prefix: &str| {
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address: address(prefix),
+                spread_mode: None,
+                reading_direction: None,
+                force_single_page: true,
+            }) else {
+                panic!("scope enumeration failed: {prefix}");
+            };
+            payload
+        };
+        for (prefix, expected) in [("", "root.jpg"), ("A/", "A/02.jpg"), ("a/", "a/01.jpg")] {
+            let payload = enumerate(prefix);
+            assert_eq!(payload.open_mode, ContainerOpenMode::ResumePage);
+            assert_eq!(
+                payload.resume_page,
+                Some(zip_entry_address(&address(prefix), expected))
+            );
+        }
+        // An unrecorded inner scope does not read the root's saved page.
+        let unrecorded = enumerate("B/");
+        assert_eq!(unrecorded.resume_page, None);
+        assert_eq!(unrecorded.resume_refusal, None);
+        assert_eq!(unrecorded.open_mode, ContainerOpenMode::ResumePage);
+
+        for prefix in ["", "A/"] {
+            engine.resume_reader = Some(ResumeReader::Saved(saved("removed.jpg")));
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address: address(prefix),
+                spread_mode: None,
+                reading_direction: None,
+                force_single_page: true,
+            }) else {
+                panic!("refused scope enumeration failed");
+            };
+            assert_eq!(payload.resume_page, None);
+            assert_eq!(
+                payload.resume_refusal,
+                Some(ContainerResumeRefusal::SavedPageUnavailable)
+            );
+            assert_eq!(
+                payload.open_mode,
+                if prefix.is_empty() {
+                    ContainerOpenMode::Grid
+                } else {
+                    ContainerOpenMode::FirstPage
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn section1675_remote_scope_uses_raw_collapse_and_progress_keeps_verified_identity() {
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::book_resume_key::BookResumeKey;
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("policy.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("root.png", b"hidden root"),
+                ("Chapter/hidden.png", b"hidden chapter"),
+                ("Chapter/Pages/01.jpg", b"one"),
+                ("Chapter/Pages/02.jpg", b"two"),
+            ],
+        );
+        let mut settings = crate::settings::Settings::default();
+        settings.auto_fullscreen_zip_pdf = true;
+        settings.book_open_resume = crate::settings::ResumeMode::Resume;
+        settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("png".into());
+        let mut engine = ContainerEngine::new(settings);
+        let context = RemoteAddress {
+            path: archive.to_string_lossy().into_owned(),
+            subresource: RemoteSubresource::ZipDirectory {
+                prefix: "Chapter/".into(),
+            },
+        };
+        let key = BookResumeKey::archive(&archive, &["Chapter".into()]).unwrap();
+        let page = zip_entry_address(&context, "Chapter/Pages/02.jpg");
+        let identity = PageIdentity::Archive {
+            container: crate::path_key::normalize_keep_drive(&archive),
+            entry_name: "Chapter/Pages/02.jpg".into(),
+        };
+        engine.resume_reader = Some(ResumeReader::Positions(
+            [
+                (
+                    key.clone(),
+                    ReadingPosition {
+                        page: 999,
+                        identity: Some(identity.clone()),
+                    },
+                ),
+                (
+                    BookResumeKey::legacy(&archive),
+                    ReadingPosition {
+                        page: 999,
+                        identity: Some(PageIdentity::Archive {
+                            container: crate::path_key::normalize_keep_drive(&archive),
+                            entry_name: "Chapter/Pages/01.jpg".into(),
+                        }),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        for (address, expected) in [
+            (context.clone(), page.clone()),
+            (
+                RemoteAddress::file(archive.to_string_lossy().into_owned()),
+                zip_entry_address(&context, "Chapter/Pages/01.jpg"),
+            ),
+        ] {
+            let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                address,
+                spread_mode: None,
+                reading_direction: None,
+                force_single_page: true,
+            }) else {
+                panic!("policy collapsed enumeration failed");
+            };
+            assert_eq!(payload.resume_page, Some(expected));
+        }
+        let payload = engine
+            .qualified_write_payload(RemoteWriteRequest::RecordReadingProgress {
+                address: page,
+                context_address: context,
+                page_index: 999,
+                page_number: 999,
+                page_count: 999,
+                record_resume: false,
+                record_history: false,
+            })
+            .unwrap();
+        assert!(matches!(
+            payload.request(),
+            RemoteWriteRequest::RecordReadingProgress {
+                page_index: 1,
+                page_number: 2,
+                page_count: 2,
+                record_resume: true,
+                record_history: true,
+                ..
+            }
+        ));
+        let progress = payload.reading_progress().unwrap();
+        assert!(!progress.history_has_position);
+        let resume = progress.resume.as_ref().unwrap();
+        assert_eq!(
+            (&resume.key, &resume.identity, resume.raw_index),
+            (&key, &identity, 1)
+        );
+
+        // A saved page excluded by policy reports the refusal but opens the inner first page.
+        engine.resume_reader = Some(ResumeReader::Saved(ReadingPosition {
+            page: 0,
+            identity: Some(PageIdentity::Archive {
+                container: crate::path_key::normalize_keep_drive(&archive),
+                entry_name: "Chapter/hidden.png".into(),
+            }),
+        }));
+        let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+            address: RemoteAddress {
+                path: archive.to_string_lossy().into_owned(),
+                subresource: RemoteSubresource::ZipDirectory {
+                    prefix: "Chapter/".into(),
+                },
+            },
+            spread_mode: None,
+            reading_direction: None,
+            force_single_page: true,
+        }) else {
+            panic!("hidden resume enumeration failed");
+        };
+        assert_eq!(
+            payload.resume_refusal,
+            Some(ContainerResumeRefusal::SavedPageUnavailable)
+        );
+        assert_eq!(payload.open_mode, ContainerOpenMode::FirstPage);
+    }
+
+    #[test]
+    fn section1675_remote_inner_refusal_first_page_uses_final_composition_order() {
+        use crate::book_composition::*;
+        let mut app = crate::app::setup_app_for_test();
+        let archive = app.tmp.path().join("composed-inner.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[
+                ("root.jpg", b"root"),
+                ("A/0.jpg", b"zero"),
+                ("A/1.jpg", b"one"),
+                ("A/2.jpg", b"two"),
+            ],
+        );
+        let page_ref = |page| CompositionPageRef::ArchiveEntry {
+            entry_name: format!("A/{page}.jpg"),
+        };
+        let mut record =
+            BookComposition::new(ReadingDirection::Rtl, [2, 1, 0].map(page_ref).to_vec());
+        record.hidden_pages.push(page_ref(1));
+        let (service, owner) =
+            BookCompositionService::spawn_at(app.tmp.path().join("inner-composition"), None)
+                .unwrap();
+        let scope = crate::book_scope::BookScopeKey::archive(&archive, &["A".into()]).unwrap();
+        service
+            .save(
+                scope.clone(),
+                PageDomain::ArchiveLevel {
+                    prefix: scope.level_prefix.clone(),
+                },
+                record,
+            )
+            .recv()
+            .unwrap()
+            .status
+            .unwrap();
+        app.install_book_composition_runtime(service);
+        let session = super::super::session::SessionHandle::new();
+        app.set_remote_session_handle(session.clone());
+        let mut settings = app.settings.clone();
+        settings.auto_fullscreen_zip_pdf = true;
+        settings.book_open_resume = crate::settings::ResumeMode::Resume;
+        let mut engine = ContainerEngine::new(settings);
+        engine.session = Some(session);
+        engine.resume_reader = Some(ResumeReader::Saved(
+            crate::book_resume_db::ReadingPosition {
+                page: 1,
+                identity: Some(crate::book_resume_db::PageIdentity::Archive {
+                    container: crate::path_key::normalize_keep_drive(&archive),
+                    entry_name: "A/1.jpg".into(),
+                }),
+            },
+        ));
+        let context = RemoteAddress {
+            path: archive.to_string_lossy().into_owned(),
+            subresource: RemoteSubresource::ZipDirectory {
+                prefix: "A/".into(),
+            },
+        };
+        let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+            address: context.clone(),
+            spread_mode: None,
+            reading_direction: None,
+            force_single_page: true,
+        }) else {
+            panic!("composed inner enumeration failed");
+        };
+        assert_eq!(
+            payload
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["2.jpg", "0.jpg"]
+        );
+        assert_eq!(payload.open_mode, ContainerOpenMode::FirstPage);
+        assert_eq!(payload.resume_page, None);
+        assert_eq!(
+            payload.resume_refusal,
+            Some(ContainerResumeRefusal::SavedPageUnavailable)
+        );
+        let progress = engine
+            .qualified_write_payload(RemoteWriteRequest::RecordReadingProgress {
+                address: zip_entry_address(&context, "A/2.jpg"),
+                context_address: context,
+                page_index: 999,
+                page_number: 999,
+                page_count: 999,
+                record_resume: false,
+                record_history: false,
+            })
+            .unwrap();
+        assert!(matches!(
+            progress.request(),
+            RemoteWriteRequest::RecordReadingProgress {
+                page_index: 2,
+                page_number: 1,
+                page_count: 2,
+                ..
+            }
+        ));
+        assert_eq!(
+            progress
+                .reading_progress()
+                .unwrap()
+                .resume
+                .as_ref()
+                .unwrap()
+                .raw_index,
+            2
+        );
+        assert!(!progress.reading_progress().unwrap().history_has_position);
+        owner.shutdown_and_join();
+    }
+
+    #[test]
+    fn section1675_remote_child_only_branch_remains_grid() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("branch.zip");
+        write_remote_ai_test_zip(
+            &archive,
+            &[("Branch/A/01.jpg", b"a"), ("Branch/B/01.jpg", b"b")],
+        );
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            auto_fullscreen_zip_pdf: true,
+            ..Default::default()
+        });
+        let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+            address: RemoteAddress {
+                path: archive.to_string_lossy().into_owned(),
+                subresource: RemoteSubresource::ZipDirectory {
+                    prefix: "Branch/".into(),
+                },
+            },
+            spread_mode: None,
+            reading_direction: None,
+            force_single_page: true,
+        }) else {
+            panic!("branch enumeration failed");
+        };
+        assert_eq!(payload.open_mode, ContainerOpenMode::Grid);
+        assert!(payload.entries.iter().all(|entry| matches!(
+            entry.address.subresource,
+            RemoteSubresource::ZipDirectory { .. }
+        )));
+        assert_eq!(payload.resume_page, None);
     }
 
     #[test]
@@ -18521,7 +20430,12 @@ pub(super) mod tests {
         let folder = favorite.path.join(relative_folder);
         let scan = crate::app::folder_scan::scan_directory_with_settings(&folder, &engine.settings)
             .unwrap();
-        let local = crate::app::materialize_local_folder_listing(&folder, scan, &engine.settings);
+        let local = crate::app::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &engine.settings,
+            engine.read_folder_order(&folder),
+        );
         let response = engine.folder_list(FolderListRequest {
             address: favorite_address(favorite, relative_folder),
         });
@@ -18775,6 +20689,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn remote_duration_settings_are_normalized_before_physical_materialization() {
+        use crate::settings::SortOrder;
+        for order in [
+            SortOrder::DurationAsc,
+            SortOrder::DurationDesc,
+            SortOrder::PageCountAsc,
+            SortOrder::PageCountDesc,
+        ] {
+            let settings = crate::settings::Settings {
+                sort_order: order,
+                ..Default::default()
+            };
+            let engine = ContainerEngine::new(settings);
+            assert_eq!(
+                engine.settings_for_listing().unwrap().sort_order,
+                SortOrder::FileName
+            );
+        }
+    }
+
+    #[test]
     fn remote_physical_folder_reuses_local_size_sort_order() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("favorite");
@@ -18933,7 +20868,7 @@ pub(super) mod tests {
             ReadingDirection::Rtl,
         )
         .unwrap();
-        *engine.spread_db.lock().unwrap() = Ok(Some(db));
+        *engine.spread_db.state.lock().unwrap() = Ok(Some(db));
         let open_book = || {
             let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
                 address: favorite_address(&favorite, "book"),
@@ -18975,6 +20910,7 @@ pub(super) mod tests {
         assert_eq!(
             engine
                 .spread_db
+                .state
                 .lock()
                 .unwrap()
                 .as_ref()
@@ -19075,7 +21011,7 @@ pub(super) mod tests {
                         },
                     ),
                 );
-                *engine.spread_db.lock().unwrap() = Ok(None);
+                engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
                 for relative in ["plain", "mixed"] {
                     let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
                         address: favorite_address(&favorite, relative),
@@ -19133,7 +21069,7 @@ pub(super) mod tests {
         }
         std::fs::write(root.join("002.mp4"), b"video").unwrap();
         let favorite = FavoriteEntry::new("mixed".to_owned(), root.clone());
-        let engine = ContainerEngine::new(crate::settings::Settings {
+        let mut engine = ContainerEngine::new(crate::settings::Settings {
             favorites: vec![favorite.clone()],
             apply_default_spread_to_plain_folders: true,
             auto_fullscreen_image_folders: false,
@@ -19142,9 +21078,9 @@ pub(super) mod tests {
             sort_order: SortOrder::FileName,
             ..Default::default()
         });
-        *engine.spread_db.lock().unwrap() = Ok(None);
+        engine.spread_db = LateCreatedReadOnlyDb::missing_fixture();
         let listing = engine.recompute_folder_listing(&root).unwrap();
-        assert!(!listing.sort_locked);
+        assert!(!listing.sort_lock.physical_book());
         assert_eq!(
             listing
                 .items
@@ -19203,6 +21139,7 @@ pub(super) mod tests {
         });
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
         let open = |relative: &str| {
@@ -19259,6 +21196,7 @@ pub(super) mod tests {
             .unwrap();
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(Some(writable));
 
@@ -19272,9 +21210,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn zip_and_pdf_spread_defaults_remain_book_defaults() {
+    fn browser870_remote_zip_and_pdf_spread_defaults_remain_book_defaults() {
         let temp = tempfile::tempdir().unwrap();
         let engine = ContainerEngine::new(crate::settings::Settings {
+            browser_view_output_dir: Some(temp.path().to_path_buf()),
             default_spread_mode: crate::settings::SpreadMode::LtrCover,
             default_reading_direction: crate::settings::ReadingDirection::Ltr,
             singleton_spread_first_enabled: true,
@@ -19283,6 +21222,7 @@ pub(super) mod tests {
         });
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
 
@@ -19341,11 +21281,236 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn remote878_worker_crop_db_created_after_context_is_used_for_edits() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let path = crate::export_crop::CropDb::db_path();
+        let page = data.path().join("page.png");
+        let key = crate::edit_source::page_key_for_remote(&page, &RemoteSubresource::File).unwrap();
+        let settings = crate::settings::Settings::default();
+        let render_settings =
+            crate::settings_db::AdjustmentRenderSettings::from_settings(&settings);
+        let engine = ContainerEngine::new(settings);
+        let context = WorkerContext::open();
+        for _ in 0..2 {
+            let edits = engine
+                .prepare_remote_edits(&key, &render_settings, &context)
+                .unwrap();
+            assert!(edits.export_crop.is_none());
+            assert!(!path.exists(), "Remote must not create the read-only DB");
+        }
+
+        let crop = crate::export_crop::CropSettings::authored(
+            crate::export_crop::CropRect {
+                min_x: 0.1,
+                min_y: 0.2,
+                max_x: 0.9,
+                max_y: 0.8,
+            },
+            crate::export_crop::CropAspectMode::Free,
+            [100, 100],
+        );
+        let writer = crate::export_crop::CropDb::open_at(&path).unwrap();
+        writer.set(&key, crop).unwrap();
+        let edits = engine
+            .prepare_remote_edits(&key, &render_settings, &context)
+            .unwrap();
+        assert_eq!(edits.export_crop, Some(crop));
+        // All other read-only stores are still absent after the composition read.
+        for name in [
+            "rotation.db",
+            "mask.db",
+            "local_adjust.db",
+            "conceal.db",
+            "comic.db",
+        ] {
+            assert!(!data.path().join(name).exists());
+        }
+    }
+
+    #[test]
+    fn remote878_spread_db_created_after_engine_is_read_without_restart() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let path = data.path().join("spread.db");
+        let book = data.path().join("book.zip");
+        let engine = ContainerEngine::new(crate::settings::Settings::default());
+        for _ in 0..2 {
+            let (stored, ..) = engine.stored_spread_state(&book, None).unwrap();
+            assert_eq!(stored, crate::spread_db::StoredSpreadState::default());
+            assert_eq!(
+                stored.resolve_mode(
+                    crate::settings::SpreadMode::RtlCover,
+                    crate::settings::ReadingDirection::Rtl,
+                ),
+                crate::settings::SpreadMode::RtlCover
+            );
+            assert!(!path.exists(), "Remote must not create the DB");
+        }
+
+        let writer = crate::spread_db::SpreadDb::open_at(&path).unwrap();
+        writer
+            .set(
+                &book,
+                crate::settings::SpreadMode::Ltr,
+                crate::settings::SpreadMode::RtlCover,
+                crate::settings::ReadingFlow::Paged,
+                crate::settings::ReadingDirection::Ltr,
+            )
+            .unwrap();
+        let (stored, ..) = engine.stored_spread_state(&book, None).unwrap();
+        assert_eq!(stored.mode, Some(crate::settings::SpreadMode::Ltr));
+        assert_eq!(
+            stored.resolve_mode(
+                crate::settings::SpreadMode::RtlCover,
+                crate::settings::ReadingDirection::Rtl,
+            ),
+            crate::settings::SpreadMode::Ltr
+        );
+    }
+
+    #[test]
+    fn remote878_view_trim_db_created_after_engine_is_read_without_restart() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let path = data.path().join("view_trim.db");
+        let book = data.path().join("book");
+        std::fs::create_dir(&book).unwrap();
+        let page = book.join("page.png");
+        std::fs::write(&page, b"page").unwrap();
+        let engine = ContainerEngine::new(crate::settings::Settings {
+            auto_view_trim_default_enabled: false,
+            margin_fit_enabled: false,
+            fullscreen_fit_mode: crate::settings::FullscreenFitMode::Page,
+            ..Default::default()
+        });
+        let address = RemoteAddress::file(page.to_string_lossy().into_owned());
+        let resolved = engine.resolve(&address).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                engine
+                    .remote_view_trim_plan(
+                        &address,
+                        &resolved,
+                        None,
+                        crate::rotation_db::Rotation::None,
+                    )
+                    .unwrap(),
+                RemoteViewTrimPlan::Stored(None)
+            ));
+            assert!(!path.exists(), "Remote must not create the DB");
+        }
+
+        let margins = crate::view_trim::ViewTrimMargins {
+            left: 0.08,
+            right: 0.02,
+            ..Default::default()
+        };
+        let writer = crate::view_trim_db::ViewTrimDb::open_at(&path).unwrap();
+        writer
+            .set_book_state(
+                &book,
+                None,
+                crate::view_trim::ViewTrimBookState {
+                    preference: crate::view_trim::ViewTrimBookPreference::Manual,
+                    book_settings: crate::view_trim::ViewTrimBookSettings {
+                        enabled: true,
+                        single: margins,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        let plan = engine
+            .remote_view_trim_plan(
+                &address,
+                &resolved,
+                None,
+                crate::rotation_db::Rotation::None,
+            )
+            .unwrap();
+        assert!(matches!(plan, RemoteViewTrimPlan::Stored(bbox) if bbox == margins.bbox()));
+    }
+
+    #[test]
+    fn remote878_read_only_db_reuses_open_connection() {
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        fn open(path: &Path) -> rusqlite::Result<Option<rusqlite::Connection>> {
+            OPENS.fetch_add(1, Ordering::Relaxed);
+            if !path.try_exists().unwrap() {
+                return Ok(None);
+            }
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map(Some)
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("db.sqlite");
+        let db = LateCreatedReadOnlyDb::new(path.clone(), open, "fixture");
+        assert!(matches!(&*db.read(), Ok(None)));
+        assert_eq!(OPENS.load(Ordering::Relaxed), 2);
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch("CREATE TABLE saved (value INTEGER)")
+            .unwrap();
+        {
+            let guard = db.read();
+            guard
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute_batch("CREATE TEMP TABLE connection_marker (value INTEGER)")
+                .unwrap();
+        }
+        assert_eq!(OPENS.load(Ordering::Relaxed), 3);
+        for _ in 0..2 {
+            let guard = db.read();
+            let connection = guard.as_ref().unwrap().as_ref().unwrap();
+            let count: i64 = connection
+                .query_row("SELECT COUNT(*) FROM connection_marker", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "connection-local TEMP table must survive");
+        }
+        assert_eq!(OPENS.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn remote878_read_only_db_retains_open_error() {
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        fn open(path: &Path) -> rusqlite::Result<Option<()>> {
+            OPENS.fetch_add(1, Ordering::Relaxed);
+            if !path.try_exists().unwrap() {
+                return Ok(None);
+            }
+            Err(rusqlite::Error::InvalidQuery)
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        for exists_at_start in [true, false] {
+            let path = temp.path().join(format!("db-{exists_at_start}.sqlite"));
+            let before = OPENS.load(Ordering::Relaxed);
+            if exists_at_start {
+                std::fs::write(&path, b"fixture").unwrap();
+            }
+            let db = LateCreatedReadOnlyDb::new(path.clone(), open, "fixture");
+            if !exists_at_start {
+                assert!(matches!(&*db.read(), Ok(None)));
+                std::fs::write(&path, b"fixture").unwrap();
+            }
+            for _ in 0..2 {
+                assert!(db.read().is_err());
+            }
+            let expected = before + if exists_at_start { 1 } else { 3 };
+            assert_eq!(OPENS.load(Ordering::Relaxed), expected);
+        }
+    }
+
+    #[test]
     fn spread_endpoint_schema_damage_returns_remote_error() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("spread.db");
         let engine = ContainerEngine::new(crate::settings::Settings::default());
-        *engine.spread_db.lock().unwrap() =
+        *engine.spread_db.state.lock().unwrap() =
             Ok(Some(crate::spread_db::SpreadDb::open_at(&path).unwrap()));
         rusqlite::Connection::open(&path)
             .unwrap()
@@ -19356,7 +21521,7 @@ pub(super) mod tests {
                 .stored_spread_state(Path::new("C:/books/book.zip"), None)
                 .is_err()
         );
-        *engine.spread_db.lock().unwrap() = Err("injected open failure".into());
+        *engine.spread_db.state.lock().unwrap() = Err("injected open failure".into());
         assert!(
             engine
                 .stored_spread_state(Path::new("C:/books/book.zip"), None)
@@ -19385,7 +21550,7 @@ pub(super) mod tests {
             singleton_spread_last_enabled: false,
             ..Default::default()
         });
-        *engine.spread_db.lock().unwrap() = Ok(Some(db));
+        *engine.spread_db.state.lock().unwrap() = Ok(Some(db));
         let resolved = resolve_existing(book.to_string_lossy().as_ref()).unwrap();
         let spread = engine
             .spread_payload(
@@ -19448,6 +21613,7 @@ pub(super) mod tests {
         });
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
         let request = |subresource| ContainerRequest {
@@ -19508,6 +21674,7 @@ pub(super) mod tests {
         });
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
         let request = ContainerRequest {
@@ -19577,6 +21744,7 @@ pub(super) mod tests {
         });
         *engine
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
         for (mode, direction, white_side, real_screen_pos) in [
@@ -19658,6 +21826,7 @@ pub(super) mod tests {
         });
         *without_assist
             .spread_db
+            .state
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Ok(None);
         let request = ContainerRequest {

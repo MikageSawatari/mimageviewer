@@ -10,6 +10,7 @@ mod path_guard;
 mod persistent_collections;
 mod raw_flights;
 mod raw_prefetch;
+mod read_only_db;
 mod service;
 mod thumbnail;
 mod video_jump;
@@ -33,6 +34,7 @@ pub(crate) struct SharedReaders {
     pub(crate) fts: std::sync::RwLock<Option<std::sync::Arc<crate::fts_index::FtsIndex>>>,
     book_composition: std::sync::RwLock<Option<crate::book_composition::BookCompositionService>>,
     collection_store: std::sync::RwLock<Option<crate::collection_store::CollectionStoreClient>>,
+    folder_order: std::sync::RwLock<Option<crate::folder_order::FolderOrderHandle>>,
 }
 
 impl SharedReaders {
@@ -51,6 +53,7 @@ impl SharedReaders {
             fts: std::sync::RwLock::new(None),
             book_composition: std::sync::RwLock::new(None),
             collection_store: std::sync::RwLock::new(None),
+            folder_order: std::sync::RwLock::new(None),
         }))
     }
 
@@ -82,6 +85,14 @@ impl SharedReaders {
         &self,
     ) -> Option<crate::book_composition::BookCompositionService> {
         self.book_composition.read().unwrap().clone()
+    }
+
+    pub(crate) fn install_folder_order(&self, handle: crate::folder_order::FolderOrderHandle) {
+        *self.folder_order.write().unwrap() = Some(handle);
+    }
+
+    pub(crate) fn folder_order(&self) -> Option<crate::folder_order::FolderOrderHandle> {
+        self.folder_order.read().unwrap().clone()
     }
 
     pub(crate) fn favorites(
@@ -127,6 +138,8 @@ pub(crate) mod ui;
 pub(super) const BOOK_SORT_LOCK_REASON: &str =
     "本として表示中は名前順固定です（一覧の並べ替えは使えません）。";
 pub(super) const FIXED_LIST_SORT_LOCK_REASON: &str = "この一覧では並び順が固定されています。";
+pub(super) const MANUAL_FOLDER_SORT_LOCK_REASON: &str =
+    "このフォルダは手動順です。並び順の変更は PC 側で行ってください。";
 /// Dynamic JSON budget for container and collection entry lists.
 ///
 /// The IPC reader accepts 64 MiB response frames. Capping the repeated list data at
@@ -397,8 +410,20 @@ pub(super) fn sort_order_wire_value(order: crate::settings::SortOrder) -> String
 pub(super) fn parse_sort_order_wire(
     value: &str,
 ) -> Result<crate::settings::SortOrder, &'static str> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .map_err(|_| "並び順が正しくありません")
+    let order: crate::settings::SortOrder =
+        serde_json::from_value(serde_json::Value::String(value.to_owned()))
+            .map_err(|_| "並び順が正しくありません")?;
+    if let Some(metric) = order.lazy_metric() {
+        return Err(match metric {
+            crate::settings::LazyMetric::Duration => "Remoteでは長さ順を使えません",
+            crate::settings::LazyMetric::PageCount => "Remoteではページ数順を使えません",
+        });
+    }
+    Ok(order)
+}
+
+pub(super) fn remote_sort_order(order: crate::settings::SortOrder) -> crate::settings::SortOrder {
+    crate::app::listing_sort::without_lazy_metric_order(order)
 }
 
 pub(super) fn remote_grid_sort_state(
@@ -406,10 +431,11 @@ pub(super) fn remote_grid_sort_state(
     locked_reason: Option<&str>,
 ) -> mimageviewer_ipc::RemoteGridSortState {
     mimageviewer_ipc::RemoteGridSortState {
-        selected: sort_order_wire_value(selected),
+        selected: sort_order_wire_value(remote_sort_order(selected)),
         options: crate::settings::SortOrder::all()
             .iter()
             .copied()
+            .filter(|order| order.lazy_metric().is_none())
             .map(|order| mimageviewer_ipc::RemoteGridSortOption {
                 value: sort_order_wire_value(order),
                 label: order.label().to_owned(),
@@ -417,6 +443,18 @@ pub(super) fn remote_grid_sort_state(
             })
             .collect(),
         locked_reason: locked_reason.map(str::to_owned),
+    }
+}
+
+pub(super) fn remote_manual_folder_sort_state() -> mimageviewer_ipc::RemoteGridSortState {
+    mimageviewer_ipc::RemoteGridSortState {
+        selected: "manual".to_owned(),
+        options: vec![mimageviewer_ipc::RemoteGridSortOption {
+            value: "manual".to_owned(),
+            label: "手動順".to_owned(),
+            short_label: "手動順".to_owned(),
+        }],
+        locked_reason: Some(MANUAL_FOLDER_SORT_LOCK_REASON.to_owned()),
     }
 }
 
@@ -499,11 +537,12 @@ impl RemoteSortSettingsSource {
     pub(super) fn load(
         &self,
     ) -> Result<crate::settings::SortOrder, crate::settings_db::SettingsDbError> {
-        match self {
+        let order = match self {
             Self::Live => crate::settings_db::with_db_result(|db| db.load_sort_order()),
             #[cfg(test)]
             Self::Snapshot(order) => Ok(*order),
-        }
+        }?;
+        Ok(remote_sort_order(order))
     }
 }
 
@@ -733,6 +772,7 @@ mod adjustment_value_tests {
     #[test]
     fn remote_overlay_applies_colorize_and_preserves_hidden_adjustment_fields() {
         let base = crate::adjustment::AdjustParams {
+            manga_upscale: Some("future:8x".to_owned()),
             upscale_model: Some("auto".to_owned()),
             denoise_model: Some("denoise_realplksr".to_owned()),
             post_filter: crate::adjustment::PostFilter::CrtFull,
@@ -764,6 +804,7 @@ mod adjustment_value_tests {
         ];
 
         let applied = apply_remote_adjustment_values(base.clone(), &values).unwrap();
+        assert_eq!(applied.manga_upscale.as_deref(), Some("future:8x"));
 
         assert_eq!(
             applied.upscale_model,
@@ -971,8 +1012,12 @@ mod adjustment_value_tests {
     #[test]
     fn remote_sort_state_uses_core_values_and_labels() {
         let state = remote_grid_sort_state(crate::settings::SortOrder::DateDesc, None);
-        assert_eq!(state.options.len(), crate::settings::SortOrder::all().len());
-        for (option, order) in state.options.iter().zip(crate::settings::SortOrder::all()) {
+        let options = crate::settings::SortOrder::all()
+            .iter()
+            .filter(|order| order.lazy_metric().is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(state.options.len(), options.len());
+        for (option, order) in state.options.iter().zip(options) {
             assert_eq!(option.value, sort_order_wire_value(*order));
             assert_eq!(option.label, order.label());
             assert_eq!(option.short_label, order.short_label());
@@ -982,6 +1027,31 @@ mod adjustment_value_tests {
             state.selected,
             sort_order_wire_value(crate::settings::SortOrder::DateDesc)
         );
+    }
+
+    #[test]
+    fn remote_duration_sort_is_name_order_and_cannot_be_selected() {
+        use crate::settings::SortOrder;
+        for order in [
+            SortOrder::DurationAsc,
+            SortOrder::DurationDesc,
+            SortOrder::PageCountAsc,
+            SortOrder::PageCountDesc,
+        ] {
+            let state = remote_grid_sort_state(order, None);
+            assert_eq!(state.selected, sort_order_wire_value(SortOrder::FileName));
+            assert!(
+                !state
+                    .options
+                    .iter()
+                    .any(|option| option.value == sort_order_wire_value(order))
+            );
+            assert!(parse_sort_order_wire(&sort_order_wire_value(order)).is_err());
+            assert_eq!(
+                RemoteSortSettingsSource::Snapshot(order).load().unwrap(),
+                SortOrder::FileName
+            );
+        }
     }
 }
 

@@ -49,6 +49,7 @@ impl AiFailureReport {
 #[derive(Clone, Debug)]
 pub(crate) enum FeedbackAction {
     RevealPath(std::path::PathBuf),
+    OpenInViewer(std::path::PathBuf),
     Diagnostic(std::sync::Arc<AiFailureReport>),
 }
 impl FeedbackAction {
@@ -70,6 +71,7 @@ impl FeedbackAction {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         match self {
+            Self::OpenInViewer(_) => response.hover_tip_dark("クリックで mImageViewer で開く"),
             Self::RevealPath(_) => response.hover_tip_dark("クリックで保存ファイルを表示"),
             Self::Diagnostic(report) => match cursor_extent {
                 Some(extent) => crate::ui_helpers::hover_tip_dark_with_cursor_extent(
@@ -83,6 +85,8 @@ impl FeedbackAction {
     }
     pub(crate) fn activate(&self, ctx: &egui::Context) {
         match self {
+            // App routes this action into its existing explicit-path activation channel.
+            Self::OpenInViewer(_) => {}
             Self::RevealPath(path) => crate::capture::reveal_path_async(path.clone()),
             Self::Diagnostic(report) => ctx.copy_text(report.body().to_owned()),
         }
@@ -91,7 +95,25 @@ impl FeedbackAction {
     pub(crate) fn reveal_path(&self) -> Option<&std::path::PathBuf> {
         match self {
             Self::RevealPath(path) => Some(path),
-            Self::Diagnostic(_) => None,
+            Self::Diagnostic(_) | Self::OpenInViewer(_) => None,
+        }
+    }
+}
+
+impl crate::app::App {
+    pub(crate) fn activate_feedback_action(
+        &mut self,
+        action: &FeedbackAction,
+        ctx: &egui::Context,
+    ) {
+        if let FeedbackAction::OpenInViewer(path) = action {
+            let request = crate::single_instance::ActivationOpenPath::received(
+                path.clone(),
+                self.remote_session_handle(),
+            );
+            let _ = self.activation_open_path_tx.send(request);
+        } else {
+            action.activate(ctx);
         }
     }
 }
@@ -157,6 +179,16 @@ pub(crate) enum FeedbackKind {
     Error,
 }
 
+/// Transport policy for one publication; the surface still owns where egui draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedbackToastDelivery {
+    /// Preserve the existing surface API's native-only viewer delivery.
+    SurfaceDefault,
+    /// Keep native delivery and the egui projection for a viewer notification.
+    /// Main-window notifications remain main-only.
+    MirrorViewer,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FeedbackTiming {
     Text,
@@ -187,7 +219,7 @@ pub(crate) fn feedback_toast_duration(text: &str) -> f32 {
     (FEEDBACK_TOAST_DURATION + extra as f32 * 0.12).min(5.5)
 }
 
-/// Fully resolved lifetime and legacy native fade. Transport/renderers never read preferences.
+/// Fully resolved lifetime and native fade. Transport/renderers never read preferences.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResolvedFeedbackTiming {
     pub(crate) seconds: f32,
@@ -211,8 +243,9 @@ impl ResolvedFeedbackTiming {
     }
 }
 
-/// The only preference multiplier. Preserve each surface's pre-setting lifetime and fade,
-/// including native fade ending before a long explicit linger (and after a short one).
+/// The only preference multiplier. Preserve each surface's lifetime and native fade width.
+/// Native fade ends at the later of the scaled 1.8/2.5-second baseline and native linger;
+/// a shorter linger still expires without extending its visible time.
 pub(crate) fn resolve_timing(
     setting: NotificationDuration,
     kind: FeedbackKind,
@@ -236,7 +269,8 @@ pub(crate) fn resolve_timing(
     ResolvedFeedbackTiming {
         seconds: base * multiplier,
         native_linger: std::time::Duration::from_secs_f32(native_base * multiplier),
-        native_fade_end: [1.8 * multiplier, 2.5 * multiplier],
+        native_fade_end: [1.8_f32, 2.5]
+            .map(|legacy| (legacy * multiplier).max(native_base * multiplier)),
         native_fade_duration: 0.35 * multiplier,
     }
 }
@@ -279,6 +313,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn notification_duration_text_native_visible_end_matches_long_text_and_keeps_short_legacy_end()
+    {
+        let long_text = "あ".repeat(56);
+        for setting in [
+            NotificationDuration::Standard,
+            NotificationDuration::Short,
+            NotificationDuration::Long,
+        ] {
+            let timing = resolve_timing(
+                setting,
+                FeedbackKind::Info,
+                &long_text,
+                FeedbackTiming::Text,
+            );
+            assert_eq!(timing.native_fade_end, [timing.seconds; 2]);
+            assert_eq!(
+                timing.native_linger(),
+                std::time::Duration::from_secs_f32(timing.seconds)
+            );
+            for centered in [false, true] {
+                assert_eq!(
+                    timing
+                        .native_opacity_at(timing.seconds - timing.native_fade_duration, centered),
+                    1.0
+                );
+                assert_eq!(timing.native_opacity_at(timing.seconds, centered), 0.0);
+            }
+        }
+
+        let timing = resolve_timing(
+            NotificationDuration::Standard,
+            FeedbackKind::Info,
+            &"あ".repeat(20),
+            FeedbackTiming::Text,
+        );
+        assert_eq!(timing.seconds, 1.2);
+        assert_eq!(
+            timing.native_linger(),
+            std::time::Duration::from_secs_f32(1.2)
+        );
+        assert_eq!(timing.native_fade_end, [1.8, 2.5]);
+        assert_eq!(timing.native_opacity_at(1.2, false), 1.0);
     }
 
     #[test]

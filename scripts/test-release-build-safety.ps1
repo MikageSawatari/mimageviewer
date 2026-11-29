@@ -56,6 +56,30 @@ $buildReleaseAst = Get-ScriptAst $buildReleasePath
 $buildPortableAst = Get-ScriptAst $buildPortablePath
 $testFullAst = Get-ScriptAst $testFullPath
 
+# Import only the pure jobs selector, never the full test gate or its imports.
+$jobsDefinitions = @($testFullAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-MivTestBuildJobs'
+}, $true))
+Assert-True ($jobsDefinitions.Count -eq 1) 'full-test jobs selector is missing or ambiguous'
+. ([scriptblock]::Create($jobsDefinitions[0].Extent.Text))
+$buildJobsCases = @(
+    @{ Value = $null; Expected = 8 },
+    @{ Value = '4'; Expected = 4 },
+    @{ Value = '8'; Expected = 8 },
+    @{ Value = '24'; Expected = 8 },
+    @{ Value = '0'; Expected = 8 },
+    @{ Value = '-1'; Expected = 8 },
+    @{ Value = 'abc'; Expected = 8 },
+    @{ Value = ''; Expected = 8 },
+    @{ Value = '999999999999999999999'; Expected = 8 }
+)
+foreach ($case in $buildJobsCases) {
+    $actual = Get-MivTestBuildJobs $case.Value
+    Assert-True ($actual -eq $case.Expected) "wrong build jobs for '$($case.Value)': $actual"
+}
+
 $buildDist = Get-Content -LiteralPath $buildDistPath -Raw -Encoding UTF8
 $buildRelease = Get-Content -LiteralPath $buildReleasePath -Raw -Encoding UTF8
 $buildPortable = Get-Content -LiteralPath $buildPortablePath -Raw -Encoding UTF8
@@ -146,6 +170,7 @@ Assert-OrderedText $buildRelease @(
     '$epubWorkerExit = Invoke-ReleaseCargo -Args $epubWorkerCmd',
     '$mcpExit = Invoke-ReleaseCargo -Args $mcpCmd',
     '$musicvideoExit = Invoke-ReleaseCargo -Args $musicvideoCmd',
+    '$browserHostExit = Invoke-ReleaseCargo -Args $browserHostCmd',
     'Invoke-MivSign -Files $launcherEmbedExecutables',
     '$launcherExit = Invoke-ReleaseCargo -Args $launcherCmd',
     'Invoke-MivSign -Files @($releaseExe) -Verify',
@@ -164,6 +189,7 @@ Assert-OrderedText $buildPortable @(
     '& cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf',
     '& cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp',
     '& cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo',
+    '& cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host',
     'Remove-Item -LiteralPath $pkgDir -Recurse -Force',
     'Invoke-MivSign -Files $portablePe -Verify',
     "Compress-Archive -Path (Join-Path `$pkgDir '*')"
@@ -172,7 +198,7 @@ Assert-OrderedText $buildPortable @(
 foreach ($script in @($buildDist, $buildRelease, $buildPortable)) {
     Assert-True ($script.Contains("'mimageviewer-epub-pdf'")) 'EPUB worker is absent from a process-stop list'
 }
-Assert-True ($buildDist.Contains('-p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor -p mimageviewer-launcher')) 'workspace clean omits MCP'
+Assert-True ($buildDist.Contains('-p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp -p musicvideo-editor -p mimageviewer-browser-host -p mimageviewer-launcher')) 'workspace clean omits MCP'
 Assert-True ($buildDist.Contains('--target-dir $portableTargetDir -p mimageviewer -p mimageviewer-remote -p epub-pdf-worker -p mimageviewer-mcp')) 'portable clean omits MCP'
 Assert-True ($buildDist.Contains("(Join-Path `$releaseDir 'mimageviewer-epub-pdf.exe')")) 'final PE list omits EPUB worker'
 Assert-True ($buildRelease.Contains('$releaseEpubWorkerExe') -and
@@ -191,8 +217,8 @@ $releaseBuildCalls = @($buildReleaseAst.FindAll({
     $node -is [System.Management.Automation.Language.CommandAst] -and
         $node.GetCommandName() -eq 'Invoke-ReleaseCargo'
 }, $true))
-Assert-True ($releaseBuildCalls.Count -eq 6) 'release must build five inner executables, then launcher'
-$expectedReleasePaths = @('$releaseCoreExe', '$releaseRemoteExe', '$releaseEpubWorkerExe', '$releaseMcpExe', '$releaseMusicvideoExe', '$releaseExe')
+Assert-True ($releaseBuildCalls.Count -eq 7) 'release must build six inner executables, then launcher'
+$expectedReleasePaths = @('$releaseCoreExe', '$releaseRemoteExe', '$releaseEpubWorkerExe', '$releaseMcpExe', '$releaseMusicvideoExe', '$releaseBrowserHostExe', '$releaseExe')
 for ($index = 0; $index -lt $releaseBuildCalls.Count; $index++) {
     Assert-True ($releaseBuildCalls[$index].Extent.Text.Contains('-ExpectedExecutable ' + $expectedReleasePaths[$index])) "release artifact path check missing/out of order at $index"
 }
@@ -201,7 +227,7 @@ $portableBuildCalls = @($buildPortableAst.FindAll({
     $node -is [System.Management.Automation.Language.CommandAst] -and
         $node.GetCommandName() -eq 'cargo'
 }, $true))
-Assert-True ($portableBuildCalls.Count -eq 5) 'portable must build five executables'
+Assert-True ($portableBuildCalls.Count -eq 6) 'portable must build six executables'
 foreach ($call in $portableBuildCalls) {
     Assert-True ($call.Extent.Text.Contains('--target-dir $portableTargetDir')) 'portable companion escaped its isolated target'
 }
@@ -221,6 +247,28 @@ foreach ($clean in $cleanCalls) {
 Assert-True ($buildDist.Contains("(Join-Path `$releaseDir 'mimageviewer-musicvideo.exe')")) 'final PE list omits editor'
 Assert-True ($buildRelease.Contains('$releaseMusicvideoExe')) 'release editor path is absent'
 Assert-True ($buildPortable.Contains("@{ src = `$musicvideoExe; dst = 'mimageviewer-musicvideo.exe' }")) 'portable copy omits editor'
+
+# browser818_bundle: all packaging routes must retain the sixth companion.
+foreach ($script in @($buildDist, $buildRelease, $buildPortable)) {
+    Assert-True ($script.Contains("'mimageviewer-browser-host'")) 'browser818_bundle: process policy omits browser host'
+}
+foreach ($clean in $cleanCalls) {
+    Assert-True ($clean.Extent.Text.Contains('-p mimageviewer-browser-host')) 'browser818_bundle: clean omits browser host'
+}
+Assert-True ($buildDist.Contains("(Join-Path `$releaseDir 'mimageviewer-browser-host.exe')")) 'browser818_bundle: final PE list omits browser host'
+Assert-True ($buildPortable.Contains("@{ src = `$browserHostExe; dst = 'mimageviewer-browser-host.exe' }")) 'browser818_bundle: portable copy omits browser host'
+foreach ($case in @(
+    @{ Ast = $buildReleaseAst; Variable = '$launcherEmbedExecutables'; Path = '$releaseBrowserHostExe' },
+    @{ Ast = $buildReleaseAst; Variable = '$releasePe'; Path = '$releaseBrowserHostExe' },
+    @{ Ast = $buildPortableAst; Variable = '$portablePe'; Path = 'mimageviewer-browser-host.exe' }
+)) {
+    $lists = @($case.Ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left.Extent.Text -eq $case.Variable
+    }, $true))
+    Assert-True ($lists.Count -eq 1 -and $lists[0].Extent.Text.Contains($case.Path)) 'browser818_bundle: host missing from signing or PE checks'
+}
 
 foreach ($case in @(
     @{ Ast = $buildReleaseAst; Text = $buildRelease; Output = '$releaseMusicvideoExe' },
@@ -307,10 +355,18 @@ public static class MivFakeCargo
 
     public static int Main(string[] args)
     {
+        // DLL staging needs metadata, but only test-gate children belong in
+        // the stage log and failure indices checked below.
+        if (args.Length > 0 && args[0] == "metadata")
+        {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            Console.WriteLine(Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_METADATA"));
+            return 0;
+        }
         string log = Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_LOG");
         int call = File.Exists(log) ? File.ReadAllLines(log).Length + 1 : 1;
         uint mode = GetErrorMode();
-        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};args={2}{3}", call, mode, String.Join(" ", args), Environment.NewLine));
+        File.AppendAllText(log, String.Format("call={0};mode=0x{1:X8};jobs={2};args={3}{4}", call, mode, Environment.GetEnvironmentVariable("CARGO_BUILD_JOBS"), String.Join(" ", args), Environment.NewLine));
         int failCall;
         int failCode;
         Int32.TryParse(Environment.GetEnvironmentVariable("MIV_FAKE_CARGO_FAIL_CALL"), out failCall);
@@ -338,6 +394,7 @@ param(
     [string] $CargoLog,
     [int] $FailCall,
     [int] $FailCode,
+    [AllowEmptyString()] [string] $BuildJobs = '',
     [switch] $SuppressCrashDialogs
 )
 
@@ -356,14 +413,25 @@ if (-not $resolvedCargo.Equals($expectedCargo, [System.StringComparison]::Ordina
 Write-Host "[stub-runner] cargo=$resolvedCargo"
 
 $env:MIV_FAKE_CARGO_LOG = $CargoLog
+$env:MIV_FAKE_CARGO_METADATA = @{
+    target_directory = [System.IO.Path]::GetFullPath((Join-Path $stubDir 'target'))
+} | ConvertTo-Json -Compress
 $env:MIV_FAKE_CARGO_FAIL_CALL = $FailCall.ToString()
 $env:MIV_FAKE_CARGO_FAIL_CODE = $FailCode.ToString()
+[Environment]::SetEnvironmentVariable('CARGO_BUILD_JOBS', $BuildJobs, 'Process')
+$buildJobsBefore = [Environment]::GetEnvironmentVariable('CARGO_BUILD_JOBS', 'Process')
 if ($SuppressCrashDialogs) {
     & $TestFull -SuppressCrashDialogs
 } else {
     & $TestFull
 }
-exit $LASTEXITCODE
+$gateExit = $LASTEXITCODE
+$buildJobsAfter = [Environment]::GetEnvironmentVariable('CARGO_BUILD_JOBS', 'Process')
+if ($buildJobsAfter -cne $buildJobsBefore) {
+    throw "[stub-runner] CARGO_BUILD_JOBS was not restored: '$buildJobsBefore' -> '$buildJobsAfter'"
+}
+Write-Host '[stub-runner] CARGO_BUILD_JOBS restored after direct invocation'
+exit $gateExit
 '@
     [System.IO.File]::WriteAllText($stubRunner, $stubRunnerSource, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -372,7 +440,8 @@ exit $LASTEXITCODE
     $baselineExit = $LASTEXITCODE
     Assert-True ($baselineExit -eq 0) "test-full default success stub returned $baselineExit; output: $($baselineOutput -join ' | ')"
     $baselineCalls = @(Get-Content -LiteralPath $baselineLog -Encoding UTF8)
-    Assert-True ($baselineCalls.Count -eq 9) "test-full default path invoked cargo $($baselineCalls.Count) times"
+    Assert-True ($baselineCalls.Count -eq 11) "test-full default path invoked cargo $($baselineCalls.Count) times"
+    Assert-True (($baselineOutput -join "`n").Contains('[stub-runner] CARGO_BUILD_JOBS restored after direct invocation')) 'unset build jobs did not survive direct invocation'
     Assert-True (-not (($baselineOutput -join "`n").Contains('crash-dialog suppression active'))) 'test-full default path enabled crash-dialog suppression'
 
     $successLog = Join-Path $testRootFull 'success.log'
@@ -380,12 +449,41 @@ exit $LASTEXITCODE
     $successExit = $LASTEXITCODE
     Assert-True ($successExit -eq 0) "test-full success stub returned $successExit; output: $($successOutput -join ' | ')"
     $successCalls = @(Get-Content -LiteralPath $successLog -Encoding UTF8)
-    Assert-True ($successCalls.Count -eq 9) "test-full success path invoked cargo $($successCalls.Count) times"
+    Assert-True ($successCalls.Count -eq 11) "test-full success path invoked cargo $($successCalls.Count) times"
     Assert-True ((@($successCalls | Where-Object { $_ -notmatch 'mode=0x[0-9A-Fa-f]{7}[37BFbf];' })).Count -eq 0) 'a success-path cargo child did not inherit both error-mode bits'
     Assert-True (($successOutput -join "`n").Contains('[test-full] process error mode restored:')) 'test-full success path did not report error-mode restoration'
 
+    # Real gate, fake Cargo only: every stage inherits the bounded value, and
+    # direct & invocation restores the caller's original value after exit.
+    for ($caseIndex = 0; $caseIndex -lt $buildJobsCases.Count; $caseIndex++) {
+        $case = $buildJobsCases[$caseIndex]
+        $jobsLog = Join-Path $testRootFull "jobs-$caseIndex.log"
+        $jobsArguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $stubRunner,
+            '-TestFull', $testFullPath, '-FakeCargo', $fakeCargo, '-CargoLog', $jobsLog,
+            '-FailCall', '0', '-FailCode', '0')
+        # powershell.exe -File cannot reliably pass an empty string; the
+        # runner's empty default models unset/empty environment on Windows 5.1.
+        if (-not [string]::IsNullOrEmpty($case.Value)) { $jobsArguments += @('-BuildJobs', $case.Value) }
+        $jobsOutput = @(& powershell @jobsArguments 2>&1)
+        $jobsExit = $LASTEXITCODE
+        $jobsText = $jobsOutput -join "`n"
+        Assert-True ($jobsExit -eq 0) "build jobs '$($case.Value)' failed: $jobsText"
+        $jobsCalls = @(Get-Content -LiteralPath $jobsLog -Encoding UTF8)
+        Assert-True ($jobsCalls.Count -eq 11) "build jobs '$($case.Value)' omitted a gate stage"
+        foreach ($call in $jobsCalls) {
+            Assert-True ($call.Contains(";jobs=$($case.Expected);")) "wrong child build jobs: $call"
+        }
+        Assert-True ($jobsText.Contains("[test-full] build concurrency: CARGO_BUILD_JOBS=$($case.Expected)")) 'effective jobs were not printed'
+        Assert-True ($jobsText.Contains('[stub-runner] CARGO_BUILD_JOBS restored after direct invocation')) 'success path did not restore build jobs'
+        if ($case.Value -in @('0', '-1', 'abc', '999999999999999999999')) {
+            Assert-True ($jobsText.Contains('is not a positive integer; using')) 'invalid jobs were silently replaced'
+        }
+    }
+
     $expectedStages = @(
         'nextest --version',
+        'test --locked -p viewer_context_audit',
+        'run --locked -p viewer_context_audit',
         'nextest run --workspace --features pack-build-tools',
         'test --workspace --features pack-build-tools --doc --no-fail-fast',
         'nextest run --manifest-path vendor/egui/Cargo.toml --lib',
@@ -397,21 +495,25 @@ exit $LASTEXITCODE
     )
     for ($i = 0; $i -lt $expectedStages.Count; $i++) {
         Assert-True ($successCalls[$i].Contains('args=' + $expectedStages[$i])) "wrong gate stage $i"
-        if ($i -ne 0 -and $i -ne 2) {
+        if ($i -notin @(0, 1, 2, 4)) {
             Assert-True ($successCalls[$i].Contains('--config-file ' + (Join-Path $repoRoot '.config/nextest.toml'))) "stage $i does not use root nextest config"
             Assert-True ($successCalls[$i].EndsWith('--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail')) "stage $i can omit tests or retry"
         }
     }
     # Every stage, including missing nextest and doctests, must stop the gate.
-    foreach ($failCall in 1..9) {
+    foreach ($failCall in 1..11) {
         $failureLog = Join-Path $testRootFull "failure-$failCall.log"
-        $failureOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $failureLog -FailCall $failCall -FailCode 37 -SuppressCrashDialogs 2>&1)
+        $failureOutput = @(& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stubRunner -TestFull $testFullPath -FakeCargo $fakeCargo -CargoLog $failureLog -FailCall $failCall -FailCode 37 -BuildJobs '24' -SuppressCrashDialogs 2>&1)
         $failureExit = $LASTEXITCODE
         Assert-True ($failureExit -eq 37) "stage $failCall did not preserve failing cargo exit 37 (actual $failureExit); output: $($failureOutput -join ' | ')"
         $failureCalls = @(Get-Content -LiteralPath $failureLog -Encoding UTF8)
         Assert-True ($failureCalls.Count -eq $failCall) "test-full retried or continued after stage $failCall failure (cargo calls: $($failureCalls.Count))"
         Assert-True ((@($failureCalls | Where-Object { $_ -notmatch 'mode=0x[0-9A-Fa-f]{7}[37BFbf];' })).Count -eq 0) 'a failure-path cargo child did not inherit both error-mode bits'
         Assert-True (($failureOutput -join "`n").Contains('[test-full] process error mode restored:')) 'test-full failure path did not report error-mode restoration'
+        Assert-True (($failureOutput -join "`n").Contains('[stub-runner] CARGO_BUILD_JOBS restored after direct invocation')) 'failure path did not restore build jobs'
+        foreach ($call in $failureCalls) {
+            Assert-True ($call.Contains(';jobs=8;')) "failure path child escaped build jobs cap: $call"
+        }
         if ($failCall -eq 1) {
             Assert-True (($failureOutput -join "`n").Contains('cargo install cargo-nextest --locked')) 'missing nextest did not print installation instructions'
         }

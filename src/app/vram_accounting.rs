@@ -5,6 +5,35 @@ use crate::vram_budget::{
 
 const VRAM_ACCOUNTING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
+// Inject the detected hardware capacity, not an admission verdict. This allows
+// windowless tests to drive the real classifier and allocation gate with byte-
+// sized fixtures while retaining the same settings percentage and budget math.
+#[cfg(test)]
+thread_local! {
+    static DETECTED_VRAM_FOR_TEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct DetectedVramForTest(Option<u64>);
+
+#[cfg(test)]
+impl DetectedVramForTest {
+    pub(super) fn new(bytes: u64) -> Self {
+        Self(DETECTED_VRAM_FOR_TEST.replace(Some(bytes)))
+    }
+
+    pub(super) fn set(&self, bytes: u64) {
+        DETECTED_VRAM_FOR_TEST.set(Some(bytes));
+    }
+}
+
+#[cfg(test)]
+impl Drop for DetectedVramForTest {
+    fn drop(&mut self) {
+        DETECTED_VRAM_FOR_TEST.set(self.0);
+    }
+}
+
 fn add_fs_cache_entry(
     accountant: &mut VramAccountant,
     subsystem: VramSubsystem,
@@ -77,6 +106,7 @@ fn add_lanczos_cache(
 /// Read-only normal GPU owners shared by mounted and at-rest contexts.
 /// Presentation inventory is deliberately independent of these resident stores.
 pub(in crate::app) struct ViewerTextureCaches<'a> {
+    pub(in crate::app) fs_exclusive_view: &'a crate::fs_exclusive_view::FsExclusiveView,
     pub(in crate::app) fs_lanczos_cache: &'a crate::gpu_lanczos::GpuLanczosCache,
     pub(in crate::app) similar_panel: &'a crate::ui_metadata_panel::SimilarPanelState,
     pub(in crate::app) fs_cache: &'a ItemsGenerationMap<FsCacheEntry>,
@@ -113,6 +143,11 @@ impl ViewerTextureCaches<'_> {
         accountant: &mut VramAccountant,
         indices: Option<&std::collections::HashSet<usize>>,
     ) {
+        if indices.is_none()
+            && let crate::fs_exclusive_view::FsExclusiveView::Depth(state) = self.fs_exclusive_view
+        {
+            accountant.add_native_bytes(VramSubsystem::DepthParallax, state.resident_bytes());
+        }
         add_lanczos_cache(accountant, self.fs_lanczos_cache, indices);
         if indices.is_none() {
             add_similar_preview_source(accountant, self.similar_panel);
@@ -349,6 +384,7 @@ impl App {
 
     pub(in crate::app) fn viewer_texture_caches(&self) -> ViewerTextureCaches<'_> {
         ViewerTextureCaches {
+            fs_exclusive_view: &self.fs_exclusive_view,
             fs_lanczos_cache: &self.fs_lanczos_cache,
             similar_panel: &self.similar_panel,
             fs_cache: &self.fs_cache,
@@ -447,6 +483,10 @@ impl App {
                 });
             }
         }
+        accountant.add_native_bytes(
+            VramSubsystem::PlaneView,
+            crate::plane_view_wgpu::resident_bytes(),
+        );
         accountant.finish()
     }
 
@@ -477,6 +517,14 @@ impl App {
     }
 
     pub(crate) fn vram_pool_budget(&self) -> VramPoolBudget {
+        #[cfg(test)]
+        if let Some(bytes) = DETECTED_VRAM_FOR_TEST.get() {
+            return VramPoolBudget::from_detected_vram(
+                self.settings.gpu_memory_percent,
+                self.vram_budget_mode(),
+                Some(bytes),
+            );
+        }
         VramPoolBudget::from_percent(self.settings.gpu_memory_percent, self.vram_budget_mode())
     }
 
@@ -726,10 +774,12 @@ mod tests {
                 },
                 generation_id: owner.items_generation,
                 saved_items: Vec::new(),
+                saved_folder_order: owner.folder_order.clone(),
                 saved_projection_recipe: owner.projection_recipe.clone(),
                 saved_viewing_state: owner.capture_snapshot_viewing_state(),
                 saved_page_identity_index: owner.page_identity_index.clone(),
                 saved_thumbnails: vec![loaded(saved)],
+                saved_converted_archive_sources: Default::default(),
                 saved_image_metas: Vec::new(),
                 saved_visible_indices: Vec::new(),
                 saved_scroll_offset_y: 0.0,
@@ -738,6 +788,7 @@ mod tests {
                 list_view_items: Vec::new(),
                 list_view_projection_recipe: owner.projection_recipe.clone(),
                 list_view_thumbnails: vec![loaded(list)],
+                list_view_converted_archive_sources: Default::default(),
                 list_view_image_metas: Vec::new(),
                 list_view_page_identity_index: owner.page_identity_index.clone(),
                 pre_snapshot_search_origin: None,

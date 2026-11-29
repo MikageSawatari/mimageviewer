@@ -19,11 +19,15 @@ use crate::grid_item::{GridItem, ThumbnailState};
 use crate::keymap::{KeyAction, Keymap, MenuCommandId, TopMenuId, resolve_menu_layout};
 use crate::settings::{
     DetailsColumnId, DetailsColumnWidth, DetailsRowStyle, DetailsSelectionBarMode,
-    DetailsSizeDisplayMode, DetailsSortKey, FacetCalendarDate, FacetDatePreset, FacetEditFlag,
-    FacetItemKind, FacetSizePreset, FacetSizeUnit, FacetSizeValue, FacetTagMode,
-    GridClickSelectionMode, GridViewMode,
+    DetailsSizeDisplayMode, DetailsSortKey, FacetCalendarDate, FacetDatePreset,
+    FacetDurationPreset, FacetEditFlag, FacetItemKind, FacetSizePreset, FacetSizeUnit,
+    FacetSizeValue, FacetTagMode, GridClickSelectionMode, GridViewMode,
 };
 use crate::tag_view::{TagViewMenuChoice, tag_view_menu_sections};
+
+#[cfg(test)]
+#[path = "ui_main_folder_order_drag_tests.rs"]
+mod folder_order_drag_tests;
 
 const PHYSICAL_PARENT_BUTTON_WIDTH: f32 = 28.0;
 const PHYSICAL_PARENT_ACTION_LABEL: &str = "実際の親フォルダへ移動";
@@ -177,7 +181,7 @@ pub(crate) fn ratingnav649_pointer_clicks_for_test(
     nav
 }
 use crate::ui_details_icon::{DetailsIconKind, details_icon_kind, draw_details_preview_icon};
-use crate::wheel_input::consume_wheel_input;
+use crate::wheel_input::consume_popup_wheel_input;
 
 #[cfg(windows)]
 fn effetune_toolbar_button(
@@ -238,33 +242,19 @@ fn sort_control_decision(
     clicked: bool,
     selected_before_click: bool,
     order: crate::settings::SortOrder,
+    folder_manual_active: bool,
 ) -> SortControlDecision {
     if !clicked {
         SortControlDecision::None
-    } else if !selected_before_click {
+    } else if folder_manual_active || !selected_before_click {
         SortControlDecision::Change
-    } else if order.is_rating() {
+    } else if order.is_rating() || order.lazy_metric().is_some() {
         SortControlDecision::Reload
     } else {
         SortControlDecision::None
     }
 }
 
-fn sort_order_disabled_reason(
-    order: crate::settings::SortOrder,
-    collection: bool,
-    bookmark: bool,
-) -> Option<&'static str> {
-    if !order.is_rating() {
-        None
-    } else if collection {
-        Some("コレクションでは評価順を使えません。手動の並べ替えで順番を変えられます")
-    } else if bookmark {
-        Some("ブックマーク一覧では評価順を使えません")
-    } else {
-        None
-    }
-}
 const BOOK_REORDER_MIN_TILE_PX: f32 = 64.0;
 const BOOK_REORDER_MAX_TILE_PX: f32 = 132.0;
 const BOOK_REORDER_THUMB_DECODE_PX: u32 = 360;
@@ -848,9 +838,31 @@ enum PinButtonClick {
     Remove,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LocationJumpTarget {
+    Physical(PathBuf),
+    DriveList,
+    ReadingHistory,
+    BooksRoot,
+    Rating(u8),
+}
+
 #[derive(Debug)]
 pub(crate) enum AddressBarNav {
+    DriveJump(crate::app::DriveJumpInput),
+    LocationJump(LocationJumpTarget),
+    AddressInput(LocationJumpTarget),
+    /// Physical target submitted through the address field Enter action.
+    AddressEnterPhysical(PathBuf),
+    Favorite(PathBuf),
+    /// Favorite selected by the worker-enabled input producers.
+    WorkerFavorite(PathBuf),
+    /// Physical target selected from the recent-folder menu.
+    RecentFolder(PathBuf),
+    ZipListReturn(crate::app::ZipListReturnRequest),
     Direct(PathBuf, crate::app::StartupListIntent),
+    /// A grid folder activation carries its admission effects until visible adoption.
+    GridFolder(crate::app::GridVirtualOpenIntent),
     GridVirtual(crate::app::GridVirtualOpenIntent),
     RatingSource {
         path: PathBuf,
@@ -1151,7 +1163,7 @@ fn grid_primary_input_events(
         .unwrap_or_else(|| ctx.pointer_button_targets());
     let mut witnesses = witnesses.into_iter();
     ctx.input(|input| {
-        let mut releases = input.pointer.released_buttons_with_click_counts();
+        let mut edges = input.pointer.button_edges();
         let mut ordinal = 0;
         let mut events = Vec::new();
         for event in &input.events {
@@ -1162,6 +1174,24 @@ fn grid_primary_input_events(
                     phase: egui::TouchPhase::Cancel,
                     ..
                 } => events.push(GridPrimaryInput::TouchCancelled),
+                egui::Event::PointerButtonReleased { button, .. } => {
+                    // This release has no widget witness or click position. It
+                    // still occupies its adjudicated release and primary ordinal.
+                    let Some(edge) = edges.next() else {
+                        return vec![GridPrimaryInput::Cancelled];
+                    };
+                    if edge.button != button
+                        || edge.pressed
+                        || edge.pos.is_some()
+                        || edge.click.is_some()
+                    {
+                        return vec![GridPrimaryInput::Cancelled];
+                    }
+                    if button == egui::PointerButton::Primary {
+                        ordinal += 1;
+                    }
+                    events.push(GridPrimaryInput::Cancelled);
+                }
                 egui::Event::PointerButton {
                     pos,
                     button,
@@ -1178,17 +1208,15 @@ fn grid_primary_input_events(
                         }
                         _ => return vec![GridPrimaryInput::Cancelled],
                     };
-                    let click = if !pressed {
-                        let Some((released_button, click)) = releases.next() else {
-                            return vec![GridPrimaryInput::Cancelled];
-                        };
-                        if released_button != button {
-                            return vec![GridPrimaryInput::Cancelled];
-                        }
-                        click
-                    } else {
-                        None
+                    let Some(edge_time) = edges.next() else {
+                        return vec![GridPrimaryInput::Cancelled];
                     };
+                    if (edge_time.button, edge_time.pressed, edge_time.pos)
+                        != (button, pressed, Some(pos))
+                    {
+                        return vec![GridPrimaryInput::Cancelled];
+                    }
+                    let click = edge_time.click;
                     if button != egui::PointerButton::Primary {
                         events.push(if button == egui::PointerButton::Secondary {
                             GridPrimaryInput::Secondary {
@@ -1219,6 +1247,7 @@ fn grid_primary_input_events(
                     } else {
                         ordinal += 1;
                         events.push(GridPrimaryInput::Release {
+                            at: edge_time.time,
                             click,
                             modifiers,
                             source,
@@ -1240,7 +1269,7 @@ fn grid_primary_input_events(
         }
         // Earlier input owners can consume raw events. Never join a remaining raw
         // edge to a different adjudicated release or carry its old click pair on.
-        if releases.next().is_some() || witnesses.next().is_some() {
+        if edges.next().is_some() || witnesses.next().is_some() {
             return vec![GridPrimaryInput::Cancelled];
         }
         events
@@ -2061,6 +2090,63 @@ fn facet_menu_label(base: &str, active: usize) -> String {
     }
 }
 
+fn facet_duration_menu_label(preset: Option<FacetDurationPreset>) -> String {
+    facet_menu_label(
+        crate::settings::ToolbarFacetFilterItem::Duration.label(),
+        usize::from(preset.is_some()),
+    )
+}
+
+fn facet_duration_chip_label(preset: FacetDurationPreset) -> String {
+    format!("長さ:{}", preset.label())
+}
+
+/// Stateless duration-facet bar sample using the production labels, menu widgets,
+/// active chip, count text and right-aligned sort slot. Returns the duration and sort bounds.
+#[doc(hidden)]
+pub fn draw_duration_facet_bar_snapshot_fixture(ui: &mut egui::Ui) -> (egui::Rect, egui::Rect) {
+    use crate::settings::{SortOrder, ToolbarFacetFilterItem as FI};
+
+    let preset = FacetDurationPreset::Minutes1To10;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("絞り込み:").small());
+        for item in [FI::Kind, FI::Ext, FI::Rating, FI::Date, FI::Size] {
+            let _ = egui::containers::menu::MenuButton::new(facet_menu_label(item.label(), 0))
+                .config(sticky_facet_menu_config())
+                .ui(ui, |ui| {
+                    ui.label("すべて");
+                });
+        }
+        let (duration, _) =
+            egui::containers::menu::MenuButton::new(facet_duration_menu_label(Some(preset)))
+                .config(sticky_facet_menu_config())
+                .ui(ui, |ui| {
+                    ui.label(preset.label());
+                });
+        ui.separator();
+        facet_chip(ui, facet_duration_chip_label(preset));
+        let _ = ui.small_button("全解除");
+        ui.label(filtered_count_label(120, 25));
+        let selected = SortOrder::DurationAsc.short_label();
+        let sort = facet_sort_slot(ui, selected, false, |ui| {
+            let label = ui.label("ソート:");
+            let combo = grid_sort_combo(
+                ui,
+                true,
+                selected.to_owned(),
+                "duration_facet_bar_snapshot_sort",
+                300.0,
+                |ui| {
+                    let _ = ui.selectable_label(true, selected);
+                },
+            );
+            label.rect.union(combo.response.rect)
+        });
+        (duration.rect, sort)
+    })
+    .inner
+}
+
 fn sticky_facet_menu_config() -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::new()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -2095,18 +2181,21 @@ fn draw_facet_calendar_date_row(
                     .range(1970..=9999)
                     .suffix("年"),
             );
+            crate::ime_focus::track_drag_value_focus(&year);
             crate::ui_helpers::set_accessibility_label_with(&year, || format!("{label} 年"));
             let month = ui.add(
                 egui::DragValue::new(&mut value.month)
                     .range(1..=12)
                     .suffix("月"),
             );
+            crate::ime_focus::track_drag_value_focus(&month);
             crate::ui_helpers::set_accessibility_label_with(&month, || format!("{label} 月"));
             let day = ui.add(
                 egui::DragValue::new(&mut value.day)
                     .range(1..=31)
                     .suffix("日"),
             );
+            crate::ime_focus::track_drag_value_focus(&day);
             crate::ui_helpers::set_accessibility_label_with(&day, || format!("{label} 日"));
         });
     });
@@ -2134,12 +2223,15 @@ pub(crate) fn draw_facet_size_value_row(
     ui.horizontal(|ui| {
         let label_response = ui.checkbox(&mut enabled, label);
         ui.add_enabled_ui(enabled, |ui| {
-            ui.add(
-                egui::DragValue::new(&mut current.value)
-                    .range(0..=u32::MAX)
-                    .speed(1),
-            )
-            .labelled_by(label_response.id);
+            let response = ui
+                .add(
+                    egui::DragValue::new(&mut current.value)
+                        .range(0..=u32::MAX)
+                        .speed(1),
+                )
+                .labelled_by(label_response.id);
+            // The grid handles keys before this popup is drawn next pass.
+            crate::ime_focus::track_drag_value_focus(&response);
             let unit = egui::ComboBox::from_id_salt(("facet_size_unit", id))
                 .selected_text(current.unit.label())
                 .show_ui(ui, |ui| {
@@ -2161,6 +2253,34 @@ fn prepare_ai_facet_menu_popup(ui: &mut egui::Ui) {
     ui.set_min_width(260.0);
     ui.set_max_width(520.0);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+}
+
+fn draw_facet_duration_value_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    relation: &str,
+    value: &mut Option<u32>,
+    default: u32,
+) -> bool {
+    let before = *value;
+    let mut enabled = value.is_some();
+    let mut minutes = value.unwrap_or(default);
+    ui.horizontal(|ui| {
+        let label_response = ui.checkbox(&mut enabled, label);
+        ui.add_enabled_ui(enabled, |ui| {
+            let response = ui
+                .add(
+                    egui::DragValue::new(&mut minutes)
+                        .range(0..=u32::MAX)
+                        .speed(1),
+                )
+                .labelled_by(label_response.id);
+            crate::ime_focus::track_drag_value_focus(&response);
+            ui.label(format!("分 {relation}"));
+        });
+    });
+    *value = enabled.then_some(minutes);
+    *value != before
 }
 
 fn prepare_place_facet_menu_popup(ui: &mut egui::Ui) {
@@ -2379,7 +2499,7 @@ fn suppress_menu_button_wheel_passthrough(ctx: &egui::Context, response: &egui::
     if egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(response))
         || egui::Popup::is_id_open(ctx, sticky_context_menu_id(response))
     {
-        consume_wheel_input(ctx);
+        consume_popup_wheel_input(ctx);
     }
 }
 
@@ -2759,20 +2879,91 @@ fn grid_sort_combo<R>(
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
     toolbar_combo_slot(ui, enabled, 100.0, text, |ui, text| {
+        // Popup::show creates its Area before applying popup_style. Area::begin reads
+        // Context's default_area_size, so a Ui/popup-local style cannot lift that cap.
+        // Restore before user contents run: nested menus/tooltips and later windows
+        // must retain their own defaults, including when the combo stays closed.
+        struct AreaStyleGuard {
+            ctx: egui::Context,
+            theme: egui::Theme,
+            previous: std::sync::Arc<egui::Style>,
+        }
+        impl Drop for AreaStyleGuard {
+            fn drop(&mut self) {
+                self.ctx.set_style_of(self.theme, self.previous.clone());
+            }
+        }
+        let ctx = ui.ctx().clone();
+        let theme = ctx.theme();
+        let previous = ctx.style_of(theme);
+        let margin = egui::Frame::popup(&previous).total_margin();
+        let mut area_style = Some(AreaStyleGuard {
+            ctx: ctx.clone(),
+            theme,
+            previous,
+        });
+        ctx.style_mut_of(theme, |style| {
+            style.spacing.default_area_size.y = height + margin.top + margin.bottom;
+        });
         let combo = egui::ComboBox::from_id_salt(id_salt)
             .width(100.0)
             .height(height)
             .popup_style(sort_combo_popup_style())
             .selected_text(text)
-            .show_ui(ui, add);
+            .show_ui(ui, |ui| {
+                drop(area_style.take());
+                add(ui)
+            });
+        drop(area_style);
         crate::ui_helpers::set_accessibility_label(&combo.response, "ソート:");
         combo
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridEdgeButtonPlacement {
+    None,
+    FacetSort,
+    ToolbarSort,
+}
+
+fn facet_filter_bar_visible(
+    settings: &crate::settings::Settings,
+    items_empty: bool,
+    drive_list: bool,
+) -> bool {
+    settings.show_toolbar_facet_filter && !items_empty && !drive_list
+}
+
+/// The drawing paths share this owner, including the facet bar's visibility gates.
+fn grid_edge_button_placement(
+    settings: &crate::settings::Settings,
+    items_empty: bool,
+    drive_list: bool,
+) -> GridEdgeButtonPlacement {
+    if !settings.show_grid_edge_buttons {
+        GridEdgeButtonPlacement::None
+    } else if settings.show_facet_sort
+        && facet_filter_bar_visible(settings, items_empty, drive_list)
+    {
+        GridEdgeButtonPlacement::FacetSort
+    } else if settings.show_toolbar_sort {
+        GridEdgeButtonPlacement::ToolbarSort
+    } else {
+        GridEdgeButtonPlacement::None
+    }
+}
+
+fn grid_edge_buttons_visibility_checkbox(ui: &mut egui::Ui, visible: &mut bool) -> bool {
+    ui.checkbox(visible, "先頭・末尾ボタン (ソートの隣)")
+        .on_hover_text("絞り込みバーのソートが表示されているときはその左隣、表示されていないときは上部ツールバーのソートの中に出ます。どちらのソートも表示していないときは出ません")
+        .changed()
+}
+
 fn facet_sort_slot<R>(
     ui: &mut egui::Ui,
     selected_text: &str,
+    edge_buttons: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let label_width = ui.fonts_mut(|fonts| {
@@ -2786,7 +2977,14 @@ fn facet_sort_slot<R>(
             .x
     });
     let combo_width = toolbar_combo_width(ui, 100.0, selected_text);
-    let width = label_width + ui.spacing().item_spacing.x + combo_width;
+    let mut buttons_width = crate::ui_toolbar_layout::FolderBarWidth::controls();
+    if edge_buttons {
+        // Small buttons keep the normal horizontal padding and Button font.
+        for label in ["先頭", "末尾"] {
+            buttons_width.button(ui, label, 0.0);
+        }
+    }
+    let width = buttons_width.width() + label_width + ui.spacing().item_spacing.x + combo_width;
     if ui.available_size_before_wrap().x < width {
         ui.end_row();
     }
@@ -3874,6 +4072,111 @@ fn details_shared_preview_hover_text(
     );
     (column_set == DetailsColumnSet::SharedBar && from_bottom_bar)
         .then_some("この設定は一覧側に反映されます。下部バーはプレビューを表示しません")
+}
+
+fn details_thumbnail_preview_size(
+    view: crate::cover_auto_material::AutoCropView,
+    texture_size: [usize; 2],
+    rotation: crate::rotation_db::Rotation,
+) -> egui::Vec2 {
+    if texture_size.contains(&0) {
+        return egui::vec2(180.0, 120.0);
+    }
+    view.fit_texture(texture_size, rotation, egui::vec2(320.0, 320.0), 1.0)
+}
+
+#[cfg(test)]
+mod details_thumbnail_preview_tests {
+    use super::*;
+
+    #[test]
+    fn auto_cover_details_hover_limits_actual_pixels_for_cropped_and_declined_material() {
+        use crate::cover_auto_material::{AutoCropResults, AutoMaterial};
+        use crate::rotation_db::Rotation;
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "small cached material",
+            egui::ColorImage::filled([128, 64], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let crop =
+            crate::folder_thumb_pins::CoverCrop::new([250_000, 0, 750_000, 1_000_000]).unwrap();
+        for selected in [None, crop] {
+            let mut thumb = crate::grid_item::ThumbnailState::loaded_raster(
+                texture.clone(),
+                crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+                false,
+                128,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((8000, 4000)),
+                Some((800_000, 400_000)),
+            );
+            if let crate::grid_item::ThumbnailState::Loaded { auto_material, .. } = &mut thumb {
+                *auto_material = AutoMaterial::Automatic(AutoCropResults::new([selected; 4]));
+            }
+            for rotation in [
+                Rotation::None,
+                Rotation::Cw90,
+                Rotation::Cw180,
+                Rotation::Cw270,
+            ] {
+                let view = thumb.tile_view_for_texture(&texture, rotation);
+                assert!(
+                    view.displayed_size.max_elem() > 320.0,
+                    "geometry must still use page-box dimensions"
+                );
+                let expected = if selected.is_some() {
+                    egui::vec2(64.0, 64.0)
+                } else if matches!(rotation, Rotation::Cw90 | Rotation::Cw270) {
+                    egui::vec2(64.0, 128.0)
+                } else {
+                    egui::vec2(128.0, 64.0)
+                };
+                assert_eq!(
+                    details_thumbnail_preview_size(view, texture.size(), rotation),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn details_thumbnail_hover_fits_rotated_pixels_without_upscaling() {
+        use crate::rotation_db::Rotation;
+        for (rotation, expected) in [
+            (Rotation::None, egui::vec2(320.0, 160.0)),
+            (Rotation::Cw90, egui::vec2(160.0, 320.0)),
+            (Rotation::Cw180, egui::vec2(320.0, 160.0)),
+            (Rotation::Cw270, egui::vec2(160.0, 320.0)),
+        ] {
+            assert_eq!(
+                details_thumbnail_preview_size(
+                    crate::cover_auto_material::auto_crop_view(
+                        (640, 320),
+                        None,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                        rotation
+                    ),
+                    [640, 320],
+                    rotation
+                ),
+                expected
+            );
+            assert_eq!(
+                details_thumbnail_preview_size(
+                    crate::cover_auto_material::auto_crop_view(
+                        (64, 32),
+                        None,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                        rotation
+                    ),
+                    [64, 32],
+                    rotation
+                ),
+                expected * 0.2
+            );
+        }
+    }
 }
 
 fn toggle_details_selection_bar_mode_from_menu(settings: &mut crate::settings::Settings) -> bool {
@@ -5176,6 +5479,7 @@ fn toolbar_section_display_label(section: crate::settings::ToolbarSectionId) -> 
         TS::Aspect => "比率",
         TS::Sort => "ソート",
         TS::Rating => "レーティング (★)",
+        TS::Drives => "ドライブ",
         TS::Favorites => "お気に入り",
         TS::SmartFolders => "スマートフォルダ",
         TS::Tags => "タグ",
@@ -5190,6 +5494,239 @@ fn toolbar_section_display_label(section: crate::settings::ToolbarSectionId) -> 
 
 fn smart_folder_toolbar_visible(show_setting: bool, definition_count: usize) -> bool {
     show_setting && definition_count > 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolbarDriveAction {
+    LastLocation,
+    Root,
+    Remove,
+}
+
+/// Memory-only drive button shared by the toolbar and its UI regression tests.
+fn draw_toolbar_drive_button(
+    ui: &mut egui::Ui,
+    drive_key: &str,
+    selected: bool,
+    tooltip: &str,
+) -> (egui::Response, Option<ToolbarDriveAction>) {
+    let response = ui.selectable_label(selected, drive_key).hover_tip(tooltip);
+    let mut action = response
+        .clicked()
+        .then_some(ToolbarDriveAction::LastLocation);
+    response.context_menu(|ui| {
+        if ui.button("ルートを開く").clicked() {
+            action = Some(ToolbarDriveAction::Root);
+            ui.close();
+        }
+        if ui
+            .add_enabled(!selected, egui::Button::new("一覧から外す"))
+            .clicked()
+        {
+            action = Some(ToolbarDriveAction::Remove);
+            ui.close();
+        }
+    });
+    suppress_menu_button_wheel_passthrough(ui.ctx(), &response);
+    (response, action)
+}
+
+#[cfg(test)]
+mod section1793_toolbar_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn section1793_drive_button_actions_and_current_removal_guard() {
+        for selected in [false, true] {
+            for requested in [
+                ToolbarDriveAction::LastLocation,
+                ToolbarDriveAction::Root,
+                ToolbarDriveAction::Remove,
+            ] {
+                let actions = Rc::new(RefCell::new(Vec::new()));
+                let rendered_actions = Rc::clone(&actions);
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(340.0, 180.0))
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |ui| {
+                        let (_, action) =
+                            draw_toolbar_drive_button(ui, "D:", selected, r"D:\Photos");
+                        if let Some(action) = action {
+                            rendered_actions.borrow_mut().push(action);
+                        }
+                    });
+                harness.run();
+                if requested == ToolbarDriveAction::LastLocation {
+                    harness.get_by_label("D:").click();
+                    harness.run();
+                    assert_eq!(actions.borrow().as_slice(), &[requested]);
+                    continue;
+                }
+                let pos = harness.get_by_label("D:").rect().center();
+                harness.hover_at(pos);
+                for pressed in [true, false] {
+                    harness.event(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    harness.step();
+                }
+                harness.run();
+                assert!(
+                    actions.borrow().is_empty(),
+                    "right click must only open the menu"
+                );
+                let remove_disabled = harness
+                    .get_by_label("一覧から外す")
+                    .accesskit_node()
+                    .is_disabled();
+                assert_eq!(remove_disabled, selected);
+                let label = if requested == ToolbarDriveAction::Root {
+                    "ルートを開く"
+                } else {
+                    "一覧から外す"
+                };
+                let pos = harness.get_by_label(label).rect().center();
+                harness.hover_at(pos);
+                for pressed in [true, false] {
+                    harness.event(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    harness.step();
+                }
+                harness.run();
+                if selected && requested == ToolbarDriveAction::Remove {
+                    assert!(actions.borrow().is_empty());
+                } else {
+                    assert_eq!(actions.borrow().as_slice(), &[requested]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1793_toolbar_visibility_and_reset_are_saved() {
+        let app = Rc::new(RefCell::new(crate::app::setup_app_for_test()));
+        let rendered_app = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(600.0, 900.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                rendered_app
+                    .borrow_mut()
+                    .draw_toolbar_visibility_menu(ui, false, false)
+            });
+        harness.run();
+        assert!(!app.borrow().settings.show_toolbar_drives);
+        harness.get_by_label("ドライブ").click();
+        harness.run();
+        assert!(app.borrow().settings.show_toolbar_drives);
+        let load = || {
+            crate::settings_db::SettingsDb::open(&crate::data_dir::get())
+                .unwrap()
+                .load_into_settings()
+                .unwrap()
+        };
+        assert!(load().show_toolbar_drives);
+        app.borrow_mut().reset_toolbar_customization();
+        assert!(!app.borrow().settings.show_toolbar_drives);
+        assert!(!load().show_toolbar_drives);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1793_toolbar_click_returns_shared_drive_candidate_without_ui_probes() {
+        let app = Rc::new(RefCell::new(crate::app::setup_app_for_test()));
+        let target = app.borrow().tmp.path().join("toolbar-drive-destination");
+        std::fs::create_dir(&target).unwrap();
+        let key = crate::app::drive_current_key_for_path(&target).unwrap();
+        {
+            let mut app = app.borrow_mut();
+            for &section in crate::settings::ToolbarSectionId::default_order() {
+                set_toolbar_section_visible(&mut app.settings, section, false);
+            }
+            app.settings.show_toolbar_drives = true;
+            app.set_quick_folder_slot_target(crate::settings::QuickFolderSlotId::A, target.clone());
+        }
+        let rendered = app.clone();
+        let candidates = Rc::new(RefCell::new(Vec::new()));
+        let rendered_candidates = candidates.clone();
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(500.0, 180.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(move |ui| {
+                crate::test_ui::full_viewport_ui(ui, |root| {
+                    if let Some(candidate) = rendered.borrow_mut().render_toolbar(root).1 {
+                        rendered_candidates.borrow_mut().push(candidate);
+                    }
+                });
+            });
+        let probes = crate::folder_tree::navigation_path_probe_count_for_test();
+        harness.run();
+        assert!(!app.borrow().drive_jump_pending());
+        assert!(candidates.borrow().is_empty());
+        let before = app.borrow().current_folder.clone();
+        harness.get_by_label(&key).click();
+        harness.run();
+        assert!(
+            !app.borrow().drive_jump_pending(),
+            "render only prepares an unadmitted input"
+        );
+        assert!(matches!(
+            candidates.borrow().as_slice(),
+            [AddressBarNav::DriveJump(_)]
+        ));
+        assert_eq!(
+            app.borrow()
+                .active_drive_current_dir(key.chars().next().unwrap()),
+            Some(target)
+        );
+        assert_eq!(app.borrow().current_folder, before);
+        assert_eq!(
+            crate::folder_tree::navigation_path_probe_count_for_test(),
+            probes
+        );
+    }
+
+    #[test]
+    fn toolbar_drives_selected_and_synthetic_snapshot() {
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(440.0, 100.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(|root| {
+                crate::test_ui::full_viewport_ui(root, |root| {
+                    crate::os_theme::apply_resolved(
+                        root.ctx(),
+                        crate::os_theme::ResolvedTheme::Light,
+                    );
+                    egui::CentralPanel::default().show(root, |ui| {
+                        apply_toolbar_style(ui);
+                        for current in [Some("D:"), None] {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("ドライブ:");
+                                for key in ["C:", "D:", "Z:"] {
+                                    let _ = draw_toolbar_drive_button(
+                                        ui,
+                                        key,
+                                        current == Some(key),
+                                        "記録なし (ルートを開きます)",
+                                    );
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+        harness.run();
+        harness.snapshot("toolbar_drives_selected_and_synthetic");
+    }
 }
 
 /// ツールバーのドラッグ並べ替え中の状態 (ctx の temp data に保存)。
@@ -5320,6 +5857,7 @@ fn set_toolbar_section_visible(
         TS::Aspect => settings.show_toolbar_aspect = visible,
         TS::Sort => settings.show_toolbar_sort = visible,
         TS::Rating => settings.show_toolbar_rating = visible,
+        TS::Drives => settings.show_toolbar_drives = visible,
         TS::Favorites => settings.show_toolbar_favorites = visible,
         TS::SmartFolders => settings.show_toolbar_smart_folders = visible,
         TS::Tags => settings.show_toolbar_tags = visible,
@@ -5446,7 +5984,15 @@ fn book_reorder_group_move_changes_order(
     state: &crate::app::BookReorderState,
     insert_index: usize,
 ) -> bool {
-    let indices = selected_book_reorder_indices(&state.entries, &state.selected_keys);
+    book_reorder_keys_move_changes_order(state, &state.selected_keys, insert_index)
+}
+
+fn book_reorder_keys_move_changes_order(
+    state: &crate::app::BookReorderState,
+    keys: &HashSet<String>,
+    insert_index: usize,
+) -> bool {
+    let indices = selected_book_reorder_indices(&state.entries, keys);
     let Some(&first) = indices.first() else {
         return false;
     };
@@ -5460,7 +6006,16 @@ fn move_selected_book_reorder_group(
     state: &mut crate::app::BookReorderState,
     insert_index: usize,
 ) -> bool {
-    let selected_indices = selected_book_reorder_indices(&state.entries, &state.selected_keys);
+    let keys = state.selected_keys.clone();
+    move_book_reorder_group(state, &keys, insert_index)
+}
+
+fn move_book_reorder_group(
+    state: &mut crate::app::BookReorderState,
+    keys: &HashSet<String>,
+    insert_index: usize,
+) -> bool {
+    let selected_indices = selected_book_reorder_indices(&state.entries, keys);
     if selected_indices.is_empty() {
         return false;
     }
@@ -5473,17 +6028,24 @@ fn move_selected_book_reorder_group(
         .selected
         .and_then(|idx| state.entries.get(idx))
         .map(book_reorder_entry_key);
+    let anchor_key = state
+        .selection_anchor
+        .and_then(|idx| state.entries.get(idx))
+        .map(book_reorder_entry_key);
+    let drag_key = state
+        .dragging
+        .and_then(|idx| state.entries.get(idx))
+        .map(book_reorder_entry_key);
     let dst = adjusted_book_reorder_group_insert_index(
         &selected_indices,
         insert_index,
         state.entries.len(),
     );
-    let selected_keys = state.selected_keys.clone();
     let mut moving = Vec::with_capacity(selected_indices.len());
     let mut remaining =
         Vec::with_capacity(state.entries.len().saturating_sub(selected_indices.len()));
     for entry in state.entries.drain(..) {
-        if selected_keys.contains(&book_reorder_entry_key(&entry)) {
+        if keys.contains(&book_reorder_entry_key(&entry)) {
             moving.push(entry);
         } else {
             remaining.push(entry);
@@ -5505,6 +6067,19 @@ fn move_selected_book_reorder_group(
                 .first()
                 .copied()
         });
+    state.selection_anchor = anchor_key.and_then(|key| {
+        state
+            .entries
+            .iter()
+            .position(|entry| book_reorder_entry_key(entry) == key)
+    });
+    state.dragging = drag_key.and_then(|key| {
+        state
+            .entries
+            .iter()
+            .position(|entry| book_reorder_entry_key(entry) == key)
+    });
+    state.drag_insert_index = None;
     let after = state
         .entries
         .iter()
@@ -5708,6 +6283,40 @@ fn details_text_clip_rect(
         ))
     } else {
         Some(clip)
+    }
+}
+
+pub(crate) fn draw_details_drop_hover_snapshot_rows(ui: &mut egui::Ui) {
+    for (row, drop_target) in [false, true].into_iter().enumerate() {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(310.0, 28.0), egui::Sense::hover());
+        let visual_state = details_row_visual_state(false, drop_target, false, false);
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            details_row_background(
+                ui.visuals(),
+                crate::settings::DetailsRowStyle::SeparatorAndStripe,
+                row,
+                drop_target,
+                false,
+                false,
+            ),
+        );
+        let painter = ui.painter().clone();
+        draw_details_name_text(
+            ui,
+            &painter,
+            rect.shrink2(egui::vec2(8.0, 0.0)),
+            if drop_target {
+                "落とし先のフォルダ"
+            } else {
+                "通常のフォルダ"
+            },
+            Some(crate::details_name_colors::DetailsNameCategory::Folder),
+            &crate::details_name_colors::DetailsNameColors::default(),
+            visual_state,
+            false,
+        );
     }
 }
 
@@ -5996,6 +6605,7 @@ pub fn draw_cut_item_appearance_snapshot_fixture(ui: &mut egui::Ui) {
                 true,
                 None,
                 None,
+                None,
                 false,
                 crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                 false,
@@ -6017,6 +6627,7 @@ pub fn draw_cut_item_appearance_snapshot_fixture(ui: &mut egui::Ui) {
                 crate::settings::AudioThumbnailIndicator::default(),
                 is_cut,
                 None,
+                &crate::folder_cell_background::FolderCellBackground::default(),
             );
         });
     }
@@ -6877,9 +7488,9 @@ fn format_reading_history_media_time(value_ms: i64) -> String {
 }
 
 fn grid_selection_item_is_checkable(items: &[GridItem], allow_folders: bool, idx: usize) -> bool {
-    items.get(idx).is_some_and(|item| {
-        item.is_checkable() || (allow_folders && matches!(item, GridItem::Folder(_)))
-    })
+    items
+        .get(idx)
+        .is_some_and(|item| crate::grid_item::grid_item_checkable(item, allow_folders))
 }
 
 fn add_grid_selection_range(
@@ -7280,9 +7891,22 @@ impl App {
 
     fn clear_grid_background_selection(&mut self) {
         let mode = self.settings.grid_click_selection_mode;
-        self.apply_explicit_grid_selection(|selected, anchor, checked| {
-            clear_grid_selection_for_background_click(mode, selected, anchor, checked);
-        });
+        let mut target = self.selected;
+        let mut anchor = self.grid_click_selection_anchor;
+        clear_grid_selection_for_background_click(
+            mode,
+            &mut target,
+            &mut anchor,
+            &mut self.checked,
+        );
+        // Explorer background clicks explicitly deselect even if a preceding click
+        // already cleared the cursor. Check mode keeps its existing selection policy.
+        let intent = if mode.normalized() == GridClickSelectionMode::Explorer {
+            crate::app::GridCursorIntent::Explicit(GridCursorMove::Move)
+        } else {
+            crate::app::GridCursorIntent::ExplicitKeep
+        };
+        self.move_grid_cursor(target, intent);
     }
 
     fn select_grid_right_drag_start(
@@ -7973,125 +8597,906 @@ mod fixed_sort_control_tests {
         rc::Rc,
     };
 
+    fn folder_sort_control_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+        app.settings.sort_order = crate::settings::SortOrder::FileName;
+        app.settings.show_toolbar_sort = true;
+        app.settings.show_facet_sort = false;
+        app.settings.toolbar_sort_items = vec![crate::settings::SortOrder::FileName];
+        app.active_quick_folder_slot = None;
+        let folder = app.tmp.path().join("manual-sort-controls");
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_folder_with_scan(folder, None);
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.folder_manual_order_eligible());
+        app
+    }
+
+    #[test]
+    fn folder_manual_sort_standard_same_value_is_a_change_even_when_stack_suppresses_display() {
+        use crate::settings::SortOrder;
+        for order in SortOrder::all() {
+            for selected in [false, true] {
+                assert_eq!(
+                    sort_control_decision(true, selected, *order, true),
+                    SortControlDecision::Change
+                );
+                assert_eq!(
+                    sort_control_decision(false, selected, *order, true),
+                    SortControlDecision::None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folder_manual_sort_menu_and_dropdown_inputs_enter_without_standard_reload_request() {
+        for surface in ["menu", "toolbar_sort_combo", "facet_sort_combo"] {
+            let app = Rc::new(RefCell::new(folder_sort_control_fixture()));
+            let render_app = Rc::clone(&app);
+            let standard_request = Rc::new(Cell::new(false));
+            let observed = Rc::clone(&standard_request);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1500.0, 600.0))
+                .build_ui(move |root_ui| {
+                    if surface == "menu" {
+                        let (_, changed) = render_app.borrow_mut().render_menubar(root_ui);
+                        observed.set(observed.get() || changed);
+                    } else {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let (changed, reload, _) =
+                                render_app.borrow_mut().draw_grid_sort_dropdown(ui, surface);
+                            observed.set(observed.get() || changed || reload);
+                        });
+                    }
+                });
+            harness.run();
+            if surface == "menu" {
+                harness.get_all_by_label("設定").next().unwrap().click();
+                harness.run();
+                harness.get_by_label("ソート順").click();
+            } else {
+                harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+            }
+            harness.run();
+            assert!(
+                harness
+                    .get_by_label("手動順をリセット…")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            harness.get_by_label("手動順 (このフォルダ)").click();
+            harness.run();
+            assert!(app.borrow().folder_manual_order_applied(), "{surface}");
+            assert!(
+                !standard_request.get(),
+                "manual handler owns refresh: {surface}"
+            );
+            assert_eq!(
+                app.borrow().settings.sort_order,
+                crate::settings::SortOrder::FileName
+            );
+        }
+    }
+
+    #[test]
+    fn folder_manual_sort_standard_inputs_leave_same_value_and_stack_suppressed_mode() {
+        use crate::settings::SortOrder;
+        for surface in ["menu", "toolbar_sort_combo", "facet_sort_combo", "buttons"] {
+            for stacked in [false, true] {
+                let mut app = folder_sort_control_fixture();
+                app.folder_order.enter_manual();
+                app.stack_mode_requested = stacked;
+                app.settings.toolbar_sort_display = crate::settings::ToolbarSectionDisplay::Buttons;
+                let app = Rc::new(RefCell::new(app));
+                let render_app = Rc::clone(&app);
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(egui::vec2(1500.0, 600.0))
+                    .build_ui(move |root_ui| match surface {
+                        "menu" => {
+                            render_app.borrow_mut().render_menubar(root_ui);
+                        }
+                        "buttons" => {
+                            render_app.borrow_mut().render_toolbar(root_ui);
+                        }
+                        _ => {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                render_app.borrow_mut().draw_grid_sort_dropdown(ui, surface);
+                            });
+                        }
+                    });
+                harness.run();
+                if surface == "menu" {
+                    harness.get_all_by_label("設定").next().unwrap().click();
+                    harness.run();
+                    harness.get_by_label("ソート順").click();
+                    harness.run();
+                    let prefix = if stacked { "✓ " } else { "  " };
+                    harness
+                        .get_by_label(&format!("{prefix}{}", SortOrder::FileName.label()))
+                        .click();
+                } else {
+                    if surface != "buttons" {
+                        harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                        harness.run();
+                    }
+                    harness
+                        .get_by_label(SortOrder::FileName.short_label())
+                        .click();
+                }
+                harness.run();
+                assert!(
+                    !app.borrow().folder_order.manual_active(),
+                    "{surface}, stack={stacked}"
+                );
+                assert_eq!(app.borrow().settings.sort_order, SortOrder::FileName);
+            }
+        }
+    }
+
+    #[test]
+    fn folder_manual_sort_details_overlay_keeps_manual_entry_available() {
+        for surface in ["menu", "toolbar_sort_combo", "facet_sort_combo"] {
+            let mut app = folder_sort_control_fixture();
+            app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+            app.settings.details_sort_key = crate::settings::DetailsSortKey::Name;
+            let app = Rc::new(RefCell::new(app));
+            let render_app = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1500.0, 600.0))
+                .build_ui(move |root_ui| {
+                    if surface == "menu" {
+                        render_app.borrow_mut().render_menubar(root_ui);
+                    } else {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            render_app.borrow_mut().draw_grid_sort_dropdown(ui, surface);
+                        });
+                    }
+                });
+            harness.run();
+            if surface == "menu" {
+                harness.get_all_by_label("設定").next().unwrap().click();
+                harness.run();
+                harness.get_by_label("ソート順").click();
+            } else {
+                let combo = harness.get_by_role(egui::accesskit::Role::ComboBox);
+                assert!(!combo.accesskit_node().is_disabled());
+                combo.click();
+            }
+            harness.run();
+            assert!(
+                !harness
+                    .get_by_label("手動順 (このフォルダ)")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            harness.get_by_label("手動順 (このフォルダ)").click();
+            harness.run();
+            assert!(app.borrow().folder_manual_order_applied());
+            assert_eq!(
+                app.borrow().settings.details_sort_key,
+                crate::settings::DetailsSortKey::Name
+            );
+            assert_eq!(app.borrow().grid_sort_dropdown_text(), "列ヘッダ");
+        }
+    }
+
+    #[test]
+    fn folder_manual_sort_entries_are_disabled_outside_physical_folders() {
+        for surface in ["menu", "toolbar_sort_combo", "facet_sort_combo"] {
+            let mut app = folder_sort_control_fixture();
+            app.items_are_rating_view = true;
+            app.top_level_grid_view.replace_surface(
+                crate::app::top_level_grid_view::TopLevelGridSurface::Rating { stars: 3 },
+            );
+            let app = Rc::new(RefCell::new(app));
+            let render_app = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1500.0, 600.0))
+                .build_ui(move |root_ui| {
+                    if surface == "menu" {
+                        render_app.borrow_mut().render_menubar(root_ui);
+                    } else {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            render_app.borrow_mut().draw_grid_sort_dropdown(ui, surface);
+                        });
+                    }
+                });
+            harness.run();
+            if surface == "menu" {
+                harness.get_all_by_label("設定").next().unwrap().click();
+                harness.run();
+                harness.get_by_label("ソート順").click();
+            } else {
+                harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+            }
+            harness.run();
+            let manual = harness.get_by_label("手動順 (このフォルダ)");
+            assert!(manual.accesskit_node().is_disabled());
+            manual.click();
+            harness.run();
+            assert!(!app.borrow().folder_order.manual_active());
+        }
+    }
+
+    #[test]
+    fn folder_manual_sort_reset_inputs_request_confirmation_before_changing_record() {
+        for surface in ["menu", "toolbar_sort_combo", "facet_sort_combo"] {
+            let mut app = folder_sort_control_fixture();
+            let record = crate::folder_order::FolderOrderRecord {
+                active: false,
+                revision: 7,
+                items: vec!["saved-child".to_owned()],
+            };
+            app.folder_order.record = Some(record.clone());
+            let app = Rc::new(RefCell::new(app));
+            let render_app = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1500.0, 600.0))
+                .build_ui(move |root_ui| {
+                    if surface == "menu" {
+                        render_app.borrow_mut().render_menubar(root_ui);
+                    } else {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            render_app.borrow_mut().draw_grid_sort_dropdown(ui, surface);
+                        });
+                    }
+                });
+            harness.run();
+            if surface == "menu" {
+                harness.get_all_by_label("設定").next().unwrap().click();
+                harness.run();
+                harness.get_by_label("ソート順").click();
+            } else {
+                harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+            }
+            harness.run();
+            let reset = harness.get_by_label("手動順をリセット…");
+            assert!(!reset.accesskit_node().is_disabled());
+            reset.click();
+            harness.run();
+            assert!(
+                app.borrow().folder_order_reset_dialog_visible(),
+                "{surface}"
+            );
+            assert_eq!(app.borrow().folder_order.record.as_ref(), Some(&record));
+            app.borrow_mut()
+                .resolve_folder_order_reset_confirmation(false);
+            assert!(!app.borrow().folder_order_reset_dialog_visible());
+            assert_eq!(app.borrow().folder_order.record.as_ref(), Some(&record));
+        }
+    }
+
     #[test]
     fn rating_sort_click_and_collection_choice_contract() {
         use crate::settings::SortOrder;
         assert_eq!(
-            sort_control_decision(true, true, SortOrder::RatingDesc),
+            sort_control_decision(true, true, SortOrder::RatingDesc, false),
             SortControlDecision::Reload
         );
+        for order in [
+            SortOrder::DurationAsc,
+            SortOrder::DurationDesc,
+            SortOrder::PageCountAsc,
+            SortOrder::PageCountDesc,
+        ] {
+            assert_eq!(
+                sort_control_decision(true, true, order, false),
+                SortControlDecision::Reload
+            );
+            assert_eq!(
+                sort_control_decision(true, false, order, false),
+                SortControlDecision::Change
+            );
+        }
         assert_eq!(
-            sort_control_decision(true, true, SortOrder::DateDesc),
+            sort_control_decision(true, true, SortOrder::DateDesc, false),
             SortControlDecision::None
         );
         assert_eq!(
-            sort_control_decision(true, false, SortOrder::RatingAsc),
+            sort_control_decision(true, false, SortOrder::RatingAsc, false),
             SortControlDecision::Change
         );
         assert_eq!(
-            sort_control_decision(false, false, SortOrder::RatingAsc),
+            sort_control_decision(false, false, SortOrder::RatingAsc, false),
             SortControlDecision::None
         );
         assert!(
             SortOrder::collection_options()
                 .iter()
-                .all(|order| !order.is_rating())
+                .all(|order| !order.is_rating() && order.lazy_metric().is_none())
         );
         assert!(
-            sort_order_disabled_reason(SortOrder::RatingAsc, true, false)
+            crate::app::setup_app_for_test()
+                .collection_sort_capabilities()
+                .disabled_reason(SortOrder::RatingAsc)
                 .unwrap()
                 .contains("コレクションでは評価順を使えません")
         );
         assert!(
-            sort_order_disabled_reason(SortOrder::RatingDesc, false, true)
-                .unwrap()
-                .contains("ブックマーク一覧では評価順を使えません")
+            {
+                let mut app = crate::app::setup_app_for_test();
+                app.top_level_grid_view.replace_surface(
+                    crate::app::top_level_grid_view::TopLevelGridSurface::Bookmarks,
+                );
+                app.listing_sort_capabilities()
+                    .disabled_reason(SortOrder::RatingDesc)
+            }
+            .unwrap()
+            .contains("ブックマーク一覧では評価順を使えません")
         );
         assert_eq!(
-            sort_order_disabled_reason(SortOrder::DateDesc, true, false),
+            crate::app::setup_app_for_test()
+                .collection_sort_capabilities()
+                .disabled_reason(SortOrder::DateDesc),
             None
         );
         assert_eq!(
-            sort_order_disabled_reason(SortOrder::RatingDesc, false, false),
+            crate::app::setup_app_for_test()
+                .listing_sort_capabilities()
+                .disabled_reason(SortOrder::RatingDesc),
             None
         );
     }
 
     #[test]
-    fn rating_sort_controls_each_dispatch_one_reload_for_selected_order() {
+    fn rating_and_duration_sort_controls_dispatch_one_reload_for_selected_order() {
         use crate::settings::{SortOrder, ToolbarSectionDisplay};
 
-        for control in ["button", "dropdown", "facet", "menu", "icon"] {
-            let mut app = crate::app::setup_app_for_test();
-            let folder = app.tmp.path().join(format!("sort-click-{control}"));
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("a.jpg"), b"image").unwrap();
-            app.settings.sort_order = SortOrder::RatingDesc;
-            app.settings.show_toolbar_sort = true;
-            app.settings.show_facet_sort = control == "facet";
-            app.settings.toolbar_sort_items = vec![SortOrder::RatingDesc];
-            app.settings.toolbar_sort_display = if control == "dropdown" {
-                ToolbarSectionDisplay::Dropdown
-            } else {
-                ToolbarSectionDisplay::Buttons
-            };
-            app.load_folder_with_scan(folder, None);
-            // Production sanitizes pointer input during hydration; this harness must settle it first.
-            app.finish_page_identity_preparation_for_test();
-            assert!(app.grid_sort_lock_reason().is_none());
-            let app = Rc::new(RefCell::new(app));
-            let render_app = Rc::clone(&app);
-            let fonts_set = Cell::new(false);
-            SORT_CONTROL_TEST_RELOADS.with(|count| count.set(0));
-            let mut harness = crate::test_ui::builder()
-                .with_size(egui::vec2(1700.0, 500.0))
-                .build_ui(move |root_ui| {
-                    let ctx = &root_ui.ctx().clone();
-                    if !fonts_set.replace(true) {
-                        crate::ui_fonts::configure_fonts(ctx);
-                        ctx.request_repaint();
-                        return;
+        for order in [
+            SortOrder::RatingDesc,
+            SortOrder::DurationDesc,
+            SortOrder::PageCountDesc,
+        ] {
+            for control in ["button", "dropdown", "facet", "menu", "icon"] {
+                let mut app = crate::app::setup_app_for_test();
+                let folder = app.tmp.path().join(format!("sort-click-{control}"));
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("a.mp4"), b"image").unwrap();
+                app.settings.sort_order = order;
+                app.settings.show_toolbar_sort = true;
+                app.settings.show_facet_sort = control == "facet";
+                app.settings.toolbar_sort_items = vec![order];
+                app.settings.toolbar_sort_display = if control == "dropdown" {
+                    ToolbarSectionDisplay::Dropdown
+                } else {
+                    ToolbarSectionDisplay::Buttons
+                };
+                app.load_folder_and_finish_for_test(folder);
+                // Production sanitizes pointer input during hydration; this harness must settle it first.
+                app.finish_page_identity_preparation_for_test();
+                assert!(app.grid_sort_lock_reason().is_none());
+                let selected_label = app.sort_order_control_label(order, true);
+                let app = Rc::new(RefCell::new(app));
+                let render_app = Rc::clone(&app);
+                let fonts_set = Cell::new(false);
+                SORT_CONTROL_TEST_RELOADS.with(|count| count.set(0));
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1700.0, 500.0))
+                    .build_ui(move |root_ui| {
+                        let ctx = &root_ui.ctx().clone();
+                        if !fonts_set.replace(true) {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        render_app
+                            .borrow_mut()
+                            .note_main_chrome_pointer_block_transition(ctx);
+                        render_app.borrow_mut().render_menubar(root_ui);
+                        render_app.borrow_mut().render_toolbar(root_ui);
+                        render_app.borrow_mut().render_facet_filter_bar(root_ui);
+                    });
+                harness.run();
+                harness.run();
+                match control {
+                    "button" => harness.get_by_label(&selected_label).click(),
+                    "dropdown" | "facet" => {
+                        harness
+                            .get_all_by_role(egui::accesskit::Role::ComboBox)
+                            .into_iter()
+                            .find(|node| node.value().as_deref() == Some(selected_label.as_str()))
+                            .expect("selected metadata sort combo")
+                            .click();
+                        harness.run();
+                        assert!(!app.borrow().main_chrome_pointer_blocked());
+                        harness
+                            .get_all_by_label(&selected_label)
+                            .last()
+                            .unwrap()
+                            .click();
                     }
-                    render_app
-                        .borrow_mut()
-                        .note_main_chrome_pointer_block_transition(ctx);
-                    render_app.borrow_mut().render_menubar(root_ui);
-                    render_app.borrow_mut().render_toolbar(root_ui);
-                    render_app.borrow_mut().render_facet_filter_bar(root_ui);
-                });
-            harness.run();
-            harness.run();
-            match control {
-                "button" => harness.get_by_label("評価↓").click(),
-                "dropdown" | "facet" => {
-                    harness
-                        .get_all_by_role(egui::accesskit::Role::ComboBox)
-                        .into_iter()
-                        .find(|node| node.value().as_deref() == Some("評価↓"))
-                        .expect("rating sort combo")
-                        .click();
-                    harness.run();
-                    assert!(!app.borrow().main_chrome_pointer_blocked());
-                    harness.get_all_by_label("評価↓").last().unwrap().click();
+                    "menu" => {
+                        harness.get_all_by_label("設定").next().unwrap().click();
+                        harness.run();
+                        harness.get_by_label("ソート順").click();
+                        harness.run();
+                        harness
+                            .get_by_label(&format!("✓ {}", order.label()))
+                            .click();
+                    }
+                    "icon" => harness.get_by_label("最新の情報に更新").click(),
+                    _ => unreachable!(),
                 }
-                "menu" => {
+                harness.run();
+                assert_eq!(
+                    SORT_CONTROL_TEST_RELOADS.with(Cell::get),
+                    1,
+                    "{control} must dispatch exactly one reload"
+                );
+                assert_eq!(app.borrow().settings.sort_order, order);
+            }
+        }
+    }
+
+    #[test]
+    fn duration_sort_controls_show_progress_only_for_the_selected_duration() {
+        let mut app = crate::app::setup_app_for_test();
+        app.duration_facet_requested = true;
+        let order = crate::settings::SortOrder::DurationAsc;
+        let progress = app.duration_loading_text().expect("requested length scan");
+        assert!(
+            app.sort_order_control_label(order, true)
+                .ends_with(&progress)
+        );
+        assert!(app.sort_order_tooltip(order, true).ends_with(&progress));
+        assert_eq!(
+            app.sort_order_control_label(order, false),
+            order.short_label()
+        );
+        let other = crate::settings::SortOrder::SizeAsc;
+        assert_eq!(
+            app.sort_order_control_label(other, true),
+            other.short_label()
+        );
+        app.duration_facet_requested = false;
+        assert_eq!(
+            app.sort_order_control_label(order, true),
+            order.short_label()
+        );
+        app.settings.sort_order = order;
+        app.top_level_grid_view.replace_surface(
+            crate::app::top_level_grid_view::TopLevelGridSurface::SubfolderExpansion,
+        );
+        assert_eq!(
+            app.grid_sort_dropdown_text(),
+            crate::settings::SortOrder::FileName.short_label()
+        );
+    }
+
+    #[test]
+    fn page_count_sort_controls_show_progress_only_for_selected_page_count() {
+        use crate::settings::{LazyMetric, SortOrder};
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.sort_order = SortOrder::PageCountAsc;
+        let order = app.settings.sort_order;
+        let progress = app
+            .lazy_metric_loading_text(LazyMetric::PageCount)
+            .expect("requested page count scan");
+        assert!(progress.contains("ページ数"));
+        assert!(
+            app.sort_order_control_label(order, true)
+                .ends_with(&progress)
+        );
+        assert!(app.sort_order_tooltip(order, true).ends_with(&progress));
+        assert_eq!(
+            app.sort_order_control_label(order, false),
+            order.short_label()
+        );
+        assert_eq!(
+            app.sort_order_control_label(SortOrder::DurationAsc, true),
+            SortOrder::DurationAsc.short_label()
+        );
+        app.top_level_grid_view.replace_surface(
+            crate::app::top_level_grid_view::TopLevelGridSurface::SubfolderExpansion,
+        );
+        assert_eq!(
+            app.grid_sort_dropdown_text(),
+            SortOrder::FileName.short_label()
+        );
+    }
+
+    #[test]
+    fn sort_popup_actual_listing_routes_fit_all_rows_at_minimum_size_and_150_percent() {
+        use crate::app::top_level_grid_view::TopLevelGridSurface;
+        use crate::settings::{SortOrder, SubfolderExpansionOrder};
+
+        for surface in [
+            TopLevelGridSurface::Folder,
+            TopLevelGridSurface::SubfolderExpansion,
+            TopLevelGridSurface::Rating { stars: 3 },
+            TopLevelGridSurface::Bookmarks,
+        ] {
+            for placement in ["toolbar_sort_combo", "facet_sort_combo"] {
+                let mut app = crate::app::setup_app_for_test();
+                app.settings.toolbar_sort_items = SortOrder::all().to_vec();
+                app.items_are_rating_view = matches!(surface, TopLevelGridSurface::Rating { .. });
+                app.items_are_bookmark_view = matches!(surface, TopLevelGridSurface::Bookmarks);
+                app.items_are_subfolder_expansion_view =
+                    matches!(surface, TopLevelGridSurface::SubfolderExpansion);
+                app.top_level_grid_view.replace_surface(surface.clone());
+                let mut labels = SortOrder::all()
+                    .iter()
+                    .map(|order| order.short_label())
+                    .collect::<Vec<_>>();
+                labels.extend(["手動順 (このフォルダ)", "手動順をリセット…"]);
+                if app.items_are_rating_view {
+                    labels.extend([
+                        crate::rating_view::RatingViewSort::RatedAtDesc.short_label(),
+                        crate::rating_view::RatingViewSort::RatedAtAsc.short_label(),
+                    ]);
+                }
+                if app.items_are_bookmark_view {
+                    labels.extend([
+                        crate::bookmark_browser::BookmarkViewSort::CreatedAtDesc.short_label(),
+                        crate::bookmark_browser::BookmarkViewSort::CreatedAtAsc.short_label(),
+                    ]);
+                }
+                if placement == "facet_sort_combo" {
+                    if app.items_are_subfolder_expansion_view {
+                        labels.extend(
+                            SubfolderExpansionOrder::all()
+                                .iter()
+                                .map(|mode| mode.label()),
+                        );
+                    }
+                    labels.push("最新の情報に更新");
+                }
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1093.0, 614.0))
+                    .with_context_setup(|ctx| {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        crate::settings::apply_ui_scale_factor(ctx, 1.5);
+                    })
+                    .build_ui(move |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            super::apply_toolbar_style(ui);
+                            app.draw_grid_sort_dropdown(ui, placement);
+                        });
+                    });
+                harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                harness.run();
+                assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
+                assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+                // ComboBox gives popup_id an accessibility role but Area's geometry
+                // belongs to a separate widget (popup_id.with("move")), not that node.
+                let popup_id =
+                    egui::Popup::current_open_id_for(&harness.ctx, egui::ViewportId::ROOT)
+                        .expect("listing sort popup must be open");
+                let popup = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(popup_id))
+                    .expect("listing sort popup must have Area geometry");
+                let margin = egui::Frame::popup(&harness.ctx.global_style()).total_margin();
+                let viewport = egui::Rect::from_min_max(
+                    popup.min + egui::vec2(margin.left, margin.top),
+                    popup.max - egui::vec2(margin.right, margin.bottom),
+                );
+                assert!(harness.ctx.content_rect().expand(1.0).contains_rect(popup));
+                for label in labels {
+                    let row = harness.get_by_label(label).rect();
+                    assert!(
+                        viewport
+                            .expand(1.0 / harness.ctx.pixels_per_point())
+                            .contains_rect(row),
+                        "{surface:?} / {placement} / {label}: row={row:?}, viewport={viewport:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_sort_popup_stops_resumes_and_hides_completed_loading_with_columns_off() {
+        use crate::settings::{SelectionInfoDisplayMode, SortOrder};
+
+        for view in [GridViewMode::Thumbnail, GridViewMode::Details] {
+            for placement in ["toolbar_sort_combo", "facet_sort_combo"] {
+                for (order, duration_facet, stop, resume) in [
+                    (
+                        SortOrder::DurationAsc,
+                        false,
+                        "長さの読み込みを停止",
+                        "長さの読み込みを再開",
+                    ),
+                    (
+                        SortOrder::PageCountAsc,
+                        false,
+                        "ページ数の読み込みを停止",
+                        "ページ数の読み込みを再開",
+                    ),
+                    (
+                        SortOrder::PageCountAsc,
+                        true,
+                        "読み込みを停止",
+                        "読み込みを再開",
+                    ),
+                ] {
+                    let mut app = crate::app::setup_app_for_test();
+                    app.settings.grid_view_mode = view;
+                    app.settings.sort_order = order;
+                    app.settings.details_sort_key = crate::settings::DetailsSortKey::Toolbar;
+                    app.settings.toolbar_sort_items = SortOrder::all().to_vec();
+                    app.settings.details_show_page_count = false;
+                    app.settings.details_show_created = false;
+                    app.settings.details_show_image_dimensions = false;
+                    app.settings.details_show_video_duration = false;
+                    app.settings.details_show_video_dimensions = false;
+                    app.settings.details_show_video_codec = false;
+                    app.settings.thumb_show_page_count = false;
+                    app.settings.thumb_show_media_duration = false;
+                    app.settings.thumb_show_resume_meter = false;
+                    app.settings.selection_info_display_mode = SelectionInfoDisplayMode::Hidden;
+                    app.settings.facet_filter = Default::default();
+                    app.ai_model_facet_requested = false;
+                    app.duration_facet_requested = duration_facet;
+                    app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 0 };
+                    // No sources are opened: the ordinary zero-target completion path
+                    // will publish proof after the popup resumes the metadata owner.
+                    assert!(app.items.is_empty());
+                    assert!(
+                        app.unproven_listing_meta_requirements()
+                            .contains(app.listing_meta_requirements())
+                    );
+                    let mut labels = SortOrder::all()
+                        .iter()
+                        .map(|&candidate| {
+                            app.sort_order_control_label(candidate, candidate == order)
+                        })
+                        .collect::<Vec<_>>();
+                    if placement == "facet_sort_combo" {
+                        labels.push("最新の情報に更新".to_owned());
+                    }
+                    labels.push(stop.to_owned());
+                    let app = Rc::new(RefCell::new(app));
+                    let render_app = Rc::clone(&app);
+                    let mut harness = crate::test_ui::builder()
+                        .with_size(egui::vec2(1093.0, 614.0))
+                        .with_context_setup(|ctx| {
+                            crate::ui_fonts::configure_fonts(ctx);
+                            crate::settings::apply_ui_scale_factor(ctx, 1.5);
+                        })
+                        .build_ui(move |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                super::apply_toolbar_style(ui);
+                                render_app
+                                    .borrow_mut()
+                                    .draw_grid_sort_dropdown(ui, placement);
+                            });
+                        });
+                    harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                    harness.run();
+                    assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
+                    assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+                    let popup_id =
+                        egui::Popup::current_open_id_for(&harness.ctx, egui::ViewportId::ROOT)
+                            .unwrap();
+                    let popup = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(popup_id))
+                        .unwrap();
+                    let margin = egui::Frame::popup(&harness.ctx.global_style()).total_margin();
+                    let viewport = egui::Rect::from_min_max(
+                        popup.min + egui::vec2(margin.left, margin.top),
+                        popup.max - egui::vec2(margin.right, margin.bottom),
+                    );
+                    assert!(harness.ctx.content_rect().expand(1.0).contains_rect(popup));
+                    for label in labels {
+                        let row = harness.get_by_label(&label).rect();
+                        assert!(
+                            viewport
+                                .expand(1.0 / harness.ctx.pixels_per_point())
+                                .contains_rect(row),
+                            "{view:?} / {placement} / {label}: row={row:?}, viewport={viewport:?}"
+                        );
+                    }
+                    harness.get_by_label(stop).click();
+                    harness.run();
+                    assert_eq!(
+                        app.borrow().details_image_dims_state,
+                        LazyColumnState::Cancelled
+                    );
+                    harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                    harness.run();
+                    harness.get_by_label(resume).click();
+                    harness.run();
+                    assert_eq!(
+                        app.borrow().details_image_dims_state,
+                        LazyColumnState::NotRequested
+                    );
+                    for _ in 0..3 {
+                        app.borrow_mut().poll_details_meta_load(&harness.ctx);
+                    }
+                    assert!(app.borrow().unproven_listing_meta_requirements().is_empty());
+                    assert!(app.borrow().sort_loading_control_label().is_none());
+                    harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                    harness.run();
+                    assert!(harness.query_by_label(stop).is_none());
+                    assert!(harness.query_by_label(resume).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_sort_menu_and_buttons_stop_resume_with_sort_dropdowns_hidden() {
+        use crate::settings::{SelectionInfoDisplayMode, SortOrder, ToolbarSectionDisplay};
+
+        for control in ["menu", "menu_locked", "buttons", "collapsible", "unknown"] {
+            let menu = control.starts_with("menu");
+            for (order, duration_facet, stop, resume) in [
+                (
+                    SortOrder::DurationAsc,
+                    false,
+                    "長さの読み込みを停止",
+                    "長さの読み込みを再開",
+                ),
+                (
+                    SortOrder::PageCountAsc,
+                    false,
+                    "ページ数の読み込みを停止",
+                    "ページ数の読み込みを再開",
+                ),
+                (
+                    SortOrder::PageCountAsc,
+                    true,
+                    "読み込みを停止",
+                    "読み込みを再開",
+                ),
+            ] {
+                let mut app = crate::app::setup_app_for_test();
+                app.settings.grid_view_mode = GridViewMode::Thumbnail;
+                app.settings.sort_order = SortOrder::FileName;
+                app.settings.show_toolbar_sort = !menu;
+                app.settings.show_facet_sort = false;
+                app.settings.details_show_page_count = false;
+                app.settings.details_show_created = false;
+                app.settings.details_show_image_dimensions = false;
+                app.settings.details_show_video_duration = false;
+                app.settings.details_show_video_dimensions = false;
+                app.settings.details_show_video_codec = false;
+                app.settings.toolbar_sort_display = match control {
+                    "collapsible" => ToolbarSectionDisplay::Collapsible,
+                    "unknown" => ToolbarSectionDisplay::Unknown,
+                    _ => ToolbarSectionDisplay::Buttons,
+                };
+                app.settings.toolbar_sort_items = SortOrder::all().to_vec();
+                app.settings.thumb_show_page_count = false;
+                app.settings.thumb_show_media_duration = false;
+                app.settings.thumb_show_resume_meter = false;
+                app.settings.selection_info_display_mode = SelectionInfoDisplayMode::Hidden;
+                app.settings.facet_filter = Default::default();
+                app.ai_model_facet_requested = false;
+                app.duration_facet_requested = duration_facet;
+                // Hold the metadata session until the UI resumes it. There is no
+                // physical listing to reload or probe in this routing fixture.
+                assert!(app.current_folder.is_none() && app.items.is_empty());
+                app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 0 };
+                let app = Rc::new(RefCell::new(app));
+                let render_app = Rc::clone(&app);
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1700.0, 650.0))
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .build_ui(move |root_ui| {
+                        let mut app = render_app.borrow_mut();
+                        app.render_menubar(root_ui);
+                        app.render_toolbar(root_ui);
+                        app.render_facet_filter_bar(root_ui);
+                    });
+                harness.run();
+                assert!(harness.query_by_label(stop).is_none());
+                if menu {
+                    assert!(!app.borrow().settings.show_toolbar_sort);
+                    assert!(!app.borrow().settings.show_facet_sort);
                     harness.get_all_by_label("設定").next().unwrap().click();
                     harness.run();
                     harness.get_by_label("ソート順").click();
                     harness.run();
-                    harness.get_by_label("✓ 評価（高い順）").click();
+                    harness
+                        .get_by_label(&format!("  {}", order.label()))
+                        .click();
+                } else {
+                    harness.get_by_label(order.short_label()).click();
                 }
-                "icon" => harness.get_by_label("最新の情報に更新").click(),
-                _ => unreachable!(),
+                harness.run();
+                assert_eq!(app.borrow().settings.sort_order, order);
+                assert!(!app.borrow().listing_meta_requirements().is_empty());
+                if control == "menu_locked" {
+                    let mut app = app.borrow_mut();
+                    app.settings.grid_view_mode = GridViewMode::Details;
+                    app.settings.details_sort_key = crate::settings::DetailsSortKey::Name;
+                    assert!(app.grid_sort_lock_reason().is_some());
+                }
+                for (label, expected) in [
+                    (stop, LazyColumnState::Cancelled),
+                    (resume, LazyColumnState::NotRequested),
+                ] {
+                    if menu {
+                        harness.get_all_by_label("設定").next().unwrap().click();
+                        harness.run();
+                        harness.get_by_label("ソート順").click();
+                        harness.run();
+                        if control == "menu_locked" {
+                            assert!(
+                                harness
+                                    .get_by_label(&format!("✓ {}", order.label()))
+                                    .accesskit_node()
+                                    .is_disabled()
+                            );
+                        }
+                    }
+                    harness.get_by_label(label).click();
+                    harness.run();
+                    assert_eq!(
+                        app.borrow().details_image_dims_state,
+                        expected,
+                        "{control} / {order:?}"
+                    );
+                }
+                // The existing zero-target completion publishes the proof. All
+                // surfaces then remove the shared stop/resume control.
+                app.borrow_mut().poll_details_meta_load(&harness.ctx);
+                assert!(app.borrow().unproven_listing_meta_requirements().is_empty());
+                if menu {
+                    harness.get_all_by_label("設定").next().unwrap().click();
+                    harness.run();
+                    if control != "menu_locked" {
+                        harness.get_by_label("ソート順").click();
+                    }
+                }
+                harness.run();
+                assert!(harness.query_by_label(stop).is_none());
+                assert!(harness.query_by_label(resume).is_none());
             }
-            harness.run();
-            assert_eq!(
-                SORT_CONTROL_TEST_RELOADS.with(Cell::get),
-                1,
-                "{control} must dispatch exactly one reload"
-            );
-            assert_eq!(app.borrow().settings.sort_order, SortOrder::RatingDesc);
         }
+    }
+
+    #[test]
+    fn duration_facet_menu_stops_and_resumes_the_metadata_owner() {
+        let mut app = crate::app::setup_app_for_test();
+        app.duration_facet_requested = true;
+        app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 1 };
+        let app = Rc::new(RefCell::new(app));
+        let render_app = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui(move |root_ui| {
+                egui::CentralPanel::default().show(root_ui, |ui| {
+                    render_app.borrow_mut().draw_facet_duration_menu(ui);
+                });
+            });
+        harness.run();
+        harness.get_by_label("長さ").click();
+        // The open menu keeps repainting while the scan is not ready.
+        harness.run_steps(3);
+        harness.get_by_label("停止").click();
+        // The open menu keeps repainting while the scan is not ready.
+        harness.run_steps(3);
+        assert_eq!(
+            app.borrow().details_image_dims_state,
+            LazyColumnState::Cancelled
+        );
+        assert!(
+            harness
+                .get_by_label("長さの読み込みを停止中")
+                .rect()
+                .is_positive()
+        );
+        harness.get_by_label("再開").click();
+        // The open menu keeps repainting while the scan is not ready.
+        harness.run_steps(3);
+        assert_eq!(
+            app.borrow().details_image_dims_state,
+            LazyColumnState::NotRequested
+        );
     }
 
     #[test]
@@ -8145,7 +9550,10 @@ mod fixed_sort_control_tests {
         let render_app = Rc::clone(&app);
         let fonts_set = Cell::new(false);
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
+            .with_size(egui::vec2(1093.0, 614.0))
+            .with_context_setup(|ctx| {
+                crate::settings::apply_ui_scale_factor(ctx, 1.5);
+            })
             .build_ui(move |root_ui| {
                 let ctx = &root_ui.ctx().clone();
                 if !fonts_set.replace(true) {
@@ -8158,7 +9566,19 @@ mod fixed_sort_control_tests {
             });
         harness.run();
         harness.run();
-        for label in ["評価↑", "評価↓"] {
+        assert_eq!(harness.ctx.content_rect().size(), egui::vec2(1093.0, 614.0));
+        assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+        for order in SortOrder::all()
+            .iter()
+            .copied()
+            .filter(|order| order.is_rating() || order.lazy_metric().is_some())
+        {
+            let label = order.short_label();
+            let reason = app
+                .borrow()
+                .collection_sort_capabilities()
+                .disabled_reason(order)
+                .expect("unsupported collection sort reason");
             harness
                 .get_all_by_role(egui::accesskit::Role::ComboBox)
                 .into_iter()
@@ -8172,16 +9592,28 @@ mod fixed_sort_control_tests {
                 assert!(popup.open);
                 assert!(!popup.needs_scrolling);
                 assert!(popup.within_screen);
-                assert_eq!(popup.rows.len(), 12);
+                assert_eq!(popup.rows.len(), SortOrder::all().len() + 2);
                 assert!(popup.rows.iter().all(|row| row.visible));
                 assert_eq!(popup.rows[0].label, "手動");
                 assert_eq!(popup.rows[1].label, "シャッフル（再選択で並べ直す）");
-                assert_eq!(popup.rows[10].label, "評価↑");
-                assert_eq!(popup.rows[11].label, "評価↓");
+                assert_eq!(popup.rows[10].label, "長さ↑");
+                assert_eq!(popup.rows[11].label, "長さ↓");
+                assert_eq!(popup.rows[12].label, "ページ↑");
+                assert_eq!(popup.rows[13].label, "ページ↓");
+                assert_eq!(popup.rows[14].label, "評価↑");
+                assert_eq!(popup.rows[15].label, "評価↓");
                 assert!(!popup.sort_control_locked);
                 assert!(popup.popup_ui_enabled);
                 assert!(popup.rows[..10].iter().all(|row| !row.disabled));
-                assert!(popup.rows[10].disabled && popup.rows[11].disabled);
+                assert!(popup.rows[10..].iter().all(|row| row.disabled));
+            }
+            for &candidate in SortOrder::all() {
+                let row = harness.get_by_label(candidate.short_label());
+                assert!(harness.ctx.content_rect().contains_rect(row.rect()));
+                assert_eq!(
+                    row.accesskit_node().is_disabled(),
+                    candidate.is_rating() || candidate.lazy_metric().is_some(),
+                );
             }
             let row = harness.get_by_label(label);
             assert!(
@@ -8193,19 +9625,11 @@ mod fixed_sort_control_tests {
             #[cfg(all(windows, feature = "test-script"))]
             {
                 let popup = crate::test_script::collection_sort_popup_snapshot(&harness.ctx);
-                assert_eq!(
-                    popup.rendered_tooltip.as_deref(),
-                    Some("コレクションでは評価順を使えません。手動の並べ替えで順番を変えられます")
-                );
+                assert_eq!(popup.rendered_tooltip.as_deref(), Some(reason));
             }
-            assert!(
-                harness
-                    .get_by_label(
-                        "コレクションでは評価順を使えません。手動の並べ替えで順番を変えられます"
-                    )
-                    .rect()
-                    .is_positive()
-            );
+            let tooltip = harness.get_by_label(reason).rect();
+            assert!(tooltip.is_positive());
+            assert!(harness.ctx.content_rect().contains_rect(tooltip));
             harness.get_by_label(label).click();
             harness.run();
         }
@@ -8301,10 +9725,12 @@ mod fixed_sort_control_tests {
     }
 
     #[test]
-    fn bookmark_sort_dropdown_shows_disabled_rating_hover_reason() {
+    fn bookmark_sort_dropdown_shows_disabled_rating_and_duration_reasons() {
         use crate::settings::{SortOrder, ToolbarSectionDisplay};
         let mut app = crate::app::setup_app_for_test();
         app.items_are_bookmark_view = true;
+        app.top_level_grid_view
+            .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Bookmarks);
         app.settings.show_toolbar_sort = true;
         app.settings.toolbar_sort_items = SortOrder::all().to_vec();
         app.settings.toolbar_sort_display = ToolbarSectionDisplay::Dropdown;
@@ -8332,17 +9758,17 @@ mod fixed_sort_control_tests {
             .expect("bookmark sort combo");
         combo.click();
         harness.run();
-        for label in ["評価↑", "評価↓"] {
+        for (label, reason) in [
+            ("評価↑", "ブックマーク一覧では評価順を使えません"),
+            ("評価↓", "ブックマーク一覧では評価順を使えません"),
+            ("長さ↑", crate::app::listing_sort::DURATION_SORT_UNSUPPORTED),
+            ("長さ↓", crate::app::listing_sort::DURATION_SORT_UNSUPPORTED),
+        ] {
             let row = harness.get_by_label(label);
             assert!(row.accesskit_node().is_disabled());
             row.hover();
             harness.run();
-            assert!(
-                harness
-                    .get_by_label("ブックマーク一覧では評価順を使えません")
-                    .rect()
-                    .is_positive()
-            );
+            assert!(harness.get_by_label(reason).rect().is_positive());
         }
     }
 
@@ -8401,16 +9827,122 @@ mod fixed_sort_control_tests {
 impl App {
     // ── メニューバー ─────────────────────────────────────────────────
 
+    /// Manual selection remains available when a details header owns only the
+    /// final projection. Its handler owns refreshing; callers must not reload.
+    fn draw_folder_manual_sort_entries(&mut self, ui: &mut egui::Ui) {
+        let disabled_reason = self
+            .listing_sort_capabilities()
+            .manual_order_disabled_reason;
+        let response = ui.add_enabled(
+            disabled_reason.is_none(),
+            egui::Button::selectable(self.folder_manual_order_applied(), "手動順 (このフォルダ)"),
+        );
+        let response = if let Some(reason) = disabled_reason {
+            response.hover_tip_disabled(reason)
+        } else {
+            response.on_hover_text("このフォルダで記録した並び順を使います")
+        };
+        if response.clicked() {
+            self.select_folder_sort(crate::app::FolderSortChoice::Manual);
+            ui.close();
+        }
+        let response = ui.add_enabled(
+            self.folder_order_reset_available(),
+            egui::Button::new("手動順をリセット…"),
+        );
+        if response.clicked() {
+            self.request_folder_order_reset_confirmation();
+            ui.close();
+        }
+    }
+
+    fn sort_order_control_label(
+        &self,
+        order: crate::settings::SortOrder,
+        selected: bool,
+    ) -> String {
+        let label = order.short_label();
+        if let Some(metric) = order.lazy_metric().filter(|_| selected) {
+            if let Some(progress) = self.lazy_metric_loading_text(metric) {
+                return format!("{label} {progress}");
+            }
+        }
+        label.to_string()
+    }
+
+    fn sort_order_tooltip(&self, order: crate::settings::SortOrder, selected: bool) -> String {
+        let description = order.description();
+        if let Some(metric) = order.lazy_metric().filter(|_| selected) {
+            if let Some(progress) = self.lazy_metric_loading_text(metric) {
+                return format!("{description}\n{progress}");
+            }
+        }
+        description.to_string()
+    }
+
+    /// Use the same unfinished-metric predicate as the sort progress text.
+    fn sort_loading_control_label(&self) -> Option<&'static str> {
+        let selected = self
+            .effective_listing_sort_order(self.settings.sort_order)
+            .lazy_metric()?;
+        self.lazy_metric_loading_text(selected)?;
+        let requirements = self.listing_meta_requirements();
+        let resume = matches!(self.details_image_dims_state, LazyColumnState::Cancelled);
+        Some(
+            match (requirements.duration, requirements.page_count, resume) {
+                (true, true, false) => "読み込みを停止",
+                (true, true, true) => "読み込みを再開",
+                (true, false, false) => "長さの読み込みを停止",
+                (true, false, true) => "長さの読み込みを再開",
+                (false, true, false) => "ページ数の読み込みを停止",
+                (false, true, true) => "ページ数の読み込みを再開",
+                (false, false, _) => unreachable!("selected metric has unfinished progress"),
+            },
+        )
+    }
+
+    /// Shared by popup rows and toolbar buttons. The container closes its own
+    /// popup on a click; a toolbar has no closable parent.
+    fn draw_sort_loading_control(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(label) = self.sort_loading_control_label() else {
+            return false;
+        };
+        ui.separator();
+        if !ui.button(label).clicked() {
+            return false;
+        }
+        if matches!(self.details_image_dims_state, LazyColumnState::Cancelled) {
+            self.resume_details_meta_loading();
+        } else {
+            self.cancel_details_meta_loading();
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
+    fn apply_sort_control_change(&mut self) {
+        self.apply_sort_change_reload();
+    }
+
     fn reload_from_sort_control(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         SORT_CONTROL_TEST_RELOADS.with(|count| count.set(count.get() + 1));
-        self.reload_top_level_grid(ctx);
+        if self.settings.sort_order.lazy_metric().is_some()
+            && self.listing_sort_capabilities().lazy_metric_allowed
+        {
+            self.apply_sort_change_reload();
+        } else {
+            self.reload_top_level_grid(ctx);
+        }
     }
 
     /// メニューバーを描画し、ナビゲーション先とソート変更の有無を返す。
-    pub(crate) fn render_menubar(&mut self, root_ui: &mut egui::Ui) -> (Option<PathBuf>, bool) {
+    pub(crate) fn render_menubar(
+        &mut self,
+        root_ui: &mut egui::Ui,
+    ) -> (Option<LocationJumpTarget>, bool) {
         let ctx = &root_ui.ctx().clone();
-        let mut fav_nav: Option<PathBuf> = None;
+        let mut fav_nav: Option<LocationJumpTarget> = None;
         let mut smart_folder_open: Option<uuid::Uuid> = None;
         let mut settings_changed = false;
         let mut sort_changed = false;
@@ -8517,6 +10049,9 @@ impl App {
         let collection_reorder_menu_label = self
             .keymap
             .menu_command_label(MenuCommandId::CollectionsReorderCurrent);
+        let collection_remove_missing_menu_label = self
+            .keymap
+            .menu_command_label(MenuCommandId::CollectionsRemoveMissingCurrent);
         let collection_manage_menu_label = self
             .keymap
             .menu_command_label(MenuCommandId::CollectionsManage);
@@ -8777,7 +10312,7 @@ impl App {
                                     let favorites = self.settings.favorites.clone();
                                     for fav in &favorites {
                                         if ui.button(&fav.name).clicked() {
-                                            fav_nav = Some(fav.path.clone());
+                                            fav_nav = Some(LocationJumpTarget::Physical(fav.path.clone()));
                                             ui.close();
                                         }
                                     }
@@ -8885,7 +10420,7 @@ impl App {
                                 }
                                 ui.separator();
                                 let has_selection = self.grid_item_input_allowed()
-                                    && (self.selected.is_some() || !self.checked.is_empty());
+                                    && self.grid_book_add_has_selection();
                                 for &command in books_menu_commands {
                                     match command {
                                         MenuCommandId::BooksAddSelectionToActiveBook => {
@@ -8912,7 +10447,12 @@ impl App {
                                         }
                                         MenuCommandId::BooksOpenRoot => {
                                             if ui.button(&book_open_root_menu_label).clicked() {
-                                                self.open_books_root();
+                                                if self.global_search.active || self.favsearch.active || self.tag_view.active {
+                                                    fav_nav = Some(LocationJumpTarget::BooksRoot);
+                                                } else {
+                                                    // Preserve the released Plain menu timing.
+                                                    self.open_books_root();
+                                                }
                                                 ui.close();
                                             }
                                         }
@@ -9110,7 +10650,7 @@ impl App {
                                                     ui.menu_button("通常ソート", |ui| {
                                                         for &sort in crate::settings::SortOrder::all() {
                                                             let checked = current.is_some_and(|d| d.mode == crate::collection_store::CollectionOrderMode::Standard && d.standard_sort == sort);
-                                                            let disabled_reason = sort_order_disabled_reason(sort, true, false);
+                                                            let disabled_reason = self.collection_sort_capabilities().disabled_reason(sort);
                                                             let resp = ui.add_enabled(
                                                                 disabled_reason.is_none(),
                                                                 egui::Button::new(format!("{}{}", if checked { "✓ " } else { "  " }, sort.label())),
@@ -9168,6 +10708,23 @@ impl App {
                                                 ui.close();
                                             }
                                         }
+                                        MenuCommandId::CollectionsRemoveMissingCurrent => {
+                                            let availability = self.collection_grid_missing_removal();
+                                            let label = match availability.count() {
+                                                Some(count) => format!("{collection_remove_missing_menu_label} ({count}件)"),
+                                                None => collection_remove_missing_menu_label.clone(),
+                                            };
+                                            let response = ui.add_enabled(
+                                                availability.disabled_reason().is_none(),
+                                                egui::Button::new(label),
+                                            ).on_disabled_hover_text(availability.disabled_reason().unwrap_or_default());
+                                            if response.clicked() {
+                                                if let crate::app::collection_grid::CollectionMissingRemovalAvailability::Ready { target, entries } = availability {
+                                                    self.request_collection_grid_missing_remove(target, entries);
+                                                }
+                                                ui.close();
+                                            }
+                                        }
                                         MenuCommandId::CollectionsManage => {
                                             ui.separator();
                                             if ui.button(&collection_manage_menu_label).clicked() {
@@ -9198,23 +10755,35 @@ impl App {
                         }
                         TopMenuId::Tools => {
                             let response = ui.menu_button(TopMenuId::Tools.label(), |ui| {
-                                // Resolve targets only while the menu body is open, not on idle frames.
+                                let combine_reason = self.combine_tools_menu_disabled_reason();
+                                let combine_reopen_reason = self.image_combine_reopen_disabled_reason(self.selected, false);
                                 let state = crate::ui_tools_menu::ToolsMenuState {
+                                    combine_disabled_reason: combine_reason.as_deref(),
+                                    combine_reopen_disabled_reason: combine_reopen_reason.as_deref(),
                                     convert_enabled: self.grid_item_input_allowed() && convert_target_count > 0
                                         && self.archive_convert.is_none()
                                         && self.batch_convert.is_none()
                                         && self.epub_batch_convert.is_none(),
                                     caption_disabled_reason: self.caption_creation_disabled_reason(false),
                                     caption_progress_available: self.caption_job.is_some(),
+                                    transcript_disabled_reason: self.transcript_creation_disabled_reason(false),
+                                    transcript_progress_available: self.transcript_job.is_some(),
                                     video_selected: self.grid_item_input_allowed() && selected_video_path.is_some(),
                                 };
                                 crate::ui_tools_menu::draw(ui, &resolved_top_menu.commands, &self.keymap, state)
                             });
+                            if response.inner.is_none() {
+                                self.image_combine.tools_menu_owner = None;
+                            }
                             if let Some(Some(command)) = response.inner {
                                 match command {
                                     MenuCommandId::ConvertToZip => self.start_batch_convert_to_zip(),
+                                    MenuCommandId::ToolsCombineImages => self.open_image_combine_dialog(ctx),
+                                    MenuCommandId::ToolsCombineReopen => self.open_image_combine_reopen_context_dialog(ctx, self.selected, false),
                                     MenuCommandId::ToolsCreateAiCaptions => self.request_create_ai_captions(ctx, false),
                                     MenuCommandId::ToolsShowCaptionProgress => self.show_caption_progress = true,
+                                    MenuCommandId::ToolsCreateTranscripts => self.request_create_transcripts(ctx, false),
+                                    MenuCommandId::ToolsShowTranscriptProgress => self.show_transcript_progress = true,
                                     MenuCommandId::VideoRegisterUpscale => {
                                         if let Some(path) = selected_video_path.clone() {
                                             self.request_video_upscale(path);
@@ -9402,7 +10971,7 @@ impl App {
                                         }
                                     }
                                 });
-                                if let Some(reason) = sort_lock {
+                                if let Some(reason) = sort_lock.filter(|_| self.sort_loading_control_label().is_none() && self.listing_sort_capabilities().manual_order_disabled_reason.is_some()) {
                                     // 無効ウィジェットは通常の hover を sense しないため、
                                     // disabled 専用ツールチップで理由を出す。
                                     let _response = ui.add_enabled(
@@ -9417,6 +10986,9 @@ impl App {
                                     SORT_CONTROL_TEST_RESPONSES.with(|responses| responses.borrow_mut().push(("menu", _response.enabled())));
                                 } else {
                                     ui.menu_button("ソート順", |ui| {
+                                        // Keep scan controls reachable while a details header
+                                        // owns sorting, just as in the toolbar/facet popup.
+                                        ui.add_enabled_ui(sort_lock.is_none(), |ui| {
                                         if let Some(root) = root_order {
                                             if let Some(mode) =
                                                 draw_collection_order_mode_menu_entries(ui, root)
@@ -9447,10 +11019,10 @@ impl App {
                                                 self.rating_view_sort
                                                     == crate::rating_view::RatingViewSort::Normal(order)
                                             } else {
-                                                self.settings.sort_order == order
+                                                !self.folder_manual_order_applied() && self.settings.sort_order == order
                                             };
                                             let prefix = if checked { "✓ " } else { "  " };
-                                            let disabled_reason = sort_order_disabled_reason(order, root_order.is_some(), self.items_are_bookmark_view);
+                                            let disabled_reason = self.listing_sort_capabilities().disabled_reason(order);
                                             let resp = ui.add_enabled(
                                                 disabled_reason.is_none(),
                                                 egui::Button::new(format!("{prefix}{}", order.label())),
@@ -9458,9 +11030,9 @@ impl App {
                                             let resp = if let Some(reason) = disabled_reason {
                                                 resp.hover_tip_disabled(reason)
                                             } else {
-                                                resp.on_hover_text(order.description())
+                                                resp.on_hover_text(self.sort_order_tooltip(order, checked))
                                             };
-                                            match sort_control_decision(resp.clicked(), checked, order) {
+                                            match sort_control_decision(resp.clicked(), checked, order, self.folder_order.manual_active()) {
                                                 SortControlDecision::Reload => {
                                                     sort_reload_requested = true;
                                                     ui.close();
@@ -9478,8 +11050,7 @@ impl App {
                                                         crate::rating_view::RatingViewSort::Normal(order),
                                                     );
                                                 } else {
-                                                    self.settings.sort_order = order;
-                                                    sort_changed = true;
+                                                    sort_changed |= self.select_folder_sort(crate::app::FolderSortChoice::Standard(order));
                                                 }
                                                 ui.close();
                                                 }
@@ -9518,6 +11089,12 @@ impl App {
                                                     ui.close();
                                                 }
                                             }
+                                        }
+                                        });
+                                        ui.separator();
+                                        self.draw_folder_manual_sort_entries(ui);
+                                        if self.draw_sort_loading_control(ui) {
+                                            ui.close();
                                         }
                                     });
                                 }
@@ -9679,6 +11256,10 @@ impl App {
                                                 ui.close();
                                             }
                                         }
+                                        MenuCommandId::HelpAskAi => {
+                                            let label = self.keymap.menu_command_label(MenuCommandId::HelpAskAi);
+                                            ui.menu_button(label, |ui| self.draw_ask_ai_menu(ui));
+                                        }
                                         MenuCommandId::HelpOpenLogs => {
                                             ui.separator();
                                             if ui.button(&help_open_logs_menu_label).clicked() {
@@ -9785,7 +11366,7 @@ impl App {
         if sort_changed {
             self.settings.save();
             // ネスト ZIP は階層維持で再ソート、Ctrl+G は検索結果再ソート、通常は再ロード。
-            self.apply_sort_change_reload();
+            self.apply_sort_control_change();
         }
         if sort_reload_requested {
             self.reload_from_sort_control(ctx);
@@ -9859,7 +11440,7 @@ impl App {
         if let Some(first) = entries.first() {
             selected_keys.insert(book_reorder_entry_key(first));
         }
-        self.book_reorder = Some(crate::app::BookReorderState {
+        self.book_reorder = Some(Box::new(crate::app::BookReorderState {
             folder,
             entries,
             selected: Some(0),
@@ -9879,7 +11460,7 @@ impl App {
             thumb_tile_px: BOOK_REORDER_DEFAULT_TILE_PX,
             transfer_target_book: String::new(),
             error: None,
-        });
+        }));
         self.book_shelf.snapshot = None;
         self.request_book_list_refresh();
     }
@@ -9969,11 +11550,7 @@ impl App {
             self.request_book_list_refresh();
         }
         if let Some(path) = actions.open {
-            if crate::folder_tree::path_eq(&path, &self.book_root_path()) {
-                self.open_books_root();
-            } else {
-                self.load_folder(path);
-            }
+            self.open_book_manager_target(path);
         }
         if let Some(name) = actions.active {
             self.select_book_append_target(name);
@@ -10266,7 +11843,7 @@ impl App {
                     crate::ui_helpers::set_accessibility_label(&combo.response, "移動先の本");
                     if egui::ComboBox::is_open(ctx, combo.response.id) {
                         transfer_combo_open = true;
-                        consume_wheel_input(ctx);
+                        consume_popup_wheel_input(ctx);
                     }
                     ui.label("へ");
                     let target_valid = target_rows
@@ -10374,9 +11951,31 @@ impl App {
                         );
                     }
                 }
-                let pointer_released = ui.input(|i| i.pointer.any_released());
-                let pointer_pos =
-                    ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+                let (terminal, pointer_pos) = ui.input(|input| {
+                    let terminal = input.pointer.button_releases().next();
+                    let pos = input
+                        .pointer
+                        .hover_pos()
+                        .or_else(|| input.pointer.interact_pos());
+                    (terminal, pos)
+                });
+                // Freeze the operation that ended before row Responses can
+                // start a different drag or replace the selected group.
+                let ending_drag = terminal.and_then(|(button, pos)| {
+                    state.dragging.take().map(|source| {
+                        (
+                            source,
+                            state.selected_keys.clone(),
+                            (button == egui::PointerButton::Primary)
+                                .then_some(pos)
+                                .flatten(),
+                        )
+                    })
+                });
+                if terminal.is_some() {
+                    state.drag_auto_scroll_enabled = false;
+                    state.drag_insert_index = None;
+                }
                 let mut move_request: Option<(usize, usize)> = None;
                 state.drag_insert_index = None;
                 ui.allocate_ui_with_layout(
@@ -10412,7 +12011,15 @@ impl App {
                                                         egui::Sense::hover(),
                                                     );
                                                     if !busy
-                                                        && let Some(src) = state.dragging
+                                                        && let Some((source, _, Some(pos))) =
+                                                            ending_drag.as_ref()
+                                                        && rect.contains(*pos)
+                                                    {
+                                                        move_request =
+                                                            Some((*source, state.entries.len()));
+                                                    }
+                                                    if !busy
+                                                        && state.dragging.is_some()
                                                         && pointer_pos
                                                             .is_some_and(|pos| rect.contains(pos))
                                                     {
@@ -10435,20 +12042,41 @@ impl App {
                                                             out.cursor_icon =
                                                                 egui::CursorIcon::Text;
                                                         });
-                                                        if pointer_released {
-                                                            move_request =
-                                                                Some((src, insert_index));
-                                                        }
                                                     }
                                                     continue;
                                                 };
-                                                let (rect, response) = ui.allocate_exact_size(
+                                                let key = book_reorder_entry_key(entry);
+                                                let (rect, _) = ui.allocate_exact_size(
                                                     tile,
+                                                    egui::Sense::hover(),
+                                                );
+                                                // A pending press follows its page when an older
+                                                // drag changes the order before the next pass.
+                                                let response = ui.interact(
+                                                    rect,
+                                                    ui.make_persistent_id((
+                                                        "book_reorder_entry",
+                                                        &key,
+                                                    )),
                                                     egui::Sense::click_and_drag(),
                                                 );
-                                                let key = crate::search_index_db::normalize_path(
-                                                    &entry.path,
-                                                );
+                                                #[cfg(test)]
+                                                ui.ctx().data_mut(|data| {
+                                                    data.insert_temp(
+                                                        egui::Id::unique((
+                                                            "book_reorder_test_rect",
+                                                            i,
+                                                        )),
+                                                        rect,
+                                                    );
+                                                    data.insert_temp(
+                                                        egui::Id::unique((
+                                                            "book_reorder_test_response_id",
+                                                            i,
+                                                        )),
+                                                        response.id,
+                                                    );
+                                                });
                                                 let selected = state.selected_keys.contains(&key);
                                                 let dragging = state.dragging.is_some() && selected;
                                                 let fill = if dragging {
@@ -10586,7 +12214,7 @@ impl App {
                                                     state.drag_insert_index = Some(i);
                                                 }
                                                 if !busy
-                                                    && let Some(src) = state.dragging
+                                                    && state.dragging.is_some()
                                                     && let Some((insert_index, indicator_x)) =
                                                         book_reorder_drop_target_for_pos(
                                                             rect,
@@ -10606,9 +12234,21 @@ impl App {
                                                     ui.output_mut(|out| {
                                                         out.cursor_icon = egui::CursorIcon::Text;
                                                     });
-                                                    if pointer_released {
-                                                        move_request = Some((src, insert_index));
-                                                    }
+                                                }
+                                                if !busy
+                                                    && let Some((source, _, Some(pos))) =
+                                                        ending_drag.as_ref()
+                                                    && let Some((insert_index, _)) =
+                                                        book_reorder_drop_target_for_pos(
+                                                            rect,
+                                                            i,
+                                                            state.entries.len(),
+                                                            cols,
+                                                            gap,
+                                                            Some(*pos),
+                                                        )
+                                                {
+                                                    move_request = Some((*source, insert_index));
                                                 }
                                             }
                                             ui.end_row();
@@ -10618,7 +12258,6 @@ impl App {
                         );
                         state.scroll_offset_y = scroll_output.state.clamped_offset().y;
                         if !busy
-                            && !pointer_released
                             && state.dragging.is_some()
                             && state.drag_auto_scroll_enabled
                             && let Some(pos) = pointer_pos
@@ -10639,23 +12278,18 @@ impl App {
                         }
                     },
                 );
-                if let Some((src, insert_index)) = move_request {
+                if let Some((src, insert_index)) = move_request
+                    && let Some((_, keys, _)) = ending_drag.as_ref()
+                {
                     let len = state.entries.len();
                     if src < len {
-                        if book_reorder_group_move_changes_order(state, insert_index)
+                        if book_reorder_keys_move_changes_order(state, keys, insert_index)
                             && self.admit_book_append_followup_mutation()
-                            && move_selected_book_reorder_group(state, insert_index)
+                            && move_book_reorder_group(state, keys, insert_index)
                         {
                             state.dirty = true;
                         }
                     }
-                    state.dragging = None;
-                    state.drag_auto_scroll_enabled = false;
-                    state.drag_insert_index = None;
-                } else if pointer_released {
-                    state.dragging = None;
-                    state.drag_auto_scroll_enabled = false;
-                    state.drag_insert_index = None;
                 }
             });
         self.book_reorder = Some(reorder_state);
@@ -10958,11 +12592,25 @@ impl App {
             });
     }
 
-    /// Keep the source grid visible while a location is prepared offscreen.
-    fn render_location_navigation_wait_overlay(&self, ctx: &egui::Context) {
-        if !self.location_navigation_pending() {
+    /// Keep the source grid visible while a location or its new order is prepared offscreen.
+    fn render_location_navigation_wait_overlay(
+        &self,
+        ctx: &egui::Context,
+        now: std::time::Instant,
+    ) {
+        let location_pending = self.location_navigation_pending();
+        if !location_pending && !self.view_order_refresh_scan_pending() {
             return;
         }
+        if let Some(delay) = self.direct_navigation_wait_overlay_delay_at(now) {
+            ctx.request_repaint_after(delay);
+            return;
+        }
+        let message = if location_pending {
+            "移動先を読み込み中…"
+        } else {
+            "並べ替え中…"
+        };
         egui::Area::new(egui::Id::unique("location_navigation_wait_overlay"))
             .order(egui::Order::Foreground)
             .interactable(false)
@@ -10973,10 +12621,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(
-                                egui::RichText::new("移動先を読み込み中…")
-                                    .color(PROGRESS_LABEL_COLOR),
-                            );
+                            ui.label(egui::RichText::new(message).color(PROGRESS_LABEL_COLOR));
                         });
                     });
             });
@@ -11026,6 +12671,7 @@ impl App {
         // 比率は詳細一覧モードでは無意味なので隠す (従来どおり)。
         let show_aspect = self.settings.show_toolbar_aspect && !details_mode;
         let show_sort = self.settings.show_toolbar_sort;
+        let show_drives = self.settings.show_toolbar_drives;
         let show_favs = self.settings.show_toolbar_favorites;
         let show_smart_folders = smart_folder_toolbar_visible(
             self.settings.show_toolbar_smart_folders,
@@ -11065,8 +12711,8 @@ impl App {
             .map(|snapshot| snapshot.rows.clone());
         let toolbar_pinned_books = self.settings.pinned_books.clone();
         let toolbar_smart_folder_definitions = self.settings.smart_folders.clone();
-        let has_book_add_target = self.selected.is_some() || !self.checked.is_empty();
-        let has_rating_selection = has_book_add_target;
+        let has_book_add_target = self.grid_book_add_has_selection();
+        let has_rating_selection = self.selected.is_some() || !self.checked.is_empty();
         let toolbar_section_order =
             crate::settings::ToolbarSectionId::render_order(&self.settings.toolbar_section_order)
                 .into_iter()
@@ -11081,6 +12727,7 @@ impl App {
                         TS::Aspect => show_aspect,
                         TS::Sort => show_sort,
                         TS::Rating => show_rating,
+                        TS::Drives => show_drives,
                         TS::Favorites => show_favs,
                         TS::SmartFolders => show_smart_folders,
                         TS::Tags => show_tags,
@@ -11093,8 +12740,6 @@ impl App {
                     }
                 })
                 .collect::<Vec<_>>();
-        // 前フレームのツールバー content rect (空き領域 右クリック用背景 interact の矩形)。
-        let toolbar_bg_rect = self.toolbar_content_rect;
         // ドラッグ並べ替えの許可状態 (既定 OFF)。OFF のときはカーソルも変えない。
         let drag_enabled = self.settings.toolbar_section_drag_enabled;
         let any_toolbar_section = show_folder_tree_button
@@ -11104,6 +12749,7 @@ impl App {
             || show_cols
             || show_aspect
             || show_sort
+            || show_drives
             || show_favs
             || show_smart_folders
             || show_rating
@@ -11119,6 +12765,9 @@ impl App {
 
         let mut pinned_actions = Vec::new();
         let mut toolbar_fav_nav: Option<PathBuf> = None;
+        let toolbar_drive_keys = self.toolbar_drive_keys();
+        let current_toolbar_drive_key = self.current_toolbar_drive_key();
+        let mut toolbar_drive_action = None;
         let mut toolbar_address_nav = None;
         let mut toolbar_smart_folder_open: Option<uuid::Uuid> = None;
         let mut toolbar_sort_changed = false;
@@ -11161,10 +12810,10 @@ impl App {
             //     呼出時点の値で計算されるため反映されず、Yu Gothic の galley が
             //     interact_size.y を超えると widget が膨らむ → ガタつき (Codex 助言)
             //
-            // 正しい配置: `ui.scope` で spacing を上書き → その内側で `horizontal_wrapped`
+            // 正しい配置: `ui.scope_builder` で spacing を上書き → その内側で `horizontal_wrapped`
             // を呼ぶ。scope はスタイル変更を toolbar 外に漏らさない安全策。
             // 共通のツールバー専用スタイル適用 helper。
-            // 外側の `ui.scope` だけでなく、各 ComboBox の `show_ui` closure 冒頭でも
+            // 外側の `ui.scope_builder` だけでなく、各 ComboBox の `show_ui` closure 冒頭でも
             // 呼ぶ必要がある。理由: egui の ComboBox popup は親 ui の TextStyle を
             // 継承せず別の context で描画されるため、popup 内の項目だけ通常 Yu Gothic
             // (= 上寄り) で描画されてしまう (Codex P3 2026-05)。
@@ -11173,27 +12822,12 @@ impl App {
             const TOOLBAR_ASPECT_COMBO_HEIGHT: f32 = 280.0;
             const TOOLBAR_SUBFOLDER_COMBO_HEIGHT: f32 = 240.0;
 
-            // 空き領域 右クリック用の背景 interact。セクション (= ui.scope の中身) より
-            // **前** に登録することで z-order が背面になり、ボタンの直接クリックは奪わず、
-            // 何も無い余白の右クリックだけ背景が拾う (egui hit_test の仕様、kittest で検証済)。
-            // 矩形は前フレームの content rect を使う (今フレームの高さは描画後でないと
-            // 分からないため)。初回 (None) は背景メニュー無効。
-            //
-            // ⚠ 高さは「ツールバー先頭 1 行ぶん」に丸める (Codex P2)。前フレームが複数行で
-            // 今フレームが 1 行に縮んだ場合、前フレームの背の高い rect をそのまま使うと、
-            // 下のアドレスバー / グリッドの空き部分まで背景 interact が伸び、そこの右クリックを
-            // 誤って奪うことがある。先頭行の高さに収めれば必ず現ツールバー内に収まり、
-            // 先頭行の末尾余白 (最も普通の空き領域) は拾える。複数行時の 2 行目以降の余白は
-            // 「設定→ツールバー」メニューで代替できる。
-            let bg_resp = toolbar_bg_rect.map(|r| {
-                let row_h = (ui.spacing().interact_size.y + 6.0).min(r.height());
-                let capped =
-                    egui::Rect::from_min_size(r.min, egui::vec2(r.width(), row_h.max(1.0)));
-                ui.interact(capped, ui.scope_id().with("toolbar_bg_menu"), egui::Sense::click())
-            });
-
+            // 背景 Ui を子より先に登録し、空白だけでメニューを開く。
+            // 終了時に当 pass の矩形へ更新するので、古い矩形の再登録も 1 行への制限も不要。
             let folder_style = ui.style().clone();
-            let scope_resp = ui.scope(|ui| {
+            let scope_resp = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::CLICK), |ui| {
+                // 部品の右に残る空白も背景に含める。
+                ui.set_min_width(ui.available_width());
                 // ツールバー本体に toolbar スタイルを適用 (Yu Gothic の glyph 上寄り問題を
                 // FontTweak.y_offset で補正)。詳細: src/ui_fonts.rs の TOOLBAR_TEXT_FAMILY_NAME。
                 apply_toolbar_style(ui);
@@ -11271,6 +12905,7 @@ impl App {
                         TS::Aspect => show_aspect,
                         TS::Sort => show_sort,
                         TS::Rating => show_rating,
+                        TS::Drives => show_drives,
                         TS::Favorites => show_favs,
                         TS::SmartFolders => show_smart_folders,
                         TS::Tags => show_tags,
@@ -11673,6 +13308,14 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                         &mut current_section_anchors,
                         &last_section_anchors,
                     );
+                    if grid_edge_button_placement(
+                        &self.settings,
+                        self.items.is_empty(),
+                        self.items_are_drive_list,
+                    ) == GridEdgeButtonPlacement::ToolbarSort
+                    {
+                        self.draw_grid_edge_buttons(ui);
+                    }
                     match self.settings.toolbar_sort_display {
                         crate::settings::ToolbarSectionDisplay::Buttons
                         | crate::settings::ToolbarSectionDisplay::Collapsible
@@ -11723,12 +13366,12 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                     self.rating_view_sort
                                         == crate::rating_view::RatingViewSort::Normal(order)
                                 } else {
-                                    self.settings.sort_order == order
+                                    !self.folder_manual_order_applied() && self.settings.sort_order == order
                                 };
-                                let disabled_reason = sort_order_disabled_reason(order, root_order.is_some(), self.items_are_bookmark_view);
+                                let disabled_reason = self.listing_sort_capabilities().disabled_reason(order);
                                 let resp = ui.add_enabled(
                                     !sort_disabled && disabled_reason.is_none(),
-                                    egui::Button::selectable(selected, order.short_label()),
+                                    egui::Button::selectable(selected, self.sort_order_control_label(order, selected)),
                                 );
                                 // 固定中はボタンが無効なので、通常 hover ではなく disabled
                                 // 専用ツールチップで固定理由を出す。
@@ -11736,9 +13379,9 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                     Some(reason) => resp.hover_tip_disabled(reason.tooltip()),
                                     None if disabled_reason.is_some() =>
                                         resp.hover_tip_disabled(disabled_reason.unwrap()),
-                                    None => resp.on_hover_text(order.description()),
+                                    None => resp.on_hover_text(self.sort_order_tooltip(order, selected)),
                                 };
-                                match sort_control_decision(resp.clicked(), selected, order) {
+                                match sort_control_decision(resp.clicked(), selected, order, self.folder_order.manual_active()) {
                                     SortControlDecision::Reload => toolbar_sort_reload_requested = true,
                                     SortControlDecision::Change => {
                                     if let Some(root) = root_order {
@@ -11759,9 +13402,10 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                             crate::rating_view::RatingViewSort::Normal(order),
                                         );
                                     } else {
-                                        self.settings.sort_order = order;
-                                        self.settings.save();
-                                        toolbar_sort_changed = true;
+                                        if self.select_folder_sort(crate::app::FolderSortChoice::Standard(order)) {
+                                            self.settings.save();
+                                            toolbar_sort_changed = true;
+                                        }
                                     }
                                     }
                                     SortControlDecision::None => {}
@@ -11798,6 +13442,7 @@ egui::ComboBox::from_id_salt("toolbar_aspect_combo")
                                     }
                                 }
                             }
+                            self.draw_sort_loading_control(ui);
                         }
                         crate::settings::ToolbarSectionDisplay::Dropdown => {
                             let (changed, reload, open) = self.draw_grid_sort_dropdown(ui, "toolbar_sort_combo");
@@ -11956,6 +13601,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         self.toggle_snapshot(label);
                     }
 
+                }
+                TS::Drives => {
+                    let lead = toolbar_label(ui, "ドライブ:", 60.0, drag_enabled).hover_tip(lead_hint);
+                    self.finish_toolbar_section_lead(
+                        ui,
+                        lead,
+                        TS::Drives,
+                        &mut current_section_anchors,
+                        &last_section_anchors,
+                    );
+                    if toolbar_drive_keys.is_empty() {
+                        ui.label(egui::RichText::new("(未登録)").weak());
+                    }
+                    for drive_key in &toolbar_drive_keys {
+                        let selected = current_toolbar_drive_key.as_ref() == Some(drive_key);
+                        let tooltip = self.toolbar_drive_tooltip(drive_key);
+                        let (response, action) = draw_toolbar_drive_button(ui, drive_key, selected, &tooltip);
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(("toolbar_drive_test_rect", drive_key)), response.rect));
+                        #[cfg(not(test))]
+                        let _ = response;
+                        if let Some(action) = action {
+                            toolbar_drive_action = Some((drive_key.clone(), action));
+                        }
+                    }
                 }
                 TS::Favorites => {
                     let lead = toolbar_label(ui, "お気に入り:", 76.0, drag_enabled).hover_tip(lead_hint);
@@ -12286,15 +13956,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
                 });
             });
-            // 次フレームの背景 interact 用に content rect を記録する。
+            // テスト等から参照する、今 pass のツールバー本体の矩形。
             self.toolbar_content_rect = Some(scope_resp.response.rect);
-            // 空き領域 右クリック → セクション表示 ON/OFF メニュー。「既定に戻す」は影響が
-            // 大きく取り消せないので、ここ (右クリック) には出さない (show_reset=false)。
-            if let Some(bg) = bg_resp {
-                show_sticky_context_menu(&bg, |ui| {
-                    self.draw_toolbar_visibility_menu(ui, false, true);
-                });
-            }
+            // 全行の空白でセクション表示メニューを開く。「既定に戻す」は出さない。
+            show_sticky_context_menu(&scope_resp.response, |ui| {
+                self.draw_toolbar_visibility_menu(ui, false, true);
+            });
             if toolbar_section_order.last() != Some(&crate::settings::ToolbarSectionId::Folder) {
                 ui.add_space(2.0);
             }
@@ -12305,7 +13972,27 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         self.handle_pinned_search_actions(ctx, pinned_actions);
 
         if toolbar_combo_popup_open {
-            consume_wheel_input(ctx);
+            consume_popup_wheel_input(ctx);
+        }
+
+        if let Some((drive_key, action)) = toolbar_drive_action {
+            let letter = drive_key
+                .chars()
+                .next()
+                .expect("validated toolbar drive key");
+            let navigation = match action {
+                ToolbarDriveAction::LastLocation => {
+                    self.apply_switch_drive_letter(ctx, letter, "toolbar")
+                }
+                ToolbarDriveAction::Root => self.apply_ring_drive_letter(ctx, letter, "toolbar"),
+                ToolbarDriveAction::Remove => {
+                    self.remove_toolbar_drive(&drive_key);
+                    None
+                }
+            };
+            if let Some(navigation) = navigation {
+                toolbar_address_nav = Some(navigation);
+            }
         }
 
         if let Some(name) = toolbar_book_target_name {
@@ -12332,7 +14019,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // ネスト ZIP は階層維持で再ソート、Ctrl+G は検索結果再ソート (§4.3.3。実フォルダを
         // 再ロードすると Ctrl+G ビューから抜けるため)、通常フォルダは再ロード。
         if toolbar_sort_changed {
-            self.apply_sort_change_reload();
+            self.apply_sort_control_change();
         }
         if toolbar_sort_reload_requested {
             self.reload_from_sort_control(ctx);
@@ -12476,8 +14163,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         changed |= ui
             .checkbox(&mut s.show_facet_sort, "ソート (絞り込みバー右側)")
             .changed();
+        changed |= grid_edge_buttons_visibility_checkbox(ui, &mut s.show_grid_edge_buttons);
         changed |= ui
             .checkbox(&mut s.show_toolbar_rating, "レーティング (★)")
+            .changed();
+        changed |= ui
+            .checkbox(&mut s.show_toolbar_drives, "ドライブ")
             .changed();
         changed |= ui
             .checkbox(&mut s.show_toolbar_favorites, "お気に入り")
@@ -12606,7 +14297,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         s.show_toolbar_aspect = true;
         s.show_toolbar_sort = defaults.show_toolbar_sort;
         s.show_facet_sort = defaults.show_facet_sort;
+        s.show_grid_edge_buttons = defaults.show_grid_edge_buttons;
         s.show_toolbar_rating = true;
+        s.show_toolbar_drives = defaults.show_toolbar_drives;
         s.show_toolbar_favorites = true;
         s.show_toolbar_smart_folders = true;
         s.show_toolbar_tags = true;
@@ -12701,6 +14394,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             TS::FolderTree
                 | TS::EffeTune
                 | TS::Rating
+                | TS::Drives
                 | TS::SearchContainer
                 | TS::SearchLocal
                 | TS::SearchMetadata
@@ -12711,6 +14405,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             TS::FolderTree
             | TS::EffeTune
             | TS::Rating
+            | TS::Drives
             | TS::Folder
             | TS::SearchContainer
             | TS::SearchLocal
@@ -12805,6 +14500,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 });
             }
             TS::Sort => {
+                changed |= grid_edge_buttons_visibility_checkbox(
+                    ui,
+                    &mut self.settings.show_grid_edge_buttons,
+                );
+                if grid_edge_button_placement(
+                    &self.settings,
+                    self.items.is_empty(),
+                    self.items_are_drive_list,
+                ) == GridEdgeButtonPlacement::FacetSort
+                {
+                    ui.weak("いまは絞り込みバーのソートの隣に表示しています");
+                }
+                ui.separator();
                 display_radio(
                     ui,
                     &mut self.settings.toolbar_sort_display,
@@ -12946,19 +14654,20 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
     /// フォルダバー (アドレス行) の設定メニュー (v2.0.0 Phase 3, 実機フィードバック 2026-06-20)。
     /// アドレスバー左端の「フォルダ:」ラベル右クリック、および「設定」メニュー → ツールバー →
     /// フォルダバーの設定 から開く。入力欄と付属操作を一体で並べ替える。
-    /// Place menu entry for the clipboard capture folder. Returns true when clicked
+    /// Main-only capture folder row. Returns true when clicked
     /// (the caller closes the menu).
-    fn draw_clipboard_capture_location_button(
+    fn draw_capture_location_button(
         &mut self,
         ui: &mut egui::Ui,
+        label: &str,
         destination: std::path::PathBuf,
     ) -> bool {
         let clicked = ui
-            .button("クリップボード取り込み")
+            .button(label)
             .hover_tip(destination.to_string_lossy().to_string())
             .clicked();
         if clicked {
-            self.start_folder_pane_open(destination);
+            self.start_capture_destination_open(destination);
         }
         clicked
     }
@@ -12995,7 +14704,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             );
         });
         let _ = output;
-        consume_wheel_input(ui.ctx());
+        consume_popup_wheel_input(ui.ctx());
     }
 
     fn draw_folder_bar_settings_contents(&mut self, ui: &mut egui::Ui) {
@@ -13044,7 +14753,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         changed |= ui
             .checkbox(
                 &mut self.settings.show_address_bar_history_menu,
-                "最近開いたフォルダ履歴メニュー",
+                "履歴 (入力欄の▼)",
             )
             .changed();
         changed |= ui
@@ -13229,15 +14938,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
             });
         }
-        if resp.drag_stopped_by(egui::PointerButton::Primary) {
+        if resp.drag_stopped() {
             let drag = ui
                 .ctx()
                 .data_mut(|d| d.remove_temp::<Option<ToolbarSectionDrag>>(drag_id))
                 .flatten();
-            if let Some(mut drag) = drag {
-                if let Some(pos) = ui.ctx().input(|i| i.pointer.latest_pos()) {
-                    drag.latest = pos;
-                }
+            if let Some(mut drag) = drag
+                && ui.ctx().input(|input| {
+                    matches!(
+                        input.pointer.button_releases().next(),
+                        Some((egui::PointerButton::Primary, Some(_)))
+                    )
+                })
+                && let Some(pos) = resp.drag_stopped_pos()
+            {
+                drag.latest = pos;
                 // 誤ドラッグ防止: 移動量が小さい場合は並べ替えない (= ただのクリック扱い)。
                 if drag.section == section && (drag.latest - drag.start).length() >= 6.0 {
                     let vis_idx = toolbar_drop_index(last_anchors, drag.latest);
@@ -13277,6 +14992,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     root.standard_sort.short_label().to_string()
                 }
             }
+        } else if self.folder_manual_order_applied() {
+            "手動順 (このフォルダ)".to_string()
         } else if self.items_are_bookmark_view {
             self.bookmark_view_sort.short_label().to_string()
         } else if self.items_are_tag_view {
@@ -13284,7 +15001,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         } else if self.items_are_rating_view {
             self.rating_view_sort.short_label().to_string()
         } else {
-            self.settings.sort_order.short_label().to_string()
+            self.sort_order_control_label(
+                self.effective_listing_sort_order(self.settings.sort_order),
+                true,
+            )
         }
     }
 
@@ -13299,7 +15019,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let grouping_available =
             id_salt == "facet_sort_combo" && self.items_are_subfolder_expansion_view;
         let refresh_available = id_salt == "facet_sort_combo" && self.grid_sort_refresh_available();
-        let combo_enabled = !sort_disabled || grouping_available || refresh_available;
+        let loading_control = self.sort_loading_control_label();
+        let combo_enabled = !sort_disabled
+            || grouping_available
+            || refresh_available
+            || loading_control.is_some()
+            || self
+                .listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_none();
         let root_order = self.collection_grid_root_order().and_then(Result::ok);
         let tb_sorts = self.settings.toolbar_sort_items.clone();
         let mut sort_changed = false;
@@ -13314,8 +15042,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             root_order.is_some(),
             self.items_are_rating_view,
             self.items_are_bookmark_view,
-            2 * usize::from(grouping_available) + usize::from(refresh_available),
-            usize::from(grouping_available) + usize::from(refresh_available),
+            2 * usize::from(grouping_available)
+                + usize::from(refresh_available)
+                + usize::from(loading_control.is_some())
+                + 2,
+            usize::from(grouping_available)
+                + usize::from(refresh_available)
+                + usize::from(loading_control.is_some())
+                + 1,
         );
         let current_text = self.grid_sort_dropdown_text();
         // 場所を先に取ってから無効化する。逆順だと折り返しが子 UI の
@@ -13328,7 +15062,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             sort_popup_height,
             |ui| {
                 apply_toolbar_style(ui);
-                // Only sort selection is locked. Refresh and grouping remain usable.
+                // Only standard sort selection is locked. Manual selection,
+                // refresh and grouping have their own capability checks.
                 ui.add_enabled_ui(!sort_disabled, |ui| {
                     #[cfg(all(windows, feature = "test-script"))]
                     if root_order.is_some() {
@@ -13384,16 +15119,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         } else if self.items_are_rating_view {
                             self.rating_view_sort == crate::rating_view::RatingViewSort::Normal(order)
                         } else {
-                            self.settings.sort_order == order
+                            !self.folder_manual_order_applied() && self.settings.sort_order == order
                         };
-                        let disabled_reason = sort_order_disabled_reason(
-                            order,
-                            root_order.is_some(),
-                            self.items_are_bookmark_view,
-                        );
+                        let disabled_reason = self.listing_sort_capabilities().disabled_reason(order);
                         let resp = ui.add_enabled(
                             disabled_reason.is_none(),
-                            egui::Button::selectable(selected, order.short_label()),
+                            egui::Button::selectable(selected, self.sort_order_control_label(order, selected)),
                         );
                         let resp = if let Some(reason) = disabled_reason {
                             #[cfg(all(windows, feature = "test-script"))]
@@ -13417,7 +15148,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 resp.hover_tip_disabled(reason)
                             }
                         } else {
-                            resp.on_hover_text(order.description())
+                            resp.on_hover_text(self.sort_order_tooltip(order, selected))
                         };
                         #[cfg(all(windows, feature = "test-script"))]
                         if root_order.is_some() {
@@ -13427,7 +15158,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 ui.clip_rect(),
                             );
                         }
-                        match sort_control_decision(resp.clicked(), selected, order) {
+                        match sort_control_decision(resp.clicked(), selected, order, self.folder_order.manual_active()) {
                             SortControlDecision::Reload => reload_requested = true,
                             SortControlDecision::Change => {
                                 if let Some(root) = root_order {
@@ -13448,9 +15179,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         crate::rating_view::RatingViewSort::Normal(order),
                                     );
                                 } else {
-                                    self.settings.sort_order = order;
-                                    self.settings.save();
-                                    sort_changed = true;
+                                    if self.select_folder_sort(crate::app::FolderSortChoice::Standard(order)) {
+                                        self.settings.save();
+                                        sort_changed = true;
+                                    }
                                 }
                             }
                             SortControlDecision::None => {}
@@ -13484,6 +15216,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                     }
                 });
+                ui.separator();
+                self.draw_folder_manual_sort_entries(ui);
                 if id_salt == "facet_sort_combo" {
                     if grouping_available {
                         ui.separator();
@@ -13505,6 +15239,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             reload_requested = true;
                         }
                     }
+                }
+                if self.draw_sort_loading_control(ui) {
+                    ui.close();
                 }
             },
         );
@@ -13538,19 +15275,72 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 combo.response.hover_tip_disabled(reason.tooltip());
             }
+        } else {
+            combo
+                .response
+                .hover_tip(self.sort_order_tooltip(self.settings.sort_order, true));
         }
         let popup_open = egui::ComboBox::is_open(ui.ctx(), combo_id);
         (sort_changed, reload_requested, popup_open)
+    }
+
+    fn draw_grid_edge_buttons_settings_menu(&mut self, ui: &mut egui::Ui) {
+        draw_sticky_settings_menu_header(ui, "先頭・末尾ボタン", true);
+        ui.separator();
+        if grid_edge_buttons_visibility_checkbox(ui, &mut self.settings.show_grid_edge_buttons) {
+            self.settings.save();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn draw_grid_edge_buttons(&mut self, ui: &mut egui::Ui) {
+        use crate::app::GridSelectionEdge;
+        use crate::keymap::KeyAction;
+
+        // The enclosing chrome gate holds modal input; the shared item gate
+        // holds scans/navigation. Use the same viewport focus fact as keyboard
+        // ownership so an inactive main window cannot move the background grid.
+        // Sort locks (e.g. a Details header order) do not prevent cursor moves.
+        let enabled = self.grid_item_input_allowed()
+            && !self.viewer_session_blocks_main_window()
+            && ui
+                .ctx()
+                .input(|input| input.viewport().focused.unwrap_or(true));
+        for (label, tip, action, edge) in [
+            (
+                "先頭",
+                "先頭の項目へ移動",
+                KeyAction::GridMoveFirst,
+                GridSelectionEdge::First,
+            ),
+            (
+                "末尾",
+                "末尾の項目へ移動",
+                KeyAction::GridMoveLast,
+                GridSelectionEdge::Last,
+            ),
+        ] {
+            let response = ui
+                .add_enabled(enabled, egui::Button::new(label).small())
+                .hover_tip(self.keymap.first_chord_action_label(tip, action));
+            if response.clicked() {
+                self.move_grid_selection_to_edge(ui.ctx(), edge, "grid_edge_button");
+            }
+            show_sticky_context_menu(&response, |ui| {
+                self.draw_grid_edge_buttons_settings_menu(ui);
+            });
+        }
     }
 
     pub(crate) fn render_facet_filter_bar(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
         self.facet_name_has_focus = false;
         self.color_filter.input_has_focus = false;
-        if !self.settings.show_toolbar_facet_filter {
-            return;
-        }
-        if self.items.is_empty() || self.items_are_drive_list {
+        if !facet_filter_bar_visible(
+            &self.settings,
+            self.items.is_empty(),
+            self.items_are_drive_list,
+        ) {
             return;
         }
 
@@ -13728,6 +15518,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             non_place_facet_changed |= changed;
                             facet_changed |= changed;
                         }
+                        FI::Duration => {
+                            let changed = self.draw_facet_duration_menu(ui);
+                            non_place_facet_changed |= changed;
+                            facet_changed |= changed;
+                        }
                         FI::Edit => {
                             let changed = self.draw_facet_edit_menu(ui);
                             non_place_facet_changed |= changed;
@@ -13866,8 +15661,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 if self.settings.show_facet_sort {
                     // The label and dropdown stay together; insufficient remaining width starts
                     // a new row. The slot fills that row and aligns its contents to the right.
-                    facet_sort_slot(ui, &self.grid_sort_dropdown_text(), |ui| {
-                        ui.label("ソート:");
+                    let edge_buttons = grid_edge_button_placement(
+                        &self.settings,
+                        self.items.is_empty(),
+                        self.items_are_drive_list,
+                    ) == GridEdgeButtonPlacement::FacetSort;
+                    facet_sort_slot(ui, &self.grid_sort_dropdown_text(), edge_buttons, |ui| {
+                        if edge_buttons {
+                            self.draw_grid_edge_buttons(ui);
+                        }
+                        let label = ui.add(egui::Label::new("ソート:").sense(egui::Sense::click()));
+                        show_sticky_context_menu(&label, |ui| {
+                            self.draw_grid_edge_buttons_settings_menu(ui);
+                        });
                         let (changed, reload, open) = self.draw_grid_sort_dropdown(ui, "facet_sort_combo");
                         sort_changed |= changed;
                         sort_reload_requested |= reload;
@@ -13879,10 +15685,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         });
 
         if sort_popup_open {
-            consume_wheel_input(ctx);
+            consume_popup_wheel_input(ctx);
         }
         if sort_changed {
-            self.apply_sort_change_reload();
+            self.apply_sort_control_change();
         }
         if sort_reload_requested {
             self.reload_from_sort_control(ctx);
@@ -14425,12 +16231,26 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .as_ref()
                             .is_none_or(|(key, _)| *key != query_key);
                         if cache_stale {
+                            #[cfg(test)]
+                            crate::ime_focus::typing_probe::job(
+                                "facet-tag",
+                                &self.facet_tag_search_query,
+                                crate::ime_focus::typing_probe::Outcome::Started,
+                            );
                             let summaries = self
                                 .tags_db
                                 .as_ref()
                                 .map(|db| db.find_by_prefix(&self.facet_tag_search_query, 50))
                                 .unwrap_or_default();
                             self.facet_tag_suggestion_cache = Some((query_key.clone(), summaries));
+                            #[cfg(test)]
+                            crate::ime_focus::typing_probe::job(
+                                "facet-tag",
+                                &self.facet_tag_search_query,
+                                crate::ime_focus::typing_probe::Outcome::Delivered(
+                                    self.facet_tag_suggestion_cache.as_ref().unwrap().1.len(),
+                                ),
+                            );
                         }
                         if let Some((_, summaries)) = self.facet_tag_suggestion_cache.as_ref() {
                             for summary in summaries {
@@ -14544,6 +16364,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         );
                     }
                 });
+        #[cfg(test)]
+        crate::ime_focus::typing_probe::target("facet-tag-menu", &menu_response);
         suppress_menu_button_wheel_passthrough(ui.ctx(), &menu_response);
         changed
     }
@@ -14590,15 +16412,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 Some(FacetDatePreset::CustomDays(custom_days));
                             changed = true;
                         }
-                        if ui
+                        let days_response = ui
                             .add(
                                 egui::DragValue::new(&mut custom_days)
                                     .range(1..=36_500)
                                     .suffix(" 日以内"),
                             )
-                            .labelled_by(days_label.id)
-                            .changed()
-                        {
+                            .labelled_by(days_label.id);
+                        crate::ime_focus::track_drag_value_focus(&days_response);
+                        if days_response.changed() {
                             self.active_facet_filter_mut().date_preset =
                                 Some(FacetDatePreset::CustomDays(custom_days));
                             changed = true;
@@ -14706,6 +16528,89 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                     }
                 });
+        suppress_menu_button_wheel_passthrough(ui.ctx(), &menu_response);
+        changed
+    }
+
+    fn draw_facet_duration_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let (menu_response, _) = egui::containers::menu::MenuButton::new(
+            facet_duration_menu_label(self.settings.facet_filter.duration_preset),
+        )
+        .config(sticky_facet_menu_config())
+        .ui(ui, |ui| {
+            prepare_facet_menu_popup(ui);
+            self.request_duration_facet_load();
+            if !self.duration_scan_ready() {
+                ui.ctx().request_repaint();
+                match self.details_image_dims_state {
+                    LazyColumnState::Cancelled => {
+                        ui.label("長さの読み込みを停止中");
+                        if ui.small_button("再開").clicked() {
+                            self.resume_details_meta_loading();
+                        }
+                    }
+                    LazyColumnState::Loading { .. } | LazyColumnState::Reconciling { .. } => {
+                        ui.label(
+                            self.duration_loading_text()
+                                .unwrap_or_else(|| "長さを読み込み中".to_string()),
+                        );
+                        if ui.small_button("停止").clicked() {
+                            self.cancel_details_meta_loading();
+                        }
+                    }
+                    _ => {
+                        ui.label("長さを読み込み準備中");
+                    }
+                }
+                return;
+            }
+            let current = self.settings.facet_filter.duration_preset;
+            if ui.selectable_label(current.is_none(), "すべて").clicked() {
+                self.active_facet_filter_mut().duration_preset = None;
+                changed = true;
+                ui.close();
+            }
+            ui.separator();
+            for &preset in FacetDurationPreset::all() {
+                let count = self.facet_duration_count(preset);
+                if ui
+                    .selectable_label(
+                        current == Some(preset),
+                        format!("{} ({count})", preset.label()),
+                    )
+                    .clicked()
+                {
+                    self.active_facet_filter_mut().duration_preset = Some(preset);
+                    changed = true;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let range_selected = matches!(current, Some(FacetDurationPreset::Range { .. }));
+            if ui.selectable_label(range_selected, "範囲指定").clicked() {
+                if !range_selected {
+                    self.active_facet_filter_mut().duration_preset =
+                        Some(FacetDurationPreset::Range {
+                            min: None,
+                            max: None,
+                        });
+                }
+                changed = true;
+            }
+            if let Some(FacetDurationPreset::Range { mut min, mut max }) =
+                self.settings.facet_filter.duration_preset
+            {
+                let mut range_changed =
+                    draw_facet_duration_value_row(ui, "下限", "以上", &mut min, 1);
+                range_changed |= draw_facet_duration_value_row(ui, "上限", "未満", &mut max, 10);
+                if range_changed {
+                    self.active_facet_filter_mut().duration_preset =
+                        Some(FacetDurationPreset::Range { min, max }.sanitized());
+                    changed = true;
+                }
+            }
+        });
         suppress_menu_button_wheel_passthrough(ui.ctx(), &menu_response);
         changed
     }
@@ -15076,16 +16981,17 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
     fn draw_image_color_tolerance(&mut self, ui: &mut egui::Ui) -> bool {
         let mut tolerance = self.color_filter.tolerance;
-        if ui
-            .add(
-                egui::Slider::new(
-                    &mut tolerance,
-                    crate::color_search::MIN_TOLERANCE..=crate::color_search::MAX_TOLERANCE,
-                )
-                .text("許容範囲"),
+        let response = ui.add(
+            egui::Slider::new(
+                &mut tolerance,
+                crate::color_search::MIN_TOLERANCE..=crate::color_search::MAX_TOLERANCE,
             )
-            .changed()
-        {
+            .text("許容範囲"),
+        );
+        // Slider returns its inner DragValue's id while the number has focus
+        // (also on focus transitions). Use the same owner as the RGB/HSL fields.
+        self.color_filter.input_has_focus |= response.has_focus();
+        if response.changed() {
             self.color_filter.tolerance = tolerance;
             self.activate_image_color_filter_from_ui();
             return true;
@@ -15212,6 +17118,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         if let Some(preset) = filter.size_preset {
             facet_chip(ui, format!("サイズ:{}", preset.label()));
+        }
+        if let Some(preset) = filter.duration_preset {
+            facet_chip(ui, facet_duration_chip_label(preset));
         }
         if !filter.edits.is_empty() {
             let mut values = filter
@@ -15545,7 +17454,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut open_preferences = None;
         let mut open_omitted_list = false;
         // Measure the same visible controls in the folder bar's normal style.
-        let mut widths = crate::ui_toolbar_layout::FolderBarWidth::with_input();
+        let mut widths = crate::ui_toolbar_layout::FolderBarWidth::with_history_input(
+            ui,
+            self.settings.show_address_bar_history_menu,
+        );
         widths.label(ui, "フォルダ:");
         let show_history_nav = self.settings.show_address_bar_history_nav;
         let show_quick_folders = self.settings.show_address_bar_quick_folders;
@@ -15606,7 +17518,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             (stack_available, "スタック"),
             (subfolder_expansion_available, "サブ展開"),
             (pin_button_info.is_some(), "📌"),
-            (self.settings.show_address_bar_history_menu, "履歴▼"),
             (self.settings.show_address_bar_favorite_button, "♥"),
         ] {
             if visible {
@@ -15630,7 +17541,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 right_widths.space(4.0);
             }
         }
-        let mut input_widths = crate::ui_toolbar_layout::FolderBarWidth::with_input();
+        let mut input_widths = crate::ui_toolbar_layout::FolderBarWidth::with_history_input(
+            ui,
+            self.settings.show_address_bar_history_menu,
+        );
         if let Some(suffix) = self.snapshot_path_suffix() {
             widths.label(ui, suffix.clone());
             input_widths.label(ui, suffix);
@@ -15898,7 +17812,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     | Some(AddressBarNav::CollectionSource { path: p, .. }) => {
                                         format!("親フォルダへ [BS]\n{}", p.to_string_lossy())
                                     }
-                                    Some(AddressBarNav::GridVirtual(intent)) => {
+                                    Some(AddressBarNav::GridFolder(intent))
+                                    | Some(AddressBarNav::GridVirtual(intent)) => {
                                         format!(
                                             "親フォルダへ [BS]\n{}",
                                             intent.path.to_string_lossy()
@@ -15937,7 +17852,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     Some(
                                         AddressBarNav::HistoryBack
                                         | AddressBarNav::HistoryForward
+                                        | AddressBarNav::ZipListReturn(_)
                                         | AddressBarNav::EverythingResults
+                                        | AddressBarNav::LocationJump(_)
+                                        | AddressBarNav::DriveJump(_)
+                                        | AddressBarNav::AddressInput(_)
+                                        | AddressBarNav::AddressEnterPhysical(_)
+                                        | AddressBarNav::Favorite(_)
+                                        | AddressBarNav::WorkerFavorite(_)
+                                        | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),
                                     )
                                     | None => "親フォルダへ [BS]".to_string(),
@@ -16025,7 +17948,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         ui.separator();
                     }
 
-                    let place_nav_enabled = !search_active && !snapshot_active;
+                    let place_nav_enabled = !snapshot_active;
                     let place_response = crate::ui_toolbar_layout::folder_menu_button_with_snapshot(
                         ui,
                         place_nav_enabled,
@@ -16042,10 +17965,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             let location_entries = location_entries.clone();
                             // Main-window only (not part of the shared list used by mIV Remote):
                             // shown right below 本棚フォルダ (before 整理先 and the quick locations).
-                            let mut clipboard_capture_location =
-                                crate::known_folders::main_clipboard_capture_location(
-                                    &app.settings,
-                                );
+                            let mut capture_locations = Some(crate::known_folders::main_capture_locations(
+                                &app.settings,
+                                app.browser_integration.default_output(),
+                            ));
                             for entry in location_entries {
                                 if matches!(
                                     entry,
@@ -16053,21 +17976,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | crate::known_folders::LocationMenuEntry::Separator
                                         | crate::known_folders::LocationMenuEntry::QuickLocation(_)
                                         | crate::known_folders::LocationMenuEntry::DriveRoot(_)
-                                ) && let Some(destination) = clipboard_capture_location.take()
-                                    && app.draw_clipboard_capture_location_button(ui, destination)
-                                {
-                                    ui.close();
+                                ) && let Some(locations) = capture_locations.take() {
+                                    for location in locations {
+                                        if app.draw_capture_location_button(ui, location.label, location.path) { ui.close(); }
+                                    }
                                 }
                                 match entry {
                                     crate::known_folders::LocationMenuEntry::DriveList => {
                                         if ui.button("ドライブ一覧").clicked() {
-                                            result = Some(AddressBarNav::DriveList(None));
+                                            result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::DriveList, "place_menu");
                                             ui.close();
                                         }
                                     }
                                     crate::known_folders::LocationMenuEntry::ReadingHistory => {
                                         if ui.button("閲覧履歴").clicked() {
-                                            result = Some(AddressBarNav::ReadingHistory(crate::app::ReadingHistoryEntrance::Menu));
+                                            result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::ReadingHistory, "place_menu");
                                             ui.close();
                                         }
                                     }
@@ -16089,7 +18012,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                     crate::test_script::register_clickable_widget("rating-three", &rating_response);
                                                 }
                                                 if rating_response.clicked() {
-                                                    app.enter_rating_view_from_menu(stars);
+                                                    result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::Rating(stars), "place_menu");
                                                     ui.close();
                                                 }
                                             }
@@ -16105,7 +18028,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             )
                                             .clicked()
                                         {
-                                            result = Some(AddressBarNav::BooksRoot);
+                                            result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::BooksRoot, "place_menu");
                                             ui.close();
                                         }
                                     }
@@ -16128,10 +18051,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                                             if let Some(resolved) =
                                                                 resolve_folder_bar_nav_path(&destination.path)
                                                             {
-                                                                result = Some(AddressBarNav::Direct(
-    resolved,
-    crate::app::StartupListIntent::ExplicitList,
-));
+                                                                result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::Physical(resolved), "place_menu");
                                                             }
                                                             ui.close();
                                                         }
@@ -16141,7 +18061,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         // Submenus use a stack-owned popup id, unlike root menus.
                                         // Contents ran iff this submenu is open; consume after its scroll area.
                                         if response.inner.is_some() {
-                                            consume_wheel_input(ui.ctx());
+                                            consume_popup_wheel_input(ui.ctx());
                                         }
                                     }
                                     crate::known_folders::LocationMenuEntry::Separator => {
@@ -16154,10 +18074,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             if let Some(resolved) =
                                                 resolve_folder_bar_nav_path(&location.path)
                                             {
-                                                result = Some(AddressBarNav::Direct(
-                                                    resolved,
-                                                    crate::app::StartupListIntent::ExplicitList,
-                                                ));
+                                                result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::Physical(resolved), "place_menu");
                                             }
                                             ui.close();
                                         }
@@ -16172,27 +18089,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             if let Some(resolved) =
                                                 resolve_folder_bar_nav_path(&drive)
                                             {
-                                                result = Some(AddressBarNav::Direct(
-                                                    resolved,
-                                                    crate::app::StartupListIntent::ExplicitList,
-                                                ));
+                                                result = app.location_jump_nav(ui.ctx(), LocationJumpTarget::Physical(resolved), "place_menu");
                                             }
                                             ui.close();
                                         }
                                     }
                                 }
                             }
-                            if let Some(destination) = clipboard_capture_location.take()
-                                && app.draw_clipboard_capture_location_button(ui, destination)
-                            {
-                                ui.close();
+                            if let Some(locations) = capture_locations.take() {
+                                for location in locations {
+                                    if app.draw_capture_location_button(ui, location.label, location.path) { ui.close(); }
+                                }
                             }
                         },
                     )
                     .hover_tip(if snapshot_active {
                         "★固定中は場所ジャンプを使用できません"
-                    } else if search_active {
-                        "検索中は場所ジャンプを使用できません"
                     } else {
                         "デスクトップ / 主要フォルダ / ドライブへ移動"
                     });
@@ -16316,67 +18228,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         ui.add_space(4.0);
                                     }
 
-                                    if self.settings.show_address_bar_history_menu {
-                                        // 検索 (Ctrl+G / Ctrl+S) 中は履歴メニューを無効化する
-                                        // (検索は透明な一時オーバーレイで履歴の概念が適用されない)。
-                                        // Codex 3rd P3 fix: snapshot 中も同様に無効化。
-                                        crate::ui_toolbar_layout::folder_menu_button(
-                                            ui,
-                                            !search_active && !snapshot_active,
-                                            "履歴▼",
-                                            |ui| {
-                                                let menu_width = (ctx.content_rect().width()
-                                                    * 0.72)
-                                                    .clamp(560.0, 1100.0);
-                                                ui.set_min_width(menu_width);
-                                                let mut shown = 0usize;
-                                                for path in &recent_folders {
-                                                    if effective_folder.as_ref().is_some_and(
-                                                        |cur| {
-                                                            crate::folder_tree::path_eq(cur, path)
-                                                        },
-                                                    ) {
-                                                        continue;
-                                                    }
-                                                    let full = path.to_string_lossy().to_string();
-                                                    let button = egui::Button::new(
-                                                        egui::RichText::new(&full).monospace(),
-                                                    )
-                                                    .wrap_mode(egui::TextWrapMode::Extend);
-                                                    if ui.add(button).hover_tip(&full).clicked() {
-                                                        if let Some(resolved) =
-                                                            resolve_folder_bar_nav_path(path)
-                                                        {
-                                                            result = Some(AddressBarNav::Direct(
-                                                                resolved,
-                                                                crate::app::StartupListIntent::ExplicitList,
-                                                            ));
-                                                        }
-                                                        ui.close();
-                                                    }
-                                                    shown += 1;
-                                                    if shown >= 20 {
-                                                        break;
-                                                    }
-                                                }
-                                                if shown == 0 {
-                                                    ui.label(
-                                                        egui::RichText::new("履歴はありません")
-                                                            .weak(),
-                                                    );
-                                                }
-                                            },
-                                        )
-                                        .hover_tip(
-                                            if search_active {
-                                                "検索中は履歴メニューを使用できません"
-                                            } else {
-                                                "最近開いたフォルダ"
-                                            },
-                                        );
-                                        ui.add_space(4.0);
-                                    }
-
                                     if self.settings.show_address_bar_favorite_button {
                                         let (label, tooltip) = if current_is_favorite {
                                             (
@@ -16423,68 +18274,122 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                             .color(egui::Color32::from_rgb(58, 110, 165))
                                             .into()
                                     });
-                                    crate::ui_toolbar_layout::address_input(ui, label, |ui| {
-                                        // snapshot 中はフォルダパス入力を disabled にする (= §4.4)。
-                                        let resp = if is_snap_active {
-                                            ui.add_enabled(
-                                                false,
-                                                egui::TextEdit::singleline(&mut self.address)
-                                                    .id(egui::Id::unique("folder_address_input"))
-                                                    .desired_width(f32::INFINITY),
-                                            )
-                                        } else {
-                                            let mut output = crate::ime_focus::show_singleline(
-                                                ui,
-                                                &mut self.address,
-                                                None,
-                                                |edit| {
-                                                    edit.id(egui::Id::unique(
-                                                        "folder_address_input",
-                                                    ))
-                                                    .desired_width(f32::INFINITY)
+                                    crate::ui_toolbar_layout::address_input(
+                                        ui,
+                                        label,
+                                        self.settings.show_address_bar_history_menu,
+                                        |ui| {
+                                            let history_paths: Vec<_> = recent_folders
+                                                .iter()
+                                                .filter(|path| {
+                                                    effective_folder.as_ref().is_none_or(|cur| {
+                                                        !crate::folder_tree::path_eq(cur, path)
+                                                    })
+                                                })
+                                                .take(20)
+                                                .collect();
+                                            let history_entries: Vec<_> = history_paths
+                                                .iter()
+                                                .map(|path| path.to_string_lossy().into_owned())
+                                                .collect();
+                                            let focus_pending = self.history_input_focus_pending(
+                                                ctx,
+                                                egui::Id::unique("folder_address_input"),
+                                            );
+                                            let field = ui.add_enabled_ui(!is_snap_active, |ui| {
+                                            crate::ui_history_field::show_singleline(
+                                                ui, &mut self.address, None, egui::Id::unique("folder_address_input"),
+                                                &history_entries,
+                                                crate::ui_history_field::HistoryFieldOptions {
+                                                    visible: self.settings.show_address_bar_history_menu,
+                                                    availability: if search_active { Err("検索中は履歴メニューを使用できません") } else { Ok(()) },
+                                                    min_popup_width: Some((ctx.content_rect().width() * 0.72).clamp(560.0, 1100.0)),
+                                                    monospace: true,
+                                                    tooltip: "最近開いたフォルダ",
+                                                    focus_pending,
                                                 },
-                                            );
-                                            crate::ui_helpers::singleline_text_edit_context_menu(
-                                                ui,
-                                                &mut output,
-                                                &mut self.address,
-                                            );
-                                            output.response.response
-                                        };
-                                        crate::ui_helpers::set_accessibility_label(
-                                            &resp,
-                                            "フォルダ:",
-                                        );
-                                        self.address_has_focus = resp.has_focus();
-                                        if !is_snap_active && resp.lost_focus() && enter_pressed {
-                                            let address_text = self.address.trim();
-                                            if address_text.is_empty() {
-                                                result = Some(AddressBarNav::DriveList(None));
-                                            } else if address_text == "本棚" {
-                                                result = Some(AddressBarNav::Direct(
-                                                    self.book_root_path(),
-                                                    crate::app::StartupListIntent::ExplicitList,
-                                                ));
-                                            } else if let Some(book_name) =
-                                                address_text.strip_prefix("本棚 > ")
-                                            {
-                                                result = Some(AddressBarNav::Direct(
-                                                    crate::books::book_folder(
-                                                        &self.book_root_path(),
-                                                        book_name.trim(),
-                                                    ),
-                                                    crate::app::StartupListIntent::ExplicitList,
-                                                ));
-                                            } else if let Some(resolved) =
-                                                resolve_folder_bar_address_input(&self.address)
-                                            {
-                                                result = Some(AddressBarNav::Direct(
-                                                    resolved,
-                                                    crate::app::StartupListIntent::ExplicitList,
-                                                ));
+                                                |edit| edit.id(egui::Id::unique("folder_address_input")).desired_width(f32::INFINITY),
+                                            )
+                                        }).inner;
+                                            if field.focus_requested {
+                                                self.claim_pending_text_input_focus(
+                                                    ctx.viewport_id(),
+                                                    egui::Id::unique("folder_address_input"),
+                                                    ctx.cumulative_pass_nr(),
+                                                );
                                             }
-                                        }
-                                    });
+                                            let picked = field.picked;
+                                            let mut output = field.text;
+                                            if !is_snap_active {
+                                                crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, &mut self.address);
+                                            }
+                                            let resp = output.response.response;
+                                            if let Some(index) = picked {
+                                                self.finish_text_input_submit(ctx, resp.id);
+                                                if let Some(path) =
+                                                    history_paths.get(index).and_then(|path| {
+                                                        resolve_folder_bar_nav_path(path)
+                                                    })
+                                                {
+                                                    result =
+                                                        Some(AddressBarNav::RecentFolder(path));
+                                                }
+                                            }
+                                            crate::ui_helpers::set_accessibility_label(
+                                                &resp,
+                                                "フォルダ:",
+                                            );
+                                            self.address_has_focus = resp.has_focus();
+                                            if picked.is_none()
+                                                && !is_snap_active
+                                                && (field.submit_requested
+                                                    || resp.lost_focus() && enter_pressed)
+                                            {
+                                                self.finish_text_input_submit(ctx, resp.id);
+                                                self.address_has_focus = false;
+                                                let address_text = self.address.trim();
+                                                if address_text.is_empty() {
+                                                    result = Some(AddressBarNav::AddressInput(
+                                                        LocationJumpTarget::DriveList,
+                                                    ));
+                                                } else if address_text == "本棚" {
+                                                    result =
+                                                        Some(AddressBarNav::AddressEnterPhysical(
+                                                            self.book_root_path(),
+                                                        ));
+                                                } else if let Some(book_name) =
+                                                    address_text.strip_prefix("本棚 > ")
+                                                {
+                                                    result =
+                                                        Some(AddressBarNav::AddressEnterPhysical(
+                                                            crate::books::book_folder(
+                                                                &self.book_root_path(),
+                                                                book_name.trim(),
+                                                            ),
+                                                        ));
+                                                } else if let Some(resolved) =
+                                                    resolve_folder_bar_address_input(&self.address)
+                                                {
+                                                    result =
+                                                        Some(AddressBarNav::AddressEnterPhysical(
+                                                            resolved,
+                                                        ));
+                                                } else {
+                                                    let path = normalize_folder_bar_input_path(
+                                                        &self.address,
+                                                    );
+                                                    if path.to_str().is_none_or(|input| {
+                                                        !input.trim().is_empty()
+                                                    }) {
+                                                        self.show_feedback_warning(format!(
+                                                            "場所が見つかりません: {}",
+                                                            path.display()
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    );
                                 }
                             }
                         },
@@ -16595,6 +18500,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let local_search_label = self
             .keymap
             .first_chord_action_label("現在地フィルタ", KeyAction::GlobalLocalSearch);
+        let history_availability =
+            self.pinned_search_availability(crate::ui_pinned_search::PinnedSearchKind::Local);
         egui::Panel::top("search_bar").show(root_ui, |ui| {
             self.gate_main_chrome(ui);
             ui.add_space(2.0);
@@ -16604,10 +18511,20 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     "{local_search_label}: 今開いているフォルダ / ZIP の表示中\n\
                      アイテムを名前やメタ情報で絞り込みます (索引不要・再帰なし)。"
                 ));
-                let mut output = crate::ime_focus::show_singleline(
+                let focus_requested = self.search_focus_request;
+                let focus_pending = self.history_input_focus_pending(ctx, crate::ui_pinned_search::PinnedSearchKind::Local.temporary_id());
+                let history_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.search_query,
                     Some(&mut self.search_focus_request),
+                    crate::ui_pinned_search::PinnedSearchKind::Local.temporary_id(),
+                    self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local),
+                    crate::ui_history_field::HistoryFieldOptions {
+                        visible: self.settings.save_search_input_history,
+                        availability: history_availability,
+                        focus_pending,
+                        ..Default::default()
+                    },
                     |edit| {
                         edit.id(crate::ui_pinned_search::PinnedSearchKind::Local.temporary_id()).hint_text(
                             r#"現在地のアイテムを名前やメタ情報で絞り込み (AND / -除外 / "…")"#,
@@ -16616,18 +18533,29 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         .min_size(egui::vec2(320.0, 20.0))
                     },
                 );
+                if history_output.focus_requested {
+                    self.claim_pending_text_input_focus(ctx.viewport_id(), crate::ui_pinned_search::PinnedSearchKind::Local.temporary_id(), ctx.cumulative_pass_nr());
+                }
+                let mut output = history_output.text;
+                crate::search_request::apply_select_all(ui.ctx(), &self.search_query, focus_requested, &mut output);
                 let _menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
                     &mut self.search_query,
                 );
+                let picked = history_output.picked;
+                if let Some(index) = picked {
+                    if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Local).get(index).cloned() {
+                        self.search_query = query;
+                    }
+                }
                 let response = output.response;
 
                 // フォーカス状態を追跡
                 self.search_has_focus = response.has_focus();
 
                 // Enter で検索実行 (IME 変換確定の Enter は除外)
-                if response.lost_focus() && enter_pressed {
+                if picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed) {
                     self.submit_search_input(ctx, crate::ui_pinned_search::PinnedSearchKind::Local, response.id);
                 }
 
@@ -16764,16 +18692,32 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let mut query_changed = false;
         let mut submit_requested = false;
 
+        let history_availability =
+            self.pinned_search_availability(crate::ui_pinned_search::PinnedSearchKind::Container);
         egui::Panel::top("favsearch_bar").show(root_ui, |ui| {
             self.gate_main_chrome(ui);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 if !crate::ui_pinned_search::PinnedSearchKind::Container.pinned(&self.settings) {
                     ui.label("コンテナ検索:");
-                    let mut output = crate::ime_focus::show_singleline(
+                    let focus_pending = self.history_input_focus_pending(
+                        ctx,
+                        crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id(),
+                    );
+                    let history_output = crate::ui_history_field::show_singleline(
                         ui,
                         &mut self.favsearch.query,
                         Some(&mut self.favsearch.focus_request),
+                        crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id(),
+                        self.settings
+                            .search_input_history
+                            .entries(crate::ui_pinned_search::PinnedSearchKind::Container),
+                        crate::ui_history_field::HistoryFieldOptions {
+                            visible: self.settings.save_search_input_history,
+                            availability: history_availability,
+                            focus_pending,
+                            ..Default::default()
+                        },
                         |edit| {
                             edit.id(
                                 crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id()
@@ -16785,11 +18729,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .min_size(egui::vec2(320.0, 20.0))
                         },
                     );
+                    if history_output.focus_requested {
+                        self.claim_pending_text_input_focus(
+                            ctx.viewport_id(),
+                            crate::ui_pinned_search::PinnedSearchKind::Container.temporary_id(),
+                            ctx.cumulative_pass_nr(),
+                        );
+                    }
+                    let mut output = history_output.text;
                     let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                         ui,
                         &mut output,
                         &mut self.favsearch.query,
                     );
+                    let picked = history_output.picked;
+                    if let Some(index) = picked {
+                        if let Some(query) = self
+                            .settings
+                            .search_input_history
+                            .entries(crate::ui_pinned_search::PinnedSearchKind::Container)
+                            .get(index)
+                            .cloned()
+                        {
+                            self.favsearch.query = query;
+                        }
+                    }
                     let response = output.response;
 
                     self.favsearch.has_focus = response.has_focus();
@@ -16799,7 +18763,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         query_changed = true;
                     }
                     // Enter で確定的に再実行 (IME 変換確定の Enter は除外)
-                    if response.lost_focus() && enter_pressed {
+                    if picked.is_some()
+                        || history_output.submit_requested
+                        || (response.lost_focus() && enter_pressed)
+                    {
                         submit_requested = true;
                     }
 
@@ -17034,10 +19001,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             ui.add_space(2.0);
         });
 
+        let tag_selected = clicked_tag.is_some();
         if let Some(tag) = clicked_tag {
             self.tag_view.query = tag;
+            // 一覧▼の選択は同じ語でも検索し直す (出荷済みの再検索の操作)。
             self.tag_view.last_executed.clear();
-            query_changed = true;
         }
 
         if !self.any_dialog_open() && escape_pressed {
@@ -17048,7 +19016,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.close_tag_view();
             return;
         }
-        if (query_changed || filter_changed)
+        // 閲覧中は途中の語で結果を置き換えず、明示選択か Enter で確定する。
+        // Enter は共通の submit_tag_search_input が所有する。
+        if (tag_selected
+            || filter_changed
+            || (query_changed && !self.tag_view_edit_waits_for_submit()))
             && (self.tag_view.query != self.tag_view.last_executed
                 || self.tag_view.kind_filter != self.tag_view.last_executed_kind_filter)
         {
@@ -17185,8 +19157,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let release_pos = ctx.input(|input| {
             input
                 .pointer
-                .interact_pos()
-                .or_else(|| input.pointer.latest_pos())
+                .button_release_position(egui::PointerButton::Primary)
                 .map(|pos| (pos.x, pos.y))
         });
         if !trace.terminal_reported {
@@ -17506,6 +19477,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .and_then(|row| row.title())
                     .map(str::to_owned);
                 let media_duration = self.thumbnail_media_duration_text(idx);
+                let page_count = self.thumbnail_page_count_text(idx);
                 let filter_match_count = if self.items_are_drive_list {
                     None
                 } else {
@@ -17528,7 +19500,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     },
                     rating,
                     &self.items[idx],
-                    &self.thumbnails[idx],
+                    crate::grid_item::effective_thumbnail_state(
+                        &self.items[idx],
+                        &self.thumbnails[idx],
+                        self.settings.thumb_container_icon_kinds,
+                    ),
                     &tags,
                     bookmark_time.as_deref(),
                     bookmark_title.as_deref(),
@@ -17538,19 +19514,25 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.checked.contains(&idx),
                     filter_match_count,
                     media_duration.as_deref(),
+                    page_count.as_deref(),
                     self.settings.thumb_show_resume_meter,
                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                     self.settings.thumb_show_type_icon,
                     is_cut,
                 );
-                let rotation = self.get_rotation(idx);
+                let rotation = self.grid_tile_rotation(idx);
                 let resume = self.thumbnail_resume_meter(idx);
-                let adjusted = if self.adjustment_dragging {
+                let adjusted = if self.adjustment_dragging
+                    || crate::grid_item::container_icon_only(
+                        &self.items[idx],
+                        self.settings.thumb_container_icon_kinds,
+                    ) {
                     None
                 } else {
                     self.thumb_adjust_tex.get(&idx)
                 };
-                crate::app::draw_cell(
+                let display_image = self.grid_thumbnail_display_image(idx);
+                crate::app::draw_cell_with_display_image(
                     &ui,
                     rect,
                     self.selected == Some(idx),
@@ -17558,7 +19540,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     spread_cursor,
                     &overlay,
                     &self.items[idx],
-                    &self.thumbnails[idx],
+                    crate::grid_item::effective_thumbnail_state(
+                        &self.items[idx],
+                        &self.thumbnails[idx],
+                        self.settings.thumb_container_icon_kinds,
+                    ),
                     rotation,
                     adjusted,
                     self.items_are_drive_list,
@@ -17566,7 +19552,12 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.settings.audio_thumbnail_indicator,
                     is_cut,
                     resume,
+                    &self.settings.folder_cell_background,
+                    display_image.as_ref(),
                 );
+                if self.grid_drop_hover(idx) {
+                    crate::app::draw_grid_drop_target(ui.painter(), rect, ui.visuals());
+                }
                 self.draw_bookmark_view_overlay(
                     &mut ui,
                     rect,
@@ -17655,7 +19646,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             } else {
                 Vec::new()
             };
-            let allow_folders = self.subfolder_expansion_available();
+            let allow_folders = self.grid_folders_checkable();
             self.select_grid_cell(idx, ctrl, shift, &display_order, allow_folders);
             self.update_last_selected_image();
             activate = click.paired
@@ -17839,6 +19830,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             None
         };
         if activation_allowed {
+            if self.activate_main_zipdir(idx, ctx)
+                != crate::app::ZipDirActivationOutcome::NotApplicable
+            {
+                return nav;
+            }
             self.capture_main_list_restore_cursor();
             // ファイル名スタックの集約グリッドでメディアセルをダブルクリックしたら、フラット読書
             // フルスクリーンへ (スタック/単独画像/動画を直接開く)。コンテナは false で通常ナビへ。
@@ -17897,7 +19893,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         // Prevent the second click of the grid double-click from
                         // reaching the newly-opened fullscreen video and toggling
                         // playback back to paused.
-                        self.fs_primary_suppression.arm_pointer_stream();
+                        let _ = self.arm_fs_primary_suppression(
+                            ctx,
+                            crate::ui_fullscreen::FullscreenPrimarySuppressionReason::Other,
+                        );
                         self.fs_focus_regained_at = Some(std::time::Instant::now());
                     }
                     self.fs_open_intent_from_grid = true;
@@ -17962,13 +19961,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }) if self.items_are_rating_view => {
                     self.open_rating_view_zipdir(zip_path.clone(), dir_prefix.clone());
                 }
-                // ネスト ZIP ツリーの子コンテナへダブルクリックで降りる (Phase 3)。
-                Some(GridItem::ZipDir { dir_prefix, .. }) => {
-                    let dp = dir_prefix.clone();
-                    // ★付きの本を絞り込み中に開くと中身が空表示になるのを防ぐ
-                    // (Codex P2)。enter 前に抑制を仕込む。
-                    self.maybe_suppress_rating_filter_for_opened_zip_book(idx);
-                    self.zip_nav_enter(&dp);
+                // ZipDir activation はキーボード・パッドと同じ入口で意図を決める。
+                Some(GridItem::ZipDir { .. }) => {
+                    // Main activation was consumed before the generic detached router.
                 }
                 // ファイル名スタック (v2.0.0): 集約グリッドのセルは上の stack_try_open_from_grid
                 // で処理済み (フラットフルスクリーンへ)。非スタックモードでは Stack セルは存在
@@ -18003,18 +19998,22 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         // primary (左) ボタンのドラッグだけを起点にする。native drag 直後の
         // 1 フレームは抑止 (幽霊ドラッグ防止の保険、§6.1)。
         if native_drag_started {
-            match decide_drag_payload(&self.items, &self.checked, idx) {
-                DragDecision::Start {
-                    paths,
-                    post_drag_toast,
-                } => {
-                    self.pending_native_drag = Some(crate::app::PendingNativeDrag {
+            if self.folder_manual_order_drag_enabled() {
+                self.begin_folder_order_drag(ctx, idx);
+            } else {
+                match decide_drag_payload(&self.items, &self.checked, idx) {
+                    DragDecision::Start {
                         paths,
                         post_drag_toast,
-                    });
+                    } => {
+                        self.pending_native_drag = Some(crate::app::PendingNativeDrag {
+                            paths,
+                            post_drag_toast,
+                        });
+                    }
+                    DragDecision::ImmediateToast(msg) => self.show_feedback_warning(msg),
+                    DragDecision::None => {}
                 }
-                DragDecision::ImmediateToast(msg) => self.show_feedback_warning(msg),
-                DragDecision::None => {}
             }
         }
         nav
@@ -18040,7 +20039,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.folder_pin_selected_source(idx),
         ) {
             let key = crate::path_key::normalize_keep_drive(&pin_container);
-            self.folder_pin_map.get(&key) == Some(&src)
+            self.folder_pin_map
+                .get(&key)
+                .is_some_and(|pin| pin.source == src)
         } else {
             false
         }
@@ -18225,12 +20226,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     &effective_event
                 }
                 GridPrimaryInput::Release {
+                    at,
                     click,
                     modifiers,
                     source,
                     suppressed,
                 } => {
                     effective_event = GridPrimaryInput::Release {
+                        at: *at,
                         click: *click,
                         modifiers: *modifiers,
                         source: *source,
@@ -18247,7 +20250,6 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             let accepted = self.grid_click_pairing.accept_primary_input(
                 context,
                 frame,
-                ctx.input(|input| input.time),
                 options.max_double_click_delay,
                 options.max_click_dist,
                 selected_event,
@@ -18326,6 +20328,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     }
                 }
                 GridPrimaryInput::FocusLost | GridPrimaryInput::Cancelled => {
+                    self.cancel_right_drag_for_owner(crate::ring_shortcut::RightDragOwner::Root);
                     self.grid_right_drag_primary_suppression =
                         GridRightDragPrimarySuppression::Idle;
                 }
@@ -18612,6 +20615,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         let mut nav: Option<AddressBarNav> = None;
         let mut body_inner_rect = egui::Rect::NOTHING;
+        let mut drop_folders = Vec::new();
+        let capture_drop_folders =
+            self.is_physical_folder_listing() && self.grid_item_input_allowed();
         let mut egui_offset_y = self.grid_scroll.offset();
         let mut hovered_preview: Option<(usize, egui::Rect)> = None;
         let mut vertical_scroll_debug = None;
@@ -18717,6 +20723,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     + egui::vec2(0.0, row as f32 * Self::DETAILS_ROW_H),
                                 egui::vec2(content_w, Self::DETAILS_ROW_H),
                             );
+                            if capture_drop_folders
+                                && let Some(GridItem::Folder(path)) = self.items.get(idx)
+                            {
+                                drop_folders.push(crate::main_drop_target::DropRow {
+                                    rect: row_rect,
+                                    path: path.clone(),
+                                });
+                            }
 
                             primary_press_hit_cell |=
                                 press_pos.is_some_and(|pos| row_rect.contains(pos));
@@ -18777,6 +20791,19 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 });
             });
         ui.spacing_mut().scroll = previous_scroll_style;
+        // The solid vertical/horizontal lanes are outside these inner rectangles.
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: body_inner_rect.intersect(horizontal_output.inner_rect),
+                obstacles: Vec::new(),
+            },
+        );
+        self.record_main_drop_grid_geometry(
+            ui,
+            body_inner_rect.intersect(horizontal_output.inner_rect),
+            drop_folders,
+        );
         log_details_layout_debug(
             ctx,
             DetailsLayoutDebugSample {
@@ -18861,6 +20888,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         ctx: &egui::Context,
         hovered_preview: Option<(usize, egui::Rect)>,
     ) {
+        let hovered_preview = hovered_preview.filter(|(idx, _)| {
+            self.items.get(*idx).is_some_and(|item| {
+                !crate::grid_item::container_icon_only(
+                    item,
+                    self.settings.thumb_container_icon_kinds,
+                )
+            })
+        });
         let viewport_id = egui::ViewportId::from_hash_of("details_thumbnail_tooltip");
         if self.items_are_drive_list || hovered_preview.is_none() {
             self.set_details_hover_thumbnail_idx(None);
@@ -18896,18 +20931,15 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     self.settings.audio_thumbnail_indicator,
                 )
             });
-        let image_size = texture
+        let rotation = self.grid_tile_rotation_memory(idx);
+        let view = texture
             .as_ref()
-            .map(|tex| {
-                let tex_size = tex.size_vec2();
-                let max_side = 320.0;
-                if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
-                    egui::vec2(180.0, 120.0)
-                } else {
-                    let scale = (max_side / tex_size.x).min(max_side / tex_size.y).min(1.0);
-                    egui::vec2(tex_size.x * scale, tex_size.y * scale)
-                }
-            })
+            .zip(self.thumbnails.get(idx))
+            .map(|(tex, thumb)| thumb.tile_view_for_texture(tex, rotation));
+        let image_size = view
+            .as_ref()
+            .zip(texture.as_ref())
+            .map(|(view, texture)| details_thumbnail_preview_size(*view, texture.size(), rotation))
             .unwrap_or_else(|| egui::vec2(180.0, 120.0));
         let padding = 8.0;
         let viewport_size = image_size + egui::vec2(padding * 2.0, padding * 2.0);
@@ -18931,6 +20963,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         ctx.show_viewport_immediate(viewport_id, builder, move |vp_ctx_ui, _class| {
             let vp_ctx = &vp_ctx_ui.ctx().clone();
+            // This small mouse-pass-through preview is entirely image content.
+            crate::cvd_sim::publish_indicator_layout(
+                vp_ctx,
+                crate::cvd_sim::IndicatorLayout {
+                    free: egui::Rect::NOTHING,
+                    obstacles: Vec::new(),
+                },
+            );
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -18951,11 +20991,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     let rect = ui.max_rect().shrink(padding);
                     if let Some(tex) = texture.as_ref() {
                         let img_rect = egui::Rect::from_center_size(rect.center(), image_size);
-                        ui.painter().image(
+                        crate::app::draw_rotated_image_uv_ex(
+                            ui.painter(),
                             tex.id(),
                             img_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
+                            view.expect("loaded tooltip has a material view").uv,
+                            rotation,
+                            0.0,
+                            img_rect.center(),
                         );
                         if is_audio && let Some(parts) = audio_parts {
                             let marker_rect = if parts.music_icon {
@@ -19294,15 +21337,21 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 data.insert_temp(drag_state_id, Some(drag));
             });
         }
-        if response.drag_stopped_by(egui::PointerButton::Primary) {
+        if response.drag_stopped() {
             let stopped_drag = ui
                 .ctx()
                 .data_mut(|data| data.remove_temp::<Option<DetailsHeaderDrag>>(drag_state_id))
                 .flatten();
-            if let Some(mut drag) = stopped_drag {
-                if let Some(pos) = ui.ctx().input(|input| input.pointer.latest_pos()) {
-                    drag.latest = pos;
-                }
+            if let Some(mut drag) = stopped_drag
+                && ui.ctx().input(|input| {
+                    matches!(
+                        input.pointer.button_releases().next(),
+                        Some((egui::PointerButton::Primary, Some(_)))
+                    )
+                })
+                && let Some(pos) = response.drag_stopped_pos()
+            {
+                drag.latest = pos;
                 if finish_details_header_drag(
                     &mut self.settings,
                     column_set,
@@ -20189,7 +22238,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         let visuals = ui.visuals();
         let visual_state = details_row_visual_state(
             display_only,
-            self.selected == Some(idx),
+            self.selected == Some(idx) || self.grid_drop_hover(idx),
             self.checked.contains(&idx),
             ui.rect_contains_pointer(rect),
         );
@@ -20470,7 +22519,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
             self.folder_pin_selected_source(idx),
         ) {
             let key = crate::path_key::normalize_keep_drive(&pin_container);
-            if self.folder_pin_map.get(&key) == Some(&src) {
+            if self
+                .folder_pin_map
+                .get(&key)
+                .is_some_and(|pin| pin.source == src)
+            {
                 flags.push("ピ");
             }
         }
@@ -20479,9 +22532,38 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
     // ── サムネイルグリッド ───────────────────────────────────────────
 
+    /// Preserve the old list's appearance during the sort indicator's visual grace.
+    /// Input ownership remains entirely with the existing grid item gate.
+    pub(crate) fn gate_main_grid_item_input_at(&self, ui: &mut egui::Ui, now: std::time::Instant) {
+        let Some(block) = self.grid_item_input_block() else {
+            return;
+        };
+        if block == crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan
+            && self.direct_navigation_wait_overlay_delay_at(now).is_some()
+        {
+            // As in gate_main_chrome, restore the style immediately so genuinely
+            // disabled child controls retain their own disabled appearance.
+            let disabled_alpha = ui.visuals().disabled_alpha;
+            ui.visuals_mut().disabled_alpha = 1.0;
+            ui.disable();
+            ui.visuals_mut().disabled_alpha = disabled_alpha;
+        } else {
+            ui.disable();
+        }
+    }
+
     /// サムネイルグリッドを描画し、フォルダナビゲーション先を返す。
     pub(crate) fn render_grid(&mut self, root_ui: &mut egui::Ui) -> Option<AddressBarNav> {
+        self.render_grid_at(root_ui, std::time::Instant::now())
+    }
+
+    pub(crate) fn render_grid_at(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        now: std::time::Instant,
+    ) -> Option<AddressBarNav> {
         let ctx = &root_ui.ctx().clone();
+        let folder_drag_end = self.take_folder_order_drag_end(ctx);
         self.begin_grid_click_input_frame(ctx);
         let scroll_to = self.grid_scroll.take_reveal();
         if self.settings.grid_view_mode != GridViewMode::Details
@@ -20498,9 +22580,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
 
         let nav = egui::CentralPanel::default()
             .show(root_ui, |ui| -> Option<AddressBarNav> {
-                if !self.grid_item_input_allowed() {
-                    ui.disable();
+                // Bottom status/selection bars have already reserved their space.
+                // Publish even on an empty-list return; scroll paths refine this
+                // with the actual body rectangle and scrollbar lane below.
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: ui.max_rect(),
+                    obstacles: Vec::new(),
+                });
+                if self.detached_viewer_editing_blocks_grid_input() {
+                    // Preserve the disabled list's extent for native drop hit-testing,
+                    // including empty and filtered-empty early returns below.
+                    self.record_main_drop_grid_geometry(ui, ui.max_rect(), Vec::new());
+                    let presses = ctx.input(|input| input.events.iter().filter_map(|event| match event {
+                        egui::Event::PointerButton { pos, pressed: true, .. }
+                        | egui::Event::Touch { pos, phase: egui::TouchPhase::Start, .. } => {
+                            ui.max_rect().contains(*pos).then_some(*pos)
+                        }
+                        _ => None,
+                    }).collect::<Vec<_>>());
+                    if ctx.viewport_id() == egui::ViewportId::ROOT
+                        && presses.iter().any(|pos| ctx.layer_id_at(*pos) == Some(ui.layer_id()))
+                    {
+                        self.notify_detached_viewer_editing_grid_input_blocked(ctx);
+                    }
                 }
+                self.gate_main_grid_item_input_at(ui, now);
                 let suppress_primary_pointer = self.begin_grid_right_drag_primary_frame(ctx);
                 // Preserve the grid-owned pending click for this frame's cell check, while
                 // clearing App state up front so a primary click not accepted by any cell breaks
@@ -21055,6 +23159,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::wheel_input::remaining_wheel_delta(input, wheel_options), input.smooth_scroll_delta,
                     input.pointer.latest_pos(), input.pointer.primary_down(),
                     input.pointer.delta(), input.pointer.velocity())));
+                let mut drop_clip = egui::Rect::NOTHING;
+                let mut folder_drag_origin = egui::Pos2::ZERO;
+                let mut drop_folders = Vec::new();
+                let capture_drop_folders = self.is_physical_folder_listing() && self.grid_item_input_allowed();
                 let scroll_output = egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
                     .id_salt(self.grid_scroll_state_id("thumbnail"))
                     .auto_shrink([false, false])
@@ -21062,6 +23170,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     .content_margin(egui::Margin::ZERO)
                     .external_vertical_scroll(resolved.external(self.grid_scroll_scope(), Self::grid_scroll_transport_id(ctx)))
                     .show_viewport(ui, |ui, viewport| {
+                        drop_clip = ui.clip_rect();
                         // 実際のビューポート高さも記録する。リサイズ中の scroll extent
                         // 計算自体は上の `ui.available_height()` で同フレーム内に行う。
                         debug_assert!((viewport.height() - geometry.viewport_h).abs() < 0.1);
@@ -21071,6 +23180,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             egui::vec2(avail_w, total_h),
                             egui::Sense::hover(),
                         );
+                        folder_drag_origin = content_rect.min;
                         #[cfg(test)]
                         ctx.data_mut(|data| data.insert_temp(
                             egui::Id::unique(("grid_scroll_render_origin", grid_context)),
@@ -21181,6 +23291,14 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         + egui::vec2(col as f32 * cell_w, row as f32 * cell_h),
                                     egui::vec2(cell_w, cell_h),
                                 );
+                                if capture_drop_folders
+                                    && let Some(GridItem::Folder(path)) = self.items.get(idx)
+                                {
+                                    drop_folders.push(crate::main_drop_target::DropRow {
+                                        rect: cell_rect,
+                                        path: path.clone(),
+                                    });
+                                }
 
                                 let badges = self.grid_edit_badges(idx);
                                 let rating = if self.items_are_drive_list {
@@ -21201,6 +23319,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     .and_then(|row| row.title())
                                     .map(str::to_owned);
                                 let media_duration = self.thumbnail_media_duration_text(idx);
+                                let page_count = self.thumbnail_page_count_text(idx);
                                 let is_checked = self.checked.contains(&idx);
                                 let filter_match = if self.items_are_drive_list {
                                     None
@@ -21226,7 +23345,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     edit_flags,
                                     rating,
                                     &self.items[idx],
-                                    &self.thumbnails[idx],
+                                    crate::grid_item::effective_thumbnail_state(
+                                        &self.items[idx],
+                                        &self.thumbnails[idx],
+                                        self.settings.thumb_container_icon_kinds,
+                                    ),
                                     &tags,
                                     bookmark_time.as_deref(),
                                     bookmark_title.as_deref(),
@@ -21236,6 +23359,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     is_checked,
                                     filter_match_count,
                                     media_duration.as_deref(),
+                                    page_count.as_deref(),
                                     self.settings.thumb_show_resume_meter,
                                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                     self.settings.thumb_show_type_icon,
@@ -21245,12 +23369,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 let selected_before = self.selected == Some(idx);
                                 let painted_generation = self.items_generation;
                                 let hit_areas = if self.settings.grid_background_double_click_parent {
-                                    let rot = self.get_rotation(idx);
+                                    let rot = self.grid_tile_rotation(idx);
                                     let resume = self.thumbnail_resume_meter(idx);
                                     if !self.adjustment_dragging {
                                         self.maybe_apply_thumb_adjustment(ctx, idx, "visible");
                                     }
-                                    let adjusted = if self.adjustment_dragging {
+                                    let adjusted = if self.adjustment_dragging
+                                        || crate::grid_item::container_icon_only(
+                                            &self.items[idx],
+                                            self.settings.thumb_container_icon_kinds,
+                                        ) {
                                         None
                                     } else {
                                         self.thumb_adjust_tex.get(&idx)
@@ -21258,7 +23386,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     let is_cut = self.items[idx]
                                         .drag_source_path()
                                         .is_some_and(|path| self.cut_clipboard.contains(path));
-                                    let mut areas = crate::app::draw_cell_with_hit_areas(
+                                    let display_image = self.grid_thumbnail_display_image(idx);
+                                    let mut areas = crate::app::draw_cell_with_hit_areas_and_display_image(
                                         ui,
                                         cell_rect,
                                         selected_before,
@@ -21266,7 +23395,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         spread_pair_cursor_idx == Some(idx),
                                         &overlay_layout,
                                         &self.items[idx],
-                                        &self.thumbnails[idx],
+                                        crate::grid_item::effective_thumbnail_state(
+                                            &self.items[idx],
+                                            &self.thumbnails[idx],
+                                            self.settings.thumb_container_icon_kinds,
+                                        ),
                                         rot,
                                         adjusted,
                                         self.items_are_drive_list,
@@ -21274,6 +23407,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         self.settings.audio_thumbnail_indicator,
                                         is_cut,
                                         resume,
+                                        &self.settings.folder_cell_background,
+                                        display_image.as_ref(),
                                     );
                                     if let Some(title) = self.draw_bookmark_view_overlay(
                                         ui,
@@ -21343,7 +23478,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         edit_flags,
                                         rating,
                                         &self.items[idx],
-                                        &self.thumbnails[idx],
+                                        crate::grid_item::effective_thumbnail_state(
+                                            &self.items[idx],
+                                            &self.thumbnails[idx],
+                                            self.settings.thumb_container_icon_kinds,
+                                        ),
                                         &tags,
                                         bookmark_time.as_deref(),
                                         bookmark_title.as_deref(),
@@ -21353,6 +23492,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         self.checked.contains(&idx),
                                         filter_match_count,
                                         media_duration.as_deref(),
+                                        page_count.as_deref(),
                                         self.settings.thumb_show_resume_meter,
                                         crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                         self.settings.thumb_show_type_icon,
@@ -21368,7 +23508,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     || is_cut != initially_cut;
                                 if repaint_cell {
                                     let book_resume_meter = self.thumbnail_resume_meter(idx);
-                                    let rot = self.get_rotation(idx);
+                                    let rot = self.grid_tile_rotation(idx);
                                     // 可視セルは同期適用 (~3ms/枚)。先読み分は背後の
                                     // process_thumb_adjust_budget が逐次処理する。
                                     // ドラッグ中は両経路ともスキップして生サムネ表示に戻す
@@ -21376,7 +23516,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     if hit_areas.is_none() && !self.adjustment_dragging {
                                         self.maybe_apply_thumb_adjustment(ctx, idx, "visible");
                                     }
-                                    let adjusted_tex = if self.adjustment_dragging {
+                                    let adjusted_tex = if self.adjustment_dragging
+                                        || crate::grid_item::container_icon_only(
+                                            &self.items[idx],
+                                            self.settings.thumb_container_icon_kinds,
+                                        ) {
                                         None
                                     } else {
                                         self.thumb_adjust_tex.get(&idx)
@@ -21392,7 +23536,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     // で対応させる)。
                                     // ネスト ZIP では本ごとピン (Model B): book キー + ZipEntry source
                                     // (ルート = zip_path / 本の中 = 実効 prefix)。
-                                    crate::app::draw_cell(
+                                    let display_image = self.grid_thumbnail_display_image(idx);
+                                    crate::app::draw_cell_with_display_image(
                                         ui,
                                         cell_rect,
                                         self.selected == Some(idx),
@@ -21400,7 +23545,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         spread_pair_cursor_idx == Some(idx),
                                         &overlay_layout,
                                         &self.items[idx],
-                                        &self.thumbnails[idx],
+                                        crate::grid_item::effective_thumbnail_state(
+                                            &self.items[idx],
+                                            &self.thumbnails[idx],
+                                            self.settings.thumb_container_icon_kinds,
+                                        ),
                                         rot,
                                         adjusted_tex,
                                         self.items_are_drive_list,
@@ -21408,6 +23557,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         self.settings.audio_thumbnail_indicator,
                                         is_cut,
                                         book_resume_meter,
+                                        &self.settings.folder_cell_background,
+                                        display_image.as_ref(),
                                     );
                                 }
                                 // 小さい右下バッジに限らずセル全体をホバー領域にして
@@ -21446,6 +23597,9 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 }
 
                                 // 選択中セルの矩形を記録 (オーバーレイ配置用)
+                                if self.grid_drop_hover(idx) {
+                                    crate::app::draw_grid_drop_target(ui.painter(), cell_rect, ui.visuals());
+                                }
                                 if self.selected == Some(idx) {
                                     self.selected_cell_rect = Some(cell_rect);
                                 }
@@ -21453,6 +23607,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         }
                     });
 
+                self.record_main_drop_grid_geometry(ui, drop_clip, drop_folders);
                 // Finish the old list's scroll writeback before any background
                 // action can replace it (snapshot return may return no nav).
                 // スクロールバードラッグによるオフセット変化を読み戻す。
@@ -21509,11 +23664,18 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 // 全体を背景として扱う。content Ui の `ui_contains_pointer()` だと、
                 // サムネイル総高さが viewport より低いときに最後の行より下の余白を
                 // 拾えないため、`scroll_output.inner_rect` を使う。
+                crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                    free: grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
+                    obstacles: Vec::new(),
+                });
                 nav = nav.or_else(|| self.handle_grid_background_primary_click(
                     ctx, grid_background_rect_without_scrollbars(scroll_output.inner_rect, scroll_output.content_size, ui.spacing().scroll),
                     primary_click_hit_cell, primary_press_hit_cell, suppress_primary_pointer,
                     previous_grid_click_pairing, &touch_frame,
                 ));
+                self.finish_folder_order_drag_frame(
+                    ui, scroll_output.inner_rect, folder_drag_origin, geometry, cell_w, folder_drag_end,
+                );
                 self.finish_grid_pointer_trace(ctx);
                 self.clear_mouse_ring_context_menu_suppression_if_idle(ctx);
 
@@ -21556,7 +23718,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 nav
             })
             .inner;
-        self.render_location_navigation_wait_overlay(ctx);
+        self.render_location_navigation_wait_overlay(ctx, now);
         nav
     }
 
@@ -21571,17 +23733,31 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         if checked_indices.len() > 1 {
             let mut lines = vec![format!("{} 個選択", checked_indices.len())];
             if self.settings.thumb_tooltip_show_file_size {
-                let total_size = checked_indices.iter().try_fold(0u64, |total, &idx| {
+                let includes_folder = checked_indices
+                    .iter()
+                    .any(|&idx| matches!(self.items.get(idx), Some(GridItem::Folder(_))));
+                let mut file_indices = checked_indices
+                    .iter()
+                    .copied()
+                    .filter(|&idx| !matches!(self.items.get(idx), Some(GridItem::Folder(_))))
+                    .peekable();
+                let has_files = file_indices.peek().is_some();
+                let total_size = file_indices.try_fold(0u64, |total, idx| {
                     let (_, size) = self.image_metas.get(idx).copied().flatten()?;
                     total.checked_add(u64::try_from(size).ok()?)
                 });
-                if let Some(total_size) = total_size {
+                if let Some(total_size) = total_size.filter(|_| has_files) {
                     lines.push(format!(
-                        "合計サイズ {}",
+                        "合計サイズ {}{}",
                         crate::ui_helpers::format_details_size(
                             total_size,
                             self.settings.details_size_display_mode,
-                        )
+                        ),
+                        if includes_folder {
+                            " (フォルダを除く)"
+                        } else {
+                            ""
+                        }
                     ));
                 }
             }
@@ -23767,6 +25943,44 @@ mod selection_info_tests {
     }
 
     #[test]
+    fn section1732_selection_total_excludes_folders_with_or_without_metadata() {
+        for folder_meta in [None, Some((1, 0)), Some((1, 9999))] {
+            let mut app = setup_app_for_test();
+            app.items = vec![
+                GridItem::Folder(PathBuf::from(r"C:\pics\album")),
+                GridItem::Image(PathBuf::from(r"C:\pics\a.jpg")),
+                GridItem::Image(PathBuf::from(r"C:\pics\b.jpg")),
+            ];
+            app.image_metas = vec![folder_meta, Some((1, 1024)), Some((1, 2048))];
+            app.checked = HashSet::from([0, 1, 2]);
+            app.settings.thumb_tooltip_show_file_size = true;
+            assert_eq!(
+                app.selection_info_content().unwrap().lines,
+                vec!["3 個選択", "合計サイズ 3.0 KB (フォルダを除く)"]
+            );
+
+            app.image_metas[2] = None;
+            assert_eq!(
+                app.selection_info_content().unwrap().lines,
+                vec!["3 個選択"]
+            );
+        }
+    }
+
+    #[test]
+    fn section1732_folder_only_selection_has_no_total_size() {
+        let mut app = setup_app_for_test();
+        app.items = vec![GridItem::Folder("a".into()), GridItem::Folder("b".into())];
+        app.image_metas = vec![None, Some((1, 0))];
+        app.checked = HashSet::from([0, 1]);
+        app.settings.thumb_tooltip_show_file_size = true;
+        assert_eq!(
+            app.selection_info_content().unwrap().lines,
+            vec!["2 個選択"]
+        );
+    }
+
+    #[test]
     fn bottom_bar_reserves_height_from_grid_central_panel() {
         let mut app = setup_app_for_test();
         app.settings.selection_info_display_mode =
@@ -24566,6 +26780,114 @@ mod book_reorder_drag_tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn realmachine55_book_reorder_old_release_preserves_fresh_group_identity() {
+        let mut state = reorder_state(&["A", "B", "C", "D", "E"], &["A"]);
+        let old_group = state.selected_keys.clone();
+        book_reorder_select_single(&mut state, 1);
+        let fresh_group = state.selected_keys.clone();
+        state.selection_anchor = Some(1);
+        state.dragging = Some(1);
+        state.drag_auto_scroll_enabled = true;
+
+        assert!(move_book_reorder_group(&mut state, &old_group, 3));
+        assert_eq!(reorder_names(&state), vec!["B", "C", "A", "D", "E"]);
+        assert_eq!(state.selected_keys, fresh_group);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.selection_anchor, Some(0));
+        assert_eq!(state.dragging, Some(0));
+        assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn realmachine55_book_reorder_handler_known_end_then_fresh_drag_same_batch() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&["A", "B", "C", "D", "E"], &["A"])));
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.draw_book_reorder(ctx),
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let rect = |index| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", index)))
+                    .unwrap()
+            })
+        };
+        let a = rect(0usize).center();
+        let b = rect(1usize).center();
+        let b_response_id = ctx.data(|data| {
+            data.get_temp::<egui::Id>(egui::Id::unique(("book_reorder_test_response_id", 1usize)))
+                .unwrap()
+        });
+        let c = rect(2usize).right_center() - egui::vec2(6.0, 0.0);
+        let edge = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(a), edge(a, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(c)]);
+        assert_eq!(app.book_reorder.as_ref().unwrap().dragging, Some(0));
+        frame(
+            &mut app,
+            vec![
+                edge(c, false),
+                edge(b, true),
+                egui::Event::PointerMoved(b + egui::vec2(20.0, 0.0)),
+            ],
+        );
+        assert_eq!(
+            reorder_names(app.book_reorder.as_ref().unwrap()),
+            vec!["B", "C", "A", "D", "E"]
+        );
+        assert!(
+            ctx.read_response(b_response_id)
+                .unwrap()
+                .is_pointer_button_down_on()
+        );
+        assert!(!ctx.read_response(b_response_id).unwrap().drag_started());
+        assert_eq!(ctx.dragged_id(), None);
+        // click_and_drag keeps this new press pending until the next pass.
+        // Reordering A must not reassign B's captured widget to its old slot.
+        frame(&mut app, vec![]);
+        assert_eq!(
+            ctx.data(|data| data
+                .get_temp::<egui::Id>(egui::Id::unique(("book_reorder_test_response_id", 0usize)))
+                .unwrap()),
+            b_response_id
+        );
+        assert_eq!(ctx.dragged_id(), Some(b_response_id));
+        let response = ctx.read_response(b_response_id).unwrap();
+        assert!(response.drag_started() && response.dragged());
+        assert!(response.is_pointer_button_down_on());
+        let state = app.book_reorder.as_ref().unwrap();
+        assert_eq!(reorder_names(state), vec!["B", "C", "A", "D", "E"]);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.selection_anchor, Some(0));
+        assert_eq!(state.dragging, Some(0));
+        assert!(state.drag_auto_scroll_enabled);
+        assert!(
+            state
+                .selected_keys
+                .contains(&book_reorder_entry_key(&state.entries[0]))
+        );
     }
 
     #[test]
@@ -27201,6 +29523,66 @@ mod compute_cell_size_tests {
     }
 
     #[test]
+    fn realmachine55_positionless_release_does_not_reorder_details_header() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let columns = details_column_rects(
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1200.0, 24.0)),
+            &app.settings,
+            false,
+            false,
+        );
+        let size_rect = columns
+            .iter()
+            .find(|(col, _)| *col == DetailsColumn::Size)
+            .unwrap()
+            .1;
+        let name_rect = columns
+            .iter()
+            .find(|(col, _)| *col == DetailsColumn::Name)
+            .unwrap()
+            .1;
+        let from = size_rect.center();
+        let to = name_rect.left_center() + egui::vec2(4.0, 0.0);
+        let before = app.settings.details_column_order.clone();
+        let mut draw = |events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            app.interact_details_header_drag(
+                                ui,
+                                DetailsColumnSet::Details,
+                                DetailsColumn::Size,
+                                size_rect,
+                                &columns,
+                            );
+                        })
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(vec![egui::Event::PointerMoved(from)]);
+        draw(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        draw(vec![egui::Event::PointerMoved(to)]);
+        draw(vec![egui::Event::PointerButtonReleased {
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(app.settings.details_column_order, before);
+    }
+
+    #[test]
     fn dedicated_bar_reorder_changes_only_dedicated_order() {
         let mut settings = crate::settings::Settings::default();
         settings.details_column_order = DetailsColumnId::default_order().to_vec();
@@ -27379,6 +29761,26 @@ mod compute_cell_size_tests {
         assert_eq!(tall_max_offset, 400.0);
         assert_eq!(short_total_h, 1050.0);
         assert_eq!(short_max_offset, 600.0);
+    }
+
+    #[test]
+    fn snapped_scroll_extent_short_viewport_bounds_touch_to_occupied_rows() {
+        for (natural_h, expected) in [(270.0, 0.0), (810.0, 540.0)] {
+            let (content_h, max_offset) = snapped_scroll_extent(natural_h, 160.0, 270.0);
+            assert_eq!(max_offset, expected);
+            assert_eq!(content_h, expected + 160.0);
+            let moved = apply_grid_touch_scroll_delta(0.0, 0.0, -10000.0, 270.0, max_offset);
+            assert_eq!(moved.anchor_y, expected);
+            assert_eq!(moved.remainder_y, 0.0);
+            let settled = settle_grid_touch_scroll(
+                moved.anchor_y,
+                moved.remainder_y,
+                270.0,
+                max_offset,
+                None,
+            );
+            assert_eq!(settled.anchor_y, expected);
+        }
     }
 
     #[test]
@@ -31103,7 +33505,12 @@ mod grid_reclick_open_tests {
                     matches!(&harness.state().background_navs[0], AddressBarNav::Direct(path, _) if path == harness.state().app.tmp.path())
                 );
                 assert_eq!(
-                    harness.state().app.select_after_load.as_deref(),
+                    harness
+                        .state()
+                        .app
+                        .select_after_load
+                        .as_ref()
+                        .and_then(crate::app::AfterLoadSelection::name),
                     Some("child")
                 );
                 click_at(&mut harness, egui::pos2(30.0, 170.0));
@@ -32083,6 +34490,88 @@ mod grid_reclick_open_tests {
     }
 
     #[test]
+    fn section1732_folder_click_selection_preserves_checks_and_includes_shift_range() {
+        for mode in [
+            GridClickSelectionMode::Check,
+            GridClickSelectionMode::Explorer,
+        ] {
+            for drive_list in [false, true] {
+                let mut harness = handler_harness(mode, false, Some(0), false, false);
+                {
+                    let app = &mut harness.state_mut().app;
+                    app.items = vec![
+                        GridItem::Image("a.jpg".into()),
+                        GridItem::Folder("album".into()),
+                        GridItem::Image("b.jpg".into()),
+                    ];
+                    app.items_are_rating_view = !drive_list;
+                    app.items_are_drive_list = drive_list;
+                    app.checked = HashSet::from([0]);
+                    assert!(!app.subfolder_expansion_available());
+                }
+                click_cell(&mut harness, 1, egui::Modifiers::CTRL);
+                assert_eq!(harness.state().activations, 0);
+                if drive_list {
+                    assert!(!harness.state().app.checked.contains(&1));
+                } else {
+                    assert_eq!(harness.state().app.checked, HashSet::from([0, 1]));
+                }
+                // Reset the existing anchor through the real selection handler, then
+                // extend across the Folder row to the image at the other end.
+                click_cell(&mut harness, 0, egui::Modifiers::NONE);
+                click_cell(&mut harness, 2, egui::Modifiers::SHIFT);
+                assert_eq!(harness.state().app.checked.contains(&1), !drive_list);
+                assert_eq!(harness.state().activations, 0);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn section1732_collection_root_folder_clicks_are_checkable() {
+        for mode in [
+            GridClickSelectionMode::Check,
+            GridClickSelectionMode::Explorer,
+        ] {
+            for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT] {
+                // Each case is one selection click, independent of double-click pairing.
+                let mut harness = handler_harness(mode, false, None, false, false);
+                {
+                    let app = &mut harness.state_mut().app;
+                    let folder = app.tmp.path().join("collection-folder");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    crate::app::tests::install_collection_item_for_detached_plan(
+                        app,
+                        &folder,
+                        crate::collection_store::CollectionResolvedKind::Folder,
+                    );
+                    app.collection_ui.set_read_phase_for_test(false);
+                    app.selected = modifiers.shift.then_some(0);
+                    assert!(!app.subfolder_expansion_available());
+                }
+                click_cell(&mut harness, 0, modifiers);
+                // Explorer keeps a lone Ctrl-selected item in `selected`;
+                // Check mode and Shift ranges explicitly check even one item.
+                assert_eq!(
+                    harness.state().app.selected,
+                    Some(0),
+                    "{mode:?} {modifiers:?}"
+                );
+                assert_eq!(
+                    harness.state().app.checked,
+                    if mode == GridClickSelectionMode::Check || modifiers.shift {
+                        HashSet::from([0])
+                    } else {
+                        HashSet::new()
+                    },
+                    "{mode:?} {modifiers:?}",
+                );
+                assert_eq!(harness.state().activations, 0, "{mode:?} {modifiers:?}");
+            }
+        }
+    }
+
+    #[test]
     fn shift_range_plain_click_on_cursor_collapses_without_opening() {
         let mut harness =
             handler_harness(GridClickSelectionMode::Explorer, true, None, false, false);
@@ -32176,6 +34665,94 @@ mod grid_reclick_open_tests {
                 modifiers,
             })
             .collect()
+    }
+
+    fn timestamp_919_grid_pass(
+        harness: &mut Harness<'static, HandlerState>,
+        pos: egui::Pos2,
+        pass: f64,
+        stamps: Option<(f64, f64)>,
+    ) {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        for (pressed, time) in [(true, stamps.map(|s| s.0)), (false, stamps.map(|s| s.1))] {
+            if let Some(time) = time {
+                events.push(egui::Event::PointerButtonTime {
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    time,
+                });
+            }
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let raw = harness.input_mut();
+        raw.time = Some(pass);
+        raw.input_clock = Some(pass);
+        raw.events = events;
+        // Keep annotations and button events in the same RawInput; event() would
+        // split them into independent egui passes.
+        harness.step();
+    }
+
+    #[test]
+    fn grid_919_timestamped_stall_opens_cell_but_unstamped_does_not() {
+        for known in [false, true] {
+            let mut harness =
+                handler_harness(GridClickSelectionMode::Explorer, false, None, false, false);
+            harness
+                .ctx
+                .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
+            let pos = cell_rect(0).center();
+            harness.hover_at(pos);
+            harness.run();
+            timestamp_919_grid_pass(&mut harness, pos, 1.08, known.then_some((1.0, 1.08)));
+            assert_eq!(harness.state().activations, 0);
+            timestamp_919_grid_pass(&mut harness, pos, 1.8, known.then_some((1.25, 1.33)));
+            assert_eq!(harness.state().activations, usize::from(known));
+        }
+    }
+
+    #[test]
+    fn grid_919_timestamped_stall_pairs_background_but_unstamped_does_not() {
+        for known in [false, true] {
+            let mut harness = background_harness(GridClickSelectionMode::Explorer);
+            harness
+                .ctx
+                .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
+            let pos = egui::pos2(30.0, 170.0);
+            harness.hover_at(pos);
+            harness.run();
+            timestamp_919_grid_pass(&mut harness, pos, 1.08, known.then_some((1.0, 1.08)));
+            assert!(harness.state().background_navs.is_empty());
+            timestamp_919_grid_pass(&mut harness, pos, 1.8, known.then_some((1.25, 1.33)));
+            assert_eq!(harness.state().background_navs.len(), usize::from(known));
+        }
+    }
+
+    #[test]
+    fn grid_919_mixed_timestamp_pairs_retain_pass_interval_in_both_orders() {
+        for first_known in [false, true] {
+            let mut harness =
+                handler_harness(GridClickSelectionMode::Explorer, false, None, false, false);
+            harness
+                .ctx
+                .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
+            let pos = cell_rect(0).center();
+            harness.hover_at(pos);
+            harness.run();
+            timestamp_919_grid_pass(&mut harness, pos, 1.08, first_known.then_some((1.0, 1.08)));
+            timestamp_919_grid_pass(
+                &mut harness,
+                pos,
+                1.8,
+                (!first_known).then_some((1.25, 1.33)),
+            );
+            assert_eq!(harness.state().activations, 0);
+        }
     }
 
     fn section1680_double_click(harness: &mut Harness<'static, HandlerState>, pos: egui::Pos2) {
@@ -32328,6 +34905,68 @@ mod grid_reclick_open_tests {
         assert_eq!(harness.state().app.selected, Some(1));
         assert_eq!(harness.state().app.checked, HashSet::from([0, 1]));
         assert_eq!(harness.state().activations, 0);
+    }
+
+    #[test]
+    fn realmachine55_positionless_grid_release_preserves_the_next_cell_click() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            let mut harness =
+                handler_harness(GridClickSelectionMode::Check, false, None, false, false);
+            harness.hover_at(cell_rect(0).center());
+            harness.run();
+            pointer_button(&mut harness, cell_rect(0).center(), button, true);
+            let mut events = vec![egui::Event::PointerButtonReleased {
+                button,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            events.extend(section1680_edges(
+                cell_rect(1).center(),
+                &[true, false],
+                egui::Modifiers::CTRL,
+            ));
+            harness.input_mut().events = events;
+            harness.run();
+            assert_eq!(harness.state().app.selected, Some(1));
+            assert_eq!(harness.state().app.checked, HashSet::from([1]));
+            assert_eq!(harness.state().activations, 0);
+            assert!(harness.state().app.context_menu_idx.is_none());
+        }
+    }
+
+    #[test]
+    fn realmachine55_positionless_grid_release_retires_old_right_drag_before_fresh_press() {
+        let mut harness = handler_harness(GridClickSelectionMode::Check, false, None, false, false);
+        let first = cell_rect(0).center();
+        let next = cell_rect(1).center();
+        harness
+            .state_mut()
+            .app
+            .settings
+            .ring_shortcuts
+            .set_right_drag_mode(
+                crate::ring_shortcut::RightDragContext::Grid,
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        pointer_button(&mut harness, first, egui::PointerButton::Secondary, true);
+        assert!(harness.state().app.mouse_ring_flick.is_some());
+        harness.input_mut().events = vec![
+            egui::Event::PointerButtonReleased {
+                button: egui::PointerButton::Secondary,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: next,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        // A held ring gesture intentionally requests further frames: inspect
+        // this input boundary instead of waiting for the UI to become idle.
+        harness.step();
+        let flick = harness.state().app.mouse_ring_flick.as_ref().unwrap();
+        assert_eq!(flick.start_pos, next);
+        assert!(harness.state().app.context_menu_idx.is_none());
     }
 
     #[test]
@@ -33281,6 +35920,86 @@ mod grid_reclick_open_tests {
     }
 
     #[test]
+    fn section1804_stack_pending_background_click_keeps_explicit_deselection() {
+        use crate::app::{OpenRequestOwner, StartupListIntent};
+        use crate::filename_stack_ui::StackSelectionTarget;
+
+        for restore in [false, true] {
+            let mut harness =
+                handler_harness(GridClickSelectionMode::Explorer, false, None, false, false);
+            let folder = {
+                let app = &mut harness.state_mut().app;
+                app.active_quick_folder_slot = None;
+                app.settings.restore_folder_cursor_on_revisit = restore;
+                app.settings.auto_fullscreen_image_folders = false;
+                app.settings.grid_background_double_click_parent = false;
+                app.settings.stack_script_enabled = false;
+                app.settings.stack_separator = '_';
+                app.settings.sort_order = crate::settings::SortOrder::FileName;
+                app.settings.facet_filter.exts.insert("png".into());
+                let folder = app.tmp.path().join("stack-background-clear");
+                std::fs::create_dir(&folder).unwrap();
+                for name in ["a_1.jpg", "a_2.jpg", "b_1.png", "c_1.png"] {
+                    image::RgbImage::new(1, 1).save(folder.join(name)).unwrap();
+                }
+                for stacked in [false, true] {
+                    app.stack_mode_requested = stacked;
+                    assert!(app.load_folder_with_scan_owned(
+                        folder.clone(),
+                        None,
+                        OpenRequestOwner::Navigation,
+                        StartupListIntent::ExplicitList,
+                    ));
+                    app.finish_direct_navigation_scan_before_hydration_for_test();
+                    app.finish_page_identity_preparation_for_test();
+                    if !stacked {
+                        app.move_grid_cursor(Some(3), crate::app::GridCursorIntent::Automatic);
+                        app.grid_scroll.set_position(175.0);
+                    }
+                }
+                assert!(app.stack_script_pending.is_some());
+                assert!(app.stack_view.is_none());
+                assert_eq!(app.folder_history[&folder], (175.0, Some(3)));
+                assert_eq!(app.selected, Some(if restore { 3 } else { 2 }));
+                let selected = app.selected.unwrap();
+                app.checked.insert(selected);
+                folder
+            };
+
+            // Drive the actual Explorer background handler with headless pointer events.
+            // The harness deliberately does not poll grouping while the click is handled.
+            click_at(&mut harness, egui::pos2(440.0, 170.0));
+            assert_eq!(harness.state().app.selected, None);
+            assert_eq!(
+                harness.state().app.stack_selection_target,
+                Some(StackSelectionTarget::Clear)
+            );
+            // Repeating the same explicit deselection must not turn it into a keep.
+            click_at(&mut harness, egui::pos2(440.0, 170.0));
+            let app = &mut harness.state_mut().app;
+            assert_eq!(app.selected, None);
+            assert!(app.checked.is_empty());
+            assert_eq!(
+                app.stack_selection_target,
+                Some(StackSelectionTarget::Clear)
+            );
+            app.grid_scroll.set_position(250.0);
+            let ctx = egui::Context::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while app.stack_script_pending.is_some() || app.sidecar_restore_active() {
+                assert!(std::time::Instant::now() < deadline, "stack did not settle");
+                app.poll_stack_script(&ctx);
+                app.finish_page_identity_preparation_for_test();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(app.stack_view.is_some());
+            assert_eq!(app.selected, None, "restore={restore}");
+            assert_eq!(app.grid_scroll.offset(), if restore { 250.0 } else { 0.0 });
+            assert_eq!(app.folder_history[&folder], (175.0, Some(3)));
+        }
+    }
+
+    #[test]
     fn background_gesture_left_cancel_does_not_clear_grid_selection() {
         let mut harness = handler_harness(
             GridClickSelectionMode::Explorer,
@@ -33600,6 +36319,10 @@ mod decide_drag_payload_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "ui_main/toolbar_bg_menu_1876_tests.rs"]
+mod toolbar_bg_menu_1876_tests;
+
 /// ツールバーの折り返しを固定する。
 ///
 /// `horizontal_wrapped` は **折り返し判定に要求サイズ、カーソル前進に実サイズ** を使う
@@ -33609,13 +36332,13 @@ mod decide_drag_payload_tests {
 #[cfg(test)]
 mod toolbar_wrap_tests {
     use super::{
-        sort_combo_popup_height, sort_combo_popup_style, toolbar_combo_slot, toolbar_combo_width,
+        grid_sort_combo, sort_combo_popup_height, toolbar_combo_slot, toolbar_combo_width,
         toolbar_text_width,
     };
     use eframe::egui;
 
     #[test]
-    fn sort_popup_shows_all_ten_rows_or_fits_a_short_screen() {
+    fn sort_popup_shows_all_standard_rows_or_fits_a_short_screen() {
         use egui_kittest::kittest::Queryable;
 
         for (screen_size, font_size, all_rows_expected) in [
@@ -33641,12 +36364,13 @@ mod toolbar_wrap_tests {
                         let orders = crate::settings::SortOrder::all();
                         let height =
                             sort_combo_popup_height(ui, orders.len(), false, false, false, 0, 0);
-                        let combo = egui::ComboBox::from_id_salt("ten-sort-rows")
-                            .width(100.0)
-                            .height(height)
-                            .popup_style(sort_combo_popup_style())
-                            .selected_text("ソート")
-                            .show_ui(ui, |ui| {
+                        let combo = grid_sort_combo(
+                            ui,
+                            true,
+                            "ソート".to_owned(),
+                            "ten-sort-rows",
+                            height,
+                            |ui| {
                                 ui.spacing_mut().interact_size.y = 22.0;
                                 ui.style_mut().text_styles.insert(
                                     egui::TextStyle::Button,
@@ -33660,7 +36384,8 @@ mod toolbar_wrap_tests {
                                         .unwrap()
                                         .push((row.rect, ui.clip_rect()));
                                 }
-                            });
+                            },
+                        );
                         crate::ui_helpers::set_accessibility_label(&combo.response, "ソート");
                         *observed_id.lock().unwrap() = Some(combo.response.id);
                     });
@@ -33684,7 +36409,7 @@ mod toolbar_wrap_tests {
             );
             if all_rows_expected {
                 let geometry = row_geometry.lock().unwrap();
-                assert_eq!(geometry.len(), 10);
+                assert_eq!(geometry.len(), crate::settings::SortOrder::all().len());
                 assert!(
                     geometry
                         .iter()
@@ -33718,17 +36443,25 @@ mod toolbar_wrap_tests {
     fn collection_sort_popup_shows_manual_shuffle_and_all_standard_rows_or_fits_screen() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
-        for (screen_size, font_size, all_rows_expected) in [
-            (egui::vec2(600.0, 480.0), 14.0, true),
-            (egui::vec2(600.0, 480.0), 22.0, true),
-            (egui::vec2(360.0, 150.0), 14.0, false),
+        // Keep all 16 rows at the minimum supported logical size, including 150% UI scale.
+        // Smaller viewports still exercise clipping and the scroll fallback.
+        for (screen_size, font_size, ui_scale, all_rows_expected) in [
+            (egui::vec2(1093.0, 614.0), 14.0, 1.0, true),
+            (egui::vec2(1093.0, 614.0), 14.0, 1.5, true),
+            (egui::vec2(1093.0, 614.0), 22.0, 1.5, true),
+            // With the unrelated 400pt cap removed these rows fit; scrolling is unnecessary.
+            (egui::vec2(600.0, 480.0), 22.0, 1.0, true),
+            (egui::vec2(360.0, 150.0), 14.0, 1.0, false),
         ] {
             let combo_id = std::sync::Arc::new(std::sync::Mutex::new(None));
             let observed_id = combo_id.clone();
             let row_geometry = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let observed_rows = row_geometry.clone();
             let mut harness = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_context_setup(move |ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::settings::apply_ui_scale_factor(ctx, ui_scale);
+                })
                 .with_size(screen_size)
                 .build_ui(move |root_ui| {
                     egui::CentralPanel::default().show(root_ui, |ui| {
@@ -33741,12 +36474,13 @@ mod toolbar_wrap_tests {
                         let orders = crate::settings::SortOrder::all();
                         let height =
                             sort_combo_popup_height(ui, orders.len(), true, false, false, 0, 0);
-                        let combo = egui::ComboBox::from_id_salt("collection-sort-rows")
-                            .width(100.0)
-                            .height(height)
-                            .popup_style(sort_combo_popup_style())
-                            .selected_text("手動")
-                            .show_ui(ui, |ui| {
+                        let combo = grid_sort_combo(
+                            ui,
+                            true,
+                            "手動".to_owned(),
+                            "collection-sort-rows",
+                            height,
+                            |ui| {
                                 ui.spacing_mut().interact_size.y = 22.0;
                                 ui.style_mut().text_styles.insert(
                                     egui::TextStyle::Button,
@@ -33764,7 +36498,7 @@ mod toolbar_wrap_tests {
                                 ui.separator();
                                 for &order in orders {
                                     let row = ui.add_enabled(
-                                        !order.is_rating(),
+                                        !order.is_rating() && order.lazy_metric().is_none(),
                                         egui::Button::selectable(false, order.short_label()),
                                     );
                                     observed_rows
@@ -33772,7 +36506,8 @@ mod toolbar_wrap_tests {
                                         .unwrap()
                                         .push((row.rect, ui.clip_rect()));
                                 }
-                            });
+                            },
+                        );
                         crate::ui_helpers::set_accessibility_label(&combo.response, "ソート");
                         *observed_id.lock().unwrap() = Some(combo.response.id);
                     });
@@ -33782,6 +36517,8 @@ mod toolbar_wrap_tests {
             egui::Popup::open_id(&harness.ctx, popup_id);
             harness.run();
             harness.run();
+            assert_eq!(harness.ctx.content_rect().size(), screen_size);
+            assert!((harness.ctx.zoom_factor() - ui_scale).abs() < 0.01);
             let popup_rect = harness
                 .ctx
                 .memory(|memory| memory.area_rect(popup_id))
@@ -33794,14 +36531,14 @@ mod toolbar_wrap_tests {
                 popup_rect.bottom() <= screen_size.y + 1.0,
                 "popup below screen: {popup_rect:?} / {screen_size:?}"
             );
-            let geometry = row_geometry.lock().unwrap();
-            assert_eq!(geometry.len(), 12);
+            let geometry = row_geometry.lock().unwrap().clone();
+            assert_eq!(geometry.len(), crate::settings::SortOrder::all().len() + 2);
             if all_rows_expected {
                 assert!(
                     geometry
                         .iter()
-                        .all(|(row, clip)| row.bottom() <= clip.bottom() + 1.0),
-                    "a collection sort row is outside the scroll viewport: {geometry:?}"
+                        .all(|(row, clip)| clip.expand(1.0).contains_rect(*row)),
+                    "a collection sort row is outside the scroll viewport: screen={screen_size:?}, font={font_size}, scale={ui_scale}, rows={geometry:?}"
                 );
                 assert!(
                     geometry.last().unwrap().0.bottom() <= popup_rect.bottom(),
@@ -33809,14 +36546,50 @@ mod toolbar_wrap_tests {
                 );
                 for &order in crate::settings::SortOrder::all() {
                     let node = harness.get_by_label(order.short_label());
-                    assert_eq!(node.accesskit_node().is_disabled(), order.is_rating());
+                    assert_eq!(
+                        node.accesskit_node().is_disabled(),
+                        order.is_rating() || order.lazy_metric().is_some()
+                    );
                 }
             } else {
                 assert!(
                     geometry
                         .last()
                         .is_some_and(|(row, clip)| row.bottom() > clip.bottom()),
-                    "short screen should use the popup's scroll viewport"
+                    "short screen should use the popup's scroll viewport: screen={screen_size:?}, font={font_size}, scale={ui_scale}, rows={geometry:?}"
+                );
+                let before_last_bottom = geometry.last().unwrap().0.bottom();
+                harness.hover_at(popup_rect.center());
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -10000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.step();
+                harness.run();
+                let scrolled = row_geometry.lock().unwrap();
+                let (last, clip) = scrolled.last().unwrap();
+                assert!(
+                    last.bottom() < before_last_bottom - 1.0,
+                    "wheel did not scroll the popup: before={before_last_bottom}, last={last:?}"
+                );
+                assert!(
+                    last.top() >= clip.top() - 1.0 && last.bottom() <= clip.bottom() + 1.0,
+                    "last row is unreachable on the short screen: last={last:?}, clip={clip:?}"
+                );
+                let scrolled_popup = harness
+                    .ctx
+                    .memory(|memory| memory.area_rect(popup_id))
+                    .unwrap();
+                assert!(
+                    harness
+                        .ctx
+                        .content_rect()
+                        .expand(1.0)
+                        .contains_rect(scrolled_popup),
+                    "scrolling moved the popup outside the screen: {scrolled_popup:?}"
                 );
             }
         }
@@ -33824,14 +36597,17 @@ mod toolbar_wrap_tests {
 
     #[test]
     fn collection_popup_first_frame_fits_right_edge_at_150_percent_dpi() {
+        let screen_size = egui::vec2(1093.0, 614.0);
         let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed = rows.clone();
         let id = std::sync::Arc::new(std::sync::Mutex::new(None));
         let observed_id = id.clone();
         let fonts_set = std::cell::Cell::new(false);
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(853.0, 533.0))
-            .with_pixels_per_point(1.5)
+            .with_size(screen_size)
+            .with_context_setup(|ctx| {
+                crate::settings::apply_ui_scale_factor(ctx, 1.5);
+            })
             .build_ui(move |root_ui| {
                 let ctx = &root_ui.ctx().clone();
                 if !fonts_set.replace(true) {
@@ -33841,14 +36617,18 @@ mod toolbar_wrap_tests {
                 }
                 egui::Panel::top("probe").show(root_ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add_space(700.0);
-                        let h = sort_combo_popup_height(ui, 10, true, false, false, 0, 0);
-                        let combo = egui::ComboBox::from_id_salt("probe_combo")
-                            .width(100.0)
-                            .height(h)
-                            .popup_style(sort_combo_popup_style())
-                            .selected_text("手動")
-                            .show_ui(ui, |ui| {
+                        ui.add_space(screen_size.x - 153.0);
+                        let h = sort_combo_popup_height(
+                            ui,
+                            crate::settings::SortOrder::all().len(),
+                            true,
+                            false,
+                            false,
+                            0,
+                            0,
+                        );
+                        let combo =
+                            grid_sort_combo(ui, true, "手動".to_owned(), "probe_combo", h, |ui| {
                                 let family = egui::FontFamily::Name(std::sync::Arc::<str>::from(
                                     crate::ui_fonts::TOOLBAR_TEXT_FAMILY_NAME,
                                 ));
@@ -33874,7 +36654,7 @@ mod toolbar_wrap_tests {
                                 ui.separator();
                                 for &order in crate::settings::SortOrder::all() {
                                     let r = ui.add_enabled(
-                                        !order.is_rating(),
+                                        !order.is_rating() && order.lazy_metric().is_none(),
                                         egui::Button::selectable(false, order.short_label()),
                                     );
                                     observed.lock().unwrap().push((
@@ -33892,6 +36672,9 @@ mod toolbar_wrap_tests {
             });
         harness.run();
         harness.run();
+        assert_eq!(harness.ctx.content_rect().size(), screen_size);
+        assert!((harness.ctx.zoom_factor() - 1.5).abs() < 0.01);
+        assert!((harness.ctx.pixels_per_point() - 1.5).abs() < 0.01);
         let combo_id = id.lock().unwrap().unwrap();
         let popup_id = combo_id.with("popup");
         let point = harness.ctx.read_response(combo_id).unwrap().rect.center();
@@ -33919,9 +36702,12 @@ mod toolbar_wrap_tests {
         for _ in 0..2 {
             harness.run();
             let rect = harness.ctx.memory(|m| m.area_rect(popup_id)).unwrap();
-            assert!(rect.left() >= -1.0 && rect.right() <= 854.0, "{rect:?}");
+            assert!(
+                harness.ctx.content_rect().expand(1.0).contains_rect(rect),
+                "popup outside minimum logical screen: {rect:?} / {screen_size:?}"
+            );
             let rows = rows.lock().unwrap();
-            assert_eq!(rows.len(), 12);
+            assert_eq!(rows.len(), crate::settings::SortOrder::all().len() + 2);
             for (index, (label, row, clip, enabled)) in rows.iter().enumerate() {
                 assert!(
                     row.left() >= clip.left() - 1.0
@@ -33945,6 +36731,89 @@ mod toolbar_wrap_tests {
     ];
 
     #[test]
+    fn sort_popup_area_height_restores_both_themes_before_contents_and_other_areas() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            let light = ctx.style_of(egui::Theme::Light);
+            let dark = ctx.style_of(egui::Theme::Dark);
+            let original = ctx.global_style();
+            let mut combo_id = None;
+            let mut contents_seen = false;
+            for frame in 0..4 {
+                ctx.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1093.0, 614.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ctx.root_ui(|root| {
+                            egui::CentralPanel::default().show(root, |ui| {
+                                let combo = grid_sort_combo(
+                                    ui,
+                                    true,
+                                    "Sort".to_owned(),
+                                    "area-scope",
+                                    430.0,
+                                    |ui| {
+                                        assert!(std::sync::Arc::ptr_eq(
+                                            &ctx.style_of(egui::Theme::Light),
+                                            &light
+                                        ));
+                                        assert!(std::sync::Arc::ptr_eq(
+                                            &ctx.style_of(egui::Theme::Dark),
+                                            &dark
+                                        ));
+                                        if !contents_seen {
+                                            assert!(
+                                                ui.max_rect().height() >= 429.0,
+                                                "initial computed viewport cap was lost: {:?}",
+                                                ui.max_rect()
+                                            );
+                                        }
+                                        contents_seen = true;
+                                        for row in 0..17 {
+                                            let _ =
+                                                ui.selectable_label(false, format!("Row {row}"));
+                                        }
+                                        // A different Area opened from the contents reads the original default.
+                                        egui::Area::new(egui::Id::new("unrelated-area"))
+                                            .order(egui::Order::Tooltip)
+                                            .sizing_pass(true)
+                                            .show(ctx, |other| {
+                                                assert_eq!(
+                                                    other.max_rect().height(),
+                                                    original.spacing.default_area_size.y
+                                                )
+                                            });
+                                    },
+                                );
+                                combo_id = Some(combo.response.id);
+                            });
+                        })
+                    },
+                )
+                .drop_without_applying_deltas();
+                assert!(std::sync::Arc::ptr_eq(
+                    &ctx.style_of(egui::Theme::Light),
+                    &light
+                ));
+                assert!(std::sync::Arc::ptr_eq(
+                    &ctx.style_of(egui::Theme::Dark),
+                    &dark
+                ));
+                if frame == 0 {
+                    egui::Popup::open_id(&ctx, combo_id.unwrap().with("popup"));
+                }
+            }
+            assert!(contents_seen);
+        }
+    }
+
+    #[test]
     fn sort_popup_reserves_floating_scrollbar_width_before_its_contents() {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| {
@@ -33963,12 +36832,13 @@ mod toolbar_wrap_tests {
                 .run_pass(input.clone(), |ctx| {
                     ctx.root_ui(|root_ui| {
                         egui::CentralPanel::default().show(root_ui, |ui| {
-                            let combo = egui::ComboBox::from_id_salt("sort-popup-test")
-                                .width(100.0)
-                                .height(80.0)
-                                .popup_style(sort_combo_popup_style())
-                                .selected_text("シャッフル")
-                                .show_ui(ui, |ui| {
+                            let combo = grid_sort_combo(
+                                ui,
+                                true,
+                                "シャッフル".to_owned(),
+                                "sort-popup-test",
+                                80.0,
+                                |ui| {
                                     observed_popup_style = Some((
                                         ui.spacing().scroll.allocated_width(),
                                         ui.spacing().button_padding.x,
@@ -33979,7 +36849,8 @@ mod toolbar_wrap_tests {
                                             "シャッフル（再選択で並べ直す）",
                                         );
                                     }
-                                });
+                                },
+                            );
                             combo_id = Some(combo.response.id);
                         })
                     });
@@ -34405,7 +37276,7 @@ mod section207_tests {
                                                     );
                                                 }
                                                 layout::FolderTailPart::Input => {
-                                                    layout::address_input(ui, None, |ui| {
+                                                    layout::address_input(ui, None, false, |ui| {
                                                         crate::ime_focus::add_singleline(
                                                             ui,
                                                             &mut path,
@@ -34437,7 +37308,7 @@ mod section207_tests {
             only_folder_and_tree(&mut env);
             let folder = env.tmp.path().join("physical-parent-button");
             std::fs::create_dir_all(&folder).unwrap();
-            env.load_folder_with_scan(folder, None);
+            env.load_folder_and_finish_for_test(folder);
             let app = Rc::new(RefCell::new(env));
             let render = Rc::clone(&app);
             let settings_menu = Rc::new(Cell::new(false));
@@ -34590,7 +37461,7 @@ mod section207_tests {
         click_location_menu(&mut harness, "保管");
         harness.run();
         assert!(
-            matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, crate::app::StartupListIntent::ExplicitList)] if path == &target)
+            matches!(nav.borrow().as_slice(), [AddressBarNav::LocationJump(LocationJumpTarget::Physical(path))] if path == &target)
         );
         assert!(
             harness.query_by_label("保管").is_none(),
@@ -34616,6 +37487,465 @@ mod section207_tests {
                 modifiers: egui::Modifiers::NONE,
             });
             harness.step();
+        }
+    }
+
+    #[test]
+    fn location_jump_places_organize_menu_accepts_each_search_owner() {
+        use crate::app::top_level_grid_view::{TopLevelGridRestore, TopLevelGridSurface};
+        use crate::settings::FileOrganizeDestination;
+        for kind in 0..4 {
+            let mut env = crate::app::setup_app_for_test();
+            only_folder_and_tree(&mut env);
+            let origin = env.tmp.path().join("pre-search");
+            let target = env.tmp.path().join("organize-target");
+            std::fs::create_dir(&origin).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            env.current_folder = Some(origin.clone());
+            env.top_level_grid_view
+                .replace_surface(TopLevelGridSurface::Folder);
+            match kind {
+                0 => env.open_global_search(),
+                1 => {
+                    let row = env.tmp.path().join("result.zip");
+                    crate::global_search_ui::adopt_everything_for_test(
+                        &mut env,
+                        &egui::Context::default(),
+                        "places-menu",
+                        crate::global_search_ui::everything_dataset_for_test(vec![
+                            GridItem::ZipFile(row),
+                        ]),
+                    );
+                    assert!(matches!(
+                        env.global_search.accepted,
+                        crate::global_search_ui::SearchAccepted::Everything { .. }
+                    ));
+                }
+                2 => env.open_favsearch(),
+                _ => env.open_tag_view(),
+            }
+            assert!(
+                matches!(env.top_level_grid_view.return_to(), Some(TopLevelGridRestore::Folder(path)) if path == &origin)
+            );
+            env.settings.show_location_desktop = false;
+            env.settings.show_location_pictures = false;
+            env.settings.show_location_downloads = false;
+            env.settings.show_location_videos = false;
+            env.settings.show_location_music = false;
+            env.settings.show_location_drive_roots = false;
+            env.settings.file_organize_destinations = vec![FileOrganizeDestination {
+                name: "整理先の検証".into(),
+                path: target.clone(),
+            }];
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let nav = Rc::new(RefCell::new(Vec::new()));
+            let nav_render = Rc::clone(&nav);
+            let fonts = Cell::new(false);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(1100.0, 480.0))
+                .build_ui(move |root_ui| {
+                    crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                        let ctx = root_ui.ctx().clone();
+                        if !fonts.replace(true) {
+                            crate::ui_fonts::configure_fonts(&ctx);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        if let Some(candidate) = render.borrow_mut().render_toolbar(root_ui).1 {
+                            nav_render.borrow_mut().push(candidate);
+                        }
+                    });
+                });
+            harness.run();
+            let places = harness.get_by_label("場所▼");
+            assert!(!places.accesskit_node().is_disabled(), "kind={kind}");
+            click_location_menu(&mut harness, "場所▼");
+            harness.run();
+            click_location_menu(&mut harness, "整理先");
+            harness.run();
+            click_location_menu(&mut harness, "整理先の検証");
+            harness.run();
+            assert!(
+                matches!(nav.borrow().as_slice(), [AddressBarNav::LocationJump(LocationJumpTarget::Physical(path))] if path == &target),
+                "kind={kind}"
+            );
+            assert!(harness.query_by_label("整理先の検証").is_none());
+            let candidate = nav.borrow_mut().pop().unwrap();
+            let mut app = app.borrow_mut();
+            assert!(app.apply_fullscreen_close_nav_immediate(candidate));
+            assert!(app.folder_open_preparation_pending());
+            assert!(
+                app.global_search.active || app.favsearch.active || app.tag_view.active,
+                "the actual menu's explicit jump must retain search until its scan succeeds"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn toolbar_favorite_search_buttons_dropdown_and_pinned_book_use_the_toolbar_lane() {
+        use crate::app::top_level_grid_view::{TopLevelGridRestore, TopLevelGridSurface};
+        use crate::settings::{FavoriteEntry, ToolbarSectionDisplay};
+        for kind in 0..4 {
+            for control in 0..3 {
+                let mut env = crate::app::setup_app_for_test();
+                for &section in TS::default_order() {
+                    set_toolbar_section_visible(&mut env.settings, section, false);
+                }
+                let origin = env.tmp.path().join("toolbar-pre-search");
+                std::fs::create_dir(&origin).unwrap();
+                env.current_folder = Some(origin.clone());
+                env.top_level_grid_view
+                    .replace_surface(TopLevelGridSurface::Folder);
+                let target = if control == 2 {
+                    let root = env.tmp.path().join("toolbar-books");
+                    env.settings.book_root = Some(root.clone());
+                    crate::books::create_book(&root, "検証ピン本").unwrap();
+                    env.book_shelf.snapshot =
+                        Some(crate::book_order::read_snapshot(&root).unwrap());
+                    env.settings.pinned_books = vec!["検証ピン本".into()];
+                    env.settings.show_toolbar_bookshelf = true;
+                    env.settings.toolbar_bookshelf_display = ToolbarSectionDisplay::Buttons;
+                    env.settings.toolbar_bookshelf_collapsed = false;
+                    crate::books::book_folder(&root, "検証ピン本")
+                } else {
+                    let target = env.tmp.path().join("toolbar-favorite");
+                    std::fs::create_dir(&target).unwrap();
+                    env.settings.favorites =
+                        vec![FavoriteEntry::new("検証お気に入り".into(), target.clone())];
+                    env.settings.show_toolbar_favorites = true;
+                    env.settings.toolbar_favorites_display = if control == 0 {
+                        ToolbarSectionDisplay::Buttons
+                    } else {
+                        ToolbarSectionDisplay::Dropdown
+                    };
+                    env.settings.toolbar_favorites_collapsed = false;
+                    target
+                };
+                match kind {
+                    0 => env.open_global_search(),
+                    1 => {
+                        let row = env.tmp.path().join("result.zip");
+                        crate::global_search_ui::adopt_everything_for_test(
+                            &mut env,
+                            &egui::Context::default(),
+                            "toolbar-search",
+                            crate::global_search_ui::everything_dataset_for_test(vec![
+                                GridItem::ZipFile(row),
+                            ]),
+                        );
+                        assert!(matches!(
+                            env.global_search.accepted,
+                            crate::global_search_ui::SearchAccepted::Everything { .. }
+                        ));
+                    }
+                    2 => env.open_favsearch(),
+                    _ => env.open_tag_view(),
+                }
+                assert!(
+                    matches!(env.top_level_grid_view.return_to(), Some(TopLevelGridRestore::Folder(path)) if path == &origin)
+                );
+                let app = Rc::new(RefCell::new(env));
+                let render = Rc::clone(&app);
+                let candidates = Rc::new(RefCell::new(Vec::new()));
+                let captured = Rc::clone(&candidates);
+                let fonts = Cell::new(false);
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1100.0, 480.0))
+                    .build_ui(move |root_ui| {
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            let ctx = root_ui.ctx().clone();
+                            if !fonts.replace(true) {
+                                crate::ui_fonts::configure_fonts(&ctx);
+                                ctx.request_repaint();
+                                return;
+                            }
+                            // Favorites and pinned books are the first toolbar result.
+                            // The address/location result is deliberately not used here.
+                            if let Some(path) = render.borrow_mut().render_toolbar(root_ui).0 {
+                                captured.borrow_mut().push(path);
+                            }
+                        });
+                    });
+                harness.run();
+                if control == 1 {
+                    harness.get_by_role(egui::accesskit::Role::ComboBox).click();
+                    harness.run();
+                }
+                click_location_menu(
+                    &mut harness,
+                    if control == 2 {
+                        "検証ピン本"
+                    } else {
+                        "検証お気に入り"
+                    },
+                );
+                harness.run();
+                assert_eq!(
+                    candidates.borrow().as_slice(),
+                    [target.clone()],
+                    "kind={kind} control={control}"
+                );
+                let candidate = candidates.borrow_mut().pop().unwrap();
+                let mut app = app.borrow_mut();
+                assert!(app.global_search.active || app.favsearch.active || app.tag_view.active);
+                app.verify_toolbar_favorite_jump_for_test(candidate, &origin);
+                assert_eq!(
+                    app.current_folder.as_ref(),
+                    Some(&origin),
+                    "actual HistoryBack adoption kind={kind} control={control}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_nav_book_manager_real_click_keeps_owner_and_exits_only_on_adoption() {
+        for kind in 0..4 {
+            for root_button in [false, true] {
+                let mut env = App::navigation_search_fixture_for_test(kind);
+                let origin = env.tmp.path().join("pre-search");
+                std::fs::create_dir_all(&origin).unwrap();
+                let target = if root_button {
+                    env.book_root_path()
+                } else {
+                    env.active_book_folder_path()
+                };
+                if !root_button {
+                    std::fs::create_dir_all(&target).unwrap();
+                }
+                env.show_book_manager = true;
+                let generation = env.items_generation;
+                let app = Rc::new(RefCell::new(env));
+                let render = Rc::clone(&app);
+                let fonts = Cell::new(false);
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1200.0, 800.0))
+                    .build_ui(move |root_ui| {
+                        let ctx = root_ui.ctx().clone();
+                        if !fonts.replace(true) {
+                            crate::ui_fonts::configure_fonts(&ctx);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        render.borrow_mut().draw_book_manager(&ctx);
+                    });
+                harness.run();
+                if root_button {
+                    assert!(
+                        !target.exists(),
+                        "opening the shelf must prepare a missing root"
+                    );
+                    harness.get_by_label("本棚フォルダ").click();
+                } else {
+                    harness.get_all_by_label("開く").next().unwrap().click();
+                }
+                harness.run();
+                let mut app = app.borrow_mut();
+                assert!(app.show_book_manager, "the initiating manager stays open");
+                assert!(app.global_search.active || app.favsearch.active || app.tag_view.active);
+                assert_eq!(app.items_generation, generation);
+                app.verify_admitted_user_navigation_for_test(&target, &origin);
+                assert!(app.show_book_manager);
+            }
+        }
+    }
+
+    #[test]
+    fn address_missing_drive_enter_notifies_and_preserves_search_or_plain_state() {
+        let missing_drive = std::iter::once(b'Q')
+            .chain((b'A'..=b'Z').rev())
+            .map(|letter| PathBuf::from(format!("{}:\\", letter as char)))
+            .find(|path| !path.exists())
+            .expect("this regression needs one unmounted drive letter");
+        assert_eq!(resolve_folder_bar_nav_path(&missing_drive), None);
+        for kind in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut env = match kind {
+                Some(kind) => App::navigation_search_fixture_for_test(kind),
+                None => crate::app::setup_app_for_test(),
+            };
+            only_folder_and_tree(&mut env);
+            env.address = missing_drive.to_string_lossy().into_owned();
+            let current = env.current_folder.clone();
+            let selected = env.selected;
+            let generation = env.items_generation;
+            let history = (
+                env.folder_nav_back_stack.clone(),
+                env.folder_nav_forward_stack.clone(),
+            );
+            let drafts = (
+                env.global_search.metadata_draft.clone(),
+                env.global_search.everything_draft.clone(),
+                env.favsearch.query.clone(),
+                env.tag_view.query.clone(),
+            );
+            let active = (
+                env.global_search.active,
+                env.favsearch.active,
+                env.tag_view.active,
+            );
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let candidates = Rc::new(RefCell::new(Vec::new()));
+            let captured = Rc::clone(&candidates);
+            let fonts = Cell::new(false);
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(1200.0, 320.0))
+                .build_ui(move |root_ui| {
+                    let ctx = root_ui.ctx().clone();
+                    crate::ime_focus::install_ime_input_policy(&ctx);
+                    if !fonts.replace(true) {
+                        crate::ui_fonts::configure_fonts(&ctx);
+                        ctx.request_repaint();
+                        return;
+                    }
+                    let mut app = render.borrow_mut();
+                    app.update_ime_state(&ctx);
+                    if let Some(candidate) = app.render_toolbar(root_ui).1 {
+                        captured.borrow_mut().push(candidate);
+                    }
+                });
+            harness.run();
+            harness
+                .get_by_role(egui::accesskit::Role::TextInput)
+                .click();
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            let app = app.borrow();
+            assert!(candidates.borrow().is_empty());
+            assert_eq!(app.current_folder, current);
+            assert_eq!(app.selected, selected);
+            assert_eq!(app.items_generation, generation);
+            assert_eq!(app.folder_nav_back_stack, history.0);
+            assert_eq!(app.folder_nav_forward_stack, history.1);
+            assert_eq!(
+                (
+                    app.global_search.active,
+                    app.favsearch.active,
+                    app.tag_view.active
+                ),
+                active
+            );
+            assert_eq!(
+                (
+                    app.global_search.metadata_draft.clone(),
+                    app.global_search.everything_draft.clone(),
+                    app.favsearch.query.clone(),
+                    app.tag_view.query.clone()
+                ),
+                drafts
+            );
+            assert_eq!(app.address, missing_drive.to_string_lossy());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                Some(format!("場所が見つかりません: {}", missing_drive.display()).as_str()),
+                "kind={kind:?}: an unresolved drive must report failure"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn address_input_search_enter_forms_adopt_then_history_back_and_vanished_target_keeps_results()
+    {
+        for kind in 0..4 {
+            for form in 0..5 {
+                let mut env = App::navigation_search_fixture_for_test(kind);
+                only_folder_and_tree(&mut env);
+                let origin = env.tmp.path().join("pre-search");
+                std::fs::create_dir_all(&origin).unwrap();
+                let physical = env.tmp.path().join("address-destination");
+                let shelf = env.tmp.path().join("address-shelf");
+                let book = crate::books::book_folder(&shelf, "名前");
+                let fallback = env.tmp.path().join("address-fallback-parent");
+                std::fs::create_dir(&physical).unwrap();
+                std::fs::create_dir_all(&book).unwrap();
+                std::fs::create_dir(&fallback).unwrap();
+                env.settings.book_root = Some(shelf.clone());
+                let input = match form {
+                    0 => physical.to_string_lossy().to_string(),
+                    1 => String::new(),
+                    2 => "本棚".into(),
+                    3 => "本棚 > 名前".into(),
+                    _ => fallback.join("missing-child").to_string_lossy().to_string(),
+                };
+                env.address = input.clone();
+                let selected = env.selected;
+                let generation = env.items_generation;
+                let app = Rc::new(RefCell::new(env));
+                let render = Rc::clone(&app);
+                let candidates = Rc::new(RefCell::new(Vec::new()));
+                let captured = Rc::clone(&candidates);
+                let fonts = Cell::new(false);
+                let mut harness = crate::test_ui::builder()
+                    .with_size(egui::vec2(1200.0, 320.0))
+                    .build_ui(move |root_ui| {
+                        let ctx = root_ui.ctx().clone();
+                        crate::ime_focus::install_ime_input_policy(&ctx);
+                        if !fonts.replace(true) {
+                            crate::ui_fonts::configure_fonts(&ctx);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        let mut app = render.borrow_mut();
+                        app.update_ime_state(&ctx);
+                        if let Some(candidate) = app.render_toolbar(root_ui).1 {
+                            captured.borrow_mut().push(candidate);
+                        }
+                    });
+                harness.run();
+                harness
+                    .get_by_role(egui::accesskit::Role::TextInput)
+                    .click();
+                harness.run();
+                harness.key_press(egui::Key::Enter);
+                harness.run();
+                if form == 4 {
+                    // The address resolver deliberately walks to the nearest existing
+                    // parent. Exercise that actual candidate, then remove only the
+                    // dedicated empty parent before its asynchronous scan starts.
+                    assert!(
+                        matches!(candidates.borrow().as_slice(), [AddressBarNav::AddressEnterPhysical(path)] if path == &fallback),
+                        "kind={kind} candidates={:?}",
+                        candidates.borrow()
+                    );
+                    let candidate = candidates.borrow_mut().pop().unwrap();
+                    std::fs::remove_dir(&fallback).unwrap();
+                    let mut app = app.borrow_mut();
+                    app.verify_failed_address_input_navigation_for_test(candidate, kind);
+                    assert!(
+                        app.global_search.active || app.favsearch.active || app.tag_view.active
+                    );
+                    assert_eq!(app.address, input);
+                    assert_eq!(app.selected, selected);
+                    assert_eq!(app.items_generation, generation);
+                } else {
+                    let expected = match form {
+                        0 => Some(&physical),
+                        1 => None,
+                        2 => Some(&shelf),
+                        _ => Some(&book),
+                    };
+                    if let Some(expected) = expected {
+                        assert!(
+                            matches!(candidates.borrow().as_slice(), [AddressBarNav::AddressEnterPhysical(path)] if path == expected),
+                            "kind={kind} form={form}"
+                        );
+                    } else {
+                        assert!(matches!(
+                            candidates.borrow().as_slice(),
+                            [AddressBarNav::AddressInput(LocationJumpTarget::DriveList)]
+                        ));
+                    }
+                    let candidate = candidates.borrow_mut().pop().unwrap();
+                    app.borrow_mut()
+                        .verify_address_input_navigation_for_test(candidate, &origin);
+                    assert_eq!(app.borrow().current_folder.as_ref(), Some(&origin));
+                }
+            }
         }
     }
 
@@ -34716,7 +38046,7 @@ mod section207_tests {
         click_location_menu(&mut harness, "整理先 099");
         harness.run();
         assert!(
-            matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, crate::app::StartupListIntent::ExplicitList)] if path == &target)
+            matches!(nav.borrow().as_slice(), [AddressBarNav::LocationJump(LocationJumpTarget::Physical(path))] if path == &target)
         );
         assert!(harness.query_by_label("整理先 099").is_none());
     }
@@ -34851,7 +38181,7 @@ mod section207_tests {
                         let folder = app.tmp.path().join("snapshot-label");
                         std::fs::create_dir_all(&folder).unwrap();
                         std::fs::write(folder.join("image.jpg"), b"fixture").unwrap();
-                        app.load_folder_with_scan(folder, None);
+                        app.load_folder_and_finish_for_test(folder);
                         app.finish_page_identity_preparation_for_test();
                         app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
                         app.finish_page_identity_preparation_for_test();
@@ -34894,7 +38224,7 @@ mod section207_tests {
                         let input = field.rect();
                         let label = harness.get_by_label(&suffix).rect();
                         let left = harness.get_by_label("場所▼").rect();
-                        let right = harness.get_by_label("履歴▼").rect();
+                        let history = harness.get_by_label("入力履歴").rect();
                         let panel = state.borrow().toolbar_content_rect.unwrap();
                         let viewport = harness.ctx.content_rect();
                         let case =
@@ -34927,8 +38257,8 @@ mod section207_tests {
                             "{case}: left/label: {left:?} {label:?}"
                         );
                         assert!(
-                            precedes(input, right),
-                            "{case}: input/right: {input:?} {right:?}"
+                            input.contains_rect(history),
+                            "{case}: suffix inside input: {input:?} {history:?}"
                         );
                         assert!(
                             label.bottom() <= input.top() + 0.5
@@ -34937,7 +38267,7 @@ mod section207_tests {
                                     && input.top() < label.bottom()),
                             "{case}: label/input order: {label:?} {input:?}"
                         );
-                        for rect in [left, label, input, right] {
+                        for rect in [left, label, input, history] {
                             assert!(
                                 panel.expand(0.5).contains_rect(rect),
                                 "{case}: {panel:?} {rect:?}"
@@ -34966,7 +38296,7 @@ mod section207_tests {
                 let folder = env.tmp.path().join("reported-controls");
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(folder.join("image.jpg"), b"fixture").unwrap();
-                env.load_folder_with_scan(folder.clone(), None);
+                env.load_folder_and_finish_for_test(folder.clone());
                 let item = env.items[0].clone();
                 env.items.resize(674, item);
                 env.visible_indices = (0..674).collect();
@@ -35067,7 +38397,6 @@ mod section207_tests {
                 assert!(precedes(left, input), "left/input: {left:?} {input:?}");
                 for label in [
                     "♡",
-                    "履歴▼",
                     "📌",
                     "サブ展開",
                     "スタック",
@@ -35088,18 +38417,18 @@ mod section207_tests {
                         "width={width} zoom={zoom} row={new_row} input/right={label}: {input:?} {right:?}"
                     );
                 }
-                assert!(input.width() >= crate::ui_toolbar_layout::ADDRESS_INPUT_MIN_WIDTH);
+                let history = harness.get_by_label("入力履歴").rect();
+                assert!(input.contains_rect(history));
+                assert!(
+                    input.width()
+                        - crate::ui_history_field::SUFFIX_WIDTH
+                        - harness.ctx.global_style().spacing.icon_spacing
+                        >= crate::ui_toolbar_layout::FolderBarWidth::with_input().width()
+                );
                 // 矩形が存在するだけでなく、折り返した各行の固定操作に実際に
                 // pointer が届くことを確認する。popup を開かず hover hit test を使う。
-                for label in [
-                    "場所▼",
-                    "♡",
-                    "履歴▼",
-                    "📌",
-                    "サブ展開",
-                    "スタック",
-                    "非表示 321 件",
-                ] {
+                for label in ["場所▼", "♡", "📌", "サブ展開", "スタック", "非表示 321 件"]
+                {
                     let node = harness.get_by_label(label);
                     let id = unsafe {
                         egui::Id::from_high_entropy_bits(
@@ -35153,7 +38482,7 @@ mod section207_tests {
                                 std::fs::write(folder.join(name), b"fixture").unwrap();
                             }
                             env.settings.skip_duplicate_images = true;
-                            env.load_folder_with_scan(folder, None);
+                            env.load_folder_and_finish_for_test(folder);
                             env.selected = Some(0);
                             // Representative state for the existing cached status badge.
                             env.current_folder_rating_cache = Some(5);
@@ -35225,7 +38554,12 @@ mod section207_tests {
                 std::fs::write(target.join(name), []).unwrap();
                 std::fs::write(source.join(name), []).unwrap();
             }
-            env.load_folder_with_scan(source.clone(), None);
+            // This fixture inspects hydration before it completes; keep its scan prepared
+            // rather than using the shared helper that also finishes page identities.
+            let scan =
+                crate::app::folder_scan::scan_directory_with_settings(&source, &env.settings)
+                    .unwrap();
+            env.load_folder_with_scan(source.clone(), Some(scan));
             assert_eq!(
                 env.modal_dialog_block_reason(),
                 Some("sidecar_restore"),
@@ -35299,7 +38633,7 @@ mod section207_tests {
         for path in [&source, &middle, &oldest] {
             std::fs::create_dir_all(path).unwrap();
         }
-        env.load_folder(source.clone());
+        env.load_folder_and_finish_for_test(source.clone());
         env.folder_nav_back_stack = vec![
             FolderNavHistoryTarget::Path(oldest.clone()).into(),
             FolderNavHistoryTarget::Path(middle.clone()).into(),
@@ -35428,7 +38762,7 @@ mod section207_tests {
                 target
             });
             env.active_quick_folder_slot = None;
-            env.load_folder(source);
+            env.load_folder_and_finish_for_test(source);
             env.recent_folders = targets.to_vec();
             let app = Rc::new(RefCell::new(env));
             let render = Rc::clone(&app);
@@ -35453,12 +38787,12 @@ mod section207_tests {
             for (slot, target) in QuickFolderSlotId::ALL.into_iter().zip(&targets) {
                 if history_menu {
                     nav.borrow_mut().clear();
-                    harness.get_by_label("履歴▼").click();
+                    harness.get_by_label("入力履歴").click();
                     harness.run();
                     harness.get_by_label(target.to_str().unwrap()).click();
                     harness.run();
                     assert!(
-                        matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, crate::app::StartupListIntent::ExplicitList)] if path == target),
+                        matches!(nav.borrow().as_slice(), [AddressBarNav::RecentFolder(path)] if path == target),
                         "history must preserve the native path: {target:?}"
                     );
                 } else {
@@ -35558,11 +38892,14 @@ mod section207_tests {
             match expected {
                 None => assert!(nav.borrow().is_empty(), "input: {input:?}"),
                 Some(None) => assert!(
-                    matches!(nav.borrow().as_slice(), [AddressBarNav::DriveList(None)]),
+                    matches!(
+                        nav.borrow().as_slice(),
+                        [AddressBarNav::AddressInput(LocationJumpTarget::DriveList)]
+                    ),
                     "input: {input:?}"
                 ),
                 Some(Some(expected)) => assert!(
-                    matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, crate::app::StartupListIntent::ExplicitList)] if path == &expected),
+                    matches!(nav.borrow().as_slice(), [AddressBarNav::AddressEnterPhysical(path)] if path == &expected),
                     "input: {input:?}"
                 ),
             }
@@ -35613,7 +38950,7 @@ mod section207_tests {
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert!(
-            matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, _)] if path == &target)
+            matches!(nav.borrow().as_slice(), [AddressBarNav::AddressEnterPhysical(path)] if path == &target)
         );
         assert!(!app.borrow().address_has_focus);
         nav.borrow_mut().clear();
@@ -35626,7 +38963,7 @@ mod section207_tests {
         harness.run();
         assert!(matches!(
             nav.borrow().as_slice(),
-            [AddressBarNav::DriveList(None)]
+            [AddressBarNav::AddressInput(LocationJumpTarget::DriveList)]
         ));
         nav.borrow_mut().clear();
         harness
@@ -35818,7 +39155,7 @@ mod section207_tests {
         assert_ne!(harness.ctx.memory(|memory| memory.focused()), Some(edit_id));
         if address {
             assert!(
-                matches!(nav.borrow().as_slice(), [AddressBarNav::Direct(path, _)] if path == &target)
+                matches!(nav.borrow().as_slice(), [AddressBarNav::AddressEnterPhysical(path)] if path == &target)
             );
             assert!(!app.borrow().address_has_focus);
         } else {
@@ -36015,7 +39352,7 @@ mod section292_tests {
         for name in ["a.jpg", "b.jpg"] {
             std::fs::write(folder.join(name), b"image").unwrap();
         }
-        app.load_folder_with_scan(folder, None);
+        app.load_folder_and_finish_for_test(folder);
         // Production sanitizes pointer input during hydration; this harness must settle it first.
         app.finish_page_identity_preparation_for_test();
         app.settings.show_toolbar_sort = true;
@@ -36122,7 +39459,7 @@ mod section292_tests {
             .filter(|n| n.value().as_deref() == Some("列ヘッダ"))
             .collect();
         assert_eq!(locked.len(), 2);
-        assert!(locked[0].accesskit_node().is_disabled());
+        assert!(!locked[0].accesskit_node().is_disabled());
         assert!(!locked[1].accesskit_node().is_disabled());
     }
 
@@ -36149,7 +39486,7 @@ mod section292_tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"image").unwrap();
         }
-        app.load_folder_with_scan(root.join("a"), None);
+        app.load_folder_and_finish_for_test(root.join("a"));
         app.finish_page_identity_preparation_for_test();
         app.settings.show_toolbar_sort = false;
         app.settings.show_facet_sort = true;
@@ -36292,7 +39629,7 @@ mod section292_tests {
         }
     }
 
-    fn facet_sort_snapshot(name: &str, width: f32) {
+    fn facet_sort_snapshot(name: &str, width: f32, edge_buttons: bool) {
         let fonts = Cell::new(false);
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(width, 240.0))
@@ -36316,13 +39653,20 @@ mod section292_tests {
                                 "★3 以上",
                                 "タグ: 旅行",
                                 "日付: 今月",
+                                "長さ: 1〜10分",
                                 "色: 肌色",
                                 "表示 25 件 / 全体 120 件",
                             ] {
                                 last = ui.button(label).rect;
                             }
                             let outer_right = ui.max_rect().right();
-                            let slot = facet_sort_slot(ui, "名前↓", |ui| {
+                            let slot = facet_sort_slot(ui, "名前↓", edge_buttons, |ui| {
+                                let mut buttons = egui::Rect::NOTHING;
+                                if edge_buttons {
+                                    for text in ["先頭", "末尾"] {
+                                        buttons = buttons.union(ui.small_button(text).rect);
+                                    }
+                                }
                                 let label = ui.label("ソート:");
                                 let combo = grid_sort_combo(
                                     ui,
@@ -36332,7 +39676,7 @@ mod section292_tests {
                                     300.0,
                                     |ui| ui.selectable_label(true, "名前↓"),
                                 );
-                                label.rect.union(combo.response.rect)
+                                buttons.union(label.rect).union(combo.response.rect)
                             });
                             assert!(slot.left() >= ui.max_rect().left() - 0.5);
                             assert!(
@@ -36354,12 +39698,74 @@ mod section292_tests {
 
     #[test]
     fn section292_facet_sort_snapshot_dark() {
-        facet_sort_snapshot("facet_sort_dark", 640.0);
+        facet_sort_snapshot("facet_sort_dark", 640.0, false);
     }
 
     #[test]
     fn section292_facet_sort_snapshot_narrow_dark() {
-        facet_sort_snapshot("facet_sort_narrow_dark", 320.0);
+        facet_sort_snapshot("facet_sort_narrow_dark", 320.0, false);
+    }
+
+    #[test]
+    fn section1855_facet_sort_edges_snapshot_dark() {
+        facet_sort_snapshot("facet_sort_edges_dark", 640.0, true);
+    }
+
+    #[test]
+    fn section1855_facet_sort_edges_snapshot_narrow_dark() {
+        facet_sort_snapshot("facet_sort_edges_narrow_dark", 320.0, true);
+    }
+}
+
+#[cfg(test)]
+mod grid_edge_button_placement_tests {
+    use super::*;
+
+    #[test]
+    fn section1855_placement_has_one_owner_and_follows_facet_visibility() {
+        let mut settings = crate::settings::Settings::default();
+        for enabled in [false, true] {
+            settings.show_grid_edge_buttons = enabled;
+            for facet_sort in [false, true] {
+                settings.show_facet_sort = facet_sort;
+                for toolbar_sort in [false, true] {
+                    settings.show_toolbar_sort = toolbar_sort;
+                    for facet_bar in [false, true] {
+                        settings.show_toolbar_facet_filter = facet_bar;
+                        for empty in [false, true] {
+                            for drives in [false, true] {
+                                let expected = if !enabled {
+                                    GridEdgeButtonPlacement::None
+                                } else if facet_sort && facet_bar && !empty && !drives {
+                                    GridEdgeButtonPlacement::FacetSort
+                                } else if toolbar_sort {
+                                    GridEdgeButtonPlacement::ToolbarSort
+                                } else {
+                                    GridEdgeButtonPlacement::None
+                                };
+                                assert_eq!(
+                                    grid_edge_button_placement(&settings, empty, drives),
+                                    expected
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section1855_toolbar_reset_hides_and_saves_grid_edge_buttons() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.show_grid_edge_buttons = true;
+        app.reset_toolbar_customization();
+        assert!(!app.settings.show_grid_edge_buttons);
+        let saved = crate::settings_db::SettingsDb::open(&crate::data_dir::get())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert!(!saved.show_grid_edge_buttons);
     }
 }
 
@@ -36538,6 +39944,140 @@ mod pinned_search_review_tests {
                 "{kind:?}"
             );
             assert!(!app.borrow().settings.toolbar_section_drag_enabled);
+        }
+    }
+}
+
+#[cfg(test)]
+mod cvd_grid_indicator_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct IndicatorProbe {
+        layout: Option<crate::cvd_sim::IndicatorLayout>,
+        indicator: Option<egui::Rect>,
+    }
+
+    struct IndicatorProbePlugin(Arc<std::sync::Mutex<IndicatorProbe>>);
+
+    impl egui::plugin::Plugin for IndicatorProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_main_grid_probe"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let mut probe = self.0.lock().unwrap();
+            probe.layout = Some(crate::cvd_sim::current_indicator_layout(ui.ctx()));
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ui.ctx());
+        }
+    }
+
+    #[test]
+    fn cvd_actual_render_grid_keeps_indicator_visible_over_background_panels() {
+        for mode in [GridViewMode::Thumbnail, GridViewMode::Details] {
+            for item_count in [0, 80] {
+                for pixels_per_point in [1.0, 1.5] {
+                    let mut app = crate::app::setup_app_for_test();
+                    app.items = (0..item_count)
+                        .map(|idx| GridItem::Folder(app.tmp.path().join(format!("folder-{idx}"))))
+                        .collect();
+                    app.visible_indices = (0..item_count).collect();
+                    app.thumbnails = vec![ThumbnailState::Failed; item_count];
+                    app.image_metas = vec![None; item_count];
+                    app.items_are_drive_list = false;
+                    app.settings.grid_view_mode = mode;
+                    app.settings.grid_cols = 4;
+                    app.settings.details_column_order = vec![DetailsColumnId::Name];
+                    app.settings.details_selection_bar_mode = DetailsSelectionBarMode::Hidden;
+                    app.grid_scroll.set_reveal_requested(false);
+                    app.cvd_sim.enabled = true;
+                    app.settings.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Deutan;
+                    app.settings.cvd_sim_severity_percent = 50;
+
+                    let ctx = egui::Context::default();
+                    ctx.set_pixels_per_point(pixels_per_point);
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    app.sync_cvd_sim_display(&ctx);
+                    let probe = Arc::new(std::sync::Mutex::new(IndicatorProbe::default()));
+                    ctx.add_plugin(IndicatorProbePlugin(Arc::clone(&probe)));
+                    let mut indicator_rows = Vec::new();
+                    for _ in 0..3 {
+                        let output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(640.0, 480.0),
+                                )),
+                                ..Default::default()
+                            },
+                            |root_ui| {
+                                // render_grid creates the actual CentralPanel. It inherits
+                                // this Background layer and needs no surface exemption.
+                                assert_eq!(root_ui.layer_id().order, egui::Order::Background);
+                                let _ = app.render_grid(root_ui);
+                            },
+                        );
+                        indicator_rows.clear();
+                        let indicator = probe.lock().unwrap().indicator;
+                        for shape in &output.shapes {
+                            if let egui::Shape::Text(text) = &shape.shape {
+                                if text.galley.job.text.starts_with("色覚") {
+                                    let rect =
+                                        egui::Rect::from_min_size(text.pos, text.galley.size());
+                                    assert!(
+                                        indicator
+                                            .is_some_and(|indicator| indicator.contains_rect(rect))
+                                    );
+                                    indicator_rows.push(text.galley.rows.len());
+                                }
+                            }
+                        }
+                        output.drop_without_applying_deltas();
+                    }
+                    let probe = probe.lock().unwrap();
+                    let layout = probe.layout.as_ref().unwrap();
+                    let indicator = probe.indicator.unwrap_or_else(|| {
+                        panic!("grid indicator must remain visible: mode={mode:?}, count={item_count}, ppp={pixels_per_point}, layout={layout:?}")
+                    });
+                    assert!(layout.free.contains_rect(indicator));
+                    assert!(
+                        layout
+                            .obstacles
+                            .iter()
+                            .all(|rect| !rect.intersects(indicator))
+                    );
+                    assert_eq!(
+                        indicator_rows,
+                        vec![1],
+                        "actual indicator is painted on one row"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod container_type_icon_hover_tests {
+    use super::*;
+
+    #[test]
+    fn container_type_icons_hover_does_not_open_and_closes_existing_preview() {
+        let mut env = crate::app::tests::phase_c_support::setup_app();
+        let app = &mut env.app;
+        let ctx = egui::Context::default();
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+        app.settings.thumb_container_icon_kinds = crate::grid_item::ContainerIconKinds::ALL;
+        app.items = vec![GridItem::Folder("c:/shelf/book".into())];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(32.0, 32.0));
+        for already_open in [false, true] {
+            app.details_hover_thumb_viewport_open = already_open;
+            app.render_details_thumbnail_tooltip(&ctx, Some((0, anchor)));
+            assert!(!app.details_hover_thumb_viewport_open);
+            assert_eq!(app.details_hover_thumb_idx, None);
+            assert!(app.requested.is_empty());
+            assert!(matches!(app.thumbnails[0], ThumbnailState::Pending));
         }
     }
 }

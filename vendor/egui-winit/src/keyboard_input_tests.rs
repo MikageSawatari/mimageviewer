@@ -235,11 +235,6 @@ fn delivery_ordinary_clipboard_commands_keep_fallback_normalization_and_releases
     for modifiers in [
         egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
         egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::ALT,
-        egui::Modifiers::CTRL
-            | egui::Modifiers::COMMAND
-            | egui::Modifiers::SHIFT
-            | egui::Modifiers::ALT,
     ] {
         for (physical, character, expected) in [
             (KeyCode::KeyX, "x", egui::Event::Cut),
@@ -296,6 +291,85 @@ fn delivery_ordinary_clipboard_commands_keep_fallback_normalization_and_releases
             }
         }
     }
+}
+
+#[test]
+fn delivery_ctrl_alt_clipboard_letters_remain_key_events_without_clipboard_reads() {
+    for modifiers in [
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Modifiers::CTRL
+            | egui::Modifiers::COMMAND
+            | egui::Modifiers::SHIFT
+            | egui::Modifiers::ALT,
+    ] {
+        for (physical, character, expected) in [
+            (KeyCode::KeyX, "x", egui::Key::X),
+            (KeyCode::KeyC, "c", egui::Key::C),
+            (KeyCode::KeyV, "v", egui::Key::V),
+        ] {
+            for state in [ElementState::Pressed, ElementState::Released] {
+                for repeat in [false, true] {
+                    let mut input = egui::RawInput::default();
+                    append_keyboard_input(
+                        &mut input,
+                        modifiers,
+                        &Key::Character(character.into()),
+                        PhysicalKey::Code(physical),
+                        Some(character),
+                        state,
+                        repeat,
+                        #[cfg(target_os = "windows")]
+                        true,
+                        #[cfg(target_os = "windows")]
+                        &mut HashMap::new(),
+                        true,
+                        || panic!("Alt command letters must not read clipboard"),
+                    );
+                    assert_eq!(
+                        input.events,
+                        vec![key_event(
+                            expected,
+                            expected,
+                            state == ElementState::Pressed,
+                            modifiers,
+                        )],
+                        "physical={physical:?}, modifiers={modifiers:?}, state={state:?}, repeat={repeat}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn delivery_altgr_character_on_physical_v_does_not_paste() {
+    // AltGr may arrive as Ctrl+Alt with a character instead of a named key.
+    // A character outside egui's key names falls back to physical V, but must
+    // not turn that fallback into a clipboard command.
+    let logical = Key::Character("@".into());
+    assert_eq!(key_from_winit_key(&logical), None);
+    let modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let mut input = egui::RawInput::default();
+    append_keyboard_input(
+        &mut input,
+        modifiers,
+        &logical,
+        PhysicalKey::Code(KeyCode::KeyV),
+        Some("@"),
+        ElementState::Pressed,
+        false,
+        #[cfg(target_os = "windows")]
+        true,
+        #[cfg(target_os = "windows")]
+        &mut HashMap::new(),
+        true,
+        || panic!("AltGr character must not read clipboard"),
+    );
+    // Text delivery keeps the existing command-modifier policy.
+    assert_eq!(
+        input.events,
+        vec![key_event(egui::Key::V, egui::Key::V, true, modifiers)]
+    );
 }
 
 #[test]

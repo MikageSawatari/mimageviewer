@@ -5,11 +5,14 @@
 //! Services never consume UI events; input/render and presentation ACKs stay
 //! with their viewport. See docs/egui-0.37-stage1b-verification.md for ownership
 //! and the future logic/ui connections. No scheduling or mount owner is added.
+use super::folder_pane_reclick::FolderPaneReclickRejection;
 use super::*;
+use crate::folder_pane::FolderPaneActivation;
 
 /// Navigation values captured during this root UI pass; never retained by App.
+#[cfg_attr(test, derive(Default))]
 pub(super) struct MainFrameNavigation {
-    pub(super) fav_nav: Option<PathBuf>,
+    pub(super) fav_nav: Option<crate::ui_main::LocationJumpTarget>,
     pub(super) toolbar_fav_nav: Option<PathBuf>,
     pub(super) fullscreen_close_nav: Option<crate::ui_main::AddressBarNav>,
     pub(super) keyboard_nav: Option<crate::ui_main::AddressBarNav>,
@@ -18,29 +21,64 @@ pub(super) struct MainFrameNavigation {
     pub(super) address_nav: Option<crate::ui_main::AddressBarNav>,
     pub(super) open_folder_nav: Option<PathBuf>,
     pub(super) context_nav: Option<crate::ui_dialogs::context_menu::ContextMenuAction>,
-    pub(super) folder_pane_nav: Option<PathBuf>,
+    pub(super) folder_pane_nav: Option<FolderPaneActivation>,
     pub(super) grid_nav: Option<crate::ui_main::AddressBarNav>,
 }
 
 impl App {
+    /// Native video skips chrome/grid drawing, not main navigation dispatch.
+    /// Keep its existing gamepad precedence and immediate Direct loader, while
+    /// dispatching every payload rather than dropping unfamiliar variants.
+    pub(super) fn dispatch_native_backdrop_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        keyboard_nav: Option<crate::ui_main::AddressBarNav>,
+        keyboard_nav_from_fullscreen_close: bool,
+        gamepad_nav: Option<crate::ui_main::AddressBarNav>,
+    ) {
+        let close_focus = self
+            .take_fullscreen_close_dispatch_focus()
+            .filter(|_| gamepad_nav.is_none() && keyboard_nav_from_fullscreen_close);
+        if let Some(nav) = gamepad_nav {
+            self.dispatch_main_input_nav_immediate(nav, false);
+        } else if let Some(nav) = keyboard_nav {
+            self.dispatch_main_input_nav_immediate(nav, keyboard_nav_from_fullscreen_close);
+        } else if self.drive_jump_ready() {
+            self.adopt_ready_drive_jump();
+        } else if let Some(result) = self.poll_folder_nav() {
+            self.apply_folder_nav_result(ctx, result);
+        } else {
+            #[cfg(windows)]
+            self.poll_main_embedded_required_fullscreen_folder_open(ctx);
+        }
+        self.finish_fullscreen_close_dispatch_focus(ctx, close_focus);
+    }
+
     // Worker adoption can enter a UI-bound presentation continuation; see the ledger.
     pub(super) fn render_update_begin(&mut self, _ctx: &egui::Context) {
+        self.sync_cvd_sim_display(_ctx);
         self.speculative_gpu_frame
             .begin(_ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         #[cfg(test)]
         super::egui037_connection_tests::observe("update_begin", self, _ctx);
+        #[cfg(windows)]
+        for _ in crate::key_input::take_native_window_input_failures() {
+            self.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
+        }
         self.acknowledge_tray_resident_media_wake();
         crate::record_ui_heartbeat_tick();
         // Remote service runs in logic. Display continuation stays at the old
         // root UI checkpoint before ordinary input and worker adoption.
         self.continue_remote_local_display();
+        self.poll_drive_jump(_ctx);
         // Before any shortcut path, so a state that swallows every key says so once, in the
         // ordinary log, whether or not the reader happened to be running with --perf-log.
         self.note_modal_block_transition();
     }
 
     pub(super) fn input_update_begin(&mut self, ctx: &egui::Context) {
-        self.consume_input_during_sidecar_restore(ctx);
+        self.begin_folder_pane_label_input(ctx);
+        self.consume_sidecar_restore_input_at_root_gate(ctx);
         // Select and cache the root viewport owner before any shortcut path.
         // This also ages a root PendingFocus claim on every pass, including
         // passes that return before the normal keyboard handler.
@@ -64,7 +102,13 @@ impl App {
         #[cfg(all(windows, feature = "test-script"))]
         {
             let snapshot = self.test_script_snapshot(ctx);
-            if crate::test_script::ui_update(ctx, snapshot) {
+            if crate::test_script::ui_update(ctx, snapshot, |events| {
+                self.gamepad.script_runtime().inject_script_events(
+                    ctx,
+                    self.settings.gamepad_enabled,
+                    events,
+                )
+            }) {
                 if crate::test_script::release_checks::take_quit_after_finish() {
                     if let Some(tray) = self.tray_controller.as_ref() {
                         if let Err(error) = tray.quit_for_smoke() {
@@ -238,6 +282,16 @@ impl App {
                 if let RawWindowHandle::Win32(h) = wh.as_raw() {
                     let hwnd_raw = h.hwnd.get();
                     self.main_hwnd = Some(hwnd_raw);
+                    if let Err(error) = crate::main_drop_target::register_root_drop_target(
+                        hwnd_raw,
+                        ctx.clone(),
+                        self.main_drop.clone(),
+                    ) {
+                        crate::logger::log(format!("main_drop: registration failed: {error}"));
+                        self.show_feedback_warning(format!(
+                            "ファイルのドロップを受け付けられません\n{error}"
+                        ));
+                    }
                     crate::startup_windows_diag::mark(
                         "app.tray_main_hwnd.capture",
                         hwnd_raw as usize,
@@ -252,7 +306,6 @@ impl App {
                     // フックで拾い、進む/戻るボタンを Ctrl+↑/↓ と等価に扱う。詳細は
                     // main.rs の `install_mouse_nav_hook` のコメント参照。
                     crate::install_mouse_nav_hook();
-                    crate::key_input::install_main_window_subclass(hwnd_raw as u64);
                     self.effetune.set_main_hwnd(hwnd_raw as u64);
                     #[cfg(windows)]
                     self.dsp_bridge.set_main_hwnd(hwnd_raw as u64);
@@ -316,7 +369,30 @@ impl App {
         self.flush_periodic_sidecars();
     }
 
+    /// 設定の確定を次のROOTフレームで照合し、ファイルworkerの結果を常に読み切る。
+    /// 環境設定の下書きには触れず、ここでは投入と非blocking受信だけを行う。
+    pub(crate) fn service_operation_script_files(&mut self, ctx: &egui::Context) {
+        // 起動後最初のROOT passと設定ON/OFFを同じ状態遷移に通す。
+        // 設定OFFの間も開く・既定に戻すの失敗を受け取る。
+        let script_disabled = matches!(
+            self.operation_script.state,
+            crate::operation_script::OperationScriptState::Disabled
+        );
+        if self.settings.operation_script_enabled == script_disabled {
+            self.operation_script.sync_enabled(
+                self.settings.operation_script_enabled,
+                &crate::data_dir::get(),
+                ctx,
+            );
+        }
+        for error in self.operation_script.poll() {
+            crate::logger::log(format!("operation script: {error}"));
+            self.show_feedback_error(error);
+        }
+    }
+
     pub(super) fn service_startup_notifications(&mut self, ctx: &egui::Context) {
+        self.service_operation_script_files(ctx);
         self.poll_indexer_notifications(
             ctx.input(|input| input.viewport().minimized.unwrap_or(false)),
         );
@@ -402,32 +478,24 @@ impl App {
     }
 
     pub(super) fn input_drop_and_activity(&mut self, ctx: &egui::Context) {
-        // エクスプローラ等から mIV へドロップされたファイル / フォルダを現在のフォルダへコピーする
-        // (mIV → 外部 のドラッグ送出と対称の受け取り方向)。毎フレーム走るので、
-        // ドロップが無い通常フレームでは空チェックだけで抜ける (Vec を確保しない)。
-        if ctx.input(|i| !i.raw.dropped_files.is_empty()) {
-            if self.sidecar_restore_active() {
-                let count = ctx.input(|i| i.raw.dropped_files.len());
-                self.internal_drop_pending = false;
-                crate::logger::log(format!(
-                    "file_drop: discarded {count} path(s) during sidecar restore"
-                ));
-            // mIV 自身のドラッグが mIV ウィンドウ上へ落ちた跳ね返り (グリッド上での
-            // クリックずれ等) なら受け取らない。フラグの消費は dropped_files が来た
-            // 時点で必ず行う — パスが空に潰れても stale で残さない (Codex P2)。
-            } else if std::mem::take(&mut self.internal_drop_pending) {
-                crate::logger::log("file_drop: ignored (mIV-internal drag bounce-back)");
-            } else {
-                let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
-                    i.raw
-                        .dropped_files
-                        .iter()
-                        .map(|f| f.path().to_path_buf())
-                        .collect()
-                });
-                self.handle_external_file_drop(dropped_paths);
-            }
+        // Other platforms retain their backend's existing grid-file drop producer.
+        #[cfg(not(windows))]
+        if ctx.input(|input| !input.raw.dropped_files.is_empty()) {
+            let paths = ctx.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect()
+            });
+            self.main_drop
+                .borrow_mut()
+                .drops
+                .push(crate::main_drop_target::DropRequest::GridFiles(paths));
         }
+        self.refresh_main_drop_admission(ctx);
+        self.consume_main_drops(ctx);
 
         // 入力があればバックグラウンドインデクサを一時停止させる。
         // `keys_down` は「今押されている」セットなので、Ctrl や Shift を指で押しっぱなしに
@@ -441,6 +509,7 @@ impl App {
                     egui::Event::Key { .. }
                         | egui::Event::Text(_)
                         | egui::Event::PointerButton { .. }
+                        | egui::Event::PointerButtonReleased { .. }
                         | egui::Event::MouseWheel { .. }
                         | egui::Event::Touch { .. }
                 )
@@ -588,6 +657,8 @@ impl App {
         self.poll_new_folder_pending(ctx);
         self.poll_rename_pending(ctx);
         self.poll_file_organize(ctx);
+        self.poll_shell_paste(ctx);
+        self.poll_external_open_failures();
         self.poll_rename_migration_pending(ctx);
         self.poll_delete_purge_retry(ctx);
         self.poll_capture_pending(ctx);
@@ -675,6 +746,7 @@ impl App {
             || self.local_adjust_layer_bypass_pending.is_some()
             || self.local_adjust_prefix_preview_pending.is_some()
             || self.local_adjust_segmentation_pending.is_some()
+            || self.mask_detect.context.pending.is_some()
             || !self.final_ai_pending.is_empty()
             || !self.retained_final_ai_orphans.is_empty()
             || self
@@ -774,6 +846,10 @@ impl App {
         self.show_caption_job_progress(ctx);
         #[cfg(windows)]
         self.show_caption_delete_dialog(ctx);
+        #[cfg(windows)]
+        self.show_transcript_job_progress(ctx);
+        #[cfg(windows)]
+        self.show_transcript_delete_dialog(ctx);
     }
 
     pub(super) fn service_thumb_quality_results(&mut self, ctx: &egui::Context) {
@@ -841,10 +917,14 @@ impl App {
         }
         self.show_toolbar_reset_confirm_dialog(ctx);
         self.show_tray_enabled_notice_dialog(ctx);
+        self.draw_image_combine_dialog(ctx);
         if self.main_window_should_draw_export_dialogs() {
             self.draw_export_dialog(ctx);
             self.draw_export_batch_dialog(ctx);
             self.draw_export_progress_dialog(ctx);
+            if self.depth_export_dialog_on_main() {
+                self.draw_depth_export_dialog(ctx);
+            }
         }
     }
 
@@ -852,7 +932,25 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         main_viewer_blocked: bool,
-    ) {
+    ) -> Option<crate::ui_main::AddressBarNav> {
+        if self.detached_viewer_editing_blocks_grid_input() {
+            self.notify_detached_viewer_editing_grid_key_input(ctx);
+            return None;
+        }
+        if !main_viewer_blocked {
+            self.detect_operation_script_events(
+                ctx,
+                super::operation_script_runtime::ScriptInputSurface::Grid,
+            );
+        }
+        // Only menu/dialog ownership blocks this entire phase. Text-input
+        // shortcuts retain the per-branch admission and keymap behavior below.
+        if matches!(
+            self.keyboard_owner_for_pass(ctx),
+            crate::keyboard_input::KeyboardOwner::Modal
+        ) {
+            return None;
+        }
         // ── F12: 画像・動画ビューア別ウィンドウモード ───────────────
         if !self.address_has_focus
             && !self.search_has_focus
@@ -863,6 +961,7 @@ impl App {
             && !self.any_dialog_open()
         {
             self.consume_saved_position_clear_shortcuts(ctx, ActionSurface::MainWindow);
+            self.consume_cvd_sim_shortcuts(ctx);
         }
 
         if !self.address_has_focus
@@ -877,6 +976,33 @@ impl App {
                 .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
         {
             self.toggle_always_on_top(ctx, ActionSurface::MainWindow);
+        }
+
+        if !self.address_has_focus
+            && !self.search_has_focus
+            && !self.favsearch.has_focus
+            && !self.global_search.has_focus
+            && !self.tag_view.has_focus
+            && !main_viewer_blocked
+            && !self.any_dialog_open()
+        {
+            for (index, action) in super::operation_script_runtime::SCRIPT_SLOT_ACTIONS
+                .iter()
+                .copied()
+                .enumerate()
+            {
+                if self.keymap.consume_action_no_repeat(ctx, action) {
+                    return match self.run_script_slot(
+                        ctx,
+                        index as u8 + 1,
+                        super::operation_script_runtime::ScriptInputSurface::Grid,
+                        false,
+                    ) {
+                        super::operation_script_runtime::ScriptRunResult::Grid { nav, .. } => nav,
+                        _ => None,
+                    };
+                }
+            }
         }
 
         if !self.address_has_focus
@@ -902,13 +1028,12 @@ impl App {
         //     落ちた状態で Ctrl+F が通ってしまう → `active` も条件に入れる
         // Paged documents reject local filtering at the shared shortcut admission,
         // with the same reason as the disabled menu/pinned input.
-        if !self.address_has_focus
-            && !main_viewer_blocked
-            && !self.any_dialog_open()
-            && !self.favsearch.has_focus
-            && !self.global_search.has_focus
-            && !self.tag_view.has_focus
-            && !self.global_search.active
+        if self
+            .search_shortcut_availability(
+                crate::ui_pinned_search::PinnedSearchKind::Local,
+                main_viewer_blocked,
+            )
+            .is_ok()
         {
             let ctrl_f = self
                 .keymap
@@ -936,7 +1061,7 @@ impl App {
             let deselect = self.keymap.pressed_action(ctx, KeyAction::GridDeselect);
             if ctrl_a {
                 for &idx in &self.visible_indices {
-                    if self.items.get(idx).is_some_and(|it| it.is_checkable()) {
+                    if self.grid_item_can_be_checked(idx) {
                         self.checked.insert(idx);
                     }
                 }
@@ -985,6 +1110,20 @@ impl App {
             {
                 self.open_export_batch_dialog(ctx);
             }
+            if self.fullscreen_idx.is_none()
+                && self
+                    .keymap
+                    .consume_action(ctx, KeyAction::GridCombineSelection)
+            {
+                self.open_image_combine_dialog(ctx);
+            }
+            if self.fullscreen_idx.is_none()
+                && self
+                    .keymap
+                    .consume_action(ctx, KeyAction::GridCombineReopen)
+            {
+                self.open_image_combine_reopen_context_dialog(ctx, self.selected, false);
+            }
         }
 
         // ── Ctrl+S: お気に入り検索バー表示 ───────────────────────────
@@ -1009,12 +1148,12 @@ impl App {
         // ── Ctrl+G: グローバルメタ検索バー表示 (docs §10.3) ──────────
         self.dispatch_everything_search_shortcut(ctx);
 
-        if !self.address_has_focus
-            && !main_viewer_blocked
-            && !self.any_dialog_open()
-            && !self.search_has_focus
-            && !self.favsearch.has_focus
-            && !self.tag_view.has_focus
+        if self
+            .search_shortcut_availability(
+                crate::ui_pinned_search::PinnedSearchKind::Metadata,
+                main_viewer_blocked,
+            )
+            .is_ok()
         {
             let ctrl_g = self
                 .keymap
@@ -1085,7 +1224,7 @@ impl App {
                 .keymap
                 .pressed_action(ctx, KeyAction::GridToggleDetailsView)
             {
-                self.toggle_grid_details_view();
+                self.execute_grid_view_key_action(KeyAction::GridToggleDetailsView);
             }
             let selected_cols = [
                 (KeyAction::GridColumnCount1, 1),
@@ -1111,15 +1250,12 @@ impl App {
             ]
             .into_iter()
             .find(|(action, _)| self.keymap.pressed_action(ctx, *action))
-            .map(|(_, cols)| cols);
-            if let Some(cols) = selected_cols {
-                self.set_grid_view_mode(crate::settings::GridViewMode::Thumbnail);
-                if cols != self.settings.grid_cols {
-                    self.settings.grid_cols = cols;
-                    self.settings.save();
-                }
+            .map(|(action, _)| action);
+            if let Some(action) = selected_cols {
+                self.execute_grid_view_key_action(action);
             }
         }
+        None
     }
 
     pub(super) fn post_render_main_navigation(
@@ -1151,8 +1287,15 @@ impl App {
             folder_pane_nav,
             grid_nav,
         } = navigation;
+        // render_toolbar returns drive clicks in its address/navigation slot.
+        // Promote only that explicit toolbar input to the favorites tier;
+        // ordinary address inputs retain their released priority below worker completions.
+        let (toolbar_drive_nav, address_nav) = match address_nav {
+            Some(crate::ui_main::AddressBarNav::DriveJump(input)) => (Some(input), None),
+            other => (None, other),
+        };
         // ── 非同期フォルダナビゲーションのポーリング ────────────────
-        // 優先度 (旧来踏襲): fav_nav > toolbar_fav_nav > keyboard/gamepad_nav > folder_nav
+        // 優先度: fav_nav > toolbar favorite/drive > keyboard/gamepad_nav > folder_nav
         //                     > address_nav > open_folder_nav > context_nav
         //                     > folder_pane_open > grid_nav
         // folder_nav は fav/toolbar/keyboard/gamepad より後、address 以下より先。
@@ -1161,6 +1304,7 @@ impl App {
         // different requested navigation wins without consuming its payload or history.
         if fav_nav.is_some()
             || toolbar_fav_nav.is_some()
+            || toolbar_drive_nav.is_some()
             || fullscreen_close_nav.is_some()
             || keyboard_nav.is_some()
             || gamepad_nav.is_some()
@@ -1168,7 +1312,7 @@ impl App {
             || address_nav.is_some()
             || open_folder_nav.is_some()
             || context_nav.is_some()
-            || folder_pane_nav.is_some()
+            || matches!(&folder_pane_nav, Some(FolderPaneActivation::Open(_)))
             || grid_nav.is_some()
         {
             self.cancel_saved_group_open_for_other_nav();
@@ -1186,27 +1330,45 @@ impl App {
                 false,
             )
         };
+        let dispatches_fullscreen_close = fav_nav.is_none()
+            && toolbar_fav_nav.is_none()
+            && toolbar_drive_nav.is_none()
+            && input_nav.is_some()
+            && input_nav_from_fullscreen_close;
+        let close_focus = self
+            .take_fullscreen_close_dispatch_focus()
+            .filter(|_| dispatches_fullscreen_close);
+        let drive_jump_wins = fav_nav.is_none()
+            && toolbar_fav_nav.is_none()
+            && toolbar_drive_nav.is_none()
+            && input_nav.is_none()
+            && self.drive_jump_ready();
         let folder_nav_result = self.poll_folder_nav();
         let folder_nav_wins = folder_nav_result.is_some()
+            && !drive_jump_wins
             && fav_nav.is_none()
             && toolbar_fav_nav.is_none()
+            && toolbar_drive_nav.is_none()
             && input_nav.is_none();
         let higher_priority_than_folder_pane = fav_nav.is_some()
             || toolbar_fav_nav.is_some()
+            || toolbar_drive_nav.is_some()
             || input_nav.is_some()
+            || drive_jump_wins
             || folder_nav_wins
             || address_nav.is_some()
             || open_folder_nav.is_some()
             || context_nav.is_some();
-        // Every other admitted navigation keeps its existing priority. Closing
-        // with F/Y contributes a candidate only when none of them owns this pass.
-        let folder_pane_nav = folder_pane_nav.or_else(|| {
-            if !higher_priority_than_folder_pane && grid_nav.is_none() {
-                close_cursor_nav
-            } else {
-                None
-            }
-        });
+        // Remember admission before poll removes a pending move, including one
+        // which fails/cancels here. A same-location refresh is replaceable both
+        // while pending and after it becomes the local ready value below.
+        let reclick_before_poll = match &folder_pane_nav {
+            Some(FolderPaneActivation::RefreshActive(path)) => Some((
+                std::time::Instant::now(),
+                self.folder_pane_reclick_admission(path, None),
+            )),
+            _ => None,
+        };
         if higher_priority_than_folder_pane {
             self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
         }
@@ -1217,7 +1379,53 @@ impl App {
             self.poll_folder_pane_open(ctx)
         };
 
-        if folder_nav_wins {
+        let folder_pane_nav = match folder_pane_nav {
+            Some(FolderPaneActivation::RefreshActive(path)) => {
+                let (started, before_poll) =
+                    reclick_before_poll.expect("refresh admission snapshot");
+                let result = if higher_priority_than_folder_pane {
+                    Err(FolderPaneReclickRejection::HigherPriorityNavigation)
+                } else if grid_nav.is_some() {
+                    Err(FolderPaneReclickRejection::GridNavigation)
+                } else if close_cursor_nav.is_some() {
+                    Err(FolderPaneReclickRejection::CloseCursorNavigation)
+                } else {
+                    before_poll
+                        .and_then(|()| {
+                            self.folder_pane_reclick_admission(
+                                &path,
+                                folder_pane_open_ready.as_ref(),
+                            )
+                        })
+                        .and_then(|()| self.start_folder_pane_reclick_refresh(&path))
+                };
+                self.trace_folder_pane_reclick(&path, result, started);
+                if result.is_ok() {
+                    if let Some(mut ready) = folder_pane_open_ready.take() {
+                        ready.finish_diagnostic("ready_replaced");
+                    }
+                    // This activation owns the pane's slot only after successful
+                    // admission. No refused activation may mask a ready or close.
+                    Some(FolderPaneActivation::RefreshActive(path))
+                } else {
+                    None
+                }
+            }
+            other => other,
+        };
+        // Rejected reclicks behave exactly like no activation. Preserve the
+        // existing close composition and Open > grid navigation priority.
+        let folder_pane_nav = folder_pane_nav.or_else(|| {
+            if !higher_priority_than_folder_pane && grid_nav.is_none() {
+                close_cursor_nav.map(FolderPaneActivation::Open)
+            } else {
+                None
+            }
+        });
+
+        if drive_jump_wins {
+            self.adopt_ready_drive_jump();
+        } else if folder_nav_wins {
             // folder_nav 勝利: モードに応じて load_folder / close+load+open_fullscreen /
             // favsearch 処理に分岐。address_nav 以下の低優先度 nav は破棄する
             // (旧実装の `.or()` 短絡と同じ挙動)。
@@ -1226,20 +1434,68 @@ impl App {
             }
         } else {
             // folder_nav が未完了 or 他の高優先 nav 源が勝ったケース
-            let higher_priority_direct_nav = fav_nav.or(toolbar_fav_nav);
             let mut navigation = None;
             let mut navigate_pre_scan: Option<ScannedDir> = None;
             let mut pane_epub_restore = None;
             let mut navigate_owner = OpenRequestOwner::Navigation;
             let mut navigate_restore_intent = StartupListIntent::ExplicitList;
             let mut navigate_stage = MainListRequestStage::Admission;
-            let navigate = if higher_priority_direct_nav.is_some() {
-                higher_priority_direct_nav
+            let navigate = if let Some(target) = fav_nav {
+                match target {
+                    crate::ui_main::LocationJumpTarget::Physical(path) => {
+                        self.dispatch_favorite_navigation(path)
+                    }
+                    target => {
+                        self.dispatch_address_input(target);
+                        None
+                    }
+                }
+            } else if let Some(path) = toolbar_fav_nav {
+                self.dispatch_favorite_navigation(path)
+            } else if let Some(input) = toolbar_drive_nav {
+                self.dispatch_drive_jump_input(input);
+                None
             } else if let Some(nav) = input_nav.or(address_nav) {
                 match nav {
+                    crate::ui_main::AddressBarNav::DriveJump(input) => {
+                        self.dispatch_drive_jump_input(input);
+                        None
+                    }
+                    crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
+                        self.dispatch_favorite_navigation(path)
+                    }
+                    crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
+                        self.dispatch_address_input_with_scan_route(
+                            crate::ui_main::LocationJumpTarget::Physical(path),
+                            DirectoryScanRoute::MainWorker,
+                        );
+                        None
+                    }
+                    crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
+                    crate::ui_main::AddressBarNav::Favorite(path) => {
+                        self.dispatch_favorite_navigation(path)
+                    }
+                    crate::ui_main::AddressBarNav::AddressInput(target) => {
+                        self.dispatch_address_input(target);
+                        None
+                    }
+                    crate::ui_main::AddressBarNav::LocationJump(target) => {
+                        self.dispatch_location_jump(target);
+                        None
+                    }
+                    crate::ui_main::AddressBarNav::ZipListReturn(plan) => {
+                        self.apply_fullscreen_close_nav_immediate(
+                            crate::ui_main::AddressBarNav::ZipListReturn(plan),
+                        );
+                        None
+                    }
                     crate::ui_main::AddressBarNav::Direct(path, restore_intent) => {
                         navigate_restore_intent = restore_intent;
                         Some(path)
+                    }
+                    crate::ui_main::AddressBarNav::GridFolder(intent) => {
+                        self.start_grid_folder_open(intent);
+                        None
                     }
                     crate::ui_main::AddressBarNav::GridVirtual(intent) => {
                         self.start_grid_virtual_open(intent);
@@ -1313,7 +1569,7 @@ impl App {
                     }
                 }
             } else if let Some(p) = open_folder_nav {
-                Some(p)
+                self.dispatch_favorite_navigation(p)
             } else if let Some(action) = context_nav {
                 // context_nav が実際に勝ったときだけ source surface の終了と typed
                 // destination/selection の dispatch を適用する。show_context_menu 内で
@@ -1322,15 +1578,50 @@ impl App {
                     crate::ui_dialogs::context_menu::ContextMenuAction::JumpToFolder(request) => {
                         self.begin_context_jump_to_folder(request)
                     }
-                    crate::ui_dialogs::context_menu::ContextMenuAction::OpenGridContainer {
-                        idx,
-                        mode,
-                    } => self
-                        .open_grid_container_with_mode(ctx, idx, mode, "grid_context_menu")
-                        .and_then(|nav| match nav {
+                    action => {
+                        let nav = match action {
+                            crate::ui_dialogs::context_menu::ContextMenuAction::ScriptNavigation(nav) => Some(nav),
+                            crate::ui_dialogs::context_menu::ContextMenuAction::OpenGridContainer { idx, mode } => {
+                                self.open_grid_container_with_mode(ctx, idx, mode, "grid_context_menu")
+                            }
+                            crate::ui_dialogs::context_menu::ContextMenuAction::JumpToFolder(_) => unreachable!(),
+                        };
+                        nav.and_then(|nav| match nav {
+                            crate::ui_main::AddressBarNav::WorkerFavorite(path) => {
+                                self.dispatch_favorite_navigation(path)
+                            }
+                            crate::ui_main::AddressBarNav::AddressEnterPhysical(path) => {
+                                self.dispatch_address_input_with_scan_route(
+                                    crate::ui_main::LocationJumpTarget::Physical(path),
+                                    DirectoryScanRoute::MainWorker,
+                                );
+                                None
+                            }
+                            crate::ui_main::AddressBarNav::RecentFolder(path) => Some(path),
+                            crate::ui_main::AddressBarNav::Favorite(path) => {
+                                self.dispatch_favorite_navigation(path)
+                            }
+                            crate::ui_main::AddressBarNav::AddressInput(target) => {
+                                self.dispatch_address_input(target);
+                                None
+                            }
+                            crate::ui_main::AddressBarNav::LocationJump(target) => {
+                                self.dispatch_location_jump(target);
+                                None
+                            }
+                            crate::ui_main::AddressBarNav::ZipListReturn(plan) => {
+                                self.apply_fullscreen_close_nav_immediate(
+                                    crate::ui_main::AddressBarNav::ZipListReturn(plan),
+                                );
+                                None
+                            }
                             crate::ui_main::AddressBarNav::Direct(path, restore_intent) => {
                                 navigate_restore_intent = restore_intent;
                                 Some(path)
+                            }
+                            crate::ui_main::AddressBarNav::GridFolder(intent) => {
+                                self.start_grid_folder_open(intent);
+                                None
                             }
                             crate::ui_main::AddressBarNav::GridVirtual(intent) => {
                                 self.start_grid_virtual_open(intent);
@@ -1395,17 +1686,31 @@ impl App {
                                 self.open_collection_grid_from_navigation(id);
                                 None
                             }
-                            crate::ui_main::AddressBarNav::HistoryBack
-                            | crate::ui_main::AddressBarNav::HistoryForward
-                            | crate::ui_main::AddressBarNav::SavedGroupReady(_) => None,
-                        }),
+                            crate::ui_main::AddressBarNav::DriveJump(input) => {
+                                self.dispatch_drive_jump_input(input);
+                                None
+                            }
+                            crate::ui_main::AddressBarNav::HistoryBack => self
+                                .dispatch_main_folder_history_input(FolderHistoryDirection::Back),
+                            crate::ui_main::AddressBarNav::HistoryForward => self
+                                .dispatch_main_folder_history_input(
+                                    FolderHistoryDirection::Forward,
+                                ),
+                            crate::ui_main::AddressBarNav::SavedGroupReady(id) => {
+                                self.adopt_saved_group_ready(id);
+                                None
+                            }
+                        })
+                    }
                 }
-            } else if let Some(p) = folder_pane_nav {
+            } else if let Some(activation) = folder_pane_nav {
                 // フォルダツリーペインのクリック/Enter ナビは worker で scan_directory を
                 // 済ませてから開く (UI スレッドの read_dir が大/遅/ネットワークフォルダで
                 // 固まるのを防ぐ)。同期 load はせず、完了後に通常 nav 優先順位で裁定する。
                 // 対象は実ディレクトリ前提。
-                self.replace_ready_folder_pane_open(p, folder_pane_open_ready.take());
+                if let FolderPaneActivation::Open(path) = activation {
+                    self.replace_ready_folder_pane_open(path, folder_pane_open_ready.take());
+                }
                 None
             } else if let Some(ready) = folder_pane_open_ready.take() {
                 // Main resolution admits candidates before handing their accepted scan back.
@@ -1431,8 +1736,17 @@ impl App {
                         scan,
                         purpose,
                         epub_restore,
+                        navigation: ready_navigation,
                     } = ready;
                     match (purpose, scan) {
+                        (FolderOpenScanPurpose::SnapshotEntryOpen(call), Ok(scan)) => {
+                            self.resume_snapshot_entry_scan(path, scan, *call, ready_navigation);
+                            None
+                        }
+                        (FolderOpenScanPurpose::DirectNavigation(call), Ok(scan)) => {
+                            self.resume_direct_navigation_scan(*call, scan);
+                            None
+                        }
                         (
                             FolderOpenScanPurpose::JumpToPhysicalFolder { selection, origin },
                             Ok(scan),
@@ -1468,7 +1782,15 @@ impl App {
                             pane_epub_restore = epub_restore;
                             Some(path)
                         }
-                        (_, Err(error)) => {
+                        (purpose, Err(error)) => {
+                            self.finish_folder_open_scan_purpose(
+                                &purpose,
+                                FsNavigationSequenceFinish::Superseded,
+                            );
+                            if matches!(&purpose, FolderOpenScanPurpose::SnapshotEntryOpen(call) if !call.move_kind.is_grid())
+                            {
+                                self.stop_projected_slideshow_playback();
+                            }
                             self.finish_pane_open_restore(
                                 epub_restore,
                                 PaneOpenRestoreExit::Abandoned,
@@ -1478,7 +1800,7 @@ impl App {
                                 path.display()
                             ));
                             self.show_feedback_warning(
-                                "フォルダを読み取れませんでした".to_string(),
+                                purpose.scan_error_message(&error).to_string(),
                             );
                             None
                         }
@@ -1486,9 +1808,45 @@ impl App {
                 }
             } else {
                 match grid_nav {
+                    Some(crate::ui_main::AddressBarNav::DriveJump(input)) => {
+                        self.dispatch_drive_jump_input(input);
+                        None
+                    }
+                    Some(crate::ui_main::AddressBarNav::WorkerFavorite(path)) => {
+                        self.dispatch_favorite_navigation(path)
+                    }
+                    Some(crate::ui_main::AddressBarNav::AddressEnterPhysical(path)) => {
+                        self.dispatch_address_input_with_scan_route(
+                            crate::ui_main::LocationJumpTarget::Physical(path),
+                            DirectoryScanRoute::MainWorker,
+                        );
+                        None
+                    }
+                    Some(crate::ui_main::AddressBarNav::RecentFolder(path)) => Some(path),
+                    Some(crate::ui_main::AddressBarNav::Favorite(path)) => {
+                        self.dispatch_favorite_navigation(path)
+                    }
+                    Some(crate::ui_main::AddressBarNav::AddressInput(target)) => {
+                        self.dispatch_address_input(target);
+                        None
+                    }
+                    Some(crate::ui_main::AddressBarNav::LocationJump(target)) => {
+                        self.dispatch_location_jump(target);
+                        None
+                    }
+                    Some(crate::ui_main::AddressBarNav::ZipListReturn(plan)) => {
+                        self.apply_fullscreen_close_nav_immediate(
+                            crate::ui_main::AddressBarNav::ZipListReturn(plan),
+                        );
+                        None
+                    }
                     Some(crate::ui_main::AddressBarNav::Direct(path, restore_intent)) => {
                         navigate_restore_intent = restore_intent;
                         Some(path)
+                    }
+                    Some(crate::ui_main::AddressBarNav::GridFolder(intent)) => {
+                        self.start_grid_folder_open(intent);
+                        None
                     }
                     Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => {
                         self.start_grid_virtual_open(intent);
@@ -1559,6 +1917,16 @@ impl App {
                 }
             };
             if let Some(p) = navigate {
+                if dispatches_fullscreen_close {
+                    if navigation.is_none() {
+                        navigation = self.capture_physical_open_navigation(&navigate_owner, &p);
+                    }
+                    if let Some(navigation) = navigation.as_mut() {
+                        navigation.set_close_return_presentation(
+                            self.take_fullscreen_close_return_presentation(),
+                        );
+                    }
+                }
                 self.open_direct_navigation_target_at_stage(
                     p,
                     navigate_pre_scan.take(),
@@ -1567,9 +1935,11 @@ impl App {
                     pane_epub_restore.take(),
                     navigate_restore_intent,
                     navigate_stage,
+                    DirectoryScanRoute::MainWorker,
                 );
             }
         }
+        self.finish_fullscreen_close_dispatch_focus(ctx, close_focus);
     }
 
     pub(super) fn post_render_native_drag(&mut self, ctx: &egui::Context) {
@@ -1584,16 +1954,18 @@ impl App {
             match self.main_hwnd {
                 Some(hwnd) => {
                     // SHDoDragDrop が戻る (ドロップ完了 or キャンセル) までブロックする。
-                    let outcome = crate::file_drag::start_file_drag(hwnd, &paths);
+                    self.refresh_main_drop_admission(ctx);
+                    let outcome = crate::file_drag::start_file_drag(
+                        hwnd,
+                        &paths,
+                        post_drag_toast.is_some(),
+                        &self.main_drop,
+                    );
+                    self.consume_main_drops(ctx);
                     // SHDoDragDrop に到達したときだけポインタリセットが要る (§6.1)。
                     // 未到達ならフラグを立てない (winit が WM_LBUTTONUP を正常受信)。
                     if outcome.started {
                         self.native_drag_just_finished = true;
-                        // ドロップが成立し、かつ落下先が mIV 自身のウィンドウなら、
-                        // 直後の dropped_files (跳ね返り) を受け取らないよう印を付ける。
-                        if outcome.dropped && Self::cursor_over_window(hwnd) {
-                            self.internal_drop_pending = true;
-                        }
                     }
                     if let Some(err) = &outcome.error {
                         crate::logger::log(format!("file_drag: outcome error: {err:?}"));
@@ -1780,6 +2152,7 @@ impl App {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         #[cfg(windows)]
         self.log_main_flash_probe("update_begin", "after_frame_counter_increment");
+        egui_wgpu::frame_diag::set_enabled(crate::perf::is_enabled());
         if crate::perf::is_enabled() {
             let frame_begin_now = std::time::Instant::now();
             if let Some(prev_begin) = self.perf_last_frame_begin {
@@ -1953,6 +2326,73 @@ impl App {
                     ),
                 ],
             );
+            // §1.827: the previous ROOT pass after App::update returned (eframe/egui-wgpu).
+            if let Some(pass) = egui_wgpu::frame_diag::take_root_pass() {
+                let begin = egui_wgpu::frame_diag::root_pass_begin();
+                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                let idle_ms = pass
+                    .end
+                    .zip(begin)
+                    .map(|(end, begin)| ms(begin.saturating_duration_since(end)));
+                let pre_update_ms =
+                    begin.map(|begin| ms(frame_begin_now.saturating_duration_since(begin)));
+                let paint = pass.paint.unwrap_or_default();
+                crate::perf::event(
+                    "frame",
+                    "root_outside",
+                    None,
+                    self.input_seq,
+                    &[
+                        ("n", serde_json::Value::from(self.frame_counter)),
+                        ("prev_update_ms", serde_json::Value::from(prev_update_ms)),
+                        ("prev_outside_ms", serde_json::Value::from(prev_outside_ms)),
+                        ("run_ui_ms", serde_json::Value::from(pass.run_ui_ms)),
+                        ("finalize_ms", serde_json::Value::from(pass.finalize_ms)),
+                        ("platform_ms", serde_json::Value::from(pass.platform_ms)),
+                        ("tessellate_ms", serde_json::Value::from(pass.tessellate_ms)),
+                        ("paint_ms", serde_json::Value::from(pass.paint_ms)),
+                        (
+                            "viewport_out_ms",
+                            serde_json::Value::from(pass.viewport_out_ms),
+                        ),
+                        ("between_root_ops_ms", serde_json::Value::from(idle_ms)),
+                        ("pre_update_ms", serde_json::Value::from(pre_update_ms)),
+                        (
+                            "accesskit_nodes",
+                            serde_json::Value::from(pass.accesskit_nodes.map(|n| n as i64)),
+                        ),
+                        ("shapes", serde_json::Value::from(pass.shapes as i64)),
+                        (
+                            "clipped_primitives",
+                            serde_json::Value::from(pass.clipped_primitives as i64),
+                        ),
+                        ("gpu_painted", serde_json::Value::from(pass.paint.is_some())),
+                        (
+                            "gpu_textures_ms",
+                            serde_json::Value::from(paint.textures_ms),
+                        ),
+                        ("gpu_buffers_ms", serde_json::Value::from(paint.buffers_ms)),
+                        ("gpu_acquire_ms", serde_json::Value::from(paint.acquire_ms)),
+                        ("gpu_encode_ms", serde_json::Value::from(paint.encode_ms)),
+                        ("gpu_submit_ms", serde_json::Value::from(paint.submit_ms)),
+                        ("gpu_release_ms", serde_json::Value::from(paint.release_ms)),
+                        ("gpu_present_ms", serde_json::Value::from(paint.present_ms)),
+                        ("gpu_presented", serde_json::Value::from(paint.presented)),
+                        ("meshes", serde_json::Value::from(paint.meshes as i64)),
+                        ("vertices", serde_json::Value::from(paint.vertices as i64)),
+                        ("indices", serde_json::Value::from(paint.indices as i64)),
+                        ("delta_set", serde_json::Value::from(paint.delta_set as i64)),
+                        (
+                            "delta_free",
+                            serde_json::Value::from(paint.delta_free as i64),
+                        ),
+                        (
+                            "delta_bytes",
+                            serde_json::Value::from(paint.delta_bytes as i64),
+                        ),
+                    ],
+                );
+            }
             // 起動時間計測: 最初の update() 呼び出し = winit が初回描画に入った瞬間。
             // `total_ms` に main() 入口からの累計経過を載せる。creator_exit との差分が
             // wgpu パイプライン構築 + winit 初期描画準備の時間になる。
@@ -2043,9 +2483,9 @@ impl App {
                 } else {
                     self.evict_adjustment_cache(fs_idx);
                 }
-                // AI 先読み (新パイプライン v1.1.0)。現在ページの final_ai が完了 / 不要
-                // のときだけ隣接ページを起動するため、毎フレーム呼んでも spawn の競合を
-                // 起こさない (= 内部で has_uncancelled_final_ai_pending を gate に使う)。
+                // AI 先読み (新パイプライン v1.1.0)。ページ単位表示では表示対象の Waiting
+                // を優先し、全モードで未キャンセル pending があれば新規 AI を起動しない。
+                // 連結読みは描画の処理数が限られるため、従来の先読み producer を維持する。
                 // Pipeline P1 リファクタで dead code 化していた旧 `prefetch_ai_upscale` の
                 // 後継 (= ページ送り時 AI を待たされる退行を直す)。
                 if page_turn_decision.admits_non_target_full_resolution_work() {
@@ -2130,7 +2570,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         pre_grid_perf: &mut Option<PreGridPerfRecorder>,
-    ) -> (Option<PathBuf>, Option<egui::Rect>) {
+    ) -> (Option<FolderPaneActivation>, Option<egui::Rect>) {
         // ── 検索バー ─────────────────────────────────────────────────
         self.render_search_bar(ui);
         mark_pre_grid_perf(pre_grid_perf, PreGridPerfStage::SearchBar);
@@ -2170,7 +2610,235 @@ impl App {
 
     /// Must run even after update_frame returns, after this pass's modal/input gate.
     pub(super) fn post_render_sidecar_restore(&mut self, ctx: &egui::Context) {
+        // Production discard requests found so far occur during UI construction before here;
+        // later requests (e.g. on_end_pass) are outside this diagnostic metric's scope.
+        if let Some(restore) = &self.sidecar_restore {
+            restore.confirm_modal_paint(ctx);
+        }
+        self.spread_shift
+            .confirm_retained_readoption_modal_paint(ctx);
         self.poll_sidecar_restore(ctx);
+    }
+}
+
+#[cfg(test)]
+mod operation_script_file_service_tests {
+    use crate::operation_script::{OperationScriptLoader, OperationScriptState};
+
+    fn app_for_load_notification_test(source: &str) -> crate::app::AppTestEnvForTest {
+        // This fixture owns data-dir/DB isolation; never acquire its lock again.
+        let mut app = crate::app::setup_app_for_test();
+        let path = crate::operation_script::script_path(app.tmp.path());
+        std::fs::write(&path, source).unwrap();
+        app.settings.operation_script_enabled = true;
+        *app.operation_script = OperationScriptLoader::with_file_worker(path, |_| Ok(()), || {});
+        app
+    }
+
+    #[test]
+    fn operation_script_current_load_failure_is_notified_once_as_error() {
+        let mut app = app_for_load_notification_test("fn slots( {");
+        let data_dir = app.tmp.path().to_path_buf();
+        let ctx = egui::Context::default();
+        app.operation_script.reload(&data_dir, &ctx);
+        // Complete all work before assertions or the isolated profile is dropped.
+        app.operation_script.shutdown_file_worker_for_test();
+        app.feedback_toasts_for_test.clear();
+        app.service_operation_script_files(&ctx);
+        let OperationScriptState::Failed(reason) = &app.operation_script.state else {
+            panic!("current failed load must be adopted");
+        };
+        assert!(reason.contains("コンパイル"));
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+        assert_eq!(
+            app.feedback_toasts_for_test[0].0,
+            format!("スクリプトを読み込めません: {reason}")
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test[0].1,
+            crate::feedback::FeedbackKind::Error
+        );
+        app.service_operation_script_files(&ctx);
+        app.service_operation_script_files(&ctx);
+        assert_eq!(app.feedback_toasts_for_test.len(), 1);
+    }
+
+    #[test]
+    fn operation_script_stale_load_failure_is_not_notified_before_latest_success() {
+        let mut app = app_for_load_notification_test("fn slots( {");
+        let data_dir = app.tmp.path().to_path_buf();
+        let path = crate::operation_script::script_path(&data_dir);
+        let replacement_path = path.clone();
+        let requests = std::cell::Cell::new(0);
+        *app.operation_script = OperationScriptLoader::with_file_worker(
+            path,
+            |_| Ok(()),
+            move || {
+                let request = requests.get();
+                requests.set(request + 1);
+                if request == 1 {
+                    // Same FIFO: only the second load sees valid source. The first
+                    // failed result stays queued until both generations are complete.
+                    std::fs::write(&replacement_path, "fn slots() { [] }").unwrap();
+                }
+            },
+        );
+        let ctx = egui::Context::default();
+        app.operation_script.reload(&data_dir, &ctx);
+        app.operation_script.reload(&data_dir, &ctx);
+        app.operation_script.shutdown_file_worker_for_test();
+        app.feedback_toasts_for_test.clear();
+        app.service_operation_script_files(&ctx);
+        assert!(matches!(
+            app.operation_script.state,
+            OperationScriptState::Ready(_)
+        ));
+        assert!(app.feedback_toasts_for_test.is_empty());
+        app.service_operation_script_files(&ctx);
+        assert!(app.feedback_toasts_for_test.is_empty());
+    }
+
+    #[test]
+    fn operation_script_load_failure_received_after_off_is_not_notified() {
+        let mut app = app_for_load_notification_test("fn slots( {");
+        let data_dir = app.tmp.path().to_path_buf();
+        let ctx = egui::Context::default();
+        app.operation_script.reload(&data_dir, &ctx);
+        app.operation_script.shutdown_file_worker_for_test();
+        app.settings.operation_script_enabled = false;
+        app.feedback_toasts_for_test.clear();
+        // The production service invalidates the load before draining its result.
+        app.service_operation_script_files(&ctx);
+        assert!(matches!(
+            app.operation_script.state,
+            OperationScriptState::Disabled
+        ));
+        assert!(app.feedback_toasts_for_test.is_empty());
+        app.service_operation_script_files(&ctx);
+        assert!(app.feedback_toasts_for_test.is_empty());
+    }
+
+    #[test]
+    fn operation_script_successful_load_is_not_notified() {
+        let mut app = app_for_load_notification_test("fn slots() { [] }");
+        let data_dir = app.tmp.path().to_path_buf();
+        let ctx = egui::Context::default();
+        app.operation_script.reload(&data_dir, &ctx);
+        app.operation_script.shutdown_file_worker_for_test();
+        app.feedback_toasts_for_test.clear();
+        app.service_operation_script_files(&ctx);
+        assert!(matches!(
+            app.operation_script.state,
+            OperationScriptState::Ready(_)
+        ));
+        assert!(app.feedback_toasts_for_test.is_empty());
+        app.service_operation_script_files(&ctx);
+        assert!(app.feedback_toasts_for_test.is_empty());
+    }
+
+    #[test]
+    fn operation_script_file_failures_are_notified_while_disabled_and_drained_once() {
+        // setup_app_for_test owns the single data-dir/DB isolation lock. The
+        // injected instance cannot launch an editor or reach a normal profile.
+        let mut app = crate::app::setup_app_for_test();
+        assert!(!app.settings.operation_script_enabled);
+        let data_dir = app.tmp.path().to_path_buf();
+        let path = data_dir.join("operation-script-is-a-directory");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("keep.txt"), "preserve directory contents").unwrap();
+        *app.operation_script = OperationScriptLoader::with_file_worker(
+            path,
+            |_| Err("test editor refused open".into()),
+            || {},
+        );
+        let ctx = egui::Context::default();
+        app.operation_script
+            .enqueue_open_user_script(&data_dir, &ctx);
+        app.operation_script
+            .enqueue_reset_user_script(&data_dir, &ctx);
+        // Release the sender and join before either isolation or data is
+        // cleaned up. The receiver retains both completed failure results.
+        app.operation_script.shutdown_file_worker_for_test();
+        app.feedback_toasts_for_test.clear();
+        app.service_operation_script_files(&ctx);
+        assert!(matches!(
+            app.operation_script.state,
+            OperationScriptState::Disabled
+        ));
+        assert_eq!(app.feedback_toasts_for_test.len(), 2);
+        assert!(
+            app.feedback_toasts_for_test
+                .iter()
+                .any(|(message, _)| { message.contains("スクリプトを開けません") })
+        );
+        assert!(app.feedback_toasts_for_test.iter().any(|(message, _)| {
+            message.contains("スクリプトを既定に戻せません")
+        }));
+        assert!(
+            app.feedback_toasts_for_test
+                .iter()
+                .all(|(_, kind)| { *kind == crate::feedback::FeedbackKind::Error })
+        );
+        app.service_operation_script_files(&ctx);
+        assert_eq!(app.feedback_toasts_for_test.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod operation_script_grid_key_tests {
+    use super::*;
+
+    #[test]
+    fn grid_script_shortcut_uses_global_assignment_and_ignores_repeat_and_blocked_viewer() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.operation_script_enabled = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot1 = F13\n");
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(
+                r#"fn slots() { [#{slot:1,label:"キー",run:"entry"}] }
+                   fn entry(s) { if s.context == "grid" { #{run:[],notice:"一覧キーから実行"} } else { [] } }"#,
+            )
+            .unwrap(),
+        ));
+        let ctx = egui::Context::default();
+        for (repeat, blocked, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            app.fs_feedback_toast = None;
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F13,
+                    physical_key: Some(egui::Key::F13),
+                    pressed: true,
+                    repeat,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            });
+            app.input_update_begin(&ctx);
+            assert!(app.input_main_grid_shortcuts(&ctx, blocked).is_none());
+            assert_eq!(
+                app.fs_feedback_toast.is_some(),
+                expected,
+                "repeat={repeat} blocked={blocked}"
+            );
+            if expected {
+                assert!(
+                    app.fs_feedback_toast
+                        .as_ref()
+                        .unwrap()
+                        .0
+                        .contains("一覧キーから実行")
+                );
+            }
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
     }
 }
 

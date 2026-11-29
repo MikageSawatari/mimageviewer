@@ -23,7 +23,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[path = "../config/miv-sound.rs"]
 pub(crate) mod miv_sound_config;
+pub mod sound_effects;
 
+#[cfg(test)]
+mod debug_assert_audit;
 #[cfg(test)]
 mod diagnostic_entry_tests;
 mod diagnostic_time;
@@ -51,6 +54,9 @@ mod run_native_failure;
 mod ui_previous_run_notice;
 pub use run_native_failure::PreparedRunExit;
 #[cfg(test)]
+#[path = "../tests/support/gpu_test_group.rs"]
+pub(crate) mod test_gpu_group;
+#[cfg(test)]
 mod test_native_focus;
 #[cfg(test)]
 #[path = "../tests/support/ui_harness.rs"]
@@ -59,14 +65,33 @@ mod wgpu_backend_policy;
 mod wheel_input;
 
 pub mod activity_gate;
+pub mod addon;
 pub mod adjustment;
 pub mod adjustment_db;
 pub mod ai;
 pub mod ai_caption_db;
 mod app;
+pub mod asr_addon;
 pub(crate) mod caption_display_cache;
+pub(crate) mod cover_auto_crop;
+pub(crate) mod cover_auto_material;
+pub(crate) mod cover_auto_sample;
+pub mod cover_identity;
+pub(crate) mod cover_rotation_cache;
+pub mod cover_source_scope;
+pub mod cvd_sim;
+pub mod depth_addon;
+pub(crate) mod depth_estimation;
+pub(crate) mod depth_preprocess;
+pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
+pub(crate) mod main_drop_target;
+pub mod mangajanai_addon;
+pub mod transcript_db;
+pub(crate) mod transcript_display;
+pub(crate) mod transcript_display_cache;
+pub(crate) mod transcript_panel;
 #[doc(hidden)]
 pub use feedback::draw_ai_failure_feedback_snapshot_fixture;
 #[cfg(windows)]
@@ -80,6 +105,8 @@ pub mod raw_format;
 pub use app::LocalAiActivityLease;
 pub use app::draw_audio_thumbnail_indicator_snapshot_fixture;
 pub use app::draw_collection_placeholder_snapshot_fixture;
+#[doc(hidden)]
+pub use app::draw_container_type_icon_snapshot_fixture;
 pub use app::draw_thumbnail_filename_width_snapshot_fixture;
 #[doc(hidden)]
 pub use app::draw_thumbnail_name_style_snapshot_fixture;
@@ -87,6 +114,8 @@ pub use app::draw_thumbnail_name_style_snapshot_fixture;
 pub use app::draw_video_thumbnail_indicator_snapshot_fixture;
 pub use ui_dialogs::agent_integration::draw_agent_integration_snapshot_fixture;
 pub use ui_dialogs::agent_integration::draw_agent_registration_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::preferences::draw_book_cover_only_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_book_resume_meter_settings_snapshot_fixture;
 pub use ui_dialogs::preferences::draw_file_organize_destinations_settings_snapshot_fixture;
@@ -119,6 +148,7 @@ pub mod book_composition;
 mod book_fs_journal;
 pub mod book_order;
 pub mod book_resume_db;
+pub mod book_resume_key;
 pub(crate) mod book_scope;
 pub mod bookmark_browser;
 pub mod books;
@@ -163,11 +193,13 @@ pub mod file_type_visibility;
 mod fullscreen_specified_scale;
 mod gpu_anime4k;
 mod gpu_lanczos;
+mod gpu_still_shaders;
 mod material_display_basis;
 pub mod metadata_transfer;
 mod page_turn_animation;
 #[cfg(windows)]
 pub(crate) mod presentation_observer;
+mod scaler_pipeline_store;
 pub(crate) mod spread_shift;
 mod startup_window_geometry;
 #[cfg(windows)]
@@ -209,10 +241,13 @@ pub mod filename_sort;
 pub mod filename_stack;
 pub mod filename_stack_script;
 mod final_composite;
+pub mod folder_cell_background;
+pub mod image_combine;
 mod image_folder_zip;
 mod image_folder_zip_job;
 mod image_folder_zip_metadata;
 mod musicvideo_launch;
+pub mod operation_script;
 pub mod vlm_addon;
 pub mod vlm_addon_download;
 // filename_stack_ui は private な App へ impl を追加する library-internal module。
@@ -220,6 +255,7 @@ mod adjustment_parameter_edit;
 mod everything_ipc;
 mod everything_results;
 mod filename_stack_ui;
+pub(crate) mod folder_order;
 pub mod folder_pane;
 pub mod folder_rating_counter;
 pub mod folder_thumb_pins;
@@ -270,6 +306,12 @@ pub(crate) mod log_writer;
 pub mod logger;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_diagnostics_export_snapshot_fixture;
+pub mod depth_export;
+pub mod depth_parallax;
+pub mod depth_parallax_wgpu;
+pub(crate) mod focus_debug;
+mod fs_exclusive_view;
+mod gpu_color_copy;
 mod manual_mask_tools;
 pub mod margin_fit;
 pub mod mask_db;
@@ -297,6 +339,9 @@ pub mod page_split;
 pub mod panorama;
 pub mod panorama_wgpu;
 pub mod path_key;
+pub mod plane_view;
+pub mod plane_view_wgpu;
+mod pointer_input_time;
 pub mod reading_history_db;
 pub(crate) mod reading_history_thumbnail_sources;
 #[cfg(any(test, feature = "test-script"))]
@@ -304,12 +349,24 @@ mod settings_override;
 pub mod source_coverage;
 #[cfg(all(windows, any(test, feature = "test-script")))]
 mod test_script;
+pub mod ui_depth_export;
+pub mod ui_depth_parallax;
+pub mod ui_mangajanai;
+pub use ui_dialogs::mangajanai_addon::{
+    draw_download_snapshot_fixture as draw_mangajanai_download_snapshot_fixture,
+    draw_preferences_snapshot_fixture as draw_mangajanai_preferences_snapshot_fixture,
+};
+mod ui_depth_wait;
+mod ui_slideshow_progress;
+#[doc(hidden)]
+pub use ui_depth_wait::draw_depth_wait_indicator_snapshot_fixture;
 mod vram_budget;
 // loose-deps ポータブルビルド専用の native ファイル所在解決 (exe 隣の bundled file)。
 // 通常ビルドでは中身が無いので宣言ごと cfg で落とす。詳細: docs/portable-build-plan.md
 pub mod db_backup;
 #[cfg(feature = "portable")]
 pub mod native_assets;
+pub(crate) mod operation_customize_agent;
 pub mod operation_customize_share;
 pub mod pdf_loader;
 pub mod pdf_passwords;
@@ -322,6 +379,8 @@ pub mod post_operation_selection;
 // (`clashing_extern_declarations` 対策)。
 mod agent_ipc;
 mod agent_registration;
+mod browser_integration;
+mod browser_view_policy;
 pub(crate) mod page_edit_write_epoch;
 mod process_images;
 #[cfg(all(test, windows))]
@@ -351,10 +410,12 @@ pub fn pin_companion_runtime() -> std::io::Result<Option<std::fs::File>> {
     #[cfg(not(all(windows, not(feature = "portable"))))]
     Ok(None)
 }
+pub(crate) mod mutation_fence;
 pub mod save_with_metadata;
 pub mod search_index_db;
 pub mod search_norm;
 pub mod search_query;
+pub(crate) mod search_request;
 pub mod search_walker;
 pub mod search_watcher;
 mod seek_ruler;
@@ -365,6 +426,7 @@ pub mod settings_restore;
 pub mod settings_transfer;
 pub mod shape_fit;
 pub mod shell_file_ops;
+pub(crate) mod shell_paste;
 pub mod sidecar;
 pub mod sidecar_import;
 mod similar_array_owner;
@@ -396,6 +458,7 @@ pub mod tag_write_worker;
 pub mod tags_db;
 pub mod thumb_loader;
 pub mod thumb_overlay_layout;
+mod thumbnail_cache_key;
 mod touch_correlation;
 mod touch_debug;
 pub(crate) mod touch_input;
@@ -417,6 +480,8 @@ mod ui_sns_split;
 #[doc(hidden)]
 pub use ui_dialogs::clipboard_capture::draw_capture_selection_snapshot_fixture;
 #[doc(hidden)]
+pub use ui_dialogs::preferences::draw_browser_integration_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_clipboard_capture_html_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_dialogs::preferences::draw_clipboard_capture_settings_pending_snapshot_fixture;
@@ -433,8 +498,12 @@ mod edit_preview;
 mod ui_erase;
 mod ui_folder_pane;
 #[doc(hidden)]
+pub use ui_folder_pane::draw_drop_hover_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_folder_pane::draw_folder_pane_location_snapshot_fixture;
 pub use ui_folder_pane::draw_folder_pane_refresh_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_folder_pane::draw_folder_tree_paste_menu_snapshot_fixture;
 pub mod ui_font_catalog;
 pub mod ui_fonts;
 mod ui_fullscreen;
@@ -445,20 +514,26 @@ pub mod ui_startup;
 pub use ui_fullscreen::{
     draw_fs_composed_view_snapshot_fixture, draw_fs_extracted_result_view_snapshot_fixture,
     draw_fs_fit_popup_snapshot_fixture, draw_fs_page_wait_indicator_snapshot_fixture,
-    draw_fs_prefetch_indicator_snapshot_fixture, draw_music_locked_panel_snapshot_fixture,
-    draw_music_panel_reach_snapshot_fixture, draw_singleton_spread_endpoint_popup_snapshot_fixture,
-    draw_spread_shift_hud_snapshot_fixture, draw_still_panel_reach_snapshot_fixture,
-    draw_still_seek_strip_snapshot_fixture, draw_still_touch_first_run_help_snapshot_fixture,
+    draw_fs_prefetch_indicator_snapshot_fixture, draw_fullscreen_cvd_indicator_snapshot_fixture,
+    draw_music_locked_panel_snapshot_fixture, draw_music_panel_reach_snapshot_fixture,
+    draw_singleton_spread_endpoint_popup_snapshot_fixture, draw_spread_shift_hud_snapshot_fixture,
+    draw_still_panel_reach_snapshot_fixture, draw_still_seek_strip_snapshot_fixture,
+    draw_still_touch_first_run_help_snapshot_fixture,
 };
 mod ui_details_icon;
 pub mod ui_helpers;
+pub mod ui_history_field;
 mod ui_main;
 pub mod ui_page_overview;
 pub mod ui_pinned_search;
 pub mod ui_toolbar_layout;
 mod ui_tools_menu;
 #[doc(hidden)]
+pub use app::draw_folder_cell_background_snapshot_fixture;
+#[doc(hidden)]
 pub use ui_dialogs::preferences::draw_details_name_color_settings_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::preferences::draw_folder_cell_background_settings_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_main::draw_color_presets_snapshot_fixture;
 #[doc(hidden)]
@@ -466,11 +541,14 @@ pub use ui_main::draw_cut_item_appearance_snapshot_fixture;
 pub use ui_main::draw_details_icons_snapshot_fixture;
 #[doc(hidden)]
 pub use ui_main::draw_details_name_colors_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_main::draw_duration_facet_bar_snapshot_fixture;
 mod ui_metadata_panel;
 #[doc(hidden)]
 pub use ui_metadata_panel::{
-    draw_comfyui_provenance_snapshot_fixture, draw_paused_metadata_panel_snapshot_fixture,
-    draw_similar_panel_snapshot_fixture, draw_similar_states_snapshot_fixture,
+    draw_comfyui_provenance_snapshot_fixture, draw_exif_gps_snapshot_fixture,
+    draw_paused_metadata_panel_snapshot_fixture, draw_similar_panel_snapshot_fixture,
+    draw_similar_states_snapshot_fixture,
 };
 pub mod music_note_color;
 pub mod ui_music_panels;
@@ -848,25 +926,74 @@ static MOUSE_NAV_HOOK_INSTALLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
-static PENDING_MOUSE_NAV_BACK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PENDING_MOUSE_NAV_BACK: PendingMouseNavPresses = PendingMouseNavPresses::new();
 
 #[cfg(windows)]
-static PENDING_MOUSE_NAV_FORWARD: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+static PENDING_MOUSE_NAV_FORWARD: PendingMouseNavPresses = PendingMouseNavPresses::new();
+
+/// One direction's drained Browser input. Navigation keeps accepting repeats;
+/// script assignments additionally require an actual initial press in this batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MouseNavPresses {
+    pub count: u32,
+    pub has_non_repeat: bool,
+}
+
+#[cfg(any(windows, test))]
+struct PendingMouseNavPresses(std::sync::atomic::AtomicU64);
+
+#[cfg(any(windows, test))]
+impl PendingMouseNavPresses {
+    const NON_REPEAT: u64 = 1 << 32;
+
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    fn record(&self, repeat: bool) {
+        use std::sync::atomic::Ordering;
+        // Count and initial-press evidence share one atomic owner, so a drain
+        // cannot leave a press's evidence attached to the next batch.
+        let _ = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                let count = (pending as u32).wrapping_add(1);
+                let initial_press = if repeat { 0 } else { Self::NON_REPEAT };
+                Some(u64::from(count) | (pending & Self::NON_REPEAT) | initial_press)
+            });
+    }
+
+    fn record_keydown(&self, lparam: isize) {
+        self.record(lparam & (1 << 30) != 0);
+    }
+
+    fn take(&self) -> MouseNavPresses {
+        use std::sync::atomic::Ordering;
+        let pending = self.0.swap(0, Ordering::AcqRel);
+        MouseNavPresses {
+            count: pending as u32,
+            has_non_repeat: pending & Self::NON_REPEAT != 0,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "mouse_nav_pending_tests.rs"]
+mod mouse_nav_pending_tests;
 
 /// App::update がフレーム頭で呼ぶ。前フレーム以降に蓄積した進む/戻る押下回数を取り出す。
-/// 戻り値は (back, forward)。non-Windows では常に (0, 0)。
-pub(crate) fn take_pending_mouse_nav() -> (u32, u32) {
+/// 戻り値は (back, forward)。各方向の回数と非repeat押下の事実を不可分に取り出す。
+/// non-Windows では常に空。
+pub(crate) fn take_pending_mouse_nav() -> (MouseNavPresses, MouseNavPresses) {
     #[cfg(windows)]
     {
-        use std::sync::atomic::Ordering;
-        let back = PENDING_MOUSE_NAV_BACK.swap(0, Ordering::AcqRel);
-        let forward = PENDING_MOUSE_NAV_FORWARD.swap(0, Ordering::AcqRel);
+        let back = PENDING_MOUSE_NAV_BACK.take();
+        let forward = PENDING_MOUSE_NAV_FORWARD.take();
         (back, forward)
     }
     #[cfg(not(windows))]
     {
-        (0, 0)
+        Default::default()
     }
 }
 
@@ -876,7 +1003,6 @@ unsafe extern "system" fn mouse_nav_hook_proc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use std::sync::atomic::Ordering;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, HC_ACTION, MSG, WM_APPCOMMAND, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
@@ -885,6 +1011,17 @@ unsafe extern "system" fn mouse_nav_hook_proc(
             let msg_ptr = lparam.0 as *const MSG;
             if !msg_ptr.is_null() {
                 let msg = &*msg_ptr;
+                // The existing UI-thread transport also observes messages consumed by
+                // DefWindowProc's native move/resize loop. Never sample button levels.
+                if wparam.0 == 1 {
+                    // PM_REMOVE, not PM_NOREMOVE
+                    crate::key_input::observe_native_detached_message(
+                        msg.hwnd.0 as usize as u64,
+                        msg.message,
+                        msg.wParam.0,
+                        msg.lParam.0,
+                    );
+                }
                 if let Some(candidate) = crate::mouse_seek_debug::classify_hook_candidate(
                     msg.message,
                     msg.wParam.0,
@@ -904,10 +1041,11 @@ unsafe extern "system" fn mouse_nav_hook_proc(
                         let app_command = cmd_word & 0xFFF;
                         match app_command {
                             1 => {
-                                PENDING_MOUSE_NAV_BACK.fetch_add(1, Ordering::AcqRel);
+                                // WM_APPCOMMAND has no key-repeat flag.
+                                PENDING_MOUSE_NAV_BACK.record(false);
                             }
                             2 => {
-                                PENDING_MOUSE_NAV_FORWARD.fetch_add(1, Ordering::AcqRel);
+                                PENDING_MOUSE_NAV_FORWARD.record(false);
                             }
                             _ => {}
                         }
@@ -915,14 +1053,14 @@ unsafe extern "system" fn mouse_nav_hook_proc(
                     WM_KEYDOWN | WM_SYSKEYDOWN => {
                         // VK_BROWSER_BACK = 0xA6, VK_BROWSER_FORWARD = 0xA7
                         // KEYUP は数えない (1 押下で 1 ナビ)。auto-repeat (lParam bit 30)
-                        // は通すと連続移動できる (キーボードの Ctrl+↑/↓ と同じ感覚)。
+                        // は従来どおり数え、非repeatの事実も割り当て解決まで運ぶ。
                         let vk = (msg.wParam.0 & 0xFF) as u8;
                         match vk {
                             0xA6 => {
-                                PENDING_MOUSE_NAV_BACK.fetch_add(1, Ordering::AcqRel);
+                                PENDING_MOUSE_NAV_BACK.record_keydown(msg.lParam.0);
                             }
                             0xA7 => {
-                                PENDING_MOUSE_NAV_FORWARD.fetch_add(1, Ordering::AcqRel);
+                                PENDING_MOUSE_NAV_FORWARD.record_keydown(msg.lParam.0);
                             }
                             _ => {}
                         }
@@ -935,6 +1073,27 @@ unsafe extern "system" fn mouse_nav_hook_proc(
     } else {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
+}
+
+/// Feed the real hook a synthetic message without posting input or installing a hook.
+#[cfg(all(test, windows))]
+pub(crate) fn inject_browser_keydown_for_test(forward: bool, repeat: bool) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{HC_ACTION, MSG, WM_KEYDOWN};
+    let message = MSG {
+        message: WM_KEYDOWN,
+        wParam: WPARAM(if forward { 0xA7 } else { 0xA6 }),
+        lParam: LPARAM(if repeat { 1 << 30 } else { 0 }),
+        ..Default::default()
+    };
+    // The message remains alive for the callback and its native observer.
+    let _ = unsafe {
+        mouse_nav_hook_proc(
+            HC_ACTION as i32,
+            WPARAM(1),
+            LPARAM((&message as *const MSG) as isize),
+        )
+    };
 }
 
 /// メイン UI スレッドに WH_GETMESSAGE フックを 1 度だけ install する。
@@ -1124,10 +1283,13 @@ fn shutdown_deadline() -> std::time::Instant {
     *DEADLINE.get_or_init(|| std::time::Instant::now() + std::time::Duration::from_secs(2))
 }
 
-fn finish_logs_until(deadline: std::time::Instant) {
+/// Stop both diagnostic writers and report whether they finished successfully
+/// within the shared deadline. Call only after all log producers have stopped.
+pub fn finish_logs_until(deadline: std::time::Instant) -> bool {
     logger::log("logging shutdown requested");
-    let _ = log_writer::shutdown_until(deadline);
-    let _ = miv_startup::shutdown_until(deadline);
+    let logs_saved = log_writer::shutdown_until(deadline);
+    let startup_saved = miv_startup::shutdown_until(deadline);
+    logs_saved && startup_saved
 }
 
 pub fn finish_logs() {
@@ -1224,13 +1386,25 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     }
     #[cfg(windows)]
     let _startup_windows_diagnostics = startup_windows_diag::start();
+    let browser_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let browser_request = match mimageviewer_browser_view_ipc::parse_cli(&browser_args) {
+        Ok(request) => request,
+        Err(error) => {
+            let message = format!("Invalid browser-view arguments: {error}");
+            miv_startup::record_detail("browser_view", &message);
+            entry_trace.finish(miv_startup::Outcome::Error);
+            exit_startup_with_notice(2, session, Some(message));
+        }
+    };
     // --version / -V / --help / -h: GUI を開かず版 / usage を表示して即終了。
     // worker モード等の前に処理する (これらは内部フラグで --version と衝突しない)。
-    if startup_operation(
-        miv_startup::Stage::Help,
-        "help-or-version",
-        maybe_handle_version_or_help,
-    ) {
+    if browser_request.is_none()
+        && startup_operation(
+            miv_startup::Stage::Help,
+            "help-or-version",
+            maybe_handle_version_or_help,
+        )
+    {
         miv_startup::record_detail("process.disposition", "help-or-version");
         entry_trace.finish(miv_startup::Outcome::Ok);
         exit_gui_startup(0, session);
@@ -1286,7 +1460,13 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     #[cfg(windows)]
     let dcomp_presenter_config = dcomp_presenter_test::parse_config();
     let perf_log_path = parse_perf_log_path_arg();
-    let startup_open_path = parse_startup_open_path_arg();
+    let startup_open_path = browser_request
+        .as_ref()
+        .map(single_instance::browser_view::startup_request)
+        .or_else(|| {
+            parse_startup_open_path_arg()
+                .map(|path| app::ExplicitOpenPath::new(path, app::ViewerOpenRequest::preferences()))
+        });
     arguments_trace.finish(miv_startup::Outcome::Ok);
 
     // --pdf-worker モード: GUI なしで PDFium ワーカープロセスとして起動
@@ -1391,6 +1571,33 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             single_instance::SingleInstanceGuard::acquire,
         );
         if !guard.is_first_instance() {
+            if let Some(request) = &browser_request {
+                // The launcher may have observed no mutex before this core lost the race.
+                // Do not enter the ordinary open-path/event lane on any browser outcome.
+                logger::init_for_worker("browser-view");
+                let result = mimageviewer_browser_view_ipc::route(true, || {
+                    single_instance::browser_view::forward(request)
+                });
+                let (code, notice) = match result {
+                    Ok(_) => (0, None),
+                    Err(error) => {
+                        logger::log(format!(
+                            "browser_view: secondary core forwarding failed: {error}"
+                        ));
+                        (
+                            1,
+                            Some(mimageviewer_browser_view_ipc::RESTART_MESSAGE.to_owned()),
+                        )
+                    }
+                };
+                miv_startup::record_detail("process.disposition", "second-instance-browser-view");
+                entry_trace.finish(if code == 0 {
+                    miv_startup::Outcome::Ok
+                } else {
+                    miv_startup::Outcome::Error
+                });
+                exit_startup_with_notice(code, session, notice);
+            }
             let forwarded = startup_open_path.as_ref().is_some_and(|path| {
                 startup_operation(miv_startup::Stage::Ipc, "activation-open-path", || {
                     single_instance::send_open_path_to_existing(path)
@@ -1773,6 +1980,12 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     }));
     if let egui_wgpu::WgpuSetup::CreateNew(create_new) = &mut wgpu_options.wgpu_setup {
         configure_root_gpu_descriptor(&mut create_new.instance_descriptor, gpu_request);
+        let descriptor = Arc::clone(&create_new.device_descriptor);
+        create_new.device_descriptor = Arc::new(move |adapter| {
+            let mut desc = descriptor(adapter);
+            desc.required_features |= gpu_still_shaders::request_passthrough(adapter.features());
+            desc
+        });
         create_new.native_adapter_candidates = Some(Arc::new(move |adapters, surface| {
             let candidates = gpu_request.native_adapter_candidates(adapters, surface);
             gpu_startup_diagnostics::candidates(
@@ -1847,6 +2060,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
         })
         .expect("RAW develop worker startup"),
     );
+    browser_view_policy::initialize_default_root();
     let shared_readers = remote_ipc::SharedReaders::open(&saved);
     let mut remote_ipc_server = match startup_result(
         miv_startup::Stage::RemoteReader,
@@ -1953,6 +2167,10 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
     gpu_startup_diagnostics::begin(gpu_request);
     let previous_run_report = session.diagnostics.report_handle();
     let diagnostic_checkpoint = session.diagnostics.publisher();
+    let mut depth_export_owner = depth_export::DepthExportProcessOwner::default();
+    let depth_export_workers = depth_export_owner.client();
+    #[cfg(test)]
+    crate::test_gpu_group::assert_gpu_test_group();
     let run_result = eframe::run_native(
         "mimageviewer",
         options,
@@ -1976,6 +2194,20 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             #[cfg(windows)]
             cc.egui_ctx
                 .options_mut(|options| options.quit_shortcuts.clear());
+            #[cfg(windows)]
+            let native_input_listener_result =
+                eframe::native_window_input::set_native_window_input_listener(
+                    &cc.egui_ctx,
+                    Arc::new(key_input::NativeKeyInputListener),
+                );
+            #[cfg(windows)]
+            if let Err(error) = native_input_listener_result {
+                crate::logger::log(format!(
+                    "key-input: backend listener installation failed: {error}"
+                ));
+            }
+            #[cfg(windows)]
+            key_input::install_normalized_pointer_input_observer(&cc.egui_ctx);
             key_input::install_synthetic_input_plugin(&cc.egui_ctx);
             modifier_probe::install(&cc.egui_ctx);
             ime_focus::install_ime_input_policy(&cc.egui_ctx);
@@ -2015,6 +2247,11 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                     Arc::clone(&raw_develop_executor),
                 )
             });
+            app.depth_export_workers = Some(depth_export_workers);
+            #[cfg(windows)]
+            if native_input_listener_result.is_err() {
+                app.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
+            }
             app.install_previous_run_notice(previous_run_report, &cc.egui_ctx);
             app.install_diagnostic_checkpoint(diagnostic_checkpoint, cc.wgpu_render_state.as_ref());
             match collection_install.clone() {
@@ -2095,7 +2332,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             );
             emit_startup("app_default", Some(t));
             if let Some(path) = startup_open_path.clone() {
-                app.set_startup_open_path(path);
+                app.set_startup_open_request(path);
             }
             if let Some(config) = play_test_config.clone() {
                 app.configure_play_test(config);
@@ -2133,6 +2370,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                         }
                     }
                 }
+                app.scaler_pipeline_store = Some(Arc::new(
+                    scaler_pipeline_store::ScalerPipelineStore::new(&rs.device),
+                ));
                 app.wgpu_render_state = Some(rs);
             }
             // お気に入り単位の補正標準を DB から復元 (+ 削除されたお気に入りの orphan 行を掃除)。
@@ -2191,6 +2431,9 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
             } else {
                 miv_startup::Outcome::Error
             });
+            // Reap cancelled exports before any other potentially long shutdown drain.
+            // The same outer cleanup covers normal close and run_native errors.
+            depth_export_owner.shutdown_and_join();
             // Stop public admission before named-pipe workers, then close the only Remote collection
             // producer before joining the actor. The App normally completed its drain in on_exit; this
             // outer fallback also covers creator failure/panic and is deliberately idempotent.
@@ -2274,9 +2517,15 @@ fn run_trt_smoke_test() -> ! {
     // 妥当性を確認する。
     println!("[smoke] Infer (anime6b, 256x256 zero tile) ...");
     let dummy_input = ndarray::Array4::<f32>::zeros((1, 3, 256, 256));
+    let mut out = Vec::new();
     let t_infer = std::time::Instant::now();
-    match pool.infer(ai::ModelKind::UpscaleRealEsrganAnime6B, &dummy_input) {
-        Ok((shape, out)) => {
+    match pool.infer(
+        ai::ModelKind::UpscaleRealEsrganAnime6B,
+        &dummy_input,
+        &mut out,
+        true,
+    ) {
+        Ok((shape, _timings)) => {
             let elapsed = t_infer.elapsed().as_millis();
             let expected_total = shape.iter().product::<i64>() as usize;
             println!(
@@ -2294,7 +2543,7 @@ fn run_trt_smoke_test() -> ! {
             println!("[smoke]   output value range: [{min:.4}, {max:.4}]");
         }
         Err(e) => {
-            eprintln!("[smoke] Infer failed: {e}");
+            eprintln!("[smoke] Infer failed: {}", e.0);
             exit_with_logs(1);
         }
     }
@@ -2419,6 +2668,7 @@ fn cli_flag_takes_value(flag: &str) -> bool {
     matches!(
         flag,
         "--data-dir"
+            | "--browser-view"
             | "--gpu-backend"
             | "--gpu-test-fail-device"
             | "--test-script"
@@ -2483,6 +2733,46 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[test]
+    fn browser818_cli_core_keeps_browser_intent_and_never_opens_rectangle_as_path() {
+        let args = os_args(&[
+            "core.exe",
+            "--browser-view",
+            "-800,0,0,600,0",
+            "--",
+            "日本語.png",
+        ]);
+        let wire = mimageviewer_browser_view_ipc::parse_cli(&args[1..])
+            .unwrap()
+            .unwrap();
+        let initial = single_instance::browser_view::startup_request(&wire);
+        assert!(initial.request.intent.is_browser_overlay());
+        assert!(initial.path.ends_with("日本語.png"));
+        assert_eq!(
+            parse_startup_open_path_arg_from(&args),
+            Some(PathBuf::from("日本語.png"))
+        );
+        let value_only = os_args(&["core.exe", "--browser-view", "-800,0,0,600,0"]);
+        assert_eq!(parse_startup_open_path_arg_from(&value_only), None);
+        assert!(mimageviewer_browser_view_ipc::parse_cli(&value_only[1..]).is_err());
+        for values in [
+            vec!["core.exe", "--", "--browser-view"],
+            vec!["core.exe", "ordinary.png"],
+            vec!["core.exe", "--data-dir", "isolated", "ordinary.png"],
+        ] {
+            let normal = os_args(&values);
+            assert!(
+                mimageviewer_browser_view_ipc::parse_cli(&normal[1..])
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                parse_startup_open_path_arg_from(&normal),
+                Some(PathBuf::from(*values.last().unwrap()))
+            );
+        }
+    }
 
     #[test]
     fn gpu_startup_root_descriptor_uses_requested_api_and_fxc() {
@@ -2676,3 +2966,14 @@ pub use ui_image_folder_zip::draw_snapshot as draw_image_folder_zip_snapshot;
 
 pub mod avif_decoder;
 pub mod image_decode;
+
+#[doc(hidden)]
+pub use ui_dialogs::cover_crop::{
+    draw_cover_auto_crop_snapshot_fixture, draw_cover_crop_snapshot_fixture,
+};
+
+pub use ui_dialogs::image_combine::draw_image_combine_reopen_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::image_combine::draw_image_combine_snapshot_fixture;
+#[doc(hidden)]
+pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixture;

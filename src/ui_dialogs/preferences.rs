@@ -16,6 +16,22 @@ use crate::ring_shortcut::{
 };
 use crate::settings::{Parallelism, Settings};
 
+// The design owner's 620 px measurement is the narrowest measured baseline;
+// allow another 4 px for the preferences pages.
+const PREFERENCES_MIN_WIDTH: f32 = 624.0;
+
+#[cfg(test)]
+thread_local! {
+    static PREFERENCES_DISPLAY_ENRICHMENT_CALLS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+}
+
+fn cover_auto_crop_changed(before: &Settings, after: &Settings) -> bool {
+    crate::cover_auto_crop::CoverAutoCropScope::from_settings(before)
+        != crate::cover_auto_crop::CoverAutoCropScope::from_settings(after)
+}
+
 pub(crate) fn draw_same_name_folder_book_settings(
     ui: &mut egui::Ui,
     policy: &mut crate::same_name_folder_book::SameNameFolderBookPolicy,
@@ -56,6 +72,8 @@ pub fn draw_fullscreen_fit_cycle_settings_snapshot_fixture(ui: &mut egui::Ui) {
         "SpecifiedScale".into(),
     ];
     pages::draw_fullscreen_fit_cycle_settings(ui, &mut settings);
+    ui.add_space(8.0);
+    pages::draw_fullscreen_page_start_position_setting(ui, &mut settings);
 }
 
 #[doc(hidden)]
@@ -120,11 +138,25 @@ pub(crate) fn draw_fullscreen_specified_scale_max_controls(
     pages::draw_fullscreen_specified_scale_max_controls(ui, max_tenths, dark_popup)
 }
 
+mod folder_background;
 mod name_colors;
+mod operation_script;
 
+mod browser_integration;
+#[cfg(test)]
+mod hover_809;
+#[cfg(test)]
+mod hover_perf;
 mod pages;
 mod search_index;
 mod transfer;
+
+#[doc(hidden)]
+pub fn draw_folder_cell_background_settings_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut settings = Settings::default();
+    settings.folder_cell_background.enabled = true;
+    folder_background::draw_settings(ui, &mut settings);
+}
 use self::pages::*;
 use self::search_index::{PrefSearchEntry, search_preferences};
 use self::transfer::PreferencesTransferFeedback;
@@ -250,7 +282,7 @@ pub fn draw_favorite_view_state_settings_snapshot_fixture(ui: &mut egui::Ui) {
     );
     state.favorite_view_state_entry_count = 3;
     state.favorite_view_state_active = true;
-    pages::page_thumbnail(ui, &mut state);
+    pages::draw_favorite_view_state_section(ui, &mut state);
 }
 
 fn pref_panel_scroll_style() -> egui::style::ScrollStyle {
@@ -282,6 +314,9 @@ mod immediate_agent_permission_tests {
             app.settings.agent_show_thumbnails = true;
             app.settings.agent_show_gps = true;
             app.settings.agent_show_ai_captions = true;
+            app.settings.agent_show_transcripts = true;
+            app.settings.agent_show_current_view = true;
+            app.settings.agent_allow_settings = true;
             assert!(app.settings.save_checked());
             if apply {
                 app.apply_preferences_dialog(&egui::Context::default());
@@ -295,11 +330,39 @@ mod immediate_agent_permission_tests {
             );
             assert!(app.settings.agent_show_thumbnails && app.settings.agent_show_gps);
             assert!(app.settings.agent_show_ai_captions);
+            assert!(app.settings.agent_show_transcripts);
+            assert!(app.settings.agent_show_current_view && app.settings.agent_allow_settings);
             let (saved, _) =
                 crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
             assert_eq!(saved.level, crate::settings::AgentLevel::Organize);
-            assert!(saved.thumbnails && saved.gps && saved.ai_captions);
+            assert!(saved.thumbnails && saved.gps && saved.ai_captions && saved.transcripts);
+            assert!(saved.current_view && saved.settings);
         }
+    }
+
+    #[test]
+    fn preferences_ok_does_not_revive_new_agent_permissions_from_stale_draft() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.agent_level = crate::settings::AgentLevel::ReadOnly;
+        app.settings.agent_show_current_view = true;
+        app.settings.agent_allow_settings = true;
+        assert!(app.settings.save_checked());
+        app.open_preferences_page(PreferencesPage::General);
+        app.ensure_preferences_state();
+        assert!(
+            app.pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .agent_allow_settings
+        );
+        app.settings.agent_show_current_view = false;
+        app.settings.agent_allow_settings = false;
+        assert!(app.settings.save_checked());
+        app.apply_preferences_dialog(&egui::Context::default());
+        assert!(!app.settings.agent_show_current_view && !app.settings.agent_allow_settings);
+        let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
     }
 }
 
@@ -352,6 +415,43 @@ fn draw_discard_changes_confirm(
     }
 }
 
+fn draw_folder_background_confirm(
+    ctx: &egui::Context,
+    colors: &crate::folder_cell_background::FolderCellBackground,
+    themes: &[bool],
+) -> Option<bool> {
+    let mut apply = false;
+    let mut reselect = false;
+    let response = egui::Modal::new(egui::Id::unique("folder_background_confirm")).show(ctx, |ui| {
+        ui.set_width(420.0_f32.min((ctx.content_rect().width() - 48.0).max(0.0)));
+        ui.heading("フォルダの背景色の確認");
+        ui.add_space(8.0);
+        for &dark in themes {
+            let theme = if dark { "Dark" } else { "Light" };
+            let ratio = crate::folder_cell_background::display_text_contrast(
+                colors.min_text_contrast(dark),
+            );
+            ui.colored_label(ui.visuals().warn_fg_color, format!(
+                "{theme} の色は文字とのコントラスト比が {ratio} (4.5:1 未満) です。検索結果のフォルダの場所や件数が読みにくくなることがあります。"
+            ));
+        }
+        ui.label("この色で設定しますか？");
+        ui.add_space(8.0);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            reselect = ui.button("色を選び直す").clicked();
+            apply = ui.button("この色で設定").clicked();
+        });
+    });
+    if apply {
+        Some(true)
+    } else if reselect || response.should_close() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[cfg(windows)]
 pub enum Vst3ScanMessage {
     Progress {
@@ -375,6 +475,7 @@ pub(crate) enum PreferencesPage {
     Slideshow,
     Capture,
     ClipboardCapture,
+    BrowserIntegration,
     BakeStage,
     /// 静止画・動画で共用する Creative 3D LUT (.cube) の登録
     CreativeLut,
@@ -386,6 +487,8 @@ pub(crate) enum PreferencesPage {
     /// AI 推論バックエンド (DirectML / TensorRT) の選択と TRT pack 管理
     AiBackend,
     AiCaption,
+    DepthAddon,
+    MangaAddon,
     Cache,
     Folder,
     /// v1.7.0: 製本（本棚の保存先ルート）
@@ -412,6 +515,7 @@ pub(crate) enum PreferencesPage {
     Vst3,
     /// 編集用追加パック (オノマトペ向けフォント + 被写体分離モデル) の管理
     EditingAddon,
+    OperationScript,
     /// 開発者 / 診断 (ログ zip 書き出し・性能ログ)
     Developer,
 }
@@ -583,6 +687,7 @@ impl PreferencesPage {
         Self::Slideshow,
         Self::Capture,
         Self::ClipboardCapture,
+        Self::BrowserIntegration,
         Self::BakeStage,
         Self::CreativeLut,
         Self::MenuLayout,
@@ -592,6 +697,8 @@ impl PreferencesPage {
         Self::GpuMemory,
         Self::AiBackend,
         Self::AiCaption,
+        Self::DepthAddon,
+        Self::MangaAddon,
         Self::Cache,
         Self::Folder,
         Self::Book,
@@ -609,6 +716,7 @@ impl PreferencesPage {
         Self::Video,
         Self::Vst3,
         Self::EditingAddon,
+        Self::OperationScript,
         Self::Developer,
     ];
 
@@ -623,6 +731,7 @@ impl PreferencesPage {
             Self::Slideshow => "スライドショー",
             Self::Capture => "キャプチャ保存",
             Self::ClipboardCapture => "クリップボード取り込み",
+            Self::BrowserIntegration => "ブラウザ連携",
             Self::BakeStage => "書き出しの焼き込み",
             Self::CreativeLut => "LUT",
             Self::MenuLayout => "通常メニュー",
@@ -632,6 +741,8 @@ impl PreferencesPage {
             Self::GpuMemory => "GPUメモリ",
             Self::AiBackend => "AI バックエンド",
             Self::AiCaption => "AI 説明文",
+            Self::DepthAddon => "3D 写真の追加モデル",
+            Self::MangaAddon => "白黒漫画モデル",
             Self::Cache => "キャッシュ",
             Self::Folder => "フォルダ・ファイル",
             Self::Book => "製本",
@@ -649,6 +760,7 @@ impl PreferencesPage {
             Self::Video => "動画",
             Self::Vst3 => "VST3 プラグイン",
             Self::EditingAddon => "編集用追加ファイル",
+            Self::OperationScript => "操作のスクリプト",
             Self::Developer => "開発者",
         }
     }
@@ -850,6 +962,7 @@ const TREE: &[TreeCategory] = &[
             PreferencesPage::ExternalTools,
             PreferencesPage::ExplorerIntegration,
             PreferencesPage::ClipboardCapture,
+            PreferencesPage::BrowserIntegration,
             PreferencesPage::TrayResidency,
             PreferencesPage::UpdateCheck,
         ],
@@ -912,7 +1025,10 @@ const TREE: &[TreeCategory] = &[
         page: None,
         children: &[
             PreferencesPage::AiCaption,
+            PreferencesPage::DepthAddon,
+            PreferencesPage::MangaAddon,
             PreferencesPage::EditingAddon,
+            PreferencesPage::OperationScript,
             PreferencesPage::Developer,
         ],
     },
@@ -1067,6 +1183,11 @@ pub(super) enum ClipboardCaptureFolderResult {
 }
 
 #[doc(hidden)]
+pub fn draw_browser_integration_snapshot_fixture(ui: &mut egui::Ui, scenario: &str) {
+    browser_integration::snapshot(ui, scenario);
+}
+
+#[doc(hidden)]
 pub fn draw_clipboard_capture_settings_snapshot_fixture(ui: &mut egui::Ui, startup_failed: bool) {
     let mut state = PreferencesState::from_settings(
         &Settings::default(),
@@ -1128,10 +1249,24 @@ pub fn draw_clipboard_capture_html_settings_snapshot_fixture(
     draw_page(ui, &mut state, false);
 }
 
+/// Derived keyboard data lives only as long as its editing dialog. Equality is checked
+/// on use, including direct settings edits/imports; no mutation-specific invalidation.
+struct CommandKeymapCache {
+    source: crate::keymap::KeymapSettings,
+    keymap: crate::keymap::Keymap,
+    conflicts: Vec<crate::keymap::BindingConflict>,
+}
+
 pub(crate) struct PreferencesState {
     /// 編集用の Settings 一時コピー
     pub settings: Settings,
     transfer_feedback: Option<PreferencesTransferFeedback>,
+    /// Only UI OK asks about themes newly painted by this immutable draft.
+    folder_background_confirmation: Option<Vec<bool>>,
+    operation_script_confirmation: Option<operation_script::Confirmation>,
+    pub operation_script_view: operation_script::OperationScriptView,
+    pub operation_script_committed_enabled: bool,
+    pub operation_script_actions: operation_script::Actions,
     /// 保存済み位置と音声トラック選択を明示的にクリアした編集意図。
     video_media_memory_clear_requested: bool,
     /// この編集ダイアログを開いた時点の通常ホイール割り当て。
@@ -1225,6 +1360,9 @@ pub(crate) struct PreferencesState {
     pub manual_threads: usize,
     pub capture_output_dir_input: String,
     pub clipboard_capture_output_dir_input: String,
+    pub(crate) browser_output_input: String,
+    pub(crate) browser_integration_view: crate::browser_integration::View,
+    pub(crate) browser_integration_action: Option<crate::browser_integration::Action>,
     pub clipboard_capture_default_output_dir: Option<PathBuf>,
     pub clipboard_capture_folder_task:
         Option<mpsc::Receiver<Result<ClipboardCaptureFolderResult, String>>>,
@@ -1233,6 +1371,10 @@ pub(crate) struct PreferencesState {
     pub book_root_input: String,
     pub startup_folder_path_input: String,
     pub exif_add_tag_input: String,
+    command_keymap_cache: Option<Arc<CommandKeymapCache>>,
+    command_overview_cache: Option<pages::CommandRowsCache>,
+    command_list_cache: Option<pages::CommandRowsCache>,
+    keyboard_tooltip_cache: Option<pages::KeyboardTooltipCache>,
     pub command_filter: String,
     pub command_key_filter: String,
     pub command_selected: Option<crate::keymap::KeyAction>,
@@ -1292,6 +1434,10 @@ pub(crate) struct PreferencesState {
     pub reading_history_clear_requested: bool,
     /// 直近の閲覧履歴削除結果。
     pub reading_history_clear_result: Option<String>,
+    /// 検索欄の入力履歴を App 側で即時消去する one-shot。
+    pub search_input_history_clear_requested: bool,
+    pub search_input_history_clear_result: Option<String>,
+    pub search_input_history_entry_count: usize,
 
     // ── サムネイルページ: お気に入り別表示状態 ──────────────────
     pub favorite_view_state_entry_count: usize,
@@ -1336,6 +1482,14 @@ pub(crate) struct PreferencesState {
     /// 編集用追加パックの導入状態 (環境設定ダイアログを開いた時点のスナップショット)。
     pub editing_addon_status: crate::editing_addon::AddonStatus,
     pub vlm_view: super::vlm_addon::VlmPreferencesView,
+    pub depth_view: super::depth_addon::DepthPreferencesView,
+    pub manga_view: super::mangajanai_addon::PreferencesView,
+    pub manga_download_requested: bool,
+    pub manga_remove_requested: bool,
+    pub manga_folder_requested: bool,
+    pub depth_download_requested: bool,
+    pub depth_remove_requested: bool,
+    pub depth_folder_requested: bool,
     pub vlm_download_requested: bool,
     pub vlm_remove_requested: bool,
     pub vlm_folder_requested: bool,
@@ -1395,6 +1549,23 @@ pub(crate) struct PreferencesState {
 }
 
 impl PreferencesState {
+    fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
+        if let Some(cache) = &self.command_keymap_cache
+            && cache.source == self.settings.keymap
+        {
+            return Arc::clone(cache);
+        }
+        let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
+        let conflicts = keymap.binding_conflicts();
+        let cache = Arc::new(CommandKeymapCache {
+            source: self.settings.keymap.clone(),
+            keymap,
+            conflicts,
+        });
+        self.command_keymap_cache = Some(Arc::clone(&cache));
+        cache
+    }
+
     fn clear_video_media_memory(&mut self) {
         self.video_media_memory_clear_requested = true;
         self.settings.clear_video_media_memory();
@@ -1674,6 +1845,237 @@ impl PreferencesState {
         book_resume_entry_count: usize,
         reading_history_entry_count: usize,
     ) -> Self {
+        let mut state = Self::for_commit(
+            s,
+            #[cfg(windows)]
+            &[],
+        );
+        state.enrich_for_display(
+            s,
+            external_tool_target,
+            ai_runtime,
+            trt_worker_snapshot,
+            audio_normalize_db_available,
+            audio_normalize_entry_count,
+            book_resume_entry_count,
+            reading_history_entry_count,
+        );
+        state
+    }
+
+    /// Build the settings snapshot and commit inputs without display discovery.
+    fn for_commit(
+        s: &Settings,
+        #[cfg(windows)] vst3_discovered: &[crate::video::dsp::DiscoveredPlugin],
+    ) -> Self {
+        Self {
+            settings: s.preferences_snapshot(),
+            transfer_feedback: None,
+            folder_background_confirmation: None,
+            operation_script_confirmation: None,
+            operation_script_view: Default::default(),
+            operation_script_committed_enabled: false,
+            operation_script_actions: Default::default(),
+            video_media_memory_clear_requested: false,
+            initial_video_normal_wheel_action: s.ring_shortcuts.video_normal_wheel_action,
+            selected: PreferencesPage::General,
+            file_type_extension_input: String::new(),
+            file_type_extension_error: None,
+            context_menu_preview_scenario:
+                crate::context_menu_model::ContextMenuPreviewScenario::default(),
+            menu_expanded: HashMap::new(),
+            context_menu_expanded: HashMap::new(),
+            right_panel_scroll_generation: 0,
+            search_query: String::new(),
+            showing_results: false,
+            pending_anchor: None,
+            highlight: None,
+            expanded: HashSet::new(),
+            external_tool_target: crate::external_tool::LaunchTarget::None,
+            external_tool_association_ext: "jpg".to_owned(),
+            external_tool_selected: s.external_tools.first().map(|tool| tool.id),
+            external_tool_editor_loaded_for: None,
+            external_tool_executable_input: String::new(),
+            external_tool_working_directory_input: String::new(),
+            external_tool_add_source: None,
+            external_tool_candidates: Vec::new(),
+            external_tool_handlers_pending: None,
+            external_tool_path_check_pending: None,
+            external_tool_path_check_due: None,
+            external_tool_executable_status: ExternalToolPathStatus::Unchecked,
+            external_tool_working_directory_status: ExternalToolPathStatus::Unchecked,
+            external_tool_message: None,
+            external_tool_launch_requested: None,
+            ui_font_catalog: Vec::new(),
+            ui_font_filter: String::new(),
+            ui_font_catalog_rx: None,
+            ui_font_catalog_started: false,
+            ui_font_import_rx: None,
+            ui_font_message: None,
+            ui_font_initial: s.ui_font.clone(),
+            ui_font_preview_rx: None,
+            ui_font_preview_texture: None,
+            ui_font_preview_ready_key: None,
+            ui_font_preview_requested_at: None,
+            ui_font_preview_error: None,
+            creative_lut_import_rx: None,
+            creative_lut_message: None,
+            creative_lut_transaction: CreativeLutTransaction::default(),
+            manual_threads: 1,
+            capture_output_dir_input: s
+                .capture_output_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            clipboard_capture_output_dir_input: s
+                .clipboard_capture_output_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            browser_output_input: s
+                .browser_view_output_dir
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            browser_integration_view: crate::browser_integration::View::default(),
+            browser_integration_action: None,
+            clipboard_capture_default_output_dir: None,
+            clipboard_capture_folder_task: None,
+            clipboard_capture_folder_message: None,
+            clipboard_capture_startup_failed: false,
+            book_root_input: s
+                .book_root
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            startup_folder_path_input: s
+                .startup_folder_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            exif_add_tag_input: String::new(),
+            command_filter: String::new(),
+            command_key_filter: String::new(),
+            command_selected: None,
+            command_keymap_cache: None,
+            command_overview_cache: None,
+            command_list_cache: None,
+            keyboard_tooltip_cache: None,
+            command_edit_loaded_for: None,
+            command_chord_inputs: std::array::from_fn(|_| String::new()),
+            command_capture_slot: None,
+            command_edit_error: None,
+            command_edit_notice: None,
+            command_editor_source_chord: None,
+            operation_tab: OperationCustomizeTab::Settings,
+            operation_settings_tab: OperationSettingsTab::Behavior,
+            operation_assignment_editor: None,
+            operation_keyboard_context: None,
+            operation_assignment_keyboard_context: None,
+            operation_keyboard_ctrl: false,
+            operation_keyboard_shift: false,
+            operation_keyboard_alt: false,
+            operation_ring_context: RingShortcutContext::Grid,
+            operation_gamepad_context: RingShortcutContext::Grid,
+            operation_mouse_gesture_context: RightDragContext::Grid,
+            operation_mouse_gesture_inputs: HashMap::new(),
+            operation_mouse_gesture_recorder: None,
+            exif_collapsed_groups: HashSet::new(),
+            duplicate_priority_scroll_y: 0.0,
+            exif_scroll_to_added: None,
+            auto_thread_count: 1,
+            vram_mib: None,
+            audio_normalize_db_available: false,
+            audio_normalize_entry_count: 0,
+            audio_normalize_clear_confirm_open: false,
+            audio_normalize_clear_requested: false,
+            audio_normalize_clear_result: None,
+            book_resume_entry_count: 0,
+            book_resume_clear_requested: false,
+            book_resume_clear_result: None,
+            reading_history_entry_count: 0,
+            reading_history_clear_requested: false,
+            reading_history_clear_result: None,
+            search_input_history_clear_requested: false,
+            search_input_history_clear_result: None,
+            search_input_history_entry_count: s.search_input_history.len(),
+            favorite_view_state_entry_count: 0,
+            favorite_view_state_active: s.active_favorite_view_id().is_some(),
+            favorite_view_state_clear_confirm_open: false,
+            favorite_view_state_clear_requested: false,
+            favorite_view_state_clear_result: None,
+            send_to_status: None,
+            send_to_action_message: None,
+            gpu_vendor: None,
+            trt_worker_active: false,
+            current_runtime_fallback_reason: None,
+            trt_pack_installed: false,
+            trt_pack_size_mib: 0,
+            trt_engine_cache_size_mib: 0,
+            start_trt_install_requested: false,
+            trt_cache_delete_confirm_open: false,
+            uninstall_trt_pack_requested: false,
+            editing_addon_status: crate::editing_addon::AddonStatus::Missing,
+            vlm_view: Default::default(),
+            depth_view: Default::default(),
+            manga_view: Default::default(),
+            manga_download_requested: false,
+            manga_remove_requested: false,
+            manga_folder_requested: false,
+            depth_download_requested: false,
+            depth_remove_requested: false,
+            depth_folder_requested: false,
+            vlm_download_requested: false,
+            vlm_remove_requested: false,
+            vlm_folder_requested: false,
+            editing_addon_size_mib: 0,
+            editing_addon_font_count: 0,
+            editing_addon_subject_model: String::new(),
+            start_editing_addon_install_requested: false,
+            editing_addon_delete_confirm_open: false,
+            uninstall_editing_addon_requested: false,
+            open_editing_addon_folder_requested: false,
+            #[cfg(windows)]
+            vst3_discovered: vst3_discovered.to_vec(),
+            #[cfg(windows)]
+            vst3_scan_rx: None,
+            #[cfg(windows)]
+            vst3_scan_in_progress: false,
+            #[cfg(windows)]
+            audio_plugin_startup: crate::effetune::startup::HostStartupGate::ready(),
+            #[cfg(windows)]
+            vst3_scan_error: None,
+            #[cfg(windows)]
+            vst3_scan_done: 0,
+            #[cfg(windows)]
+            vst3_scan_total: 0,
+            #[cfg(windows)]
+            vst3_scan_current: String::new(),
+            vst3_filter: String::new(),
+            vst3_picker_scroll_y: 0.0,
+            #[cfg(windows)]
+            vst3_show_unusable: false,
+            #[cfg(windows)]
+            vst3_auto_bypassed: Vec::new(),
+            diag_export_view: crate::diagnostics::ExportView::Idle,
+            diag_export_submit: false,
+        }
+    }
+
+    fn enrich_for_display(
+        &mut self,
+        s: &Settings,
+        external_tool_target: crate::external_tool::LaunchTarget,
+        ai_runtime: Option<&crate::ai::runtime::AiRuntime>,
+        trt_worker_snapshot: crate::ai::trt_worker_lifecycle::TrtWorkerSnapshot,
+        audio_normalize_db_available: bool,
+        audio_normalize_entry_count: usize,
+        book_resume_entry_count: usize,
+        reading_history_entry_count: usize,
+    ) {
+        #[cfg(test)]
+        PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.set(calls.get() + 1));
+
         // 開いた時点の選択があればその拡張子から始める (よくある出発点なので)。
         // 無くても既定で動くことが要件で、選択の有無で機能が消えてはいけない。
         let external_tool_association_ext = external_tool_target
@@ -1695,7 +2097,6 @@ impl PreferencesState {
                 .unwrap_or(2);
             (cores / 2).max(1)
         };
-        let expanded = HashSet::new();
 
         // AI バックエンドページ用の情報を 1 回だけ取得 (環境設定ダイアログを開いた時点)
         let gpu_vendor = crate::gpu_info::query_primary_gpu_vendor();
@@ -1733,171 +2134,26 @@ impl PreferencesState {
                 (0, 0, String::new())
             };
 
-        Self {
-            settings: s.preferences_snapshot(),
-            transfer_feedback: None,
-            video_media_memory_clear_requested: false,
-            initial_video_normal_wheel_action: s.ring_shortcuts.video_normal_wheel_action,
-            selected: PreferencesPage::General,
-            file_type_extension_input: String::new(),
-            file_type_extension_error: None,
-            context_menu_preview_scenario:
-                crate::context_menu_model::ContextMenuPreviewScenario::default(),
-            menu_expanded: HashMap::new(),
-            context_menu_expanded: HashMap::new(),
-            right_panel_scroll_generation: 0,
-            search_query: String::new(),
-            showing_results: false,
-            pending_anchor: None,
-            highlight: None,
-            expanded,
-            external_tool_target,
-            external_tool_association_ext,
-            external_tool_selected: s.external_tools.first().map(|tool| tool.id),
-            external_tool_editor_loaded_for: None,
-            external_tool_executable_input: String::new(),
-            external_tool_working_directory_input: String::new(),
-            external_tool_add_source: None,
-            external_tool_candidates: Vec::new(),
-            external_tool_handlers_pending: None,
-            external_tool_path_check_pending: None,
-            external_tool_path_check_due: None,
-            external_tool_executable_status: ExternalToolPathStatus::Unchecked,
-            external_tool_working_directory_status: ExternalToolPathStatus::Unchecked,
-            external_tool_message: None,
-            external_tool_launch_requested: None,
-            ui_font_catalog: Vec::new(),
-            ui_font_filter: String::new(),
-            ui_font_catalog_rx: None,
-            ui_font_catalog_started: false,
-            ui_font_import_rx: None,
-            ui_font_message: None,
-            ui_font_initial: s.ui_font.clone(),
-            ui_font_preview_rx: None,
-            ui_font_preview_texture: None,
-            ui_font_preview_ready_key: None,
-            ui_font_preview_requested_at: None,
-            ui_font_preview_error: None,
-            creative_lut_import_rx: None,
-            creative_lut_message: None,
-            creative_lut_transaction: CreativeLutTransaction::default(),
-            manual_threads,
-            capture_output_dir_input: s
-                .capture_output_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            clipboard_capture_output_dir_input: s
-                .clipboard_capture_output_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            clipboard_capture_default_output_dir: crate::clipboard_capture::default_destination(),
-            clipboard_capture_folder_task: None,
-            clipboard_capture_folder_message: None,
-            clipboard_capture_startup_failed: false,
-            book_root_input: s
-                .book_root
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            startup_folder_path_input: s
-                .startup_folder_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            exif_add_tag_input: String::new(),
-            command_filter: String::new(),
-            command_key_filter: String::new(),
-            command_selected: None,
-            command_edit_loaded_for: None,
-            command_chord_inputs: std::array::from_fn(|_| String::new()),
-            command_capture_slot: None,
-            command_edit_error: None,
-            command_edit_notice: None,
-            command_editor_source_chord: None,
-            operation_tab: OperationCustomizeTab::Settings,
-            operation_settings_tab: OperationSettingsTab::Behavior,
-            operation_assignment_editor: None,
-            operation_keyboard_context: None,
-            operation_assignment_keyboard_context: None,
-            operation_keyboard_ctrl: false,
-            operation_keyboard_shift: false,
-            operation_keyboard_alt: false,
-            operation_ring_context: RingShortcutContext::Grid,
-            operation_gamepad_context: RingShortcutContext::Grid,
-            operation_mouse_gesture_context: RightDragContext::Grid,
-            operation_mouse_gesture_inputs: HashMap::new(),
-            operation_mouse_gesture_recorder: None,
-            exif_collapsed_groups: HashSet::new(),
-            duplicate_priority_scroll_y: 0.0,
-            exif_scroll_to_added: None,
-            auto_thread_count,
-            vram_mib: crate::gpu_info::query_vram_summary_mib(),
-            audio_normalize_db_available,
-            audio_normalize_entry_count,
-            audio_normalize_clear_confirm_open: false,
-            audio_normalize_clear_requested: false,
-            audio_normalize_clear_result: None,
-            book_resume_entry_count,
-            book_resume_clear_requested: false,
-            book_resume_clear_result: None,
-            reading_history_entry_count,
-            reading_history_clear_requested: false,
-            reading_history_clear_result: None,
-            favorite_view_state_entry_count: 0,
-            favorite_view_state_active: s.active_favorite_view_id().is_some(),
-            favorite_view_state_clear_confirm_open: false,
-            favorite_view_state_clear_requested: false,
-            favorite_view_state_clear_result: None,
-            send_to_status: None,
-            send_to_action_message: None,
-            gpu_vendor,
-            trt_worker_active,
-            current_runtime_fallback_reason,
-            trt_pack_installed,
-            trt_pack_size_mib,
-            trt_engine_cache_size_mib,
-            start_trt_install_requested: false,
-            trt_cache_delete_confirm_open: false,
-            uninstall_trt_pack_requested: false,
-            editing_addon_status,
-            vlm_view: Default::default(),
-            vlm_download_requested: false,
-            vlm_remove_requested: false,
-            vlm_folder_requested: false,
-            editing_addon_size_mib,
-            editing_addon_font_count,
-            editing_addon_subject_model,
-            start_editing_addon_install_requested: false,
-            editing_addon_delete_confirm_open: false,
-            uninstall_editing_addon_requested: false,
-            open_editing_addon_folder_requested: false,
-            #[cfg(windows)]
-            vst3_discovered: Vec::new(),
-            #[cfg(windows)]
-            vst3_scan_rx: None,
-            #[cfg(windows)]
-            vst3_scan_in_progress: false,
-            #[cfg(windows)]
-            audio_plugin_startup: crate::effetune::startup::HostStartupGate::ready(),
-            #[cfg(windows)]
-            vst3_scan_error: None,
-            #[cfg(windows)]
-            vst3_scan_done: 0,
-            #[cfg(windows)]
-            vst3_scan_total: 0,
-            #[cfg(windows)]
-            vst3_scan_current: String::new(),
-            vst3_filter: String::new(),
-            vst3_picker_scroll_y: 0.0,
-            #[cfg(windows)]
-            vst3_show_unusable: false,
-            #[cfg(windows)]
-            vst3_auto_bypassed: Vec::new(),
-            diag_export_view: crate::diagnostics::ExportView::Idle,
-            diag_export_submit: false,
-        }
+        self.external_tool_target = external_tool_target;
+        self.external_tool_association_ext = external_tool_association_ext;
+        self.manual_threads = manual_threads;
+        self.auto_thread_count = auto_thread_count;
+        self.clipboard_capture_default_output_dir = crate::clipboard_capture::default_destination();
+        self.vram_mib = crate::gpu_info::query_vram_summary_mib();
+        self.audio_normalize_db_available = audio_normalize_db_available;
+        self.audio_normalize_entry_count = audio_normalize_entry_count;
+        self.book_resume_entry_count = book_resume_entry_count;
+        self.reading_history_entry_count = reading_history_entry_count;
+        self.gpu_vendor = gpu_vendor;
+        self.trt_worker_active = trt_worker_active;
+        self.current_runtime_fallback_reason = current_runtime_fallback_reason;
+        self.trt_pack_installed = trt_pack_installed;
+        self.trt_pack_size_mib = trt_pack_size_mib;
+        self.trt_engine_cache_size_mib = trt_engine_cache_size_mib;
+        self.editing_addon_status = editing_addon_status;
+        self.editing_addon_size_mib = editing_addon_size_mib;
+        self.editing_addon_font_count = editing_addon_font_count;
+        self.editing_addon_subject_model = editing_addon_subject_model;
     }
 
     pub(super) fn ensure_ui_font_tasks_started(&mut self, ctx: &egui::Context) {
@@ -2431,12 +2687,18 @@ pub(crate) fn prepare_preferences_settings_for_commit(
     let new_details_selection_bar_mode = edited.details_selection_bar_mode.normalized();
 
     edited.overwrite_non_preferences_from(live);
+    if !edited.save_search_input_history {
+        edited.search_input_history.clear();
+    }
     // Immediate settings windows own these values. An older Preferences draft
     // must never restore their opening-time values, including on close checks.
     edited.agent_level = live.agent_level;
     edited.agent_show_thumbnails = live.agent_show_thumbnails;
     edited.agent_show_gps = live.agent_show_gps;
     edited.agent_show_ai_captions = live.agent_show_ai_captions;
+    edited.agent_show_transcripts = live.agent_show_transcripts;
+    edited.agent_show_current_view = live.agent_show_current_view;
+    edited.agent_allow_settings = live.agent_allow_settings;
     edited.remote_service_enabled = live.remote_service_enabled;
     edited.route_preferences_view_state(standard_view_state, active_view_state);
 
@@ -2454,7 +2716,7 @@ pub(crate) fn prepare_preferences_settings_for_commit(
         .clamp(1, crate::reading_history_db::READING_HISTORY_LIMIT_MAX);
 }
 
-fn prepare_preferences_edited_settings_for_commit(
+pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited: &mut crate::settings::Settings,
     initial_video_normal_wheel_action: crate::ring_shortcut::VideoNormalWheelActionId,
     live: &mut crate::settings::Settings,
@@ -2511,6 +2773,42 @@ fn merge_video_media_memory_for_preferences(
 }
 
 impl App {
+    fn apply_search_input_history_clear_request(&mut self) {
+        let requested = self
+            .pref_state
+            .as_mut()
+            .is_some_and(|state| std::mem::take(&mut state.search_input_history_clear_requested));
+        if !requested {
+            return;
+        }
+        self.clear_search_input_history();
+    }
+
+    fn apply_reading_history_clear_request(&mut self) {
+        let mut clear_reading_history_requested = false;
+        if let Some(ps) = self.pref_state.as_mut() {
+            if ps.reading_history_clear_requested {
+                ps.reading_history_clear_requested = false;
+                clear_reading_history_requested = true;
+            }
+        }
+        if clear_reading_history_requested && let Some(result) = self.clear_reading_history() {
+            if let Some(ps) = self.pref_state.as_mut() {
+                match result {
+                    Ok((deleted, remaining)) => {
+                        ps.reading_history_entry_count = remaining;
+                        ps.reading_history_clear_result =
+                            Some(format!("閲覧履歴を {deleted} 件削除しました。"));
+                    }
+                    Err(err) => {
+                        ps.reading_history_clear_result =
+                            Some(format!("閲覧履歴の削除に失敗しました: {err}"));
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn install_preferences_settings(&mut self, mut settings: Settings) {
         // This is the accepted boundary, before executor reconfiguration,
         // reader-policy changes, settings replacement, or index submission.
@@ -2549,9 +2847,10 @@ impl App {
                 settings.raw_develop_parallelism = requested_raw_parallelism;
             }
         }
-        let thumbnail_media_requirements_changed = self.settings.thumb_show_media_duration
+        let thumbnail_badge_requirements_changed = self.settings.thumb_show_media_duration
             != settings.thumb_show_media_duration
-            || self.settings.thumb_show_resume_meter != settings.thumb_show_resume_meter;
+            || self.settings.thumb_show_resume_meter != settings.thumb_show_resume_meter
+            || self.settings.thumb_show_page_count != settings.thumb_show_page_count;
         // Fit mode is shared across contexts. End the selected continuous unit
         // at the setting boundary, including parked owners that will not draw
         // between a mode exit and a later re-entry.
@@ -2564,6 +2863,7 @@ impl App {
         self.adopt_page_turn_animation_settings(
             settings.page_turn_animation_enabled,
             settings.page_turn_animation_duration_ms,
+            settings.page_turn_animation_style,
         );
         self.settings = settings;
         if !self.settings.preferences_restore_position {
@@ -2585,7 +2885,7 @@ impl App {
                 .slot
                 .set_pre_limiter_enabled(self.settings.effetune_pre_limiter_enabled);
         }
-        if thumbnail_media_requirements_changed {
+        if thumbnail_badge_requirements_changed {
             self.invalidate_details_meta_requirements();
         }
         if books_root_changed {
@@ -2635,18 +2935,11 @@ impl App {
         let Some(state) = self.operation_customize_state.as_ref() else {
             return false;
         };
-        let mut edited_ring = state.settings.ring_shortcuts.clone();
-        edited_ring.sanitize();
-        edited_ring.video_normal_wheel_action = resolve_dialog_edited_value(
-            state.initial_video_normal_wheel_action,
-            edited_ring.video_normal_wheel_action,
-            self.settings.ring_shortcuts.video_normal_wheel_action,
+        let edited = self.operation_customize_edited_bundle(state);
+        let live = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+            &self.settings,
         );
-        // 編集した項目をここへ足し忘れると、変更が「未保存」と見なされず、
-        // 閉じるときの確認も出ないまま黙って捨てられる。
-        state.settings.keymap != self.settings.keymap
-            || edited_ring != self.settings.ring_shortcuts
-            || state.settings.gamepad_enabled != self.settings.gamepad_enabled
+        !edited.settings_eq(&live)
     }
 
     fn request_close_preferences_dialog(&mut self) {
@@ -2720,6 +3013,24 @@ impl App {
         }
     }
 
+    fn preferences_commit_state(&self) -> PreferencesState {
+        PreferencesState::for_commit(
+            &self.settings,
+            #[cfg(windows)]
+            &self.vst3_discovered,
+        )
+    }
+
+    /// Install a same-frame commit draft without querying display-only state.
+    /// The caller must admit the request before installing it, then call
+    /// `apply_preferences_dialog` before returning to the UI loop.
+    pub(crate) fn install_headless_preferences_state(&mut self, candidate: Settings) {
+        debug_assert!(self.pref_state.is_none());
+        let mut state = self.preferences_commit_state();
+        state.settings = candidate.preferences_snapshot();
+        self.pref_state = Some(Box::new(state));
+    }
+
     fn ensure_preferences_state(&mut self) {
         if self.pref_state.is_none() {
             if !self.settings.preferences_restore_position {
@@ -2732,8 +3043,8 @@ impl App {
                     .or(self.selected)
                     .and_then(|index| self.items.get(index)),
             );
-            #[cfg_attr(not(windows), allow(unused_mut))]
-            let mut new_state = PreferencesState::from_settings(
+            let mut new_state = self.preferences_commit_state();
+            new_state.enrich_for_display(
                 &self.settings,
                 external_tool_target,
                 ai_runtime.as_deref(),
@@ -2760,13 +3071,14 @@ impl App {
             new_state.selected = self.preferences_view_position.page;
             new_state.right_panel_scroll_generation =
                 self.preferences_right_panel_scroll_sequence.wrapping_add(1);
-            // 既にスキャン済みの VST3 プラグイン候補を引き継ぐ (= 再スキャン不要で表示)
-            #[cfg(windows)]
-            {
-                new_state.vst3_discovered = self.vst3_discovered.clone();
-            }
             self.pref_state = Some(Box::new(new_state));
         }
+    }
+
+    /// The draw pass builds the dialog state; logic tests build it without a frame.
+    #[cfg(test)]
+    pub(crate) fn ensure_preferences_state_for_test(&mut self) {
+        self.ensure_preferences_state();
     }
 
     #[cfg(test)]
@@ -2810,6 +3122,7 @@ impl App {
                 return;
             }
         }
+        self.admit_browser_integration_settings_change(ctx);
         name_colors::clear_hex_editor(ctx);
         if let Some(mut state) = self.pref_state.take() {
             let old_dup = (
@@ -2824,11 +3137,11 @@ impl App {
                 self.settings.epub_file_handling,
             );
             let old_grid_display_order = self.settings.grid_display_order.clone();
+            let old_thumb_container_icon_kinds = self.settings.thumb_container_icon_kinds;
             let old_rating_sort_unrated_position = self.settings.rating_sort_unrated_position;
             let old_show_hidden_files = self.settings.show_hidden_files;
             let file_type_visibility_changed =
                 self.settings.file_type_visibility != state.settings.file_type_visibility;
-            let old_exif = self.settings.exif_hidden_tags.clone();
 
             let old_susie = (
                 self.settings.susie_enabled,
@@ -2924,7 +3237,28 @@ impl App {
                 self.advance_media_memory_clear_generation();
             }
             prepare_preferences_state_settings_for_commit(&mut state, &mut self.settings);
+            let cover_auto_crop_changed = cover_auto_crop_changed(&self.settings, &state.settings);
             self.install_preferences_settings(state.settings);
+            if old_thumb_container_icon_kinds != self.settings.thumb_container_icon_kinds {
+                let new = self.settings.thumb_container_icon_kinds;
+                let turned_off = crate::grid_item::ContainerIconKinds {
+                    folder: old_thumb_container_icon_kinds.folder && !new.folder,
+                    archive: old_thumb_container_icon_kinds.archive && !new.archive,
+                    pdf_epub: old_thumb_container_icon_kinds.pdf_epub && !new.pdf_epub,
+                };
+                if turned_off != crate::grid_item::ContainerIconKinds::NONE {
+                    // Restore only the mounted list's suppressed display states.
+                    // Requests, caches, pins and parked viewer contexts keep their owners.
+                    for (item, thumb) in self.items.iter().zip(self.thumbnails.iter_mut()) {
+                        if crate::grid_item::container_icon_only(item, turned_off)
+                            && matches!(thumb, crate::grid_item::ThumbnailState::NoArt)
+                        {
+                            *thumb = crate::grid_item::ThumbnailState::Pending;
+                        }
+                    }
+                }
+                ctx.request_repaint();
+            }
             if old_auto_view_trim_default_enabled != self.settings.auto_view_trim_default_enabled {
                 #[cfg(windows)]
                 self.invalidate_auto_view_trim_display_in_parked_contexts();
@@ -2938,13 +3272,10 @@ impl App {
                 }
             }
             if old_final_cover_spread_enabled != self.settings.final_cover_spread_enabled {
-                #[cfg(windows)]
-                self.invalidate_final_cover_spread_display_in_parked_contexts();
-                if self.final_cover_spread_preference
-                    == crate::settings::FinalCoverSpreadPreference::FollowGlobal
-                {
-                    self.invalidate_final_cover_spread_display(ctx);
-                }
+                self.invalidate_final_cover_after_shared_input_change(
+                    ctx,
+                    crate::app::FinalCoverSharedInputChange::GlobalDefault,
+                );
             }
             let first_endpoint_changed = old_singleton_spread_placement_enabled.0
                 != self.settings.singleton_spread_first_enabled;
@@ -2984,6 +3315,7 @@ impl App {
                             && self.page_alone_preferences.last
                                 == crate::settings::PageAlonePreference::FollowGlobal)
                 {
+                    crate::app::spread_shift_owner::retire_spread_step(&mut self.spread_step);
                     self.similar_panel.reset_info_target();
                     self.invalidate_singleton_spread_placement_display(ctx);
                 }
@@ -3164,15 +3496,12 @@ impl App {
             let rating_sort_position_changed = old_rating_sort_unrated_position
                 != self.settings.rating_sort_unrated_position
                 && self.settings.sort_order.is_rating();
-            if file_type_visibility_changed {
+            if file_type_visibility_changed || cover_auto_crop_changed {
                 self.apply_file_type_visibility_change(ctx);
             } else if duplicate_settings_changed || file_visibility_changed {
                 self.reload_current_folder_preserving_override();
             } else if grid_display_order_changed || rating_sort_position_changed {
                 self.apply_sort_change_reload();
-            }
-            if old_exif != self.settings.exif_hidden_tags {
-                self.exif_cache.clear();
             }
 
             // VST3 enable 状態 / チェーン構成の変化反映
@@ -3226,7 +3555,12 @@ impl App {
 
         // 初回: 一時コピーを作成
         self.ensure_preferences_state();
+        if let Some(state) = self.pref_state.as_mut() {
+            state.search_input_history_entry_count = self.settings.search_input_history.len();
+        }
         self.refresh_vlm_preferences(ctx);
+        self.refresh_depth_preferences();
+        self.refresh_manga_preferences();
         // A fresh draft gets a fresh ScrollArea id, with one explicit restore.
         // This also works when close and reopen happen without a hidden frame.
         let mut restore_scroll_y = (self
@@ -3240,6 +3574,9 @@ impl App {
         let clipboard_capture_startup_failed = self.clipboard_capture_startup_failed();
         if let Some(state) = self.pref_state.as_mut() {
             state.diag_export_view = self.diagnostics_export.view();
+            state.operation_script_view =
+                operation_script::OperationScriptView::from_loader(&self.operation_script.state);
+            state.operation_script_committed_enabled = self.settings.operation_script_enabled;
             state.clipboard_capture_startup_failed = clipboard_capture_startup_failed;
             state.clipboard_capture_default_output_dir =
                 crate::clipboard_capture::default_destination();
@@ -3293,31 +3630,61 @@ impl App {
         let mut settings_window = None;
 
         let transfer_dialog_open = self.preferences_transfer_dialog_open();
+        let folder_background_confirm_open = self
+            .pref_state
+            .as_ref()
+            .is_some_and(|state| state.folder_background_confirmation.is_some());
         let collection_reorder_open = self.collection_reorder_open();
-        if transfer_dialog_open || registration_dialog_open || vlm_dialog_open {
+        let operation_script_confirm_open = self
+            .pref_state
+            .as_ref()
+            .is_some_and(|state| state.operation_script_confirmation.is_some());
+        if transfer_dialog_open
+            || registration_dialog_open
+            || vlm_dialog_open
+            || folder_background_confirm_open
+            || operation_script_confirm_open
+        {
             // Popups use independent UI layers and do not inherit a disabled
             // parent. Remove that combination while the transfer modal is shown.
             egui::Popup::close_all(ctx);
         }
 
         let dialog_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
+        let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
+        let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
         let enter_pressed = !transfer_dialog_open
+            && !operation_script_confirm_open
+            && !folder_background_confirm_open
             && !registration_dialog_open
             && !vlm_dialog_open
             && self.dialog_enter_pressed(ctx);
         let escape_pressed = !transfer_dialog_open
+            && !operation_script_confirm_open
+            && !folder_background_confirm_open
             && !registration_dialog_open
             && !vlm_dialog_open
             && self.dialog_escape_pressed(ctx);
 
+        let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
+        let mut dialog_page = None;
         egui::Window::new("環境設定")
             .drag_area(egui::WindowDrag::Anywhere)
-            .enabled(!transfer_dialog_open && !registration_dialog_open && !vlm_dialog_open)
+            .enabled(
+                !transfer_dialog_open
+                    && !operation_script_confirm_open
+                    && !registration_dialog_open
+                    && !vlm_dialog_open
+                    && !folder_background_confirm_open,
+            )
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_size([720.0, 520.0])
+            .min_size(egui::vec2(PREFERENCES_MIN_WIDTH, 0.0).min(safe_size))
+            .max_size(safe_size)
+            .constrain_to(safe_rect)
             .show(ctx, |ui| {
                 let state = self.pref_state.as_mut().unwrap();
                 #[cfg(windows)]
@@ -3410,6 +3777,9 @@ impl App {
                 let rendered_page = state.selected;
                 let rendered_generation = state.right_panel_scroll_generation;
                 let rendered_results = state.showing_results;
+                if dialog_started.is_some() {
+                    dialog_page = Some((rendered_page, rendered_results));
+                }
                 let mut scroll = egui::ScrollArea::vertical()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Always,
@@ -3441,6 +3811,16 @@ impl App {
                     } else {
                         draw_page(ui, state, enter_pressed);
                     }
+                });
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("preferences_right_panel_layout"),
+                        (
+                            rendered_page,
+                            crate::test_ui::scroll_layout::ScrollLayout::from_output(&output),
+                        ),
+                    );
                 });
                 // ScrollArea clamps its output against the current content and viewport.
                 // Capture before any close path drops the draft; never associate a result
@@ -3524,7 +3904,7 @@ impl App {
                     } else if !name_colors::hex_input_ready(ctx) {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
-                            "名前色: HEX は6桁で指定してください",
+                            "色: HEX は6桁で指定してください",
                         );
                     } else if !state.settings.details_name_colors.valid_standard_custom() {
                         ui.colored_label(
@@ -3534,6 +3914,26 @@ impl App {
                     }
                 });
             });
+
+        if let Some(started) = dialog_started {
+            let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let state = self.pref_state.as_ref().unwrap();
+            let (page, search_results) =
+                dialog_page.unwrap_or((state.selected, state.showing_results));
+            crate::perf::event(
+                "ui",
+                "dialog_frame",
+                None,
+                self.input_seq,
+                &[
+                    ("n", self.frame_counter.into()),
+                    ("dialog", "preferences".into()),
+                    ("page", format!("{page:?}").into()),
+                    ("search_results", search_results.into()),
+                    ("dialog_ms", dialog_ms.into()),
+                ],
+            );
+        }
 
         if let Some(state) = self.pref_state.as_ref() {
             self.preferences_right_panel_scroll_sequence = state.right_panel_scroll_generation;
@@ -3571,6 +3971,89 @@ impl App {
             apply = false;
             cancel = false;
             open = true;
+        }
+        self.submit_browser_integration_preferences(ctx);
+        // The child owns the opening AND closing frame. Parent key decisions
+        // were captured before the checkbox/button could create this modal.
+        let script_confirmation = self
+            .pref_state
+            .as_ref()
+            .and_then(|state| state.operation_script_confirmation);
+        if operation_script_confirm_open || script_confirmation.is_some() {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
+        if let Some(confirmation) = script_confirmation {
+            let enter = self.dialog_enter_pressed(ctx);
+            // The initiating frame's Escape belongs to the parent input that
+            // opened this child. Only an already-open child may cancel on it.
+            let escape = operation_script_confirm_open && self.dialog_escape_pressed(ctx);
+            if let Some(accepted) =
+                operation_script::draw_confirmation(ctx, confirmation, enter, escape)
+            {
+                let state = self.pref_state.as_mut().unwrap();
+                state.operation_script_confirmation = None;
+                if accepted {
+                    match confirmation {
+                        operation_script::Confirmation::Enable => {
+                            state.settings.operation_script_enabled = true;
+                            state.settings.operation_script_notice_confirmed = true;
+                        }
+                        operation_script::Confirmation::Reset => {
+                            state.operation_script_actions.reset = true;
+                        }
+                    }
+                }
+            }
+        }
+        let script_actions = self
+            .pref_state
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.operation_script_actions))
+            .unwrap_or_default();
+        if script_actions.open {
+            self.operation_script
+                .enqueue_open_user_script(&crate::data_dir::get(), ctx);
+        }
+        if script_actions.reset {
+            self.operation_script
+                .enqueue_reset_user_script(&crate::data_dir::get(), ctx);
+        }
+        if script_actions.reload && self.settings.operation_script_enabled {
+            self.operation_script.reload(&crate::data_dir::get(), ctx);
+        }
+        if apply {
+            let state = self.pref_state.as_mut().unwrap();
+            let themes = crate::folder_cell_background::newly_painted_low_contrast(
+                &self.settings.folder_cell_background,
+                &state.settings.folder_cell_background,
+            );
+            if !themes.is_empty() {
+                state.folder_background_confirmation = Some(themes);
+                apply = false;
+            }
+        }
+        // The modal owns close/key decisions even in its opening and closing frame.
+        if let Some(state) = self.pref_state.as_mut()
+            && let Some(themes) = state.folder_background_confirmation.as_ref()
+        {
+            cancel = false;
+            open = true;
+            if let Some(confirmed) =
+                draw_folder_background_confirm(ctx, &state.settings.folder_cell_background, themes)
+            {
+                state.folder_background_confirmation = None;
+                if confirmed {
+                    apply = true;
+                } else {
+                    let entry = search_index::PREF_SEARCH_INDEX
+                        .iter()
+                        .find(|entry| entry.anchor == "thumbnail/folder-background")
+                        .expect("folder background search entry");
+                    select_preference_search_result(state, entry);
+                }
+            }
         }
         if apply {
             self.apply_preferences_dialog(ctx);
@@ -3649,42 +4132,11 @@ impl App {
             self.clear_book_resume_async();
         }
 
+        // 履歴と復元ページ: 検索欄の入力履歴消去 (one-shot)。
+        self.apply_search_input_history_clear_request();
+
         // 履歴と復元ページ: 閲覧履歴クリア (one-shot)。
-        let mut clear_reading_history_requested = false;
-        if let Some(ps) = self.pref_state.as_mut() {
-            if ps.reading_history_clear_requested {
-                ps.reading_history_clear_requested = false;
-                clear_reading_history_requested = true;
-            }
-        }
-        if clear_reading_history_requested && self.admit_book_append_followup_mutation() {
-            let result = match self.reading_history_db.as_ref() {
-                Some(db) => match db.clear_all() {
-                    Ok(deleted) => {
-                        crate::logger::log(format!("[reading_history] cleared {deleted} entries"));
-                        Ok((deleted, db.count()))
-                    }
-                    Err(e) => Err(format!("{e}")),
-                },
-                None => Err("閲覧履歴 DB を開けませんでした".to_string()),
-            };
-            if let Some(ps) = self.pref_state.as_mut() {
-                match result {
-                    Ok((deleted, remaining)) => {
-                        ps.reading_history_entry_count = remaining;
-                        ps.reading_history_clear_result =
-                            Some(format!("閲覧履歴を {deleted} 件削除しました。"));
-                    }
-                    Err(err) => {
-                        ps.reading_history_clear_result =
-                            Some(format!("閲覧履歴の削除に失敗しました: {err}"));
-                    }
-                }
-            }
-            if self.items_are_reading_history_view {
-                self.enter_reading_history();
-            }
-        }
+        self.apply_reading_history_clear_request();
 
         // 「TensorRT パックをダウンロード」ボタンが押されていたら、環境設定ダイアログを
         // 閉じて TRT install dialog を開く (= ユーザーは設定変更を保存しなくてもインストール
@@ -3739,6 +4191,8 @@ impl App {
         }
 
         self.process_vlm_preferences_requests(ctx);
+        self.process_depth_preferences_requests(ctx);
+        self.process_manga_preferences_requests(ctx);
 
         // 「インストール先を開く」が押されていたら Explorer で開く。
         if let Some(ps) = self.pref_state.as_mut() {
@@ -3790,6 +4244,7 @@ impl App {
         let min_dialog_size = egui::vec2(560.0, 420.0).min(safe_size);
         let dialog_rect = egui::Rect::from_center_size(safe_rect.center(), dialog_size);
 
+        let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
         egui::Window::new("操作カスタマイズ")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("operation_customize_dialog_v2"))
@@ -3851,6 +4306,37 @@ impl App {
                 });
             });
 
+        if let Some(started) = dialog_started {
+            let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let state = self.operation_customize_state.as_ref().unwrap();
+            let page = match state.operation_tab {
+                OperationCustomizeTab::Settings => format!("{:?}", state.operation_settings_tab),
+                OperationCustomizeTab::Commands | OperationCustomizeTab::Keyboard => {
+                    format!("{:?}", state.operation_keyboard_context)
+                }
+                OperationCustomizeTab::RingShortcut => {
+                    format!("{:?}", state.operation_ring_context)
+                }
+                OperationCustomizeTab::MouseGesture => {
+                    format!("{:?}", state.operation_mouse_gesture_context)
+                }
+                OperationCustomizeTab::Gamepad => format!("{:?}", state.operation_gamepad_context),
+            };
+            crate::perf::event(
+                "ui",
+                "dialog_frame",
+                None,
+                self.input_seq,
+                &[
+                    ("n", self.frame_counter.into()),
+                    ("dialog", "operation_customize".into()),
+                    ("tab", format!("{:?}", state.operation_tab).into()),
+                    ("page", page.into()),
+                    ("dialog_ms", dialog_ms.into()),
+                ],
+            );
+        }
+
         if let Some(state) = self.operation_customize_state.as_mut() {
             draw_operation_assignment_editor_dialog(ctx, state, keyboard_capture_blocked);
             draw_mouse_gesture_recorder_dialog(ctx, state);
@@ -3873,18 +4359,26 @@ impl App {
         }
     }
 
-    fn apply_operation_customize_state(&mut self, state: Box<PreferencesState>) {
+    fn operation_customize_edited_bundle(
+        &self,
+        state: &PreferencesState,
+    ) -> crate::operation_customize_share::OperationCustomizeBundle {
         let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
-            &self.settings,
+            &state.settings,
         );
-        bundle.keymap = state.settings.keymap;
-        bundle.ring_shortcuts = state.settings.ring_shortcuts;
+        // Menu layouts belong to Preferences, not this dialog's draft.
+        bundle.menu_layout = self.settings.menu_layout.clone();
+        bundle.context_menu_layout = self.settings.context_menu_layout.clone();
         bundle.ring_shortcuts.video_normal_wheel_action = resolve_dialog_edited_value(
             state.initial_video_normal_wheel_action,
             bundle.ring_shortcuts.video_normal_wheel_action,
             self.settings.ring_shortcuts.video_normal_wheel_action,
         );
-        bundle.gamepad_enabled = state.settings.gamepad_enabled;
+        bundle
+    }
+
+    fn apply_operation_customize_state(&mut self, state: Box<PreferencesState>) {
+        let bundle = self.operation_customize_edited_bundle(&state);
         self.apply_operation_customize_bundle(bundle);
     }
 
@@ -4313,6 +4807,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::Slideshow => page_slideshow(ui, state),
         PreferencesPage::Capture => page_capture(ui, state),
         PreferencesPage::ClipboardCapture => page_clipboard_capture(ui, state),
+        PreferencesPage::BrowserIntegration => browser_integration::page(ui, state),
         PreferencesPage::BakeStage => page_bake_stage(ui, state),
         PreferencesPage::CreativeLut => page_creative_lut(ui, state),
         PreferencesPage::MenuLayout => page_menu_layout(ui, state),
@@ -4322,6 +4817,8 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::GpuMemory => page_gpu_memory(ui, state),
         PreferencesPage::AiBackend => page_ai_backend(ui, state),
         PreferencesPage::AiCaption => page_ai_caption(ui, state),
+        PreferencesPage::DepthAddon => page_depth_addon(ui, state),
+        PreferencesPage::MangaAddon => page_manga_addon(ui, state),
         PreferencesPage::Cache => page_cache(ui, state),
         PreferencesPage::Folder => page_folder(ui, state),
         PreferencesPage::Book => page_book(ui, state),
@@ -4339,6 +4836,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::Video => page_video(ui, state),
         PreferencesPage::Vst3 => page_vst3(ui, state),
         PreferencesPage::EditingAddon => page_editing_addon(ui, state),
+        PreferencesPage::OperationScript => operation_script::page(ui, state),
         PreferencesPage::Developer => page_developer(ui, state),
     }
 }
@@ -4358,6 +4856,23 @@ pub(crate) fn draw_raw_settings_snapshot_fixture(ui: &mut egui::Ui) {
     );
     state.selected = PreferencesPage::RawDevelop;
     draw_page(ui, &mut state, false);
+}
+
+pub fn draw_book_cover_only_snapshot_fixture(ui: &mut egui::Ui) {
+    let mut state = PreferencesState::from_settings(
+        &Settings {
+            cache_book_cover_only: true,
+            ..Settings::default()
+        },
+        crate::external_tool::LaunchTarget::None,
+        None,
+        crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
+        false,
+        0,
+        0,
+        0,
+    );
+    pages::book_cover_only_setting(ui, &mut state);
 }
 
 pub fn draw_file_type_visibility_snapshot_fixture(ui: &mut egui::Ui) {
@@ -4385,9 +4900,486 @@ pub fn draw_file_type_visibility_snapshot_fixture(ui: &mut egui::Ui) {
     draw_page(ui, &mut state, false);
 }
 
+/// Exercises the real draft, controls, OK handler, and SQLite persistence for
+/// the fullscreen handler tests. The caller supplies a disposable App test profile.
+#[cfg(test)]
+pub(crate) fn commit_in_page_scroll_preferences_ui_for_test(
+    app: &mut App,
+    data_dir: &Path,
+) -> Settings {
+    use crate::settings::{
+        FullscreenNScrollOrder, FullscreenUpDownKeyAction, FullscreenWheelAction,
+    };
+    use egui_kittest::kittest::Queryable;
+
+    app.open_preferences_page(PreferencesPage::SpreadMode);
+    {
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |root_ui, app| app.show_preferences_dialog(&root_ui.ctx().clone()),
+                &mut *app,
+            );
+        harness.run_steps(3);
+        for (label, selected) in [
+            ("上下キー", "ページ内スクロール"),
+            ("通常のホイール", "ページ内スクロール"),
+            ("N 字スクロールの順序", "横優先 (Z 字)"),
+        ] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+                .scroll_to_me();
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::ComboBox, label)
+                .click();
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, selected)
+                .click();
+            harness.run_steps(3);
+        }
+        let draft = &harness.state().pref_state.as_ref().unwrap().settings;
+        assert_eq!(
+            draft.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::InPageScroll
+        );
+        assert_eq!(
+            draft.fullscreen_wheel_action,
+            FullscreenWheelAction::InPageScroll
+        );
+        assert_eq!(
+            draft.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::HorizontalFirst
+        );
+        assert_eq!(
+            harness.state().settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::PageTurn
+        );
+        assert_eq!(
+            harness.state().settings.fullscreen_wheel_action,
+            FullscreenWheelAction::PageTurn
+        );
+        assert_eq!(
+            harness.state().settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::VerticalFirst
+        );
+        // This is the production OK route: prepare_preferences_state_settings_for_commit,
+        // install_preferences_settings, and save are called by apply_preferences_dialog.
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+    }
+    assert_eq!(
+        app.settings.fullscreen_up_down_key_action,
+        FullscreenUpDownKeyAction::InPageScroll
+    );
+    assert_eq!(
+        app.settings.fullscreen_wheel_action,
+        FullscreenWheelAction::InPageScroll
+    );
+    assert_eq!(
+        app.settings.fullscreen_n_scroll_order,
+        FullscreenNScrollOrder::HorizontalFirst
+    );
+    let db = crate::settings_db::SettingsDb::open(data_dir).unwrap();
+    let persisted = db.load_into_settings().unwrap();
+    assert_eq!(
+        persisted.fullscreen_up_down_key_action,
+        app.settings.fullscreen_up_down_key_action
+    );
+    assert_eq!(
+        persisted.fullscreen_wheel_action,
+        app.settings.fullscreen_wheel_action
+    );
+    assert_eq!(
+        persisted.fullscreen_n_scroll_order,
+        app.settings.fullscreen_n_scroll_order
+    );
+    persisted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_empty_preferences_lut_transaction(state: &PreferencesState) {
+        match &state.creative_lut_transaction.state {
+            CreativeLutTransactionState::Editing { created, removed } => {
+                assert!(created.is_empty());
+                assert!(removed.is_empty());
+            }
+            CreativeLutTransactionState::Committed => panic!("new draft was already committed"),
+        }
+    }
+
+    fn assert_no_preferences_display_enrichment(state: &PreferencesState) {
+        assert_eq!(state.gpu_vendor, None);
+        assert_eq!(state.vram_mib, None);
+        assert!(!state.trt_worker_active);
+        assert_eq!(state.current_runtime_fallback_reason, None);
+        assert!(!state.trt_pack_installed);
+        assert_eq!(state.trt_pack_size_mib, 0);
+        assert_eq!(state.trt_engine_cache_size_mib, 0);
+        assert_eq!(
+            state.editing_addon_status,
+            crate::editing_addon::AddonStatus::Missing
+        );
+        assert_eq!(state.editing_addon_size_mib, 0);
+        assert_eq!(state.editing_addon_font_count, 0);
+        assert!(state.editing_addon_subject_model.is_empty());
+        assert_eq!(state.clipboard_capture_default_output_dir, None);
+        assert!(!state.audio_normalize_db_available);
+        assert_eq!(state.audio_normalize_entry_count, 0);
+        assert_eq!(state.book_resume_entry_count, 0);
+        assert_eq!(state.reading_history_entry_count, 0);
+        assert_eq!(state.favorite_view_state_entry_count, 0);
+        assert!(!state.ui_font_catalog_started);
+    }
+
+    #[test]
+    fn preferences_commit_initializer_uses_standard_snapshot_and_empty_transaction() {
+        use crate::settings::FavoriteViewState;
+        let common = preference_view_state_variant(0);
+        let favorite = preference_view_state_variant(1);
+        let mut settings = Settings::default();
+        settings.parallelism = Parallelism::Manual(7);
+        settings.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume;
+        settings.book_root = Some(PathBuf::from(r"C:\sentinel\books"));
+        common.apply_to_settings(&mut settings);
+        settings.apply_favorite_view_overlay(uuid::Uuid::new_v4(), &favorite);
+        let expected = settings.preferences_snapshot();
+        let display_calls = PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get());
+
+        let state = PreferencesState::for_commit(
+            &settings,
+            #[cfg(windows)]
+            &[],
+        );
+
+        assert_eq!(
+            serde_json::to_value(&state.settings).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        assert_eq!(FavoriteViewState::from_settings(&state.settings), common);
+        assert_eq!(state.settings.active_favorite_view_id(), None);
+        assert_eq!(
+            state.initial_video_normal_wheel_action,
+            crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
+        );
+        assert!(!state.video_media_memory_clear_requested);
+        assert_empty_preferences_lut_transaction(&state);
+        #[cfg(windows)]
+        assert!(state.vst3_discovered.is_empty());
+        assert_no_preferences_display_enrichment(&state);
+        assert_eq!(
+            PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get()),
+            display_calls
+        );
+    }
+
+    #[test]
+    fn preferences_headless_initializer_keeps_live_baseline_and_skips_display_discovery() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::NavigateItems;
+        let mut candidate = app.settings.preferences_snapshot();
+        candidate.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume;
+        candidate.parallelism = Parallelism::Manual(7);
+        let expected = serde_json::to_value(&candidate).unwrap();
+        let display_calls = PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get());
+
+        app.install_headless_preferences_state(candidate);
+
+        let state = app.pref_state.as_ref().unwrap();
+        assert_eq!(serde_json::to_value(&state.settings).unwrap(), expected);
+        assert_eq!(
+            state.initial_video_normal_wheel_action,
+            crate::ring_shortcut::VideoNormalWheelActionId::NavigateItems
+        );
+        assert!(!state.video_media_memory_clear_requested);
+        assert_empty_preferences_lut_transaction(state);
+        assert_no_preferences_display_enrichment(state);
+        assert!(!app.show_preferences);
+        assert_eq!(
+            PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get()),
+            display_calls
+        );
+        assert_eq!(
+            app.settings.ring_shortcuts.video_normal_wheel_action,
+            crate::ring_shortcut::VideoNormalWheelActionId::NavigateItems
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preferences_headless_initializer_clones_live_vst3_candidates() {
+        let mut app = crate::app::setup_app_for_test();
+        app.vst3_discovered = vec![crate::video::dsp::DiscoveredPlugin {
+            path: PathBuf::from(r"C:\fake\Sentinel.vst3"),
+            display_name: "Sentinel effect".to_owned(),
+            audio_input_buses: Some(1),
+            audio_output_buses: Some(2),
+            event_input_buses: Some(3),
+            event_output_buses: Some(4),
+            audio_input_channels: Some(5),
+            audio_output_channels: Some(6),
+            usable_audio_effect: Some(true),
+            probe_error: Some("sentinel probe status".to_owned()),
+        }];
+        let expected = format!("{:?}", app.vst3_discovered);
+        let candidate = app.settings.preferences_snapshot();
+        app.install_headless_preferences_state(candidate);
+        assert_eq!(
+            format!("{:?}", app.pref_state.as_ref().unwrap().vst3_discovered),
+            expected
+        );
+        app.vst3_discovered[0].display_name = "changed live candidate".to_owned();
+        assert_eq!(
+            app.pref_state.as_ref().unwrap().vst3_discovered[0].display_name,
+            "Sentinel effect"
+        );
+    }
+
+    #[test]
+    fn preferences_display_initializer_retains_dialog_initial_values() {
+        let mut settings = Settings::default();
+        settings.parallelism = Parallelism::Manual(7);
+        settings.capture_output_dir = Some(PathBuf::from(r"C:\sentinel\capture"));
+        settings.clipboard_capture_output_dir = Some(PathBuf::from(r"C:\sentinel\clipboard"));
+        settings.book_root = Some(PathBuf::from(r"C:\sentinel\books"));
+        settings.startup_folder_path = Some(PathBuf::from(r"C:\sentinel\startup"));
+        settings.ring_shortcuts.video_normal_wheel_action =
+            crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume;
+        let target =
+            crate::external_tool::LaunchTarget::RealFile(PathBuf::from(r"C:\sentinel\photo.PNG"));
+        let display_calls = PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get());
+
+        let state = PreferencesState::from_settings(
+            &settings,
+            target.clone(),
+            None,
+            disabled_trt_worker_snapshot(),
+            true,
+            13,
+            17,
+            19,
+        );
+
+        assert_eq!(
+            PREFERENCES_DISPLAY_ENRICHMENT_CALLS.with(|calls| calls.get()),
+            display_calls + 1
+        );
+        assert_eq!(
+            serde_json::to_value(&state.settings).unwrap(),
+            serde_json::to_value(settings.preferences_snapshot()).unwrap()
+        );
+        assert_eq!(state.manual_threads, 7);
+        assert_eq!(
+            state.auto_thread_count,
+            (std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                / 2)
+            .max(1)
+        );
+        assert_eq!(state.external_tool_target, target);
+        assert_eq!(state.external_tool_association_ext, "png");
+        assert_eq!(
+            state.capture_output_dir_input,
+            settings
+                .capture_output_dir
+                .as_ref()
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            state.clipboard_capture_output_dir_input,
+            settings
+                .clipboard_capture_output_dir
+                .as_ref()
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            state.book_root_input,
+            settings.book_root.as_ref().unwrap().display().to_string()
+        );
+        assert_eq!(
+            state.startup_folder_path_input,
+            settings
+                .startup_folder_path
+                .as_ref()
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert!(state.audio_normalize_db_available);
+        assert_eq!(state.audio_normalize_entry_count, 13);
+        assert_eq!(state.book_resume_entry_count, 17);
+        assert_eq!(state.reading_history_entry_count, 19);
+        assert_eq!(state.selected, PreferencesPage::General);
+        assert_eq!(
+            state.initial_video_normal_wheel_action,
+            crate::ring_shortcut::VideoNormalWheelActionId::AdjustVolume
+        );
+        assert!(!state.video_media_memory_clear_requested);
+        assert_empty_preferences_lut_transaction(&state);
+    }
+
+    #[test]
+    fn search_input_history_preferences_commit_keeps_live_and_clears_when_disabled() {
+        use crate::ui_pinned_search::PinnedSearchKind as Kind;
+        for save in [true, false] {
+            let mut live = Settings::default();
+            live.search_input_history.record(Kind::Local, "old draft");
+            let mut draft = live.preferences_snapshot();
+            draft.save_search_input_history = save;
+            live.search_input_history.record(Kind::Local, "latest live");
+            prepare_preferences_settings_for_commit(&mut draft, &mut live);
+            assert_eq!(draft.save_search_input_history, save);
+            if save {
+                assert_eq!(
+                    draft.search_input_history.entries(Kind::Local),
+                    ["latest live", "old draft"]
+                );
+            } else {
+                assert_eq!(draft.search_input_history.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn search_input_history_clear_is_immediate_one_shot_and_cannot_be_restored_by_ok() {
+        use crate::ui_pinned_search::PinnedSearchKind as Kind;
+        let mut app = crate::app::setup_app_for_test();
+        for kind in Kind::ALL {
+            app.settings
+                .search_input_history
+                .record(kind, "miv-history-sentinel-756");
+        }
+        app.open_preferences_page(PreferencesPage::PlaybackResume);
+        app.ensure_preferences_state();
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .search_input_history_clear_requested = true;
+        app.apply_search_input_history_clear_request();
+        assert_eq!(app.settings.search_input_history.len(), 0);
+        let state = app.pref_state.as_ref().unwrap();
+        assert!(!state.search_input_history_clear_requested);
+        assert_eq!(state.search_input_history_entry_count, 0);
+        assert_eq!(state.settings.search_input_history.len(), 0);
+        assert_eq!(
+            state.search_input_history_clear_result.as_deref(),
+            Some("検索欄の入力履歴を 4 件消去しました。")
+        );
+        app.settings
+            .search_input_history
+            .record(Kind::Local, "later record");
+        app.apply_search_input_history_clear_request();
+        assert_eq!(
+            app.settings.search_input_history.entries(Kind::Local),
+            ["later record"]
+        );
+        let mut draft = app.pref_state.take().unwrap().settings;
+        prepare_preferences_settings_for_commit(&mut draft, &mut app.settings);
+        assert_eq!(
+            draft.search_input_history.entries(Kind::Local),
+            ["later record"]
+        );
+    }
+
+    #[test]
+    fn reading_history_preferences_clear_keeps_result_and_is_one_shot() {
+        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
+        let mut app = crate::app::setup_app_for_test();
+        let entry = ReadingHistoryEntry::new(
+            std::path::PathBuf::from("C:/preferences-clear/book.zip"),
+            ReadingHistoryKind::Zip,
+            None,
+            "book.zip".into(),
+            Some(1),
+            Some(2),
+        );
+        app.reading_history_db
+            .as_ref()
+            .unwrap()
+            .upsert(entry.clone(), 1000)
+            .unwrap();
+        app.open_preferences_page(PreferencesPage::PlaybackResume);
+        app.ensure_preferences_state();
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .reading_history_clear_requested = true;
+        app.apply_reading_history_clear_request();
+        assert_eq!(app.reading_history_db.as_ref().unwrap().count(), 0);
+        assert!(!app.reading_history_clear_dialog_visible());
+        let state = app.pref_state.as_ref().unwrap();
+        assert!(!state.reading_history_clear_requested);
+        assert_eq!(state.reading_history_entry_count, 0);
+        assert_eq!(
+            state.reading_history_clear_result.as_deref(),
+            Some("閲覧履歴を 1 件削除しました。")
+        );
+        app.reading_history_db
+            .as_ref()
+            .unwrap()
+            .upsert(entry, 1000)
+            .unwrap();
+        app.apply_reading_history_clear_request();
+        assert_eq!(app.reading_history_db.as_ref().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn cache_book_cover_only_preferences_ok_persists_and_drives_worker_catalog() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.cache_policy = crate::settings::CachePolicy::Always;
+        app.open_preferences_page(PreferencesPage::Cache);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 900.0))
+            .build_ui_state(
+                |root_ui, app| app.show_preferences_dialog(&root_ui.ctx().clone()),
+                app,
+            );
+        harness.run_steps(3);
+        harness
+            .get_by_label("本 (ZIP・PDF など) は表紙のサムネイルだけ保存する")
+            .click();
+        harness.run_steps(2);
+        assert!(!harness.state().settings.cache_book_cover_only);
+        assert!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .cache_book_cover_only
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+        assert!(harness.state().settings.cache_book_cover_only);
+        let directory = harness.state().tmp.path().to_path_buf();
+        let persisted = crate::settings_db::SettingsDb::open(&directory)
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert!(persisted.cache_book_cover_only);
+        crate::app::tests::assert_cache_book_cover_only_worker_catalog_contract(
+            &mut harness.state_mut().app,
+            &directory,
+        );
+    }
 
     #[test]
     fn section1445_cache_text_survives_direct_tree_switch_and_ok() {
@@ -5592,9 +6584,10 @@ mod tests {
         let later_key = key("later-watched.mkv");
         let after_clear_key = key("after-clear-watched.mp3");
         app.settings.video_watched_to_end.insert(old_key.clone());
-        app.settings
-            .video_resume_positions
-            .insert(resume_key.clone(), 18.0);
+        app.settings.video_resume_positions.insert(
+            resume_key.clone(),
+            crate::settings::VideoResumePosition::Media(18.0),
+        );
         app.settings.video_audio_track_choices.insert(
             video_key.clone(),
             saved_audio_choice_for_preferences_test(2),
@@ -5717,11 +6710,1656 @@ mod tests {
     }
 
     #[test]
+    fn folder_cell_background_preferences_reselect_escape_and_backdrop_keep_draft() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for dismiss in ["button", "escape", "backdrop"] {
+            let mut harness = preferences_view_harness(PreferencesPage::General);
+            let live = harness.state().settings.preferences_snapshot();
+            let draft = {
+                let state = harness.state_mut().pref_state.as_mut().unwrap();
+                state.settings.folder_cell_background.enabled = true;
+                state.settings.folder_cell_background.light = [255, 230, 140];
+                state.settings.thumb_show_type_icon = !live.thumb_show_type_icon;
+                state.settings.preferences_snapshot()
+            };
+            harness.run_steps(3);
+            harness.get_by_label("  OK  ").click();
+            harness.run_steps(3);
+            let ratio = crate::folder_cell_background::display_text_contrast(
+                draft.folder_cell_background.min_text_contrast(false),
+            );
+            let message = format!(
+                "Light の色は文字とのコントラスト比が {ratio} (4.5:1 未満) です。検索結果のフォルダの場所や件数が読みにくくなることがあります。"
+            );
+            assert!(harness.get_by_label(&message).rect().is_positive());
+            assert!(
+                harness
+                    .get_by_label("  OK  ")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            assert!(settings_equal_for_close_prompt(
+                &harness.state().settings,
+                &live
+            ));
+            // Enter belongs to the modal; it cannot commit the draft through Preferences.
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(3);
+            assert!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .folder_background_confirmation
+                    .is_some()
+            );
+            assert!(settings_equal_for_close_prompt(
+                &harness.state().settings,
+                &live
+            ));
+            match dismiss {
+                "button" => harness.get_by_label("色を選び直す").click(),
+                "escape" => harness.key_press(egui::Key::Escape),
+                "backdrop" => {
+                    let pos = egui::pos2(5.0, 5.0);
+                    harness.event(egui::Event::PointerMoved(pos));
+                    for pressed in [true, false] {
+                        harness.event(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        harness.run_steps(1);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            harness.run_steps(3);
+            assert!(harness.state().show_preferences, "{dismiss}");
+            assert!(
+                !harness.state().show_preferences_discard_confirm,
+                "{dismiss}"
+            );
+            let state = harness.state().pref_state.as_ref().unwrap();
+            assert!(state.folder_background_confirmation.is_none(), "{dismiss}");
+            assert_eq!(state.selected, PreferencesPage::Thumbnail, "{dismiss}");
+            assert_eq!(
+                state.highlight.map(|value| value.0),
+                Some("thumbnail/folder-background")
+            );
+            assert!(
+                settings_equal_for_close_prompt(&state.settings, &draft),
+                "{dismiss}"
+            );
+            assert!(settings_equal_for_close_prompt(
+                &harness.state().settings,
+                &live
+            ));
+        }
+    }
+
+    #[test]
+    fn folder_cell_background_preferences_unchanged_and_disabled_skip_confirmation() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::General);
+        // OFF retains low-contrast colors without asking.
+        harness
+            .state_mut()
+            .pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .folder_cell_background
+            .light = [255, 230, 140];
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+        assert_eq!(
+            harness.state().settings.folder_cell_background.light,
+            [255, 230, 140]
+        );
+        assert!(!harness.state().settings.folder_cell_background.enabled);
+        // Enabling that retained color starts painting it, so OK must ask.
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::General);
+        harness.run_steps(3);
+        harness
+            .state_mut()
+            .pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .folder_cell_background
+            .enabled = true;
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.folder_cell_background.enabled);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .folder_background_confirmation,
+            Some(vec![false])
+        );
+        harness.get_by_label("この色で設定").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+        // Another preference changes without asking about the same live color again.
+        let before = harness.state().settings.thumb_show_type_icon;
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::General);
+        harness.run_steps(3);
+        harness
+            .state_mut()
+            .pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .thumb_show_type_icon = !before;
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().show_preferences);
+        assert!(harness.state().settings.folder_cell_background.enabled);
+        assert_eq!(
+            harness.state().settings.folder_cell_background.light,
+            [255, 230, 140]
+        );
+        assert_eq!(harness.state().settings.thumb_show_type_icon, !before);
+    }
+
+    #[test]
+    fn folder_cell_background_preferences_confirm_applies_saves_and_paints() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        fn collect_rects(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            transform: egui::emath::TSTransform,
+            rects: &mut Vec<(egui::Rect, egui::Color32, egui::Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rect) => rects.push((transform * rect.rect, rect.fill, clip)),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect_rects(child, clip, transform, rects);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn assert_grid_background(
+            harness: &egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
+            previous_probe: Option<egui::Pos2>,
+        ) -> egui::Pos2 {
+            let app = harness.state();
+            assert_eq!(
+                app.settings.grid_view_mode,
+                crate::settings::GridViewMode::Thumbnail
+            );
+            assert_eq!(app.items.len(), 1);
+            assert!(matches!(
+                &app.items[0],
+                crate::grid_item::GridItem::Folder(_)
+            ));
+            assert!(!app.items_are_drive_list);
+            assert_eq!(app.selected, None);
+            assert!(app.checked.is_empty());
+            let response = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<egui::Response>(egui::Id::unique((
+                        "grid_cell_input_response",
+                        app.grid_scroll_context_id(),
+                        0usize,
+                    )))
+                })
+                .expect("production thumbnail grid must publish the folder cell");
+            let dark = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<bool>(egui::Id::unique("folder_background_test_grid_dark"))
+                })
+                .expect("production grid theme must be recorded in the drawing pass");
+            let setting = &app.settings.folder_cell_background;
+            let expected = if setting.enabled {
+                setting.color(dark)
+            } else {
+                crate::folder_cell_background::cell_background(
+                    setting,
+                    &app.items[0],
+                    app.items_are_drive_list,
+                    dark,
+                    false,
+                    false,
+                )
+            };
+            let cell_transform = harness
+                .ctx
+                .layer_transform_to_global(response.layer_id)
+                .unwrap_or(egui::emath::TSTransform::IDENTITY);
+            let cell = cell_transform * response.rect;
+            // Probe the empty area left of the icon, away from the corner mark and filename.
+            // Reuse this screen position after OFF instead of accepting any white panel.
+            let probe = previous_probe
+                .unwrap_or_else(|| cell.center() - egui::vec2(cell.width() * 0.25, 0.0));
+            let mut rects = Vec::new();
+            for clipped in &harness.output().shapes {
+                collect_rects(
+                    &clipped.shape,
+                    clipped.clip_rect,
+                    clipped.transform_after_tessellation,
+                    &mut rects,
+                );
+            }
+            let overlapping: Vec<_> = rects
+                .iter()
+                .enumerate()
+                .filter(|(_, (rect, _, _))| rect.intersects(cell))
+                .collect();
+            // Shapes are in paint order. The last filled Rect covering the probe
+            // owns its background; an earlier panel fill cannot satisfy OFF.
+            let top_fill = rects.iter().rev().find_map(|(rect, fill, clip)| {
+                (fill.a() > 0 && rect.contains(probe) && clip.contains(probe)).then_some(*fill)
+            });
+            assert!(
+                cell.is_positive() && cell.contains(probe) && top_fill == Some(expected),
+                "production folder cell must use {expected:?}; cell_local={:?}; cell={cell:?}; \
+                 probe={probe:?}; cell_transform={cell_transform:?}; top_fill={top_fill:?}; \
+                 enabled={}; input_allowed={}; dark={}; setting={:?}; shape_count={}; \
+                 overlapping Rects in paint order (index, (rect, fill, clip))={overlapping:#?}",
+                response.rect,
+                response.enabled(),
+                app.grid_item_input_allowed(),
+                dark,
+                app.settings.folder_cell_background,
+                harness.output().shapes.len(),
+            );
+            probe
+        }
+
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("folder-background-grid");
+        std::fs::create_dir_all(folder.join("写真")).unwrap();
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.ui_theme = crate::settings::UiTheme::Light;
+        app.load_folder_and_finish_for_test(folder);
+        app.finish_page_identity_preparation_for_test();
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+        app.settings.grid_cols = 4;
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Failed; app.items.len()];
+        app.selected = None;
+        app.checked.clear();
+        app.open_preferences_page(PreferencesPage::Thumbnail);
+        // Harness は setup 後に既定 Dark を適用し、この fixture は render_apply_theme を通らない。
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Light);
+            })
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |root_ui, app: &mut crate::app::AppTestEnvForTest| {
+                    // Closing Preferences resumes the real listing in this same Context.
+                    if app.show_preferences {
+                        app.show_preferences_dialog(&root_ui.ctx().clone());
+                    } else {
+                        let dark = root_ui.visuals().dark_mode;
+                        root_ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique("folder_background_test_grid_dark"),
+                                dark,
+                            );
+                        });
+                        let _ = app.render_grid(root_ui);
+                    }
+                },
+                app,
+            );
+        harness.run_steps(3);
+        let label = "フォルダのセルの背景に色を付ける";
+        let hex = "フォルダ背景 Light HEX";
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+        // Exercise the real editor; no direct writes into the draft.
+        harness.get_by_label(hex).focus();
+        harness.run_steps(3);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(3);
+        harness.get_by_label(hex).type_text("FFF");
+        harness.run_steps(3);
+        assert!(
+            harness
+                .get_by_label("  OK  ")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(!harness.state().settings.folder_cell_background.enabled);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(3);
+        harness.get_by_label(hex).type_text("FFE68C");
+        harness.run_steps(3);
+        assert!(
+            !harness
+                .get_by_label("  OK  ")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let dark_hex = "フォルダ背景 Dark HEX";
+        harness.get_by_label(dark_hex).focus();
+        harness.run_steps(3);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(3);
+        harness.get_by_label(dark_hex).type_text("1E2314");
+        harness.run_steps(3);
+        assert!(
+            !harness
+                .get_by_label("  OK  ")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(harness.state().show_preferences);
+        assert!(!harness.state().settings.folder_cell_background.enabled);
+        assert!(
+            harness
+                .get_by_label("フォルダの背景色の確認")
+                .rect()
+                .is_positive()
+        );
+        let before = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert!(
+            !before
+                .load_into_settings()
+                .unwrap()
+                .folder_cell_background
+                .enabled
+        );
+        harness.get_by_label("この色で設定").click();
+        harness.run_steps(3);
+        let expected = crate::folder_cell_background::FolderCellBackground {
+            enabled: true,
+            light: [255, 230, 140],
+            dark: [30, 35, 20],
+        };
+        assert!(!harness.state().show_preferences);
+        assert_eq!(harness.state().settings.folder_cell_background, expected);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().folder_cell_background,
+            expected
+        );
+        let mut probe = Some(assert_grid_background(&harness, None));
+        for (theme, dark) in [
+            (crate::os_theme::ResolvedTheme::Light, false),
+            (crate::os_theme::ResolvedTheme::Dark, true),
+        ] {
+            crate::os_theme::apply_resolved(&harness.ctx, theme);
+            harness.run_steps(3);
+            assert_eq!(
+                harness.ctx.data(|data| data
+                    .get_temp::<bool>(egui::Id::unique("folder_background_test_grid_dark"))),
+                Some(dark)
+            );
+            probe = Some(assert_grid_background(&harness, probe));
+        }
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert!(!harness.state().settings.folder_cell_background.enabled);
+        assert_eq!(
+            harness.state().settings.folder_cell_background,
+            crate::folder_cell_background::FolderCellBackground {
+                enabled: false,
+                ..expected
+            }
+        );
+        for (theme, dark) in [
+            (crate::os_theme::ResolvedTheme::Light, false),
+            (crate::os_theme::ResolvedTheme::Dark, true),
+        ] {
+            crate::os_theme::apply_resolved(&harness.ctx, theme);
+            harness.run_steps(3);
+            assert_eq!(
+                harness.ctx.data(|data| data
+                    .get_temp::<bool>(egui::Id::unique("folder_background_test_grid_dark"))),
+                Some(dark)
+            );
+            probe = Some(assert_grid_background(&harness, probe));
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_preferences_reload_uses_live_favorite_on_scope() {
+        use crate::settings::{FavoriteCoverAutoCropPreference, FavoriteEntry};
+        let mut before = Settings::default();
+        before.thumb_cover_auto_crop = false;
+        let mut favorite = FavoriteEntry::new("books".into(), PathBuf::from(r"C:\books"));
+        favorite.cover_auto_crop = FavoriteCoverAutoCropPreference::On;
+        before.favorites.push(favorite);
+        let mut after = before.clone();
+        after.thumb_cover_auto_crop_binding = crate::settings::ReadingDirection::Ltr;
+        assert!(cover_auto_crop_changed(&before, &after));
+        after = before.clone();
+        after.thumb_cover_auto_crop_folders = !before.thumb_cover_auto_crop_folders;
+        assert!(cover_auto_crop_changed(&before, &after));
+        after = before.clone();
+        after.favorites[0].cover_auto_crop = FavoriteCoverAutoCropPreference::Off;
+        assert!(cover_auto_crop_changed(&before, &after));
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_binding_reload_ignores_reading_direction_and_disabled_binding() {
+        use crate::settings::ReadingDirection::{Ltr, Rtl};
+        for enabled in [false, true] {
+            let before = Settings {
+                thumb_cover_auto_crop: enabled,
+                ..Settings::default()
+            };
+            let mut after = before.clone();
+            after.default_reading_direction = Rtl;
+            assert!(!cover_auto_crop_changed(&before, &after));
+            after.thumb_cover_auto_crop_binding = Ltr;
+            assert_eq!(cover_auto_crop_changed(&before, &after), enabled);
+            after.thumb_cover_auto_crop = !enabled;
+            assert!(cover_auto_crop_changed(&before, &after));
+        }
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_folders_reload_only_when_automatic_is_enabled() {
+        for enabled in [false, true] {
+            for folders in [false, true] {
+                let before = Settings {
+                    thumb_cover_auto_crop: enabled,
+                    thumb_cover_auto_crop_folders: folders,
+                    ..Settings::default()
+                };
+                let mut after = before.clone();
+                after.thumb_cover_auto_crop_folders = !folders;
+                assert_eq!(cover_auto_crop_changed(&before, &after), enabled);
+                assert_eq!(cover_auto_crop_changed(&after, &before), enabled);
+                after.thumb_cover_auto_crop = !enabled;
+                assert!(cover_auto_crop_changed(&before, &after));
+            }
+        }
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_folders_preferences_disabled_ok_cancel_save_and_reopen() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let automatic = "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)";
+        let folders = "画像フォルダの本も対象にする";
+        assert!(harness.get_by_label(folders).accesskit_node().is_disabled());
+        harness.get_by_label(automatic).scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label(automatic).click();
+        harness.run_steps(3);
+        assert!(!harness.get_by_label(folders).accesskit_node().is_disabled());
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        for (cancel, expected) in [(true, false), (false, true), (true, true)] {
+            harness.get_by_label(folders).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(folders).click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_cover_auto_crop_folders,
+                !harness.state().settings.thumb_cover_auto_crop_folders
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(3);
+            }
+            assert_eq!(
+                harness.state().settings.thumb_cover_auto_crop_folders,
+                expected
+            );
+            assert_eq!(
+                db.load_into_settings()
+                    .unwrap()
+                    .thumb_cover_auto_crop_folders,
+                expected
+            );
+            harness
+                .state_mut()
+                .open_preferences_page(PreferencesPage::Thumbnail);
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_cover_auto_crop_folders,
+                expected
+            );
+        }
+        harness.get_by_label(automatic).scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label(automatic).click();
+        harness.run_steps(3);
+        assert!(harness.get_by_label(folders).accesskit_node().is_disabled());
+        assert!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_cover_auto_crop_folders
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        let saved = db.load_into_settings().unwrap();
+        assert!(!saved.thumb_cover_auto_crop);
+        assert!(saved.thumb_cover_auto_crop_folders);
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_binding_preferences_disabled_ok_cancel_save_and_reopen() {
+        use crate::settings::ReadingDirection::{Ltr, Rtl};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let toggle = "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)";
+        for label in ["右綴じ", "左綴じ"] {
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+        }
+        harness.get_by_label(toggle).scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label(toggle).click();
+        harness.run_steps(3);
+        for label in ["右綴じ", "左綴じ"] {
+            assert!(!harness.get_by_label(label).accesskit_node().is_disabled());
+        }
+        harness.get_by_label("左綴じ").scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("左綴じ").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().settings.thumb_cover_auto_crop_binding, Rtl);
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(harness.state().settings.thumb_cover_auto_crop_binding, Ltr);
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .thumb_cover_auto_crop_binding,
+            Ltr
+        );
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_cover_auto_crop_binding,
+            Ltr
+        );
+        harness.get_by_label("右綴じ").scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label("右綴じ").click();
+        harness.run_steps(3);
+        harness.get_by_label("キャンセル").click();
+        harness.run_steps(3);
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().settings.thumb_cover_auto_crop_binding, Ltr);
+        assert_eq!(
+            db.load_into_settings()
+                .unwrap()
+                .thumb_cover_auto_crop_binding,
+            Ltr
+        );
+        harness
+            .state_mut()
+            .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_cover_auto_crop_binding,
+            Ltr
+        );
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_preferences_ok_cancel_save_and_reopen() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let label = "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)";
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        for (cancel, expected) in [(true, false), (false, true), (true, true), (false, false)] {
+            harness.get_by_label(label).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(label).click();
+            harness.run_steps(3);
+            let before = harness.state().settings.thumb_cover_auto_crop;
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_cover_auto_crop,
+                !before
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(3);
+            }
+            assert_eq!(harness.state().settings.thumb_cover_auto_crop, expected);
+            assert_eq!(
+                db.load_into_settings().unwrap().thumb_cover_auto_crop,
+                expected
+            );
+            harness
+                .state_mut()
+                .open_preferences_page(PreferencesPage::Thumbnail);
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_cover_auto_crop,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn preferences_narrow_layout_all_pages_fit_and_actions_visible() {
+        use crate::test_ui::scroll_layout::ScrollLayout;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut harness =
+            preferences_view_harness_with_combo_reference(PreferencesPage::General, true);
+        let window_id = preferences_window_id_for_test();
+        let before = harness
+            .ctx
+            .memory(|memory| memory.area_rect(window_id))
+            .unwrap();
+        let start = before.right_center();
+        let end = start - egui::vec2(before.width(), 0.0);
+        harness.hover_at(start);
+        harness.run_steps(2);
+        harness.drag_at(start);
+        harness.run_steps(2);
+        harness.hover_at(end);
+        harness.run_steps(3);
+        harness.drop_at(end);
+        harness.run_steps(4);
+        let narrow = harness
+            .ctx
+            .memory(|memory| memory.area_rect(window_id))
+            .unwrap();
+        assert!(
+            (narrow.width() - PREFERENCES_MIN_WIDTH).abs() <= 1.0,
+            "minimum width not reached: before={before:?}, after={narrow:?}, configured={PREFERENCES_MIN_WIDTH}"
+        );
+        assert!(PREFERENCES_MIN_WIDTH <= 640.0);
+        let mut failures = Vec::new();
+        for &page in PreferencesPage::ALL {
+            // Use the explicit page-open path, which restores the top instead
+            // of carrying the previous page's saved scroll offset into this one.
+            harness.state_mut().open_preferences_page(page);
+            harness.run_steps(4);
+            let mut width_reported = false;
+            // Visit the entire page so ComboBoxes below the first viewport are checked too.
+            for step in 0..128 {
+                let (rendered, layout) = harness
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(PreferencesPage, ScrollLayout)>(egui::Id::unique(
+                            "preferences_right_panel_layout",
+                        ))
+                    })
+                    .expect("production preferences ScrollArea");
+                assert_eq!(rendered, page);
+                if step == 0 {
+                    assert_eq!(
+                        layout.offset.y, 0.0,
+                        "page={page:?}: scan must start at the top: {layout:?}"
+                    );
+                }
+                let tolerance = 1.0 / harness.ctx.pixels_per_point();
+                if layout.content.x > layout.inner.width() + tolerance && !width_reported {
+                    width_reported = true;
+                    failures.push(format!("page={page:?} ({}) step={step}: content width {} > viewport {}; layout={layout:?}",
+                        page.label(), layout.content.x, layout.inner.width()));
+                    for role in [
+                        egui::accesskit::Role::Label,
+                        egui::accesskit::Role::ComboBox,
+                        egui::accesskit::Role::Button,
+                        egui::accesskit::Role::TextInput,
+                    ] {
+                        for node in harness.query_all_by_role(role) {
+                            let rect = node.rect();
+                            if rect.left() >= layout.inner.left()
+                                && rect.top() >= layout.inner.top() - tolerance
+                                && rect.top() < layout.inner.bottom()
+                                && rect.bottom() > layout.inner.top()
+                                && rect.right() > layout.inner.right() + tolerance
+                            {
+                                failures.push(format!(
+                                    "page={page:?}: overflowing {role:?}, rect={rect:?}, node={:?}",
+                                    node.accesskit_node()
+                                ));
+                            }
+                        }
+                    }
+                }
+                // ComboBox uses ButtonStyle's frame padding, text and icon height,
+                // not just spacing.interact_size.y (vendor/egui combo_box.rs).
+                let row_height = harness
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<f32>(egui::Id::unique(
+                            "preferences_single_line_combo_height",
+                        ))
+                    })
+                    .expect("single-line reference ComboBox in this harness");
+                for combo in harness.query_all_by_role(egui::accesskit::Role::ComboBox) {
+                    let rect = combo.rect();
+                    if rect.left() >= layout.inner.left() - tolerance
+                        && rect.top() >= layout.inner.top() - tolerance
+                        && rect.top() < layout.inner.bottom()
+                        && rect.bottom() > layout.inner.top()
+                        && rect.height() > row_height + tolerance
+                    {
+                        failures.push(format!("page={page:?} ({}) step={step}: ComboBox value={:?}, rect={rect:?}, one-row height={row_height}, node={:?}",
+                            page.label(), combo.value(), combo.accesskit_node()));
+                    }
+                }
+                for label in ["  OK  ", "キャンセル"] {
+                    let rect = harness.get_by_label(label).rect();
+                    if !harness.ctx.content_rect().contains_rect(rect) || !rect.is_positive() {
+                        failures.push(format!(
+                            "page={page:?}: action {label:?} outside 1093x614 screen: {rect:?}"
+                        ));
+                    }
+                }
+                let max_offset = (layout.content.y - layout.inner.height()).max(0.0);
+                if layout.offset.y + tolerance >= max_offset {
+                    break;
+                }
+                assert!(step < 127, "page={page:?}: failed to reach end: {layout:?}");
+                harness.hover_at(layout.inner.center());
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -layout.inner.height() * 0.8),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.run_steps(6);
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "narrow preferences at {PREFERENCES_MIN_WIDTH}px:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work() {
+        check_preferences_context_menu_layout_at_pixels_per_point(1.0);
+    }
+
+    #[test]
+    fn preferences_context_menu_layout_fractional_scale_fit_and_controls_work() {
+        // A one-row Galley can round taller than the combo at 1.4; the old
+        // height comparison then moved even these short inline notes below it.
+        // Keep the full scene/width matrix: fractional text rounding affects
+        // inline notes, adjacent rows and control alignment through the same path.
+        check_preferences_context_menu_layout_at_pixels_per_point(1.4);
+    }
+
+    fn check_preferences_context_menu_layout_at_pixels_per_point(pixels_per_point: f32) {
+        use crate::context_menu_model::{
+            ContextMenuItemId, ContextMenuLayoutSettings, ContextMenuParentId,
+            ContextMenuPreviewItemState, ContextMenuPreviewScenario, ContextMenuSeparatorBefore,
+            context_menu_layout_preview,
+        };
+        use crate::test_ui::scroll_layout::ScrollLayout;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        fn collect_text_rows(
+            shape: &egui::Shape,
+            transform: egui::emath::TSTransform,
+            rows: &mut HashMap<String, Vec<egui::Rect>>,
+        ) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    rows.insert(
+                        text.galley.text().to_owned(),
+                        text.galley
+                            .rows
+                            .iter()
+                            .map(|row| transform * row.rect().translate(text.pos.to_vec2()))
+                            .collect(),
+                    );
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text_rows(shape, transform, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for width in [720.0, PREFERENCES_MIN_WIDTH] {
+            // Fix the actual production Window before opening the page. Checking
+            // only content against a Window that already grew would miss this bug.
+            let mut harness =
+                preferences_view_harness_with_combo_reference(PreferencesPage::General, true);
+            harness
+                .input_mut()
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(pixels_per_point);
+            harness.run_steps(3);
+            assert_eq!(harness.ctx.pixels_per_point(), pixels_per_point);
+            let window_id = preferences_window_id_for_test();
+            let before = harness
+                .ctx
+                .memory(|memory| memory.area_rect(window_id))
+                .unwrap();
+            let start = before.right_center();
+            let end = start + egui::vec2(width - before.width(), 0.0);
+            harness.hover_at(start);
+            harness.run_steps(2);
+            harness.drag_at(start);
+            harness.run_steps(2);
+            harness.hover_at(end);
+            harness.run_steps(3);
+            harness.drop_at(end);
+            harness.run_steps(4);
+            let fixed = harness
+                .ctx
+                .memory(|memory| memory.area_rect(window_id))
+                .unwrap();
+            assert!(
+                (fixed.width() - width).abs() <= 1.0,
+                "ppp={pixels_per_point}, width={width}: {fixed:?}"
+            );
+
+            for &scenario in ContextMenuPreviewScenario::ALL {
+                harness
+                    .state_mut()
+                    .open_preferences_page(PreferencesPage::ContextMenuLayout);
+                let state = harness.state_mut().pref_state.as_mut().unwrap();
+                state.context_menu_preview_scenario = scenario;
+                state.settings.context_menu_layout = ContextMenuLayoutSettings::default();
+                state
+                    .settings
+                    .context_menu_layout
+                    .set_visible(ContextMenuItemId::CopyFiles, false);
+                state.settings.context_menu_layout.set_separator_before(
+                    ContextMenuItemId::CopyImageToClipboard,
+                    ContextMenuSeparatorBefore::Present,
+                );
+                for &parent in ContextMenuParentId::ALL {
+                    state.context_menu_expanded.insert(parent, true);
+                }
+                harness.run_steps(6);
+                assert_eq!(harness.ctx.pixels_per_point(), pixels_per_point);
+                let layout_settings = harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .context_menu_layout
+                    .clone();
+                let preview = context_menu_layout_preview(scenario, &layout_settings);
+                let orders: Vec<_> = ContextMenuParentId::ALL
+                    .iter()
+                    .map(|&parent| layout_settings.resolved_order(parent))
+                    .collect();
+                let row_height = harness
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<f32>(egui::Id::unique(
+                            "preferences_single_line_combo_height",
+                        ))
+                    })
+                    .unwrap();
+                let (status_height, item_spacing_y) = harness
+                    .ctx
+                    .data(|data| {
+                        data.get_temp::<(f32, f32)>(egui::Id::unique(
+                            "preferences_context_menu_line_heights",
+                        ))
+                    })
+                    .unwrap();
+                // At the default width these short names and statuses fit on
+                // one row. The checks below also cover wrapping at minimum width.
+                let inline_statuses: &[(ContextMenuItemId, &str)] = match (width == 720.0, scenario)
+                {
+                    (true, ContextMenuPreviewScenario::GridImageWithDynamicApps) => &[
+                        (ContextMenuItemId::CutFiles, "切り取りはこの場面で先頭"),
+                        (ContextMenuItemId::CopyFiles, "コピーは項目非表示中"),
+                    ],
+                    (true, ContextMenuPreviewScenario::FullscreenVideo) => {
+                        &[(ContextMenuItemId::RotateLeft, "左に回転はこの場面で対象外")]
+                    }
+                    _ => &[],
+                };
+                for &(item, status_label) in inline_statuses {
+                    let checkbox = harness.get_by_label(item.label()).rect();
+                    let status = harness.get_by_label(status_label).rect();
+                    assert!(
+                        checkbox.y_range().contains(status.center().y)
+                            && status.left() >= checkbox.right(),
+                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, item={item:?}: \
+                         short item and status should share a row: {checkbox:?}, {status:?}"
+                    );
+                }
+                let mut wrapped_status_items = std::collections::HashSet::new();
+                let mut first_line_checked = std::collections::HashSet::new();
+                for step in 0..128 {
+                    let (_, layout) = harness
+                        .ctx
+                        .data(|data| {
+                            data.get_temp::<(PreferencesPage, ScrollLayout)>(egui::Id::unique(
+                                "preferences_right_panel_layout",
+                            ))
+                        })
+                        .unwrap();
+                    let tolerance = 1.0 / harness.ctx.pixels_per_point();
+                    let mut painted_rows = HashMap::new();
+                    for clipped in &harness.output().shapes {
+                        collect_text_rows(
+                            &clipped.shape,
+                            clipped.transform_after_tessellation,
+                            &mut painted_rows,
+                        );
+                    }
+                    // Before the fix Grid centered a fixed-height child whose wrapped
+                    // contents grew below its row; wrapping Labels also split status text.
+                    for order in &orders {
+                        let mut rows = Vec::new();
+                        for &item in order {
+                            let checkbox = harness.get_by_label(item.label()).rect();
+                            let preview_rect = harness
+                                .ctx
+                                .data(|data| {
+                                    data.get_temp::<egui::Rect>(egui::Id::unique((
+                                        "context_menu_item_preview",
+                                        item,
+                                    )))
+                                })
+                                .unwrap();
+                            let mut item_parts = vec![preview_rect, checkbox];
+                            let (status_label, separator_suffix) = match preview.state(item) {
+                                ContextMenuPreviewItemState::Unavailable => (
+                                    Some(format!("{}はこの場面で対象外", item.label())),
+                                    "（この場面では対象外）",
+                                ),
+                                ContextMenuPreviewItemState::Hidden => (
+                                    Some(format!("{}は項目非表示中", item.label())),
+                                    "（項目が非表示）",
+                                ),
+                                ContextMenuPreviewItemState::First => (
+                                    Some(format!("{}はこの場面で先頭", item.label())),
+                                    "（先頭のため非表示）",
+                                ),
+                                ContextMenuPreviewItemState::Available { .. } => (None, ""),
+                            };
+                            if let Some(label) = status_label {
+                                let status = harness.get_by_label(&label).rect();
+                                assert!(
+                                    status.is_positive()
+                                        && status.height() <= status_height + tolerance,
+                                    "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, item={item:?}: \
+                                     status must stay on one line: {status:?}, height={status_height}"
+                                );
+                                if let Some(text_rows) = painted_rows.get(item.label()) {
+                                    let text_bottom = text_rows.last().unwrap().bottom();
+                                    if status.top() >= text_bottom - tolerance {
+                                        // Automatic wrapping inherited the multi-line Checkbox's
+                                        // height and centered the small note in that tall row.
+                                        let gap = status.top() - text_bottom;
+                                        assert!(
+                                            (gap - item_spacing_y).abs() <= tolerance,
+                                            "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, item={item:?}: \
+                                             wrapped note must follow the last text row directly: \
+                                             text_bottom={text_bottom}, status={status:?}, \
+                                             gap={gap}, spacing={item_spacing_y}"
+                                        );
+                                        if text_rows.len() > 1 {
+                                            wrapped_status_items.insert(item);
+                                        }
+                                    } else {
+                                        assert_eq!(
+                                            text_rows.len(),
+                                            1,
+                                            "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, item={item:?}: \
+                                             a note following multi-line text must start below it"
+                                        );
+                                    }
+                                }
+                                item_parts.push(status);
+                            }
+                            let mut controls = vec![
+                                harness
+                                    .get_by_label(&format!(
+                                        "{}の前の区切り線{separator_suffix}",
+                                        item.label()
+                                    ))
+                                    .rect(),
+                            ];
+                            if order.len() > 1 {
+                                for direction in ["上", "下"] {
+                                    controls.push(
+                                        harness
+                                            .get_by_label(&format!(
+                                                "{}を{direction}へ",
+                                                item.label()
+                                            ))
+                                            .rect(),
+                                    );
+                                }
+                            }
+                            if layout_settings.separator_before(item)
+                                != ContextMenuSeparatorBefore::Inherit
+                            {
+                                controls.push(
+                                    harness
+                                        .get_by_label(&format!(
+                                            "{}の区切り線を既定に戻す",
+                                            item.label()
+                                        ))
+                                        .rect(),
+                                );
+                            }
+                            if let Some(text_rows) = painted_rows.get(item.label()) {
+                                // Use the actual painted text row, not a height assumed from
+                                // the Checkbox or the implementation's first-line reference.
+                                let first_line_center = text_rows.first().unwrap().center().y;
+                                for control in &controls {
+                                    assert!(
+                                        control.is_positive()
+                                            && (control.center().y - first_line_center).abs()
+                                                <= tolerance,
+                                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, item={item:?}: \
+                                         controls must align with the checkbox's first line: \
+                                         checkbox={checkbox:?}, center={first_line_center}, {control:?}"
+                                    );
+                                }
+                                first_line_checked.insert(item);
+                            }
+                            let mut all_parts = item_parts.clone();
+                            all_parts.extend(controls);
+                            rows.push((item, item_parts, all_parts));
+                        }
+                        for pair in rows.windows(2) {
+                            for part in &pair[0].1 {
+                                for next_part in &pair[1].2 {
+                                    assert!(
+                                        part.bottom() <= next_part.top() + tolerance,
+                                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, step={step}: \
+                                         {:?} {part:?} overlaps next row {:?} {next_part:?}",
+                                        pair[0].0,
+                                        pair[1].0
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let window = harness
+                        .ctx
+                        .memory(|memory| memory.area_rect(window_id))
+                        .unwrap();
+                    assert!(
+                        (window.width() - width).abs() <= tolerance,
+                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}: Window grew to {window:?}"
+                    );
+                    assert!(
+                        layout.content.x <= layout.inner.width() + tolerance,
+                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, step={step}: {layout:?}"
+                    );
+                    for role in [
+                        egui::accesskit::Role::CheckBox,
+                        egui::accesskit::Role::Label,
+                        egui::accesskit::Role::Button,
+                        egui::accesskit::Role::ComboBox,
+                    ] {
+                        for node in harness.query_all_by_role(role) {
+                            let rect = node.rect();
+                            if rect.left() >= layout.inner.left() - tolerance
+                                && rect.top() >= layout.inner.top() - tolerance
+                                && rect.bottom() <= layout.inner.bottom() + tolerance
+                            {
+                                assert!(
+                                    rect.right() <= layout.inner.right() + tolerance,
+                                    "ppp={pixels_per_point}, width={width}, scenario={scenario:?}, {role:?}: {rect:?}, node={:?}",
+                                    node.accesskit_node()
+                                );
+                                if role == egui::accesskit::Role::ComboBox {
+                                    assert!(
+                                        rect.height() <= row_height + tolerance,
+                                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}: multi-line combo {rect:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for label in ["  OK  ", "キャンセル"] {
+                        let rect = harness.get_by_label(label).rect();
+                        assert!(
+                            rect.is_positive() && harness.ctx.content_rect().contains_rect(rect)
+                        );
+                    }
+                    let max_offset = (layout.content.y - layout.inner.height()).max(0.0);
+                    if layout.offset.y + tolerance >= max_offset {
+                        break;
+                    }
+                    assert!(step < 127, "failed to reach end: {layout:?}");
+                    harness.hover_at(layout.inner.center());
+                    harness.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -layout.inner.height() * 0.8),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                    harness.run_steps(6);
+                }
+                for &item in orders.iter().flatten() {
+                    assert!(
+                        first_line_checked.contains(&item),
+                        "ppp={pixels_per_point}, width={width}, scenario={scenario:?}: text row was never painted: {item:?}"
+                    );
+                }
+                if width == PREFERENCES_MIN_WIDTH
+                    && scenario == ContextMenuPreviewScenario::GridPdfPage
+                {
+                    for item in [
+                        ContextMenuItemId::OrganizeFiles,
+                        ContextMenuItemId::CombineReopen,
+                    ] {
+                        assert!(
+                            wrapped_status_items.contains(&item),
+                            "exercise the reported multi-line item and following note: {item:?}"
+                        );
+                    }
+                }
+            }
+
+            let item = ContextMenuItemId::OpenFolderInExplorer;
+            let state = harness.state_mut().pref_state.as_mut().unwrap();
+            state.context_menu_preview_scenario = ContextMenuPreviewScenario::GridImage;
+            state.settings.context_menu_layout = ContextMenuLayoutSettings::default();
+            harness.run_steps(4);
+            let separator_label = format!("{}の前の区切り線", item.label());
+            harness.get_by_label(&separator_label).scroll_to_me();
+            harness.run_steps(4);
+            let checkbox = harness.get_by_label(item.label()).rect();
+            let combo = harness.get_by_label(&separator_label).rect();
+            assert!(
+                checkbox.height() > combo.height(),
+                "ppp={pixels_per_point}, width={width}: exercise a wrapped item, checkbox={checkbox:?}, combo={combo:?}"
+            );
+            let (_, layout) = harness
+                .ctx
+                .data(|data| {
+                    data.get_temp::<(PreferencesPage, ScrollLayout)>(egui::Id::unique(
+                        "preferences_right_panel_layout",
+                    ))
+                })
+                .unwrap();
+            for label in [separator_label.clone(), format!("{}を下へ", item.label())] {
+                assert!(
+                    layout
+                        .inner
+                        .contains_rect(harness.get_by_label(&label).rect()),
+                    "{label}"
+                );
+            }
+            harness.get_by_label(&separator_label).click();
+            harness.run_steps(3);
+            harness.get_by_label("表示").click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .context_menu_layout
+                    .separator_before(item),
+                ContextMenuSeparatorBefore::Present
+            );
+
+            let order_before = harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .context_menu_layout
+                .resolved_order(ContextMenuParentId::Root);
+            let index = order_before
+                .iter()
+                .position(|&value| value == item)
+                .unwrap();
+            harness
+                .get_by_label(&format!("{}を下へ", item.label()))
+                .click();
+            harness.run_steps(4);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .context_menu_layout
+                    .resolved_order(ContextMenuParentId::Root)[index + 1],
+                item
+            );
+            harness.get_by_label(item.label()).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(item.label()).click();
+            harness.run_steps(3);
+            assert!(
+                !harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .context_menu_layout
+                    .is_visible(item)
+            );
+            assert!(
+                harness
+                    .get_by_label(&format!("{}は項目非表示中", item.label()))
+                    .rect()
+                    .is_positive()
+            );
+            let reset = format!("{}の区切り線を既定に戻す", item.label());
+            harness.get_by_label(&reset).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(&reset).click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .context_menu_layout
+                    .separator_before(item),
+                ContextMenuSeparatorBefore::Inherit
+            );
+        }
+    }
+
+    #[test]
+    fn preferences_minimum_width_is_clamped_to_small_screen() {
+        let mut harness = preferences_view_harness(PreferencesPage::General);
+        harness.set_size(egui::vec2(500.0, 614.0));
+        harness.run_steps(5);
+        let window = harness
+            .ctx
+            .memory(|memory| memory.area_rect(preferences_window_id_for_test()))
+            .unwrap();
+        assert!(
+            window.width() <= 500.0 - 48.0 + 1.0,
+            "clamped window={window:?}"
+        );
+    }
+
+    #[test]
+    fn container_icon_kinds_preferences_small_dialog_controls_reachable() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
+        // Reach the controls through the actual dialog's scroll area after visiting its end.
+        harness.get_by_label("名前の文字サイズ:").scroll_to_me();
+        harness.run_steps(3);
+        for label in ["実フォルダ", "書庫 (ZIP・RAR など)", "PDF・EPUB"] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+                .scroll_to_me();
+            harness.run_steps(3);
+            assert!(
+                bounds.contains_rect(
+                    harness
+                        .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+                        .rect()
+                )
+            );
+            assert!(bounds.contains_rect(harness.get_by_label("  OK  ").rect()));
+            assert!(bounds.contains_rect(harness.get_by_label("キャンセル").rect()));
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+                .click();
+            harness.run_steps(3);
+        }
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::ALL
+        );
+        assert_eq!(
+            harness.state().settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::NONE
+        );
+        harness.get_by_label("  OK  ").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::ALL
+        );
+    }
+
+    /// The favorite view state section comes after the category order grid and
+    /// the name color table. At narrow widths those tables are wider than the
+    /// page and widen its region; the section must still wrap to the visible
+    /// width (sub-PC request 56, 2026-11-15).
+    #[test]
+    fn favorite_view_state_section_wraps_to_the_visible_width_after_wide_tables() {
+        use egui_kittest::kittest::Queryable;
+        const WIDTH: f32 = 220.0;
+        let mut state = preferences_state_for_test(&Settings::default());
+        state.favorite_view_state_entry_count = 3;
+        state.favorite_view_state_active = true;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(WIDTH, 600.0))
+            .build_ui_state(
+                |root_ui, state| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .show(ui, |ui| pages::page_thumbnail(ui, state));
+                    });
+                },
+                state,
+            );
+        harness.run_steps(3);
+        let category_grid_right = harness
+            .get_by_role_and_label(egui::accesskit::Role::RadioButton, "動画・音声 / 1")
+            .rect()
+            .right();
+        assert!(
+            category_grid_right > WIDTH,
+            "fixture must keep a table wider than the page: {category_grid_right}"
+        );
+        let checkbox = harness
+            .get_by_role_and_label(
+                egui::accesskit::Role::CheckBox,
+                "お気に入りごとに表示状態を記憶する",
+            )
+            .rect();
+        let clear = harness
+            .get_by_role_and_label(
+                egui::accesskit::Role::Button,
+                "保存済みの表示状態をすべてクリア…",
+            )
+            .rect();
+        let count = harness.get_by_label("保存済み: 3 件").rect();
+        for rect in [checkbox, clear, count] {
+            assert!(rect.right() <= WIDTH, "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn container_icon_kinds_preferences_narrow_row_wraps() {
+        use egui_kittest::kittest::Queryable;
+        let state = preferences_state_for_test(&Settings::default());
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(285.0, 600.0))
+            .build_ui_state(
+                |root_ui, state| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .show(ui, |ui| pages::page_thumbnail(ui, state));
+                    });
+                },
+                state,
+            );
+        harness.run_steps(3);
+        let folder = harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "実フォルダ")
+            .rect();
+        let archive = harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "書庫 (ZIP・RAR など)")
+            .rect();
+        let pdf = harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "PDF・EPUB")
+            .rect();
+        assert!(
+            pdf.top() > folder.top(),
+            "checkboxes must wrap at narrow widths"
+        );
+        for rect in [folder, archive, pdf] {
+            assert!(rect.left() >= 0.0 && rect.right() <= 285.0, "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_preferences_ok_cancel_save_and_reopen() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        let label = "実フォルダ";
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        for (cancel, expected) in [(true, false), (false, true), (true, true), (false, false)] {
+            if !harness.state().show_preferences {
+                harness
+                    .state_mut()
+                    .open_preferences_page(PreferencesPage::Thumbnail);
+                harness.run_steps(3);
+            }
+            let before = harness.state().settings.thumb_container_icon_kinds.folder;
+            assert!(!harness.state().preferences_dialog_has_unsaved_changes());
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+                .scroll_to_me();
+            harness.run_steps(3);
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+                .click();
+            harness.run_steps(3);
+            assert_eq!(
+                harness.state().settings.thumb_container_icon_kinds.folder,
+                before
+            );
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_container_icon_kinds
+                    .folder,
+                !before
+            );
+            harness
+                .get_by_label(if cancel { "キャンセル" } else { "  OK  " })
+                .click();
+            harness.run_steps(3);
+            if cancel {
+                harness.get_by_label("破棄して閉じる").click();
+                harness.run_steps(3);
+            }
+            assert!(!harness.state().show_preferences);
+            assert_eq!(
+                harness.state().settings.thumb_container_icon_kinds.folder,
+                expected
+            );
+            assert_eq!(
+                db.load_into_settings()
+                    .unwrap()
+                    .thumb_container_icon_kinds
+                    .folder,
+                expected
+            );
+            harness
+                .state_mut()
+                .open_preferences_page(PreferencesPage::Thumbnail);
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .state()
+                    .pref_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .thumb_container_icon_kinds
+                    .folder,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_preferences_restore_only_current_container_no_art() {
+        use crate::grid_item::{GridItem, ThumbnailState};
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.current_folder = None;
+        app.items = vec![
+            GridItem::Folder("C:/books".into()),
+            GridItem::ZipFile("C:/book.zip".into()),
+            GridItem::PdfFile("C:/book.pdf".into()),
+            GridItem::Folder("C:/pending".into()),
+            GridItem::Folder("C:/failed".into()),
+            GridItem::Image("C:/picture.png".into()),
+            GridItem::Audio("C:/song.mp3".into()),
+        ];
+        app.thumbnails = vec![
+            ThumbnailState::NoArt,
+            ThumbnailState::NoArt,
+            ThumbnailState::Evicted,
+            ThumbnailState::Pending,
+            ThumbnailState::Failed,
+            ThumbnailState::NoArt,
+            ThumbnailState::NoArt,
+        ];
+        app.selected = Some(1);
+        app.grid_scroll.set_position(200.0);
+        let scroll = app.grid_scroll.clone();
+        let items = app.items.clone();
+        let generation = app.items_generation;
+        let state = |settings: &Settings, enabled| {
+            let mut state = preferences_state_for_test(settings);
+            state.settings.thumb_container_icon_kinds = if enabled {
+                crate::grid_item::ContainerIconKinds::ALL
+            } else {
+                crate::grid_item::ContainerIconKinds::NONE
+            };
+            Box::new(state)
+        };
+        app.pref_state = Some(state(&app.settings, true));
+        app.apply_preferences_dialog(&ctx);
+        assert_eq!(
+            app.settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::ALL
+        );
+        assert!(matches!(app.thumbnails[0], ThumbnailState::NoArt));
+        assert!(matches!(app.thumbnails[2], ThumbnailState::Evicted));
+
+        // Cancel preserves both the live option and the suppressed display state.
+        app.pref_state = Some(state(&app.settings, false));
+        app.discard_preferences_dialog();
+        assert_eq!(
+            app.settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::ALL
+        );
+        assert!(matches!(app.thumbnails[0], ThumbnailState::NoArt));
+        app.pref_state = Some(state(&app.settings, false));
+        app.apply_preferences_dialog(&ctx);
+        assert_eq!(
+            app.settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::NONE
+        );
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Pending));
+        assert!(matches!(app.thumbnails[1], ThumbnailState::Pending));
+        assert!(matches!(app.thumbnails[2], ThumbnailState::Evicted));
+        assert!(matches!(app.thumbnails[3], ThumbnailState::Pending));
+        assert!(matches!(app.thumbnails[4], ThumbnailState::Failed));
+        assert!(matches!(app.thumbnails[5], ThumbnailState::NoArt));
+        assert!(matches!(app.thumbnails[6], ThumbnailState::NoArt));
+        assert!(app.current_folder.is_none());
+        assert_eq!(app.items, items);
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.grid_scroll, scroll);
+    }
+
+    #[test]
     fn thumb_name_width_preferences_ok_reaches_grid_layout_and_cancel_preserves_it() {
         use crate::thumb_overlay_layout::ThumbnailNameStyle;
         use egui_kittest::kittest::Queryable;
 
         let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
+        harness
+            .get_by_label("ファイル名の表示幅を優先する")
+            .scroll_to_me();
+        harness.run_steps(3);
         harness.get_by_label("ファイル名の表示幅を優先する").click();
         harness.run_steps(3);
         assert!(!harness.state().settings.thumb_name_prioritize_width);
@@ -5753,6 +8391,7 @@ mod tests {
                     false,
                     None,
                     None,
+                    None,
                     false,
                     ThumbnailNameStyle::from_settings(&harness.state().settings),
                     false,
@@ -5768,6 +8407,10 @@ mod tests {
         harness
             .state_mut()
             .open_preferences_page(PreferencesPage::Thumbnail);
+        harness.run_steps(3);
+        harness
+            .get_by_label("ファイル名の表示幅を優先する")
+            .scroll_to_me();
         harness.run_steps(3);
         harness.get_by_label("ファイル名の表示幅を優先する").click();
         harness.run_steps(3);
@@ -5786,9 +8429,13 @@ mod tests {
         let mut harness = preferences_view_harness(PreferencesPage::Thumbnail);
         assert!(!harness.state().preferences_dialog_has_unsaved_changes());
         let scale = harness.state().settings.ui_scale_factor;
+        harness.get_by_label("名前の文字サイズ:").scroll_to_me();
+        harness.run_steps(3);
         harness.get_by_label("名前の文字サイズ:").click();
         harness.run_steps(3);
         harness.get_by_label("175%").click();
+        harness.run_steps(3);
+        harness.get_by_label("名前の最大行数:").scroll_to_me();
         harness.run_steps(3);
         harness.get_by_label("名前の最大行数:").click();
         harness.run_steps(3);
@@ -5814,9 +8461,13 @@ mod tests {
             .open_preferences_page(PreferencesPage::Thumbnail);
         harness.run_steps(3);
         assert!(!harness.state().preferences_dialog_has_unsaved_changes());
+        harness.get_by_label("名前の文字サイズ:").scroll_to_me();
+        harness.run_steps(3);
         harness.get_by_label("名前の文字サイズ:").click();
         harness.run_steps(3);
         harness.get_by_label("125%").click();
+        harness.run_steps(3);
+        harness.get_by_label("名前の最大行数:").scroll_to_me();
         harness.run_steps(3);
         harness.get_by_label("名前の最大行数:").click();
         harness.run_steps(3);
@@ -5836,6 +8487,50 @@ mod tests {
     }
 
     #[test]
+    fn page_count_883_preferences_toggle_invalidates_requirements_and_unchanged_ok_preserves_state()
+    {
+        use crate::app::LazyColumnState;
+        use crate::grid_item::GridItem;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.install_new_items(
+            vec![GridItem::ZipFile(std::path::PathBuf::from("book.zip"))],
+            vec![Some((1, 10))],
+        );
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+        app.settings.thumb_show_media_duration = false;
+        app.settings.thumb_show_resume_meter = false;
+        app.settings.thumb_show_page_count = false;
+        app.settings.selection_info_display_mode =
+            crate::settings::SelectionInfoDisplayMode::Hidden;
+        app.selected = None;
+        app.items_are_drive_list = false;
+        app.ai_model_facet_requested = false;
+        app.details_image_dims_state = LazyColumnState::Disabled;
+
+        let mut state = preferences_state_for_test(&app.settings);
+        state.settings.thumb_show_page_count = true;
+        prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
+        app.install_preferences_settings(state.settings);
+        assert_eq!(app.details_image_dims_state, LazyColumnState::NotRequested);
+        assert!(app.settings.thumb_show_page_count);
+
+        app.details_image_dims_state = LazyColumnState::Ready { failed: 0 };
+        let unchanged_settings = app.settings.clone();
+        app.install_preferences_settings(unchanged_settings);
+        assert_eq!(
+            app.details_image_dims_state,
+            LazyColumnState::Ready { failed: 0 }
+        );
+
+        let mut state = preferences_state_for_test(&app.settings);
+        state.settings.thumb_show_page_count = false;
+        prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
+        app.install_preferences_settings(state.settings);
+        assert_eq!(app.details_image_dims_state, LazyColumnState::Disabled);
+    }
+
+    #[test]
     fn resume_meter_preferences_toggle_requeues_media_metadata_with_duration_badge_off() {
         use crate::app::LazyColumnState;
         use crate::grid_item::GridItem;
@@ -5848,6 +8543,7 @@ mod tests {
             app.install_new_items(vec![item], vec![Some((1, 10))]);
             app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
             app.settings.thumb_show_media_duration = false;
+            app.settings.thumb_show_page_count = false;
             app.settings.thumb_show_resume_meter = false;
             app.selected = None;
             app.items_are_drive_list = false;
@@ -5879,6 +8575,63 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_in_page_scroll_preferences_ui_ok_save_reread_reopen_and_cancel() {
+        use crate::settings::{
+            FullscreenNScrollOrder, FullscreenUpDownKeyAction, FullscreenWheelAction,
+        };
+
+        let mut app = crate::app::setup_app_for_test();
+        let data_dir = app.tmp.path().to_path_buf();
+        let persisted = commit_in_page_scroll_preferences_ui_for_test(&mut app, &data_dir);
+        let mut reopened = preferences_state_for_test(&persisted);
+        assert_eq!(
+            reopened.settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::InPageScroll
+        );
+        assert_eq!(
+            reopened.settings.fullscreen_wheel_action,
+            FullscreenWheelAction::InPageScroll
+        );
+        assert_eq!(
+            reopened.settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::HorizontalFirst
+        );
+        reopened.settings.fullscreen_up_down_key_action = FullscreenUpDownKeyAction::PageTurn;
+        reopened.settings.fullscreen_wheel_action = FullscreenWheelAction::PageTurn;
+        reopened.settings.fullscreen_n_scroll_order = FullscreenNScrollOrder::VerticalFirst;
+        app.pref_state = Some(Box::new(reopened));
+        app.discard_preferences_dialog();
+        assert_eq!(
+            app.settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::InPageScroll
+        );
+        assert_eq!(
+            app.settings.fullscreen_wheel_action,
+            FullscreenWheelAction::InPageScroll
+        );
+        assert_eq!(
+            app.settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::HorizontalFirst
+        );
+        let after_cancel = crate::settings_db::SettingsDb::open(&data_dir)
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert_eq!(
+            after_cancel.fullscreen_up_down_key_action,
+            app.settings.fullscreen_up_down_key_action
+        );
+        assert_eq!(
+            after_cancel.fullscreen_wheel_action,
+            app.settings.fullscreen_wheel_action
+        );
+        assert_eq!(
+            after_cancel.fullscreen_n_scroll_order,
+            app.settings.fullscreen_n_scroll_order
+        );
+    }
+
+    #[test]
     fn resume_meter_preferences_ok_save_db_reread_reopen_and_cancel() {
         use crate::settings::FullscreenSeekDirection;
 
@@ -5892,12 +8645,14 @@ mod tests {
             (false, FullscreenSeekDirection::LeftToRight),
             (true, FullscreenSeekDirection::FollowReading),
         ] {
-            app.settings
-                .video_resume_positions
-                .insert(video_key.clone(), 7.0);
-            app.settings
-                .video_resume_positions
-                .insert(audio_key.clone(), 9.0);
+            app.settings.video_resume_positions.insert(
+                video_key.clone(),
+                crate::settings::VideoResumePosition::Media(7.0),
+            );
+            app.settings.video_resume_positions.insert(
+                audio_key.clone(),
+                crate::settings::VideoResumePosition::Media(9.0),
+            );
             let mut state = preferences_state_for_test(&app.settings);
             state.settings.thumb_show_resume_meter = enabled;
             state.settings.fullscreen_seek_direction = direction;
@@ -5918,11 +8673,19 @@ mod tests {
             }
             app.save_all_video_resume_positions();
             assert_eq!(
-                state.settings.video_resume_positions.get(&video_key),
+                state
+                    .settings
+                    .video_resume_positions
+                    .get(&video_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&7.0)
             );
             assert_eq!(
-                state.settings.video_resume_positions.get(&audio_key),
+                state
+                    .settings
+                    .video_resume_positions
+                    .get(&audio_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&9.0)
             );
 
@@ -5942,11 +8705,17 @@ mod tests {
             assert_eq!(app.settings.details_name_width, width);
             assert_eq!(app.settings.favorites[0].id, favorite_id);
             assert_eq!(
-                app.settings.video_resume_positions.get(&video_key),
+                app.settings
+                    .video_resume_positions
+                    .get(&video_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&18.0)
             );
             assert_eq!(
-                app.settings.video_resume_positions.get(&audio_key),
+                app.settings
+                    .video_resume_positions
+                    .get(&audio_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&28.0)
             );
             app.settings.save();
@@ -5957,11 +8726,17 @@ mod tests {
             assert_eq!(persisted.thumb_show_resume_meter, enabled);
             assert_eq!(persisted.fullscreen_seek_direction, direction);
             assert_eq!(
-                persisted.video_resume_positions.get(&video_key),
+                persisted
+                    .video_resume_positions
+                    .get(&video_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&18.0)
             );
             assert_eq!(
-                persisted.video_resume_positions.get(&audio_key),
+                persisted
+                    .video_resume_positions
+                    .get(&audio_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&28.0)
             );
             let mut reopened = preferences_state_for_test(&persisted);
@@ -5980,22 +8755,34 @@ mod tests {
             assert_eq!(app.settings.thumb_show_resume_meter, enabled);
             assert_eq!(app.settings.fullscreen_seek_direction, direction);
             assert_eq!(
-                app.settings.video_resume_positions.get(&video_key),
+                app.settings
+                    .video_resume_positions
+                    .get(&video_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&18.0)
             );
             assert_eq!(
-                app.settings.video_resume_positions.get(&audio_key),
+                app.settings
+                    .video_resume_positions
+                    .get(&audio_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&28.0)
             );
             let after_cancel = db.load_into_settings().unwrap();
             assert_eq!(after_cancel.thumb_show_resume_meter, enabled);
             assert_eq!(after_cancel.fullscreen_seek_direction, direction);
             assert_eq!(
-                after_cancel.video_resume_positions.get(&video_key),
+                after_cancel
+                    .video_resume_positions
+                    .get(&video_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&18.0)
             );
             assert_eq!(
-                after_cancel.video_resume_positions.get(&audio_key),
+                after_cancel
+                    .video_resume_positions
+                    .get(&audio_key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&28.0)
             );
             assert_eq!(
@@ -6065,7 +8852,10 @@ mod tests {
         let key = crate::adjustment_db::normalize_path(&path);
         for commit in [true, false] {
             let mut app = crate::app::setup_app_for_test();
-            app.settings.video_resume_positions.insert(key.clone(), 7.0);
+            app.settings.video_resume_positions.insert(
+                key.clone(),
+                crate::settings::VideoResumePosition::Media(7.0),
+            );
             let state = preferences_state_for_test(&app.settings);
             let player = crate::video::VideoPlayer::disconnected_for_test(path.clone(), 18.0);
             app.fs_cache.insert(
@@ -6077,7 +8867,13 @@ mod tests {
             );
             // 周期保存と close 時保存が共有する App の書き手を、ダイアログ表示中に実行。
             app.save_all_video_resume_positions();
-            assert_eq!(app.settings.video_resume_positions.get(&key), Some(&18.0));
+            assert_eq!(
+                app.settings
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
+                Some(&18.0)
+            );
 
             if commit {
                 let mut state = state;
@@ -6088,7 +8884,13 @@ mod tests {
                 assert!(!app.preferences_dialog_has_unsaved_changes());
                 app.discard_preferences_dialog();
             }
-            assert_eq!(app.settings.video_resume_positions.get(&key), Some(&18.0));
+            assert_eq!(
+                app.settings
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
+                Some(&18.0)
+            );
         }
     }
 
@@ -6097,9 +8899,10 @@ mod tests {
         for commit in [false, true] {
             let mut app = crate::app::setup_app_for_test();
             let key = "media/cleared-live.mkv".to_owned();
-            app.settings
-                .video_resume_positions
-                .insert(key.clone(), 18.0);
+            app.settings.video_resume_positions.insert(
+                key.clone(),
+                crate::settings::VideoResumePosition::Media(18.0),
+            );
             app.settings.video_watched_to_end.insert(key.clone());
             app.settings
                 .video_audio_track_choices
@@ -6184,9 +8987,10 @@ mod tests {
 
         let mut state = preferences_state_for_test(&app.settings);
         state.clear_video_media_memory();
-        app.settings
-            .video_resume_positions
-            .insert(key.clone(), 12.0);
+        app.settings.video_resume_positions.insert(
+            key.clone(),
+            crate::settings::VideoResumePosition::Media(12.0),
+        );
         app.settings.video_audio_track_choices.insert(
             "later.mkv".to_owned(),
             saved_audio_choice_for_preferences_test(3),
@@ -6212,6 +9016,140 @@ mod tests {
 
         assert!(state.trt_worker_active);
         assert!(state.current_runtime_fallback_reason.is_none());
+    }
+
+    fn operation_customize_with_edited_primary_click()
+    -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.fullscreen_primary_click =
+            crate::settings::FullscreenPrimaryClickMode::PageTurn;
+        assert!(app.settings.save_checked());
+        app.show_operation_customize = true;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1200.0, 950.0))
+            .build_ui_state(
+                |root_ui, app| app.show_operation_customize_dialog(root_ui.ctx()),
+                app,
+            );
+        harness.run();
+        harness.get_by_label("設定").click();
+        harness.run();
+        harness.get_by_label("マウスボタン").click();
+        harness.run();
+        harness
+            .get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+            .click();
+        harness.run();
+        assert_eq!(
+            harness
+                .state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .fullscreen_primary_click,
+            crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        assert_eq!(
+            harness.state().settings.fullscreen_primary_click,
+            crate::settings::FullscreenPrimaryClickMode::PageTurn,
+            "ラジオを選んだだけでは未適用"
+        );
+        harness
+    }
+
+    #[test]
+    fn operation_customize_primary_click_radio_ok_persists_to_settings_db() {
+        use crate::settings::FullscreenPrimaryClickMode;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = operation_customize_with_edited_primary_click();
+        harness.get_by_label("  OK  ").click();
+        harness.run();
+        assert!(!harness.state().show_operation_customize);
+        assert!(harness.state().operation_customize_state.is_none());
+        assert_eq!(
+            harness.state().settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+
+        harness.state_mut().show_operation_customize = true;
+        harness.run();
+        assert_eq!(
+            harness
+                .state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        assert!(
+            !harness
+                .state()
+                .operation_customize_dialog_has_unsaved_changes()
+        );
+    }
+
+    #[test]
+    fn operation_customize_primary_click_radio_cancel_prompts_before_discard() {
+        use crate::settings::FullscreenPrimaryClickMode;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = operation_customize_with_edited_primary_click();
+        harness.get_by_label("キャンセル").click();
+        harness.run();
+        assert!(harness.state().show_operation_customize);
+        assert!(harness.state().show_operation_customize_discard_confirm);
+        assert!(
+            harness
+                .query_by_label("操作カスタマイズの変更を破棄しますか？")
+                .is_some()
+        );
+        harness.get_by_label("破棄して閉じる").click();
+        harness.run();
+        assert!(!harness.state().show_operation_customize);
+        assert!(harness.state().operation_customize_state.is_none());
+        assert_eq!(
+            harness.state().settings.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::PageTurn
+        );
+        let db = crate::settings_db::SettingsDb::open(harness.state().tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_primary_click,
+            FullscreenPrimaryClickMode::PageTurn
+        );
+    }
+
+    #[test]
+    fn operation_customize_edited_bundle_preserves_live_menu_layouts() {
+        let mut app = crate::app::setup_app_for_test();
+        let state = preferences_state_for_test(&app.settings);
+        app.settings
+            .menu_layout
+            .hidden_commands
+            .push("SettingsOperationCustomize".into());
+        app.settings.context_menu_layout.set_visible(
+            crate::context_menu_model::ContextMenuItemId::CopyPath,
+            false,
+        );
+        let menu_layout = app.settings.menu_layout.clone();
+        let context_menu_layout = app.settings.context_menu_layout.clone();
+        app.operation_customize_state = Some(Box::new(state));
+        assert!(!app.operation_customize_dialog_has_unsaved_changes());
+        let state = app.operation_customize_state.take().unwrap();
+        app.apply_operation_customize_state(state);
+        assert_eq!(app.settings.menu_layout, menu_layout);
+        assert_eq!(app.settings.context_menu_layout, context_menu_layout);
     }
 
     /// 操作カスタマイズで切った設定が、OK で本体へ届く。
@@ -6829,6 +9767,48 @@ mod tests {
     }
 
     #[test]
+    fn preferences_context_menu_layout_narrow_pdf_page_snapshot() {
+        let mut layout = crate::context_menu_model::ContextMenuLayoutSettings::default();
+        let mut scenario = crate::context_menu_model::ContextMenuPreviewScenario::GridPdfPage;
+        let mut expanded = HashMap::new();
+        // Mirror the minimum Window's right pane: 180pt navigation, 8pt gap,
+        // Window margins and the production pane's solid, always-visible scrollbar.
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(PREFERENCES_MIN_WIDTH - 180.0 - 8.0, 700.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    crate::os_theme::apply_resolved(
+                        root_ui.ctx(),
+                        crate::os_theme::ResolvedTheme::Dark,
+                    );
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::window(root_ui.style()))
+                        .show(root_ui, |ui| {
+                            ui.spacing_mut().scroll = pref_panel_scroll_style();
+                            egui::ScrollArea::vertical()
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    draw_context_menu_layout_settings(
+                                        ui,
+                                        &mut layout,
+                                        &mut scenario,
+                                        &mut expanded,
+                                        0,
+                                    );
+                                });
+                        });
+                });
+            });
+        harness.run();
+        harness.snapshot("preferences_context_menu_layout_narrow_pdf_page");
+    }
+
+    #[test]
     fn opening_context_menu_page_and_switching_preview_scene_do_not_edit_settings() {
         use egui_kittest::kittest::Queryable;
 
@@ -6984,6 +9964,63 @@ mod tests {
             });
         harness.run();
         harness.snapshot("preferences_duplicate_files_epub_option");
+    }
+
+    fn preferences_mouse_buttons_snapshot(
+        mode: crate::settings::FullscreenPrimaryClickMode,
+        name: &str,
+    ) {
+        let settings = crate::settings::Settings {
+            fullscreen_primary_click: mode,
+            ..crate::settings::Settings::default()
+        };
+        let mut state = PreferencesState::from_settings(
+            &settings,
+            crate::external_tool::LaunchTarget::None,
+            None,
+            disabled_trt_worker_snapshot(),
+            false,
+            0,
+            0,
+            0,
+        );
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(620.0, 740.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = &root_ui.ctx().clone();
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        page_mouse_buttons(ui, &mut state);
+                    });
+                });
+            });
+        harness.run();
+        harness.snapshot(name);
+    }
+
+    #[test]
+    fn preferences_mouse_buttons_snapshot_page_turn() {
+        preferences_mouse_buttons_snapshot(
+            crate::settings::FullscreenPrimaryClickMode::PageTurn,
+            "preferences_mouse_buttons_page_turn",
+        );
+    }
+
+    #[test]
+    fn preferences_mouse_buttons_snapshot_double_click_close() {
+        preferences_mouse_buttons_snapshot(
+            crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
+            "preferences_mouse_buttons_double_click_close",
+        );
     }
 
     #[test]
@@ -7393,8 +10430,22 @@ mod tests {
         harness
     }
 
-    fn preferences_view_harness(
+    fn preferences_window_id_for_test() -> egui::Id {
+        // Window::new hashes Atoms::text() (Option<Cow<str>>), not the bare title.
+        // Derive that same ID without changing the product's persisted window state.
+        let title = egui::Atoms::new("環境設定");
+        egui::Id::unique(title.text())
+    }
+
+    pub(super) fn preferences_view_harness(
         page: PreferencesPage,
+    ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        preferences_view_harness_with_combo_reference(page, false)
+    }
+
+    fn preferences_view_harness_with_combo_reference(
+        page: PreferencesPage,
+        measure_combo: bool,
     ) -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
         let mut app = crate::app::setup_app_for_test();
         app.settings.external_tools = (1..=2)
@@ -7409,9 +10460,46 @@ mod tests {
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1093.0, 614.0))
             .build_ui_state(
-                |root_ui, app| {
+                move |root_ui, app| {
                     let ctx = &root_ui.ctx().clone();
-                    app.show_preferences_dialog(ctx)
+                    app.show_preferences_dialog(ctx);
+                    if measure_combo {
+                        // Same Context, fonts and style as the preferences page,
+                        // outside the right pane and unable to intercept input.
+                        let reference =
+                            egui::Area::new(egui::Id::unique("preferences_reference_combo"))
+                                .order(egui::Order::Background)
+                                .fixed_pos(egui::Pos2::ZERO)
+                                .interactable(false)
+                                .show(ctx, |ui| {
+                                    ui.set_width(256.0);
+                                    let combo = egui::ComboBox::from_id_salt("single_line")
+                                        .selected_text("標準")
+                                        .show_ui(ui, |_| {});
+                                    crate::ui_helpers::set_accessibility_label(
+                                        &combo.response,
+                                        "1 行のコンボの高さの基準",
+                                    );
+                                    let status = ui.add(
+                                        egui::Label::new(egui::RichText::new("対象外").small())
+                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                    );
+                                    (
+                                        combo.response.rect.height(),
+                                        (status.rect.height(), ui.spacing().item_spacing.y),
+                                    )
+                                });
+                        ctx.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique("preferences_single_line_combo_height"),
+                                reference.inner.0,
+                            );
+                            data.insert_temp(
+                                egui::Id::unique("preferences_context_menu_line_heights"),
+                                reference.inner.1,
+                            );
+                        });
+                    }
                 },
                 app,
             );
@@ -9323,7 +12411,7 @@ mod tests {
             }),
         );
         app.settings = reloaded;
-        app.load_folder_with_scan(folder, None);
+        app.load_folder_and_finish_for_test(folder);
         assert_eq!(
             app.items
                 .iter()
@@ -9420,7 +12508,10 @@ mod tests {
         let app = crate::app::setup_app_for_test();
         let mut settings = app.settings.clone();
         settings.effetune_pre_limiter_enabled = false;
-        let app = crate::app::App::new_from_settings(settings);
+        let app = crate::app::App::from_settings_for_test(
+            settings,
+            crate::app::tests::AiRuntimeFixture::NotStarted,
+        );
         assert!(!app.local_audio_dsp_chain().effetune.pre_limiter_enabled());
         assert!(
             !app.remote_clockless_audio_processing(1.0)
@@ -9581,9 +12672,12 @@ mod tests {
                 let reloaded = Settings::load();
                 assert_eq!(reloaded.effetune_show_in_taskbar, enabled);
                 assert_eq!(
-                    crate::app::App::new_from_settings(reloaded)
-                        .effetune
-                        .show_in_taskbar(),
+                    crate::app::App::from_settings_for_test(
+                        reloaded,
+                        crate::app::tests::AiRuntimeFixture::NotStarted,
+                    )
+                    .effetune
+                    .show_in_taskbar(),
                     enabled
                 );
             }
@@ -9626,7 +12720,10 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = crate::app::setup_app_for_test();
         app.settings.effetune_keep_visible_when_minimized = true;
-        let app = crate::app::App::new_from_settings(app.settings.clone());
+        let app = crate::app::App::from_settings_for_test(
+            app.settings.clone(),
+            crate::app::tests::AiRuntimeFixture::NotStarted,
+        );
         assert!(app.effetune.keep_visible_when_minimized());
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -9844,7 +12941,9 @@ mod tests {
         let next_book = harness.state().tmp.path().join("next-book");
         std::fs::create_dir_all(next_book.join("A")).unwrap();
         std::fs::create_dir_all(next_book.join("Page 3")).unwrap();
-        harness.state_mut().load_folder(next_book);
+        harness
+            .state_mut()
+            .load_folder_and_finish_for_test(next_book);
         let same_name = harness
             .state()
             .items
@@ -10094,3 +13193,6 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+#[path = "preferences/spread_step_tests.rs"]
+mod spread_step_tests;

@@ -1,6 +1,79 @@
 use super::*;
 use miv_startup::{Lane, Outcome, Stage, WatchHandle, WatchSlot, event_span};
 
+/// One timestamp, shared with the existing resolver owner. Zero means resolving.
+pub(super) struct StartupScanPhase {
+    origin: std::time::Instant,
+    started_us: std::sync::atomic::AtomicU64,
+}
+
+impl StartupScanPhase {
+    pub(super) fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+            started_us: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn begin(&self) {
+        let stamp = (self.origin.elapsed().as_micros() as u64).saturating_add(1);
+        let _ = self
+            .started_us
+            .compare_exchange(0, stamp, Ordering::Release, Ordering::Relaxed);
+    }
+
+    fn elapsed(&self) -> Option<std::time::Duration> {
+        self.elapsed_at(std::time::Instant::now())
+    }
+
+    fn elapsed_at(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let stamp = self.started_us.load(Ordering::Acquire);
+        (stamp != 0).then(|| {
+            now.saturating_duration_since(self.origin)
+                .saturating_sub(std::time::Duration::from_micros(stamp - 1))
+        })
+    }
+}
+
+enum StartupResolveInput {
+    Explicit {
+        requested: PathBuf,
+        source: StartupOpenPathSource,
+        bookmark: Option<crate::book_bookmarks::BookBookmark>,
+    },
+    Default(Box<crate::settings::Settings>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartupResolveInputKind {
+    Explicit(StartupOpenPathSource),
+    Default,
+}
+
+/// The default request carries its UI continuation with the resolved payload, including
+/// through a policy-only rescan. It can never recurse into another default request.
+pub(super) enum DefaultStartupTarget {
+    Drives,
+    ReadingHistory,
+    Folder {
+        intent: StartupListIntent,
+        cursor: Option<(String, Option<u32>)>,
+    },
+    Unavailable,
+}
+
+fn unresolved_open_owner_is_main(owner: &StartupOpenPathOwner) -> bool {
+    #[cfg(windows)]
+    if matches!(owner, StartupOpenPathOwner::Bookmark(owner)
+        if owner.detached_lease.is_some())
+    {
+        return false;
+    }
+    #[cfg(not(windows))]
+    let _ = owner;
+    true
+}
+
 /// Diagnostics for this existing resolver request, through UI acceptance/refusal.
 /// This is not the lifetime of downstream async enumeration or conversion.
 pub(super) struct InitialNavigationTrace {
@@ -122,6 +195,15 @@ pub(super) struct DirectMediaPrepared {
     tags: HashMap<String, Vec<String>>,
 }
 
+impl DirectMediaPrepared {
+    fn requested_path(&self) -> Option<&Path> {
+        match &self.item {
+            GridItem::Image(path) | GridItem::Video(path) | GridItem::Audio(path) => Some(path),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 impl DirectMediaPrepared {
     pub(super) fn image_fixture_for_test(path: PathBuf) -> Self {
@@ -175,6 +257,116 @@ impl App {
                 continue;
             }
             match &request.kind {
+                crate::agent_ipc::open::UiRequestKind::SoundChain { .. } => {
+                    request.complete_with(|kind| {
+                        let crate::agent_ipc::open::UiRequestKind::SoundChain {
+                            request,
+                            client_name,
+                            permit,
+                        } = kind
+                        else {
+                            unreachable!("sound request arm owns its prepared request");
+                        };
+                        // try_claim won the shared CAS above. The dispatching
+                        // worker now waits for this reply and retains the owner.
+                        let permit = permit.map(|pending| {
+                            pending
+                                .upgrade()
+                                .expect("claimed sound request retains its worker permit")
+                        });
+                        match self.admit_agent_sound_chain(request, client_name, permit, ctx) {
+                            Ok(ticket) => {
+                                crate::agent_ipc::open::UiOpenOutcome::SoundChainAdmitted(ticket)
+                            }
+                            Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                        }
+                    });
+                }
+                crate::agent_ipc::open::UiRequestKind::OperationScript(job) => {
+                    let outcome = match self.admit_agent_settings_write() {
+                        Ok(()) => {
+                            let snapshot =
+                                crate::agent_ipc::operation_script::AdmissionSnapshot::capture(
+                                    self.settings.operation_script_enabled,
+                                    &self.operation_script.state,
+                                );
+                            // Admission and FIFO submission share this UI turn.
+                            // The loader owns the only file-worker sender.
+                            let queued = self.operation_script.enqueue_agent_script(
+                                job.clone(),
+                                &crate::data_dir::get(),
+                                ctx,
+                            );
+                            crate::agent_ipc::open::UiOpenOutcome::OperationScriptAdmitted {
+                                snapshot,
+                                queued,
+                            }
+                        }
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::StackScriptAdmission => {
+                    let outcome = match self.admit_agent_settings_write() {
+                        Ok(()) => crate::agent_ipc::open::UiOpenOutcome::StackScriptAdmitted {
+                            enabled: self.settings.stack_script_enabled,
+                        },
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::SetFavorite(favorite) => {
+                    let outcome = match self.agent_set_favorite(favorite) {
+                        Ok(result) => crate::agent_ipc::open::UiOpenOutcome::Written(Ok(
+                            mimageviewer_agent_ipc::Payload::FavoriteWrite(result),
+                        )),
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::GetOperations(args) => {
+                    let outcome = match self.agent_get_operations(args) {
+                        Ok(page) => crate::agent_ipc::open::UiOpenOutcome::Operations(page),
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::SetOperations { args, client_name } => {
+                    let outcome = match self.agent_set_operations(args, client_name) {
+                        Ok(result) => crate::agent_ipc::open::UiOpenOutcome::Written(Ok(
+                            mimageviewer_agent_ipc::Payload::OperationsWrite(result),
+                        )),
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::GetSettings { query, keys, page } => {
+                    let outcome =
+                        match self.agent_get_settings(query.as_deref(), keys.as_deref(), *page) {
+                            Ok(page) => crate::agent_ipc::open::UiOpenOutcome::Settings(page),
+                            Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                        };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::SetSettings {
+                    changes,
+                    client_name,
+                } => {
+                    let outcome = match self.agent_set_settings(changes, client_name, ctx) {
+                        Ok(result) => crate::agent_ipc::open::UiOpenOutcome::Written(Ok(
+                            mimageviewer_agent_ipc::Payload::SettingsWrite(result),
+                        )),
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
+                crate::agent_ipc::open::UiRequestKind::GetViewState { default_books_root } => {
+                    let outcome = match self.agent_view_state(default_books_root) {
+                        Ok(state) => crate::agent_ipc::open::UiOpenOutcome::Read(state),
+                        Err(error) => crate::agent_ipc::open::UiOpenOutcome::Refused(error),
+                    };
+                    request.complete(outcome);
+                }
                 crate::agent_ipc::open::UiRequestKind::TagWrite(_)
                 | crate::agent_ipc::open::UiRequestKind::RatingWrite(_) => {
                     let outcome = self.admit_agent_metadata_write(&request.kind);
@@ -191,10 +383,11 @@ impl App {
                     } else if let Some(reason) = self.activation_open_precheck(Some(activation)) {
                         Err(reason.agent_error())
                     } else {
-                        match self.start_startup_open_path_resolve(
-                            activation.path.clone(),
+                        match self.start_startup_open_request_with_navigation(
+                            ExplicitOpenPath::new(activation.path.clone(), activation.request),
                             StartupOpenPathSource::Agent,
                             ctx,
+                            None,
                         ) {
                             StartupOpenAdmission::Admitted => Ok(()),
                             StartupOpenAdmission::Refused(reason) => Err(reason.agent_error()),
@@ -269,8 +462,16 @@ impl App {
         self.cancel_pending_folder_nav();
     }
 
+    #[cfg(test)]
     pub(crate) fn set_startup_open_path(&mut self, path: PathBuf) {
-        self.startup_open_path = Some(crate::path_key::normalize_input_path(&path));
+        self.set_startup_open_request(ExplicitOpenPath::new(
+            path,
+            ViewerOpenRequest::preferences(),
+        ));
+    }
+
+    pub(crate) fn set_startup_open_request(&mut self, request: ExplicitOpenPath) {
+        self.startup_open_path = Some(request);
     }
 
     pub(super) fn poll_deferred_startup_open_path(&mut self, ctx: &egui::Context) {
@@ -282,7 +483,12 @@ impl App {
             return;
         }
         if let Some(path) = self.startup_open_path.take() {
-            self.start_startup_open_path_resolve(path, StartupOpenPathSource::InitialStartup, ctx);
+            self.start_startup_open_request_with_navigation(
+                path,
+                StartupOpenPathSource::InitialStartup,
+                ctx,
+                None,
+            );
         }
     }
 
@@ -294,8 +500,15 @@ impl App {
             return;
         }
         if precheck == Some(ActivationOpenRefusal::CompositionEditor) {
-            let rejected = self.activation_open_path_rx.try_iter().count();
+            let requests = self.activation_open_path_rx.try_iter().collect::<Vec<_>>();
+            let rejected = requests.len();
             if rejected != 0 {
+                if let Some(request) = requests
+                    .iter()
+                    .find(|request| request.request.intent.is_browser_overlay())
+                {
+                    self.foreground_browser_open_refusal(request.request.intent, ctx);
+                }
                 crate::logger::log(format!(
                     "composition editor: rejected {rejected} activation request(s)"
                 ));
@@ -316,7 +529,14 @@ impl App {
             .iter()
             .filter(|request| request.rejected_for_remote(current_acquisition_sequence))
             .count();
-        self.notify_rejected_remote_activation_paths(rejected, ctx);
+        let rejected_browser = requests
+            .iter()
+            .find(|request| {
+                request.rejected_for_remote(current_acquisition_sequence)
+                    && request.request.intent.is_browser_overlay()
+            })
+            .map(|request| request.request.intent);
+        self.notify_rejected_remote_activation_paths(rejected, rejected_browser, ctx);
         let paths: Vec<_> = requests
             .into_iter()
             .filter(|request| !request.rejected_for_remote(current_acquisition_sequence))
@@ -333,12 +553,17 @@ impl App {
         let Some(path) = paths.into_iter().max_by_key(|request| request.received_at) else {
             return;
         };
-        let path = path.path;
+        let path = ExplicitOpenPath::new(path.path, path.request);
         crate::logger::log(format!(
             "single_instance: resolving forwarded path in worker: {}",
             path.display()
         ));
-        self.start_startup_open_path_resolve(path, StartupOpenPathSource::Activation, ctx);
+        self.start_startup_open_request_with_navigation(
+            path,
+            StartupOpenPathSource::Activation,
+            ctx,
+            None,
+        );
         ctx.request_repaint();
     }
 
@@ -357,12 +582,24 @@ impl App {
         for request in deferred {
             let _ = self.activation_open_path_tx.send(request);
         }
-        self.notify_rejected_remote_activation_paths(rejected.len(), ctx);
+        let rejected_browser = rejected
+            .iter()
+            .find(|request| request.request.intent.is_browser_overlay())
+            .map(|request| request.request.intent);
+        self.notify_rejected_remote_activation_paths(rejected.len(), rejected_browser, ctx);
     }
 
     #[cfg(windows)]
-    fn notify_rejected_remote_activation_paths(&mut self, rejected: usize, ctx: &egui::Context) {
+    fn notify_rejected_remote_activation_paths(
+        &mut self,
+        rejected: usize,
+        browser_overlay: Option<ViewerOpenIntent>,
+        ctx: &egui::Context,
+    ) {
         if rejected != 0 {
+            if let Some(intent) = browser_overlay {
+                self.foreground_browser_open_refusal(intent, ctx);
+            }
             crate::logger::log(format!(
                 "single_instance: rejected {rejected} activation open request(s) during Remote ownership"
             ));
@@ -389,10 +626,28 @@ impl App {
         ctx: &egui::Context,
         navigation: Option<MainListNavigation>,
     ) -> StartupOpenAdmission {
-        let requested = crate::path_key::normalize_input_path(&requested);
+        self.start_startup_open_request_with_navigation(
+            ExplicitOpenPath::new(requested, ViewerOpenRequest::preferences()),
+            source,
+            ctx,
+            navigation,
+        )
+    }
+
+    pub(crate) fn start_startup_open_request_with_navigation(
+        &mut self,
+        explicit: ExplicitOpenPath,
+        source: StartupOpenPathSource,
+        ctx: &egui::Context,
+        navigation: Option<MainListNavigation>,
+    ) -> StartupOpenAdmission {
+        let ExplicitOpenPath {
+            path: requested,
+            request: open_request,
+        } = explicit;
         if self.remote_session_blocks_local_control() {
             if matches!(source, StartupOpenPathSource::InitialStartup) {
-                self.startup_open_path = Some(requested);
+                self.startup_open_path = Some(ExplicitOpenPath::new(requested, open_request));
                 return StartupOpenAdmission::Requeued;
             }
             if matches!(source, StartupOpenPathSource::Agent) {
@@ -404,6 +659,8 @@ impl App {
                 requested.display()
             ));
             if matches!(source, StartupOpenPathSource::Activation) {
+                #[cfg(windows)]
+                self.foreground_browser_open_refusal(open_request.intent, ctx);
                 self.show_feedback_warning(
                     "リモート閲覧中のため、二重起動で渡されたパスを開けません".to_string(),
                 );
@@ -411,6 +668,8 @@ impl App {
             return StartupOpenAdmission::Refused(ActivationOpenRefusal::Remote);
         }
         if self.composition_editor_modal_active() {
+            #[cfg(windows)]
+            self.foreground_browser_open_refusal(open_request.intent, ctx);
             crate::logger::log("composition editor: rejected path open");
             self.show_feedback_warning("本の構成を編集中のため、別の本を開けません".into());
             return StartupOpenAdmission::Refused(ActivationOpenRefusal::CompositionEditor);
@@ -422,16 +681,19 @@ impl App {
                 }
                 StartupOpenPathSource::Activation => {
                     #[cfg(windows)]
-                    let request = crate::single_instance::ActivationOpenPath::received(
+                    let request = crate::single_instance::ActivationOpenPath::received_with_request(
                         requested,
                         self.remote_session_handle(),
+                        open_request,
                     );
                     #[cfg(windows)]
                     let _ = self.activation_open_path_tx.send(request);
                     #[cfg(not(windows))]
                     let _ = requested;
                 }
-                StartupOpenPathSource::InitialStartup => self.startup_open_path = Some(requested),
+                StartupOpenPathSource::InitialStartup => {
+                    self.startup_open_path = Some(ExplicitOpenPath::new(requested, open_request))
+                }
                 StartupOpenPathSource::Bookmark => {}
             }
             return if matches!(source, StartupOpenPathSource::Bookmark) {
@@ -440,7 +702,7 @@ impl App {
                 StartupOpenAdmission::Requeued
             };
         }
-        let Some(owner) = self.startup_open_path_owner(source) else {
+        let Some(owner) = self.startup_open_path_owner_with_request(source, open_request) else {
             crate::logger::log(format!(
                 "startup open: reject ownerless resolve source={} requested={}",
                 source.perf_tag(),
@@ -474,17 +736,20 @@ impl App {
                     }
                     StartupOpenPathSource::Activation => {
                         #[cfg(windows)]
-                        let request = crate::single_instance::ActivationOpenPath::received(
-                            requested,
-                            self.remote_session_handle(),
-                        );
+                        let request =
+                            crate::single_instance::ActivationOpenPath::received_with_request(
+                                requested,
+                                self.remote_session_handle(),
+                                open_request,
+                            );
                         #[cfg(windows)]
                         let _ = self.activation_open_path_tx.send(request);
                         #[cfg(not(windows))]
                         let _ = requested;
                     }
                     StartupOpenPathSource::InitialStartup => {
-                        self.startup_open_path = Some(requested)
+                        self.startup_open_path =
+                            Some(ExplicitOpenPath::new(requested, open_request))
                     }
                     StartupOpenPathSource::Bookmark => {
                         self.show_open_admission_refusal(reason.into());
@@ -515,7 +780,7 @@ impl App {
             && let Some(mut pending) = self.startup_open_path_resolve_pending.take()
         {
             if defer_activation_supersede {
-                if matches!(pending.owner, StartupOpenPathOwner::Activation) {
+                if matches!(pending.owner, StartupOpenPathOwner::Activation(_)) {
                     crate::logger::log(format!(
                         "startup open: replace pending activation resolve requested={}",
                         pending.requested.display()
@@ -548,14 +813,6 @@ impl App {
             }
         }
 
-        let diagnostic = matches!(source, StartupOpenPathSource::InitialStartup)
-            .then(|| InitialNavigationTrace::begin("initial-resolver-dispatch-to-ui-admission"));
-        let trace_correlation = diagnostic.as_ref().map(InitialNavigationTrace::correlation);
-        let trace_watch = diagnostic.as_ref().and_then(|trace| trace.watch);
-        let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_w = Arc::clone(&cancel);
-        let worker_requested = requested.clone();
         let bookmark = matches!(owner, StartupOpenPathOwner::Bookmark(_))
             .then(|| {
                 self.bookmark_open_pending
@@ -564,8 +821,60 @@ impl App {
                     .map(|pending| pending.bookmark.clone())
             })
             .flatten();
-        let worker_bookmark = bookmark.clone();
+        self.spawn_startup_resolver(
+            StartupResolveInput::Explicit {
+                requested,
+                source,
+                bookmark,
+            },
+            owner,
+            requested_owner,
+            navigation,
+            held_resolve_for_activation_admission,
+            hold_bookmark_continuation,
+            ctx,
+        )
+    }
+
+    pub(super) fn folder_scan_policy(&self) -> folder_scan::FolderScanPolicy {
+        folder_scan::FolderScanPolicy::capture(
+            &self.settings,
+            self.listing_may_sort_by_duration(),
+            self.listing_page_count_facts_fingerprint(),
+            crate::catalog::default_cache_dir(),
+        )
+    }
+
+    fn spawn_startup_resolver(
+        &mut self,
+        input: StartupResolveInput,
+        owner: StartupOpenPathOwner,
+        requested: crate::pdf_loader::LeasedEpubPath,
+        navigation: Option<MainListNavigation>,
+        held_resolve_for_activation_admission: Option<Box<StartupOpenPathResolvePending>>,
+        held_continuation: bool,
+        ctx: &egui::Context,
+    ) -> StartupOpenAdmission {
+        let input_kind = match &input {
+            StartupResolveInput::Explicit { source, .. } => {
+                StartupResolveInputKind::Explicit(*source)
+            }
+            StartupResolveInput::Default(_) => StartupResolveInputKind::Default,
+        };
+        let diagnostic = matches!(owner, StartupOpenPathOwner::InitialStartup(_))
+            .then(|| InitialNavigationTrace::begin("initial-resolver-dispatch-to-ui-admission"));
+        let correlation = diagnostic.as_ref().map(InitialNavigationTrace::correlation);
+        let watch = diagnostic.as_ref().and_then(|trace| trace.watch);
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let scan_phase = Arc::new(StartupScanPhase::new());
+        let cancel_w = Arc::clone(&cancel);
+        let phase_w = Arc::clone(&scan_phase);
+        let policy = self.folder_scan_policy();
+        let folder_order_handle = self.folder_order_handle();
+        let scan_main = unresolved_open_owner_is_main(&owner);
         let repaint_ctx = ctx.clone();
+        let perf_seq = self.input_seq;
         #[cfg(test)]
         let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
         let worker = move || {
@@ -575,115 +884,146 @@ impl App {
             if cancel_w.load(Ordering::Relaxed) {
                 return;
             }
-            let resolve_span = trace_correlation.map(|id| {
+            let resolve_span = correlation.map(|id| {
                 event_span(Lane::Navigation, Stage::InitialTargetResolve, id)
-                    .watched_optional(trace_watch)
+                    .watched_optional(watch)
             });
-            let result =
-                resolve_startup_open_path(worker_requested, source, worker_bookmark.as_ref(), true);
-            if let Some(resolve_span) = resolve_span {
-                resolve_span.finish(if cancel_w.load(Ordering::Relaxed) {
+            let (mut result, source) = match input {
+                StartupResolveInput::Explicit {
+                    requested,
+                    source,
+                    bookmark,
+                } => (
+                    resolve_startup_open_path(requested, source, bookmark.as_ref(), true),
+                    match source {
+                        StartupOpenPathSource::InitialStartup => "initial",
+                        StartupOpenPathSource::Activation => "activation",
+                        StartupOpenPathSource::Agent => "agent",
+                        StartupOpenPathSource::Bookmark => "bookmark",
+                    },
+                ),
+                StartupResolveInput::Default(settings) => {
+                    (resolve_default_startup_target(&settings), "default")
+                }
+            };
+            if let Some(span) = resolve_span {
+                span.finish(if cancel_w.load(Ordering::Relaxed) {
                     Outcome::Cancelled
-                } else if result.resolved.is_some() {
+                } else if result.resolved.is_some()
+                    || matches!(
+                        result.default_target,
+                        Some(DefaultStartupTarget::Drives | DefaultStartupTarget::ReadingHistory)
+                    )
+                {
                     Outcome::Ok
                 } else {
                     Outcome::Error
                 });
             }
-            if cancel_w.load(Ordering::Relaxed) {
-                return;
+            let resolve_ms = result.elapsed_ms;
+            scan_startup_resolved_target(
+                &mut result,
+                policy,
+                folder_order_handle.as_ref(),
+                scan_main,
+                &cancel_w,
+                &phase_w,
+                &repaint_ctx,
+                correlation,
+                watch,
+                source,
+                perf_seq,
+                resolve_ms,
+            );
+            if !cancel_w.load(Ordering::Relaxed) {
+                let _ = tx.send(result);
             }
-            let _ = tx.send(result);
-            repaint_ctx.request_repaint();
+            repaint_ctx.request_repaint_of(egui::ViewportId::ROOT);
         };
-        #[cfg(test)]
-        let force_spawn_failure =
-            FORCE_STARTUP_OPEN_RESOLVE_SPAWN_FAILURE.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let force_spawn_failure = false;
-        let spawn_result = if force_spawn_failure {
-            Err(std::io::Error::other(
-                "forced startup path resolver spawn failure",
-            ))
-        } else {
-            std::thread::Builder::new()
-                .name("startup-open-resolve".to_string())
-                .spawn(worker)
+        let pending = StartupOpenPathResolvePending {
+            requested,
+            owner,
+            input_kind,
+            navigation,
+            cancel,
+            rx,
+            started_at: std::time::Instant::now(),
+            toast_shown: false,
+            scan_phase,
+            held_resolve_for_activation_admission,
+            diagnostic,
         };
-
-        match spawn_result {
+        match spawn_startup_worker(worker) {
             Ok(_) => {
-                self.install_startup_open_path_resolve_pending(
-                    StartupOpenPathResolvePending {
-                        requested: requested_owner,
-                        owner,
-                        cancel,
-                        rx,
-                        started_at: std::time::Instant::now(),
-                        toast_shown: false,
-                        held_resolve_for_activation_admission,
-                        diagnostic,
-                        navigation,
-                    },
-                    hold_bookmark_continuation,
-                );
+                self.install_startup_open_path_resolve_pending(pending, held_continuation);
+                StartupOpenAdmission::Admitted
             }
-            Err(e) => {
-                if matches!(source, StartupOpenPathSource::Agent) {
-                    crate::logger::log("agent_ipc: open_in_viewer refused worker_start");
-                    return StartupOpenAdmission::Refused(ActivationOpenRefusal::Internal);
-                }
+            Err(error) => {
                 crate::logger::log(format!(
-                    "startup open: resolve worker spawn failed: {e}; running synchronously"
+                    "startup open: resolve worker spawn failed: {error}"
                 ));
-                let resolve_started_at = std::time::Instant::now();
-                let resolve_span = trace_correlation.map(|id| {
-                    event_span(Lane::Navigation, Stage::InitialTargetResolve, id)
-                        .watched_optional(trace_watch)
-                });
-                let result = resolve_startup_open_path(requested, source, bookmark.as_ref(), false);
-                if let Some(resolve_span) = resolve_span {
-                    resolve_span.finish(if result.resolved.is_some() {
-                        Outcome::Ok
-                    } else {
-                        Outcome::Error
-                    });
-                }
-                let held_duration = resolve_started_at.elapsed();
-                if hold_bookmark_continuation {
-                    // Preserve the existing synchronous spawn-failure fallback, but leave its
-                    // result behind the same activation admission gate as a worker result.
-                    let (tx, rx) = mpsc::channel();
-                    let _ = tx.send(result);
-                    self.install_startup_open_path_resolve_pending(
-                        StartupOpenPathResolvePending {
-                            requested: requested_owner,
-                            owner,
-                            cancel,
-                            rx,
-                            started_at: resolve_started_at,
-                            toast_shown: false,
-                            held_resolve_for_activation_admission,
-                            diagnostic,
-                            navigation,
-                        },
-                        true,
-                    );
-                    return StartupOpenAdmission::Admitted;
-                }
-                self.finish_startup_open_path_resolve_with_held(
-                    owner,
-                    result,
-                    held_resolve_for_activation_admission,
-                    held_duration,
-                    Some(requested_owner),
-                    diagnostic,
-                    navigation,
-                    ctx,
-                );
+                self.fail_startup_resolver(pending, "resolve_spawn_failed");
+                StartupOpenAdmission::Refused(ActivationOpenRefusal::Internal)
             }
         }
-        StartupOpenAdmission::Admitted
+    }
+
+    fn fail_startup_resolver(
+        &mut self,
+        mut pending: StartupOpenPathResolvePending,
+        reason: &'static str,
+    ) {
+        let current = self.startup_open_path_owner_is_current(&pending.owner);
+        let owner = pending.owner.clone();
+        let held = pending.held_resolve_for_activation_admission.take();
+        let held_duration = pending.elapsed();
+        if let Some(trace) = pending.diagnostic.take() {
+            trace.finish(Outcome::Error);
+        }
+        drop(pending);
+        if !current {
+            return;
+        }
+        match owner {
+            StartupOpenPathOwner::Bookmark(owner) => {
+                self.cancel_bookmark_open_request(owner.request_id, reason);
+            }
+            StartupOpenPathOwner::Activation(_) => {
+                self.resume_activation_held_open(held, held_duration)
+            }
+            StartupOpenPathOwner::InitialStartup(_) => {}
+        }
+        self.show_feedback_warning(
+            "場所を開く準備ができませんでした。もう一度開いてください".into(),
+        );
+    }
+
+    pub(crate) fn main_startup_scan_elapsed(&self) -> Option<std::time::Duration> {
+        self.main_startup_scan_elapsed_at(std::time::Instant::now())
+    }
+
+    pub(crate) fn main_startup_scan_elapsed_at(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        if !self.main_folder_history_available() {
+            return None;
+        }
+        let pending = self.startup_open_path_resolve_pending.as_ref()?;
+        if !unresolved_open_owner_is_main(&pending.owner) {
+            return None;
+        }
+        pending.scan_phase.elapsed_at(now)
+    }
+
+    pub(super) fn main_startup_scan_owns_bookmark(
+        &self,
+        request_id: crate::bookmark_browser::BookmarkOpenRequestId,
+    ) -> bool {
+        self.main_startup_scan_elapsed().is_some()
+            && self.startup_open_path_resolve_pending.as_ref().is_some_and(|pending| {
+                matches!(&pending.owner, StartupOpenPathOwner::Bookmark(owner) if owner.request_id == request_id)
+            })
     }
 
     fn install_startup_open_path_resolve_pending(
@@ -708,6 +1048,10 @@ impl App {
     }
 
     pub(super) fn poll_startup_open_path_resolve(&mut self, ctx: &egui::Context) {
+        self.poll_startup_open_path_resolve_at(ctx, std::time::Instant::now());
+    }
+
+    fn poll_startup_open_path_resolve_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         if self.remote_session_blocks_local_control() {
             self.cancel_unresolved_open_for_remote_session();
             return;
@@ -741,7 +1085,14 @@ impl App {
 
         match recv {
             Ok(result) => {
+                if result.scan_policy.as_ref().is_some_and(|policy| {
+                    !policy.result_is_current(result.scan_policy_mixed, &self.folder_scan_policy())
+                }) {
+                    self.continue_startup_scan(result, ctx);
+                    return;
+                }
                 let mut pending = self.startup_open_path_resolve_pending.take().unwrap();
+                self.credit_startup_media_bookmark_scan_at(&pending, now);
                 let owner = pending.owner.clone();
                 let held = pending.held_resolve_for_activation_admission.take();
                 let held_duration = pending.elapsed();
@@ -765,7 +1116,14 @@ impl App {
                 let Some(pending) = self.startup_open_path_resolve_pending.as_mut() else {
                     return;
                 };
-                let elapsed = pending.elapsed();
+                if pending.scan_phase.elapsed().is_some() {
+                    ctx.request_repaint_after_for(
+                        std::time::Duration::from_millis(100),
+                        egui::ViewportId::ROOT,
+                    );
+                    return;
+                }
+                let elapsed = now.saturating_duration_since(pending.started_at);
                 if !pending.toast_shown && elapsed >= STARTUP_OPEN_PATH_RESOLVE_TOAST_DELAY {
                     pending.toast_shown = true;
                     self.show_feedback_toast("パスを確認しています…".to_string());
@@ -780,31 +1138,105 @@ impl App {
                 }
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                let mut pending = self.startup_open_path_resolve_pending.take().unwrap();
-                let owner = pending.owner.clone();
-                let held = pending.held_resolve_for_activation_admission.take();
-                let held_duration = pending.elapsed();
-                if let Some(diagnostic) = pending.diagnostic.take() {
-                    diagnostic.finish(Outcome::Error);
-                }
+                let pending = self.startup_open_path_resolve_pending.take().unwrap();
                 crate::logger::log(format!(
                     "startup open: resolve worker disconnected source={} requested={}",
-                    owner.perf_tag(),
+                    pending.owner.perf_tag(),
                     pending.requested.display()
                 ));
-                drop(pending);
-                let source = owner.source();
-                if matches!(source, StartupOpenPathSource::InitialStartup) {
-                    self.open_default_startup_target();
-                } else {
-                    if let StartupOpenPathOwner::Bookmark(owner) = owner {
-                        self.cancel_bookmark_open_request(owner.request_id, "resolve_disconnected");
-                    } else if matches!(source, StartupOpenPathSource::Activation) {
-                        self.resume_activation_held_open(held, held_duration);
-                    }
-                    self.show_feedback_warning("パスの確認を完了できませんでした".to_string());
-                }
+                self.fail_startup_resolver(pending, "resolve_disconnected");
                 ctx.request_repaint();
+            }
+        }
+    }
+
+    fn credit_startup_media_bookmark_scan_at(
+        &mut self,
+        pending: &StartupOpenPathResolvePending,
+        now: std::time::Instant,
+    ) {
+        let StartupOpenPathOwner::Bookmark(owner) = &pending.owner else {
+            return;
+        };
+        if !unresolved_open_owner_is_main(&pending.owner)
+            || !self.main_folder_history_available()
+            || !self.bookmark_open_pending.as_ref().is_some_and(|current| {
+                current
+                    .media()
+                    .is_some_and(|media| media.request_id == owner.request_id)
+            })
+        {
+            return;
+        }
+        if let Some(duration) = pending.scan_phase.elapsed_at(now) {
+            // The resolver slot is taken once, after policy validation. Book
+            // adoption starts a fresh AwaitingPage clock instead; media reuses
+            // its admission clock, so only that exact media request is shifted.
+            self.defer_current_bookmark_open_timeout_at(duration, now);
+        }
+    }
+
+    fn continue_startup_scan(
+        &mut self,
+        mut result: StartupOpenPathResolveResult,
+        ctx: &egui::Context,
+    ) {
+        let policy = self.folder_scan_policy();
+        let folder_order_handle = self.folder_order_handle();
+        let pending = self.startup_open_path_resolve_pending.as_mut().unwrap();
+        let cancel = Arc::clone(&pending.cancel);
+        let phase = Arc::clone(&pending.scan_phase);
+        let correlation = pending
+            .diagnostic
+            .as_ref()
+            .map(InitialNavigationTrace::correlation);
+        let watch = pending.diagnostic.as_ref().and_then(|trace| trace.watch);
+        let source = match pending.input_kind {
+            StartupResolveInputKind::Default => "default",
+            StartupResolveInputKind::Explicit(source) => match source {
+                StartupOpenPathSource::InitialStartup => "initial",
+                StartupOpenPathSource::Activation => "activation",
+                StartupOpenPathSource::Agent => "agent",
+                StartupOpenPathSource::Bookmark => "bookmark",
+            },
+        };
+        let (tx, rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        let seq = self.input_seq;
+        #[cfg(test)]
+        let test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::capture();
+        let worker = move || {
+            #[cfg(test)]
+            let _test_epoch_scope =
+                test_epoch_scope.map(crate::page_edit_write_epoch::TestEpochScope::enter);
+            scan_startup_resolved_target(
+                &mut result,
+                policy,
+                folder_order_handle.as_ref(),
+                true,
+                &cancel,
+                &phase,
+                &repaint,
+                correlation,
+                watch,
+                source,
+                seq,
+                0.0,
+            );
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(result);
+            }
+            repaint.request_repaint_of(egui::ViewportId::ROOT);
+        };
+        // Do not take the pending: identity, lease, held activation, trace and phase survive.
+        match spawn_startup_worker(worker) {
+            Ok(_) => pending.rx = rx,
+            Err(error) => {
+                crate::logger::log(format!(
+                    "startup open: scan continuation spawn failed: {error}"
+                ));
+                let pending = self.startup_open_path_resolve_pending.take().unwrap();
+                self.fail_startup_resolver(pending, "scan_spawn_failed");
             }
         }
     }
@@ -879,10 +1311,14 @@ impl App {
             return;
         }
         let source = owner.source();
-        if let Some(message) = result
-            .rar_volume_proof
-            .as_ref()
-            .and_then(crate::rar_loader::RarVolumeProof::rejection_message)
+        let is_default = result.default_target.is_some();
+        // Default restoration retains the owned loader's archive error/dialog contract.
+        // Explicit opens already reported volume refusal here before default became async.
+        if !is_default
+            && let Some(message) = result
+                .rar_volume_proof
+                .as_ref()
+                .and_then(crate::rar_loader::RarVolumeProof::rejection_message)
         {
             // A volume refusal has no admission authority over a held first-volume request.
             if matches!(source, StartupOpenPathSource::Activation) {
@@ -897,7 +1333,7 @@ impl App {
             if let Some(diagnostic) = diagnostic {
                 diagnostic.finish(Outcome::Error);
             }
-            if matches!(source, StartupOpenPathSource::InitialStartup) {
+            if matches!(source, StartupOpenPathSource::InitialStartup) && !is_default {
                 self.open_default_startup_target();
             }
             self.show_feedback_warning(message);
@@ -918,6 +1354,10 @@ impl App {
                         resolution.path.display()
                     ));
                     self.resume_activation_held_open(held, held_duration);
+                    #[cfg(windows)]
+                    if let Some(request) = owner.viewer_open_adoption().request() {
+                        self.foreground_browser_open_refusal(request.intent, ctx);
+                    }
                     self.show_snapshot_out_of_scope_open_feedback();
                     return;
                 }
@@ -957,14 +1397,7 @@ impl App {
                 .watched_optional(watch)
                 .detail("resolver-result-ui-admission")
         });
-        let outcome = self.apply_startup_open_path_resolve_result(
-            &owner,
-            result,
-            ctx,
-            correlation,
-            watch,
-            navigation,
-        );
+        let outcome = self.apply_startup_open_path_resolve_result(&owner, result, ctx, navigation);
         let trace_outcome = if matches!(outcome, StartupOpenApplyOutcome::Opened) {
             Outcome::Ok
         } else {
@@ -987,7 +1420,7 @@ impl App {
                     source.perf_tag(),
                     requested_display
                 ));
-                if matches!(source, StartupOpenPathSource::InitialStartup) {
+                if matches!(source, StartupOpenPathSource::InitialStartup) && !is_default {
                     self.open_default_startup_target();
                 }
                 return;
@@ -1003,7 +1436,9 @@ impl App {
             StartupOpenApplyOutcome::NotOpenable => {}
         }
         if matches!(source, StartupOpenPathSource::InitialStartup) {
-            self.open_default_startup_target();
+            if !is_default {
+                self.open_default_startup_target();
+            }
         } else {
             if let StartupOpenPathOwner::Bookmark(bookmark_owner) = owner {
                 self.cancel_bookmark_open_request(bookmark_owner.request_id, "not_openable");
@@ -1021,7 +1456,7 @@ impl App {
     pub(crate) fn activation_open_resolve_holds_prior_completion(&self) -> bool {
         self.startup_open_path_resolve_pending
             .as_ref()
-            .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation))
+            .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation(_)))
     }
 
     fn resume_activation_held_open(
@@ -1054,7 +1489,8 @@ impl App {
         duration: std::time::Duration,
         held: Option<&StartupOpenPathResolvePending>,
     ) {
-        self.defer_current_bookmark_open_timeout_by(duration);
+        let now = std::time::Instant::now();
+        self.defer_activation_main_bookmark_timeout_at(duration, held, now);
         // The resolver is process-wide, but its clocks belong to the exact leased context.
         // Do not scan independent readers or compensate a newer bookmark's clocks there.
         #[cfg(windows)]
@@ -1073,6 +1509,28 @@ impl App {
                 }
             });
         }
+    }
+
+    fn defer_activation_main_bookmark_timeout_at(
+        &mut self,
+        duration: std::time::Duration,
+        held: Option<&StartupOpenPathResolvePending>,
+        now: std::time::Instant,
+    ) {
+        let scan_overlap = held
+            .filter(|held| unresolved_open_owner_is_main(&held.owner))
+            .filter(|held| {
+                matches!(&held.owner, StartupOpenPathOwner::Bookmark(owner)
+                    if self.bookmark_open_pending.as_ref()
+                        .and_then(crate::bookmark_browser::PendingBookmarkOpen::media)
+                        .is_some_and(|pending| pending.request_id == owner.request_id))
+            })
+            .and_then(|held| held.scan_phase.elapsed_at(now))
+            .unwrap_or_default();
+        // Adoption will credit this continuous scan phase once. Only defer the
+        // non-overlapping part of the activation hold here, preserving the
+        // original resolve/player budget instead of subtracting the hold twice.
+        self.defer_current_bookmark_open_timeout_at(duration.saturating_sub(scan_overlap), now);
     }
 
     fn defer_current_bookmark_open_timeout_at(
@@ -1116,10 +1574,20 @@ impl App {
         &self,
         source: StartupOpenPathSource,
     ) -> Option<StartupOpenPathOwner> {
+        self.startup_open_path_owner_with_request(source, ViewerOpenRequest::preferences())
+    }
+
+    fn startup_open_path_owner_with_request(
+        &self,
+        source: StartupOpenPathSource,
+        request: ViewerOpenRequest,
+    ) -> Option<StartupOpenPathOwner> {
         match source {
-            StartupOpenPathSource::InitialStartup => Some(StartupOpenPathOwner::InitialStartup),
+            StartupOpenPathSource::InitialStartup => {
+                Some(StartupOpenPathOwner::InitialStartup(request))
+            }
             StartupOpenPathSource::Activation | StartupOpenPathSource::Agent => {
-                Some(StartupOpenPathOwner::Activation)
+                Some(StartupOpenPathOwner::Activation(request))
             }
             StartupOpenPathSource::Bookmark => {
                 let request_id = self.bookmark_open_pending.as_ref()?.request_id();
@@ -1248,6 +1716,21 @@ impl App {
         }
     }
 
+    /// Include main targets held behind an independently owned resolver without consuming them.
+    pub(super) fn main_unresolved_open_pending(&self) -> bool {
+        if self.startup_open_path.is_some() {
+            return true;
+        }
+        let mut pending = self.startup_open_path_resolve_pending.as_ref();
+        while let Some(request) = pending {
+            if unresolved_open_owner_is_main(&request.owner) {
+                return true;
+            }
+            pending = request.held_resolve_for_activation_admission.as_deref();
+        }
+        false
+    }
+
     /// New Local requests replace unresolved main opens, including a target still waiting for
     /// modal admission. Reloads keep both deferred and resolving targets after Remote returns.
     pub(crate) fn cancel_unresolved_open_for_navigation(&mut self, explicit_request: bool) {
@@ -1266,10 +1749,7 @@ impl App {
     ) -> Option<StartupOpenPathResolvePending> {
         let held = pending.held_resolve_for_activation_admission.take();
         let held = held.and_then(|held| self.retire_unresolved_main_open_pending(*held));
-        #[cfg(windows)]
-        if matches!(&pending.owner, StartupOpenPathOwner::Bookmark(owner)
-            if owner.detached_lease.is_some())
-        {
+        if !unresolved_open_owner_is_main(&pending.owner) {
             pending.held_resolve_for_activation_admission = held.map(Box::new);
             return Some(pending);
         }
@@ -1293,9 +1773,12 @@ impl App {
         // target must remain pending until Local owns the viewer again.
         let mut held = self.startup_open_path_resolve_pending.as_ref();
         while let Some(pending) = held {
-            if matches!(pending.owner, StartupOpenPathOwner::InitialStartup) {
-                self.startup_open_path
-                    .get_or_insert_with(|| pending.requested.to_path_buf());
+            if matches!(pending.input_kind, StartupResolveInputKind::Explicit(_))
+                && let StartupOpenPathOwner::InitialStartup(request) = &pending.owner
+            {
+                self.startup_open_path.get_or_insert_with(|| {
+                    ExplicitOpenPath::new(pending.requested.to_path_buf(), *request)
+                });
                 break;
             }
             held = pending.held_resolve_for_activation_admission.as_deref();
@@ -1542,10 +2025,8 @@ impl App {
     fn apply_startup_open_path_resolve_result(
         &mut self,
         owner: &StartupOpenPathOwner,
-        result: StartupOpenPathResolveResult,
+        mut result: StartupOpenPathResolveResult,
         ctx: &egui::Context,
-        trace_correlation: Option<u64>,
-        trace_watch: Option<WatchHandle>,
         navigation: Option<MainListNavigation>,
     ) -> StartupOpenApplyOutcome {
         if navigation
@@ -1555,6 +2036,19 @@ impl App {
             return StartupOpenApplyOutcome::NotOpenable;
         }
         let source = owner.source();
+        let default_continuation = match result.default_target.take() {
+            Some(DefaultStartupTarget::Drives) => {
+                self.enter_drive_list(None);
+                return StartupOpenApplyOutcome::Opened;
+            }
+            Some(DefaultStartupTarget::ReadingHistory) => {
+                self.enter_reading_history();
+                return StartupOpenApplyOutcome::Opened;
+            }
+            Some(DefaultStartupTarget::Unavailable) => return StartupOpenApplyOutcome::NotOpenable,
+            Some(DefaultStartupTarget::Folder { intent, cursor }) => Some((intent, cursor)),
+            None => None,
+        };
         let Some(resolution) = result.resolved else {
             crate::logger::log(format!(
                 "startup open: no openable path for {}",
@@ -1564,6 +2058,52 @@ impl App {
         };
 
         let openable = resolution.path;
+        let pre_scan = match result.folder_scan.take() {
+            Some(Ok(scan)) => Some(scan),
+            Some(Err(error)) => {
+                crate::logger::log(format!(
+                    "load_folder scan failed path={} error={error}",
+                    openable.display()
+                ));
+                self.pending_auto_fs_open = false;
+                self.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+                self.release_fs_nav_lock();
+                self.show_feedback_warning("フォルダを読み取れませんでした".into());
+                return StartupOpenApplyOutcome::NotOpenable;
+            }
+            None => None,
+        };
+        let viewer_adoption = owner.viewer_open_adoption();
+        // The old default loader captured SameLocation for an already shown target.
+        // Keep the dispatch-time source proof, adjusting only its history operation once
+        // the worker has resolved the destination (no second navigation admission).
+        let default_same_location = default_continuation.is_some()
+            && (self
+                .effective_folder()
+                .is_some_and(|current| crate::folder_tree::path_eq(&current, &openable))
+                || self
+                    .current_folder
+                    .as_ref()
+                    .is_some_and(|current| crate::folder_tree::path_eq(current, &openable)));
+        let mut navigation = navigation
+            .or_else(|| {
+                viewer_adoption
+                    .is_main_new()
+                    .then(|| {
+                        self.capture_physical_open_navigation(
+                            &owner.open_request_owner(),
+                            &openable,
+                        )
+                    })
+                    .flatten()
+            })
+            .map(|mut navigation| {
+                navigation.viewer_adoption = viewer_adoption;
+                if default_same_location {
+                    navigation.history = MainHistoryOperation::SameLocation;
+                }
+                navigation
+            });
         if matches!(resolution.kind, crate::folder_tree::OpenablePathKind::File)
             && matches!(owner, StartupOpenPathOwner::Bookmark(_))
             && let Some(reason) = self.pdf_open_refusal(&openable)
@@ -1574,16 +2114,17 @@ impl App {
         if matches!(resolution.kind, crate::folder_tree::OpenablePathKind::File)
             && crate::rar_loader::is_rar_path(&openable)
             && result.rar_volume_proof.is_none()
+            && default_continuation.is_none()
         {
-            // The resolver's UI-side spawn-failure fallback never probes a RAR header. Keep
-            // the same request owner and let existing classification prove it asynchronously
-            // before any cache or detached descriptor can adopt it.
-            let auto_fullscreen = matches!(source, StartupOpenPathSource::Bookmark)
-                || startup_openable_should_auto_fullscreen(
-                    &self.settings,
-                    &openable,
-                    resolution.kind,
-                );
+            // Keep proof-incomplete RAR results in the existing classification continuation.
+            // A failed header probe must not admit a cached or detached descriptor.
+            let auto_fullscreen = default_continuation.is_none()
+                && (matches!(source, StartupOpenPathSource::Bookmark)
+                    || startup_openable_should_auto_fullscreen(
+                        &self.settings,
+                        &openable,
+                        resolution.kind,
+                    ));
             return match self
                 .load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
                     openable,
@@ -1591,9 +2132,11 @@ impl App {
                     owner.open_request_owner(),
                     None,
                     None,
-                    super::StartupListIntent::container_open(auto_fullscreen),
+                    default_continuation.map(|(intent, _)| intent)
+                        .unwrap_or_else(|| super::StartupListIntent::container_open(auto_fullscreen)),
                     navigation,
                     MainListRequestStage::Continuation,
+                    super::DirectoryScanRoute::MainWorker,
                 ) {
                 FolderOpenOutcome::Loaded
                 | FolderOpenOutcome::Classifying
@@ -1635,7 +2178,10 @@ impl App {
                     super::StartupListIntent::PageContinuation,
                 );
                 if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
-                    self.open_startup_file_if_visible(&result.requested);
+                    self.open_startup_file_if_visible(
+                        &result.requested,
+                        ViewerOpenAdoption::ContextContinuation,
+                    );
                 }
                 return match outcome {
                     FolderOpenOutcome::Loaded
@@ -1733,13 +2279,44 @@ impl App {
         {
             return StartupOpenApplyOutcome::NotOpenable;
         }
-        let auto_fullscreen = matches!(source, StartupOpenPathSource::Bookmark)
-            || startup_openable_should_auto_fullscreen(&self.settings, &openable, resolution.kind);
-        let scan = trace_correlation.map(|id| {
-            event_span(Lane::Navigation, Stage::InitialTargetScan, id)
-                .watched_optional(trace_watch)
-                .detail("existing-loader-call-return")
-        });
+        let auto_fullscreen = default_continuation.is_none()
+            && (matches!(source, StartupOpenPathSource::Bookmark)
+                || startup_openable_should_auto_fullscreen(
+                    &self.settings,
+                    &openable,
+                    resolution.kind,
+                ));
+        let previous_selection = self.select_after_load.clone();
+        let previous_scroll = self.grid_scroll.row_anchor();
+        let restore_default_cursor = default_continuation
+            .as_ref()
+            .is_some_and(|(intent, _)| matches!(intent, StartupListIntent::ExplicitList));
+        if let Some((_, cursor)) = default_continuation
+            .as_ref()
+            .filter(|_| restore_default_cursor)
+        {
+            let selection = cursor
+                .as_ref()
+                .map(|(name, _)| AfterLoadSelection::Name(name.clone()));
+            if let Some(navigation) = navigation.as_mut() {
+                // Adoption publishes the request-owned hint before installing the list.
+                // Writing App here would be overwritten by that earlier captured value.
+                navigation.set_selection_after_load(selection);
+            } else {
+                self.select_after_load = selection;
+            }
+            self.grid_scroll
+                .set_row_anchor(cursor.as_ref().and_then(|(_, rows)| *rows));
+        }
+        let restore_intent = default_continuation
+            .map(|(intent, _)| intent)
+            .unwrap_or_else(|| {
+                if select_requested_file {
+                    StartupListIntent::PageContinuation
+                } else {
+                    StartupListIntent::container_open(auto_fullscreen)
+                }
+            });
         let classified_kind = Some(match resolution.kind {
             crate::folder_tree::OpenablePathKind::Directory => OpenPathKind::Directory,
             crate::folder_tree::OpenablePathKind::File => OpenPathKind::File,
@@ -1750,26 +2327,20 @@ impl App {
                 auto_fullscreen,
                 owner.open_request_owner(),
                 classified_kind,
-                None,
-                if select_requested_file {
-                    super::StartupListIntent::PageContinuation
-                } else {
-                    super::StartupListIntent::container_open(auto_fullscreen)
-                },
+                pre_scan,
+                restore_intent,
                 navigation,
                 MainListRequestStage::Continuation,
+                super::DirectoryScanRoute::MainWorker,
             );
-        if let Some(scan) = scan {
-            scan.finish(
-                if matches!(
-                    outcome,
-                    FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
-                ) {
-                    Outcome::Error
-                } else {
-                    Outcome::Ok
-                },
-            );
+        if restore_default_cursor
+            && matches!(
+                outcome,
+                FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
+            )
+        {
+            self.select_after_load = previous_selection;
+            self.grid_scroll.set_row_anchor(previous_scroll);
         }
         match outcome {
             FolderOpenOutcome::Ignored => return StartupOpenApplyOutcome::NotOpenable,
@@ -1794,7 +2365,10 @@ impl App {
                     .file_type_visibility
                     .allows_physical_file(&result.requested)
             {
-                let action = MainListAfterHydration::DirectMedia(prepared);
+                let action = MainListAfterHydration::DirectMedia {
+                    prepared,
+                    viewer_adoption: viewer_adoption.explicit_file(),
+                };
                 let action = match self.sidecar_restore.as_mut() {
                     Some(state) => state.defer_main_list_action(action).err(),
                     None => Some(action),
@@ -1803,7 +2377,7 @@ impl App {
                     self.finish_main_list_after_hydration(action);
                 }
             } else {
-                self.open_startup_file_if_visible(&result.requested);
+                self.open_startup_file_if_visible(&result.requested, viewer_adoption);
             }
         }
         StartupOpenApplyOutcome::Opened
@@ -1837,7 +2411,7 @@ impl App {
             {
                 DetachedBuild::Built(ViewerContextDescriptor::Zip {
                     path: openable.to_path_buf(),
-                    entry_name: None,
+                    target: crate::app::DetachedZipTarget::RootBook,
                     archive_source_override: None,
                 })
             }
@@ -1863,7 +2437,7 @@ impl App {
                 };
                 DetachedBuild::Built(ViewerContextDescriptor::Zip {
                     path: cached,
-                    entry_name: None,
+                    target: crate::app::DetachedZipTarget::RootBook,
                     archive_source_override: Some(source),
                 })
             }
@@ -2067,7 +2641,10 @@ impl App {
                     let outcome =
                         app.load_folder_or_convert_archive_with_auto_fullscreen(openable, true);
                     if select_requested_file && matches!(outcome, FolderOpenOutcome::Loaded) {
-                        app.open_startup_file_if_visible(requested);
+                        app.open_startup_file_if_visible(
+                            requested,
+                            ViewerOpenAdoption::ContextContinuation,
+                        );
                     }
                     outcome
                 });
@@ -2104,92 +2681,58 @@ impl App {
     }
 
     pub(crate) fn open_default_startup_target(&mut self) {
-        let diagnostic = InitialNavigationTrace::begin("default-target-existing-loader-return");
-        let correlation = diagnostic.correlation();
-        let watch = diagnostic.watch;
-        let adoption = event_span(Lane::Navigation, Stage::InitialTargetAdopt, correlation)
-            .watched_optional(watch)
-            .detail("default-target-call-return");
-        let outcome = self.open_default_startup_target_observed(correlation, watch);
-        adoption.finish(outcome);
-        diagnostic.finish(outcome);
+        self.start_default_startup_input(self.settings.clone());
     }
 
-    fn open_default_startup_target_observed(
+    pub(super) fn start_default_startup_input(&mut self, settings: crate::settings::Settings) {
+        let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+        // This is a typed default input to the same resolver, never an explicit empty path.
+        if let Some(pending) = self.startup_open_path_resolve_pending.take() {
+            self.finish_replaced_startup_open_pending(pending, "resolver_replaced");
+        }
+        let requested = crate::pdf_loader::LeasedEpubPath::try_new(PathBuf::new())
+            .expect("an empty default placeholder cannot hold an EPUB lease");
+        let navigation = self.main_folder_history_available().then(|| {
+            self.capture_main_list_navigation(
+                MainHistoryOperation::Direct(DirectNavigationPurpose::Navigation),
+                self.copied_destination_source_proof(),
+            )
+        });
+        let _ = self.spawn_startup_resolver(
+            StartupResolveInput::Default(Box::new(settings)),
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            requested,
+            navigation,
+            None,
+            false,
+            &ctx,
+        );
+    }
+
+    /// The owned preparation retains the absolute target path and its metadata, and adoption
+    /// retains the exact request. No numeric index crosses the old reader's terminal close.
+    pub(super) fn install_direct_media_reader_for_open(
         &mut self,
-        correlation: u64,
-        watch: Option<WatchHandle>,
-    ) -> Outcome {
-        if self.settings.startup_folder_mode == crate::settings::StartupFolderMode::Previous {
-            let load = event_span(Lane::Navigation, Stage::InitialTargetScan, correlation)
-                .watched_optional(watch)
-                .detail("previous-list-call-return");
-            self.open_previous_startup_list();
-            load.finish(Outcome::Ok);
-            return Outcome::Ok;
-        }
-        if self.settings.startup_folder_mode == crate::settings::StartupFolderMode::ReadingHistory {
-            let load = event_span(Lane::Navigation, Stage::InitialTargetScan, correlation)
-                .watched_optional(watch)
-                .detail("reading-history-call-return");
-            self.enter_reading_history();
-            load.finish(Outcome::Ok);
-        } else if should_start_in_drive_list(&self.settings) {
-            let load = event_span(Lane::Navigation, Stage::InitialTargetScan, correlation)
-                .watched_optional(watch)
-                .detail("drive-list-call-return");
-            self.enter_drive_list(None);
-            load.finish(Outcome::Ok);
-        } else {
-            let resolve = event_span(Lane::Navigation, Stage::InitialTargetResolve, correlation)
-                .watched_optional(watch)
-                .detail("default-known-folder-resolution");
-            let folder = crate::known_folders::startup_folder(
-                self.settings.startup_folder_mode,
-                self.settings.last_folder.as_deref(),
-                self.settings.startup_folder_path.as_deref(),
-            );
-            resolve.finish(if folder.is_some() {
-                Outcome::Ok
-            } else {
-                Outcome::Skipped
-            });
-            let Some(folder) = folder else {
-                return Outcome::Skipped;
-            };
-            // last_folder には変換アーカイブ (RAR/CBR/7z/LZH) の元パスが入りうるので、
-            // load_folder ではなく load_folder_or_convert_archive を通す。キャッシュが
-            // あれば open_archive_via_cache が元アーカイブを開き直し (current_folder は
-            // キャッシュ ZIP だが address/override は元アーカイブ)、無ければ変換ダイアログを
-            // 出す。通常フォルダ / ネイティブ ZIP/PDF は format=None なので load_folder に委譲され挙動不変。
-            //
-            // 前回のカーソルは、開くのが**前回いた場所そのもの**のときだけ復元する。
-            // 選択機構は増やさず、BS 戻りや親フォルダボタンが使っている `select_after_load`
-            // にそのまま乗る (名前でケース無視照合 → フィルタで隠れていれば直近の可視 idx)。
-            // 代入が無条件なのは、起動フォルダを開く時点で `select_after_load` に意見を
-            // 持つ経路が他に無いため (BS 戻りも親フォルダボタンも、まだ 1 度も動いていない)。
-            let previous_selection = self.select_after_load.clone();
-            let previous_scroll = self.grid_scroll.row_anchor();
-            let hint = crate::known_folders::startup_cursor_hint(&self.settings, &folder);
-            self.select_after_load = hint.as_ref().map(|(name, _)| name.clone());
-            self.grid_scroll
-                .set_row_anchor(hint.and_then(|(_, rows)| rows));
-            let load = event_span(Lane::Navigation, Stage::InitialTargetScan, correlation)
-                .watched_optional(watch)
-                .detail("default-existing-loader-call-return");
-            let outcome = self.load_folder_or_convert_archive(folder);
-            let refused = matches!(
-                outcome,
-                FolderOpenOutcome::Ignored | FolderOpenOutcome::Refused(_)
-            );
-            load.finish(if refused { Outcome::Error } else { Outcome::Ok });
-            if refused {
-                self.select_after_load = previous_selection;
-                self.grid_scroll.set_row_anchor(previous_scroll);
-                return Outcome::Error;
+        prepared: DirectMediaPrepared,
+        viewer_adoption: ViewerOpenAdoption,
+    ) -> Option<(crate::snapshot::SnapshotTarget, ViewerOpenAdoption)> {
+        self.current_folder.as_ref()?;
+        prepared.requested_path()?;
+        #[cfg(windows)]
+        let viewer_adoption = if viewer_adoption.needs_main_preparation()
+            && Self::browser_overlay_adoption(viewer_adoption)
+        {
+            let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
+            if !self.prepare_browser_overlay_open(&ctx) {
+                return None;
             }
-        }
-        Outcome::Ok
+            viewer_adoption.after_main_preparation()
+        } else {
+            viewer_adoption
+        };
+        // Resolve against the post-close items and capture that reader's return basis.
+        self.install_direct_media_reader(prepared)
+            .map(|target| (target, viewer_adoption))
     }
 
     /// Reuse the transient snapshot owner: the base grid remains projected, while the exact
@@ -2199,13 +2742,11 @@ impl App {
         mut prepared: DirectMediaPrepared,
     ) -> Option<crate::snapshot::SnapshotTarget> {
         let origin_path = self.current_folder.clone()?;
-        let requested = match &prepared.item {
-            GridItem::Image(path) | GridItem::Video(path) | GridItem::Audio(path) => path.clone(),
-            _ => return None,
-        };
+        let requested = prepared.requested_path()?.to_path_buf();
         if startup_file_idx(&self.items, &requested).is_some() {
             return Some(crate::snapshot::SnapshotTarget::Fs(requested));
         }
+        self.end_page_edit_tools_for_viewer_item_change("direct_media_reader");
         let return_origin = self.current_top_level_restore_snapshot().map(|restore| {
             top_level_grid_view::TopLevelGridOrigin {
                 restore,
@@ -2217,6 +2758,7 @@ impl App {
         let basis_generation = self.items_generation;
         let saved_projection_recipe = self.projection_recipe.clone();
         let saved_viewing_state = self.capture_snapshot_viewing_state();
+        let saved_folder_order = self.capture_snapshot_folder_order();
         let saved_items = self.items.clone();
         let saved_thumbnails = self.thumbnails.clone();
         let saved_image_metas = self.image_metas.clone();
@@ -2268,6 +2810,7 @@ impl App {
             crate::rating_sort::RatingSortKey::Supported(stars) => Some(stars as u8),
             crate::rating_sort::RatingSortKey::Unsupported => None,
         };
+        self.retire_folder_order_for_listing();
         self.items = reader_items;
         // A direct audio/video exception makes the reader a mixed ordinary list. The saved
         // grid recipe is restored by the existing DirectMedia snapshot on return.
@@ -2314,10 +2857,12 @@ impl App {
             },
             generation_id,
             saved_items: saved_items.clone(),
+            saved_folder_order,
             saved_page_identity_index: saved_page_identity_index.clone(),
             saved_projection_recipe: saved_projection_recipe.clone(),
             saved_viewing_state,
             saved_thumbnails: saved_thumbnails.clone(),
+            saved_converted_archive_sources: self.converted_archive_cache_paths.clone(),
             saved_image_metas: saved_image_metas.clone(),
             saved_visible_indices,
             saved_scroll_offset_y,
@@ -2325,6 +2870,7 @@ impl App {
             saved_zip_nav,
             list_view_items: saved_items,
             list_view_thumbnails: saved_thumbnails,
+            list_view_converted_archive_sources: self.converted_archive_cache_paths.clone(),
             list_view_image_metas: saved_image_metas,
             list_view_page_identity_index: saved_page_identity_index.clone(),
             list_view_projection_recipe: saved_projection_recipe,
@@ -2423,8 +2969,16 @@ impl App {
         }
     }
 
-    fn open_startup_file_if_visible(&mut self, requested: &Path) {
-        if let Err(error) = self.open_loaded_file_fullscreen(requested, "startup_open_file") {
+    fn open_startup_file_if_visible(
+        &mut self,
+        requested: &Path,
+        viewer_adoption: ViewerOpenAdoption,
+    ) {
+        if let Err(error) = self.open_loaded_file_fullscreen_with_adoption(
+            requested,
+            "startup_open_file",
+            viewer_adoption,
+        ) {
             crate::logger::log(format!("startup open: {error}"));
         }
     }
@@ -2435,6 +2989,19 @@ impl App {
         &mut self,
         requested: &Path,
         input_reason: &'static str,
+    ) -> Result<usize, String> {
+        self.open_loaded_file_fullscreen_with_adoption(
+            requested,
+            input_reason,
+            ViewerOpenAdoption::MainNew,
+        )
+    }
+
+    pub(super) fn open_loaded_file_fullscreen_with_adoption(
+        &mut self,
+        requested: &Path,
+        input_reason: &'static str,
+        viewer_adoption: ViewerOpenAdoption,
     ) -> Result<usize, String> {
         let Some(idx) = startup_file_idx(&self.items, requested) else {
             return Err(format!(
@@ -2448,6 +3015,7 @@ impl App {
                 requested.display()
             ));
         }
+        let viewer_adoption = viewer_adoption.explicit_file();
         self.move_grid_cursor(Some(idx), crate::app::GridCursorIntent::Automatic);
         self.grid_scroll.set_reveal_requested(true);
         crate::logger::log(format!(
@@ -2456,7 +3024,12 @@ impl App {
         ));
         self.bump_input_seq_for_item(input_reason, idx);
         self.fs_open_intent_from_grid = true;
-        self.open_fullscreen(idx, crate::app::HistoryTrigger::UserChosen);
+        self.open_fullscreen_with_adoption(
+            idx,
+            crate::app::HistoryTrigger::UserChosen,
+            None,
+            viewer_adoption,
+        );
         Ok(idx)
     }
 }
@@ -2672,6 +3245,203 @@ fn resolve_startup_open_path(
         rar_volume_proof,
         elapsed_ms,
         direct_media,
+        folder_scan: None,
+        scan_policy: None,
+        scan_policy_mixed: false,
+        default_target: None,
+    }
+}
+
+fn spawn_startup_worker(
+    worker: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    if FORCE_STARTUP_OPEN_RESOLVE_SPAWN_FAILURE.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other(
+            "forced startup path resolver spawn failure",
+        ));
+    }
+    std::thread::Builder::new()
+        .name("startup-open-resolve".into())
+        .spawn(worker)
+}
+
+fn resolve_default_startup_target(
+    settings: &crate::settings::Settings,
+) -> StartupOpenPathResolveResult {
+    use crate::settings::{StartupFolderMode as Mode, StartupListRestore, StartupListTarget};
+    let started = std::time::Instant::now();
+    let (folder, target) = match settings.startup_folder_mode {
+        Mode::ReadingHistory => (None, DefaultStartupTarget::ReadingHistory),
+        Mode::Drives => (None, DefaultStartupTarget::Drives),
+        Mode::Previous => {
+            let StartupListRestore::V1 { target, cursor } =
+                settings.startup_list_restore.clone().unwrap_or_default();
+            if target == StartupListTarget::DriveList {
+                (None, DefaultStartupTarget::Drives)
+            } else {
+                let path = match &target {
+                    StartupListTarget::PhysicalList { logical_path, .. } => {
+                        Some(logical_path.as_path())
+                    }
+                    _ => None,
+                };
+                let folder = crate::known_folders::startup_folder(Mode::Previous, path, None);
+                let target = if let Some(folder) = folder.as_ref() {
+                    let (target, cursor) =
+                        if path.is_some_and(|path| crate::folder_tree::path_eq(path, folder)) {
+                            (target, cursor)
+                        } else {
+                            (
+                                StartupListTarget::PhysicalList {
+                                    logical_path: folder.clone(),
+                                    zip_prefix: None,
+                                },
+                                None,
+                            )
+                        };
+                    DefaultStartupTarget::Folder {
+                        intent: StartupListIntent::RestoreList { target, cursor },
+                        cursor: None,
+                    }
+                } else {
+                    DefaultStartupTarget::Unavailable
+                };
+                (folder, target)
+            }
+        }
+        mode => {
+            let folder = crate::known_folders::startup_folder(
+                mode,
+                settings.last_folder.as_deref(),
+                settings.startup_folder_path.as_deref(),
+            );
+            let target = folder
+                .as_ref()
+                .map(|folder| DefaultStartupTarget::Folder {
+                    intent: StartupListIntent::ExplicitList,
+                    cursor: crate::known_folders::startup_cursor_hint(settings, folder),
+                })
+                .unwrap_or(DefaultStartupTarget::Unavailable);
+            (folder, target)
+        }
+    };
+    // Use the physical resolver's classification, including directories named *.zip/pdf/epub.
+    let mut result = match folder {
+        Some(folder) => {
+            resolve_startup_open_path(folder, StartupOpenPathSource::InitialStartup, None, true)
+        }
+        None => StartupOpenPathResolveResult {
+            requested: PathBuf::new(),
+            resolved: None,
+            bookmark_relative_page_openable: None,
+            rar_volume_proof: None,
+            elapsed_ms: 0.0,
+            direct_media: None,
+            folder_scan: None,
+            scan_policy: None,
+            scan_policy_mixed: false,
+            default_target: None,
+        },
+    };
+    result.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    result.default_target = Some(target);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_startup_resolved_target(
+    result: &mut StartupOpenPathResolveResult,
+    policy: folder_scan::FolderScanPolicy,
+    folder_order_handle: Option<&crate::folder_order::FolderOrderHandle>,
+    scan_main: bool,
+    cancel: &AtomicBool,
+    phase: &StartupScanPhase,
+    ctx: &egui::Context,
+    correlation: Option<u64>,
+    watch: Option<WatchHandle>,
+    source: &'static str,
+    seq: u64,
+    resolve_ms: f64,
+) {
+    let scan_started = std::time::Instant::now();
+    let directory = scan_main
+        && result.resolved.as_ref().is_some_and(|resolution| {
+            matches!(
+                resolution.kind,
+                crate::folder_tree::OpenablePathKind::Directory
+            )
+        });
+    if directory && !cancel.load(Ordering::Relaxed) {
+        phase.begin();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        let span = correlation.map(|id| {
+            event_span(Lane::Navigation, Stage::InitialTargetScan, id).watched_optional(watch)
+        });
+        let path = &result.resolved.as_ref().unwrap().path;
+        let (scan, mixed) = policy.scan_checked(path, Some(cancel));
+        let scan = scan.map(|mut scan| {
+            scan.folder_order_input = crate::folder_order::FolderOrderListingInput::read_worker(
+                folder_order_handle,
+                path,
+            );
+            scan
+        });
+        result.scan_policy_mixed = mixed;
+        if let Some(span) = span {
+            span.finish(if cancel.load(Ordering::Relaxed) {
+                Outcome::Cancelled
+            } else if scan.is_ok() {
+                Outcome::Ok
+            } else {
+                Outcome::Error
+            });
+        }
+        result.folder_scan = Some(scan.map_err(|error| error.to_string()));
+        result.scan_policy = Some(policy);
+    }
+    if crate::perf::is_enabled() {
+        let (folders, media) = result
+            .folder_scan
+            .as_ref()
+            .and_then(|scan| scan.as_ref().ok())
+            .map_or((0, 0), |scan| (scan.folders.len(), scan.all_media.len()));
+        let outcome = if cancel.load(Ordering::Relaxed) {
+            "cancelled"
+        } else if result.folder_scan.as_ref().is_some_and(Result::is_err)
+            || (result.resolved.is_none()
+                && !matches!(
+                    result.default_target,
+                    Some(DefaultStartupTarget::Drives | DefaultStartupTarget::ReadingHistory)
+                ))
+        {
+            "failed"
+        } else if result.folder_scan.is_some() {
+            "scanned"
+        } else {
+            "not_directory"
+        };
+        crate::perf::event(
+            "nav",
+            "startup_resolve_scan",
+            None,
+            seq,
+            &[
+                ("resolve_ms", serde_json::Value::from(resolve_ms)),
+                (
+                    "scan_ms",
+                    serde_json::Value::from(if directory {
+                        scan_started.elapsed().as_secs_f64() * 1000.0
+                    } else {
+                        0.0
+                    }),
+                ),
+                ("folders", serde_json::Value::from(folders)),
+                ("media", serde_json::Value::from(media)),
+                ("outcome", serde_json::Value::from(outcome)),
+                ("source", serde_json::Value::from(source)),
+            ],
+        );
     }
 }
 
@@ -2680,8 +3450,219 @@ fn resolve_startup_open_path(
 mod agent_open_tests;
 
 #[cfg(test)]
+#[path = "startup_scan_tests.rs"]
+mod startup_scan_tests;
+
+#[cfg(test)]
+#[path = "startup_scan_policy_tests.rs"]
+mod startup_scan_policy_tests;
+
+#[cfg(test)]
+#[path = "startup_default_tests.rs"]
+mod startup_default_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // A controlled resolver completion must include the same directory scan as
+    // the real resolver worker. Resolving the path alone leaves a second async
+    // open and skips the resolver's Loaded-only explicit-file continuation.
+    fn resolved_startup_result_for_test(
+        app: &App,
+        requested: PathBuf,
+        source: StartupOpenPathSource,
+        scan_main: bool,
+        ctx: &egui::Context,
+    ) -> StartupOpenPathResolveResult {
+        let mut result = resolve_startup_open_path(requested, source, None, true);
+        let resolve_ms = result.elapsed_ms;
+        let folder_order_handle = app.folder_order_handle();
+        scan_startup_resolved_target(
+            &mut result,
+            app.folder_scan_policy(),
+            folder_order_handle.as_ref(),
+            scan_main,
+            &AtomicBool::new(false),
+            &StartupScanPhase::new(),
+            ctx,
+            None,
+            None,
+            "controlled-test",
+            app.input_seq,
+            resolve_ms,
+        );
+        result
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn browser818_open_owner_initial_activation_and_agent_keep_intent_through_restore() {
+        use crate::app::external_open::ViewerOpenIntent;
+        for source in [
+            StartupOpenPathSource::InitialStartup,
+            StartupOpenPathSource::Activation,
+            StartupOpenPathSource::Agent,
+        ] {
+            for overlay in [false, true] {
+                let mut app = setup_app_for_test();
+                app.initialized = true;
+                app.active_quick_folder_slot = None;
+                app.settings.detached_viewer_enabled = false;
+                app.settings.detached_viewer_open_images_in_window = false;
+                let folder = app.tmp.path().join("browser818-request");
+                std::fs::create_dir(&folder).unwrap();
+                let requested = folder.join("b.png");
+                for path in [folder.join("a.png"), requested.clone()] {
+                    image::RgbaImage::new(2, 2).save(path).unwrap();
+                }
+                app.folder_history.insert(folder.clone(), (99.0, Some(0)));
+                let intent = if overlay {
+                    ViewerOpenIntent::BrowserOverlay {
+                        placement: crate::detached_window_geometry::PhysicalWindowPlacement {
+                            outer: crate::detached_window_geometry::PhysicalRect {
+                                left: 20,
+                                top: 30,
+                                right: 820,
+                                bottom: 630,
+                            },
+                            maximized: false,
+                        },
+                    }
+                } else {
+                    ViewerOpenIntent::Preferences
+                };
+                let request = ViewerOpenRequest::new(intent);
+                match source {
+                    StartupOpenPathSource::InitialStartup => {
+                        app.set_startup_open_request(ExplicitOpenPath::new(
+                            requested.clone(),
+                            request,
+                        ));
+                        assert_eq!(app.startup_open_path.as_ref().unwrap().request, request);
+                        app.poll_deferred_startup_open_path(&egui::Context::default());
+                    }
+                    StartupOpenPathSource::Activation => {
+                        app.activation_open_path_tx
+                            .send(
+                                crate::single_instance::ActivationOpenPath::received_with_request(
+                                    requested.clone(),
+                                    app.remote_session_handle(),
+                                    request,
+                                ),
+                            )
+                            .unwrap();
+                        app.poll_activation_open_paths(&egui::Context::default());
+                    }
+                    StartupOpenPathSource::Agent => {
+                        assert_eq!(
+                            app.start_startup_open_request_with_navigation(
+                                ExplicitOpenPath::new(requested.clone(), request),
+                                source,
+                                &egui::Context::default(),
+                                None,
+                            ),
+                            StartupOpenAdmission::Admitted
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+                let result = resolved_startup_result_for_test(
+                    &app,
+                    requested.clone(),
+                    source,
+                    true,
+                    &egui::Context::default(),
+                );
+                let pending = app.startup_open_path_resolve_pending.as_mut().unwrap();
+                assert_eq!(
+                    pending.owner.viewer_open_adoption().request(),
+                    Some(request)
+                );
+                // Supply the real resolver result through a controlled completion channel.
+                // The original worker's dropped receiver cannot affect the accepted owner.
+                let (tx, rx) = mpsc::channel();
+                pending.rx = rx;
+                tx.send(result).unwrap();
+                app.poll_startup_open_path_resolve(&egui::Context::default());
+                assert!(app.startup_open_path_resolve_pending.is_none());
+                assert!(
+                    app.sidecar_restore_active(),
+                    "the listing restore must still own the open"
+                );
+                assert_eq!(
+                    app.sidecar_restore
+                        .as_ref()
+                        .unwrap()
+                        .viewer_open_adoption_for_test()
+                        .unwrap()
+                        .request(),
+                    Some(request)
+                );
+                app.finish_page_identity_preparation_for_test();
+                let idx = startup_file_idx(&app.items, &requested).unwrap();
+                assert_eq!(app.selected, Some(idx));
+                assert_eq!(app.fullscreen_idx, Some(idx));
+                assert!(app.startup_open_path.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn browser818_open_owner_same_path_new_request_cancels_only_old_receiver() {
+        let mut app = setup_app_for_test();
+        let folder = app.tmp.path().to_path_buf();
+        let old = ViewerOpenRequest::preferences();
+        let new = ViewerOpenRequest::preferences();
+        let (old_tx, old_cancel) =
+            section1285_resolver(&mut app, StartupOpenPathOwner::Activation(old), &folder);
+        assert_eq!(
+            app.start_startup_open_request_with_navigation(
+                ExplicitOpenPath::new(folder.clone(), new),
+                StartupOpenPathSource::Activation,
+                &egui::Context::default(),
+                None,
+            ),
+            StartupOpenAdmission::Admitted
+        );
+        assert!(old_cancel.load(Ordering::Relaxed));
+        assert!(old_tx.send(section1285_result(&folder)).is_err());
+        let pending = app.startup_open_path_resolve_pending.as_ref().unwrap();
+        assert_eq!(pending.owner.viewer_open_adoption().request(), Some(new));
+        assert!(!pending.cancel.load(Ordering::Relaxed));
+        assert_ne!(old, new);
+    }
+
+    #[test]
+    fn browser818_open_owner_initial_wait_keeps_entire_request() {
+        let mut app = setup_app_for_test();
+        let folder = app.tmp.path().to_path_buf();
+        let request = ViewerOpenRequest::preferences();
+        // Deferred startup waits before initialization without consuming its typed request.
+        app.initialized = false;
+        app.set_startup_open_request(ExplicitOpenPath::new(folder.clone(), request));
+        app.poll_deferred_startup_open_path(&egui::Context::default());
+        assert_eq!(app.startup_open_path.as_ref().unwrap().request, request);
+        assert_eq!(app.startup_open_path.as_deref(), Some(folder.as_path()));
+        assert!(app.startup_open_path_resolve_pending.is_none());
+    }
+
+    #[test]
+    fn browser818_open_owner_remote_suspension_keeps_initial_identity() {
+        let mut app = setup_app_for_test();
+        let path = app.tmp.path().to_path_buf();
+        let request = ViewerOpenRequest::preferences();
+        let (tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(request),
+            &path,
+        );
+        app.cancel_unresolved_open_for_remote_session();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(tx.send(section1285_result(&path)).is_err());
+        assert_eq!(app.startup_open_path.as_ref().unwrap().request, request);
+        assert_eq!(app.startup_open_path.as_deref(), Some(path.as_path()));
+    }
 
     fn section1285_resolver(
         app: &mut App,
@@ -2698,6 +3679,10 @@ mod tests {
             rx,
             started_at: std::time::Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
             diagnostic: None,
         });
@@ -2716,6 +3701,10 @@ mod tests {
             bookmark_relative_page_openable: None,
             elapsed_ms: 1.0,
             direct_media: None,
+            folder_scan: None,
+            scan_policy: None,
+            scan_policy_mixed: false,
+            default_target: None,
         }
     }
 
@@ -2747,26 +3736,34 @@ mod tests {
     fn section1419_complete_resolver(app: &mut App, ctx: &egui::Context) {
         let pending = app
             .startup_open_path_resolve_pending
-            .as_mut()
+            .as_ref()
             .expect("B resolver");
         let path = pending.requested.to_path_buf();
         let source = pending.owner.source();
+        let scan_main = unresolved_open_owner_is_main(&pending.owner);
+        let result = resolved_startup_result_for_test(app, path, source, scan_main, ctx);
+        let pending = app.startup_open_path_resolve_pending.as_mut().unwrap();
         pending.cancel.store(true, Ordering::Relaxed);
         pending.cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         pending.rx = rx;
-        tx.send(resolve_startup_open_path(path, source, None, true))
-            .unwrap();
+        tx.send(result).unwrap();
         app.poll_startup_open_path_resolve(ctx);
         app.finish_history_restore_preparation_for_test();
         app.finish_page_identity_preparation_for_test();
         let _ = app.with_active_viewer_context(|reader| {
+            let policy = reader.folder_scan_policy();
             if let Some(pending) = reader.folder_pane_open_pending.as_mut() {
                 let path = pending.path.clone();
                 pending.cancel.store(true, Ordering::Relaxed);
                 pending.cancel = Arc::new(AtomicBool::new(false));
                 let (tx, rx) = mpsc::channel();
-                tx.send(Ok(scan_directory(&path))).unwrap();
+                tx.send(FolderOpenScanResult {
+                    scan: Ok(scan_directory(&path)),
+                    policy,
+                    policy_mixed: false,
+                })
+                .unwrap();
                 pending.rx = rx;
                 assert!(matches!(
                     reader.poll_detached_physical_folder_open(ctx),
@@ -2776,6 +3773,211 @@ mod tests {
             reader.finish_history_restore_preparation_for_test();
             reader.finish_page_identity_preparation_for_test();
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_bookmark_preparing_context_leaf_open_keeps_its_owner_and_sibling() {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.active_quick_folder_slot = None;
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        app.settings.page_turn_animation_enabled = false;
+        let folder = app.tmp.path().join("realmachine50-bookmark-continuation");
+        std::fs::create_dir_all(&folder).unwrap();
+        let requested = folder.join("page.jpg");
+        image::RgbImage::from_pixel(8, 12, image::Rgb([90, 100, 110]))
+            .save(&requested)
+            .unwrap();
+        let sibling_window = 89_050;
+        let sibling = app.push_window_context_for_test(&ctx, sibling_window, |reader| {
+            crate::app::depth_view_tests::install_pages(reader, &ctx);
+        });
+        let sibling_before = app.with_window_context_for_test(sibling, |reader| {
+            (
+                reader.items.clone(),
+                reader.items_generation,
+                reader.fullscreen_idx,
+            )
+        });
+
+        // The real bookmark admission reserves the loading C and its window lease.
+        app.open_bookmark_browser_row(&ctx, &section1419_row(&folder));
+        let window = app
+            .active_detached_window_id()
+            .expect("bookmark loading window");
+        let context = app
+            .active_viewer_context_id()
+            .expect("bookmark loading context");
+        assert_ne!(context, app.viewer_context_main());
+        assert!(
+            app.active_detached_session.is_some_and(
+                |session| session.content_phase == DetachedSessionContentPhase::Preparing
+            )
+        );
+        let owner = app
+            .startup_open_path_resolve_pending
+            .as_ref()
+            .unwrap()
+            .owner
+            .clone();
+        assert!(matches!(&owner, StartupOpenPathOwner::Bookmark(owner)
+            if owner.detached_lease == Some(DetachedSessionLease { window_id: window })));
+        assert_eq!(
+            owner.viewer_open_adoption(),
+            ViewerOpenAdoption::ContextContinuation
+        );
+
+        app.with_window_viewer_context(window, |reader| {
+            // Give the real Preparing bookmark owner the existing loaded-page
+            // fixture, then exercise its leaf adoption seam.
+            crate::app::depth_view_tests::install_pages(reader, &ctx);
+            reader.items[0] = GridItem::Image(requested.clone());
+            reader.current_folder = Some(folder.clone());
+            reader.fullscreen_idx = None;
+            reader
+                .open_startup_file_if_visible(&requested, ViewerOpenAdoption::ContextContinuation);
+            assert_eq!(reader.projected_viewer_context_id(), context);
+            assert_eq!(reader.detached_viewer_window_id(), Some(window));
+            let idx = reader
+                .fullscreen_idx
+                .expect("continuation opens the loaded page");
+            assert!(matches!(&reader.items[idx], GridItem::Image(path)
+                if crate::path_key::eq_keep_drive(path, &requested)));
+        })
+        .unwrap();
+
+        assert_eq!(app.active_viewer_context_id(), Some(context));
+        assert_eq!(app.active_detached_window_id(), Some(window));
+        assert_eq!(app.viewer_context_window(context), Some(window));
+        assert_eq!(
+            app.detached_image_windows.len(),
+            1,
+            "the loading owner never parks itself"
+        );
+        assert_eq!(app.detached_image_windows[0].id, sibling_window);
+        assert_eq!(app.viewer_context_window(sibling), Some(sibling_window));
+        app.with_window_context_for_test(sibling, |reader| {
+            assert_eq!(reader.items, sibling_before.0);
+            assert_eq!(reader.items_generation, sibling_before.1);
+            assert_eq!(reader.fullscreen_idx, sibling_before.2);
+        });
+    }
+
+    #[cfg(windows)]
+    fn realmachine50_live_depth_owner_fixture() -> (
+        crate::app::AppTestEnvForTest,
+        egui::Context,
+        ViewerContextId,
+        (u64, u64),
+    ) {
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.active_quick_folder_slot = None;
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = true;
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        let old =
+            app.build_active_context_for_test(Some(89_051), DetachedSource::Image, |reader| {
+                crate::app::depth_view_tests::install_pages(reader, &ctx);
+                reader.viewer_presentation = ViewerPresentation::DetachedWindow;
+                reader.detached_viewer_independent_active = true;
+                crate::app::depth_view_tests::install_ready_depth_for_export(reader);
+            });
+        let evidence = app.with_window_context_for_test(old, |reader| {
+            reader.mark_active_detached_viewport_rendered(&ctx);
+            let crate::fs_exclusive_view::FsExclusiveView::Depth(depth) = &reader.fs_exclusive_view
+            else {
+                unreachable!()
+            };
+            (depth.ready().unwrap().resource_id, reader.items_generation)
+        });
+        (app, ctx, old, evidence)
+    }
+
+    #[cfg(windows)]
+    fn realmachine50_assert_live_owner_not_handed_off(
+        app: &mut App,
+        old: ViewerContextId,
+        evidence: (u64, u64),
+    ) {
+        assert_eq!(app.active_viewer_context_id(), Some(old));
+        assert_eq!(app.active_detached_window_id(), Some(89_051));
+        assert_eq!(app.viewer_context_window(old), Some(89_051));
+        assert!(
+            app.detached_image_windows.is_empty(),
+            "unaccepted completion cannot park the live owner"
+        );
+        app.with_window_viewer_context(89_051, |reader| {
+            let crate::fs_exclusive_view::FsExclusiveView::Depth(depth) = &reader.fs_exclusive_view else {
+                panic!("unaccepted completion must retain the old Depth owner");
+            };
+            assert_eq!(depth.ready().unwrap().resource_id, evidence.0);
+            assert_eq!(reader.items_generation, evidence.1);
+            assert_eq!(reader.fullscreen_idx, Some(0));
+            assert!(matches!(&reader.items[0], GridItem::Image(path) if path == Path::new("depth-first.jpg")));
+        }).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_cancelled_bookmark_resolve_does_not_handoff_live_owner() {
+        let _input = crate::key_input::lock_test_input();
+        for completion_first in [false, true] {
+            let (mut app, ctx, old, evidence) = realmachine50_live_depth_owner_fixture();
+            let target = app.tmp.path().join("cancelled-bookmark");
+            std::fs::create_dir_all(&target).unwrap();
+            let owner = arm_section1339_bookmark(&mut app, 50_301, &target);
+            let (tx, cancel) = section1285_resolver(
+                &mut app,
+                StartupOpenPathOwner::Bookmark(owner.clone()),
+                &target,
+            );
+            if completion_first {
+                tx.send(section1285_result(&target)).unwrap();
+            }
+            assert!(app.cancel_bookmark_open_request(owner.request_id, "realmachine50_cancel"));
+            assert!(cancel.load(Ordering::Relaxed));
+            if !completion_first {
+                assert!(tx.send(section1285_result(&target)).is_err());
+            }
+            app.poll_startup_open_path_resolve(&ctx);
+            assert!(app.startup_open_path_resolve_pending.is_none());
+            assert!(app.bookmark_open_pending.is_none());
+            realmachine50_assert_live_owner_not_handed_off(&mut app, old, evidence);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_stale_bookmark_resolve_does_not_handoff_live_owner() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx, old, evidence) = realmachine50_live_depth_owner_fixture();
+        let target = app.tmp.path().join("stale-bookmark");
+        let replacement = app.tmp.path().join("current-bookmark");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&replacement).unwrap();
+        let stale = arm_section1339_bookmark(&mut app, 50_302, &target);
+        let current = arm_section1339_bookmark(&mut app, 50_303, &replacement);
+        assert!(
+            !app.startup_open_path_owner_is_current(&StartupOpenPathOwner::Bookmark(stale.clone()))
+        );
+        app.finish_startup_open_path_resolve(
+            StartupOpenPathOwner::Bookmark(stale),
+            section1285_result(&target),
+            &ctx,
+        );
+        assert_eq!(
+            app.bookmark_open_pending.as_ref().unwrap().request_id(),
+            current.request_id
+        );
+        assert!(!app.sidecar_restore_active());
+        realmachine50_assert_live_owner_not_handed_off(&mut app, old, evidence);
     }
 
     fn section1419_candidate(app: &mut App, target: &Path, ctx: &egui::Context) {
@@ -2981,7 +4183,12 @@ mod tests {
                     let late_a = |app: &mut App| {
                         if let Some((tx, cancel)) = &pane {
                             assert!(cancel.load(Ordering::Relaxed));
-                            assert!(tx.send(Ok(scan_directory(&a))).is_err());
+                            assert!(
+                                tx.send(
+                                    app.folder_open_scan_reply_for_test(Ok(scan_directory(&a)))
+                                )
+                                .is_err()
+                            );
                             assert!(app.poll_folder_pane_open(&ctx).is_none());
                         }
                         if let Some((tx, cancel)) = &classification {
@@ -3245,7 +4452,10 @@ mod tests {
                     .startup_open_path_resolve_pending
                     .as_ref()
                     .expect("B survives A continuation");
-                assert!(matches!(activation.owner, StartupOpenPathOwner::Activation));
+                assert!(matches!(
+                    activation.owner,
+                    StartupOpenPathOwner::Activation(_)
+                ));
                 assert!(!activation_cancel.load(Ordering::Relaxed));
                 let held = activation
                     .held_resolve_for_activation_admission
@@ -3259,11 +4469,12 @@ mod tests {
                     }
                     _ => None,
                 };
-                b_tx.send(resolve_startup_open_path(
+                b_tx.send(resolved_startup_result_for_test(
+                    &app,
                     destination.clone(),
                     StartupOpenPathSource::Activation,
-                    None,
                     true,
+                    &ctx,
                 ))
                 .unwrap();
                 app.poll_startup_open_path_resolve(&ctx);
@@ -3404,7 +4615,11 @@ mod tests {
         section1419_candidate(&mut app, &a, &ctx);
         // The snapshot activation slot is installed with a controlled receiver: candidate's
         // main continuation must not retire it, even before scope admission finishes.
-        let (_tx, cancel) = section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &b);
+        let (_tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+            &b,
+        );
         section1285_complete_main_scan(&mut app, &a, &ctx);
         assert_eq!(app.current_folder.as_ref(), Some(&a));
         assert!(!cancel.load(Ordering::Relaxed));
@@ -3492,7 +4707,10 @@ mod tests {
         result.resolved = None;
         b_tx.send(result).unwrap();
         app.poll_startup_open_path_resolve(&ctx);
-        assert!(tx.send(Ok(scan_directory(&a))).is_err());
+        assert!(
+            tx.send(app.folder_open_scan_reply_for_test(Ok(scan_directory(&a))))
+                .is_err()
+        );
         assert!(app.poll_folder_pane_open(&ctx).is_none());
         assert_eq!(app.current_folder.as_ref(), Some(&origin));
     }
@@ -3558,9 +4776,9 @@ mod tests {
                 std::fs::create_dir(&stale).unwrap();
                 app.current_folder = Some(origin.clone());
                 let owner = if activation {
-                    StartupOpenPathOwner::Activation
+                    StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences())
                 } else {
-                    StartupOpenPathOwner::InitialStartup
+                    StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences())
                 };
                 let (tx, cancel) = section1285_resolver(&mut app, owner, &stale);
                 // Published-but-unpolled completion must lose in the same way as slow I/O.
@@ -3622,9 +4840,9 @@ mod tests {
         );
         let ctx = egui::Context::default();
         app.poll_deferred_startup_open_path(&ctx);
-        assert_eq!(app.startup_open_path.as_ref(), Some(&target));
+        assert_eq!(app.startup_open_path.as_deref(), Some(target.as_path()));
         app.finish_epub_convert(crate::ui_dialogs::epub_convert::EpubConvertExit::Abort);
-        app.load_folder(other.clone());
+        app.load_folder_and_finish_for_test(other.clone());
         assert!(app.startup_open_path.is_none());
         app.poll_deferred_startup_open_path(&ctx);
         assert!(app.startup_open_path_resolve_pending.is_none());
@@ -3636,12 +4854,12 @@ mod tests {
         let mut app = setup_app_for_test();
         let folder = app.tmp.path().join("adopted");
         std::fs::create_dir(&folder).unwrap();
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         let target = app.tmp.path().join("initial");
         app.set_startup_open_path(target.clone());
         app.reload_current_folder_preserving_override();
-        assert_eq!(app.startup_open_path.as_ref(), Some(&target));
-        app.load_folder(folder);
+        assert_eq!(app.startup_open_path.as_deref(), Some(target.as_path()));
+        app.load_folder_and_finish_for_test(folder);
         assert!(app.startup_open_path.is_none());
     }
 
@@ -3658,8 +4876,11 @@ mod tests {
             }
             let stale = app.tmp.path().join("initial");
             app.set_startup_open_path(stale.clone());
-            let (_tx, cancel) =
-                section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &stale);
+            let (_tx, cancel) = section1285_resolver(
+                &mut app,
+                StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+                &stale,
+            );
 
             app.enter_reading_history_from_menu();
 
@@ -3688,13 +4909,19 @@ mod tests {
         let target = app.tmp.path().join("initial");
         std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(&target).unwrap();
-        app.load_folder(folder);
-        let (tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &target);
+        app.load_folder_and_finish_for_test(folder);
+        let (tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            &target,
+        );
         app.reload_current_folder_preserving_override();
         assert!(!cancel.load(Ordering::Relaxed));
         tx.send(section1285_result(&target)).unwrap();
         app.poll_startup_open_path_resolve(&egui::Context::default());
+        // This resolver fixture supplies no scan; finish the directory worker
+        // admitted by its continuation before checking the adopted destination.
+        app.finish_direct_navigation_scan_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&target));
     }
 
@@ -3702,13 +4929,19 @@ mod tests {
     fn section1285_fix_and_unfix_list_retire_older_main_resolvers() {
         let mut app = direct_reader_fixture();
         let stale = app.tmp.path().join("old-initial");
-        let (_tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &stale);
+        let (_tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            &stale,
+        );
         app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
         assert!(app.is_snapshot_active());
         assert!(cancel.load(Ordering::Relaxed));
-        let (_tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &stale);
+        let (_tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+            &stale,
+        );
         app.deactivate_snapshot();
         assert!(!app.is_snapshot_active());
         assert!(cancel.load(Ordering::Relaxed));
@@ -3723,9 +4956,12 @@ mod tests {
         let target = app.tmp.path().join("initial");
         std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(&target).unwrap();
-        app.load_folder(folder);
-        let (_tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &target);
+        app.load_folder_and_finish_for_test(folder);
+        let (_tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            &target,
+        );
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
@@ -3738,13 +4974,13 @@ mod tests {
         let ctx = egui::Context::default();
         app.poll_remote_session(&ctx);
         assert!(cancel.load(Ordering::Relaxed));
-        assert_eq!(app.startup_open_path.as_ref(), Some(&target));
+        assert_eq!(app.startup_open_path.as_deref(), Some(target.as_path()));
         app.retire_replaced_main_list_requests(None);
         app.enter_reading_history();
-        assert_eq!(app.startup_open_path.as_ref(), Some(&target));
+        assert_eq!(app.startup_open_path.as_deref(), Some(target.as_path()));
         handle.local_disconnect();
         app.poll_remote_session(&ctx);
-        assert_eq!(app.startup_open_path.as_ref(), Some(&target));
+        assert_eq!(app.startup_open_path.as_deref(), Some(target.as_path()));
         app.poll_deferred_startup_open_path(&ctx);
         assert!(app.startup_open_path.is_none());
         assert_eq!(
@@ -3770,8 +5006,11 @@ mod tests {
             let mut activation_cancel = None;
             if held {
                 let previous = app.startup_open_path_resolve_pending.take().unwrap();
-                let (_activation_tx, token) =
-                    section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &path);
+                let (_activation_tx, token) = section1285_resolver(
+                    &mut app,
+                    StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+                    &path,
+                );
                 activation_cancel = Some(token);
                 app.startup_open_path_resolve_pending
                     .as_mut()
@@ -3799,8 +5038,11 @@ mod tests {
             std::fs::create_dir(&target).unwrap();
             std::fs::write(target.join("page.jpg"), b"image").unwrap();
             let earlier = app.tmp.path().join("earlier");
-            let (_earlier_tx, earlier_cancel) =
-                section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &earlier);
+            let (_earlier_tx, earlier_cancel) = section1285_resolver(
+                &mut app,
+                StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+                &earlier,
+            );
             let next = match continuation {
                 "direct" => ClassifiedOpenContinuation::Direct {
                     auto_fullscreen: false,
@@ -3826,6 +5068,7 @@ mod tests {
                     },
                     dfs_continuation: None,
                     restore_intent: StartupListIntent::ExplicitList,
+                    search_origin: None,
                 },
                 _ => unreachable!(),
             };
@@ -3843,8 +5086,11 @@ mod tests {
             app.top_level_grid_view
                 .set_open_path_classification(Some(candidate));
             let later = app.tmp.path().join("later-activation");
-            let (_later_tx, later_cancel) =
-                section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &later);
+            let (_later_tx, later_cancel) = section1285_resolver(
+                &mut app,
+                StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+                &later,
+            );
             classified_tx
                 .send(Ok(ClassifiedOpenPath {
                     rar_volume_proof: None,
@@ -3880,7 +5126,8 @@ mod tests {
         pending.cancel.store(true, Ordering::Relaxed);
         pending.cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        tx.send(Ok(scan_directory(path))).unwrap();
+        tx.send(app.folder_open_scan_reply_for_test(Ok(scan_directory(path))))
+            .unwrap();
         pending.rx = rx;
         app.folder_pane_open_pending = Some(pending);
         app.post_render_main_navigation(
@@ -3927,9 +5174,9 @@ mod tests {
                 app.visible_indices = vec![0];
                 app.selected = Some(0);
                 let owner = if activation {
-                    StartupOpenPathOwner::Activation
+                    StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences())
                 } else {
-                    StartupOpenPathOwner::InitialStartup
+                    StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences())
                 };
                 let (tx, cancel) = section1285_resolver(&mut app, owner, &stale);
                 let ctx = egui::Context::default();
@@ -3967,13 +5214,19 @@ mod tests {
         let target = app.tmp.path().join("pane");
         std::fs::create_dir(&target).unwrap();
         let initial = app.tmp.path().join("initial");
-        let (_initial_tx, initial_cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &initial);
+        let (_initial_tx, initial_cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            &initial,
+        );
         app.start_folder_pane_open(target.clone());
         assert!(initial_cancel.load(Ordering::Relaxed));
         let later = app.tmp.path().join("later-activation");
-        let (later_tx, later_cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &later);
+        let (later_tx, later_cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+            &later,
+        );
         let ctx = egui::Context::default();
         section1285_complete_main_scan(&mut app, &target, &ctx);
         assert_eq!(app.current_folder.as_ref(), Some(&target));
@@ -4016,9 +5269,9 @@ mod tests {
                 let stale = app.tmp.path().join("stale-resolve");
                 std::fs::create_dir(&stale).unwrap();
                 let owner = if activation {
-                    StartupOpenPathOwner::Activation
+                    StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences())
                 } else {
-                    StartupOpenPathOwner::InitialStartup
+                    StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences())
                 };
                 let (tx, cancel) = section1285_resolver(&mut app, owner, &stale);
                 tx.send(section1285_result(&stale)).unwrap();
@@ -4050,8 +5303,11 @@ mod tests {
             crate::zip_tree::ZipTree::build(book, Vec::new()),
         )));
         let target = app.tmp.path().join("activation");
-        let (_tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::Activation, &target);
+        let (_tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+            &target,
+        );
         assert!(!app.zip_nav_back());
         assert!(!cancel.load(Ordering::Relaxed));
         assert!(app.startup_open_path_resolve_pending.is_some());
@@ -4062,10 +5318,14 @@ mod tests {
         let mut app = setup_app_for_test();
         let target = app.tmp.path().join("initial");
         std::fs::create_dir(&target).unwrap();
-        let (tx, cancel) =
-            section1285_resolver(&mut app, StartupOpenPathOwner::InitialStartup, &target);
+        let (tx, cancel) = section1285_resolver(
+            &mut app,
+            StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences()),
+            &target,
+        );
         tx.send(section1285_result(&target)).unwrap();
         app.poll_startup_open_path_resolve(&egui::Context::default());
+        app.finish_direct_navigation_scan_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&target));
         assert!(
             cancel.load(Ordering::Relaxed),
@@ -4127,13 +5387,16 @@ mod tests {
                 .file_type_visibility
                 .excluded_extensions
                 .insert("png".into());
-            let result = resolve_startup_open_path(requested.clone(), source, None, true);
-            assert!(result.direct_media.is_some());
             let ctx = egui::Context::default();
+            let result =
+                resolved_startup_result_for_test(&app, requested.clone(), source, true, &ctx);
+            assert!(result.direct_media.is_some());
             let owner = match source {
-                StartupOpenPathSource::InitialStartup => StartupOpenPathOwner::InitialStartup,
+                StartupOpenPathSource::InitialStartup => {
+                    StartupOpenPathOwner::InitialStartup(ViewerOpenRequest::preferences())
+                }
                 StartupOpenPathSource::Activation | StartupOpenPathSource::Agent => {
-                    StartupOpenPathOwner::Activation
+                    StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences())
                 }
                 StartupOpenPathSource::Bookmark => unreachable!(),
             };
@@ -4382,13 +5645,18 @@ mod tests {
             image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30]))
                 .save(parent.join("1.jpg"))
                 .unwrap();
-            let result = resolve_startup_open_path(
+            let result = resolved_startup_result_for_test(
+                &app,
                 target.clone(),
                 StartupOpenPathSource::Activation,
-                None,
                 true,
+                &ctx,
             );
-            app.finish_startup_open_path_resolve(StartupOpenPathOwner::Activation, result, &ctx);
+            app.finish_startup_open_path_resolve(
+                StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
+                result,
+                &ctx,
+            );
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while app.sidecar_restore_active() {
                 assert!(std::time::Instant::now() < deadline);
@@ -4527,6 +5795,7 @@ mod tests {
             request_id: 77,
             lease: DetachedSessionLease { window_id: 80002 },
             source_path: PathBuf::from("other-context.zip"),
+            target: crate::app::DetachedZipTarget::RootBook,
             collection_restore: None,
         });
         assert!(app.claim_open_request_owner(Path::new("other-context.zip"), &owner));
@@ -4667,7 +5936,10 @@ mod tests {
             assert!(app.should_promote_active_detached_video_for_main_context_change());
             let pdf = crate::pdf_loader::LeasedEpubPath::try_new(app.tmp.path().join("next.pdf"))
                 .unwrap();
-            app.prepare_pdf_visible_adoption(&pdf);
+            app.prepare_pdf_visible_adoption(
+                &pdf,
+                super::MainListInstallBoundary::UseInstallerBoundary,
+            );
             assert!(!app.direct_media_reader_active());
             assert!(
                 app.items.is_empty(),
@@ -4736,6 +6008,196 @@ mod tests {
             assert_eq!(app.items_generation, main_generation);
             assert!(Arc::ptr_eq(&app.page_identity_index, &basis_index));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_direct_media_production_forks_materialized_reader_and_restores_main_basis() {
+        realmachine50_direct_media_production_fork_case(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_direct_media_production_forks_live_policy_reader_and_restores_main_basis() {
+        realmachine50_direct_media_production_fork_case(true);
+    }
+
+    #[cfg(windows)]
+    fn realmachine50_direct_media_production_fork_case(live: bool) {
+        use super::super::file_type_resume::{PositionResolution, PreparedPageIdentityIndex};
+        let mut app = direct_reader_fixture();
+        let parent = app.current_folder.clone().unwrap();
+        let main = app.viewer_context_main();
+        app.selected = Some(1);
+        let basis_items = app.items.clone();
+        let basis_index = app.page_identity_index.clone();
+        let basis_generation = app.items_generation;
+        let projection_key = app.current_folder_projection_key(&parent);
+        let rows = Arc::new(folder_scan::FolderRowRecord::from_projection(
+            &parent,
+            &app.items,
+            &app.image_metas,
+            &HashMap::new(),
+            &[],
+        ));
+        app.folder_observation = Some(FolderObservation {
+            source: parent.clone(),
+            generation: basis_generation,
+            projection_key,
+            rows: rows.clone(),
+            removed: Arc::new(FolderRemovedRows::default()),
+            revision: 73,
+        });
+        let sibling_window = 89_053;
+        let sibling_folder = app.tmp.path().join("unrelated-direct-fork-sibling");
+        let sibling = app.build_window_context_for_test(sibling_window, |owner| {
+            owner.current_folder = Some(sibling_folder.clone());
+            owner.items = vec![GridItem::Image(sibling_folder.join("sibling.jpg"))];
+            owner.visible_indices = vec![0];
+            owner.thumbnails = vec![ThumbnailState::Pending];
+            owner.image_metas = vec![None];
+            owner.selected = Some(0);
+            owner.current_folder_watch = Some(CurrentFolderWatch::new(sibling_folder.clone(), 91));
+        });
+        let sibling_before = app.with_window_context_for_test(sibling, |owner| {
+            (
+                owner.pdf_render_epoch.snapshot(),
+                owner.items_generation,
+                owner.current_folder_watch.as_ref().unwrap().epoch,
+                owner.items.clone(),
+            )
+        });
+        let target = direct_fixture_target(&app, "m.png");
+        app.install_direct_media_reader(target).unwrap();
+        app.page_identity_index = Arc::new(PreparedPageIdentityIndex::prepare(
+            &app.items,
+            None,
+            app.settings.file_type_visibility.clone(),
+        ));
+        app.fullscreen_idx = Some(2);
+        // Live parking preserves a valid grid cursor separately from the active
+        // hidden media page. Materialized opening explicitly selects that page.
+        app.selected = Some(if live { 0 } else { 2 });
+        let reader_items = app.items.clone();
+        let reader_index = app.page_identity_index.clone();
+        let reader_generation = app.items_generation;
+        let reader_snapshot_generation = app.snapshot.as_ref().unwrap().generation_id;
+        let reader_positions: Vec<_> = reader_items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| crate::book_resume_db::ReadingPosition {
+                page: index,
+                identity: Some(crate::book_resume_db::PageIdentity::for_item(item, None).unwrap()),
+            })
+            .collect();
+        assert_eq!(app.current_reader_order(), &[0, 2, 1]);
+        let main_epoch = app.pdf_render_epoch.snapshot();
+
+        // Exercise the real registry plan/finish boundary. The live policy has
+        // no native runtime in this fixture and still transfers its real binding.
+        let live_window = live.then(|| app.ensure_detached_viewer_window_id());
+        let reader = if let Some(window) = live_window {
+            assert!(app.video_audio_mode_runtime.is_none());
+            app.fork_mounted_live_media_context(window)
+        } else {
+            app.fork_materialized_still_context(&parent, 2)
+        };
+        assert_ne!(reader, main);
+        assert_eq!(app.projected_viewer_context_id(), main);
+        assert!(!app.direct_media_reader_active());
+        assert!(app.snapshot.is_none());
+        assert_eq!(app.items, basis_items);
+        assert_eq!(app.current_reader_order(), &[0, 1]);
+        assert_eq!(app.visible_indices, vec![0, 1]);
+        assert_eq!(app.selected, Some(1), "restore the saved grid selection");
+        assert!(Arc::ptr_eq(&app.page_identity_index, &basis_index));
+        assert_eq!(app.items_generation, reader_generation.wrapping_add(1));
+        let restored_generation = app.items_generation;
+        assert!(
+            main_epoch.is_stale(),
+            "restoring the main basis retires its old work"
+        );
+        let fresh_main_epoch = app.pdf_render_epoch.snapshot();
+        assert!(!fresh_main_epoch.is_stale());
+        let observation = app
+            .folder_observation
+            .as_ref()
+            .expect("main basis observation");
+        assert_eq!(observation.source, parent);
+        assert_eq!(observation.generation, restored_generation);
+        assert_eq!(observation.projection_key, projection_key);
+        assert_eq!(observation.revision, 73);
+        assert!(Arc::ptr_eq(&observation.rows, &rows));
+        for (index, position) in reader_positions.iter().take(2).enumerate() {
+            assert_eq!(
+                app.page_identity_index.resolve(position),
+                PositionResolution::Restored(index)
+            );
+        }
+        assert_eq!(
+            app.page_identity_index.resolve(&reader_positions[2]),
+            PositionResolution::HiddenIdentity
+        );
+        if let Some(window) = live_window {
+            assert_eq!(app.viewer_context_window(reader), Some(window));
+            assert_eq!(app.viewer_context_window(main), None);
+        }
+        app.with_viewer_context(reader, |owner| {
+            assert!(owner.direct_media_reader_active());
+            assert!(matches!(owner.top_level_grid_view.surface(), top_level_grid_view::TopLevelGridSurface::Snapshot));
+            assert_eq!(owner.items, reader_items);
+            assert_eq!(owner.current_reader_order(), &[0, 2, 1]);
+            assert_eq!(owner.fullscreen_idx, Some(2));
+            assert_eq!(owner.selected, Some(if live { 0 } else { 2 }));
+            if live {
+                assert_eq!(owner.items_generation, reader_generation);
+            } else {
+                assert_ne!(owner.items_generation, reader_generation);
+                assert_ne!(owner.items_generation, restored_generation);
+            }
+            assert!(Arc::ptr_eq(&owner.page_identity_index, &reader_index));
+            assert_eq!(owner.snapshot.as_ref().unwrap().generation_id, reader_snapshot_generation);
+            assert!(matches!(&owner.snapshot.as_ref().unwrap().source_label,
+                crate::snapshot::SnapshotSourceLabel::DirectMedia { basis_generation: retained, target, .. }
+                    if *retained == basis_generation && target == &parent.join("m.png")));
+            for (index, position) in reader_positions.iter().enumerate() {
+                assert_eq!(owner.page_identity_index.resolve(position), PositionResolution::Restored(index));
+            }
+            let observation = owner.folder_observation.as_ref().expect("reader observation");
+            assert_eq!(observation.source, parent);
+            assert_eq!(observation.generation, owner.items_generation);
+            assert!(Arc::ptr_eq(&observation.rows, &rows));
+        }).unwrap();
+        assert_eq!(
+            app.items_generation, restored_generation,
+            "mounting the reader does not restore twice"
+        );
+        assert_eq!(app.selected, Some(1));
+        assert!(Arc::ptr_eq(&app.page_identity_index, &basis_index));
+        assert!(
+            app.pdf_render_epoch
+                .snapshot()
+                .same_request(&fresh_main_epoch)
+        );
+        assert_eq!(app.viewer_context_window(sibling), Some(sibling_window));
+        app.with_window_viewer_context(sibling_window, |owner| {
+            assert!(
+                owner
+                    .pdf_render_epoch
+                    .snapshot()
+                    .same_request(&sibling_before.0)
+            );
+            assert!(!sibling_before.0.is_stale());
+            assert_eq!(owner.items_generation, sibling_before.1);
+            assert_eq!(
+                owner.current_folder_watch.as_ref().unwrap().epoch,
+                sibling_before.2
+            );
+            assert_eq!(owner.items, sibling_before.3);
+            assert_eq!(owner.current_folder.as_ref(), Some(&sibling_folder));
+            assert_eq!(owner.selected, Some(0));
+        })
+        .unwrap();
     }
 
     fn arm_section1339_bookmark(

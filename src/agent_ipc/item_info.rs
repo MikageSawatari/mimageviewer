@@ -91,6 +91,11 @@ pub(super) fn read(
             CaptionField::NotPermitted
         },
         container_ai_caption: None,
+        transcript: if permission.transcripts {
+            TranscriptField::None
+        } else {
+            TranscriptField::NotPermitted
+        },
     };
 
     let mut legacy_rating_key = None;
@@ -266,9 +271,89 @@ pub(super) fn read(
     check_cancel(cancel)?;
     enrich(&mut output, &grid_item, path, legacy_rating_key.as_deref())?;
     enrich_caption(&mut output, path, metadata.as_ref(), permission.ai_captions)?;
+    enrich_transcript(&mut output, path, metadata.as_ref(), permission.transcripts)?;
     trim_descriptions(&mut output)?;
     check_cancel(cancel)?;
     Ok(output)
+}
+
+fn enrich_transcript(
+    output: &mut ItemInfo,
+    path: &Path,
+    metadata: Option<&std::fs::Metadata>,
+    permitted: bool,
+) -> Result<(), AgentError> {
+    // Non-media, containers and their subresources never query this store.
+    if output.item.subresource.is_some()
+        || !matches!(output.kind, ItemKind::Video | ItemKind::Audio)
+        || !metadata.is_some_and(std::fs::Metadata::is_file)
+    {
+        return Ok(());
+    }
+    output.transcript = read_transcript_summary(
+        &crate::transcript_db::TranscriptDb::db_path(),
+        path,
+        metadata.and_then(crate::transcript_db::FileSignature::from_metadata),
+        permitted,
+    )?;
+    Ok(())
+}
+
+/// Runs on the metadata response worker. Permission precedes opening the store;
+/// segment text is counted here but never included in the item-info response.
+fn read_transcript_summary(
+    db_path: &Path,
+    path: &Path,
+    current_signature: Option<crate::transcript_db::FileSignature>,
+    permitted: bool,
+) -> Result<TranscriptField, AgentError> {
+    use crate::transcript_db::{TranscriptDb, TranscriptStatus};
+    if !permitted {
+        return Ok(TranscriptField::NotPermitted);
+    }
+    let result = (|| {
+        let Some(db) = TranscriptDb::open_read_only(db_path)? else {
+            return Ok(TranscriptField::None);
+        };
+        let Some(row) = db.get(&TranscriptDb::normalize_path(path))? else {
+            return Ok(TranscriptField::None);
+        };
+        if row.status == TranscriptStatus::Failed {
+            return Ok(TranscriptField::Failed);
+        }
+        Ok(TranscriptField::Present(transcript_info(
+            &row,
+            current_signature,
+        )))
+    })();
+    result.map_err(|error: rusqlite::Error| {
+        log::error!("agent_ipc: transcript summary read failed: {error}");
+        super::internal()
+    })
+}
+
+/// Metadata shared by item-info summaries and paginated transcript responses.
+pub(super) fn transcript_info(
+    row: &crate::transcript_db::TranscriptRow,
+    current_signature: Option<crate::transcript_db::FileSignature>,
+) -> TranscriptInfo {
+    TranscriptInfo {
+        model: row.model_id.clone(),
+        created_at: row.created_at,
+        audio_stream: row.audio_stream,
+        duration_secs: row.duration_ms as f64 / 1000.0,
+        segment_count: row.segments.len() as u64,
+        char_count: row
+            .segments
+            .iter()
+            .map(|(_, _, text)| text.chars().count() as u64)
+            .sum(),
+        stale: crate::transcript_display_cache::transcript_is_stale(
+            row.signature,
+            current_signature,
+            row.config_version,
+        ),
+    }
 }
 
 fn enrich_caption(
@@ -424,31 +509,13 @@ fn enrich(
     path: &Path,
     legacy_rating_key: Option<&str>,
 ) -> Result<(), AgentError> {
-    // Match set_rating's virtual-book key as well as App's physical/page keys;
-    // neither a ZIP directory nor a page inherits the outer container's stars.
-    let rating_key = match item {
-        GridItem::ZipDir {
-            zip_path,
-            dir_prefix,
-            ..
-        } => super::metadata_write::zip_directory_rating_key(zip_path, dir_prefix),
-        _ => crate::edit_source::page_key_for_grid_item(item)
-            .unwrap_or_else(|| crate::adjustment_db::normalize_path(path)),
-    };
+    let rating_key = super::rating::RatingKey::for_item(item, legacy_rating_key.map(str::to_owned));
     let ratings_path = crate::rating_db::RatingDb::db_path();
     if ratings_path.try_exists().map_err(|_| super::internal())? {
         let db = crate::rating_db::RatingDb::open_readonly(ratings_path)
             .map_err(|_| super::internal())?;
-        // Presence matters: a current zero-star row must override old stars.
-        let keys: Vec<_> = std::iter::once(rating_key.clone())
-            .chain(legacy_rating_key.map(str::to_owned))
-            .collect();
-        let ratings = db.get_many(&keys);
-        output.rating = ratings
-            .get(&rating_key)
-            .copied()
-            .or_else(|| legacy_rating_key.and_then(|key| ratings.get(key).copied()))
-            .unwrap_or(0);
+        let keys = rating_key.keys().cloned().collect::<Vec<_>>();
+        output.rating = rating_key.resolve(&db.get_many(&keys));
     }
     let tags = super::optional_tags(&crate::tags_db::TagsDb::db_path())?;
     let tags = tags.map_or_else(Vec::new, |db| {
@@ -790,16 +857,7 @@ fn project_exif(source: Option<crate::exif_reader::ExifInfo>, gps: bool) -> Info
     };
     if gps {
         info.gps = (|| {
-            let latitude = coordinate(
-                &lookup("GPSLatitude")?,
-                lookup("GPSLatitudeRef").as_deref(),
-                90.0,
-            )?;
-            let longitude = coordinate(
-                &lookup("GPSLongitude")?,
-                lookup("GPSLongitudeRef").as_deref(),
-                180.0,
-            )?;
+            let coordinates = source.gps_coordinates()?;
             let altitude = lookup("GPSAltitude").and_then(|value| {
                 let altitude = value.split_whitespace().next()?.parse::<f64>().ok()?;
                 if !altitude.is_finite() {
@@ -816,39 +874,13 @@ fn project_exif(source: Option<crate::exif_reader::ExifInfo>, gps: bool) -> Info
                 )
             });
             Some(GpsInfo {
-                latitude,
-                longitude,
+                latitude: coordinates.latitude,
+                longitude: coordinates.longitude,
                 altitude,
             })
         })();
     }
     InfoField::Present(info)
-}
-
-fn coordinate(value: &str, reference: Option<&str>, maximum: f64) -> Option<f64> {
-    let components = value
-        .split(|c: char| !c.is_ascii_digit() && c != '.')
-        .filter(|p| !p.is_empty())
-        .map(str::parse::<f64>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let degrees = match components.as_slice() {
-        [d] => *d,
-        [d, m] if *m < 60.0 => d + m / 60.0,
-        [d, m, s] if *m < 60.0 && *s < 60.0 => d + m / 60.0 + s / 3600.0,
-        _ => return None,
-    };
-    if !degrees.is_finite() || degrees > maximum {
-        return None;
-    }
-    let direction = reference
-        .and_then(|r| r.chars().next())
-        .or_else(|| value.chars().last())?;
-    match direction {
-        'N' | 'E' => Some(degrees),
-        'S' | 'W' => Some(-degrees),
-        _ => None,
-    }
 }
 
 fn text(value: impl Into<String>) -> TextValue {

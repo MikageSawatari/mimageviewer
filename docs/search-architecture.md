@@ -23,7 +23,7 @@ Everythingは別の名前索引から同じSearch surfaceへ結果を供給す�
 | **Ctrl+R** | Everything ファイル名検索 | Everything の構文で実フォルダと対応する実ファイルを探す | Everything の索引範囲（お気に入り外も含む） | worker-only の直接 QUERY2 IPC → 完成dataset → 共通Search prepare/adopt |
 
 - **動画はコンテナ索引 (Ctrl+S) の対象外** — 動画はアイテムなので Ctrl+G で扱う。
-- **音声はコンテナ索引 (Ctrl+S) の対象外** — 音声はアイテムなので Ctrl+G でファイル名を扱う。
+- **音声はコンテナ索引 (Ctrl+S) の対象外** — 音声はアイテムなので Ctrl+G でファイル名と保存済み文字起こしを扱う。
 - **ZIP は原則として Ctrl+S で扱う**。保存済みの AI 説明文がある書庫・フォルダの本は
   Ctrl+G のアイテム索引にも載せる (U17、§4.6)。ZIP 内画像のメタ検索はどのモードでも行わない。
 - **製本ルート (`Settings.book_root` / 既定 `Pictures\mimageviewer\books`) は
@@ -88,14 +88,34 @@ Folder は拡張子によらず採用し、通常 scan と同じ mtime／size un
 同名collapseやsidecar探索で検索hitを別のファイルへ置換しない。通常sort/★/tag/編集準備は
 共通workerで行い、UIは完成したitems/metasと副作用を一つのadoption closureでinstallする。
 Everythingの動画pin WebPもprepare workerのreadonly DBで取得し、完成Arcマップを
-動画thumbnail workerへ渡す。Folder の動画 pin（cascade を含む）は既存 helper で同じ prepare worker 上から full-path key の catalog/cache map へ seed する。再投影ごとに現在の thumbnail owner を捕捉・照合する。採用時の`lookup_webps_many`やBLOB再取得は行わない。
+動画thumbnail workerへ渡す。Folderの動画pin（cascadeを含む）は同じprepare workerの既存helperで、
+検索自身の `__search_results__` catalog/cache mapへfull-path keyでseedする（§1.741）。
+検索poolがあれば `SearchThumbnailOwner::Current`、poolなし/別一覧なら置換元identity付き
+`Prepare` とし、workerが新しい検索catalogをopen/load_allしてからそのownerへcommitする。
+再投影ごとにresourcesを渡し、ReadyではCurrentのidentityまたはPrepareの置換元identityを照合する。
+交換済みなら既存prepare再試行で取り直し、元一覧や兄弟contextのcatalog/cacheへseedしない。
+再試行時のresources再捕捉はMetadata/Everything共通で、cache clearによるadmission変更も同じ経路を通る。
+採用時の`lookup_webps_many`やBLOB再取得は行わない。
 pin変更stampが古ければ同じprepareで再準備する。Ctrl+Gの既存同期bulk lookupは確認済みだが、
 EverythingのP2修正とは別件として残す（[対応範囲](everything-search-plan.md#16-p2-動画pinのworker準備2026-10-12)）。
 
 採用済みEverythingの位置は `EverythingPosition::Root` / `PhysicalChild`。
+§1.682 の一覧順移動では、Root の結果一覧から開いた時点の列を accepted run 付き scope で凍結する。
+現在位置は `PhysicalChild.logical_source` の完全一致と現在の論理の場所の所属確認で求め、祖先の結果行から推定しない。
+一覧順要求にだけ `EverythingChildAdmission::ListOrderRow { dataset_run, row }` を載せ、current origin・accepted run・
+採用 path と row の physical key・dataset membership が一致する成功採用で logical_source/return_anchor を替え、route は保持する。
+通常の `Descend` は従来どおり。Folder 行の採用後に中の書庫を開く場合も、その書庫 open は Descend とする。
+列は 1 つで通常フォルダとは scope で分離し、再検索は新しい結果の採用で旧列が使えなくなる。
+再送信・取消・失敗・source 切替だけでは accepted の旧列を維持する。比較は `physical_path_spelling` の key (I/O なし)。
 実フォルダ・画像フォルダ本・ZIP/PDF/EPUB/変換書庫の main 物理表示が受理された境界だけでlogical source/return anchor/routeを保持し、
 取消や失敗で未採用のchildへ進めない。結果へ戻ると保持datasetを共通prepareで再投影し、IPCを再送しない。
-Parent（BS／grid 親／gamepad Back）は ZIP 内部を一段、それ以外は effective_folder が logical_source の厳密な物理子孫なら通常の物理親へ移動し、起点なら Root へ戻す。Results ボタンは階層を飛ばして Root へ戻す。既存thumbnail ownerを利用し、独立 viewer open は main を Root に残す。F12 fork/park/promoteではmain検索ownerを複製しない。
+Parent（BS／grid 親／gamepad Back）は ZIP 内部を一段、それ以外は effective_folder が logical_source の厳密な物理子孫なら通常の物理親へ移動し、起点なら Root へ戻す。Results ボタンは階層を飛ばして Root へ戻す。
+結果の採用では既存thumbnail lifecycleで `__search_results__` poolへ切り替え、元一覧のpoolを借りない。
+pool catalog型/channel/queue/cancelは同じcontextで置換し、同じ検索のstreaming/再検索/sortでは維持する。
+ピンなし画像/ZIP/PDF・EPUB表紙だけ要求単位で通常親catalogを使い、folder/pin/内部page等は検索Fixedを使う。
+旧合成DB行はメモリから従来どおり読み、schema/hash変更やコピー/移行は行わない。
+独立viewer openはmainをRootに残し、F12 fork/park/promoteではmain検索ownerを複製しない。
+保存先・互換性の詳細は [§1.741設計](search-thumb-parent-catalog-plan.md) を参照。
 PDF先行改修は `4510346f5`（master統合 `c1e66f589`）のcontext-owned render epochを前提とする。
 
 Remote query endpoint/result共有、新しい永続設定/索引/検索履歴は追加しない。
@@ -146,6 +166,26 @@ Smart Folderの一覧退避は非固定のtemporary queryのみを所有し、�
 消費する。初回未送信/取消後/PhysicalChildにもclosable ownerで終了先を持つ。
 詳細な幅・フォーカス・簡素化の判断は [ツールバー計画 §2.5](toolbar-customization-plan.md#25-検索欄の個別固定-1409)。
 
+### 1.6 一覧の項目の名前から検索欄を開く (§1.690)
+
+メイン窓の一覧の「名前で検索」サブメニューと3つの Grid KeyAction は、
+`SearchRequest { target, query }` を `App::open_search_with_text` へ渡す。
+項目の名前・入口の可否・渡し先の通常ショートカットの開始可否を共有し、
+既存の欄に名前を入れ、フォーカスと全選択を要求する。
+メニューの可否判定だけは呼び出し元の右クリックメニューをモーダル判定から除外し、
+名前を確定して自分のメニュー owner を閉じた後、通常の受付で実行する。
+メニューの可否判定へキーの入力所有・IME 判定は流用しない。
+新しい検索は Enter まで始めない。Metadata は `global_search.active` 中には受け付けず、
+「検索を閉じてから使えます」と通知する。Metadata / Everything のどちらの検索セッションも
+開いていないときだけ、下書きを先に名前で置き換えてから `ensure_search_session(Metadata)` を呼ぶ。
+既存の `open_global_search` の保持された下書きで待機する分岐を使い、reset・デバウンスは呼ばない。
+Local / Everything は `ensure_search_session` で欄を開いてから入力を代入する。
+Local / Metadata だけ、全選択の一時印を入力欄 id・文字列・発行passに結び付ける。
+対象欄の最初の描画で必ず印を取り出して消し、発行passかその次のpass・フォーカス要求または取得済み・
+文字列一致・IME変換中でない場合だけ全選択する。Everything は既存の全選択を使い、印を作らない。
+Metadata / Local は Metadata / Everything の検索セッション中（入力中・PhysicalChild を含む）には受け付けない。
+新しい App 状態・worker・永続データは追加しない。詳細は [設計 M1〜M8](search-from-item-plan.md)。
+
 ## 2. モジュールマップ
 
 ### 2.1 クエリ層 (UI スレッドが呼ぶ)
@@ -153,6 +193,8 @@ Smart Folderの一覧退避は非固定のtemporary queryのみを所有し、�
 | モジュール | 役割 |
 | --- | --- |
 | [search_query.rs](../src/search_query.rs) | トークナイザ + AST + `matches` / `matches_with_mode` / `decide_partial` / `MatchMode` |
+| [search_request.rs](../src/search_request.rs) | 検索欄の渡し先と文字列、項目種別ごとの名前生成、入力欄 id ごとの全選択の一時印 |
+| [app/search_request.rs](../src/app/search_request.rs) | 名前で検索の共通受付と `open_search_with_text`。既存の検索欄へ入力だけを渡す |
 | [search_norm.rs](../src/search_norm.rs) | `normalize_for_match(s) -> String` — Ctrl+S/F/Gのtoken検索で共有する唯一の正規化関数。Everythingのqueryは通さない |
 | [global_search.rs](../src/global_search.rs) | Ctrl+G のクエリワーカー (streaming、Searcher snapshot 固定) |
 | [global_search_ui.rs](../src/global_search_ui.rs) / [everything.rs](../src/global_search_ui/everything.rs) | Metadata/Everythingの単一Search owner、検索バー、共通prepare/adopt、物理childの帰路 |
@@ -221,7 +263,7 @@ separator は `search_norm::ZIP_ENTRY_SEP` = U+001F Unit Separator) を通す。
 
 Ctrl+S の EPUB は既存の `search_index.db` の `PdfFile`、Ctrl+G の EPUB は既存の
 `fts_meta.db` / Tantivy の `Pdf` として追加する。既存行・列・kind 値・索引の schema は
-変えず、EPUB の追加では `fts_meta::INDEX_VERSION` は当時の 10 のままにした。現在の 11 への変更は AI 説明文による (§4.11)。
+変えず、EPUB の追加では `fts_meta::INDEX_VERSION` は当時の 10 のままにした。11への変更はAI説明文（§4.11）、現在の12への変更は文字起こし（§4.12）による。
 前方互換では新しい EPUB 行だけが増え、移行は不要。
 「EPUB の処理」が「無視する」のとき、Ctrl+S は SQLite の `WHERE` で EPUB を除いてから
 5,000 件の上限を適用する。Ctrl+G は検索ワーカーが EPUB のパスを STORED 原文取得前に
@@ -304,7 +346,7 @@ AI 説明文は画像・PDF・EPUB と、説明文がある書庫・フォルダ
 接続が無かった場合は次の反映・走査開始時に開き直す。動画・音声には説明文を付けない。
 反映待ちを読むのは公開済みのreadonly接続を確保できた回だけとする。未公開・open失敗の回は
 pendingを読まずACKもしない。直後に初回作成がcommitされても、書き手の世代更新を次の起床で拾う。
-説明文の commit は共有の `caption_epoch` を進め、各 supervisor は自分の既処理世代と比較する。
+説明文・文字起こしのcommitは共有の `derived_text_epoch` を進め、各supervisorは自分の既処理世代と比較する。
 起動時 (初回走査省略時も)・全件走査後・世代変化時に、自分の `OwnedRange` の反映待ちを
 DB から有界 batch で読み、既存候補作成・ingest/delete 経路へ渡す。索引 commit 成功後だけ
 読み取った `(item_key, rev, removed)` と一致する印を消す。反映途中の書き込みは次世代に残る。
@@ -747,7 +789,7 @@ DFS・戻る/次の本・facet帰路は、正規化キーで同一性とcomponen
 説明文・画像内の文字・検索語の空白区切りへまとめ、他のソースと同じ正規化を行う。
 作成時と署名が違う古い説明文も検索対象に残す。モデルの有無は表示・検索に影響しない。
 保存元 DB の更新・削除・キー移行を索引へ反映する所有境界は §4.1、Ctrl+F は §5.2 を参照。
-MCP `search_items` は独立した許可を追加するまで `AiCaption` を query と後置絞り込みの両方から除外する。
+MCP `search_items` は `AiCaption` / `Transcript` の各許可がOFFなら、そのソースをqueryと後置絞り込みの両方から除外する。
 
 PNG の tEXt/iTXt/zTXt と JPEG/JFIF の EXIF UserComment に埋め込まれた生成メタデータを
 `png_prompt_text` フィールドへ正規化して入れる。実装は
@@ -781,6 +823,25 @@ PNG の tEXt/iTXt/zTXt と JPEG/JFIF の EXIF UserComment に埋め込まれた�
   `png_prompt_bytes` を記録する。巨大テンプレートが索引へ残っていないことを再索引後に確認できる。
 
 ---
+
+### 4.12 保存済み文字起こしと派生テキストの反映（INDEX_VERSION=12）
+
+`SourceKind::Transcript`（表示名「文字起こし」）と `transcript_text`（bigram + STORED）を追加した。
+「すべての対象」にも含める。動画・音声のingest workerが `transcript.db` のstatus=okの区間本文を
+空白で結び、他の原文と同じ正規化をして保存する。署名・設定版が古い行も検索対象、failed・行なしは空とする。
+v11からの初回起動は既存のversion gateで管理行とTantivyを作り直し、scan markerも消して全件走査する。
+
+反映の正本は `derived_text` と `STORES`。descriptorの `derived_text` が索引通知、`display_cache` が表示の失効を決め、
+DB名の条件分岐は増やさない。metadata transferの変更集計も同じdescriptor一覧を使う。
+共通のAtomicU64とsupervisorごとのseenを保ち、起動・全件走査後・通知時に同じ反映処理で両ストアを巡回する。
+各ストアの `indexed=0` と削除印を所有範囲で読み、再ingestとcommit/reload後に読んだkey/revだけをackする。
+説明文の本候補解決・ピンだけの表示失効・reader公開前のack禁止は維持する。
+
+Ctrl+Fは現在地の背景workerで同じストア一覧・本文変換を使う。文字起こしはFS上のVideo/Audioだけに加え、
+ファイル名とのAND・除外語も同じ照合で判定する。UIでDBを開かず、検索のための音声復号もしない。
+MCP `search_items` はadmission snapshotのai_captions/transcriptsが許すソースだけを候補収集と最終照合へ渡す。
+文字起こしで当たっても通常のItemで返し、IPC型と版は変えない。
+ingestの `derived_text_read` perf eventにはストア・本文byte数・読取時間・成否を記録する。
 
 ## 5. クエリ実行パス
 
@@ -971,7 +1032,7 @@ UI (global_search_ui::render_global_search_bar)
   [worker] スレッド内ループ:
     0. クエリ検証 (mode ごとの最小長、1 文字語拒否、NOT-only 禁止。§1.2)
     1. 正トークンを bigram 分解し build_bigram_and_query で BooleanQuery を構築
-       - include: target フィールド (filename/exif/xmp_tweet/png_prompt/pdf_meta/video_meta/sidecar/ai_caption)
+       - include: target フィールド (filename/exif/xmp_tweet/png_prompt/pdf_meta/video_meta/sidecar/ai_caption/transcript)
          ごとの OR を各トークンの子クエリにし、mode=AND なら top-level Must で、
          mode=OR なら Should 群を 1 Must にまとめる
        - favorite_id / kind は Must (exact term の OR)
@@ -1012,7 +1073,7 @@ UI (global_search_ui::render_global_search_bar)
 200 ms 以内と確認できていないため持たず、索引再構築を伴わない累計値だけを使う。
 
 Ctrl+F / Ctrl+G 共通の `TARGET_CHOICES` は「AI 説明」を持ち、「すべての対象」にも含める。
-MCP の `search_items` は `SearchTarget::Only(SourceKind::ALL から AiCaption を除く)` を
+MCP の `search_items` は `SearchTarget::Only(SourceKind::ALL から許可のない AiCaption / Transcript を除く)` を
 `SearchScope.target` に捕捉し、同じ対象を bigram query と `doc_text_for_target` の後置絞り込みに使う。
 説明文だけにある語で MCP の結果が増えたり、NOT 語で結果が減ったりしない。
 
@@ -1190,6 +1251,54 @@ Tantivy commit自体を強制中断はしない。そこで上位のIndexerManag
 - `std::fs::read_dir` → walker スレッドのみ。UI からは呼ばない
 
 ### 7.4 検索ビュー切替時の戻り先所有権
+
+§1.688: 場所ジャンプ（キー・リング・ジェスチャ・マウスボタン・ゲームパッド、場所リスト、場所▼の整理先を含む）は、
+検索の有無によらず `AddressBarNav::LocationJump(LocationJumpTarget)` で運び、dispatch 時に ★固定・取得中 modal・
+検索 3 owner の active を判定する。検索中なら `Direct(ExitTemporaryView)` の既存採用境界で成功時だけ
+3 owner を `_without_restore` で閉じる。実フォルダ・本棚・ドライブ・ドライブ一覧・閲覧履歴・評価一覧で同じ契約を使う。
+失敗・取消・stale は結果・選択・入力を保持する。終了時の pending 破棄で遅着完了の上書きを防ぎ、履歴には検索前の場所を残す。
+追補 §9: ツールバーのお気に入り（ボタン列・ドロップダウン）とピン留め本も、検索 3 owner のどれかが active なら
+同じ ExitTemporaryView の physical jump へ渡す。無効な行き先・scan 失敗・取消では検索結果と選択を保持する。
+検索外は従来の Direct を使い、Ctrl+F の先閉じと既存の入力優先順位は維持する。
+追補 §10: アドレス欄の Enter（空欄 → DriveList、「本棚」「本棚 > 名前」、解決したパス）は、
+dispatch 時に検索 3 owner のどれかが active なら成功時終了の場所ジャンプへ渡す。
+利用者によるフォルダペインのクリック・Enter・ゲームパッド操作は、受付時に検索が active なら
+`ExitTemporaryView` の scan を使い、受付後の検索開始では既存の surface-switch 退役処理で取り消す。
+検索外の Direct / DriveList / PaneNavigation と、内部の `start_folder_pane_open` の呼び出しは従来どおり。
+成功後は検索 owner を閉じるので Esc で結果へは戻れず、履歴 Back は検索前の場所へ戻る。
+失敗・取消・stale は結果と選択を保持する。
+追補 §11 は §9・§10 で残した例外を改訂し、メニューバー・キー・リング・ジェスチャ・マウスボタン・
+ゲームパッドのお気に入り（番号・前後移動・一覧）もツールバーと同じ受付・成功時終了へそろえる。
+メニューバーの本棚は `LocationJumpTarget::BooksRoot` を使う。いずれも失敗・取消・stale では結果と選択を保ち、
+検索外の挙動と入力優先順位は変えない。成功後の Esc は結果を復元せず、履歴 Back は検索前の場所へ戻る。
+フォルダペインにフォーカスがある Enter は検索の有無によらずペインが消費し、一覧の結果を開かない。
+アドレス欄で移れる親もないパス（存在しないドライブ等）を確定した場合は移動せず通知する。
+存在しない子パスから既存の親へ移る従来の解決は維持し、その移動が成功したときだけ検索を終了する。
+追補 §12: 検索中に保存済みの本・コレクションを明示して開く操作も成功時終了へそろえる。
+本棚ルート、追加先の本/コレクション、管理順の番号・前後、ツールバーの固定項目、管理画面の「開く」を含み、
+キー・メニュー・リング・ジェスチャ・マウスボタン・ゲームパッドの同等入口で同じ契約を使う。
+成功後は検索を残した擬似子にせず通常の本/コレクション表示とし、履歴 Back は検索前の場所へ戻る。
+失敗・取消・stale は結果と選択を保持し、検索外の挙動は維持する。検索結果の行を開くことや検索内の帰路は対象外。
+`GlobalOpenFolder` / `FileOpenFolder` のダイアログからの移動も検索中だけ同じ明示 jump へ渡し、検索なしは旧 Direct を維持する。
+saved-group の source は Plain の既存 lease と Search の受付時 `MainListNavigation` を一つの enum で所有する。
+Search は `ExitTemporaryView`・source proof・switch sequence を本/collection の prepare と成功採用まで輸送し、
+poll/ready/adopt の照合で同じ表示の epoch-only stale も拒否する。Plain の cached collection open と loader は維持する。
+検索内の子の要求を検証する route と、検索終了後の Back に記録する route は目的が異なる。
+前者は捕捉した child route を維持し、後者は `Direct(ExitTemporaryView)` の成功採用時だけ元 location と一致する
+return origin の非 empty な保存 route を使う。保存が無い/empty のときだけ元 location の root route を導く。
+navigation の捕捉値を書き換えず、Plain/他 purpose の履歴規則を変えない。
+Collection の新しい検索終了分岐は Snapshot owner 中には入らず、既存の Snapshot 退役順と fallback を優先する。
+通常は Snapshot 開始時に live search が閉じるが、旧来の混在 state の残存フラグだけで Search 分岐を選ばない。
+§12.3 改訂1 では、検索中の `ExitTemporaryView` の成功採用を「読み取りだけの current 照合・source 履歴捕捉 →
+既存の出発 context 移譲 → main に残った context の検索退役・facet/rows/履歴採用」の順へそろえる。
+移譲済みの事実は採用内の局所の型で installer へ渡し、二重移譲と採用中要求の取消を避ける。
+Collection の採用直前 locked 検査で拒否された場合は移譲・検索退役・採用へ進まず、検索/rows/履歴を保持する。
+bundle 所有の Metadata / Everything 等は移譲先に保持する。Ctrl+S / Ctrl+T の `favsearch` / `tag_view` owner と pending が
+App 共有で bundle に無い点は既存の欠けとして今回未対応で、既存 Plain open との同等性を確認対象とする。
+App field・bundle field・registry 本体・detached 述語・viewport は変更せず、検索なし/他 purpose と
+Smart root の `Direct(Navigation)` の既存順序も維持する。実装・検証の証跡は設計書 §8.14、合意した範囲は §12.3 を参照。
+§1.682 の Everything 一覧順移動は検索を閉じず、結果への帰路だけを成功採用した移動先行へ揃える。
+両項目の詳細は [検索結果ナビゲーション設計](search-result-navigation-682-688-plan.md) を参照。
 
 Ctrl+F / S / G / T、検索由来Snapshot、スマートフォルダは同じ最上位一覧を所有する。
 これらを直接切り替える入口では、既存ビューを通常closeして元一覧を再構築してはならない。

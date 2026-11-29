@@ -22,7 +22,8 @@ use super::top_level_grid_view::{
 use super::{App, CollectionMainContextChange, GridItem, GridSortLockReason, ViewerContextId};
 use crate::collection_store::{
     CollectionEntryId, CollectionId, CollectionOrderMode, CollectionPrepareError,
-    CollectionPreparedSnapshot, CollectionStoreError, prepare_collection_snapshot,
+    CollectionPreparedSnapshot, CollectionRemovableMissingEntry, CollectionStoreError,
+    prepare_collection_snapshot,
 };
 
 #[cfg(test)]
@@ -162,6 +163,55 @@ pub(crate) struct CollectionGridContentTarget {
     pub(crate) selected_entry_id: Option<CollectionEntryId>,
 }
 
+/// The immutable preparation owns both the count and the exact entries offered by either menu.
+#[derive(Clone, Debug)]
+pub(crate) enum CollectionMissingRemovalAvailability {
+    NotOffered,
+    Unavailable {
+        count: Option<usize>,
+        reason: &'static str,
+    },
+    Ready {
+        target: CollectionGridContentTarget,
+        entries: Arc<[CollectionRemovableMissingEntry]>,
+    },
+}
+
+impl CollectionMissingRemovalAvailability {
+    pub(crate) fn count(&self) -> Option<usize> {
+        match self {
+            Self::NotOffered => None,
+            Self::Unavailable { count, .. } => *count,
+            Self::Ready { entries, .. } => Some(entries.len()),
+        }
+    }
+
+    pub(crate) fn disabled_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::NotOffered => Some("コレクション直下を開くと使用できます"),
+            Self::Unavailable { reason, .. } => Some(reason),
+            Self::Ready { .. } => None,
+        }
+    }
+}
+
+/// Shared read-only proof for mounted App and parked ContextRef. No reconciliation or polling.
+pub(in crate::app) fn collection_grid_request_stamp_matches(
+    context_id: ViewerContextId,
+    view: &super::top_level_grid_view::TopLevelGridView,
+    items_generation: u64,
+    stamp: CollectionGridRequestStamp,
+) -> bool {
+    context_id == stamp.context_id
+        && view.generation() == stamp.surface_generation
+        && matches!(view.surface(), TopLevelGridSurface::Collection(identity)
+            if identity.collection_id == stamp.collection_id)
+        && view.collection_session().is_some_and(|session| {
+            matches!(session.position, CollectionGridPosition::Root)
+                && session.installed_items_generation == Some(items_generation)
+        })
+}
+
 /// The visible order is read from the exact installed root, never from the independently
 /// refreshed catalog or the global folder sort setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +278,8 @@ pub(in crate::app) fn prepare_collection_grid_thumbnail_sources(
 ) -> Result<CollectionGridPreparedThumbnailDelivery, CollectionPrepareError> {
     use sha2::Digest as _;
 
-    if sources.video_sidecars.is_empty()
+    if sources.cover_auto_crop_scope == Default::default()
+        && sources.video_sidecars.is_empty()
         && sources.video_pin_blobs.is_empty()
         && sources.folder_pin_map.is_empty()
         && sources.video_folder_pin_seeds.is_empty()
@@ -237,6 +288,10 @@ pub(in crate::app) fn prepare_collection_grid_thumbnail_sources(
     }
     let mut digest = sha2::Sha256::new();
     digest.update(b"miv.collection-thumbnail-sources.v2\0");
+    hash_collection_thumbnail_identity_part(
+        &mut digest,
+        &sources.cover_auto_crop_scope.digest_bytes(),
+    );
 
     let mut sidecars = sources.video_sidecars.iter().collect::<Vec<_>>();
     sidecars.sort_unstable_by(|left, right| left.0.cmp(right.0));
@@ -295,7 +350,13 @@ pub(in crate::app) fn prepare_collection_grid_thumbnail_sources(
         hash_collection_thumbnail_identity_part(&mut digest, source.db_kind().as_bytes());
         hash_collection_thumbnail_identity_part(&mut digest, source.rel().as_bytes());
         use crate::folder_thumb_pins::FolderPinSource;
-        match source {
+        if let Some(crop) = source.cover_crop {
+            digest.update(b"cover-crop\0");
+            for value in crop.values() {
+                digest.update(value.to_le_bytes());
+            }
+        }
+        match &source.source {
             FolderPinSource::ZipEntry { entry, .. } => {
                 hash_collection_thumbnail_identity_part(&mut digest, entry.as_bytes())
             }
@@ -365,6 +426,10 @@ pub(in crate::app) fn prepare_collection_grid_live_thumbnail_sources(
         folder_pin_cache.insert(
             seed.cache_key.clone(),
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Page(
+                    crate::adjustment_db::normalize_path(&seed.video_path),
+                ),
                 mtime: seed.mtime,
                 file_size: seed.file_size,
                 jpeg_data: webp.clone(),
@@ -543,6 +608,9 @@ pub(in crate::app) fn prepare_collection_grid_install(
     let identity_start = crate::perf::is_enabled().then(Instant::now);
     let thumbnail_sources = prepare_collection_grid_thumbnail_sources(
         CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::from_settings(
+                settings,
+            ),
             video_sidecars: sidecars.by_video_path,
             video_pin_blobs: Arc::new(video_pin_blobs),
             folder_pin_map,
@@ -750,14 +818,28 @@ impl App {
         &self,
         stamp: CollectionGridRequestStamp,
     ) -> bool {
-        self.collection_grid_stamp_is_current(stamp)
-            && self
-                .top_level_grid_view
-                .collection_session()
-                .is_some_and(|session| {
-                    matches!(session.position, CollectionGridPosition::Root)
-                        && session.installed_items_generation == Some(self.items_generation)
-                })
+        collection_grid_request_stamp_matches(
+            self.collection_grid_context_id(),
+            &self.top_level_grid_view,
+            self.items_generation,
+            stamp,
+        )
+    }
+
+    /// Validate in the origin's residence without mounting it or consuming any pending updates.
+    pub(crate) fn collection_grid_origin_stamp_is_current(
+        &self,
+        stamp: CollectionGridRequestStamp,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            self.with_viewer_context_ref(stamp.context_id, |context| {
+                context.collection_grid_request_stamp_is_current(stamp.context_id, stamp)
+            })
+            .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        self.collection_grid_request_stamp_is_current(stamp)
     }
 
     pub(crate) fn collection_grid_content_target(
@@ -836,6 +918,49 @@ impl App {
             mode: prepared.order_mode,
             standard_sort: prepared.standard_sort,
         }))
+    }
+
+    pub(crate) fn collection_grid_missing_removal(&self) -> CollectionMissingRemovalAvailability {
+        let order = match self.collection_grid_root_order() {
+            None => return CollectionMissingRemovalAvailability::NotOffered,
+            Some(Err(reason)) => {
+                return CollectionMissingRemovalAvailability::Unavailable {
+                    count: None,
+                    reason: reason.tooltip(),
+                };
+            }
+            Some(Ok(order)) => order,
+        };
+        // Count only the exact installed preparation proven current by root_order.
+        let prepared = self
+            .top_level_grid_view
+            .collection_session()
+            .unwrap()
+            .prepared()
+            .unwrap();
+        let count = prepared.removable_missing.len();
+        if !self.grid_item_input_allowed() {
+            return CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(count),
+                reason: "処理中…",
+            };
+        }
+        if !self.collection_ui_missing_removal_editable() {
+            return CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(count),
+                reason: "コレクションを現在編集できません",
+            };
+        }
+        if count == 0 {
+            return CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(0),
+                reason: "見つからない項目はありません",
+            };
+        }
+        CollectionMissingRemovalAvailability::Ready {
+            target: order.content,
+            entries: Arc::clone(&prepared.removable_missing),
+        }
     }
 
     /// すべての UI / ring のコレクション順要求を同じ no-op・lock 規則へ通す。
@@ -937,6 +1062,7 @@ impl App {
         let Some(prepared) = session.prepared() else {
             return;
         };
+        let removed: std::collections::HashSet<_> = removed.iter().copied().collect();
         let removed_indices = prepared
             .entries
             .iter()
@@ -1388,40 +1514,70 @@ impl App {
 
     /// Enter and pointer activation share the main-grid container admission effects.
     /// Callers retain their input guards, stack/detached-book routing and pointer-only drill-in.
-    /// ZIP/PDF effects remain owned by GridVirtual and commit at visible adoption.
+    /// Folder and ZIP/PDF effects stay with their navigation and commit at visible adoption.
     pub(crate) fn accept_grid_container_open(
         &mut self,
         ctx: &egui::Context,
         index: usize,
     ) -> Option<crate::ui_main::AddressBarNav> {
-        let (path, folder) = match self.items.get(index)? {
-            GridItem::Folder(path) => (path.clone(), true),
-            GridItem::ZipFile(path) | GridItem::PdfFile(path) => (path.clone(), false),
-            _ => return None,
+        self.accept_grid_container_open_with_admission(ctx, index).0
+    }
+
+    pub(crate) fn accept_grid_container_open_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+    ) -> (
+        Option<crate::ui_main::AddressBarNav>,
+        super::ActionAdmission,
+    ) {
+        let path = match self.items.get(index) {
+            Some(GridItem::Folder(path) | GridItem::ZipFile(path) | GridItem::PdfFile(path)) => {
+                path.clone()
+            }
+            _ => return (None, super::ActionAdmission::Rejected),
         };
         #[cfg(test)]
         GRID_CONTAINER_OPEN_ACCEPT_COUNT.with(|count| count.set(count.get() + 1));
         let auto_fullscreen = self.should_auto_fullscreen_grid_container(index);
         #[cfg(windows)]
         if auto_fullscreen && !self.park_active_detached_context_for_new_grid_open(ctx, index) {
-            return None;
+            return (None, super::ActionAdmission::Rejected);
         }
-        if self.begin_smart_grid_container_navigation(
+        let route = self.begin_smart_grid_container_navigation_with_admission(
             index,
             path.clone(),
             auto_fullscreen,
             super::StartupListIntent::container_open(auto_fullscreen),
-        ) {
-            return None;
+        );
+        if route.handled {
+            return (None, route.admission);
         }
-        if folder {
-            self.note_reading_history_open(index);
-            self.maybe_suppress_rating_filter_for_opened_container(index);
-            if auto_fullscreen {
-                self.pending_auto_fs_open = true;
-            }
+        (
+            Some(self.grid_physical_navigation(index, path, auto_fullscreen)),
+            super::ActionAdmission::Accepted,
+        )
+    }
+
+    /// Capture source-grid decisions without changing the still-visible list.
+    /// Folders retain physical facet scope; only ZIP/PDF grid opens suppress facets.
+    fn capture_grid_folder_open_effects(
+        &mut self,
+        index: usize,
+        path: &std::path::Path,
+        auto_fullscreen: bool,
+    ) -> super::GridVirtualOpenEffects {
+        super::GridVirtualOpenEffects {
+            reading_history_return_from: self
+                .capture_reading_history_book_return(path)
+                .map(Box::new),
+            suppress_rating_filter: false,
+            rating_suppression: self
+                .capture_rating_filter_suppression_for_opened_container(index)
+                .map(Box::new),
+            suppress_facet_filter: false,
+            auto_fullscreen,
         }
-        Some(self.grid_physical_navigation(index, path, auto_fullscreen))
     }
 
     #[cfg(test)]
@@ -1454,32 +1610,30 @@ impl App {
                 path: path.clone(),
                 source,
                 effects: super::GridVirtualOpenEffects {
-                    reading_history_return_from: self.capture_reading_history_book_return(&path),
+                    reading_history_return_from: self
+                        .capture_reading_history_book_return(&path)
+                        .map(Box::new),
                     suppress_rating_filter: true,
+                    rating_suppression: None,
                     // Grid activation only exposes rows accepted by the current facet filter.
                     suppress_facet_filter: self.facet_filter_active(),
                     auto_fullscreen,
                 },
             });
         }
-        match self.collection_grid_physical_load_owner(index, &path) {
-            Some(owner) => crate::ui_main::AddressBarNav::CollectionSource {
-                path,
-                owner,
-                restore_intent: super::StartupListIntent::container_open(auto_fullscreen),
-            },
+        let source = match self.collection_grid_physical_load_owner(index, &path) {
+            Some(owner) => super::GridVirtualOpenSource::Collection(owner),
             None => match self.rating_view_physical_load_owner(&path) {
-                Some(owner) => crate::ui_main::AddressBarNav::RatingSource {
-                    path,
-                    owner,
-                    restore_intent: super::StartupListIntent::container_open(auto_fullscreen),
-                },
-                None => crate::ui_main::AddressBarNav::Direct(
-                    path,
-                    super::StartupListIntent::container_open(auto_fullscreen),
-                ),
+                Some(owner) => super::GridVirtualOpenSource::Rating(owner),
+                None => super::GridVirtualOpenSource::Direct,
             },
-        }
+        };
+        let effects = self.capture_grid_folder_open_effects(index, &path, auto_fullscreen);
+        crate::ui_main::AddressBarNav::GridFolder(super::GridVirtualOpenIntent {
+            path,
+            source,
+            effects,
+        })
     }
 
     pub(crate) fn collection_grid_physical_load_owner_is_current(
@@ -2057,6 +2211,17 @@ impl App {
     }
 
     pub(crate) fn open_collection_grid_from_navigation(&mut self, collection_id: CollectionId) {
+        // Snapshot is the owning surface and already closed the live searches.
+        // Preserve its existing retirement order even for legacy leftover search flags.
+        if !self.is_snapshot_active()
+            && (self.global_search.active || self.favsearch.active || self.tag_view.active)
+        {
+            if self.location_jump_admission_blocked() {
+                return;
+            }
+            self.start_search_collection_navigation(collection_id);
+            return;
+        }
         if self.document_open_modal_admission_blocked() {
             return;
         }
@@ -2067,6 +2232,58 @@ impl App {
             self.copied_destination_source_proof(),
         );
         self.adopt_direct_collection_shell(collection_id, None, origin, nav, false);
+    }
+
+    /// A manager button has already been admitted by its owning dialog. Its own modal
+    /// must not reject the navigation it initiated; document operations still exclude opens.
+    pub(crate) fn open_collection_grid_from_manager(&mut self, collection_id: CollectionId) {
+        if !self.is_snapshot_active()
+            && (self.global_search.active || self.favsearch.active || self.tag_view.active)
+        {
+            if self.location_jump_snapshot_blocked() || self.document_open_modal_admission_blocked()
+            {
+                return;
+            }
+            self.start_search_collection_navigation(collection_id);
+        } else {
+            self.open_collection_grid_from_navigation(collection_id);
+        }
+    }
+
+    fn start_search_collection_navigation(&mut self, collection_id: CollectionId) {
+        let navigation = self.capture_main_list_navigation(
+            super::MainHistoryOperation::Direct(
+                super::DirectNavigationPurpose::ExitTemporaryView {
+                    selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
+                },
+            ),
+            self.copied_destination_source_proof(),
+        );
+        self.open_collection_grid_with_search_navigation(collection_id, navigation);
+    }
+
+    pub(super) fn open_collection_grid_with_search_navigation(
+        &mut self,
+        collection_id: CollectionId,
+        navigation: super::MainListNavigation,
+    ) {
+        // Keep the search mounted while the existing history worker prepares a usable
+        // collection. Only its admitted install retires the temporary view and records Back.
+        let origin = self.collection_open_return_origin(collection_id, false);
+        let target = super::FolderNavHistoryTarget::Collection(CollectionGridRestore {
+            identity: CollectionGridIdentity { collection_id },
+            revision_at_open: self.collection_catalog_revision(collection_id).unwrap_or(0),
+            viewport_anchor: None,
+            return_to: origin.clone().map(Box::new),
+        });
+        if !self.start_collection_history_transition_owned(
+            target,
+            super::CollectionHistoryIntent::Restore,
+            origin,
+            navigation,
+        ) {
+            self.show_feedback_warning("コレクションを開けませんでした".into());
+        }
     }
 
     pub(crate) fn adopt_direct_collection_shell(
@@ -2093,21 +2310,27 @@ impl App {
         let Some(adoption) = self.prepare_main_list_adoption(navigation, destination) else {
             return false;
         };
-        self.adopt_main_list_navigation(adoption, move |app| {
-            app.prepare_collection_main_context_change(collection_id);
-            if fullscreen_close_origin {
-                app.close_fullscreen();
-            }
-            app.open_collection_grid_after_context_change(
-                collection_id,
-                restore,
-                origin.as_ref().map(|origin| origin.restore.clone()),
-            );
-            if let Some(origin) = origin {
-                app.top_level_grid_view.install_return_origin(origin);
-            }
-            None
-        })
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::Collection(collection_id),
+            move |app, boundary| {
+                if boundary.uses_installer_boundary() {
+                    app.prepare_collection_main_context_change(collection_id);
+                }
+                if fullscreen_close_origin {
+                    app.close_fullscreen();
+                }
+                app.open_collection_grid_after_context_change(
+                    collection_id,
+                    restore,
+                    origin.as_ref().map(|origin| origin.restore.clone()),
+                );
+                if let Some(origin) = origin {
+                    app.top_level_grid_view.install_return_origin(origin);
+                }
+                None
+            },
+        )
     }
 
     pub(crate) fn start_collection_history_prepare(
@@ -2336,30 +2559,37 @@ impl App {
         let Some(adoption) = self.prepare_main_list_adoption(navigation, destination) else {
             return false;
         };
-        self.adopt_main_list_navigation(adoption, |app| {
-            // The read-only admission above makes this native transfer non-rejecting.
-            let _ = app.prepare_collection_main_context_change(identity.collection_id);
-            app.save_departing_session_grid_positions();
-            if !retaining_binding {
-                app.top_level_grid_view
-                    .begin_with_origin(TopLevelGridSurface::Collection(identity), return_to);
-            }
-            if let Some(session) = app.top_level_grid_view.collection_session_mut() {
-                if retaining_binding {
-                    session.cancel_pending();
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::Collection(identity.collection_id),
+            |app, boundary| {
+                // The read-only admission above makes this native transfer non-rejecting.
+                if boundary.uses_installer_boundary() {
+                    let _ = app.prepare_collection_main_context_change(identity.collection_id);
                 }
-                session.wanted_revision = restore.revision_at_open.max(session.accepted_revision);
-                session.restore_anchor = restore.viewport_anchor;
-                session.watch = watch;
-            }
-            if retaining_binding {
-                app.schedule_collection_grid_snapshot();
-            } else {
-                app.reset_details_sort_to_toolbar();
-                app.apply_collection_grid_prepared_install(prepared, None);
-            }
-            None
-        })
+                app.save_departing_session_grid_positions();
+                if !retaining_binding {
+                    app.top_level_grid_view
+                        .begin_with_origin(TopLevelGridSurface::Collection(identity), return_to);
+                }
+                if let Some(session) = app.top_level_grid_view.collection_session_mut() {
+                    if retaining_binding {
+                        session.cancel_pending();
+                    }
+                    session.wanted_revision =
+                        restore.revision_at_open.max(session.accepted_revision);
+                    session.restore_anchor = restore.viewport_anchor;
+                    session.watch = watch;
+                }
+                if retaining_binding {
+                    app.schedule_collection_grid_snapshot();
+                } else {
+                    app.reset_details_sort_to_toolbar();
+                    app.apply_collection_grid_prepared_install(prepared, None);
+                }
+                None
+            },
+        )
     }
 
     /// Keep the replay/restore lineage while refreshing only the native destination payload.
@@ -2599,6 +2829,7 @@ impl App {
             super::StartupListIntent::ExplicitList,
             false,
             super::use_full_path_cache_keys_for_folder(&path),
+            TopLevelGridSurface::Collection(target.root.identity),
         ) else {
             return false;
         };
@@ -2629,64 +2860,71 @@ impl App {
         if let super::PreparedPhysicalListing::Zip { prepared, .. } = &listing {
             self.reconcile_zip_refresh_adoption(&mut adoption, prepared);
         }
-        self.adopt_main_list_navigation(adoption, |app| {
-            let _ = app.prepare_collection_main_context_change(session.identity.collection_id);
-            app.save_departing_session_grid_positions();
-            app.install_collection_history_child_session(session);
-            app.pending_auto_fs_open = false;
-            app.cancel_folder_pane_open(super::PaneOpenRestoreExit::Adopted);
-            app.reset_details_sort_to_toolbar();
-            app.reconcile_bookmark_return_target_for_folder_load(&path);
-            if app
-                .reading_history_return_from
-                .as_ref()
-                .is_some_and(|from| !crate::folder_tree::path_eq(&from.container, &path))
-            {
-                app.reading_history_return_from = None;
-            }
-            if folder_changes {
-                if !app.navigation_scope.is_detached_physical() {
-                    crate::thumb_loader::bump_catchup_epoch();
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::Collection(session.identity.collection_id),
+            |app, boundary| {
+                if boundary.uses_installer_boundary() {
+                    let _ =
+                        app.prepare_collection_main_context_change(session.identity.collection_id);
                 }
-                app.bump_render_epoch_only();
-            }
-            if folder {
-                app.transition_favorite_view_for_path(Some(&path));
-                app.clear_meta_undo();
-                crate::zip_loader::clear_nested_cache();
-                app.zip_nav = None;
-            }
-            let authority = if aliased {
-                super::VisibleInstallAuthority::StagedArchive {
-                    logical_source: &path,
+                app.save_departing_session_grid_positions();
+                app.install_collection_history_child_session(session);
+                app.pending_auto_fs_open = false;
+                app.cancel_folder_pane_open(super::PaneOpenRestoreExit::Adopted);
+                app.reset_details_sort_to_toolbar();
+                app.reconcile_bookmark_return_target_for_folder_load(&path);
+                if app
+                    .reading_history_return_from
+                    .as_ref()
+                    .is_some_and(|from| !crate::folder_tree::path_eq(&from.container, &path))
+                {
+                    app.reading_history_return_from = None;
                 }
-            } else {
-                super::VisibleInstallAuthority::Ordinary
-            };
-            let hydration = app.install_prepared_physical_listing(
-                listing,
-                authority,
-                super::StartupListIntent::ExplicitList,
-                token,
-            );
-            if aliased {
-                app.address = path.to_string_lossy().to_string();
-                if !(app.global_search.active || app.favsearch.active) {
-                    app.forget_recent_folder(&backing);
-                    app.remember_recent_folder(&path);
+                if folder_changes {
+                    if !app.navigation_scope.is_detached_physical() {
+                        crate::thumb_loader::bump_catchup_epoch();
+                    }
+                    app.bump_render_epoch_only();
                 }
-                app.update_active_quick_folder_target(&path);
-                app.archive_source_override = Some(path.clone());
-                app.transition_favorite_view_for_path(Some(&path));
-                if let Some(return_to) = restore_reading_history {
-                    app.reading_history_return_from = Some(return_to);
+                if folder {
+                    app.transition_favorite_view_for_path(Some(&path));
+                    app.clear_meta_undo();
+                    crate::zip_loader::clear_nested_cache();
+                    app.zip_nav = None;
                 }
-                if let Some(state) = restore_bookmark_view {
-                    app.bookmark_view_state = Some(state);
+                let authority = if aliased {
+                    super::VisibleInstallAuthority::StagedArchive {
+                        logical_source: &path,
+                    }
+                } else {
+                    super::VisibleInstallAuthority::Ordinary
+                };
+                let hydration = app.install_prepared_physical_listing(
+                    listing,
+                    authority,
+                    super::StartupListIntent::ExplicitList,
+                    token.with_install_boundary(boundary),
+                );
+                if aliased {
+                    app.address = path.to_string_lossy().to_string();
+                    if !(app.global_search.active || app.favsearch.active) {
+                        app.forget_recent_folder(&backing);
+                        app.remember_recent_folder(&path);
+                    }
+                    app.update_active_quick_folder_target(&path);
+                    app.archive_source_override = Some(path.clone());
+                    app.transition_favorite_view_for_path(Some(&path));
+                    if let Some(return_to) = restore_reading_history {
+                        app.reading_history_return_from = Some(return_to);
+                    }
+                    if let Some(state) = restore_bookmark_view {
+                        app.bookmark_view_state = Some(state);
+                    }
                 }
-            }
-            hydration
-        })
+                hydration
+            },
+        )
     }
 
     fn schedule_collection_grid_snapshot(&mut self) {
@@ -3692,10 +3930,7 @@ impl App {
         selected: Option<usize>,
         video_sidecars: std::collections::HashMap<String, std::path::PathBuf>,
         video_pin_blobs: Arc<std::collections::HashMap<std::path::PathBuf, Vec<u8>>>,
-        folder_pin_map: std::collections::HashMap<
-            String,
-            crate::folder_thumb_pins::FolderPinSource,
-        >,
+        folder_pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
         folder_pin_cache: std::collections::HashMap<String, crate::catalog::CacheEntry>,
         collection_seed: Option<crate::auto_aspect_cache::AutoAspectCacheEntry>,
         auto_aspect_eligible_total: usize,
@@ -3800,6 +4035,7 @@ impl App {
             .store(initial_display_px, Ordering::Relaxed);
 
         if self.items.is_empty() {
+            self.thumbnail_pool_catalog = super::ThumbnailPoolCatalog::None;
             self.reload_queue = None;
             self.heavy_io_queue = None;
             return;
@@ -3809,6 +4045,7 @@ impl App {
             Arc::new((std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new()));
         let heavy_io_queue: Arc<super::NotifyQueue> =
             Arc::new((std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new()));
+        self.thumbnail_pool_catalog = super::ThumbnailPoolCatalog::Collection;
         self.reload_queue = Some(Arc::clone(&reload_queue));
         self.heavy_io_queue = Some(Arc::clone(&heavy_io_queue));
         self.spawn_thumbnail_workers(
@@ -3917,6 +4154,146 @@ mod tests {
     use crate::grid_item::ThumbnailState;
 
     #[test]
+    fn grid_folder_enter_and_gamepad_defer_visible_effects_until_adoption() {
+        for gamepad in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("history-folder");
+            std::fs::create_dir(&folder).unwrap();
+            app.settings.detached_viewer_open_images_in_window = false;
+            // Image-folder auto-open also requires the master container auto-open setting.
+            app.settings.auto_fullscreen_zip_pdf = true;
+            app.settings.auto_fullscreen_image_folders = true;
+            app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            crate::app::tests::install_reading_history_surface_for_test(&mut app);
+            let previous = crate::app::tests::reading_history_return_for_test(
+                app.tmp.path().join("previous-book.zip"),
+            );
+            app.reading_history_return_from = Some(previous.clone());
+            app.settings.rating_filter = [false, false, false, false, false, true];
+            app.rating_cache.insert(0, 5);
+            app.settings.facet_filter.exts.insert("jpg".into());
+            let expected_return = app.capture_reading_history_book_return(&folder);
+            let facet = app.settings.facet_filter.clone();
+            let route = app.facet_navigation.clone();
+            let history = app.folder_nav_history_snapshot();
+            let ctx = egui::Context::default();
+
+            let nav = if gamepad {
+                app.handle_gamepad_grid_accept(&ctx)
+            } else {
+                app.accept_grid_container_open(&ctx, 0)
+            };
+            let Some(crate::ui_main::AddressBarNav::GridFolder(intent)) = nav else {
+                panic!("folder activation must carry deferred effects (gamepad={gamepad})");
+            };
+            assert_eq!(intent.path, folder);
+            assert!(matches!(
+                intent.source,
+                super::super::GridVirtualOpenSource::Direct
+            ));
+            assert_eq!(
+                intent
+                    .effects
+                    .reading_history_return_from
+                    .as_deref()
+                    .cloned(),
+                expected_return
+            );
+            assert_eq!(
+                intent.effects.rating_suppression.as_deref().cloned(),
+                Some((folder, app.settings.rating_filter))
+            );
+            assert!(!intent.effects.suppress_rating_filter);
+            assert!(!intent.effects.suppress_facet_filter);
+            assert!(intent.effects.auto_fullscreen);
+            // Dropping a losing candidate must leave the still-visible surface intact.
+            drop(intent);
+            assert_eq!(app.reading_history_return_from, Some(previous));
+            assert!(app.rating_filter_suppressed_at.is_none());
+            assert!(!app.pending_auto_fs_open);
+            assert_eq!(app.settings.facet_filter, facet);
+            assert_eq!(app.facet_navigation, route);
+            assert_eq!(app.folder_nav_back_stack, history.back_stack);
+            assert_eq!(app.folder_nav_forward_stack, history.forward_stack);
+        }
+    }
+
+    #[test]
+    fn grid_folder_rating_suppression_uses_admitted_session_value_at_commit() {
+        for (admitted, later) in [(5, 0), (0, 5)] {
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("session-rated-folder");
+            app.install_new_items(vec![GridItem::Folder(folder.clone())], vec![None]);
+            app.settings.rating_filter = [false, false, false, false, false, true];
+            // Session writes override both the mounted cache and the shared DB.
+            let key = app.rating_path_key(0).unwrap();
+            app.rating_db.as_ref().unwrap().set(&key, later).unwrap();
+            app.rating_cache.insert(0, later);
+            app.record_rating_session_write(key.clone(), admitted, true);
+            let effects = app.capture_grid_folder_open_effects(0, &folder, false);
+            assert_eq!(
+                effects.rating_suppression.as_deref().cloned(),
+                (admitted == 5).then(|| (folder.clone(), app.settings.rating_filter))
+            );
+            app.record_rating_session_write(key.clone(), later, true);
+            app.rating_db.as_ref().unwrap().set(&key, later).unwrap();
+            app.rating_cache.insert(0, later);
+            app.commit_grid_virtual_open_effects(&folder, effects);
+            assert_eq!(
+                app.rating_filter_suppressed_at,
+                (admitted == 5).then(|| (folder.clone(), app.settings.rating_filter)),
+                "adoption must not repeat the path/DB or session rating decision"
+            );
+        }
+    }
+
+    #[test]
+    fn grid_collection_folder_carries_owner_without_applying_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("registered-folder");
+        std::fs::create_dir(&folder).unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        app.active_quick_folder_slot = None;
+        app.settings.detached_viewer_open_images_in_window = false;
+        let collection =
+            collection_with_sources(&client, &[(folder.clone(), CollectionResolvedKind::Folder)]);
+        app.open_collection_grid(collection.collection_id(), None);
+        wait_for_grid(&mut app, collection.collection_id());
+        app.settings.rating_filter = [false, false, false, false, false, true];
+        app.rating_cache.insert(0, 5);
+        let previous = crate::app::tests::reading_history_return_for_test(
+            temp.path().join("previous-book.zip"),
+        );
+        app.reading_history_return_from = Some(previous.clone());
+        let expected_owner = app.collection_grid_physical_load_owner(0, &folder).unwrap();
+
+        let crate::ui_main::AddressBarNav::GridFolder(intent) =
+            app.grid_physical_navigation(0, folder.clone(), false)
+        else {
+            panic!("Collection folder must carry deferred effects");
+        };
+        let super::super::GridVirtualOpenSource::Collection(owner) = intent.source else {
+            panic!("Collection folder must keep its physical load owner");
+        };
+        assert_eq!(owner.stamp, expected_owner.stamp);
+        assert_eq!(owner.anchor, expected_owner.anchor);
+        assert!(app.collection_grid_physical_load_owner_is_current(&owner, &folder));
+        assert!(intent.effects.reading_history_return_from.is_none());
+        assert!(!intent.effects.suppress_facet_filter);
+        assert_eq!(app.reading_history_return_from, Some(previous));
+        assert!(app.rating_filter_suppressed_at.is_none());
+        app.commit_grid_virtual_open_effects(&folder, intent.effects);
+        assert!(app.reading_history_return_from.is_none());
+        assert_eq!(
+            app.rating_filter_suppressed_at,
+            Some((folder, app.settings.rating_filter))
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
     fn g1_collection_real_handler_reopen_preserves_vertical_flow_and_book_return() {
         use crate::app::book_materialization::{ExtractedSurface, ProjectionRecipe};
         use crate::settings::{ReadingDirection, ReadingFlow, SpreadMode};
@@ -3936,7 +4313,7 @@ mod tests {
         for page in &pages {
             image::RgbImage::new(2, 3).save(page).unwrap();
         }
-        app.load_folder(book.clone());
+        app.load_folder_and_finish_for_test(book.clone());
         app.settle_open_path_classification_for_test();
         app.finish_page_identity_preparation_for_test();
         assert!(matches!(app.projection_recipe, ProjectionRecipe::Book(_)));
@@ -4043,6 +4420,728 @@ mod tests {
             assert!(Instant::now() < deadline, "collection Grid did not settle");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// §1.851 follow-up: the File menu "最新の情報に更新" (`reload_top_level_grid`) on the
+    /// collection root reclassifies sources in both directions, even though the actor revision
+    /// does not change, and the "remove all missing" count follows it.
+    #[test]
+    fn collection_reload_reclassifies_missing_and_restored_sources_at_same_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let folder = temp.path().join("album");
+        let renamed = temp.path().join("album-renamed");
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("a.png");
+        std::fs::write(&image, b"png").unwrap();
+        let snapshot =
+            collection_with_sources(&client, &[(image.clone(), CollectionResolvedKind::Image)]);
+        let revision = snapshot.revision();
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_eq!(app.items, vec![GridItem::Image(image.clone())]);
+        assert_eq!(app.collection_grid_missing_removal().count(), Some(0));
+
+        let ctx = egui::Context::default();
+        let assert_revision = |app: &App| {
+            assert_eq!(
+                app.top_level_grid_view
+                    .collection_session()
+                    .unwrap()
+                    .prepared()
+                    .unwrap()
+                    .collection_revision,
+                revision
+            );
+        };
+
+        std::fs::rename(&folder, &renamed).unwrap();
+        let generation = app.items_generation;
+        app.reload_top_level_grid(&ctx);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_ne!(app.items_generation, generation);
+        assert_revision(&app);
+        assert!(matches!(
+            app.items.as_slice(),
+            [GridItem::CollectionPlaceholder {
+                reason: crate::grid_item::CollectionPlaceholderReason::Missing,
+                ..
+            }]
+        ));
+        assert_eq!(app.collection_grid_missing_removal().count(), Some(1));
+
+        std::fs::rename(&renamed, &folder).unwrap();
+        let generation = app.items_generation;
+        app.reload_top_level_grid(&ctx);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_ne!(app.items_generation, generation);
+        assert_revision(&app);
+        assert_eq!(app.items, vec![GridItem::Image(image)]);
+        assert_eq!(app.collection_grid_missing_removal().count(), Some(0));
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn collection_missing_removal_availability_rejects_retained_stale_and_busy_listings() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::NotOffered
+        ));
+        let snapshot = collection_with_sources(
+            &client,
+            &[(
+                temp.path().join("missing.png"),
+                CollectionResolvedKind::Image,
+            )],
+        );
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let target = app.collection_grid_content_target().unwrap();
+        let prepared = Arc::clone(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .prepared()
+                .unwrap(),
+        );
+        let CollectionMissingRemovalAvailability::Ready {
+            target: ready,
+            entries,
+        } = app.collection_grid_missing_removal()
+        else {
+            panic!("ready missing references")
+        };
+        assert_eq!(target, ready);
+        assert_eq!(entries.len(), 1);
+        assert!(Arc::ptr_eq(&entries, &prepared.removable_missing));
+        let unavailable = |app: &App, reason: GridSortLockReason| {
+            assert!(
+                matches!(app.collection_grid_missing_removal(), CollectionMissingRemovalAvailability::Unavailable { count: None, reason: actual } if actual == reason.tooltip())
+            );
+        };
+        let lease = || {
+            crate::collection_store::CollectionReadLease::dormant(
+                crate::collection_store::CollectionReadScope::app_global("grid"),
+            )
+        };
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::RequestNeeded {
+            installed: Some(Arc::clone(&prepared)),
+            lease: lease(),
+        };
+        unavailable(&app, GridSortLockReason::CollectionLoading);
+        let (_snapshot_tx, snapshot_rx) = crossbeam_channel::unbounded();
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Snapshot {
+            stamp: target.stamp,
+            minimum_revision: target.expected_revision,
+            lease: lease(),
+            queued_at: None,
+            installed: Some(Arc::clone(&prepared)),
+            receiver: snapshot_rx,
+        };
+        unavailable(&app, GridSortLockReason::CollectionLoading);
+        let (_prepare_tx, prepare_rx) = std::sync::mpsc::channel();
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Preparing {
+            stamp: target.stamp,
+            exact_revision: target.expected_revision,
+            lease: lease(),
+            installed: Some(Arc::clone(&prepared)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            receiver: prepare_rx,
+        };
+        unavailable(&app, GridSortLockReason::CollectionLoading);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Failed {
+            message: "failure".into(),
+            installed: Some(Arc::clone(&prepared)),
+        };
+        unavailable(&app, GridSortLockReason::CollectionFailed);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Deleted {
+            installed: Some(Arc::clone(&prepared)),
+        };
+        unavailable(&app, GridSortLockReason::CollectionDeleted);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Ready(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(&prepared)),
+        );
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .wanted_revision += 1;
+        unavailable(&app, GridSortLockReason::CollectionStale);
+        app.fullscreen_idx = Some(0);
+        unavailable(&app, GridSortLockReason::CollectionViewerDeferred);
+        app.fullscreen_idx = None;
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .wanted_revision = prepared.collection_revision;
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .installed_items_generation = None;
+        unavailable(&app, GridSortLockReason::CollectionStale);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .installed_items_generation = Some(app.items_generation);
+        let mut wrong = (*prepared).clone();
+        wrong.collection_id = CollectionId::new();
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Ready(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::new(wrong)),
+        );
+        unavailable(&app, GridSortLockReason::CollectionStale);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Ready(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(&prepared)),
+        );
+        app.collection_ui.set_read_phase_for_test(true);
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(1),
+                reason: "コレクションを現在編集できません"
+            }
+        ));
+        app.collection_ui.set_read_phase_for_test(false);
+        let view = Arc::new(crate::filename_stack::StackView::build(
+            temp.path().to_path_buf(),
+            vec![],
+            vec![],
+            vec![],
+            '_',
+            crate::settings::SortOrder::FileName,
+        ));
+        app.stack_view = Some(Arc::clone(&view));
+        app.stack_return_state =
+            Some(crate::filename_stack_ui::StackReturnState::Refreshing { view });
+        assert!(!app.grid_item_input_allowed());
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(1),
+                reason: "処理中…"
+            }
+        ));
+        app.stack_view = None;
+        app.stack_return_state = None;
+        let mut empty = (*prepared).clone();
+        empty.removable_missing = Arc::from([]);
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Empty(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::new(empty)),
+        );
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(0),
+                reason: "見つからない項目はありません"
+            }
+        ));
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Ready(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(&prepared)),
+        );
+        app.request_collection_grid_remove(CollectionGridRemoveTarget {
+            stamp: target.stamp,
+            expected_revision: target.expected_revision,
+            entry_ids: vec![prepared.entries[0].entry_id],
+        });
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::Unavailable {
+                count: Some(1),
+                reason: "コレクションを現在編集できません"
+            }
+        ));
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .position = CollectionGridPosition::PhysicalSource {
+            entry_id: prepared.entries[0].entry_id,
+            source_key: prepared.entries[0].source_key.clone(),
+            path: temp.path().to_path_buf(),
+        };
+        assert!(matches!(
+            app.collection_grid_missing_removal(),
+            CollectionMissingRemovalAvailability::NotOffered
+        ));
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn collection_missing_removal_counts_hidden_types_after_worker_install() {
+        use crate::file_type_visibility::FileTypeCategory;
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot = collection_with_sources(
+            &client,
+            &[
+                (
+                    temp.path().join("hidden.png"),
+                    CollectionResolvedKind::Image,
+                ),
+                (temp.path().join("hidden.zip"), CollectionResolvedKind::Zip),
+                (
+                    temp.path().join("visible.jpg"),
+                    CollectionResolvedKind::Image,
+                ),
+            ],
+        );
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("png".into());
+        app.settings
+            .file_type_visibility
+            .excluded_categories
+            .insert(FileTypeCategory::Zip);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        assert_eq!(app.items.len(), 1);
+        let CollectionMissingRemovalAvailability::Ready { entries, .. } =
+            app.collection_grid_missing_removal()
+        else {
+            panic!("hidden Missing references must still be offered")
+        };
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.entry_id)
+                .collect::<Vec<_>>(),
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn collection_remove_large_success_preserves_survivors_and_sibling_context() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let keep = temp.path().join("keep.png");
+        std::fs::write(&keep, b"keep").unwrap();
+        let snapshot = collection_with_sources(&client, &[(keep, CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let mut prepared = (**app
+            .top_level_grid_view
+            .collection_session()
+            .unwrap()
+            .prepared()
+            .unwrap())
+        .clone();
+        let keep = prepared.entries[0].clone();
+        let mut entries = vec![keep.clone()];
+        let mut removed = Vec::with_capacity(10_001);
+        for index in 0..10_000 {
+            let path = temp.path().join(format!("missing-{index}.png"));
+            let mut entry = keep.clone();
+            entry.entry_id = CollectionEntryId::new();
+            entry.source_key =
+                crate::collection_store::CollectionSourcePath::from_trusted(path.clone())
+                    .unwrap()
+                    .key()
+                    .clone();
+            entry.source_path = path.clone();
+            entry.availability = crate::collection_store::CollectionSourcePreparation::Missing;
+            entry.item = GridItem::CollectionPlaceholder {
+                path,
+                last_known_kind: CollectionResolvedKind::Image,
+                reason: crate::grid_item::CollectionPlaceholderReason::Missing,
+            };
+            removed.push(entry.entry_id);
+            entries.push(entry);
+        }
+        // A removed registration may be hidden by the display policy and have no row index.
+        removed.push(CollectionEntryId::new());
+        prepared.entries = entries.into();
+        prepared.registered_total = prepared.entries.len() + 1;
+        let prepared = Arc::new(prepared);
+        app.items = prepared
+            .entries
+            .iter()
+            .map(|entry| entry.item.clone())
+            .collect();
+        app.image_metas = vec![None; app.items.len()];
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .load = CollectionGridLoadState::Ready(
+            CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(&prepared)),
+        );
+        app.selected = Some(0);
+        app.checked = [0, 1, 10_000].into_iter().collect();
+        let stamp = app.collection_grid_content_target().unwrap().stamp;
+        let sibling = app.build_window_context_for_test(1853, |owner| {
+            owner.items = vec![keep.item.clone()];
+            owner.visible_indices = vec![0];
+            owner.selected = Some(0);
+            owner.checked.insert(0);
+        });
+        let sibling_state = |owner: &App| {
+            (
+                owner.items.clone(),
+                owner.visible_indices.clone(),
+                owner.items_generation,
+                owner.selected,
+                owner.checked.clone(),
+            )
+        };
+        let before = app
+            .with_viewer_context_state(sibling, |owner| sibling_state(owner))
+            .unwrap();
+        app.apply_collection_grid_remove_success(stamp, &removed);
+        assert_eq!(app.selected, Some(0));
+        assert_eq!(app.checked, [0].into_iter().collect());
+        assert_eq!(
+            app.with_viewer_context_state(sibling, |owner| sibling_state(owner))
+                .unwrap(),
+            before
+        );
+        app.selected = Some(10_000);
+        app.apply_collection_grid_remove_success(stamp, &removed);
+        assert_eq!(app.selected, None);
+        assert_eq!(app.checked, [0].into_iter().collect());
+        assert_eq!(
+            app.with_viewer_context_state(sibling, |owner| sibling_state(owner))
+                .unwrap(),
+            before
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn collection_missing_remove_revision_watch_reprepares_each_context_independently() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let keep = temp.path().join("keep.png");
+        std::fs::write(&keep, b"keep").unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot = collection_with_sources(
+            &client,
+            &[
+                (keep.clone(), CollectionResolvedKind::Image),
+                (
+                    temp.path().join("missing.png"),
+                    CollectionResolvedKind::Image,
+                ),
+            ],
+        );
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let prepared = Arc::clone(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .prepared()
+                .unwrap(),
+        );
+        let items = app.items.clone();
+        let sibling = app.build_window_context_for_test(1854, |owner| {
+            owner.top_level_grid_view.begin(
+                TopLevelGridSurface::Collection(CollectionGridIdentity {
+                    collection_id: prepared.collection_id,
+                }),
+                None,
+            );
+            owner.items = items;
+            owner.image_metas = vec![None; owner.items.len()];
+            owner.visible_indices = vec![0, 1];
+            owner.selected = Some(0);
+            owner.checked.insert(0);
+            let generation = owner.items_generation;
+            let session = owner.top_level_grid_view.collection_session_mut().unwrap();
+            session.accepted_revision = prepared.collection_revision;
+            session.wanted_revision = prepared.collection_revision;
+            session.installed_items_generation = Some(generation);
+            session.watch = Some(client.subscribe().unwrap());
+            session.load = CollectionGridLoadState::Ready(
+                CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(
+                    &prepared,
+                )),
+            );
+        });
+        let CollectionMissingRemovalAvailability::Ready { target, entries } =
+            app.collection_grid_missing_removal()
+        else {
+            panic!("one removable Missing")
+        };
+        let ids = entries
+            .iter()
+            .map(|entry| entry.entry_id)
+            .collect::<Vec<_>>();
+        app.checked.insert(0);
+        app.selected = Some(0);
+        let result = recv(
+            client
+                .remove_entries(
+                    snapshot.collection_id(),
+                    target.expected_revision,
+                    ids.clone(),
+                )
+                .unwrap(),
+        );
+        app.apply_collection_grid_remove_success(target.stamp, &ids);
+        assert_eq!(app.selected, Some(0));
+        assert_eq!(app.checked, [0].into_iter().collect());
+        app.with_viewer_context_state(sibling, |owner| {
+            assert_eq!(
+                owner.items.len(),
+                2,
+                "success in A must not replace B's rows"
+            );
+            assert_eq!(owner.selected, Some(0));
+            assert_eq!(owner.checked, [0].into_iter().collect());
+            assert_eq!(
+                owner
+                    .top_level_grid_view
+                    .collection_session()
+                    .unwrap()
+                    .accepted_revision,
+                target.expected_revision
+            );
+            poll_until(
+                owner,
+                "sibling did not independently adopt remove revision",
+                |owner| {
+                    owner
+                        .top_level_grid_view
+                        .collection_session()
+                        .is_some_and(|session| session.accepted_revision == result.revision())
+                },
+            );
+            assert_eq!(owner.items.len(), 1);
+            assert_eq!(owner.collection_grid_missing_removal().count(), Some(0));
+        })
+        .unwrap();
+        poll_until(
+            &mut app,
+            "main did not independently adopt remove revision",
+            |owner| {
+                owner
+                    .top_level_grid_view
+                    .collection_session()
+                    .is_some_and(|session| session.accepted_revision == result.revision())
+            },
+        );
+        assert_eq!(app.items.len(), 1);
+        assert_eq!(app.collection_grid_missing_removal().count(), Some(0));
+        assert_eq!(std::fs::read(keep).unwrap(), b"keep");
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn collection_remove_origin_stamp_is_read_only_for_parked_pending_context_and_siblings() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot = collection_with_sources(
+            &client,
+            &[(
+                temp.path().join("missing.png"),
+                CollectionResolvedKind::Image,
+            )],
+        );
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let prepared = Arc::clone(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .prepared()
+                .unwrap(),
+        );
+        let items = app.items.clone();
+        let origin = app.build_window_context_for_test(1851, |owner| {
+            owner.top_level_grid_view.begin(
+                TopLevelGridSurface::Collection(CollectionGridIdentity {
+                    collection_id: prepared.collection_id,
+                }),
+                None,
+            );
+            owner.items = items;
+            owner.visible_indices = vec![0];
+            let generation = owner.items_generation;
+            let session = owner.top_level_grid_view.collection_session_mut().unwrap();
+            session.accepted_revision = prepared.collection_revision;
+            session.wanted_revision = prepared.collection_revision;
+            session.installed_items_generation = Some(generation);
+            session.load = CollectionGridLoadState::Ready(
+                CollectionGridInstalledPresentation::without_thumbnail_sources(Arc::clone(
+                    &prepared,
+                )),
+            );
+        });
+        let sibling = app.build_window_context_for_test(1852, |owner| {
+            owner.items = vec![GridItem::Image(temp.path().join("sibling.jpg"))];
+            owner.visible_indices = vec![0];
+        });
+        let target = app
+            .with_viewer_context_state(origin, |owner| {
+                owner.collection_grid_content_target().unwrap()
+            })
+            .unwrap();
+        let main = app.collection_grid_context_id();
+        for context in [main, origin, sibling] {
+            app.with_viewer_context_state(context, |owner| {
+                owner.mark_metadata_import_display_reconciliation();
+                owner.page_edit_reconcile_pending =
+                    Some(super::super::page_edit_snapshot::ReconcileStatus::Failed {
+                        context_id: context,
+                        items_generation: owner.items_generation,
+                        page_edit_revision: owner.page_edit_revision,
+                        completed_writes: 17,
+                        retry_attempt: 1,
+                        retry_at: Instant::now() + Duration::from_secs(60),
+                    });
+                // Deliberately keep a visible projection that pending display work would rebuild.
+                owner.visible_indices.clear();
+                owner.rating_session_write_seen_generation = 0;
+            })
+            .unwrap();
+        }
+        let state = |owner: &App| {
+            (
+                owner.items.clone(),
+                owner.visible_indices.clone(),
+                owner.items_generation,
+                owner.top_level_grid_view.generation(),
+                owner.selected,
+                owner.checked.clone(),
+                match owner.metadata_import_refresh_index.as_ref() {
+                    Some(super::super::MetadataImportRefreshState::DisplayReconciliation {
+                        items_generation,
+                    }) => Some(*items_generation),
+                    _ => None,
+                },
+                match owner.page_edit_reconcile_pending.as_ref() {
+                    Some(super::super::page_edit_snapshot::ReconcileStatus::Failed {
+                        context_id,
+                        items_generation,
+                        page_edit_revision,
+                        completed_writes,
+                        retry_attempt,
+                        retry_at,
+                    }) => Some((
+                        *context_id,
+                        *items_generation,
+                        *page_edit_revision,
+                        *completed_writes,
+                        *retry_attempt,
+                        *retry_at,
+                    )),
+                    _ => None,
+                },
+                owner.rating_session_write_seen_generation,
+                owner.rating_session_write_generation,
+                owner.rating_publication_count,
+            )
+        };
+        let before = [main, origin, sibling].map(|id| {
+            app.with_viewer_context_state(id, |owner| state(owner))
+                .unwrap()
+        });
+        assert!(
+            !app.collection_grid_request_stamp_is_current(target.stamp),
+            "the mounted context is different"
+        );
+        assert!(app.collection_grid_origin_stamp_is_current(target.stamp));
+        app.with_viewer_context_state(origin, |owner| {
+            owner
+                .top_level_grid_view
+                .collection_session_mut()
+                .unwrap()
+                .installed_items_generation = None;
+        })
+        .unwrap();
+        assert!(!app.collection_grid_origin_stamp_is_current(target.stamp));
+        app.with_viewer_context_state(origin, |owner| {
+            owner
+                .top_level_grid_view
+                .collection_session_mut()
+                .unwrap()
+                .installed_items_generation = Some(owner.items_generation);
+            owner
+                .top_level_grid_view
+                .collection_session_mut()
+                .unwrap()
+                .position = CollectionGridPosition::PhysicalSource {
+                entry_id: prepared.entries[0].entry_id,
+                source_key: prepared.entries[0].source_key.clone(),
+                path: temp.path().to_path_buf(),
+            };
+        })
+        .unwrap();
+        assert!(!app.collection_grid_origin_stamp_is_current(target.stamp));
+        app.with_viewer_context_state(origin, |owner| {
+            owner
+                .top_level_grid_view
+                .collection_session_mut()
+                .unwrap()
+                .position = CollectionGridPosition::Root;
+        })
+        .unwrap();
+        let mut stale = target.stamp;
+        stale.surface_generation = stale.surface_generation.wrapping_add(1);
+        assert!(!app.collection_grid_origin_stamp_is_current(stale));
+        let mut absent = target.stamp;
+        absent.context_id = ViewerContextId::for_test(u64::MAX);
+        assert!(!app.collection_grid_origin_stamp_is_current(absent));
+        let mut wrong_context = target.stamp;
+        wrong_context.context_id = sibling;
+        assert!(!app.collection_grid_origin_stamp_is_current(wrong_context));
+        app.request_collection_grid_remove(CollectionGridRemoveTarget {
+            stamp: target.stamp,
+            expected_revision: target.expected_revision,
+            entry_ids: vec![prepared.entries[0].entry_id],
+        });
+        assert!(
+            app.collection_operation_modal_visible(),
+            "a current parked origin can request confirmation"
+        );
+        let after = [main, origin, sibling].map(|id| {
+            app.with_viewer_context_state(id, |owner| state(owner))
+                .unwrap()
+        });
+        assert_eq!(
+            before, after,
+            "read-only validation must preserve pending work and every projection"
+        );
+        app.shutdown_collection_runtime_for_exit();
     }
 
     #[cfg(windows)]
@@ -4269,6 +5368,112 @@ mod tests {
         assert_eq!(app.items, rows);
         assert_eq!(app.folder_nav_back_stack, back);
         assert_eq!(app.folder_nav_forward_stack, forward);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_navigation_worker_preserves_collection_physical_owner() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(child.clone(), CollectionResolvedKind::Folder)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let owner = app.collection_grid_physical_load_owner(0, &child).unwrap();
+        let before = super::super::folder_scan::caller_scan_count_for_test();
+        app.open_direct_navigation_target(
+            child.clone(),
+            None,
+            super::super::OpenRequestOwner::CollectionGridPhysical(owner.clone()),
+            None,
+            None,
+            crate::app::StartupListIntent::ExplicitList,
+        );
+        // §6.6(11b): this previously unmarked Collection route now scans on the
+        // worker; the adopted owner, rows and Collection identity remain unchanged.
+        assert_eq!(
+            super::super::folder_scan::caller_scan_count_for_test(),
+            before
+        );
+        assert!(app.direct_navigation_scan_pending());
+        app.finish_direct_navigation_scan_for_test();
+        assert_eq!(
+            super::super::folder_scan::caller_scan_count_for_test(),
+            before
+        );
+        assert!(app.folder_pane_open_pending.is_none());
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&child));
+        assert_eq!(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .identity
+                .collection_id,
+            snapshot.collection_id()
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_navigation_worker_rejects_collection_owner_staled_after_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(child.clone(), CollectionResolvedKind::Folder)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        let owner = app.collection_grid_physical_load_owner(0, &child).unwrap();
+        let rows = app.items.clone();
+        let generation = app.items_generation;
+        app.pending_auto_fs_open = true;
+        app.select_after_load = Some("stale-request-selection".into());
+        let before = super::super::folder_scan::caller_scan_count_for_test();
+        app.open_direct_navigation_target(
+            child.clone(),
+            None,
+            super::super::OpenRequestOwner::CollectionGridPhysical(owner.clone()),
+            None,
+            None,
+            crate::app::StartupListIntent::ExplicitList,
+        );
+        assert!(app.direct_navigation_scan_pending());
+        assert!(!app.pending_auto_fs_open);
+        assert!(app.select_after_load.is_none());
+        app.top_level_grid_view
+            .collection_session_mut()
+            .unwrap()
+            .wanted_revision += 1;
+        assert!(!app.collection_grid_physical_load_owner_is_current(&owner, &child));
+        app.finish_direct_navigation_scan_for_test();
+        assert_eq!(
+            super::super::folder_scan::caller_scan_count_for_test(),
+            before
+        );
+        assert_eq!(app.items, rows);
+        assert_eq!(app.items_generation, generation);
+        assert!(app.current_folder.is_none());
+        assert!(matches!(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .position,
+            CollectionGridPosition::Root
+        ));
+        let unrelated = temp.path().join("unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        std::fs::write(unrelated.join("page.jpg"), b"fixture").unwrap();
+        app.load_folder_and_finish_for_test(unrelated.clone());
+        assert_eq!(app.current_folder.as_ref(), Some(&unrelated));
+        assert!(app.fullscreen_idx.is_none());
+        assert!(app.select_after_load.is_none());
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -4501,7 +5706,7 @@ mod tests {
             "startup folder open is still pending"
         );
         app.initialized = true;
-        app.startup_open_path = Some(fixture.clone());
+        app.set_startup_open_path(fixture.clone());
         assert_eq!(
             app.open_seeded_collection_for_smoke().unwrap_err(),
             "startup folder open is still pending"
@@ -4774,19 +5979,16 @@ mod tests {
         app.open_collection_grid(collection.collection_id(), None);
         wait_for_grid(&mut app, collection.collection_id());
         app.selected = Some(0);
-        let Some(crate::ui_main::AddressBarNav::CollectionSource { path, owner, .. }) =
-            history_grid_key(&mut app, egui::Key::Enter)
-        else {
+        let Some(nav) = history_grid_key(&mut app, egui::Key::Enter) else {
             panic!("Enter must route the Collection root row to its physical child");
         };
-        let scan =
-            super::super::folder_scan::scan_directory_with_settings(&path, &app.settings).unwrap();
-        assert!(app.load_folder_with_scan_owned(
-            path,
-            Some(scan),
-            super::super::OpenRequestOwner::CollectionGridPhysical(owner),
-            crate::app::StartupListIntent::ExplicitList,
+        assert!(matches!(
+            &nav,
+            crate::ui_main::AddressBarNav::GridFolder(intent)
+                if matches!(intent.source, super::super::GridVirtualOpenSource::Collection(_))
         ));
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        poll_real_history_load(&mut app, Some(&child), None);
         let child_target = app.folder_nav_current_target().expect("adopted child");
         let root_target = app
             .folder_history_back_target()
@@ -4973,12 +6175,15 @@ mod tests {
             .expect("Rating child row");
         let rated_child = app.items[row].drag_source_path().unwrap().to_path_buf();
         app.selected = Some(row);
-        let Some(crate::ui_main::AddressBarNav::RatingSource { owner, .. }) =
-            history_grid_key(&mut app, egui::Key::Enter)
-        else {
+        let Some(nav) = history_grid_key(&mut app, egui::Key::Enter) else {
             panic!("Enter must route the Rating row to its physical child");
         };
-        assert!(app.start_rating_physical_open(owner, crate::app::StartupListIntent::ExplicitList));
+        assert!(matches!(
+            &nav,
+            crate::ui_main::AddressBarNav::GridFolder(intent)
+                if matches!(intent.source, super::super::GridVirtualOpenSource::Rating(_))
+        ));
+        assert!(app.apply_fullscreen_close_nav_immediate(nav));
         poll_real_history_load(&mut app, Some(&rated_child), None);
         let child_target = app.folder_nav_current_target().expect("Rating child");
         assert_eq!(app.folder_history_back_target(), Some(&root_target));
@@ -5157,6 +6362,7 @@ mod tests {
         let mut seeded = false;
         loop {
             app.settle_open_path_classification_for_test();
+            app.post_render_main_navigation(&ctx, Default::default());
             seed_real_pdf_preflight_if_ready(app, pdf_pages, &mut seeded);
             app.poll_collection_ui(&ctx);
             seed_real_pdf_preflight_if_ready(app, pdf_pages, &mut seeded);
@@ -5182,6 +6388,7 @@ mod tests {
                     && app.rating_view_pending.is_none()
                     && app.pdf_enumerate_pending.is_none()
                     && !app.sidecar_restore_active()
+                    && !app.direct_navigation_scan_pending()
                 {
                     assert!(
                         pdf_pages.is_none() || seeded,
@@ -5338,6 +6545,11 @@ mod tests {
         policy.excluded_extensions.insert("png".into());
         policy.excluded_categories.insert(FileTypeCategory::Zip);
         let projected = project_collection_display_snapshot(full.clone(), &policy);
+        assert_eq!(full.removable_missing.len(), 2);
+        assert!(Arc::ptr_eq(
+            &full.removable_missing,
+            &projected.removable_missing
+        ));
         assert_eq!(full.entries.len(), 5);
         assert_eq!(projected.entries.len(), 3);
         for (actual, expected_index) in projected.entries.iter().zip([0, 3, 4]) {
@@ -5484,6 +6696,10 @@ mod tests {
             std::fs::create_dir(&saved_folder).unwrap();
             let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
             let target = recv(client.create_collection("Target".into()).unwrap());
+            poll_until(&mut app, "target was not cataloged", |app| {
+                app.collection_catalog_revision(target.collection_id())
+                    .is_some()
+            });
             seed_search_or_snapshot_without_return_to(
                 &mut app,
                 source,
@@ -5491,8 +6707,25 @@ mod tests {
                 snapshot,
             );
 
+            let source_generation = app.items_generation;
+            let source_keys: Vec<_> = app.items.iter().map(GridItem::perf_key).collect();
             app.open_collection_grid_from_navigation(target.collection_id());
-            assert_collection_return_folder(&app, &saved_folder);
+            if snapshot {
+                assert_collection_return_folder(&app, &saved_folder);
+            } else {
+                assert!(app.global_search.active);
+                assert_eq!(app.items_generation, source_generation);
+                assert_eq!(
+                    app.items.iter().map(GridItem::perf_key).collect::<Vec<_>>(),
+                    source_keys
+                );
+                assert!(app.top_level_grid_view.return_to().is_none());
+                assert!(
+                    app.top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some()
+                );
+            }
             wait_for_grid(&mut app, target.collection_id());
             assert_collection_return_folder(&app, &saved_folder);
             app.shutdown_collection_runtime_for_exit();
@@ -5511,6 +6744,10 @@ mod tests {
         std::fs::create_dir(&tag_folder).unwrap();
         let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
         let target = recv(client.create_collection("Target".into()).unwrap());
+        poll_until(&mut app, "target was not cataloged", |app| {
+            app.collection_catalog_revision(target.collection_id())
+                .is_some()
+        });
         seed_search_or_snapshot_without_return_to(&mut app, source, search_folder.clone(), true);
         app.top_level_grid_view
             .install_return_to(TopLevelGridRestore::Folder(search_folder));
@@ -5536,6 +6773,10 @@ mod tests {
             std::fs::create_dir(&saved_folder).unwrap();
             let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
             let target = recv(client.create_collection("Target".into()).unwrap());
+            poll_until(&mut app, "target was not cataloged", |app| {
+                app.collection_catalog_revision(target.collection_id())
+                    .is_some()
+            });
             seed_search_or_snapshot_without_return_to(
                 &mut app,
                 source.clone(),
@@ -5545,23 +6786,38 @@ mod tests {
             let generation = mount_detached_collection_media(&mut app, source, 1_314, false);
 
             app.open_collection_grid_from_navigation(target.collection_id());
-            assert_collection_return_folder(&app, &saved_folder);
-            app.with_window_viewer_context(1_314, |window| {
-                assert_eq!(window.fullscreen_idx, Some(0));
-                assert_eq!(window.items_generation, generation);
-                assert!(matches!(window.items.as_slice(), [GridItem::Video(_)]));
-                assert!(matches!(
-                    window.fs_cache.get(&0),
-                    Some(super::super::FsCacheEntry::Video { .. })
-                ));
-                assert!(matches!(
-                    window.top_level_grid_view.surface(),
-                    TopLevelGridSurface::Snapshot | TopLevelGridSurface::Search(_)
-                ));
-            })
-            .unwrap();
+            if snapshot {
+                assert_collection_return_folder(&app, &saved_folder);
+            } else {
+                assert!(app.global_search.active);
+                assert_eq!(app.items_generation, generation);
+                assert!(app.top_level_grid_view.return_to().is_none());
+                assert!(
+                    app.top_level_grid_view
+                        .history_navigation_transition()
+                        .is_some()
+                );
+            }
+            let assert_source_window = |app: &mut App| {
+                app.with_window_viewer_context(1_314, |window| {
+                    assert_eq!(window.fullscreen_idx, Some(0));
+                    assert_eq!(window.items_generation, generation);
+                    assert!(matches!(window.items.as_slice(), [GridItem::Video(_)]));
+                    assert!(matches!(
+                        window.fs_cache.get(&0),
+                        Some(super::super::FsCacheEntry::Video { .. })
+                    ));
+                    assert!(matches!(
+                        window.top_level_grid_view.surface(),
+                        TopLevelGridSurface::Snapshot | TopLevelGridSurface::Search(_)
+                    ));
+                })
+                .unwrap();
+            };
+            assert_source_window(&mut app);
             wait_for_grid(&mut app, target.collection_id());
             assert_collection_return_folder(&app, &saved_folder);
+            assert_source_window(&mut app);
             app.shutdown_collection_runtime_for_exit();
         }
     }
@@ -5658,6 +6914,11 @@ mod tests {
                 },
             ),
         ]);
+        let expected: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin> =
+            expected
+                .into_iter()
+                .map(|(key, source)| (key, source.into()))
+                .collect();
         for path in [&folder, &zip, &pdf, &archive, &epub] {
             app.folder_thumb_pin_db
                 .as_ref()
@@ -5789,6 +7050,11 @@ mod tests {
                 page: 7,
             },
         )]);
+        let sibling_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin> =
+            sibling_map
+                .into_iter()
+                .map(|(key, source)| (key, source.into()))
+                .collect();
         let expected_sibling = sibling_map.clone();
         let sibling = app.build_window_context_for_test(1307, move |context| {
             context.folder_pin_map = sibling_map;
@@ -5964,7 +7230,8 @@ mod tests {
             FolderPinSource::PdfPage {
                 pdf_rel: String::new(),
                 page: 1,
-            },
+            }
+            .into(),
         );
         let pinned = prepare(sources.clone()).presentation.identity();
         assert_ne!(pinned, empty);
@@ -5973,9 +7240,35 @@ mod tests {
             FolderPinSource::PdfPage {
                 pdf_rel: String::new(),
                 page: 2,
-            },
+            }
+            .into(),
         );
         assert_ne!(prepare(sources.clone()).presentation.identity(), pinned);
+        let uncropped = prepare(sources.clone()).presentation.identity();
+        sources
+            .folder_pin_map
+            .get_mut("container")
+            .unwrap()
+            .cover_crop =
+            crate::folder_thumb_pins::CoverCrop::new([0, 0, 500_000, 1_000_000]).unwrap();
+        let cropped = prepare(sources.clone()).presentation.identity();
+        assert_ne!(
+            cropped, uncropped,
+            "crop changes must retire the accepted source identity"
+        );
+        sources
+            .folder_pin_map
+            .get_mut("container")
+            .unwrap()
+            .cover_crop =
+            crate::folder_thumb_pins::CoverCrop::new([500_000, 0, 1_000_000, 1_000_000]).unwrap();
+        assert_ne!(prepare(sources.clone()).presentation.identity(), cropped);
+        sources
+            .folder_pin_map
+            .get_mut("container")
+            .unwrap()
+            .cover_crop = None;
+        assert_eq!(prepare(sources.clone()).presentation.identity(), uncropped);
         let seed = super::super::smart_folder::PreparedVideoFolderPinSeed {
             cache_key: "seed#pin:key".into(),
             video_path: PathBuf::from("clip.mp4"),
@@ -6196,6 +7489,8 @@ mod tests {
                     .unwrap()
                     .into_owned(),
                 crate::catalog::CacheEntry {
+                    auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    cover: crate::cover_identity::CoverIdentity::Legacy,
                     mtime: 1,
                     file_size: 5,
                     jpeg_data: Vec::new(),
@@ -6385,6 +7680,91 @@ mod tests {
         ));
         wait_for_grid(&mut app, snapshot.collection_id());
         assert!(!app.mask_pages.contains(&0));
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_preferences_preserve_collection_root_and_denominator() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("folder");
+        let other_folder = temp.path().join("other-folder");
+        let image = temp.path().join("picture.png");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&other_folder).unwrap();
+        image::RgbImage::new(2, 3).save(&image).unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let created = collection_with_sources(
+            &client,
+            &[
+                (folder, CollectionResolvedKind::Folder),
+                (other_folder, CollectionResolvedKind::Folder),
+                (image, CollectionResolvedKind::Image),
+            ],
+        );
+        app.settings.thumb_container_icon_kinds = crate::grid_item::ContainerIconKinds::ALL;
+        app.settings.thumb_aspect_auto = true;
+        app.open_collection_grid(created.collection_id(), None);
+        wait_for_grid(&mut app, created.collection_id());
+        let presentation = app
+            .top_level_grid_view
+            .collection_session()
+            .unwrap()
+            .installed_presentation()
+            .unwrap()
+            .clone();
+        assert_eq!(presentation.prepared.auto_aspect_eligible_total, 3);
+        assert_eq!(app.auto_aspect_eligible_total(), 1);
+        for idx in 0..app.items.len() {
+            if crate::grid_item::container_icon_only(
+                &app.items[idx],
+                crate::grid_item::ContainerIconKinds::ALL,
+            ) {
+                app.thumbnails[idx] = ThumbnailState::NoArt;
+            }
+        }
+        app.selected = Some(1);
+        app.grid_scroll.set_position(200.0);
+        let items = app.items.clone();
+        let scroll = app.grid_scroll.clone();
+        let folder = app.current_folder.clone();
+        let generation = app.items_generation;
+        let surface = app.top_level_grid_view.surface().clone();
+        let visibility = app.settings.file_type_visibility.clone();
+        app.set_visibility_preferences_for_test(visibility);
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .thumb_container_icon_kinds = crate::grid_item::ContainerIconKinds::NONE;
+        app.apply_preferences_dialog(&egui::Context::default());
+        assert_eq!(
+            app.settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::NONE
+        );
+        assert_eq!(app.auto_aspect_eligible_total(), 3);
+        assert_eq!(app.items, items);
+        assert_eq!(app.current_folder, folder);
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.grid_scroll, scroll);
+        assert_eq!(app.top_level_grid_view.surface(), &surface);
+        assert!(Arc::ptr_eq(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .installed_presentation()
+                .unwrap(),
+            &presentation,
+        ));
+        for (item, thumb) in app.items.iter().zip(&app.thumbnails) {
+            if crate::grid_item::container_icon_only(
+                item,
+                crate::grid_item::ContainerIconKinds::ALL,
+            ) {
+                assert!(matches!(thumb, ThumbnailState::Pending));
+            }
+        }
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -6986,7 +8366,7 @@ mod tests {
         app.active_quick_folder_slot = None;
         app.settings.sidecar_backup_enabled = false;
         app.settings.tag_sidecar_backup_enabled = false;
-        app.load_folder(origin.clone());
+        app.load_folder_and_finish_for_test(origin.clone());
         poll_real_history_load(&mut app, Some(&origin), None);
         let entrance = app.capture_top_level_origin().unwrap();
         let collection = collection_with_sources(
@@ -7137,12 +8517,21 @@ mod tests {
         wait_for_grid(&mut app, snapshot.collection_id());
         let before = app.folder_nav_history_snapshot();
 
-        assert!(!app.load_folder_with_scan_owned(
-            temp.path().join("missing-folder"),
-            None,
-            super::super::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        // §6.3(1): main accepts the request before its worker can discover a missing path.
+        // The bool wrapper also accepts Classifying; failure is a completion outcome.
+        assert!(matches!(
+            app.load_folder_with_scan_owned_outcome(
+                temp.path().join("missing-folder"),
+                None,
+                super::super::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Classifying
         ));
+        app.finish_direct_navigation_scan_for_test();
+        assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
+            text.contains("フォルダを読み取れませんでした")
+        }));
         assert!(matches!(
             app.top_level_grid_view.surface(),
             TopLevelGridSurface::Collection(identity)
@@ -7348,6 +8737,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         app.search_query = "unsubmitted draft".into();
         let request = Arc::new(super::super::LocalSearchRequest {
+            cursor_policy: crate::app::LocalSearchCursorPolicy::Reset,
             submitted,
             list_identity: app.local_search_list_identity(),
         });
@@ -7433,6 +8823,7 @@ mod tests {
         let mut entries = previous.entries.to_vec();
         entries.reverse();
         let reordered = Arc::new(CollectionPreparedSnapshot {
+            removable_missing: Arc::from([]),
             collection_id: previous.collection_id,
             collection_revision: previous.collection_revision + 1,
             collection_name: previous.collection_name.clone(),
@@ -8681,7 +10072,14 @@ mod tests {
         assert_eq!(app.current_folder.as_deref(), Some(cached.as_path()));
         assert_eq!(app.address, zip_path.to_string_lossy());
         assert_eq!(app.pin_container_key().as_deref(), Some(zip_path.as_path()));
-        assert_eq!(app.folder_thumb_pin_for(&zip_path), Some(&logical_pin));
+        assert_eq!(
+            app.folder_thumb_pin_for(&zip_path).map(|pin| &pin.source),
+            Some(&logical_pin)
+        );
+        assert_eq!(
+            app.folder_thumb_pin_for(&zip_path).unwrap().cover_crop,
+            None
+        );
         assert!(matches!(
             app.folder_history_back_target(),
             Some(super::super::FolderNavHistoryTarget::Collection(restore))
@@ -8977,7 +10375,7 @@ mod tests {
             .unwrap()
             .set_pdf_meta("warm-book.epub", generation_id, generation_size, 2, false)
             .unwrap();
-        app.load_folder(temp.path().to_path_buf());
+        app.load_folder_and_finish_for_test(temp.path().to_path_buf());
         poll_until(&mut app, "EPUB parent hydration did not finish", |_| true);
         let source = app.folder_nav_current_target();
         assert!(app.peek_pdf_meta_cache(&epub, false).is_some());
@@ -9051,7 +10449,7 @@ mod tests {
             }));
             app.active_quick_folder_slot = None;
             app.settings.follow_document_reading_direction = true;
-            app.load_folder(old.clone());
+            app.load_folder_and_finish_for_test(old.clone());
             poll_until(
                 &mut app,
                 "ordinary EPUB parent hydration did not finish",
@@ -9101,7 +10499,7 @@ mod tests {
         assert!(stamp.generation_catalog_pair().is_some());
         let (mut app, _) = start_ready_app(&temp.path().join("collection.db"));
         app.settings.follow_document_reading_direction = true;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         poll_until(&mut app, "EPUB slot A hydration did not finish", |_| true);
         app.set_quick_folder_slot_target(super::super::QuickFolderSlotId::A, old.clone());
         app.set_quick_folder_slot_target(super::super::QuickFolderSlotId::B, source.clone());
@@ -9225,6 +10623,7 @@ mod tests {
                 path: pdf.clone(),
                 reused_cache: false,
                 user_data_errors: Vec::new(),
+                metadata: Default::default(),
             },
             original.surface_generation,
             original.smart_transition_sequence,
@@ -10129,7 +11528,9 @@ mod tests {
                     .unwrap();
                 assert!(matches!(
                     &nav,
-                    crate::ui_main::AddressBarNav::CollectionSource { .. }
+                    crate::ui_main::AddressBarNav::GridFolder(intent)
+                    | crate::ui_main::AddressBarNav::GridVirtual(intent)
+                        if matches!(intent.source, super::super::GridVirtualOpenSource::Collection(_))
                 ));
                 assert!(app.apply_fullscreen_close_nav_immediate(nav));
             } else {
@@ -10446,7 +11847,12 @@ mod tests {
         };
         assert_eq!(path, folder);
         assert_eq!(owner.anchor, anchor);
-        assert_eq!(app.select_after_load.as_deref(), Some("chapter"));
+        assert_eq!(
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
+            Some("chapter")
+        );
 
         let sibling_book = temp.path().join("sibling").join("other.pdf");
         let sibling_parent = sibling_book.parent().unwrap().to_path_buf();
@@ -10459,7 +11865,13 @@ mod tests {
                 sibling.resolve_return_to_parent_nav(),
                 Some(crate::ui_main::AddressBarNav::Direct(path, _)) if path == sibling_parent
             ));
-            assert_eq!(sibling.select_after_load.as_deref(), Some("other.pdf"));
+            assert_eq!(
+                sibling
+                    .select_after_load
+                    .as_ref()
+                    .and_then(crate::app::AfterLoadSelection::name),
+                Some("other.pdf")
+            );
         })
         .expect("mount sibling context");
 
@@ -10472,7 +11884,12 @@ mod tests {
         assert_eq!(path, folder);
         assert_eq!(owner.stamp.collection_id, snapshot.collection_id());
         assert_eq!(owner.anchor, anchor);
-        assert_eq!(app.select_after_load.as_deref(), Some("chapter"));
+        assert_eq!(
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
+            Some("chapter")
+        );
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -10566,12 +11983,21 @@ mod tests {
         let held_address = app.address.clone();
         let held_source = app.items[0].drag_source_path().unwrap().to_path_buf();
 
-        assert!(!app.load_folder_with_scan_owned(
-            temp.path().join("missing"),
-            None,
-            crate::app::OpenRequestOwner::Navigation,
-            crate::app::StartupListIntent::ExplicitList,
+        // §6.3(1): admission succeeds without synchronous I/O; the missing path
+        // fails only when the worker completes, leaving the installed root intact.
+        assert!(matches!(
+            app.load_folder_with_scan_owned_outcome(
+                temp.path().join("missing"),
+                None,
+                crate::app::OpenRequestOwner::Navigation,
+                crate::app::StartupListIntent::ExplicitList,
+            ),
+            crate::app::FolderOpenOutcome::Classifying
         ));
+        app.finish_direct_navigation_scan_for_test();
+        assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
+            text.contains("フォルダを読み取れませんでした")
+        }));
         assert!(matches!(
             app.top_level_grid_view.surface(),
             TopLevelGridSurface::Collection(identity)
@@ -11044,7 +12470,7 @@ mod tests {
             .enumerate()
             .map(|(index, item)| {
                 let (mtime, size) = app.image_metas[index].unwrap_or_default();
-                let request = super::super::make_load_request(
+                let mut request = super::super::make_load_request(
                     item,
                     index,
                     mtime,
@@ -11062,6 +12488,19 @@ mod tests {
                     app.use_full_path_cache_keys(),
                 )
                 .expect("thumbnail request");
+                app.attach_viewer_thumbnail_context(&mut request);
+                if matches!(
+                    app.thumb_storage_scope(),
+                    super::super::ThumbStorageScope::SingleFolder { .. }
+                ) {
+                    assert!(
+                        matches!(
+                            request.catalog_target,
+                            crate::thumb_loader::RequestCatalog::Fixed { .. }
+                        ),
+                        "ordinary and Collection PhysicalSource requests stay Fixed"
+                    );
+                }
                 crate::thumb_loader::cache_key_for_request(&request)
                     .unwrap()
                     .into_owned()
@@ -11091,6 +12530,7 @@ mod tests {
             },
             crate::app::StartupListIntent::ExplicitList,
             app.use_full_path_cache_keys(),
+            app.top_level_grid_view.surface().clone(),
         );
         (thumbnail_request_keys(app), prepared.existing_keys)
     }
@@ -11127,6 +12567,10 @@ mod tests {
                 app.open_collection_grid(snapshot.collection_id(), None);
                 wait_for_grid(app, snapshot.collection_id());
                 assert!(app.use_full_path_cache_keys(), "root keeps full-path keys");
+                assert_eq!(
+                    app.thumb_storage_scope(),
+                    super::super::ThumbStorageScope::CollectionRoot
+                );
                 super::super::OpenRequestOwner::CollectionGridPhysical(
                     app.collection_grid_physical_load_owner(0, &folder).unwrap(),
                 )
@@ -11134,6 +12578,12 @@ mod tests {
                 super::super::OpenRequestOwner::Navigation
             };
             load_thumbnail_test_folder(app, &folder, owner);
+            assert_eq!(
+                app.thumb_storage_scope(),
+                super::super::ThumbStorageScope::SingleFolder {
+                    full_path_keys: false
+                }
+            );
             assert_eq!(
                 matches!(
                     app.top_level_grid_view.surface(),
@@ -11148,10 +12598,32 @@ mod tests {
         assert!(before.0.is_subset(&before.1));
         let catalog = app.get_or_open_catalog(&folder).unwrap();
         for key in &before.0 {
-            catalog.save(key, 1, 1, 1, 1, None, b"thumb").unwrap();
+            catalog
+                .save(
+                    key,
+                    1,
+                    1,
+                    1,
+                    1,
+                    None,
+                    b"thumb",
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
         }
         catalog
-            .save("removed.png", 1, 1, 1, 1, None, b"removed")
+            .save(
+                "removed.png",
+                1,
+                1,
+                1,
+                1,
+                None,
+                b"removed",
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         open(&mut app, normal_first);
         let after = physical_folder_thumbnail_keys(&mut app, &folder);
@@ -11235,11 +12707,33 @@ mod tests {
         let expected = thumbnail_request_keys(&app);
         let catalog = app.get_or_open_catalog(&folder).unwrap();
         for key in &expected {
-            catalog.save(key, 1, 1, 1, 1, None, b"thumb").unwrap();
+            catalog
+                .save(
+                    key,
+                    1,
+                    1,
+                    1,
+                    1,
+                    None,
+                    b"thumb",
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                )
+                .unwrap();
         }
         let legacy_key = super::super::image_full_path_cache_key(&folder.join("page.png"));
         catalog
-            .save(&legacy_key, 1, 1, 1, 1, None, b"legacy")
+            .save(
+                &legacy_key,
+                1,
+                1,
+                1,
+                1,
+                None,
+                b"legacy",
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         let snapshot =
             collection_with_sources(&client, &[(folder.clone(), CollectionResolvedKind::Folder)]);

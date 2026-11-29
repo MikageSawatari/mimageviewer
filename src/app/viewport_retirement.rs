@@ -21,6 +21,9 @@ impl ViewportCommandBinding {
     pub(super) fn viewport_id(&self) -> egui::ViewportId {
         self.registration.viewport_id()
     }
+    pub(super) fn registration(&self) -> egui::ViewportRegistration {
+        self.registration
+    }
     pub(super) fn transfer_retirement(self) {
         self.context.approve_viewport_retirement(self.registration);
     }
@@ -43,9 +46,10 @@ impl App {
         if self.sidecar_restore_target_window_id() == Some(window_id) {
             return Some(false);
         }
-        let allowed = match self
-            .with_window_viewer_context_state(window_id, |app| !app.viewer_mutation_modal_active())
-        {
+        let allowed = match self.with_window_viewer_context_state(window_id, |app| {
+            !app.viewer_mutation_modal_active()
+                && !app.depth_independent_modal_owned_by(app.edit_request_owner_context())
+        }) {
             Ok(allowed) => allowed,
             Err(error) => {
                 crate::logger::log(format!(
@@ -60,12 +64,16 @@ impl App {
         if self.active_detached_context_is_at_rest() {
             return Some(self.close_current_active_viewer_context(ctx));
         }
+        let close_owner = self.capture_detached_close_owner(
+            Self::detached_session_lease(window_id),
+            super::ViewerCloseCause::User,
+        );
         self.transfer_terminal_close_return(
             self.projected_viewer_context_id(),
             super::ViewerCloseCause::User,
         );
         self.begin_active_detached_session_close(reason);
-        self.finish_active_detached_session_close(reason);
+        self.finish_active_detached_session_close_owned(close_owner, reason);
         if let Err(error) = self.close_fullscreen_to_completion(ctx) {
             crate::logger::log(format!(
                 "detached_close_terminal_failed window_id={window_id} error={error:?}"

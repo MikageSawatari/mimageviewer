@@ -27,6 +27,9 @@ impl RatingViewSort {
             Self::Normal(order) if order.is_rating() => {
                 Self::Normal(crate::settings::SortOrder::FileName)
             }
+            Self::Normal(order) => {
+                Self::Normal(crate::app::listing_sort::without_lazy_metric_order(order))
+            }
             _ => self,
         }
     }
@@ -78,8 +81,7 @@ pub(crate) struct RatingViewPreparedItems {
     pub(crate) items: Vec<GridItem>,
     pub(crate) image_metas: Vec<Option<(i64, i64)>>,
     pub(crate) existing_keys: std::collections::HashSet<String>,
-    pub(crate) pin_map:
-        std::collections::HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
+    pub(crate) pin_map: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin>,
     pub(crate) video_items: Vec<(usize, PathBuf, u64)>,
     pub(crate) video_thumb_overrides: std::collections::HashMap<String, PathBuf>,
     pub(crate) page_edits: crate::app::page_edit_snapshot::StablePageEditProjection,
@@ -102,6 +104,7 @@ pub(crate) struct RatingViewPrepareOptions {
     pub(crate) edits: crate::app::page_edit_snapshot::PageEditAvailability,
     pub(crate) tags_db_path: Option<PathBuf>,
     pub(crate) sidecar_settings: crate::settings::Settings,
+    pub(crate) cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope,
 }
 
 /// A rating write changes membership without replacing the installed order.
@@ -355,7 +358,7 @@ fn prepare_rating_view(
         .iter()
         .zip(image_metas.iter())
         .flat_map(|(item, meta)| {
-            crate::app::folder_thumb_existing_keys_for_with_visibility(
+            crate::app::folder_thumb_existing_keys_for_with_auto_crop(
                 item,
                 *meta,
                 &pin_map,
@@ -364,6 +367,12 @@ fn prepare_rating_view(
                 options.folder_thumb_depth,
                 true,
                 &options.visibility,
+                crate::app::cover_auto_crop_for_item(
+                    &options.cover_auto_crop_scope,
+                    item,
+                    None,
+                    None,
+                ),
             )
         })
         .collect();
@@ -457,7 +466,10 @@ pub fn sort_rows(rows: &mut [RatingViewRow], sort: RatingViewSort) {
             cmp_optional_i64_none_last(a.rated_at_ms, b.rated_at_ms, true)
                 .then_with(|| compare_row_names(a, b, crate::settings::SortOrder::FileName))
         }),
-        RatingViewSort::Normal(order) => rows.sort_by(|a, b| compare_row_names(a, b, order)),
+        RatingViewSort::Normal(order) => {
+            let order = crate::app::listing_sort::without_lazy_metric_order(order);
+            rows.sort_by(|a, b| compare_row_names(a, b, order));
+        }
     }
 }
 
@@ -846,6 +858,261 @@ mod tests {
             edits: Default::default(),
             tags_db_path: None,
             sidecar_settings: Default::default(),
+            cover_auto_crop_scope: Default::default(),
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_rating_prepare_uses_item_location() {
+        use crate::cover_auto_crop::{AutoCropIdentity, CoverAutoCropScope};
+        use crate::settings::{FavoriteCoverAutoCropPreference, FavoriteEntry, ReadingDirection};
+
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let favorite_root = temp.path().join("photos");
+        std::fs::create_dir(&favorite_root).unwrap();
+        let inside = favorite_root.join("inside.zip");
+        let outside = temp.path().join("outside.zip");
+        let db_path = temp.path().join("rating.db");
+        let db = crate::rating_db::RatingDb::open_at(&db_path).unwrap();
+        for path in [&inside, &outside] {
+            write_zip_entries(path, &["cover.jpg"]);
+            db.set_user_rating(
+                &crate::path_key::normalize_keep_drive(path),
+                3,
+                Some(
+                    &crate::rating_db::RatingMeta::new(RatingItemKind::ZipFile)
+                        .with_source_path(path),
+                ),
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut favorite = FavoriteEntry::new("photos".into(), favorite_root);
+        favorite.cover_auto_crop = FavoriteCoverAutoCropPreference::Off;
+        let settings = crate::settings::Settings {
+            thumb_cover_auto_crop: true,
+            thumb_cover_auto_crop_binding: ReadingDirection::Ltr,
+            favorites: vec![favorite],
+            ..Default::default()
+        };
+        let mut options = membership_options(Default::default());
+        options.cover_auto_crop_scope = CoverAutoCropScope::from_settings(&settings);
+        options.sidecar_settings = settings.thumbnail_source_discovery_snapshot();
+        assert!(options.sidecar_settings.favorites.is_empty());
+        let prepared = prepare_rating_view(db_path, 3, options, &AtomicBool::new(false))
+            .unwrap()
+            .prepared
+            .unwrap();
+        assert_eq!(prepared.items.len(), 2);
+        let identity = AutoCropIdentity::new(ReadingDirection::Ltr);
+        for (path, automatic) in [(&inside, None), (&outside, Some(identity))] {
+            assert!(prepared.items.contains(&GridItem::ZipFile(path.clone())));
+            let base = format!("zipthumb:{}", path.display());
+            let mut request = crate::thumb_loader::LoadRequest {
+                path: path.clone(),
+                cache_key_override: Some(base.clone()),
+                ..Default::default()
+            };
+            request.set_auto_cover_crop(automatic);
+            let expected = crate::thumb_loader::cache_key_for_request(&request).unwrap();
+            assert!(
+                prepared.existing_keys.contains(expected.as_ref()),
+                "{expected}"
+            );
+            let automatic_key = crate::thumb_loader::representative_cache_key_for_policy_with_auto(
+                &base,
+                &settings.file_type_visibility,
+                Some(identity),
+            );
+            assert_eq!(
+                prepared.existing_keys.contains(&automatic_key),
+                automatic.is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn cover_auto_rating_rar_survival_uses_current_v4r_key() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let rar = temp.path().join("book.cbr");
+        std::fs::write(&rar, b"metadata only").unwrap();
+        let db_path = temp.path().join("rating.db");
+        let db = crate::rating_db::RatingDb::open_at(&db_path).unwrap();
+        let mut meta = crate::rating_db::RatingMeta::new(RatingItemKind::ConvertibleArchive)
+            .with_source_path(&rar);
+        meta.archive_format = Some("rar".into());
+        db.set_user_rating(&crate::path_key::normalize_keep_drive(&rar), 3, Some(&meta))
+            .unwrap();
+        drop(db);
+        for binding in [
+            crate::settings::ReadingDirection::Rtl,
+            crate::settings::ReadingDirection::Ltr,
+        ] {
+            let mut options = membership_options(Default::default());
+            let settings = crate::settings::Settings {
+                thumb_cover_auto_crop: true,
+                thumb_cover_auto_crop_binding: binding,
+                ..Default::default()
+            };
+            options.cover_auto_crop_scope =
+                crate::cover_auto_crop::CoverAutoCropScope::from_settings(&settings);
+            options.sidecar_settings = settings.thumbnail_source_discovery_snapshot();
+            let prepared =
+                prepare_rating_view(db_path.clone(), 3, options, &AtomicBool::new(false))
+                    .unwrap()
+                    .prepared
+                    .unwrap();
+            let base = crate::app::convertible_archive_cache_base_key(
+                &rar,
+                crate::archive_converter::ArchiveFormat::Rar,
+                true,
+            )
+            .unwrap();
+            let expected = crate::thumb_loader::representative_cache_key_for_policy_with_auto(
+                &base,
+                &Default::default(),
+                Some(crate::cover_auto_crop::AutoCropIdentity::new(binding)),
+            );
+            assert!(expected.contains("|autocrop:v4r:"));
+            assert!(prepared.existing_keys.contains(&expected));
+            assert!(
+                !prepared
+                    .existing_keys
+                    .iter()
+                    .any(|key| key.contains("|autocrop:v4:"))
+            );
+        }
+    }
+
+    #[test]
+    fn cover_auto_rating_prepare_uses_binding_snapshot_and_ignores_reading_direction() {
+        use crate::settings::ReadingDirection::{Ltr, Rtl};
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let zip = temp.path().join("book.zip");
+        write_zip_entries(&zip, &["cover.jpg"]);
+        let db_path = temp.path().join("rating.db");
+        let db = crate::rating_db::RatingDb::open_at(&db_path).unwrap();
+        let key = crate::path_key::normalize_keep_drive(&zip);
+        db.set_user_rating(
+            &key,
+            3,
+            Some(
+                &crate::rating_db::RatingMeta::new(RatingItemKind::ZipFile).with_source_path(&zip),
+            ),
+        )
+        .unwrap();
+        drop(db);
+        for binding in [Rtl, Ltr] {
+            let mut previous = None;
+            for reading in [Ltr, Rtl] {
+                let settings = crate::settings::Settings {
+                    thumb_cover_auto_crop: true,
+                    thumb_cover_auto_crop_binding: binding,
+                    default_reading_direction: reading,
+                    ..Default::default()
+                };
+                let mut options = membership_options(Default::default());
+                // Match App's capture at the rating worker boundary, rather
+                // than passing the live Settings directly.
+                options.cover_auto_crop_scope =
+                    crate::cover_auto_crop::CoverAutoCropScope::from_settings(&settings);
+                options.sidecar_settings = settings.thumbnail_source_discovery_snapshot();
+                let prepared =
+                    prepare_rating_view(db_path.clone(), 3, options, &AtomicBool::new(false))
+                        .unwrap()
+                        .prepared
+                        .unwrap();
+                let expected = format!(
+                    "zipthumb:{}|autocrop:{}",
+                    zip.display(),
+                    crate::cover_auto_crop::AutoCropIdentity::new(binding).suffix()
+                );
+                assert!(
+                    prepared.existing_keys.contains(&expected),
+                    "missing {expected}: {:?}",
+                    prepared.existing_keys
+                );
+                let other = if binding == Rtl { Ltr } else { Rtl };
+                let stale = format!(
+                    "zipthumb:{}|autocrop:{}",
+                    zip.display(),
+                    crate::cover_auto_crop::AutoCropIdentity::new(other).suffix()
+                );
+                assert!(!prepared.existing_keys.contains(&stale));
+                if let Some(previous) = previous {
+                    assert_eq!(prepared.existing_keys, previous);
+                }
+                previous = Some(prepared.existing_keys);
+            }
+        }
+    }
+
+    #[test]
+    fn cover_auto_rating_folder_switch_uses_v4f_from_settings_snapshot() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("book");
+        std::fs::create_dir(&folder).unwrap();
+        let db_path = temp.path().join("ratings.db");
+        let db = crate::rating_db::RatingDb::open_at(&db_path).unwrap();
+        db.set_user_rating(
+            &crate::path_key::normalize_keep_drive(&folder),
+            3,
+            Some(
+                &crate::rating_db::RatingMeta::new(RatingItemKind::Folder)
+                    .with_source_path(&folder),
+            ),
+        )
+        .unwrap();
+        drop(db);
+        for folders in [false, true] {
+            for binding in [
+                crate::settings::ReadingDirection::Rtl,
+                crate::settings::ReadingDirection::Ltr,
+            ] {
+                let settings = crate::settings::Settings {
+                    thumb_cover_auto_crop: true,
+                    thumb_cover_auto_crop_folders: folders,
+                    thumb_cover_auto_crop_binding: binding,
+                    ..Default::default()
+                };
+                let mut options = membership_options(Default::default());
+                options.cover_auto_crop_scope =
+                    crate::cover_auto_crop::CoverAutoCropScope::from_settings(&settings);
+                options.sidecar_settings = settings.thumbnail_source_discovery_snapshot();
+                let prepared =
+                    prepare_rating_view(db_path.clone(), 3, options, &AtomicBool::new(false))
+                        .unwrap()
+                        .prepared
+                        .unwrap();
+                let expected = format!(
+                    "|autocrop:{}:{}",
+                    if folders { "v4f" } else { "v4" },
+                    if binding == crate::settings::ReadingDirection::Rtl {
+                        "rtl"
+                    } else {
+                        "ltr"
+                    }
+                );
+                let keys: Vec<_> = prepared
+                    .existing_keys
+                    .iter()
+                    .filter(|key| key.starts_with("folderthumb:"))
+                    .collect();
+                assert!(!keys.is_empty());
+                assert!(
+                    keys.iter().any(|key| key.contains(&expected)),
+                    "{keys:?} expected {expected}"
+                );
+                assert!(!keys.iter().any(|key| key.contains(if folders {
+                    "|autocrop:v4:"
+                } else {
+                    "|autocrop:v4f:"
+                })));
+            }
         }
     }
 
@@ -1010,6 +1277,7 @@ mod tests {
                 edits: Default::default(),
                 tags_db_path: None,
                 sidecar_settings: crate::settings::Settings::default(),
+                cover_auto_crop_scope: Default::default(),
             };
             invalidate_source();
             let legacy =
@@ -1045,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn rating_view_normalizes_its_selected_rating_sort_only() {
+    fn rating_view_normalizes_unsupported_rating_and_duration_sorts() {
         let mut rows = vec![
             RatingViewRow {
                 key: "b".into(),
@@ -1078,6 +1346,23 @@ mod tests {
             rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
             ["a", "b"]
         );
+        for order in [
+            crate::settings::SortOrder::DurationAsc,
+            crate::settings::SortOrder::DurationDesc,
+            crate::settings::SortOrder::PageCountAsc,
+            crate::settings::SortOrder::PageCountDesc,
+        ] {
+            assert_eq!(
+                RatingViewSort::Normal(order).normalized_for_rating_view(),
+                RatingViewSort::Normal(crate::settings::SortOrder::FileName)
+            );
+            rows.reverse();
+            sort_rows(&mut rows, RatingViewSort::Normal(order));
+            assert_eq!(
+                rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
+                ["a", "b"]
+            );
+        }
         sort_rows(
             &mut rows,
             RatingViewSort::RatedAtDesc.normalized_for_rating_view(),
@@ -1540,6 +1825,8 @@ mod tests {
                     edits: Default::default(),
                     tags_db_path: None,
                     sidecar_settings: settings.thumbnail_source_discovery_snapshot(),
+                    cover_auto_crop_scope:
+                        crate::cover_auto_crop::CoverAutoCropScope::from_settings(&settings),
                 },
                 &AtomicBool::new(false),
             )
@@ -1601,6 +1888,8 @@ mod tests {
                     edits: Default::default(),
                     tags_db_path: None,
                     sidecar_settings: settings.thumbnail_source_discovery_snapshot(),
+                    cover_auto_crop_scope:
+                        crate::cover_auto_crop::CoverAutoCropScope::from_settings(&settings),
                 },
                 &AtomicBool::new(false),
             )

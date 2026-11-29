@@ -148,6 +148,85 @@ pub enum SearchContainerKind {
     Zip,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerIconKind {
+    Folder,
+    Archive,
+    PdfEpub,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContainerIconKinds {
+    pub folder: bool,
+    pub archive: bool,
+    pub pdf_epub: bool,
+}
+
+impl ContainerIconKinds {
+    pub const NONE: Self = Self {
+        folder: false,
+        archive: false,
+        pdf_epub: false,
+    };
+    pub const ALL: Self = Self {
+        folder: true,
+        archive: true,
+        pdf_epub: true,
+    };
+
+    pub fn contains(self, kind: ContainerIconKind) -> bool {
+        match kind {
+            ContainerIconKind::Folder => self.folder,
+            ContainerIconKind::Archive => self.archive,
+            ContainerIconKind::PdfEpub => self.pdf_epub,
+        }
+    }
+}
+
+/// The sole kind table, shared by demand, presentation and image-wait aggregates.
+pub fn container_icon_kind(item: &GridItem) -> Option<ContainerIconKind> {
+    match item {
+        GridItem::Folder(_)
+        | GridItem::SearchContainer {
+            kind: SearchContainerKind::Folder,
+            ..
+        } => Some(ContainerIconKind::Folder),
+        GridItem::ZipFile(_)
+        | GridItem::ConvertibleArchive { .. }
+        | GridItem::ZipDir { .. }
+        | GridItem::SearchContainer {
+            kind: SearchContainerKind::Zip,
+            ..
+        } => Some(ContainerIconKind::Archive),
+        GridItem::PdfFile(_) => Some(ContainerIconKind::PdfEpub),
+        GridItem::Image(_)
+        | GridItem::Video(_)
+        | GridItem::Audio(_)
+        | GridItem::ZipImage { .. }
+        | GridItem::PdfPage { .. }
+        | GridItem::Stack { .. }
+        | GridItem::CollectionPlaceholder { .. } => None,
+    }
+}
+
+/// Whether the main grid substitutes the existing no-art container presentation.
+pub fn container_icon_only(item: &GridItem, kinds: ContainerIconKinds) -> bool {
+    container_icon_kind(item).is_some_and(|kind| kinds.contains(kind))
+}
+
+/// A presentation projection only: never completes an outstanding thumbnail request.
+pub fn effective_thumbnail_state<'a>(
+    item: &GridItem,
+    thumbnail: &'a ThumbnailState,
+    kinds: ContainerIconKinds,
+) -> &'a ThumbnailState {
+    if container_icon_only(item, kinds) {
+        &ThumbnailState::NoArt
+    } else {
+        thumbnail
+    }
+}
+
 /// `SearchContainer` の代表サムネ (v0.8.1)。
 /// Ctrl+G アグリゲートビューで、コンテナ内のヒットから 1 件をサムネ表示するための参照。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -178,6 +257,10 @@ pub enum FileOperationRefusal {
     SearchContainer,
     /// A collection reference whose physical source is currently missing or unavailable.
     CollectionSourceUnavailable,
+    /// A volume/share root, or an ambiguous drive-relative root such as `C:`.
+    VolumeRoot,
+    /// An application-generated location without a physical filesystem item.
+    VirtualLocation,
 }
 
 impl FileOperationRefusal {
@@ -196,7 +279,27 @@ impl FileOperationRefusal {
             Self::CollectionSourceUnavailable => {
                 format!("見つからないコレクション項目は{action}できません")
             }
+            Self::VolumeRoot => format!("ドライブや共有のルートは{action}できません"),
+            Self::VirtualLocation => format!("仮想の場所は{action}できません"),
         }
+    }
+}
+
+/// 削除・切り取り・名前の変更・移動の対象にできないパスなら理由を返す。
+/// String/component operations only: junctions and mounted folders remain ordinary items.
+pub(crate) fn structural_file_operation_path_refusal(path: &Path) -> Option<FileOperationRefusal> {
+    let path = crate::path_key::lexical_normalize(path);
+    let rooted_or_prefixed = path.has_root()
+        || matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        );
+    if rooted_or_prefixed && crate::path_key::is_drive_or_share_root(&path) {
+        Some(FileOperationRefusal::VolumeRoot)
+    } else if crate::app::is_synthetic_view_path_normalized(&path) {
+        Some(FileOperationRefusal::VirtualLocation)
+    } else {
+        None
     }
 }
 
@@ -347,8 +450,8 @@ impl GridItem {
 
     /// `is_checkable` の基礎となる、フォルダを除く実ファイルのパス。
     ///
-    /// 画像・動画・ZIP/PDF 本体・変換前アーカイブはディスク上に実体があるため対象。
-    /// `is_checkable` 自体はフォルダを含めないが、サブフォルダ展開可能な一覧では
+    /// 画像・動画・音声・ZIP/PDF 本体・変換前アーカイブはディスク上に実体があるため対象。
+    /// `is_checkable` 自体はフォルダを含めないが、ドライブ一覧以外では
     /// `App::grid_item_can_be_checked` がフォルダを追加で認める。単一・チェック選択を問わず、
     /// Shell コピー/カット、D&D、削除の実パス解決には [`Self::drag_source_path`] を使う。
     /// ZIP/PDF 内ページなど仮想フォルダ内アイテムは独立した実パスを持たないため対象外。
@@ -412,11 +515,20 @@ impl GridItem {
         }
     }
 
-    /// チェックボックスで選択できるアイテムか。
+    /// Destructive file operations share kind and structural path refusals. Copy stays separate.
+    pub(crate) fn structural_file_operation_refusal(&self) -> Option<FileOperationRefusal> {
+        self.file_operation_refusal().or_else(|| {
+            self.drag_source_path()
+                .and_then(structural_file_operation_path_refusal)
+        })
+    }
+
+    /// 項目の種類だけで決まる、フォルダ以外のチェック対象か。
     ///
-    /// 画像・動画・ZIP/PDF 本体・変換前アーカイブに加えて、ZIP/PDF 内ページも
-    /// ページ操作用に対象にする。**フォルダ** (チェック対象外)・ZIP セパレータ・
-    /// 検索集約コンテナは対象外。
+    /// 画像・動画・音声・ZIP/PDF 本体・変換前アーカイブに加えて、ZIP/PDF 内ページも
+    /// ページ操作用に対象にする。フォルダは一覧の条件を含む
+    /// [`grid_item_checkable`] / `App::grid_item_can_be_checked` で追加する。
+    /// ZIP セパレータ・スタック・検索集約コンテナ・取得できない登録項目は対象外。
     pub fn is_checkable(&self) -> bool {
         self.file_operation_path().is_some()
             || matches!(self, Self::ZipImage { .. } | Self::PdfPage { .. })
@@ -523,6 +635,10 @@ pub enum ThumbnailState {
     /// `source_coverage` は素材の生成時に収録した範囲と crop 前の座標寸法を保持する。
     /// `layout_dims` は PDF page box の 1/1000 point 寸法で、raster の丸めと独立する。
     Loaded {
+        converted_source_binding: Option<crate::thumb_loader::ConvertedSourceBinding>,
+        cover: crate::cover_source_scope::LoadedCoverIdentity,
+        auto_material: crate::cover_auto_material::AutoMaterial,
+        cover_cache_stamp: crate::cover_rotation_cache::CoverCacheStamp,
         tex: egui::TextureHandle,
         origin: crate::thumb_loader::ThumbLoadOrigin,
         /// 非破壊編集プレビュー由来。通常の低品質 catalog cache と異なり、
@@ -557,6 +673,10 @@ impl ThumbnailState {
         let display_basis =
             Self::raster_thumbnail_display_basis(tex.size(), source_coverage, source_dims);
         Self::Loaded {
+            converted_source_binding: None,
+            cover: crate::cover_source_scope::LoadedCoverIdentity::Unrotatable,
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover_cache_stamp: Default::default(),
             tex,
             origin,
             from_edit_preview,
@@ -566,6 +686,40 @@ impl ThumbnailState {
             layout_dims,
             display_basis,
         }
+    }
+
+    /// The selected area of the texture, resolved at paint time from the current angle.
+    /// Ordinary/manual thumbnails keep their existing sampler geometry.
+    pub(crate) fn tile_view_for_texture(
+        &self,
+        tex: &egui::TextureHandle,
+        angle: crate::rotation_db::Rotation,
+    ) -> crate::cover_auto_material::AutoCropView {
+        let [width, height] = tex.size();
+        let raster_dims = (width as u32, height as u32);
+        if let Self::Loaded {
+            auto_material: material @ crate::cover_auto_material::AutoMaterial::Automatic(_),
+            source_dims,
+            layout_dims,
+            ..
+        } = self
+        {
+            // The full raster can be rounded by DCT scaling / PDF rendering.
+            // Automatic geometry follows the source/page-box coordinates used
+            // by the detector; texture resolution only governs pixel quality.
+            return crate::cover_auto_material::auto_crop_view(
+                source_dims.unwrap_or(raster_dims),
+                *layout_dims,
+                *material,
+                angle,
+            );
+        }
+        crate::cover_auto_material::auto_crop_view(
+            raster_dims,
+            None,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            angle,
+        )
     }
 
     /// Accepted ordinary thumbnail facts. A sampler represents itself in Single,
@@ -936,9 +1090,124 @@ pub(crate) fn display_kind(item: &GridItem) -> Option<crate::settings::GridItemD
     }
 }
 
+/// 一覧でチェック選択できる項目か。フォルダの許可だけを一覧の所有者から受け取る。
+pub(crate) fn grid_item_checkable(item: &GridItem, folders_allowed: bool) -> bool {
+    item.is_checkable() || (folders_allowed && matches!(item, GridItem::Folder(_)))
+}
+
 #[cfg(test)]
 mod tests {
+    // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
+    // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn structural_file_operation_path_refusal_volume_roots_and_ordinary_paths() {
+        for path in [
+            r"C:\",
+            r"C:",
+            r"\\?\C:\",
+            r"\\server\share",
+            r"\\server\share\",
+            r"\\?\UNC\server\share\",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\",
+            r"X:\",
+            r"C:\photos\..",
+            r"\\server\share\dir\..",
+            r"C:\..\..",
+        ] {
+            assert_eq!(
+                structural_file_operation_path_refusal(Path::new(path)),
+                Some(FileOperationRefusal::VolumeRoot),
+                "{path}"
+            );
+            let item = GridItem::Folder(path.into());
+            assert_eq!(
+                item.structural_file_operation_refusal(),
+                Some(FileOperationRefusal::VolumeRoot)
+            );
+            assert!(item.drag_source_path().is_some(), "copy retains {path}");
+        }
+        for path in [
+            r"C:\foo",
+            r"C:\foo\..\bar",
+            r"\\server\share\dir",
+            r"C:\foo.jpg",
+            r"C:\mnt\vol",
+            r"\\?\C:\foo\..",
+        ] {
+            assert_eq!(
+                structural_file_operation_path_refusal(Path::new(path)),
+                None,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            GridItem::PdfPage {
+                pdf_path: "book.pdf".into(),
+                page_num: 0,
+                content_type: None,
+            }
+            .structural_file_operation_refusal(),
+            Some(FileOperationRefusal::VirtualPage)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_898_relative_paths_are_not_volume_roots() {
+        // 911284580 は . と foo\.. を空に正規化し、VolumeRoot と誤判定する。
+        for path in ["", ".", r"foo\..", "foo"] {
+            assert_eq!(
+                structural_file_operation_path_refusal(Path::new(path)),
+                None,
+                "{path}"
+            );
+            assert_eq!(
+                GridItem::Folder(path.into()).structural_file_operation_refusal(),
+                None
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn structural_file_operation_path_refusal_synthetic_normalizes_both_sides() {
+        let _guard = crate::data_dir::TestDataDirGuard::new();
+        for (data_dir, equivalent) in [(r".\data", r"data"), (r"C:\x\..\data", r"C:\data")] {
+            crate::data_dir::set_test_override(Some(data_dir.into()));
+            for name in [
+                "__drive_list__",
+                "__search_results__",
+                "__reading_history__",
+                "__bookmarks__",
+                "__rating_view__",
+                "__subfolder_expansion__",
+                r"__smart_folder__\01234567-89ab-cdef-0123-456789abcdef",
+            ] {
+                for base in [data_dir, equivalent] {
+                    let path = Path::new(base).join(name);
+                    for spelling in [
+                        path.clone(),
+                        PathBuf::from(format!("{}\\", path.display())),
+                        PathBuf::from(path.to_string_lossy().to_uppercase().replace('\\', "/")),
+                        Path::new(base).join("child").join("..").join(name),
+                    ] {
+                        assert_eq!(
+                            structural_file_operation_path_refusal(&spelling),
+                            Some(FileOperationRefusal::VirtualLocation),
+                            "data_dir={data_dir}, path={spelling:?}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                structural_file_operation_path_refusal(&Path::new(equivalent).join("ordinary")),
+                None
+            );
+        }
+    }
 
     #[test]
     fn folder_name() {
@@ -1079,8 +1348,11 @@ mod tests {
 
     #[test]
     fn checkable_includes_real_files_except_folders() {
-        // フォルダは単一選択の Shell 操作で扱い、複数チェック対象にはしない。
+        // 種類だけの判定ではフォルダを含めず、一覧の許可を共通判定へ渡す。
         assert!(!GridItem::Folder(PathBuf::from(r"C:\books")).is_checkable());
+        let folder = GridItem::Folder(PathBuf::from(r"C:\books"));
+        assert!(grid_item_checkable(&folder, true));
+        assert!(!grid_item_checkable(&folder, false));
         assert!(GridItem::Image(PathBuf::from(r"C:\books\a.jpg")).is_checkable());
         assert!(GridItem::Video(PathBuf::from(r"C:\books\a.mp4")).is_checkable());
         assert!(GridItem::ZipFile(PathBuf::from(r"C:\books\a.zip")).is_checkable());
@@ -1120,7 +1392,7 @@ mod tests {
 
     #[test]
     fn file_operation_path_is_only_for_movable_files() {
-        // フォルダは複数チェックの file_operation_path ではなく drag_source_path で扱う。
+        // フォルダの Shell 操作は単一・複数選択とも drag_source_path で扱う。
         assert!(
             GridItem::Folder(PathBuf::from(r"C:\books"))
                 .file_operation_path()
@@ -1325,6 +1597,99 @@ mod tests {
             arranged_names(mixed_outer_items(), order),
             ["z.jpg", "a.zip", "b-folder", "c.mp4"]
         );
+    }
+
+    #[test]
+    fn page_sort_883_arrange_compares_only_within_assigned_rows() {
+        use crate::settings::{
+            GridDisplayOrder, GridItemDisplayKind, ListingPageCount, ListingSortMetadata, SortOrder,
+        };
+        let input = vec![
+            GridItem::Folder(PathBuf::from(r"C:\grid\ordinary")),
+            GridItem::ZipFile(PathBuf::from(r"C:\grid\large.zip")),
+            GridItem::Folder(PathBuf::from(r"C:\grid\photos")),
+            GridItem::PdfFile(PathBuf::from(r"C:\grid\small.pdf")),
+            GridItem::Video(PathBuf::from(r"C:\grid\a.mp4")),
+            GridItem::Image(PathBuf::from(r"C:\grid\b.jpg")),
+        ];
+        let counts = [
+            ListingPageCount::Unavailable,
+            ListingPageCount::Known(20),
+            ListingPageCount::Known(10),
+            ListingPageCount::Known(10),
+            ListingPageCount::Missing,
+            ListingPageCount::Missing,
+        ];
+        for sort in [SortOrder::PageCountAsc, SortOrder::PageCountDesc] {
+            let mut items = input.clone();
+            let mut display = vec![Some((7, 0)); items.len()];
+            let mut sort_metas: Vec<_> = counts
+                .into_iter()
+                .map(|page_count| ListingSortMetadata {
+                    page_count,
+                    ..ListingSortMetadata::new(7, None)
+                })
+                .collect();
+            arrange_grid_items_with_sort_metadata(
+                &mut items,
+                &mut display,
+                &mut sort_metas,
+                &GridDisplayOrder::default(),
+                Some(sort),
+            );
+            let expected = if sort == SortOrder::PageCountAsc {
+                [
+                    "photos",
+                    "small.pdf",
+                    "large.zip",
+                    "ordinary",
+                    "a.mp4",
+                    "b.jpg",
+                ]
+            } else {
+                [
+                    "large.zip",
+                    "photos",
+                    "small.pdf",
+                    "ordinary",
+                    "a.mp4",
+                    "b.jpg",
+                ]
+            };
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.name().into_owned())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                sort_metas
+                    .iter()
+                    .filter(|meta| meta.page_count == ListingPageCount::Known(10))
+                    .count(),
+                2
+            );
+
+            // Move images to row zero and books to row three; global count ordering
+            // must never cross the user's category assignment.
+            let order = GridDisplayOrder::from_rows([
+                vec![GridItemDisplayKind::Image],
+                vec![GridItemDisplayKind::VideoAudio],
+                vec![],
+                vec![GridItemDisplayKind::Folder, GridItemDisplayKind::Archive],
+            ]);
+            arrange_grid_items_with_sort_metadata(
+                &mut items,
+                &mut display,
+                &mut sort_metas,
+                &order,
+                Some(sort),
+            );
+            assert_eq!(items[0].name(), "b.jpg");
+            assert_eq!(items[1].name(), "a.mp4");
+            assert_eq!(items[5].name(), "ordinary");
+        }
     }
 
     #[test]

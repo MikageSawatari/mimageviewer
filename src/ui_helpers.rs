@@ -13,6 +13,92 @@ use eframe::egui;
 
 use crate::grid_item::GridItem;
 
+/// Last press of this button in this pass, even if already released. A
+/// previous pass's origin is valid only while this button remains down.
+pub(crate) fn button_press_origin(
+    input: &egui::InputState,
+    button: egui::PointerButton,
+) -> Option<egui::Pos2> {
+    input
+        .pointer
+        .button_events()
+        .rev()
+        .find_map(|event| match event {
+            egui::PointerButtonEvent::Pressed {
+                button: pressed,
+                pos,
+            } if pressed == button => Some(pos),
+            _ => None,
+        })
+        .or_else(|| {
+            input
+                .pointer
+                .button_down(button)
+                .then(|| input.pointer.press_origin())
+                .flatten()
+        })
+}
+
+/// Popup dismissal accepts the last press of any button in this pass.
+pub(crate) fn any_button_press_origin(input: &egui::InputState) -> Option<egui::Pos2> {
+    input
+        .pointer
+        .button_events()
+        .rev()
+        .find_map(|event| match event {
+            egui::PointerButtonEvent::Pressed { pos, .. } => Some(pos),
+            _ => None,
+        })
+        .or_else(|| input.pointer.press_origin())
+}
+
+#[cfg(test)]
+mod pointer_press_tests;
+
+/// Shared transparency checker, owned by the egui Context and reused by viewers
+/// and the combine preview. The fullscreen App cache holds the same texture.
+pub(crate) fn checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let key = egui::Id::unique("transparent-background-checker");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        return texture;
+    }
+    // 16×16 の 2 値グレー。タイルは 8×8 の 2 色。
+    // Photoshop / GIMP 標準に近い中間グレーで、目に邪魔にならない配色。
+    let mut rgba = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16 {
+        for x in 0..16 {
+            let cell = ((x / 8) + (y / 8)) % 2;
+            let v: u8 = if cell == 0 { 224 } else { 176 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let ci = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
+    let options = egui::TextureOptions {
+        magnification: egui::TextureFilter::Nearest,
+        minification: egui::TextureFilter::Nearest,
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        mipmap_mode: None,
+    };
+    let tex = ctx.load_texture("fs_transparent_checker", ci, options);
+    ctx.data_mut(|data| data.insert_temp(key, tex.clone()));
+    tex
+}
+
+pub(crate) const CHECKER_TILE_PX: f32 = 16.0;
+
+pub(crate) fn checker_quad_uvs(local_size: egui::Vec2) -> [egui::Pos2; 4] {
+    let uv_max = egui::pos2(
+        local_size.x / CHECKER_TILE_PX,
+        local_size.y / CHECKER_TILE_PX,
+    );
+    [
+        egui::pos2(0.0, 0.0),
+        egui::pos2(uv_max.x, 0.0),
+        uv_max,
+        egui::pos2(0.0, uv_max.y),
+    ]
+}
+
 /// Own immutable snapshot assets until their Context is dropped. kittest 0.37
 /// handles texture frees before capture, so draw-local handles cannot own them.
 /// Content and sampling are part of the key: fixture names alone can repeat.
@@ -1575,8 +1661,9 @@ mod accessibility_names_tests {
 
 /// 単一行 `TextEdit` に Windows 標準に近い右クリックメニューを追加する。
 ///
-/// egui 0.33 の `TextEdit` は `show()` の戻り値から cursor state を更新できるため、
-/// 入力中の IME composition には触れず、メニュー操作で確定済み文字列だけを編集する。
+/// 切り取り／コピー／貼り付けは、メニューを開いたときの文字列と選択範囲を対象とする。
+/// 項目のクリックで TextEdit が focus を失い、live selection が畳まれても対象を変えない。
+/// すべて選択は、操作時点の全文を対象とする。
 /// 戻り値はテキスト内容を変更したかどうか。
 #[allow(dead_code)]
 pub(crate) fn singleline_text_edit_context_menu(
@@ -1590,15 +1677,51 @@ pub(crate) fn singleline_text_edit_context_menu(
     let id = output.response.id;
     let state = output.state.clone();
     let char_count = text.chars().count();
-    let selection = clamp_cursor_range(
-        output.cursor_range.or_else(|| state.cursor.char_range()),
-        char_count,
+    let target_id = id.with("miv_singleline_context_menu_target");
+    // Use the same pre-input owner as the parent, even if another widget changed
+    // Memory before this field drew. A fresh menu cannot inherit another menu's Esc.
+    let retained_menu = crate::keyboard_input::popup_owned_escape_at_pass_start(
+        &output.response.ctx,
+        egui::Popup::default_response_id(&output.response),
     );
-    let has_selection = !selection.is_empty();
-    let selected_text = has_selection.then(|| selection.slice_str(text).to_owned());
+    let escape = crate::keyboard_input::popup_escape_pressed(&output.response.ctx);
+    // Popup::context_menu uses secondary_clicked() to open/reopen this popup,
+    // including when it is already open at another pointer position.
+    if !output.response.context_menu_opened() || output.response.secondary_clicked() {
+        output
+            .response
+            .ctx
+            .data_mut(|data| data.remove::<SinglelineContextMenuTarget>(target_id));
+    }
 
     let mut changed = false;
-    output.response.context_menu(|ui| {
+    let shown = output.response.context_menu(|ui| {
+        if escape {
+            ui.close();
+        }
+        // Popup::show applies its open command before calling this closure.
+        // Capture only here: context_menu_opened() before show still reports
+        // the previous memory state on the opening pass.
+        let target = ui.ctx().data_mut(|data| {
+            data.get_temp::<SinglelineContextMenuTarget>(target_id)
+                .unwrap_or_else(|| {
+                    let target = SinglelineContextMenuTarget {
+                        text: text.clone(),
+                        selection: clamp_cursor_range(
+                            // TextEdit updates state after pointer handling;
+                            // output.cursor_range still reflects keyboard/IME
+                            // handling before a same-pass pointer press/release.
+                            state.cursor.char_range().or(output.cursor_range),
+                            char_count,
+                        ),
+                    };
+                    data.insert_temp(target_id, target.clone());
+                    target
+                })
+        });
+        let selection = target.selection_for(text);
+        let has_selection = !selection.is_empty();
+        let selected_text = has_selection.then(|| selection.slice_str(&target.text).to_owned());
         let paste_text = read_clipboard_text().map(|s| singleline_clipboard_text(&s));
         let can_paste = paste_text.as_ref().is_some_and(|s| !s.is_empty());
 
@@ -1664,10 +1787,474 @@ pub(crate) fn singleline_text_edit_context_menu(
         }
     });
 
+    if retained_menu && escape && shown.is_some() && !output.response.context_menu_opened() {
+        crate::keyboard_input::claim_popup_escape(&output.response.ctx);
+    }
+
+    // Includes item actions, Escape and outside clicks handled by Popup::show.
+    // If the field disappeared, egui retires the abandoned popup; the next
+    // invocation also clears this target before a new menu can capture it.
+    if !output.response.context_menu_opened() {
+        output
+            .response
+            .ctx
+            .data_mut(|data| data.remove::<SinglelineContextMenuTarget>(target_id));
+    }
+
     if changed {
         output.response.mark_changed();
     }
     changed
+}
+
+#[derive(Clone)]
+struct SinglelineContextMenuTarget {
+    text: String,
+    selection: egui::text::CCursorRange,
+}
+
+impl SinglelineContextMenuTarget {
+    fn selection_for(&self, text: &str) -> egui::text::CCursorRange {
+        let selection = if text == self.text {
+            self.selection
+        } else {
+            // A stale target never deletes/copies another string. Paste keeps
+            // the original sorted caret start, clamped to the current text.
+            egui::text::CCursorRange::one(egui::text::CCursor::new(
+                self.selection.as_sorted_char_range().start,
+            ))
+        };
+        clamp_cursor_range(Some(selection), text.chars().count())
+    }
+}
+
+#[cfg(test)]
+mod singleline_context_menu_tests {
+    use super::*;
+    use egui::text::{CCursor, CCursorRange};
+    use egui::{Context, Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+
+    const TEXT: &str = "旅行 abc 日本語";
+
+    struct Field {
+        ctx: Context,
+        id: Id,
+        text: String,
+        output: Option<egui::text_edit::TextEditOutput>,
+        labels: Vec<(String, Pos2)>,
+        buttons: Vec<(String, bool)>,
+        copied: Vec<String>,
+        changes: Vec<(bool, bool)>,
+        time: f64,
+        visible: bool,
+    }
+
+    impl Field {
+        fn new() -> Self {
+            let ctx = Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::ime_focus::install_ime_input_policy(&ctx);
+            ctx.enable_accesskit();
+            ctx.options_mut(|options| {
+                options.input_options.max_click_duration = f64::INFINITY;
+                options.input_options.max_double_click_delay = 0.0;
+            });
+            let mut field = Self {
+                ctx,
+                id: Id::unique("singleline-context-menu-test"),
+                text: TEXT.to_owned(),
+                output: None,
+                labels: vec![],
+                buttons: vec![],
+                copied: vec![],
+                changes: vec![],
+                time: 0.0,
+                visible: true,
+            };
+            field.frame(vec![]);
+            field
+                .ctx
+                .memory_mut(|memory| memory.request_focus(field.id));
+            field.frame(vec![]);
+            field
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.05; // Advance animations; click classification ignores timing.
+            let output = self.ctx.run_ui(
+                egui::RawInput {
+                    time: Some(self.time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        if self.visible {
+                            let mut output = crate::ime_focus::show_singleline(
+                                ui,
+                                &mut self.text,
+                                None,
+                                |edit| edit.id(self.id).desired_width(300.0),
+                            );
+                            let changed =
+                                singleline_text_edit_context_menu(ui, &mut output, &mut self.text);
+                            if changed || output.response.changed() {
+                                self.changes.push((changed, output.response.changed()));
+                            }
+                            self.output = Some(output);
+                        }
+                        let _ = ui.put(
+                            Rect::from_min_size(pos2(400.0, 240.0), vec2(100.0, 30.0)),
+                            egui::Button::new("Outside"),
+                        );
+                    });
+                },
+            );
+            self.labels.clear();
+            fn visit(shape: &egui::Shape, labels: &mut Vec<(String, Pos2)>) {
+                match shape {
+                    egui::Shape::Text(text) => labels.push((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()).center(),
+                    )),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            visit(shape, labels);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for shape in &output.shapes {
+                visit(&shape.shape, &mut self.labels);
+            }
+            self.buttons = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .filter_map(|(_, node)| {
+                    node.label()
+                        .map(|label| (label.to_owned(), node.is_disabled()))
+                })
+                .collect();
+            for command in &output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    self.copied.push(text.clone());
+                }
+            }
+            output.drop_without_applying_deltas();
+        }
+
+        fn target(&self) -> Option<SinglelineContextMenuTarget> {
+            self.ctx
+                .data(|data| data.get_temp(self.id.with("miv_singleline_context_menu_target")))
+        }
+
+        fn menu_open(&self) -> bool {
+            self.output.as_ref().unwrap().response.context_menu_opened()
+        }
+
+        fn range(&self) -> CCursorRange {
+            egui::TextEdit::load_state(&self.ctx, self.id)
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+        }
+
+        fn position(&self, index: usize) -> Pos2 {
+            let output = self.output.as_ref().unwrap();
+            output.galley_pos
+                + output
+                    .galley
+                    .pos_from_cursor(CCursor::new(index))
+                    .center()
+                    .to_vec2()
+        }
+
+        fn click(&mut self, pos: Pos2, button: PointerButton) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![pointer(pos, button, true)]);
+            self.frame(vec![pointer(pos, button, false)]);
+            self.frame(vec![]);
+        }
+
+        fn drag_selection(&mut self) {
+            let from = self.position(3);
+            let to = self.position(6);
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![pointer(from, PointerButton::Primary, true)]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![pointer(to, PointerButton::Primary, false)]);
+            assert_eq!(
+                self.range().as_sorted_char_range(),
+                egui::text::CharIndex(3)..egui::text::CharIndex(6)
+            );
+        }
+
+        fn open_selection_menu(&mut self) {
+            self.drag_selection();
+            self.click(self.position(4), PointerButton::Secondary);
+            assert!(self.menu_open());
+            let target = self.target().unwrap();
+            assert_eq!(target.text, TEXT);
+            assert_eq!(target.selection, self.range());
+        }
+
+        fn item(&self, label: &str) -> Pos2 {
+            self.labels
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap()
+                .1
+        }
+
+        fn item_disabled(&self, label: &str) -> bool {
+            self.buttons
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap()
+                .1
+        }
+
+        fn assert_closed(&self) {
+            assert!(!self.menu_open());
+            assert!(self.target().is_none());
+        }
+    }
+
+    fn pointer(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn singleline_context_menu_cut_uses_opening_selection_after_focus_loss() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        assert!(!field.item_disabled("切り取り"));
+        field.click(field.item("切り取り"), PointerButton::Primary);
+        assert_eq!(field.text, "旅行  日本語");
+        assert_eq!(field.copied, ["abc"]);
+        assert_eq!(field.range(), CCursorRange::one(CCursor::new(3)));
+        assert_eq!(field.changes, [(true, true)]);
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_copy_uses_opening_selection_without_changed_flags() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        field.click(field.item("コピー"), PointerButton::Primary);
+        assert_eq!(field.text, TEXT);
+        assert_eq!(field.copied, ["abc"]);
+        assert!(field.changes.is_empty());
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_empty_target_keeps_right_click_caret() {
+        let mut field = Field::new();
+        field.click(field.position(3), PointerButton::Primary);
+        field.click(field.position(7), PointerButton::Secondary);
+        assert!(field.menu_open());
+        assert_eq!(field.range(), CCursorRange::one(CCursor::new(7)));
+        assert_eq!(
+            field.target().unwrap().selection_for(&field.text),
+            field.range()
+        );
+        assert!(field.item_disabled("切り取り"));
+        assert!(field.item_disabled("コピー"));
+        // No test seam for read_clipboard_text exists. Do not read/write a
+        // fixture into the user's OS clipboard to exercise menu Paste here.
+    }
+
+    #[test]
+    fn singleline_context_menu_same_pass_secondary_uses_post_pointer_state() {
+        for (index, inside) in [(4, true), (7, false)] {
+            let mut field = Field::new();
+            field.drag_selection();
+            let before = field.range();
+            let pos = field.position(index);
+            field.frame(vec![Event::PointerMoved(pos)]);
+            // Both edges in one RawInput: the output range is from keyboard
+            // handling, but state already includes the pointer interaction.
+            field.frame(vec![
+                pointer(pos, PointerButton::Secondary, true),
+                pointer(pos, PointerButton::Secondary, false),
+            ]);
+            assert!(field.menu_open());
+            assert_eq!(field.output.as_ref().unwrap().cursor_range, Some(before));
+            let expected = if inside {
+                before
+            } else {
+                CCursorRange::one(CCursor::new(index))
+            };
+            assert_eq!(field.range(), expected);
+            let target = field.target().unwrap();
+            assert_eq!(target.selection, expected);
+            // This is also the range/start consumed by menu Paste; no OS
+            // clipboard fixture or global clipboard override is introduced.
+            assert_eq!(target.selection_for(&field.text), expected);
+            field.frame(vec![]);
+            assert_eq!(field.item_disabled("切り取り"), !inside);
+            assert_eq!(field.item_disabled("コピー"), !inside);
+            if inside {
+                field.click(field.item("切り取り"), PointerButton::Primary);
+                assert_eq!(field.text, "旅行  日本語");
+                assert_eq!(field.copied, ["abc"]);
+                field.assert_closed();
+            }
+        }
+    }
+
+    #[test]
+    fn singleline_context_menu_secondary_reopen_captures_new_target() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        // Popup::show's existing CloseOnClick also closes on a secondary
+        // click outside an already shown popup. Keep egui's close rule, then
+        // verify the next open targets the new caret rather than the old range.
+        field.click(field.position(1), PointerButton::Secondary);
+        field.assert_closed();
+        field.click(field.position(1), PointerButton::Secondary);
+        assert!(field.menu_open());
+        assert_eq!(
+            field.target().unwrap().selection,
+            CCursorRange::one(CCursor::new(1))
+        );
+        assert!(field.item_disabled("切り取り"));
+        assert!(field.item_disabled("コピー"));
+    }
+
+    #[test]
+    fn singleline_context_menu_select_all_restores_focus_without_changed_flags() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        field.click(field.item("すべて選択"), PointerButton::Primary);
+        assert_eq!(
+            field.range(),
+            CCursorRange::two(CCursor::new(0), CCursor::new(TEXT.chars().count()))
+        );
+        assert_eq!(field.text, TEXT);
+        assert!(field.copied.is_empty());
+        assert!(field.changes.is_empty());
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_select_all_includes_text_added_while_open() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        field.text.push_str(" 追加");
+        field.frame(vec![]);
+        assert_eq!(field.target().unwrap().text, TEXT);
+        assert!(field.item_disabled("切り取り"));
+        assert!(!field.item_disabled("すべて選択"));
+        field.click(field.item("すべて選択"), PointerButton::Primary);
+        assert_eq!(
+            field.range(),
+            CCursorRange::two(CCursor::new(0), CCursor::new(field.text.chars().count()))
+        );
+        assert!(field.changes.is_empty());
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_select_all_enables_after_empty_target_is_typed_into() {
+        let mut field = Field::new();
+        field.text.clear();
+        field.frame(vec![]);
+        field.click(field.position(0), PointerButton::Secondary);
+        assert!(field.target().unwrap().text.is_empty());
+        assert!(field.item_disabled("すべて選択"));
+        field.frame(vec![Event::Text("入力".to_owned())]);
+        assert_eq!(field.text, "入力");
+        assert!(field.target().unwrap().text.is_empty());
+        assert!(!field.item_disabled("すべて選択"));
+        // The typed-text change is independent of the subsequent menu action.
+        field.changes.clear();
+        field.click(field.item("すべて選択"), PointerButton::Primary);
+        assert_eq!(
+            field.range(),
+            CCursorRange::two(CCursor::new(0), CCursor::new(2))
+        );
+        assert!(field.changes.is_empty());
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_escape_and_outside_click_remove_target() {
+        for escape in [true, false] {
+            let mut field = Field::new();
+            field.open_selection_menu();
+            if escape {
+                field.frame(vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]);
+            } else {
+                field.click(pos2(450.0, 255.0), PointerButton::Primary);
+            }
+            field.assert_closed();
+            // The next open captures a new caret instead of the old range.
+            field.click(field.position(8), PointerButton::Secondary);
+            assert_eq!(
+                field.target().unwrap().selection,
+                CCursorRange::one(CCursor::new(8))
+            );
+        }
+    }
+
+    #[test]
+    fn singleline_context_menu_abandoned_field_clears_target_when_drawn_again() {
+        let mut field = Field::new();
+        field.open_selection_menu();
+        field.visible = false;
+        field.frame(vec![]);
+        field.frame(vec![]);
+        assert!(!field.menu_open());
+        field.visible = true;
+        field.frame(vec![]);
+        field.assert_closed();
+    }
+
+    #[test]
+    fn singleline_context_menu_text_change_disables_cut_copy_and_clamps_caret() {
+        for text in ["別", "別の文字列です"] {
+            let mut field = Field::new();
+            field.open_selection_menu();
+            let target = field.target().unwrap();
+            field.text = text.to_owned();
+            field.frame(vec![]);
+            assert!(field.item_disabled("切り取り"));
+            assert!(field.item_disabled("コピー"));
+            assert_eq!(field.target().unwrap().text, TEXT);
+            assert_eq!(
+                target.selection_for(&field.text),
+                CCursorRange::one(CCursor::new(3.min(text.chars().count())))
+            );
+            field.click(field.item("切り取り"), PointerButton::Primary);
+            assert_eq!(field.text, text);
+            assert!(field.copied.is_empty());
+            assert!(field.changes.is_empty());
+        }
+    }
 }
 
 fn clamp_cursor_range(
@@ -2771,7 +3358,7 @@ pub fn boundary_page_navigation_idx(
 /// パスに関連付けられたデフォルトアプリケーションで開く (動画は外部プレイヤー、
 /// ディレクトリは Explorer)。
 ///
-/// 内部は `opener::open` 経由で Windows の `ShellExecuteW` を直接呼ぶ。パスは
+/// worker 内で `opener::open` 経由で Windows の `ShellExecuteW` を呼ぶ。パスは
 /// `lpFile` に wide-string データとして渡るので、`cmd /c start ...` のように
 /// シェルメタ文字 (`&` `^` `|` `"` 等) を含むファイル名がコマンドとして解釈される
 /// ことはない。`cmd.exe` のコンソールウィンドウも出ない。
@@ -2779,9 +3366,10 @@ pub fn boundary_page_navigation_idx(
 /// セキュリティ: ファイル名は信頼境界の外なので、シェル経由で起動してはならない。
 pub fn open_external_player(path: &Path) {
     crate::logger::log(format!("open_external_player: {}", path.display()));
-    if let Err(e) = opener::open(path) {
-        crate::logger::log(format!("open_external_player failed: {e}"));
-    }
+    let _ = crate::external_links::spawn_open(
+        crate::external_links::OpenTarget::Player(path.to_path_buf()),
+        None,
+    );
 }
 
 /// Windows のゴミ箱を Explorer で開く。
@@ -2815,9 +3403,7 @@ pub fn open_recycle_bin_async() {
 /// URL をデフォルトブラウザで開く。
 pub fn open_url(url: &str) {
     crate::logger::log(format!("open_url: {url}"));
-    if let Err(err) = crate::external_links::open_url(url) {
-        crate::logger::log(format!("open_url failed: {err}"));
-    }
+    let _ = crate::external_links::open_url(url);
 }
 
 /// オンラインマニュアルの URL を作る。

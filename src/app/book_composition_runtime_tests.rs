@@ -1298,10 +1298,11 @@ fn resume_refusal_composed_fallback_saves_canonical_first_page_position() {
         .unwrap();
     adopt(&mut env, &service, &scope);
     let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: true,
+        resume_to_last_page: (true).into(),
         from_explicit_open: true,
         preserve_after_password_prompt: true,
     });
@@ -1378,10 +1379,11 @@ fn g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real(
         env.fullscreen_idx = None;
         env.selected = None;
         let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -1389,6 +1391,8 @@ fn g3_initial_deferred_entry_waits_for_projection_then_opens_first_visible_real(
         assert!(env.fs_nav_after_pdf_enumerate.is_none());
         assert!(env.book_deferred_open_wait_active());
         assert!(env.fs_nav_deferred_reopen_wait_active());
+        // §1.476: the same context's reopen also defers tag-field searches to a submit.
+        assert!(env.tag_view_edit_waits_for_submit());
         assert_eq!(env.selected, None);
         assert_eq!(env.fullscreen_idx, None);
         adopt(&mut env, &service, &scope);
@@ -1422,16 +1426,19 @@ fn g3_composition_poll_cannot_consume_source_owned_deferred_reopen() {
         let (source_sender, source_receiver) = mpsc::channel();
         env.zip_enumerate_pending = Some(ZipEnumeratePending {
             zip_path: root,
-            restore_intent: StartupListIntent::PageContinuation,
+            presentation: crate::app::ZipEnumerationPresentation::Existing(
+                StartupListIntent::PageContinuation,
+            ),
             input_seq: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             rx: source_receiver,
         });
         let deferred = DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         };
@@ -1459,19 +1466,31 @@ fn g3_source_terminal_reopen_survives_automatic_projection() {
     let root = env.tmp.path().join("automatic-entry.pdf");
     let scope = install_document(&mut env, &root);
     let data = env.tmp.path().join("automatic-entry-data");
+    // Keep startup incomplete until the source-terminal reopen is owned by
+    // Preparing. Once initialized, an absent row correctly opens immediately
+    // through the §1.669 snapshot shortcut instead of waiting for composition.
+    let startup_lease = crate::book_composition::maintenance_at(&data).unwrap();
     let (service, owner) = runtime(&mut env, &data);
     env.fullscreen_idx = None;
     env.selected = None;
     let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: true,
         preserve_after_password_prompt: true,
     });
     assert_eq!(outcome, DeferredFsOpenOutcome::WaitingComposition);
     assert!(env.book_deferred_open_wait_active());
+    assert!(matches!(
+        env.book_composition,
+        ViewerBookComposition::Preparing { .. }
+    ));
+    assert_eq!(env.fullscreen_idx, None);
+    assert_eq!(env.selected, None);
+    drop(startup_lease);
     adopt(&mut env, &service, &scope);
     barrier(&service, &scope);
     env.poll_book_composition_read(&egui::Context::default());
@@ -1481,9 +1500,46 @@ fn g3_source_terminal_reopen_survives_automatic_projection() {
     owner.shutdown_and_join();
 }
 
+#[test]
+fn g3_source_terminal_reopen_opens_immediately_after_automatic_startup() {
+    let mut env = setup_app();
+    let root = env.tmp.path().join("automatic-ready-entry.pdf");
+    let scope = install_document(&mut env, &root);
+    let data = env.tmp.path().join("automatic-ready-entry-data");
+    let (service, owner) = runtime(&mut env, &data);
+    // A FIFO round trip proves startup has published the absent-row snapshot.
+    barrier(&service, &scope);
+    env.fullscreen_idx = None;
+    env.selected = None;
+    let outcome = env.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+        history_trigger: HistoryTrigger::UserChosen,
+        resume_slideshow: false,
+        target: DeferredFsTarget::None,
+        resume_to_last_page: (false).into(),
+        from_explicit_open: true,
+        preserve_after_password_prompt: true,
+    });
+    assert_eq!(outcome, DeferredFsOpenOutcome::Opened);
+    assert!(matches!(
+        env.book_composition,
+        ViewerBookComposition::Accepted {
+            record: None,
+            layout: crate::book_composition::CompositionProjectionOutcome::Automatic,
+            ..
+        }
+    ));
+    assert_eq!(current_physical_page(&env), Some(0));
+    assert_eq!(env.selected, env.fullscreen_idx);
+    assert!(!env.book_deferred_open_wait_active());
+    owner.shutdown_and_join();
+}
+
 #[cfg(windows)]
 #[test]
 fn startup_notices_book_wait_escape_and_close_retire_reopen_before_late_completion() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     use super::tests::startup_notices::{WAITING_SESSION_END_ROUTES, end_waiting_viewer};
     for projection in [true, false] {
         for close in [
@@ -1504,10 +1560,11 @@ fn startup_notices_book_wait_escape_and_close_retire_reopen_before_late_completi
             let (service, owner) = runtime(&mut env, &data);
             save(&service, &scope, ReadingDirection::Ltr);
             let deferred = DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             };
@@ -1638,13 +1695,14 @@ fn g3_source_terminal_required_hidden_or_missing_target_never_uses_another_page(
         // cannot select a replacement page. Projection itself remaps this row.
         env.selected = Some(3);
         let deferred = DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
                 pdf_path: root,
                 page_num: requested_page,
             }),
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         };
@@ -1691,7 +1749,7 @@ fn g3_hidden_refresh_follows_next_previous_first_and_closes_without_resume_write
     save(&service, &scope, ReadingDirection::Ltr);
     adopt(&mut env, &service, &scope);
     env.last_book_resume = Some((
-        root.clone(),
+        crate::book_resume_key::BookResumeKey::legacy(&root),
         1,
         None,
         Some(document_page(1).resume_identity(&root)),
@@ -1738,6 +1796,78 @@ fn g3_hidden_refresh_follows_next_previous_first_and_closes_without_resume_write
         );
     }
     assert!(env.fullscreen_idx.is_none());
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn initial_placement_live_projection_mode_change_uses_adopted_generation_and_anchor() {
+    use crate::book_composition::{BookComposition, fixtures::document_page};
+    use crate::settings::{FullscreenPageStartPosition, ReadingFlow, SpreadMode};
+    let mut env = setup_app();
+    let root = env.tmp.path().join("initial-placement-refresh.pdf");
+    let data = env.tmp.path().join("initial-placement-refresh-data");
+    let scope = install_document(&mut env, &root);
+    let (service, owner) = runtime(&mut env, &data);
+    save(&service, &scope, ReadingDirection::Ltr);
+    adopt(&mut env, &service, &scope);
+    assert_eq!(env.spread_mode, SpreadMode::Ltr);
+    assert!(env.fullscreen_idx.is_none());
+    env.settings.fullscreen_page_start_position = FullscreenPageStartPosition::ReadingStart;
+    env.reading_flow = ReadingFlow::Paged;
+    env.fullscreen_idx = Some(2);
+    env.fs_zoom = 1.5;
+    env.fs_pan = egui::vec2(53.0, -71.0);
+    env.request_fs_initial_placement(2);
+    let old_request = env.fs_initial_placement_request.unwrap();
+    let old_generation = env.items_generation;
+    assert_eq!(old_request.items_generation, old_generation);
+    assert_eq!(old_request.anchor_idx, 2);
+    service
+        .save(
+            scope.clone(),
+            PageDomain::Document,
+            BookComposition::new(
+                ReadingDirection::Rtl,
+                vec![
+                    document_page(2),
+                    document_page(3),
+                    document_page(0),
+                    document_page(1),
+                ],
+            ),
+        )
+        .recv_timeout(WAIT)
+        .unwrap()
+        .status
+        .unwrap();
+    // Admit and complete the actual worker through the production poll path.
+    // Reordering moves the current physical page to a different numeric anchor.
+    admit_projection(&mut env, &service, &scope);
+    settle_projection(&mut env);
+    assert_accepted_token(&env, &service, &scope);
+    assert_eq!(env.spread_mode, SpreadMode::Rtl);
+    assert_eq!(
+        env.reading_direction,
+        crate::settings::ReadingDirection::Rtl
+    );
+    assert_eq!(current_physical_page(&env), Some(2));
+    assert_eq!(env.fullscreen_idx, Some(0));
+    assert_ne!(env.items_generation, old_generation);
+    assert_eq!((env.fs_zoom, env.fs_pan), (1.5, egui::Vec2::ZERO));
+    let request = env
+        .fs_initial_placement_request
+        .expect("new adopted display unit");
+    assert_ne!(request, old_request);
+    assert_eq!(request.items_generation, env.items_generation);
+    assert_eq!(request.anchor_idx, env.fullscreen_idx.unwrap());
+    assert_eq!(
+        (request.origin_zoom, request.origin_pan),
+        (1.5, egui::Vec2::ZERO)
+    );
+    assert_eq!(
+        (request.applied_zoom, request.applied_pan),
+        (1.5, egui::Vec2::ZERO)
+    );
     owner.shutdown_and_join();
 }
 

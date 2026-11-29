@@ -13,6 +13,10 @@ fn context(fixture: &Fixture) -> ReadContext {
         &fixture.handlers,
         (
             PermissionSnapshot {
+                current_view: false,
+                settings: false,
+
+                transcripts: false,
                 level: AgentLevel::Organize,
                 thumbnails: false,
                 gps: false,

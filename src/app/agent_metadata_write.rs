@@ -233,7 +233,18 @@ impl App {
                     outcomes: grouped(&states),
                 })
             }
-            UiRequestKind::Open(_) => unreachable!("open uses the existing activation resolver"),
+            UiRequestKind::Open(_)
+            | UiRequestKind::GetViewState { .. }
+            | UiRequestKind::GetOperations(_)
+            | UiRequestKind::SetOperations { .. }
+            | UiRequestKind::GetSettings { .. }
+            | UiRequestKind::SetSettings { .. }
+            | UiRequestKind::SetFavorite(_)
+            | UiRequestKind::StackScriptAdmission
+            | UiRequestKind::OperationScript(_)
+            | UiRequestKind::SoundChain { .. } => {
+                unreachable!("non-write requests have their own UI handler")
+            }
         };
         UiOpenOutcome::Written(Ok(result))
     }

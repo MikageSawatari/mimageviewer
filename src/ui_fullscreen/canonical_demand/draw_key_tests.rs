@@ -6,6 +6,7 @@ use crate::gpu_lanczos::{
 };
 
 fn render_state() -> egui_wgpu::RenderState {
+    crate::test_gpu_group::assert_gpu_test_group();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
     let instance = wgpu::Instance::new(descriptor);
@@ -115,6 +116,7 @@ fn prewarm(app: &mut App, ctx: &egui::Context, page: &CanonicalPageDemand) -> La
     assert!(matches!(
         app.fs_lanczos_cache.execute_prewarm(
             app.wgpu_render_state.as_ref().unwrap(),
+            None,
             &resource,
             plan,
             |_| true,

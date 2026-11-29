@@ -39,6 +39,12 @@ impl Drop for ResidentCollectionGuard {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn with_resident_metadata_only_for_test<R>(read: impl FnOnce() -> R) -> R {
+    let _guard = ResidentCollectionGuard::enter();
+    read()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CanonicalViewInputs {
     full_rect: egui::Rect,
@@ -332,7 +338,7 @@ impl App {
         Some(resource)
     }
 
-    fn resident_canonical_trim(
+    pub(super) fn resident_canonical_trim(
         &self,
         idx: usize,
         side: Option<crate::view_trim::ViewTrimSpreadSide>,
@@ -348,7 +354,7 @@ impl App {
         }
     }
 
-    fn resident_canonical_auto_trim(
+    pub(super) fn resident_canonical_auto_trim(
         &self,
         idx: usize,
     ) -> Result<Option<egui::Rect>, CanonicalDemandUnavailable> {
@@ -361,6 +367,13 @@ impl App {
                 .detached_window_runtime_trim_bbox(window, idx)
                 .ok_or(CanonicalDemandUnavailable::AutoTrim);
         }
+        self.resident_pixel_auto_trim(idx)
+    }
+
+    pub(super) fn resident_pixel_auto_trim(
+        &self,
+        idx: usize,
+    ) -> Result<Option<egui::Rect>, CanonicalDemandUnavailable> {
         let (seq, ptr) = match self.fs_cache.get(&idx) {
             Some(FsCacheEntry::Static {
                 load_seq, pixels, ..
@@ -392,7 +405,7 @@ impl App {
         if !self.settings.page_turn_animation_enabled
             || (position == FinalUnitPosition::Previous && self.slideshow_playing)
             || self.remote_session_blocks_local_control()
-            || !self.page_turn_current_unit_presented()
+            || !self.page_turn_has_output_evidence()
             || !self.page_turn_view_eligible(anchor)
             || self.spread_mode.is_split()
         {
@@ -409,8 +422,13 @@ impl App {
         }
         let composition = self
             .resident_final_unit_composition_from_snapshot(anchor, position)
-            .ok_or(Missing::Topology)?
-            .ok_or(Missing::Boundary)?;
+            .ok_or(Missing::Topology)?;
+        // A missing topology proof must not be disguised as an unpresented unit
+        // merely because its semantic binding cannot be resolved without that proof.
+        if !self.page_turn_current_unit_presented() {
+            return Err(Missing::Ineligible);
+        }
+        let composition = composition.ok_or(Missing::Boundary)?;
         if position == FinalUnitPosition::Previous
             && self.previous_final_prepare_occurrences(anchor).is_none()
         {

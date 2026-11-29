@@ -1,5 +1,64 @@
 # キーカスタマイズ機能 実装プラン (簡易版 / テキスト ini)
 
+§1.917: `FsFisheyeIn` / `FsFisheyeOut` を FsImage / Press・既定なしで追加する。
+ini名、説明、ALL_ACTIONS、context / trigger / default、利用側と `docs/keymap.ini.default` を揃える。
+リング・マウスボタンの候補には追加しない。Ctrl+Shift+ホイールと魚眼中のShift+左ドラッグは
+ポインター位置と連続量を使うため固定入力。詳細は [キー仕様](keymap-spec.md#魚眼ズーム)。
+
+§1.363 段1〜5実装: `ScriptSlot1..20` はGlobal / Press / 既定キーなし。
+操作カスタマイズの表示名は固定の「スクリプト操作 N」とし、同じ番号の `RingActionId` とキー行を共用する。
+キー・リング等から共通の利用資格と実行経路へ接続する。キーの自動繰り返しでは起動しない。
+スクリプトの `label` は環境設定「拡張と診断 → 操作のスクリプト」と右クリックメニューだけに表示する。
+有効化と初回確認は環境設定の下書き → OKで確定し、割り当て自体は操作カスタマイズで行う。
+2つの確認モーダルのEnter / Escapeは既存のdialog helperを使い、親へ漏らさない。
+Enterでは既定確定せず、Escapeは子だけを取り消す。ダイアログの入力なのでKeyAction追加の対象外。
+通常native動画の右クリックからの実行は未対応。検証状況と境界は [設計](operation-script-plan.md)。
+
+§17.2追補: 既存の `FsDepthParallax` / `FsSlideshow` を画像のスクリプトの種別Aへ追加する
+(どちらもイベント不可)。キーの位置・既定割り当てを保ち、受付の純粋判定と既存のトグル本体を共有する。
+Sのconsume・360°の判定・実行の間、およびDの直後に見られる状態の評価時点は移動しない。
+新しいキー操作やカスタマイズ項目は追加しない。
+
+§1.476: 閲覧中のタグ欄の検索確定は、既存の固定 TextEdit Enter 受付を共用する。
+通常の欄とフォーカス予約からの受付を `submit_tag_search_input` にそろえ、IME・modal の拒否条件と
+egui/native の入力所有を保つ。新しい KeyAction・割当・pending 状態は追加しない。
+
+§1.807: 前面メニュー中のナビゲーション拒否は、固定矢印とkeymapの消費前で同じ
+配送元／配送先の判定を使う。Action・既定割当・typedなpage-turn消費契約は変更しない。
+シークPopupの既存の早期return、Esc・FsClose・FsBackToList・回転等の受付も維持する。
+詳細と消費者の一覧は [設計と実装記録](fullscreen-pan-and-front-menu-input-plan.md) を参照。
+
+§1.791: 既存の動画・音楽の相対シークとマーカー移動は `SeekPlayback::PreserveIntent`、
+`VideoSeekStart` は `StartPlayback` を指定する。KeyAction とキー割り当ては変更しない。
+
+§1.796: `FsSpreadStepPrev` / `FsSpreadStepNext` は FsImage / Press、既定なし。
+`ImageSpreadStepPrev/Next` と双方向対応し、リング・ボタン・ジェスチャ・パッドは
+共通 handler を使う。既存見開き調整とは別操作で、読み順固定・保存/通知なし。
+ページ送りの per-frame coalescing と operation attribution は既存契約を保つ。
+
+§1.768: 単一行入力の右クリックメニューの Esc は固定の部品内操作として扱う。
+保持中のメニューが消費した Esc は egui/native で共有 claim し、検索・dialog の背面操作へ漏らさない。
+同じ入力フレームでメニューを開いて閉じた場合は親が Esc を使う。入力所有の詳細は keymap-spec.md を参照。
+新しい KeyAction や保存する割当は追加しない。
+
+§1.690: `GridSearchNameEverything` / `GridSearchNameMetadata` / `GridSearchNameLocal` は
+Grid / Press、既定キーなし。メイン窓の一覧のカーソル位置の名前を既存の検索欄へ入れ、
+フォーカス・全選択だけを要求する。検索は実行せず Enter で確定する。
+右クリックの「名前で検索」と共通の受付・`open_search_with_text` を使い、通常ショートカットの
+受付条件・入力所有を維持する。対象種別・対象外の一覧は
+[キー仕様](keymap-spec.md#一覧の項目の名前で検索1690)、所有と待機の規則は
+[設計 M1〜M6](search-from-item-plan.md#m1-範囲-利用者決定-2026-11-11) を参照。
+
+§1.733（2026-11-11）: 本・コレクションの番号1〜20と前/次の44操作をリング・ジェスチャ・
+ゲームパッド X リングへ追加し、マウス3ボタンは一覧だけに追加する。
+`OpenCollection1..20` / `CollectionPrev・Next` / `OpenBook1..20` / `BookPrev・Next` を
+既存の `GridOpenCollection1..20` / `GridCollectionPrev・Next` / `GridOpenBook1..20` /
+`GridBookPrev・Next` に対応させ、同じキー操作の行へ各文脈の割り当てを表示する。
+既存の `KeyAction`、既定キー、生成defaultは変更しない。管理画面と追加先を開く操作は対象外。
+リング・ジェスチャ・Xリングは一覧/画像FS/動画FS、編集ジェスチャもお気に入りと同じ受付で、
+ページ一覧では実行しない。全画面からは受付判定→終了完了→メイン一覧の共通入口の順とし、
+独立contextは拒否、連動F12は閉じてメイン一覧で開く。詳細は [§1.733設計](ring-saved-group-actions-plan.md)。
+
 §1.681: 編集履歴専用の `EditHistoryKeyPermit` を keyboard owner から発行する。
 まず owner によらず `Context::text_edit_focused()` が真なら発行しない。
 注釈本文 / DragValue の数値直接入力は常にフィールド自身が Undo を所有し、ROOT の modeless VST3 パネルによる
@@ -66,8 +125,36 @@ INI・設定復元・GUI 入力／capture が共有する action 検証へ通す
 `EachPhysicalPress` で物理押下を数えるが、移動の準備中は既存 gate で拒否し累積しない。
 egui の repeat-only フレームは既存 Ctrl+↑↓ と同じく最大 1 回へまとめ、native は既存 Ctrl+↑↓ と同じく repeat を無視する。
 egui と native 動画の resolver / dispatcher、双方の動画ヘルプへ登録する。
-通常フォルダ一覧から最後に本を開く操作を受け付けた時点の列を使い、DFS / 兄弟移動は維持する。
+通常フォルダ一覧、または Everything の結果一覧から最後に本を開く操作を受け付けた時点の列を使い、DFS / 兄弟移動は維持する。
+§1.682 では accepted run 付き scope と logical_source の照合で Everything の列を分離し、既存の入力 handler・gate は変更しない。
 詳細は [一覧順ナビゲーション設計](list-order-book-navigation-plan.md) を参照。
+
+2026-11-11 §1.688: 既存の場所操作（ドライブ、現在ドライブの root、ドライブ切替、場所▼の固定項目・整理先）を
+検索中も使用可能にする。キー・リング・ジェスチャ・マウスボタン・ゲームパッドの同等入口と場所リストは
+共通の型付き場所ジャンプを使い、成功採用でだけ検索を終了する。★固定・Everything 取得中の制限は維持する。
+追補 §9 によりツールバーのお気に入り（ボタン列・ドロップダウン）とピン留め本も、4 種の検索中は成功時終了へそろえる。
+無効な行き先・scan 失敗・取消では結果と選択を保持する。検索外の Direct、Ctrl+F の先閉じと既存の優先順位は維持する。
+追補 §10 によりアドレス欄の Enter（空欄・本棚・本棚内の名前・解決したパス）と、
+利用者のフォルダペイン操作（クリック・Enter・ゲームパッド）も検索中は成功採用でだけ検索を終了する。
+失敗・取消・stale は結果と選択を保持する。成功後の Esc は結果を復元せず、履歴 Back は検索前の場所へ戻る。
+追補 §11 で §9・§10 の例外を改訂し、メニューバー・キー・リング・ジェスチャ・マウスボタン・ゲームパッドの
+お気に入り（番号・前後移動・一覧）もツールバーと同じ受付・成功時終了へそろえる。
+メニューバーの本棚は `LocationJumpTarget::BooksRoot` を使い、失敗・取消・stale は結果と選択を保持する。
+ペインにフォーカスがある Enter は検索の有無によらずペインが消費し、一覧の「開く」へ渡さない。
+検索外の Direct / DriveList / PaneNavigation と内部の pane open、既存の入力優先順位は従来どおり。
+新しい Action や既定割当は足さない。
+追補 §12 では既存の本・コレクションを開く Action も、検索中は成功採用で検索を終了する。
+`GridOpenActiveBook` / `GridOpenCollectionTarget`、`GridOpenBook1..20` / `GridOpenCollection1..20`、
+`GridBookPrev/Next` / `GridCollectionPrev/Next` と同じメニュー・ツールバー・管理画面の入口を含む。
+§1.733 のリング・ジェスチャ・マウスボタン・ゲームパッド X リングも同じ共通入口へ渡す。
+失敗・取消・stale は結果と選択を保ち、検索なしの既存動作・割当・番号・管理順・待機/取消は変えない。
+成功後は Esc で結果へ戻れず、履歴 Back は検索前の場所へ戻る。検索結果の行を開く操作は検索を継続する。
+既存の `GlobalOpenFolder` / `MenuCommandId::FileOpenFolder` も検索中だけ成功時終了へそろえ、検索なしの Direct は維持する。
+詳細は [検索結果ナビゲーション設計](search-result-navigation-682-688-plan.md) を参照。
+
+2026-11-15 §1.782: crop の X/Y/W/H と SNS 分割の継ぎ目の数値入力は、egui-ime の共有 focus contract へ記録する。
+固定 Escape は KeyboardOwner の fullscreen raw-key permit を通し、数値入力・FocusRecovery・IME の所有中は消費せず欄の取消に残す。
+モード handler は従来どおり early return し、後段の fullscreen close へは流さない。
 
 2026-10-22: crop / SNS 分割の固定 Escape は、ドラッグ中なら開始前の状態へ戻してドラッグだけを取り消し、
 ドラッグが無ければ従来どおりモードを終了する。消しゴム / 補正レイヤーと同じモード内の取消優先であり、
@@ -155,6 +242,32 @@ Remoteの旧`SetSpread`は型付き受付で最新構成との一致を検証し
   別ページに分ける。
 
 ---
+
+## 描画用の派生値の保持（§1.808 / §1.811）
+
+環境設定と操作カスタマイズがそれぞれ所有する `PreferencesState` に、編集中の設定から
+作る Keymap・競合一覧、両コマンド一覧の行と列幅、キーボード図の説明文を保持する。
+変更経路ごとの無効化は設けず、読み出すときに入力の等値を調べる。選択や編集、保存、
+フィルタの意味、行の並び、全行を配置する Grid は変えない。
+
+行は描画用 Keymap の snapshot、生設定の上書き状態、場所、操作検索・キー検索、
+コマンド一覧タブではリング設定にも依存する。キーボードタブの既定復帰ボタンを押した
+フレームも、従来の snapshot と生設定の参照時点を保つ。「上書き」は生設定を一度だけ
+解析した集合で判定し、不正な chord や空配列の解除も従来どおり含める。
+
+幅は行の内容に加えて、実際のフォント選択、フォント定義と描画オプション、
+pixels per point、列内の間隔などの測定条件を照合する。通常文字と monospace の
+どちらも egui のフォント上書きの優先順位に合わせる。
+
+キーの説明文は Keymap snapshot・Ctrl/Shift/Alt・場所が変わるまで再利用する。
+AccessKit 無効時はホバーしたキーだけ作り、有効時は全キーの説明を登録する。
+一覧の静的説明も、無効時はホバー表示時だけ egui へ渡し、有効時は説明を登録する。
+tooltip の幅・Label と文字列は従来の `on_hover_text` と同じにする。
+計測・回帰の証拠は [ホバー負荷計測](hover-805-measurement.md) に記録する。
+
+§1.925: `FsMangaScopeCycle` / `FsMangaScaleCycle` をFsImage / Press / 既定なしで追加。
+通常モデルの循環とリング候補は維持する。`FsAiModelReset` は実効キーから2項目をモード別に戻す。
+詳細とhandler-level回帰は [MangaJaNai設計](mangajanai-925-plan.md) §5.7・§11。
 
 ## 0. スコープ確定 (前提)
 
@@ -549,6 +662,35 @@ design doc §4 / §8.6 の実装時ルール。各サイト置換時に必ず確
 
 ## 10. 新しいキー操作を追加するとき (保守 runbook)
 
+§1.824: `FsPageScrollOrTurnNext` / `FsPageScrollOrTurnPrev` は FsImage / Press / リピート可 /
+SinglePerFrame、既定なしのキーボード専用操作。`ini_name`・説明・context・trigger・default・
+`ALL_ACTIONS`・`docs/keymap.ini.default`・検索の操作 inventory を揃える。リング等の候補は増やさない。
+面の外と前面UI所有中は消費せず、面の中で照合できない間は消費のみ。消費した入力の結果から
+Press / Repeat を返す keymap helper を使い、後から実キーの状態を読まない。ページ内を進むときは
+どちらも受け付け、端では新しい Press だけが既存ページ送りを発行する。端へ着いた入力では送らない。
+着地付きの送りは `FsPageNavRequest` を丸ごと運び、後段の上書きで着地だけを残さない。
+読み込み失敗が確定した単位では描画の印を要しないが、面・items 世代・紙めくりと送り待ちの拒否条件は維持する。
+本の構成確認・サイドカー・コレクション直下の非同期送りは、既存保持者に着地を保持して再開する。
+コレクションの同方向蓄積も `page_landing` が一致する場合だけとし、通常送りの着地なしと混ぜない。
+置き換え・破棄は既存保持者の規則に従い、紙めくり継続への着地追加は行わない。
+§1.826 の N 字 / Z 字の量（10〜100%、既定85%）と §1.823 の滑らかな移動（既定OFF）は
+この操作と既存のページ内操作で共用する。ホイールの「スクロール＋ページ送り」「ズーム」は
+設定による固定マウス入力で、KeyAction ではない。詳細は [拡張設計 §2〜5](fullscreen-scroll-page-turn-plan.md)。
+
+§1.474: `FsPageNScrollNext` / `FsPageNScrollPrev`（既定 K / J）と
+`FsPageScrollUp` / `Down` / `Left` / `Right`（既定なし）は FsImage / Press / リピート可 /
+SinglePerFrame のキーボード専用操作。通常のページ単位静止画だけで受け付け、面の外や前面 UI
+（fallback 右クリックメニューを含む）所有中は消費しない。面が成立して描画幾何・実効倍率を照合できない場合は
+消費のみ。倍率は raw 値でなく `fs_zoom_pan()` の描画時の値（Noneなら1）を比較し、スクロール書込時は
+`fs_zoom` も layout の実効倍率に揃えて見た目を保つ。同じ frame に Ctrl+ホイール・キー拡大で実効倍率が変わったときもスクロールを持ち越さず、
+次の新しい描画済み layout から受け付ける。N 字 / Z 字は全体の順序設定を選ぶ同じ2操作で、順序切替 Action は追加しない。
+リング・ジェスチャ・マウスボタン・ゲームパッドの候補は増やさない。
+修飾なし ↑↓ は従来の固定ナビゲーション helper の結果だけを設定でページ内スクロールへ置換する。
+Shift+↑↓・←→・スタックジャンプ・動画の既存操作は維持する。固定入力と新 Action の所有規則を
+混同せず、既定 K の編集ツール・J/K の動画操作との文脈分離、ini 往復・生成 default・? ヘルプも確認する。
+詳細は [キー仕様](keymap-spec.md#ページ内スクロールと指定順の移動1474) と
+[設計 §2.5–2.9](fullscreen-in-page-scroll-plan.md) を参照。
+
 §1.672: `GridPhysicalParentFolder` は Grid / Press / 既定未割り当て。
 リング系 `GridPhysicalParentFolder` と対応し、マウスボタン・リング・ジェスチャ・
 ゲームパッドの Grid 候補にも含む。各 dispatcher とフォルダバーは
@@ -632,6 +774,9 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
     GridOpenLocation*、GridTogglePinnedTag1..20 は既定未割り当て。設定名も `Grid...` に揃え、
     サムネイル一覧 (`Grid`) の一発操作として扱う。操作カスタマイズでキーを
     割り当てると、グリッド表示中に場所移動またはピン留めタグの付与/解除を実行する。
+  - GridClearSearchInputHistory / GridClearReadingHistory は既定未割り当ての Grid / Press 操作。
+    環境設定と同じ全件消去処理をキーとリングで共有する。検索入力履歴は即時保存、閲覧履歴は確認後に削除。
+    空なら通知のみ。詳細は [履歴消去操作](clear-history-actions.md)。
   - GridClearRecentFolders / GridClearQuickFolderSlots も既定未割り当ての Grid 操作。
     フォルダバー設定メニューと同じ共有入口で、状態クリア・設定保存・完了トーストまでを実行する。
     後者は A/B の場所に加えてセッション中の一覧位置を全件消し、現在の一覧も先頭へ戻す。
@@ -643,6 +788,13 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - GridColumnCount1..10 `Alt+1`..`Alt+0`、GridColumnCount11..20 は既定キーなし、GridToggleDetailsView `Alt+-` (P)
 
 ### Grid (Ph4)
+- `GridCombineSelection` は Grid / Press、既定未割り当て、ini 名 `grid_combine_selection`。
+  一覧の右クリック・ツールメニューと同じ結合受付を使う。結合ダイアログの Enter は書き出しに使わない。
+- `GridCombineReopen` も Grid / Press、既定未割り当て、ini 名 `grid_combine_reopen`。
+  1件の通常画像の保存済み構成を開く「結合をやり直す...」へ合流し、新規結合とは別に割り当てられる。
+
+- GridSearchNameEverything / GridSearchNameMetadata / GridSearchNameLocal は既定なしのPress（§1.690）。
+  既存の検索欄へ名前を入れるだけで、検索を始めない。
 - GridCursorRight/Left/Up/Down `矢印` (P)(予約候補) / GridOpenSelected `Enter` (P) / GridOpenExternalPlayer `Shift+Enter` (P) /
   GridParentFolder `Backspace` (P) / GridToggleCheck `Space` (P)
 - GridTreeFolderPrev/Next `Ctrl+↑/↓` (P) / GridSiblingFolderPrev/Next `Ctrl+PageUp/Down` (P)
@@ -666,7 +818,7 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
 - FsClose `Enter` (画像のみ P) / FsBackToList `Backspace` (P) / `Esc` (固定)
 - FsJumpFirst/Last `Home/End` (P)
 - FsCtrlNavPrev/Next `Ctrl+↑/↓` (P) / FsSiblingPrev/Next `Ctrl+PageUp/Down` (P)
-- FsListOrderPrev/Next `Ctrl+Shift+↑/↓` (P): 最後に通常フォルダ一覧から本を開いたときの一覧順。準備中は受付拒否、累積なし
+- FsListOrderPrev/Next `Ctrl+Shift+↑/↓` (P): 最後に通常フォルダ / Everything 結果一覧から本を開いたときの一覧順。同じ scope の本だけで使用。準備中は受付拒否、累積なし
 - FsToggleWindowMode `F11` (P)。native 動画経路では App 側 keymap の effective chord を
   presenter へ転送する global snapshot に載せる。
 - レーティングは専用 `[Rating]` グループの `RatingItem*` / `RatingContainer*` / `RatingBookPreferred*` を共有する。
@@ -726,6 +878,12 @@ ini 出力のみ `;` / `#` を含む表記を KeySlot の別名に置換し、`S
   Ctrl+E と同じページ／見開き対象に、`bake_stage_clipboard` の段までを原寸で反映する。
 - FsCopyFiles / FsCopyPath / FsCopyFileName / FsCopyImage は既定なしのPress（§1.477）。
   コピー5種は画像FSとGridのring候補にも対応し、動画・音声FSには追加しない。
+- FsCopyExif (P、既定未割り当て): 「EXIF をテキストでコピー」。情報パネルと共有する対象の
+  最新の非表示設定を反映した EXIF を、見出しの Copy ボタンと同じ処理でコピーする。
+  FsImage 専用でリング・ジェスチャ・ゲームパッド・右クリックメニューには追加しない。
+  既存コピー操作と同じ gate で `consume_action_press` し、初回・repeat とも同じ pass の
+  Copy/Cut を取り除く。コピー・通知・読込要求は初回だけ。TextEdit の通常コピーを優先し、
+  読込後の自動コピーは予約しない。詳細は [EXIF コピー設計](exif-copy-plan.md)。
 - FsCompareToggle `X` ★ / FsCompareCycle `C` ★ / FsCompareWipe `Shift+C` ★ / FsCompareDiff `Alt+C` ★
 - FsSpreadSingle/L/LCover/R/RCover `1`..`5` (P) ★
 - FsReadingFlowCycle `6` (P) ★ / FsReadingDirectionToggle `7` (P) ★ / FsFitModeCycle `0` (P) ★

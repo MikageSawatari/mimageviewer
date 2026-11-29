@@ -56,7 +56,17 @@ pub(crate) fn read_rexif_from_path(path: &Path) -> RexifPathRead {
             bytes_read: 0,
         };
     };
-    let mut reader = CountingReader::new(file);
+    read_rexif_from_reader(file)
+}
+
+/// Analysis may already own the source bytes. Match the file reader's magic,
+/// JPEG prefix bound and damaged-marker handling without reopening the file.
+pub(crate) fn read_rexif_from_path_bytes(bytes: &[u8]) -> Option<rexif::ExifData> {
+    read_rexif_from_reader(std::io::Cursor::new(bytes)).exif
+}
+
+fn read_rexif_from_reader(reader: impl Read + Seek) -> RexifPathRead {
+    let mut reader = CountingReader::new(reader);
     let bytes = (|| -> std::io::Result<Option<Vec<u8>>> {
         let mut magic = [0_u8; 4];
         reader.read_exact(&mut magic)?;
@@ -225,6 +235,138 @@ pub struct TagInfo {
 pub struct ExifInfo {
     /// セクションごとにまとめた (グループ, [(タグ名, 値)]) のリスト
     pub sections: Vec<(TagGroup, Vec<(String, String)>)>,
+    /// Raw numeric GPS tags, validated before display formatting loses precision.
+    pub(crate) gps: Option<GpsCoordinates>,
+}
+
+/// Validated shooting location. Only the EXIF reader constructs these values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GpsCoordinates {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl ExifInfo {
+    /// Apply the current display settings at the consumer boundary, keeping the raw cache intact.
+    pub fn visible(&self, hidden: &[String]) -> Option<ExifInfo> {
+        let sections: Vec<_> = self
+            .sections
+            .iter()
+            .filter_map(|(group, fields)| {
+                let fields: Vec<_> = fields
+                    .iter()
+                    .filter(|(tag, _)| !hidden.contains(tag))
+                    .cloned()
+                    .collect();
+                (!fields.is_empty()).then_some((*group, fields))
+            })
+            .collect();
+        (!sections.is_empty()).then_some(ExifInfo {
+            sections,
+            gps: self.gps,
+        })
+    }
+
+    /// Respect the display filter without parsing localized/rounded display strings.
+    pub(crate) fn gps_coordinates(&self) -> Option<GpsCoordinates> {
+        let visible = |tag: &str| {
+            self.sections.iter().any(|(group, fields)| {
+                *group == TagGroup::Gps && fields.iter().any(|(name, _)| name == tag)
+            })
+        };
+        (visible("GPSLatitude") && visible("GPSLongitude"))
+            .then_some(self.gps)
+            .flatten()
+    }
+}
+
+/// Format the visible EXIF in panel order, independently of section folding.
+pub(crate) fn exif_clipboard_text(info: &ExifInfo) -> Option<String> {
+    let sections: Vec<_> = info
+        .sections
+        .iter()
+        .filter(|(_, fields)| !fields.is_empty())
+        .map(|(group, fields)| {
+            let mut text = format!("[{}]", group.display_name());
+            for (tag, value) in fields {
+                text.push('\n');
+                text.push_str(tag_display_name(tag));
+                text.push_str(": ");
+                text.push_str(&value.replace("\r\n", "\n").replace('\r', "\n"));
+            }
+            text
+        })
+        .collect();
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+fn gps_coordinates(entries: &[rexif::ExifEntry]) -> Option<GpsCoordinates> {
+    use rexif::{ExifTag, IfdKind, TagValue};
+    let lookup = |tag| {
+        entries
+            .iter()
+            .find(|entry| entry.kind == IfdKind::Gps && entry.tag == tag)
+            .map(|entry| &entry.value)
+    };
+    let axis = |tag, reference_tag, positive, negative, maximum| {
+        let TagValue::URational(values) = lookup(tag)? else {
+            return None;
+        };
+        let TagValue::Ascii(reference) = lookup(reference_tag)? else {
+            return None;
+        };
+        let [d, m, s] = values.as_slice() else {
+            return None;
+        };
+        gps_axis(
+            [d.value(), m.value(), s.value()],
+            reference,
+            positive,
+            negative,
+            maximum,
+        )
+    };
+    Some(GpsCoordinates {
+        latitude: axis(
+            ExifTag::GPSLatitude,
+            ExifTag::GPSLatitudeRef,
+            "N",
+            "S",
+            90.0,
+        )?,
+        longitude: axis(
+            ExifTag::GPSLongitude,
+            ExifTag::GPSLongitudeRef,
+            "E",
+            "W",
+            180.0,
+        )?,
+    })
+}
+
+fn gps_axis(
+    [degrees, minutes, seconds]: [f64; 3],
+    reference: &str,
+    positive: &str,
+    negative: &str,
+    maximum: f64,
+) -> Option<f64> {
+    if ![degrees, minutes, seconds].iter().all(|v| v.is_finite())
+        || degrees < 0.0
+        || !(0.0..60.0).contains(&minutes)
+        || !(0.0..60.0).contains(&seconds)
+    {
+        return None;
+    }
+    let value = degrees + minutes / 60.0 + seconds / 3600.0;
+    if value > maximum {
+        return None;
+    }
+    match reference.trim_matches(|c: char| c.is_ascii_whitespace()) {
+        r if r == positive => Some(value),
+        r if r == negative => Some(-value),
+        _ => None,
+    }
 }
 
 /// ファイルから EXIF 情報を読み取る。EXIF が無い場合は None。
@@ -332,7 +474,10 @@ fn build_exif_info(entries: &[rexif::ExifEntry], hidden_tags: &[String]) -> Opti
     if sections.is_empty() {
         None
     } else {
-        Some(ExifInfo { sections })
+        Some(ExifInfo {
+            sections,
+            gps: gps_coordinates(entries),
+        })
     }
 }
 
@@ -1366,8 +1511,313 @@ pub fn known_tags_in_group(group: TagGroup) -> impl Iterator<Item = &'static Tag
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    // Small TIFF with a real GPS IFD, parsed through the production reader.
+    pub(crate) fn gps_fixture_bytes(latitude: u32, longitude: u32) -> Vec<u8> {
+        gps_fixture_bytes_with_refs(latitude, longitude, "S", "W")
+    }
+
+    pub(crate) fn gps_fixture_bytes_with_refs(
+        latitude: u32,
+        longitude: u32,
+        latitude_ref: &str,
+        longitude_ref: &str,
+    ) -> Vec<u8> {
+        let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&0x8825_u16.to_le_bytes());
+        bytes.extend_from_slice(&4_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&26_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&4_u16.to_le_bytes());
+        // Reserve four entries and the next-IFD pointer before appending payloads.
+        bytes.resize(80, 0);
+        let rational_bytes = |values: [u32; 3]| {
+            values
+                .into_iter()
+                .flat_map(|value| [value.to_le_bytes(), 1_u32.to_le_bytes()].concat())
+                .collect::<Vec<u8>>()
+        };
+        for (index, (tag, format, count, data)) in [
+            (
+                1_u16,
+                2_u16,
+                latitude_ref.len() as u32 + 1,
+                format!("{latitude_ref}\0").into_bytes(),
+            ),
+            (2, 5, 3, rational_bytes([latitude, 30, 0])),
+            (
+                3,
+                2,
+                longitude_ref.len() as u32 + 1,
+                format!("{longitude_ref}\0").into_bytes(),
+            ),
+            (4, 5, 3, rational_bytes([longitude, 45, 0])),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = 28 + index * 12;
+            bytes[slot..slot + 2].copy_from_slice(&tag.to_le_bytes());
+            bytes[slot + 2..slot + 4].copy_from_slice(&format.to_le_bytes());
+            bytes[slot + 4..slot + 8].copy_from_slice(&count.to_le_bytes());
+            if data.len() <= 4 {
+                bytes[slot + 8..slot + 8 + data.len()].copy_from_slice(&data);
+            } else {
+                if bytes.len() % 2 != 0 {
+                    bytes.push(0);
+                }
+                let offset = bytes.len() as u32;
+                bytes[slot + 8..slot + 12].copy_from_slice(&offset.to_le_bytes());
+                bytes.extend_from_slice(&data);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn gps_reference_ascii_padding_is_accepted_from_tiff_bytes() {
+        for (latitude_ref, longitude_ref, sign) in [
+            ("S ", "W ", -1.0),
+            (" S", " W", -1.0),
+            (" \tS\r\n ", " \tW\r\n ", -1.0),
+            (" N ", " E ", 1.0),
+        ] {
+            let bytes = gps_fixture_bytes_with_refs(35, 139, latitude_ref, longitude_ref);
+            assert_eq!(
+                read_exif_from_bytes(&bytes, &[]).unwrap().gps_coordinates(),
+                Some(GpsCoordinates {
+                    latitude: sign * 35.5,
+                    longitude: sign * 139.75
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn gps_reference_padding_does_not_accept_other_directions_or_words() {
+        for (latitude_ref, longitude_ref) in [
+            (" s ", "W"),
+            ("S", " w "),
+            (" South ", "W"),
+            ("S", " West "),
+            (" E ", "W"),
+            ("S", " N "),
+            (" \t\r\n", "W"),
+            ("S", " "),
+            ("\u{a0}S\u{a0}", "W"),
+        ] {
+            let bytes = gps_fixture_bytes_with_refs(35, 139, latitude_ref, longitude_ref);
+            assert!(
+                read_exif_from_bytes(&bytes, &[])
+                    .unwrap()
+                    .gps_coordinates()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn gps_raw_tags_and_display_filter() {
+        let bytes = gps_fixture_bytes(35, 139);
+        let info = read_exif_from_bytes(&bytes, &[]).unwrap();
+        assert_eq!(
+            info.gps_coordinates(),
+            Some(GpsCoordinates {
+                latitude: -35.5,
+                longitude: -139.75
+            })
+        );
+        let fields = &info.sections[0].1;
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| key == "GPSLatitude" && value == "35°30'0.00\" S")
+        );
+        for hidden in ["GPSLatitude", "GPSLongitude"] {
+            assert!(
+                info.visible(&[hidden.into()])
+                    .unwrap()
+                    .gps_coordinates()
+                    .is_none()
+            );
+        }
+        // Hiding reference rows does not erase the source direction tags.
+        assert_eq!(
+            info.visible(&["GPSLatitudeRef".into(), "GPSLongitudeRef".into()])
+                .unwrap()
+                .gps_coordinates(),
+            info.gps_coordinates()
+        );
+    }
+
+    #[test]
+    fn exif_clipboard_format_preserves_order_names_spacing_and_normalizes_newlines() {
+        let info = ExifInfo {
+            sections: vec![
+                (
+                    TagGroup::Shooting,
+                    vec![("ExposureTime".into(), "1/200 秒".into())],
+                ),
+                (TagGroup::Image, vec![]),
+                (
+                    TagGroup::Camera,
+                    vec![
+                        ("Make".into(), "Canon".into()),
+                        ("Model".into(), "EOS R5".into()),
+                    ],
+                ),
+                (
+                    TagGroup::Other,
+                    vec![("UnknownTag".into(), "a\r\nb\rc\nd".into())],
+                ),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            exif_clipboard_text(&info).as_deref(),
+            Some(
+                "[撮影設定]\n露出時間: 1/200 秒\n\n[カメラ]\nカメラ メーカー: Canon\nカメラ モデル: EOS R5\n\n[その他 / 拡張]\nUnknownTag: a\nb\nc\nd"
+            )
+        );
+    }
+
+    #[test]
+    fn exif_clipboard_empty_sections_have_no_output() {
+        for info in [
+            ExifInfo::default(),
+            ExifInfo {
+                sections: vec![(TagGroup::Camera, vec![])],
+                ..Default::default()
+            },
+        ] {
+            assert!(exif_clipboard_text(&info).is_none());
+            assert!(info.visible(&[]).is_none());
+        }
+    }
+
+    #[test]
+    fn exif_clipboard_visible_drops_empty_sections_and_keeps_source_unchanged() {
+        let raw = ExifInfo {
+            sections: vec![
+                (TagGroup::Camera, vec![("Make".into(), "Canon".into())]),
+                (TagGroup::Image, vec![]),
+                (
+                    TagGroup::Shooting,
+                    vec![("ExposureTime".into(), "1/200 秒".into())],
+                ),
+            ],
+            ..Default::default()
+        };
+        let visible = raw.visible(&["Make".into()]).unwrap();
+        assert_eq!(visible.sections.len(), 1);
+        assert_eq!(visible.sections[0].0, TagGroup::Shooting);
+        assert_eq!(
+            exif_clipboard_text(&visible).as_deref(),
+            Some("[撮影設定]\n露出時間: 1/200 秒")
+        );
+        assert_eq!(raw.sections.len(), 3);
+        assert_eq!(raw.sections[0].1[0].1, "Canon");
+    }
+
+    #[test]
+    fn exif_clipboard_visible_filters_raw_gps_and_can_restore_without_reading() {
+        let raw = read_exif_from_bytes(&gps_fixture_bytes(35, 139), &[]).unwrap();
+        let original = exif_clipboard_text(&raw).unwrap();
+        assert!(original.starts_with("[GPS]\n"));
+        for tag in ["GPSLatitude", "GPSLongitude"] {
+            let visible = raw.visible(&[tag.into()]).unwrap();
+            assert!(visible.gps_coordinates().is_none());
+            assert!(
+                !exif_clipboard_text(&visible)
+                    .unwrap()
+                    .contains(&format!("{}: ", tag_display_name(tag)))
+            );
+        }
+        let refs_hidden = raw
+            .visible(&["GPSLatitudeRef".into(), "GPSLongitudeRef".into()])
+            .unwrap();
+        assert_eq!(refs_hidden.gps_coordinates(), raw.gps_coordinates());
+        let all: Vec<_> = raw
+            .sections
+            .iter()
+            .flat_map(|(_, fields)| fields.iter().map(|(tag, _)| tag.clone()))
+            .collect();
+        assert!(raw.visible(&all).is_none());
+        assert_eq!(
+            exif_clipboard_text(&raw.visible(&[]).unwrap()).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn gps_rejects_missing_or_invalid_raw_tags() {
+        use rexif::{ExifTag, TagValue};
+        let parsed = rexif::parse_buffer(&gps_fixture_bytes(35, 139)).unwrap();
+        for tag in [
+            ExifTag::GPSLatitude,
+            ExifTag::GPSLongitude,
+            ExifTag::GPSLatitudeRef,
+            ExifTag::GPSLongitudeRef,
+        ] {
+            let mut entries = parsed.entries.clone();
+            entries.retain(|entry| entry.tag != tag);
+            assert!(gps_coordinates(&entries).is_none(), "{tag:?}");
+        }
+        for (tag, reference) in [
+            (ExifTag::GPSLatitudeRef, "E"),
+            (ExifTag::GPSLongitudeRef, "N"),
+            (ExifTag::GPSLatitudeRef, "South"),
+            (ExifTag::GPSLongitudeRef, ""),
+        ] {
+            let mut entries = parsed.entries.clone();
+            entries
+                .iter_mut()
+                .find(|entry| entry.tag == tag)
+                .unwrap()
+                .value = TagValue::Ascii(reference.into());
+            assert!(gps_coordinates(&entries).is_none());
+        }
+        for (latitude, longitude) in [(91, 139), (35, 181)] {
+            assert!(
+                read_exif_from_bytes(&gps_fixture_bytes(latitude, longitude), &[])
+                    .unwrap()
+                    .gps_coordinates()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn gps_axis_validates_components_before_combining_them() {
+        for maximum in [90.0, 180.0] {
+            for components in [
+                [maximum + 1.0, 0.0, 0.0],
+                [maximum, 0.0, 0.01],
+                [1.0, 60.0, 0.0],
+                [1.0, 0.0, 60.0],
+                [-1.0, 0.0, 0.0],
+                [1.0, -1.0, 0.0],
+                [1.0, 0.0, -1.0],
+            ] {
+                assert!(gps_axis(components, "N", "N", "S", maximum).is_none());
+            }
+            for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for index in 0..3 {
+                    let mut components = [1.0, 2.0, 3.0];
+                    components[index] = nonfinite;
+                    assert!(gps_axis(components, "N", "N", "S", maximum).is_none());
+                }
+            }
+            assert_eq!(
+                gps_axis([maximum, 0.0, 0.0], "S", "N", "S", maximum),
+                Some(-maximum)
+            );
+        }
+    }
 
     #[test]
     fn jpeg_prefix_cap_returns_no_exif_without_reading_the_body() {

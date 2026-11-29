@@ -702,6 +702,7 @@ mod tests {
         let fixture = Fixture::new();
         let receipt = fixture.receipt(1);
         let mut summary = crate::books::BookAppendSummary {
+            ai_notes: Default::default(),
             shelf: None,
             book_name: "book".into(),
             folder: fixture.folder.clone(),

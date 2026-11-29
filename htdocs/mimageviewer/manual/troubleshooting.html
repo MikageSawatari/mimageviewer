@@ -57,9 +57,12 @@
         <a href="analysis.html">画像分析モード</a>
         <a href="erase.html">消しゴムモード</a>
         <a href="conceal.html">隠蔽加工</a>
+        <a href="detectors.html">追加の検出器</a>
         <a href="annotation.html">テキスト注釈</a>
         <a href="export.html">エクスポート</a>
+        <a href="image-combine.html">画像の結合</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
+        <a href="browser-integration.html">ブラウザ連携</a>
         <a href="metadata-transfer.html">メタ情報の移行</a>
         <a href="external-tools.html">外部ツール連携</a>
         <a href="tags.html">タグ機能</a>
@@ -68,6 +71,7 @@
         <a href="search.html">検索機能</a>
         <a href="remote.html">リモート閲覧</a>
         <a href="ai-integration.html">AI アプリとの連携</a>
+        <a href="operation-script.html">操作のスクリプト</a>
         <a href="shortcuts.html">キーボードショートカット</a>
         <a href="gamepad.html">ゲームパッド操作</a>
         <a href="settings.html">設定リファレンス</a>
@@ -350,6 +354,17 @@ start "" "C:\Tools\mImageViewer\mimageviewer.exe" --data-dir "C:\Tools\mImageVie
       <li>一部の AI ツールは独自形式でメタデータを埋め込むため、表示できない場合があります</li>
       <li>メタデータが含まれているか確認するには、ファイルのプロパティ → 詳細 タブを参照してください</li>
     </ul>
+
+    <h2 id="depth-photo">3D 写真の問題</h2>
+    <h3>3D 写真が始まらない</h3>
+    <p>メインウィンドウまたはフルスクリーンで静止画を 1 ページ表示し、<kbd>D</kbd> または上部の <strong>3D</strong> を押してください。
+    初回は追加モデルの取得が必要です。取得完了後は、もう一度同じ操作で始めます。
+    別ウィンドウ・動画・アニメーション画像・2 ページの見開き・連結読み・編集中などは対象外です。
+    <a href="fullscreen.html#depth-availability">使える場面・使えない場面</a>と、画面に表示される理由を確認してください。</p>
+    <h3>奥行きの計算に時間がかかる</h3>
+    <p>初回はモデルの準備があり、GPU を使う場合でも数秒以上かかることがあります。内蔵 GPU や CPU での計算では、さらに待つ場合があります。
+    「モデルを準備中」「奥行きを計算中」の間は通常の画像を表示します。<kbd>D</kbd> で 3D 写真を取り消せます。
+    処理時間は PC によって異なります。</p>
 
     <h2>動画再生の問題</h2>
 

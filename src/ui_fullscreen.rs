@@ -18,10 +18,74 @@
 //! v0.9.0 で native presenter に移行済。新規追加 / 移植時に「ui_fullscreen.rs を見て
 //! しまう」誤認を避けるため明示。
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullscreenRatingTarget {
+    Container,
+    Item,
+    Book,
+    Unavailable,
+}
+
+pub(crate) struct FullscreenRatingEditOutcome {
+    pub(crate) changed: bool,
+    pub(crate) target: FullscreenRatingTarget,
+}
+
+// Keep consume, admission and execution at their original key-handler positions.
+// S is admitted before V executes; D executes before the following view checks.
+// Scripts evaluate these same predicates for each operation.
+fn fullscreen_depth_input_allowed(video: bool, music: bool) -> bool {
+    !video && !music
+}
+
+fn fullscreen_slideshow_input_allowed(music: bool) -> bool {
+    !music
+}
+
+fn fullscreen_slideshow_view_allowed(
+    exclusive: Option<crate::fs_exclusive_view::ExclusiveViewKind>,
+) -> bool {
+    exclusive != Some(crate::fs_exclusive_view::ExclusiveViewKind::Panorama)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpreadPresentationPersistence {
+    Saved,
+    NotRemembered,
+}
+
 pub(crate) mod canonical_demand;
 mod compare_original;
+mod spread_step;
+use crate::app::operation_script_runtime::ScriptFeedback;
+use crate::app::spread_shift_owner::retire_spread_step;
+#[cfg(windows)]
+use crate::app::{VideoKeyActionResult, VideoKeyActionSurface};
+pub(crate) mod in_page_scroll;
+mod initial_placement;
+mod pan_bounds;
+pub(crate) use initial_placement::{
+    FsAutomaticInitialView, FsInitialPlacementKind, FsInitialPlacementRequest,
+};
+use pan_bounds::{draw_pan_correction, minimum_pan_correction};
+#[cfg(test)]
+mod close_return_tests;
 #[cfg(test)]
 mod continuous_quality_tests;
+#[cfg(all(test, windows))]
+mod depth_focus_tests;
+#[cfg(all(test, windows))]
+mod depth_main_window_tests;
+#[cfg(test)]
+mod depth_slideshow_tests;
+#[cfg(test)]
+mod depth_tests;
+#[cfg(all(test, windows))]
+mod depth_view_transform_tests;
+#[cfg(test)]
+mod double_click_close_lifecycle_tests;
+#[cfg(test)]
+mod double_click_close_tests;
 #[cfg(test)]
 mod front_pointer_ownership_tests;
 #[cfg(test)]
@@ -35,12 +99,16 @@ mod overlay_navigation_tests;
 #[cfg(test)]
 mod overview_page_turn_tests;
 mod page_turn;
+#[cfg(all(test, windows))]
+mod plane_view_tests;
 #[cfg(test)]
 mod prefetch_revision_tests;
 #[cfg(test)]
 mod prepared_edit_entry_tests;
 #[cfg(test)]
 mod retained_material_entry_tests;
+#[cfg(test)]
+pub(crate) mod side_panel_secondary_input_tests;
 #[cfg(test)]
 mod slideshow_settings_tests;
 #[cfg(test)]
@@ -104,7 +172,9 @@ use crate::fs_animation::{AnimationPlayback, FsCacheEntry};
 use crate::fullscreen_specified_scale::{
     FullscreenFitBasis, FullscreenFitInput, resolve_specified_scale,
 };
-use crate::gpu_lanczos::{FullscreenPaintPayload, FullscreenPaintResource};
+use crate::gpu_lanczos::{
+    FullscreenPageMaterialKind, FullscreenPaintPayload, FullscreenPaintResource,
+};
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::items_generation_cache::ItemsGenerationMap;
 use crate::keymap::{
@@ -121,7 +191,7 @@ use crate::settings::{
     FullscreenNavigatorCorner, FullscreenOverflowItemId, ReadingDirection, ReadingFlow,
     SlideshowEndAction, SpreadMode,
 };
-use crate::ui_helpers::{HoverTipExt, open_external_player};
+use crate::ui_helpers::{HoverTipExt, checker_quad_uvs, open_external_player};
 
 mod page_overview;
 mod viewer_chrome;
@@ -150,6 +220,9 @@ pub(crate) struct FsFrontPointerFrameInput {
     touch_owned: bool,
     release_owned: [bool; 3],
     secondary_owner: Option<FullscreenSecondaryPressOwner>,
+    // Pass-local starting point: capture may retire ownership in the middle of
+    // this batch. The new click policy replays those boundaries in event order.
+    backing_clicks_at_start: Option<FsBackingClickBoundary>,
 }
 
 /// Event provenance is resolved in raw event order, before any front menu can close.
@@ -180,6 +253,9 @@ impl FsFrontPointerFrameInput {
                         egui::Event::PointerButton {
                             button, pressed, ..
                         } => self.owns(*button) || (!pressed && self.owns_release(*button)),
+                        egui::Event::PointerButtonReleased { button, .. } => {
+                            self.owns(*button) || self.owns_release(*button)
+                        }
                         egui::Event::PointerMoved(_) | egui::Event::PointerGone => {
                             self.owns(egui::PointerButton::Primary)
                         }
@@ -235,11 +311,12 @@ pub(crate) struct FsFrontPointerOwnership {
     clicks: FsBackingClickBoundary,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct FsBackingClickBoundary {
     frame: Option<(egui::ViewportId, u64)>,
     previous_accepted: u32,
     current_accepted: u32,
+    previous_close_candidate: bool,
 }
 
 impl FsFrontPointerOwnership {
@@ -277,6 +354,16 @@ impl FsFrontPointerOwnership {
         menu_presented: bool,
         overflow: &[egui::Rect],
     ) -> FsFrontPointerFrameInput {
+        self.capture_with_primary_chrome(ctx, menu_presented, overflow, |_| false)
+    }
+
+    fn capture_with_primary_chrome(
+        &mut self,
+        ctx: &egui::Context,
+        menu_presented: bool,
+        overflow: &[egui::Rect],
+        primary_chrome: impl Fn(egui::Pos2) -> bool,
+    ) -> FsFrontPointerFrameInput {
         if self
             .viewport
             .is_some_and(|owner| owner != ctx.viewport_id())
@@ -284,6 +371,7 @@ impl FsFrontPointerOwnership {
             return FsFrontPointerFrameInput::default();
         }
         self.viewport = Some(ctx.viewport_id());
+        let backing_clicks_at_start = self.clicks;
         let frame = (ctx.viewport_id(), ctx.cumulative_frame_nr());
         ctx.input(|input| {
             if input.pointer.any_click() && !input.pointer.primary_clicked() {
@@ -294,6 +382,7 @@ impl FsFrontPointerOwnership {
                     frame: Some(frame),
                     previous_accepted: self.clicks.current_accepted,
                     current_accepted: 0,
+                    previous_close_candidate: false,
                 };
             }
             let mut owned = self.buttons;
@@ -332,6 +421,13 @@ impl FsFrontPointerOwnership {
                                 && (menu_presented
                                     || (index < 2
                                         && overflow.iter().any(|rect| rect.contains(*pos)))
+                                    // The still bar uses ordinary widgets in the canvas
+                                    // layer. Its mouse press owns the release even if
+                                    // the bar hides or the pointer leaves it meanwhile.
+                                    // Touch keeps its existing dedicated bar resolver.
+                                    || (index == 0
+                                        && self.touches.is_empty()
+                                        && primary_chrome(*pos))
                                     || (index == 0 && self.touch_owned));
                             // A new sequence replaces the old terminal edge in this pass.
                             owned[index] = self.buttons[index];
@@ -340,6 +436,20 @@ impl FsFrontPointerOwnership {
                                 self.clicks = FsBackingClickBoundary::default();
                             }
                         } else {
+                            event_owned = self.buttons[index];
+                            release_owned[index] = self.buttons[index];
+                            owned[index] |= self.buttons[index];
+                            self.buttons[index] = false;
+                        }
+                    }
+                    egui::Event::PointerButtonReleased { button, .. } => {
+                        let index = match button {
+                            egui::PointerButton::Primary => Some(0),
+                            egui::PointerButton::Secondary => Some(1),
+                            egui::PointerButton::Middle => Some(2),
+                            _ => None,
+                        };
+                        if let Some(index) = index {
                             event_owned = self.buttons[index];
                             release_owned[index] = self.buttons[index];
                             owned[index] |= self.buttons[index];
@@ -421,6 +531,7 @@ impl FsFrontPointerOwnership {
                 touch_owned,
                 release_owned,
                 secondary_owner: None,
+                backing_clicks_at_start: Some(backing_clicks_at_start),
             };
             // Some backends supply only the focus level. Even then, the event
             // projection remains available while persistent ownership ends here.
@@ -431,16 +542,82 @@ impl FsFrontPointerOwnership {
         })
     }
 
-    fn accept_backing_click(&mut self, response: &egui::Response, suppressed: bool) {
-        if self.viewport == Some(response.ctx.viewport_id())
-            && !suppressed
-            && response.clicked()
-            && response.ctx.input(|input| input.pointer.primary_clicked())
-        {
-            if self.clicks.current_accepted == 0 {
-                self.clicks.current_accepted = (self.clicks.previous_accepted + 1).min(3);
-            }
+    fn accept_backing_click(
+        &mut self,
+        response: &egui::Response,
+        suppressed: bool,
+        front: &FsFrontPointerFrameInput,
+    ) {
+        let ctx = &response.ctx;
+        if self.viewport != Some(ctx.viewport_id()) || suppressed || !response.clicked() {
+            return;
         }
+        let Some(mut boundary) = front.backing_clicks_at_start else {
+            return;
+        };
+        let events = front.canvas_events(ctx);
+        // Match the close-mode fold's edge provenance, while retaining PageTurn's
+        // saturating count (its third click is not a new double-click pair).
+        let front_layers: Vec<bool> = events
+            .iter()
+            .map(|(event, _)| match event {
+                egui::Event::PointerButton { pos, .. } => ctx
+                    .layer_id_at(*pos)
+                    .is_some_and(|layer| layer != response.layer_id),
+                _ => false,
+            })
+            .collect();
+        ctx.input(|input| {
+            let mut releases = input.pointer.released_buttons_with_click_counts();
+            let mut focused = true;
+            for ((event, owned), front_layer) in events.iter().zip(&front_layers) {
+                match event {
+                    egui::Event::WindowFocused(value) => {
+                        focused = *value;
+                        if !focused {
+                            boundary = FsBackingClickBoundary::default();
+                        }
+                    }
+                    egui::Event::PointerButton { pressed: true, .. } if *owned || *front_layer => {
+                        boundary = FsBackingClickBoundary::default();
+                    }
+                    egui::Event::PointerButton {
+                        button,
+                        pressed: false,
+                        ..
+                    }
+                    | egui::Event::PointerButtonReleased { button, .. } => {
+                        let (released_button, click) = releases
+                            .next()
+                            .expect("each raw release must have one adjudicated egui release");
+                        debug_assert_eq!(*button, released_button);
+                        if *owned || *front_layer || !focused {
+                            boundary = FsBackingClickBoundary::default();
+                            continue;
+                        }
+                        let Some((pos, _raw_count)) = click else {
+                            continue;
+                        };
+                        if *button != egui::PointerButton::Primary || !response.rect.contains(pos) {
+                            boundary = FsBackingClickBoundary::default();
+                            continue;
+                        }
+                        // Response aggregates all clicks in a pass, so count each
+                        // accepted release rather than adding one for the Response.
+                        boundary.current_accepted = (boundary.current_accepted + 1).min(3);
+                        boundary.previous_close_candidate = false;
+                    }
+                    _ => {}
+                }
+            }
+            let remaining_release = releases.next();
+            debug_assert!(remaining_release.is_none());
+            if !input.focused || input.viewport().focused == Some(false) {
+                boundary = FsBackingClickBoundary::default();
+            }
+        });
+        boundary.frame = Some((ctx.viewport_id(), ctx.cumulative_frame_nr()));
+        self.clicks = boundary;
     }
 
     fn accept_navigator_click(
@@ -461,6 +638,7 @@ impl FsFrontPointerOwnership {
                 frame: Some(frame),
                 previous_accepted: self.clicks.current_accepted,
                 current_accepted: 0,
+                previous_close_candidate: false,
             };
         }
         // A navigator folds every accepted release in event order, including multiple
@@ -471,7 +649,117 @@ impl FsFrontPointerOwnership {
             self.clicks.current_accepted + 1
         }
         .min(3);
+        self.clicks.previous_close_candidate = false;
         Some((pos, raw_count.min(self.clicks.current_accepted)))
+    }
+
+    /// Only DoubleClickClose uses this release-level fold. egui owns timing and
+    /// distance; raw edges supply modifiers and the front owner's provenance.
+    fn accept_close_mode_clicks(
+        &mut self,
+        ctx: &egui::Context,
+        response: &egui::Response,
+        front: &FsFrontPointerFrameInput,
+        suppression: FullscreenPrimarySuppressionDecision,
+        candidate: impl Fn(egui::Pos2, egui::Modifiers) -> bool,
+    ) -> FsCloseModeClicks {
+        let Some(mut boundary) = front.backing_clicks_at_start else {
+            return FsCloseModeClicks::default();
+        };
+        let mut facts = FsCloseModeClicks::default();
+        let events = front.canvas_events(ctx);
+        // Areas such as HUD buttons keep their own egui layer. Do not turn a
+        // recognised widget click into a backing click merely because it lies
+        // inside the full canvas rect. Resolve each edge at its own position.
+        let front_layers: Vec<bool> = events
+            .iter()
+            .map(|(event, _)| match event {
+                egui::Event::PointerButton { pos, .. } => ctx
+                    .layer_id_at(*pos)
+                    .is_some_and(|layer| layer != response.layer_id),
+                _ => false,
+            })
+            .collect();
+        ctx.input(|input| {
+            let mut releases = input.pointer.released_buttons_with_click_counts();
+            let mut focused = true;
+            for ((event, owned), front_layer) in events.iter().zip(&front_layers) {
+                match event {
+                    egui::Event::WindowFocused(value) => {
+                        focused = *value;
+                        if !focused {
+                            boundary = FsBackingClickBoundary::default();
+                        }
+                    }
+                    egui::Event::PointerButton { pressed: true, .. } if *owned || *front_layer => {
+                        boundary = FsBackingClickBoundary::default();
+                    }
+                    egui::Event::PointerButton {
+                        button,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    }
+                    | egui::Event::PointerButtonReleased { button, modifiers } => {
+                        let (released_button, click) = releases
+                            .next()
+                            .expect("each raw release must have one adjudicated egui release");
+                        debug_assert_eq!(*button, released_button);
+                        if *owned
+                            || *front_layer
+                            || !focused
+                            || (*button == egui::PointerButton::Primary
+                                && suppression
+                                    == FullscreenPrimarySuppressionDecision::Suppress(
+                                        FullscreenPrimarySuppressionReason::Other,
+                                    ))
+                        {
+                            boundary = FsBackingClickBoundary::default();
+                            continue;
+                        }
+                        let Some((pos, raw_count)) = click else {
+                            continue;
+                        };
+                        if *button != egui::PointerButton::Primary {
+                            boundary = FsBackingClickBoundary::default();
+                            continue;
+                        }
+                        if !response.rect.contains(pos) {
+                            boundary = FsBackingClickBoundary::default();
+                            continue;
+                        }
+                        boundary.current_accepted =
+                            if raw_count == 1 || boundary.current_accepted >= 2 {
+                                1
+                            } else {
+                                boundary.current_accepted + 1
+                            };
+                        let previous_candidate =
+                            boundary.current_accepted == 2 && boundary.previous_close_candidate;
+                        let count = raw_count.min(boundary.current_accepted);
+                        let is_candidate = candidate(pos, *modifiers);
+                        facts.double_clicked |= count == 2;
+                        facts.close_double_clicked |=
+                            count == 2 && previous_candidate && is_candidate;
+                        // Focus reclaim contributes to the double-click sequence,
+                        // but cannot dismiss overflow or set a Depth focus alone.
+                        if !suppression.suppresses_current_frame() {
+                            facts.last_click = Some((pos, *modifiers));
+                        }
+                        boundary.previous_close_candidate = is_candidate;
+                    }
+                    _ => {}
+                }
+            }
+            let remaining_release = releases.next();
+            debug_assert!(remaining_release.is_none());
+            if !input.focused || input.viewport().focused == Some(false) {
+                boundary = FsBackingClickBoundary::default();
+            }
+        });
+        boundary.frame = Some((ctx.viewport_id(), ctx.cumulative_frame_nr()));
+        self.clicks = boundary;
+        facts
     }
 
     fn backing_double_clicked(&self, response: &egui::Response) -> bool {
@@ -488,6 +776,36 @@ impl FsFrontPointerOwnership {
                             })
                     })
             })
+    }
+}
+
+#[derive(Default)]
+struct FsCloseModeClicks {
+    double_clicked: bool,
+    close_double_clicked: bool,
+    last_click: Option<(egui::Pos2, egui::Modifiers)>,
+}
+
+/// All position-sensitive exclusions use the same drawn chrome as page clicks.
+struct FsCloseClickSurface {
+    blocked: bool,
+    depth: bool,
+    chrome: FullscreenSidePanelClickChrome,
+    seek_panel: Option<egui::Rect>,
+}
+
+impl FsCloseClickSurface {
+    fn owns_position(&self, pos: egui::Pos2) -> bool {
+        self.chrome.contains_pointer(pos)
+            || self
+                .chrome
+                .navigator_exclusion
+                .is_some_and(|rect| rect.contains(pos))
+            || self.seek_panel.is_some_and(|rect| rect.contains(pos))
+    }
+
+    fn is_candidate(&self, pos: egui::Pos2, modifiers: egui::Modifiers) -> bool {
+        !self.blocked && !(self.depth && modifiers.ctrl) && !self.owns_position(pos)
     }
 }
 
@@ -2489,13 +2807,32 @@ fn log_video_audio_exit_key_outcome(
 pub(crate) enum FullscreenPrimarySuppression {
     #[default]
     Idle,
-    PointerStream,
+    PointerStream(FullscreenPrimarySuppressionReason),
+    /// The stream has ended, but downstream canvases must still reject this pass.
+    ReleasedThisPass(FullscreenPrimarySuppressionReason),
     TouchStream,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullscreenPrimarySuppressionReason {
+    FocusRestore,
+    Other,
+}
+
+impl FullscreenPrimarySuppressionReason {
+    fn combined_with(self, next: Self) -> Self {
+        if self == Self::Other || next == Self::Other {
+            Self::Other
+        } else {
+            Self::FocusRestore
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FullscreenPrimarySuppressionEvent {
-    PointerStreamStarted,
+    #[cfg(test)]
+    PointerStreamStarted(FullscreenPrimarySuppressionReason),
     PointerFrame {
         released: bool,
     },
@@ -2508,22 +2845,28 @@ enum FullscreenPrimarySuppressionEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FullscreenPrimarySuppressionDecision {
+pub(crate) enum FullscreenPrimarySuppressionDecision {
     Preserve,
     Allow,
-    Suppress,
+    Suppress(FullscreenPrimarySuppressionReason),
 }
 
 impl FullscreenPrimarySuppressionDecision {
     fn overridden_by(self, next: Self) -> Self {
+        // Keep terminal-frame provenance even after its persistent owner was
+        // retired. Touch Allow still replaces a provisional pointer decision.
         match next {
             Self::Preserve => self,
-            Self::Allow | Self::Suppress => next,
+            Self::Allow => next,
+            Self::Suppress(next_reason) => match self {
+                Self::Suppress(reason) => Self::Suppress(reason.combined_with(next_reason)),
+                _ => next,
+            },
         }
     }
 
     fn suppresses_current_frame(self) -> bool {
-        self == Self::Suppress
+        matches!(self, Self::Suppress(_))
     }
 }
 
@@ -2532,8 +2875,29 @@ impl FullscreenPrimarySuppression {
         self != Self::Idle
     }
 
-    pub(crate) fn arm_pointer_stream(&mut self) {
-        let _ = self.apply(FullscreenPrimarySuppressionEvent::PointerStreamStarted);
+    #[cfg(test)]
+    fn pointer_stream_for_test(reason: FullscreenPrimarySuppressionReason) -> Self {
+        Self::PointerStream(reason)
+    }
+
+    fn arm(
+        &mut self,
+        primary_down: bool,
+        reason: FullscreenPrimarySuppressionReason,
+    ) -> FullscreenPrimarySuppressionDecision {
+        let reason = match *self {
+            Self::Idle => reason,
+            Self::PointerStream(current) | Self::ReleasedThisPass(current) => {
+                current.combined_with(reason)
+            }
+            Self::TouchStream => FullscreenPrimarySuppressionReason::Other,
+        };
+        if primary_down {
+            *self = Self::PointerStream(reason);
+        } else if *self != Self::TouchStream {
+            *self = Self::ReleasedThisPass(reason);
+        }
+        FullscreenPrimarySuppressionDecision::Suppress(reason)
     }
 
     fn apply(
@@ -2541,17 +2905,25 @@ impl FullscreenPrimarySuppression {
         event: FullscreenPrimarySuppressionEvent,
     ) -> FullscreenPrimarySuppressionDecision {
         match event {
-            FullscreenPrimarySuppressionEvent::PointerStreamStarted => {
-                *self = Self::PointerStream;
-                FullscreenPrimarySuppressionDecision::Suppress
+            #[cfg(test)]
+            FullscreenPrimarySuppressionEvent::PointerStreamStarted(reason) => {
+                self.arm(true, reason)
             }
             FullscreenPrimarySuppressionEvent::PointerFrame { released } => {
-                let decision = if self.is_active() {
-                    FullscreenPrimarySuppressionDecision::Suppress
-                } else {
-                    FullscreenPrimarySuppressionDecision::Allow
+                let decision = match *self {
+                    Self::Idle | Self::ReleasedThisPass(_) => {
+                        FullscreenPrimarySuppressionDecision::Allow
+                    }
+                    Self::PointerStream(reason) => {
+                        FullscreenPrimarySuppressionDecision::Suppress(reason)
+                    }
+                    Self::TouchStream => FullscreenPrimarySuppressionDecision::Suppress(
+                        FullscreenPrimarySuppressionReason::Other,
+                    ),
                 };
-                if released && matches!(self, Self::PointerStream) {
+                if matches!(self, Self::ReleasedThisPass(_))
+                    || (released && matches!(self, Self::PointerStream(_)))
+                {
                     *self = Self::Idle;
                 }
                 decision
@@ -2562,6 +2934,8 @@ impl FullscreenPrimarySuppression {
                 completed,
                 cancelled,
             } => {
+                // ReleasedThisPass behaves like Idle: an ended mouse stream
+                // cannot promote an unrelated active touch to TouchStream.
                 // PointerStream is provisional until raw-touch correlation has
                 // identified the source. From that point the touch frame is
                 // authoritative for this pass: canvas gestures are allowed,
@@ -2569,7 +2943,9 @@ impl FullscreenPrimarySuppression {
                 // suppressed by `suppresses_current_frame`.
                 let decision = if active || completed || cancelled || suppresses_current_frame {
                     if suppresses_current_frame {
-                        FullscreenPrimarySuppressionDecision::Suppress
+                        FullscreenPrimarySuppressionDecision::Suppress(
+                            FullscreenPrimarySuppressionReason::Other,
+                        )
                     } else {
                         FullscreenPrimarySuppressionDecision::Allow
                     }
@@ -2578,7 +2954,9 @@ impl FullscreenPrimarySuppression {
                 };
                 if cancelled || completed {
                     *self = Self::Idle;
-                } else if active && (*self == Self::PointerStream || suppresses_current_frame) {
+                } else if active
+                    && (matches!(self, Self::PointerStream(_)) || suppresses_current_frame)
+                {
                     // A positively correlated touch stream owns the same
                     // promoted primary pointer, including a focus-reclaim
                     // canvas gesture.
@@ -2589,6 +2967,20 @@ impl FullscreenPrimarySuppression {
                 decision
             }
         }
+    }
+}
+
+impl App {
+    /// Arm only from the final physical state of this viewport's current pass.
+    /// A completed click remains visible to downstream edit canvases this pass.
+    #[must_use]
+    pub(crate) fn arm_fs_primary_suppression(
+        &mut self,
+        ctx: &egui::Context,
+        reason: FullscreenPrimarySuppressionReason,
+    ) -> FullscreenPrimarySuppressionDecision {
+        self.fs_primary_suppression
+            .arm(ctx.input(|i| i.pointer.primary_down()), reason)
     }
 }
 
@@ -2692,7 +3084,13 @@ impl FsNavigatorTextureSource {
 /// Only the final selected unit is admitted to paged presentation.
 enum FsFrameDisplayUnitSelection {
     Current,
-    Holdover(FsDisplayUnitHoldover, &'static str),
+    Holdover(FsDisplayUnitHoldover, &'static str, FsHoldoverTransform),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FsHoldoverTransform {
+    Current,
+    NavigationPrevious,
 }
 
 impl FsFrameDisplayUnitSelection {
@@ -2725,7 +3123,7 @@ enum FsSubmittedSourcePolicy {
 
 pub(crate) struct PendingFsPageTurnReady {
     items_generation: u64,
-    units: Arc<Vec<SpreadDisplayUnit>>,
+    binding: page_turn::PageTurnUnitBinding,
     mode: SpreadMode,
     slice: crate::page_split::PageSlice,
     composition: SpreadDisplayComposition,
@@ -2894,6 +3292,7 @@ impl FsNavigatorTextureSources {
                 FullscreenPaintResource::direct(resource.source_texture().clone())
                     .with_source_coverage(resource.source_coverage())
                     .with_display_basis(resource.display_basis())
+                    .with_page_material_kind(resource.page_material_kind())
                     .into()
             }
             FullscreenPaintPayload::PresentationMaterial(_) => source.resource.clone(),
@@ -2946,7 +3345,11 @@ impl FsNavigatorTextureSources {
         }
     }
 
-    fn rebind_occurrences(&mut self, occurrences: &[SpreadPageOccurrence]) -> bool {
+    fn rebind_occurrences(
+        &mut self,
+        occurrences: &[SpreadPageOccurrence],
+        binding: impl FnOnce() -> Option<page_turn::PageTurnUnitBinding>,
+    ) -> bool {
         if self.pages.len() != occurrences.len()
             || self
                 .pages
@@ -2969,7 +3372,7 @@ impl FsNavigatorTextureSources {
             page.occurrence = *occurrence;
         }
         if let FsDisplayUnitSubmission::Paged(receipt) = &mut self.submission {
-            receipt.rebind(occurrences);
+            receipt.rebind(occurrences, binding);
         }
         true
     }
@@ -3059,6 +3462,9 @@ enum FsNavigatorInputEvent {
         pressed: bool,
         adjudicated_click: Option<(egui::Pos2, u32)>,
     },
+    PointerButtonReleased {
+        button: egui::PointerButton,
+    },
     MouseWheel {
         delta_y: f32,
     },
@@ -3094,6 +3500,7 @@ fn fs_navigator_tracks_event(event: &egui::Event) -> bool {
         event,
         egui::Event::PointerMoved(_)
             | egui::Event::PointerButton { .. }
+            | egui::Event::PointerButtonReleased { .. }
             | egui::Event::MouseWheel { .. }
             | egui::Event::PointerGone
             | egui::Event::WindowFocused(_)
@@ -3111,11 +3518,12 @@ impl FsNavigatorFrameInput {
                 .events
                 .into_iter()
                 .zip(ownership.iter())
-                .map(|(event, owned)| match (event, owned) {
+                .filter_map(|(event, owned)| match (event, owned) {
                     (FsNavigatorInputEvent::PointerButton { pos, .. }, true) => {
-                        FsNavigatorInputEvent::PointerMoved(pos)
+                        Some(FsNavigatorInputEvent::PointerMoved(pos))
                     }
-                    (event, _) => event,
+                    (FsNavigatorInputEvent::PointerButtonReleased { .. }, true) => None,
+                    (event, _) => Some(event),
                 })
                 .collect();
         }
@@ -3182,6 +3590,14 @@ impl FsNavigatorFrameInput {
                             adjudicated_click,
                         })
                     }
+                    egui::Event::PointerButtonReleased { button, .. } => {
+                        let (adjudicated_button, click) = adjudicated_releases
+                            .next()
+                            .expect("each raw release must have one adjudicated egui release");
+                        debug_assert_eq!(adjudicated_button, *button);
+                        debug_assert!(click.is_none());
+                        Some(FsNavigatorInputEvent::PointerButtonReleased { button: *button })
+                    }
                     egui::Event::MouseWheel { delta, .. } => {
                         Some(FsNavigatorInputEvent::MouseWheel { delta_y: delta.y })
                     }
@@ -3192,7 +3608,8 @@ impl FsNavigatorFrameInput {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            debug_assert!(adjudicated_releases.next().is_none());
+            let remaining_release = adjudicated_releases.next();
+            debug_assert!(remaining_release.is_none());
             (
                 events,
                 input.focused,
@@ -3222,7 +3639,8 @@ impl FsNavigatorFrameInput {
                     FsNavigatorInputEvent::PointerMoved(pos)
                     | FsNavigatorInputEvent::PointerButton { pos, .. } => Some(*pos),
                     FsNavigatorInputEvent::PointerGone => None,
-                    FsNavigatorInputEvent::MouseWheel { .. }
+                    FsNavigatorInputEvent::PointerButtonReleased { .. }
+                    | FsNavigatorInputEvent::MouseWheel { .. }
                     | FsNavigatorInputEvent::WindowFocused(_) => pointer_pos,
                 });
         let input = Self {
@@ -3269,14 +3687,16 @@ impl FsNavigatorFrameInput {
             _ => false,
         };
         for event in self.events.iter().rev() {
-            if let FsNavigatorInputEvent::PointerButton {
-                button: event_button,
-                pressed,
-                ..
-            } = event
-                && *event_button == button
-            {
-                down = !pressed;
+            match event {
+                FsNavigatorInputEvent::PointerButton {
+                    button: event_button,
+                    pressed,
+                    ..
+                } if *event_button == button => down = !pressed,
+                FsNavigatorInputEvent::PointerButtonReleased {
+                    button: event_button,
+                } if *event_button == button => down = true,
+                _ => {}
             }
         }
         down
@@ -3289,7 +3709,8 @@ impl FsNavigatorFrameInput {
                 FsNavigatorInputEvent::PointerMoved(pos)
                 | FsNavigatorInputEvent::PointerButton { pos, .. } => Some(*pos),
                 FsNavigatorInputEvent::PointerGone => None,
-                FsNavigatorInputEvent::MouseWheel { .. }
+                FsNavigatorInputEvent::PointerButtonReleased { .. }
+                | FsNavigatorInputEvent::MouseWheel { .. }
                 | FsNavigatorInputEvent::WindowFocused(_) => current,
             })
     }
@@ -3327,6 +3748,7 @@ impl FsNavigatorFrameInput {
                 }
                 FsNavigatorInputEvent::PointerGone => pointer_pos = None,
                 FsNavigatorInputEvent::WindowFocused(next) => focused = *next,
+                FsNavigatorInputEvent::PointerButtonReleased { .. } => {}
             }
         }
         if saw_wheel_event {
@@ -3597,13 +4019,11 @@ fn normal_zoom_pan(transform: DisplayedImageTransform) -> Option<(f32, egui::Vec
     }
 }
 
-fn singleton_spread_projected_gap_correction(
-    placement: ResolvedDisplayPlacement,
+fn spread_projected_gap_correction(
+    side: SingletonSpreadPlacement,
+    gap: f32,
     zoom_ratio: f32,
 ) -> egui::Vec2 {
-    let ResolvedDisplayPlacement::SingletonSpread { side, gap, .. } = placement else {
-        return egui::Vec2::ZERO;
-    };
     let correction = gap.max(0.0) * (1.0 - zoom_ratio) * 0.5;
     match side.side() {
         SingletonSpreadPlacement::Left | SingletonSpreadPlacement::LeftWhite => {
@@ -3745,21 +4165,48 @@ fn frozen_white_companion(
     })
 }
 
-fn pan_correction_for_minimum_overlap(
+fn minimum_pan_overlap(image_rect: egui::Rect, viewport_rect: egui::Rect) -> egui::Vec2 {
+    egui::vec2(
+        FS_PAN_MIN_VISIBLE_PX
+            .min(image_rect.width())
+            .min(viewport_rect.width()),
+        FS_PAN_MIN_VISIBLE_PX
+            .min(image_rect.height())
+            .min(viewport_rect.height()),
+    )
+}
+
+/// Translation ranges which retain the requested overlap on both axes.
+fn pan_translation_bounds_for_overlap(
+    image_rect: egui::Rect,
+    viewport_rect: egui::Rect,
+    overlap: egui::Vec2,
+) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(
+            viewport_rect.left() + overlap.x - image_rect.right(),
+            viewport_rect.top() + overlap.y - image_rect.bottom(),
+        ),
+        egui::pos2(
+            viewport_rect.right() - overlap.x - image_rect.left(),
+            viewport_rect.bottom() - overlap.y - image_rect.top(),
+        ),
+    )
+}
+
+pub(crate) fn pan_correction_for_minimum_overlap(
     image_rect: egui::Rect,
     viewport_rect: egui::Rect,
 ) -> egui::Vec2 {
-    let overlap_x = FS_PAN_MIN_VISIBLE_PX
-        .min(image_rect.width())
-        .min(viewport_rect.width());
-    let overlap_y = FS_PAN_MIN_VISIBLE_PX
-        .min(image_rect.height())
-        .min(viewport_rect.height());
-    let min_x = viewport_rect.left() + overlap_x - image_rect.right();
-    let max_x = viewport_rect.right() - overlap_x - image_rect.left();
-    let min_y = viewport_rect.top() + overlap_y - image_rect.bottom();
-    let max_y = viewport_rect.bottom() - overlap_y - image_rect.top();
-    egui::vec2(0.0_f32.clamp(min_x, max_x), 0.0_f32.clamp(min_y, max_y))
+    let bounds = pan_translation_bounds_for_overlap(
+        image_rect,
+        viewport_rect,
+        minimum_pan_overlap(image_rect, viewport_rect),
+    );
+    egui::vec2(
+        0.0_f32.clamp(bounds.left(), bounds.right()),
+        0.0_f32.clamp(bounds.top(), bounds.bottom()),
+    )
 }
 
 /// Clamp a proposed normal-view pan against the resolved page geometry from the previous frame.
@@ -3795,16 +4242,23 @@ fn clamp_fullscreen_pan_from_layout(
             let current_anchor = page.viewport_rect.center() + base_pan;
             let proposed_anchor = page.viewport_rect.center() + proposed_pan;
             let drawn_rect = fs_navigator_source_rect_aabb(&page, page.uv_rect);
-            let gap_correction = singleton_spread_projected_gap_correction(page.placement, ratio);
+            let (side, gap) = layout
+                .page_by_idx(page.page_idx)
+                .and_then(|page| page.spread_gap)
+                .unwrap_or_else(|| match page.placement {
+                    ResolvedDisplayPlacement::SingletonSpread { side, gap, .. } => (side, gap),
+                    _ => (SingletonSpreadPlacement::Center, 0.0),
+                });
+            let gap_correction = spread_projected_gap_correction(side, gap, ratio);
             let projected_rect = egui::Rect::from_min_max(
                 proposed_anchor + (drawn_rect.min - current_anchor) * ratio + gap_correction,
                 proposed_anchor + (drawn_rect.max - current_anchor) * ratio + gap_correction,
             );
             let correction = pan_correction_for_minimum_overlap(projected_rect, page.viewport_rect);
-            Some((correction.length_sq(), proposed_pan + correction))
+            Some(correction)
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map_or(proposed_pan, |(_, pan)| pan)
+        .reduce(minimum_pan_correction)
+        .map_or(proposed_pan, |correction| proposed_pan + correction)
 }
 
 fn fs_navigator_panel_rect(
@@ -4046,6 +4500,7 @@ fn paint_similar_preview_navigator_surface(
     corner: FullscreenNavigatorCorner,
     show_close: bool,
 ) {
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), layout.panel_rect);
     painter.rect_filled(
         layout.panel_rect,
         5.0,
@@ -4415,6 +4870,45 @@ enum FsNavHoldoverDecision {
     TargetReady(FsNavigationPresentation),
     Draw(FsDisplayUnitHoldover),
 }
+
+/// A close-return owns pixels, never the old sequence's input authority. Its ID
+/// joins the existing navigation payload to the new CloseReturn sequence.
+#[derive(Clone)]
+pub(crate) struct FsCloseReturnPresentation {
+    pub(crate) request_id: u64,
+    // Close is cold; keep its captured geometry/resources out of every inline
+    // MainListNavigation and the App's pending-return enum storage.
+    drawing: Box<FsCloseReturnDrawing>,
+}
+
+#[derive(Clone)]
+struct FsCloseReturnDrawing {
+    previous: Option<FsDisplayUnitHoldover>,
+    chrome: FsNavigationChromeContinuation,
+}
+
+impl std::fmt::Debug for FsCloseReturnPresentation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsCloseReturnPresentation")
+            .field("request_id", &self.request_id)
+            .field(
+                "pages",
+                &self.drawing.previous.as_ref().map(|unit| unit.pages.len()),
+            )
+            .field("chrome", &self.drawing.chrome)
+            .finish()
+    }
+}
+
+impl PartialEq for FsCloseReturnPresentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.request_id == other.request_id
+    }
+}
+impl Eq for FsCloseReturnPresentation {}
+
+static NEXT_CLOSE_RETURN_PRESENTATION_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
 
 fn colorize_wait_indicator_visible(holdover: Option<&FsHoldover>, now: std::time::Instant) -> bool {
     holdover
@@ -4794,6 +5288,18 @@ const BOOK_ADD_UNSUPPORTED_ITEM_HINT: &str =
 const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str = "画像・ページ以外が選ばれているため追加できません";
 const BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT: &str =
     "追加先に設定されている本のページは、同じ本に追加できません";
+const BOOK_ADD_CONTAINERS_ONLY_HINT: &str =
+    "フォルダや本はそのままでは本へ追加できません。中の画像を選んでください";
+
+fn grid_book_add_skips_container(item: &GridItem) -> bool {
+    matches!(
+        item,
+        GridItem::Folder(_)
+            | GridItem::ZipFile(_)
+            | GridItem::PdfFile(_)
+            | GridItem::ConvertibleArchive { .. }
+    )
+}
 
 fn friendly_book_add_error(err: String) -> String {
     if err.contains("最終合成の完了後")
@@ -5545,6 +6051,38 @@ impl StillSeekGesture {
 ///
 /// Keeping the response ordering here lets handler-level tests drive the same state transition
 /// code as production instead of testing `SeekRowGesture` in isolation.
+fn still_seek_response_pointer(response: &egui::Response) -> Option<egui::Pos2> {
+    if response.clicked_by(egui::PointerButton::Primary) {
+        let pos = response.ctx.input(|input| {
+            input
+                .pointer
+                .button_click_position(egui::PointerButton::Primary)
+        })?;
+        Some(
+            response
+                .ctx
+                .layer_transform_from_global(response.layer_id)
+                .map_or(pos, |transform| transform * pos),
+        )
+    } else if response.clicked_with_keyboard_or_accessibility() {
+        response.interact_pointer_pos()
+    } else if response.drag_stopped() {
+        response.drag_stopped_pos()
+    } else {
+        response
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos())
+    }
+}
+
+fn still_seek_preview_pointer(response: &egui::Response) -> Option<egui::Pos2> {
+    if response.dragged() || response.is_pointer_button_down_on() {
+        response.interact_pointer_pos()
+    } else {
+        response.hover_pos()
+    }
+}
+
 fn handle_still_seek_track_response(
     response: &egui::Response,
     gesture: &mut StillSeekGesture,
@@ -5560,11 +6098,16 @@ fn handle_still_seek_track_response(
         *gesture = StillSeekGesture::Track(crate::video::seek_strip::SeekRowGesture::new(origin));
     }
 
-    let note_seek_activity = response.dragged() && response.interact_pointer_pos().is_some();
+    let drag_pointer = if response.dragged() {
+        response.interact_pointer_pos()
+    } else {
+        response.drag_stopped_pos()
+    };
+    let note_seek_activity = response.dragged() && drag_pointer.is_some();
     let mut action = if response.clicked() {
         StillSeekTrackAction::Seek
     } else if (response.dragged() || response.drag_stopped())
-        && let Some(pointer_pos) = response.interact_pointer_pos()
+        && let Some(pointer_pos) = drag_pointer
     {
         let decision = match gesture {
             StillSeekGesture::Track(gesture) => Some(gesture.update(pointer_pos)),
@@ -5586,10 +6129,12 @@ fn handle_still_seek_track_response(
     };
 
     if response.drag_stopped() {
-        if matches!(
-            gesture,
-            StillSeekGesture::Track(crate::video::seek_strip::SeekRowGesture::Undecided { .. })
-        ) {
+        if response.drag_stopped_pos().is_some()
+            && matches!(
+                gesture,
+                StillSeekGesture::Track(crate::video::seek_strip::SeekRowGesture::Undecided { .. })
+            )
+        {
             action = StillSeekTrackAction::Seek;
         }
         if matches!(gesture, StillSeekGesture::Track(_)) {
@@ -5649,7 +6194,14 @@ fn handle_still_seek_strip_response(
         }
     }
 
-    let pointer = response.interact_pointer_pos();
+    // A new completed click may share this Response with the old drag stop.
+    // The old gesture may only use its own terminal, while the caller uses
+    // the new click's point to choose a page.
+    let pointer = if response.dragged() {
+        response.interact_pointer_pos()
+    } else {
+        response.drag_stopped_pos()
+    };
     let closed_by_drag = (response.dragged() || response.drag_stopped())
         && pointer.is_some_and(|pointer| match *gesture {
             StillSeekGesture::Strip { origin_pointer, .. } => {
@@ -5708,17 +6260,10 @@ fn handle_still_seek_strip_response(
                 drag_step_width,
             };
         }
-    } else if response.drag_stopped()
-        && let StillSeekGesture::Strip {
-            layout_center_pos, ..
-        } = *gesture
-    {
-        // A release normally retains `interact_pointer_pos`, but if the platform drops that
-        // final coordinate, commit the last center shown instead of leaving a dead drag owner.
-        *gesture = StillSeekGesture::StripCommitted {
-            layout_center_pos,
-            page_pos_at_commit: current_page_pos,
-        };
+    } else if response.drag_stopped() && matches!(gesture, StillSeekGesture::Strip { .. }) {
+        // An unpositioned end only retires the preview owner. It does not
+        // choose the last previewed page or a later hover as a drop target.
+        *gesture = StillSeekGesture::Idle;
     }
 
     StillSeekStripInteraction {
@@ -5996,6 +6541,10 @@ fn paint_still_seek_preview(
         return;
     };
     let bubble_rect = layout.bubble_rect;
+    crate::cvd_sim::add_indicator_obstacle(
+        painter.ctx(),
+        bubble_rect.expand2(egui::vec2(0.0, 8.0)),
+    );
     let background = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 244);
     painter.rect_filled(bubble_rect, 6.0, background);
     painter.rect_stroke(
@@ -6064,6 +6613,65 @@ fn paint_still_seek_preview(
 }
 /// ホイール感度（raw_scroll_delta の除数）
 const WHEEL_SENSITIVITY: f32 = 30.0;
+// Native egui projects one Line wheel notch to 40 logical points (InputOptions).
+const WHEEL_ZOOM_POINTS_PER_NOTCH: f32 = 40.0;
+
+fn paint_fullscreen_page_number_pill(
+    painter: &egui::Painter,
+    full_rect: egui::Rect,
+    label: String,
+    bottom_avoid: f32,
+) -> Option<egui::Rect> {
+    let font = egui::FontId::monospace(13.0);
+    let text_color = FULLSCREEN_PAGE_NUMBER_TEXT_COLOR;
+    let galley = painter.layout_no_wrap(label, font, text_color);
+    let padding = egui::vec2(8.0, 4.0);
+    let size = galley.size() + padding * 2.0;
+    let min = egui::pos2(
+        (full_rect.right() - 12.0 - size.x).max(full_rect.left() + 8.0),
+        (full_rect.bottom() - 12.0 - bottom_avoid - size.y).max(full_rect.top() + 8.0),
+    );
+    let rect = egui::Rect::from_min_size(min, size).intersect(full_rect);
+    if rect.width() < 12.0 || rect.height() < 8.0 {
+        return None;
+    }
+
+    painter.rect_filled(
+        rect,
+        5.0,
+        egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+    );
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + padding, galley, text_color);
+    crate::cvd_sim::add_indicator_obstacle(painter.ctx(), rect);
+    Some(rect)
+}
+
+/// Pure corner composition: the real page pill and passive CVD label.
+#[doc(hidden)]
+pub fn draw_fullscreen_cvd_indicator_snapshot_fixture(ui: &mut egui::Ui) {
+    let ctx = &ui.ctx().clone();
+    let full_rect = ui.max_rect();
+    ui.painter()
+        .rect_filled(full_rect, 0.0, egui::Color32::from_rgb(18, 22, 30));
+    crate::cvd_sim::publish_indicator_layout(
+        ctx,
+        crate::cvd_sim::IndicatorLayout {
+            free: full_rect,
+            obstacles: Vec::new(),
+        },
+    );
+    let _ = paint_fullscreen_page_number_pill(ui.painter(), full_rect, "4 / 6".into(), 0.0);
+    let _ = crate::cvd_sim::paint_indicator(ctx, crate::cvd_sim::CvdSimKind::Deutan, 50);
+}
 
 pub(crate) fn metadata_panel_rect_with_seek_height(
     full_rect: egui::Rect,
@@ -6118,6 +6726,8 @@ struct FsOverflowPanelView {
     state: FsOverflowPanelState,
     root_rows: Vec<FsOverflowPanelRow>,
     navigator_corner: FullscreenNavigatorCorner,
+    reading_order: crate::settings::FullscreenNScrollOrder,
+    page_turn_animation: Option<crate::settings::PageTurnAnimationStyle>,
     shift: SpreadShiftHudView,
     music_note_color_scheme: crate::music_note_color::MusicNoteColorScheme,
     composition_available: bool,
@@ -6189,6 +6799,8 @@ enum FsOverflowPanelAction {
     Back,
     Activate(FullscreenOverflowItemId),
     SetNavigatorCorner(FullscreenNavigatorCorner),
+    SetReadingOrder(crate::settings::FullscreenNScrollOrder),
+    SetPageTurnAnimation(Option<crate::settings::PageTurnAnimationStyle>),
     JumpShiftAnchor(usize),
     ClearShift,
     SetShiftMemory(bool),
@@ -6214,11 +6826,23 @@ enum FsOverflowOpenRequest {
     Root,
 }
 
+fn page_turn_animation_label(
+    choice: Option<crate::settings::PageTurnAnimationStyle>,
+) -> &'static str {
+    match choice {
+        None => "OFF",
+        Some(crate::settings::PageTurnAnimationStyle::Curl) => "めくる",
+        Some(crate::settings::PageTurnAnimationStyle::Slide) => "スライド",
+    }
+}
+
 fn fs_overflow_panel_body_row_count(state: FsOverflowPanelState) -> usize {
     match state {
         FsOverflowPanelState::Closed => 0,
         FsOverflowPanelState::Root => FullscreenOverflowItemId::fixed_order().len() + 1,
         FsOverflowPanelState::NavigatorPosition => 1 + FullscreenNavigatorCorner::ALL.len(),
+        FsOverflowPanelState::PageReadingOrder => 3,
+        FsOverflowPanelState::PageTurnAnimation => 4,
         FsOverflowPanelState::SpreadAdjustment => 6,
         FsOverflowPanelState::MusicNoteColor => 2,
         // Fixed back row + four 48pt sliders + two 24pt headings + three end rows.
@@ -6321,6 +6945,9 @@ impl MusicOverflowPointerStream {
                     } else {
                         *buttons &= !mask;
                     }
+                }
+                egui::Event::PointerButtonReleased { button, .. } => {
+                    *buttons &= !(1 << (*button as u8));
                 }
                 egui::Event::Touch {
                     device_id,
@@ -6508,6 +7135,26 @@ fn draw_fs_overflow_panel_row(
     );
     label_job.wrap = egui::text::TextWrapping::truncate_at_width(label_width);
     let label_galley = ui.painter().layout_job(label_job);
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(("fs_overflow_row_test", _id)),
+            (
+                rect,
+                egui::Rect::from_min_size(
+                    egui::pos2(label_left, rect.center().y - label_galley.size().y * 0.5),
+                    label_galley.size(),
+                ),
+                egui::Rect::from_min_size(
+                    egui::pos2(
+                        status_right - status_size.x,
+                        rect.center().y - status_size.y * 0.5,
+                    ),
+                    status_size,
+                ),
+            ),
+        );
+    });
     ui.painter().galley(
         egui::pos2(label_left, rect.center().y - label_galley.size().y * 0.5),
         label_galley,
@@ -6566,6 +7213,7 @@ fn draw_fs_overflow_panel_surface(
     panel_rect: egui::Rect,
     view: &FsOverflowPanelView,
 ) -> Option<FsOverflowPanelAction> {
+    crate::cvd_sim::add_indicator_obstacle(ui.ctx(), panel_rect);
     ui.painter().rect_filled(
         panel_rect,
         8.0,
@@ -6598,6 +7246,8 @@ fn draw_fs_overflow_panel_surface(
     let title = match view.state {
         FsOverflowPanelState::Root => "その他の機能",
         FsOverflowPanelState::NavigatorPosition => "ナビゲータ位置",
+        FsOverflowPanelState::PageReadingOrder => "ページ内の読み順",
+        FsOverflowPanelState::PageTurnAnimation => "ページめくりアニメーション",
         FsOverflowPanelState::SpreadAdjustment => "見開きの調整",
         FsOverflowPanelState::MusicNoteColor => "音名の色",
         FsOverflowPanelState::Slideshow => "スライドショー",
@@ -6760,6 +7410,32 @@ fn draw_fs_overflow_panel_surface(
                             .clicked()
                             {
                                 action = Some(FsOverflowPanelAction::SetNavigatorCorner(corner));
+                            }
+                        }
+                    }
+                    FsOverflowPanelState::PageReadingOrder => {
+                        if draw_fs_overflow_panel_row(ui, "reading_order_back", "<  戻る", "", false, true, None).clicked() {
+                            action = Some(FsOverflowPanelAction::Back);
+                        }
+                        use crate::settings::FullscreenNScrollOrder;
+                        for order in [FullscreenNScrollOrder::VerticalFirst, FullscreenNScrollOrder::HorizontalFirst] {
+                            let selected = order == view.reading_order.normalized();
+                            if draw_fs_overflow_panel_row(ui, ("reading_order", order as u8), order.label(),
+                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                                action = Some(FsOverflowPanelAction::SetReadingOrder(order));
+                            }
+                        }
+                    }
+                    FsOverflowPanelState::PageTurnAnimation => {
+                        if draw_fs_overflow_panel_row(ui, "page_turn_back", "<  戻る", "", false, true, None).clicked() {
+                            action = Some(FsOverflowPanelAction::Back);
+                        }
+                        use crate::settings::PageTurnAnimationStyle::{Curl, Slide};
+                        for (index, choice) in [None, Some(Curl), Some(Slide)].into_iter().enumerate() {
+                            let selected = choice == view.page_turn_animation;
+                            if draw_fs_overflow_panel_row(ui, ("page_turn_animation", index), page_turn_animation_label(choice),
+                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
+                                action = Some(FsOverflowPanelAction::SetPageTurnAnimation(choice));
                             }
                         }
                     }
@@ -7798,6 +8474,25 @@ impl FullscreenSidePanelRects {
     }
 }
 
+/// Input-time chrome geometry, retained with a deferred wheel/click proposal.
+#[derive(Clone, Copy, Debug, Default)]
+struct FullscreenSidePanelClickChrome {
+    panels: FullscreenSidePanelRects,
+    navigator_exclusion: Option<egui::Rect>,
+    depth_panel: Option<egui::Rect>,
+}
+
+impl FullscreenSidePanelClickChrome {
+    /// Shared by canvas primary clicks and confirmed secondary short taps.
+    /// The navigator excludes ordinary side panels, but not the Depth panel,
+    /// preserving the existing primary-click policy.
+    fn contains_pointer(self, pos: egui::Pos2) -> bool {
+        (fullscreen_edge_hover_allowed(pos, self.navigator_exclusion)
+            && self.panels.iter().any(|rect| rect.contains(pos)))
+            || self.depth_panel.is_some_and(|rect| rect.contains(pos))
+    }
+}
+
 fn fullscreen_side_panel_rects(
     full_rect: egui::Rect,
     chrome_enabled: bool,
@@ -8241,6 +8936,23 @@ fn still_passive_side_panel_hover_enabled(cursor_hidden: bool, touch_chrome_latc
     !cursor_hidden && !touch_chrome_latched
 }
 
+fn fullscreen_cursor_active(input: &egui::InputState) -> bool {
+    input.pointer.delta() != egui::Vec2::ZERO
+        || input.pointer.any_pressed()
+        || input.pointer.any_click()
+        || input.smooth_scroll_delta != egui::Vec2::ZERO
+}
+
+/// Whether this frame's pointer input can use the last hover position.
+/// Activity releases Idle, but never the derived ZoomAiming hide reason.
+fn fullscreen_pointer_position_live(current: Option<FsCursorHide>, cursor_active: bool) -> bool {
+    match current {
+        None => true,
+        Some(FsCursorHide::Idle) => cursor_active,
+        Some(FsCursorHide::ZoomAiming) => false,
+    }
+}
+
 fn next_fullscreen_cursor_hide_reason(
     current: Option<FsCursorHide>,
     zoom_aiming: bool,
@@ -8258,7 +8970,10 @@ fn next_fullscreen_cursor_hide_reason(
     // is cleared by any activity. Aiming needs no carried-over copy of that fact. The
     // caller restarts the idle countdown on activity, so a hide that predates aiming is
     // re-derived here through `idle_hide_ready` when the pointer really did stay still.
-    if clean && ((matches!(current, Some(FsCursorHide::Idle)) && !cursor_active) || idle_hide_ready)
+    if clean
+        && ((matches!(current, Some(FsCursorHide::Idle))
+            && !fullscreen_pointer_position_live(current, cursor_active))
+            || idle_hide_ready)
     {
         Some(FsCursorHide::Idle)
     } else {
@@ -8268,6 +8983,7 @@ fn next_fullscreen_cursor_hide_reason(
 
 fn should_handle_fullscreen_wheel(
     cursor_in_panel: bool,
+    cursor_in_depth_panel: bool,
     in_video_tile: bool,
     ctrl_held: bool,
     modal_for_keys: bool,
@@ -8277,6 +8993,9 @@ fn should_handle_fullscreen_wheel(
 ) -> bool {
     !modal_for_keys
         && !popup_open
+        // Depth's floating controls own modified wheel too. Ordinary side
+        // panels retain their established Ctrl+wheel zoom behavior below.
+        && !cursor_in_depth_panel
         && (!in_video_tile || !ctrl_held)
         && (ctrl_held || !cursor_in_panel)
 }
@@ -8360,19 +9079,12 @@ fn fullscreen_click_nav_base_delta(pos_x: f32, center_x: f32, rtl: bool) -> i32 
     fullscreen_click_nav_delta_for_side(pos_x < center_x, rtl)
 }
 
-fn should_zoom_fullscreen_wheel(ctrl_held: bool, overlay_edit_mode: bool) -> bool {
-    ctrl_held || overlay_edit_mode
-}
-
-/// Whether a click on the canvas belongs to the view rather than to turning the page.
-///
-/// **Pan is deliberately not part of this.** A page that fits the window can be dragged too, so
-/// counting pan here would mean that nudging the image even slightly stops clicks from turning
-/// pages - with the way back (double-click to reset) unmarked, which is a worse dead end than the
-/// one that made panning always available in the first place. A drag is kept from being read as a
-/// click at the call site.
-fn fullscreen_click_belongs_to_view(zoom: f32, free_rotation: f32) -> bool {
-    zoom > ZOOM_NEAR_ONE || free_rotation.abs() > TRANSFORM_EPSILON
+fn should_zoom_fullscreen_wheel(
+    ctrl_held: bool,
+    overlay_edit_mode: bool,
+    class: FsWheelInPageClass,
+) -> bool {
+    ctrl_held || overlay_edit_mode || class == FsWheelInPageClass::SettingZoom
 }
 
 fn should_suppress_egui_wheel_for_native_detached_video(
@@ -8471,7 +9183,7 @@ pub(crate) const MIDDLE_DRAG_THRESHOLD_PX: f32 = 4.0;
 /// ズーム倍率の下限
 const ZOOM_MIN: f32 = 0.1;
 /// ズーム倍率の上限
-const ZOOM_MAX: f32 = 50.0;
+pub(crate) const ZOOM_MAX: f32 = 50.0;
 /// 連結読み: ホイール 1 ノッチ相当として扱う raw scroll delta。
 const CONTINUOUS_READING_WHEEL_REFERENCE_DELTA: f32 = 120.0;
 /// 連結読み: PageUp/PageDown で進む画面長の割合。
@@ -8954,6 +9666,7 @@ pub(crate) fn detached_image_window_bar_close_button_rect(full_rect: egui::Rect)
 #[cfg(windows)]
 #[derive(Default)]
 struct DetachedImageWindowEventBatch {
+    activation_requests: Vec<crate::app::DetachedActivationRequest>,
     close_ids: Vec<u64>,
     activate_ids: Vec<u64>,
     focus_updates: Vec<(u64, bool)>,
@@ -8995,22 +9708,25 @@ fn filter_sidecar_restore_target_from_passive_events(
 fn parked_live_egui_right_drag_event_kind(
     egui_owns_right_drag: bool,
     right_drag_live: bool,
-    primary_pressed: bool,
     focused_last_frame: bool,
     focused_now: bool,
-    secondary_pressed: bool,
+    button_events: Vec<egui::PointerButtonEvent>,
     secondary_down: bool,
-    secondary_released: bool,
     pointer_pos: Option<egui::Pos2>,
 ) -> Option<crate::app::DetachedRightDragEventKind> {
     if !egui_owns_right_drag {
         return None;
     }
-    if right_drag_live && primary_pressed {
-        Some(crate::app::DetachedRightDragEventKind::Cancel {
-            reason: crate::app::DetachedRightDragCancelReason::PrimaryButtonPressed,
-        })
-    } else if right_drag_live && focused_last_frame && !focused_now {
+    let secondary_released = button_events.iter().any(|event| {
+        matches!(
+            event,
+            egui::PointerButtonEvent::Released {
+                button: egui::PointerButton::Secondary,
+                ..
+            }
+        )
+    });
+    if right_drag_live && focused_last_frame && !focused_now {
         Some(crate::app::DetachedRightDragEventKind::Cancel {
             reason: crate::app::DetachedRightDragCancelReason::FocusLost,
         })
@@ -9018,11 +9734,33 @@ fn parked_live_egui_right_drag_event_kind(
         Some(crate::app::DetachedRightDragEventKind::Cancel {
             reason: crate::app::DetachedRightDragCancelReason::ButtonStateLost,
         })
-    } else if secondary_pressed || secondary_down || secondary_released {
+    } else if secondary_down
+        || button_events.iter().any(|event| {
+            matches!(
+                event,
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    ..
+                } | egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    ..
+                }
+            )
+        })
+        || (right_drag_live
+            && button_events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::PointerButtonEvent::Pressed {
+                        button: egui::PointerButton::Primary,
+                        ..
+                    }
+                )
+            }))
+    {
         Some(crate::app::DetachedRightDragEventKind::Input {
-            secondary_pressed,
+            button_events,
             secondary_down,
-            secondary_released,
             pointer_pos,
         })
     } else {
@@ -9032,8 +9770,6 @@ fn parked_live_egui_right_drag_event_kind(
 
 /// チェックマーク円の半径
 const CHECKMARK_RADIUS: f32 = 18.0;
-/// 透過画像背景の市松 1 タイルサイズ (px)
-const CHECKER_TILE_PX: f32 = 16.0;
 /// ピクセル境界グリッドを表示し始める 1 画像ピクセルあたりの画面ピクセル数。
 const PIXEL_GRID_MIN_CELL_PHYSICAL_PX: f32 = 8.0;
 /// safety: 異常な変換で大量線分を積まないための上限。
@@ -10477,6 +11213,7 @@ fn resolve_fs_geometry_in_layout_rect(
     }
     let texture_rect = fs_texture_content_rect(page_rect, input.texture_size, input.rotation);
     DisplayedImageGeometry::from_resolved_rect(input, texture_rect)
+        .map(|geometry| geometry.with_placement_frame(page_rect))
 }
 
 fn resolve_fs_transform_in_layout_rect(
@@ -10529,7 +11266,7 @@ fn resolve_fs_image_geometry(
     resolve_fs_geometry_in_layout_rect(input, layout.full_image_rect)
 }
 
-fn resolve_fs_image_transform(
+pub(crate) fn resolve_fs_image_transform(
     input: DisplayedImageTransformInput,
     layout_source_size: Option<egui::Vec2>,
 ) -> Option<DisplayedImageTransform> {
@@ -10769,19 +11506,6 @@ pub(crate) fn transparent_bg_toast(mode: u8) -> &'static str {
         2 => "[背景: 市松]",
         _ => "[背景: 黒]",
     }
-}
-
-fn checker_quad_uvs(local_size: egui::Vec2) -> [egui::Pos2; 4] {
-    let uv_max = egui::pos2(
-        local_size.x / CHECKER_TILE_PX,
-        local_size.y / CHECKER_TILE_PX,
-    );
-    [
-        egui::pos2(0.0, 0.0),
-        egui::pos2(uv_max.x, 0.0),
-        uv_max,
-        egui::pos2(0.0, uv_max.y),
-    ]
 }
 
 /// 最終画像 quad と同じ頂点に透過下地を描く。画像テクスチャを描く**直前**に呼ぶこと。
@@ -11462,6 +12186,7 @@ impl FsContinuousReadingUnavailableFeature {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FsNavNoOpReason {
+    PlaneEntry(crate::plane_view::PlaneViewEntryBlock),
     LocalFilterActive,
     SearchResultList,
     SearchSiblingUnsupported,
@@ -11681,6 +12406,9 @@ impl App {
             self.persist_pending_view_trim_state();
             self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
             self.cache_current_edit_preview_if_ready();
+            // Analysis owns its own material/intent transition above. Keep its
+            // existing exit sequence, including cancellation of the outgoing tool.
+            self.cancel_mask_detect_for_tool(crate::app::MaskDetectTool::LocalAdjust);
             self.local_adjust_mode = false;
             self.fold_local_adjust_edit_state();
             self.local_adjust_repair_point_pick_active = None;
@@ -11981,6 +12709,8 @@ impl App {
         layout_source: FsPageLayoutSource,
         live: bool,
     ) -> Option<FullscreenPaintPayload> {
+        #[cfg(all(test, windows))]
+        depth_view_transform_tests::PAGED_PREPARES.with(|count| count.set(count.get() + 1));
         if matches!(layout_source, FsPageLayoutSource::CurrentItem)
             && let Some(held) = resource.page_idx().and_then(|idx| {
                 self.page_turn_matching_held_page(idx, transform, painter, underlay, live)
@@ -12025,8 +12755,10 @@ impl App {
             }
             // A Native allocation is paint-only. A rejected view/key/coverage
             // cannot turn it into an input for ordinary preparation.
+            let fields =
+                self.page_turn_prepare_cancel_fields(resource, transform, painter, underlay, live);
             self.page_turn_presentation
-                .cancel("source_geometry_or_binding_changed");
+                .cancel_with_fields("source_geometry_or_binding_changed", &fields);
             return None;
         };
         Some(match layout_source {
@@ -12102,6 +12834,7 @@ impl App {
         let render_state = self.wgpu_render_state.clone();
         let (prepared, perf_event) = self.fs_lanczos_cache.resolve(
             render_state.as_ref(),
+            self.scaler_pipeline_store.as_deref(),
             resource,
             logical_scale,
             pixels_per_point,
@@ -12127,46 +12860,7 @@ impl App {
                         "lanczos_regenerate",
                         key.as_deref(),
                         self.input_seq,
-                        &[
-                            ("source_w", stats.source_size[0].into()),
-                            ("source_h", stats.source_size[1].into()),
-                            ("target_w", stats.target_size[0].into()),
-                            ("target_h", stats.target_size[1].into()),
-                            ("scale_branch", stats.scale_branch.as_str().into()),
-                            (
-                                "visible_source_x",
-                                stats
-                                    .visible_source_region
-                                    .map(|region| region[0].into())
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            (
-                                "visible_source_y",
-                                stats
-                                    .visible_source_region
-                                    .map(|region| region[1].into())
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            (
-                                "visible_source_w",
-                                stats
-                                    .visible_source_region
-                                    .map(|region| region[2].into())
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            (
-                                "visible_source_h",
-                                stats
-                                    .visible_source_region
-                                    .map(|region| region[3].into())
-                                    .unwrap_or(serde_json::Value::Null),
-                            ),
-                            ("smoothing_percent", stats.smoothing_percent.into()),
-                            ("blur_factor", f64::from(stats.blur_factor).into()),
-                            ("texture_fetches", stats.texture_fetches.into()),
-                            ("encode_submit_cpu_ms", stats.encode_submit_cpu_ms.into()),
-                            ("regeneration_count", stats.regeneration_count.into()),
-                        ],
+                        &stats.perf_fields(),
                     );
                 }
                 crate::gpu_lanczos::LanczosPerfEvent::UpscaleLimitFallback(stats) => {
@@ -12546,11 +13240,16 @@ impl App {
         ctx: Option<&egui::Context>,
         idx: usize,
     ) -> Option<CapturedPagedDisplayUnit> {
-        if let Some(mut unit) = self
-            .fs_holdover_tex
-            .as_ref()
-            .and_then(|holdover| holdover.last_painted_display_unit_for_snapshot(idx))
-            .cloned()
+        let close_return_draws_live = self.fs_close_return_navigation_wait_active()
+            && self.fs_close_return_current_unit_ready();
+        if let Some(mut unit) = (!close_return_draws_live)
+            .then(|| {
+                self.fs_holdover_tex
+                    .as_ref()
+                    .and_then(|holdover| holdover.last_painted_display_unit_for_snapshot(idx))
+                    .cloned()
+            })
+            .flatten()
         {
             // The holdover owns the resources, while `fullscreen_page_layout` owns the exact
             // placement produced by its most recent paint. Join those two halves here. In
@@ -13162,7 +13861,12 @@ impl App {
         }
     }
 
-    fn original_preview_active_for_frame(&self, ctx: &egui::Context, idx: usize) -> bool {
+    /// Share the frame-cached selection with pre-draw AI prefetch admission.
+    pub(crate) fn original_preview_active_for_frame(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+    ) -> bool {
         matches!(self.compare_view_mode, crate::app::CompareViewMode::Off)
             && self
                 .original_preview_frame_observation(ctx, idx)
@@ -13246,7 +13950,7 @@ impl App {
         idx: usize,
         original_preview_active: bool,
     ) -> Option<FullscreenPaintResource> {
-        self.resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active)
+        self.resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active, &mut None)
             .filter(|resource| self.display_texture_matches_page(resource.source_texture(), idx))
     }
 
@@ -13256,8 +13960,54 @@ impl App {
         idx: usize,
         original_preview_active: bool,
     ) -> Option<FullscreenPaintPayload> {
-        let ordinary = self.resolve_fs_processed_material(ctx, idx, original_preview_active);
-        self.fullscreen_paint_payload_for_page(idx, ordinary, original_preview_active)
+        self.resolve_fs_processed_payload_and_depth(ctx, idx, original_preview_active)
+            .0
+    }
+
+    /// The display selector supplies readiness alongside the exact selected payload.
+    /// Depth never repeats the final/comic/source priority rules.
+    pub(crate) fn resolve_fs_processed_payload_and_depth(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        original_preview_active: bool,
+    ) -> (
+        Option<FullscreenPaintPayload>,
+        crate::depth_parallax::DepthSourceMaterial,
+    ) {
+        use crate::depth_parallax::{DepthSourceMaterial, DepthSourceWait};
+        let mut wait = None;
+        let ordinary = self
+            .resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active, &mut wait)
+            .filter(|resource| self.display_texture_matches_page(resource.source_texture(), idx));
+        let payload =
+            self.fullscreen_paint_payload_for_page(idx, ordinary, original_preview_active);
+        let material = if original_preview_active {
+            DepthSourceMaterial::NotYet(DepthSourceWait::OriginalHold)
+        } else if self.fs_navigation_sequence_blocks_new_target() {
+            DepthSourceMaterial::NotYet(DepthSourceWait::PageTransition)
+        } else if wait == Some(DepthSourceWait::AnnotationBake) {
+            DepthSourceMaterial::NotYet(DepthSourceWait::AnnotationBake)
+        } else {
+            match payload.as_ref() {
+                Some(payload) => match payload.source_texture() {
+                    Some(texture) => match wait {
+                        Some(reason) => DepthSourceMaterial::NotYet(reason),
+                        None => DepthSourceMaterial::Ready {
+                            texture: texture.clone(),
+                        },
+                    },
+                    // The ordinary selector can keep a source-free Native presentation
+                    // while its existing material producer is incomplete. That actual
+                    // selected payload owns the wait reason, rather than the lower layer.
+                    None => DepthSourceMaterial::NotYet(DepthSourceWait::NativeOnly),
+                },
+                None => {
+                    DepthSourceMaterial::NotYet(wait.unwrap_or(DepthSourceWait::ThumbnailFallback))
+                }
+            }
+        };
+        (payload, material)
     }
 
     pub(crate) fn resolve_fs_processed_texture(
@@ -13270,124 +14020,165 @@ impl App {
             .and_then(|resource| resource.source_texture().cloned())
     }
 
+    /// Stable RAW previews are complete displays in their own right. Other
+    /// lower stages are substitutes while the selected final producer finishes.
+    fn fs_lower_layer_material_kind(&self, idx: usize) -> FullscreenPageMaterialKind {
+        if matches!(
+            self.fs_cache.get(&idx),
+            Some(FsCacheEntry::RawPreview { .. })
+        ) || self.raw_page_load_state(idx)
+            == Some(crate::app::raw_page_store::RawPageLoadState::PreviewShown)
+        {
+            FullscreenPageMaterialKind::Complete
+        } else {
+            FullscreenPageMaterialKind::Provisional
+        }
+    }
+
+    /// Classify the existing display selector without starting any producer or
+    /// reading original-preview input. HUD callers supply the drawn frame's value.
+    pub(crate) fn fs_display_stage(
+        &self,
+        idx: usize,
+        original_preview_active: bool,
+    ) -> FsDisplayStage {
+        if self.raw_development_blocked(idx) {
+            FsDisplayStage::RawDevelopmentBlocked
+        } else if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+            FsDisplayStage::Video
+        } else if self.fs_entry_is_animated(idx) {
+            FsDisplayStage::Animated
+        } else if self.fs_display_bypasses_final_pipeline(original_preview_active) {
+            FsDisplayStage::Original
+        } else if self.erase_mode {
+            FsDisplayStage::Erase
+        } else if self.local_adjust_mode {
+            FsDisplayStage::LocalAdjust
+        } else if self.conceal_mode && !self.conceal_preview_active {
+            FsDisplayStage::Conceal
+        } else {
+            FsDisplayStage::Final
+        }
+    }
+
     fn resolve_fs_processed_material_from_caches(
         &mut self,
         ctx: &egui::Context,
         idx: usize,
         original_preview_active: bool,
+        depth_wait: &mut Option<crate::depth_parallax::DepthSourceWait>,
     ) -> Option<FullscreenPaintResource> {
-        if self.raw_development_blocked(idx) {
-            return self.resolve_original_preview_material(idx);
-        }
-        let is_video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
-        if is_video {
-            return None;
-        }
-        if self.fs_entry_is_animated(idx) {
-            return self.source_material_for_idx(idx);
-        }
-        // Z 分析モードは AI / 補正 / 注釈 / 隠蔽 / 消しゴム / 局所補正をすべてバイパスして
-        // **raw 元画像**を表示する (original preview と同じ経路)。分析パネルの色取得・
-        // ヒストグラム・グレースケール/拡大鏡オーバーレイは raw fs_cache を読むので、表示も raw に
-        // 揃えることで「クリックした見た目の色 = 分析値」が一致する (Codex 指摘 + ユーザー要望)。
-        if self.fs_display_bypasses_final_pipeline(original_preview_active) {
-            self.ensure_original_material_for_entry(
-                idx,
-                crate::app::OriginalMaterialEntry::MaterialOnly,
-            );
-            return self.resolve_original_preview_material(idx);
-        }
-
-        if self.erase_mode {
-            if !self.erase_preview_active {
-                return self.ensure_erase_base_material(ctx, idx);
+        match self.fs_display_stage(idx, original_preview_active) {
+            FsDisplayStage::RawDevelopmentBlocked => {
+                return self.resolve_original_preview_material(idx);
             }
-            let preview_tex = self.erase_preview_cache.get(&idx).map(|e| {
-                self.fs_resource_for_accepted_texture(
+            FsDisplayStage::Video => return None,
+            FsDisplayStage::Animated => return self.source_material_for_idx(idx),
+            // Z 分析モードは AI / 補正 / 注釈 / 隠蔽 / 消しゴム / 局所補正をすべてバイパスして
+            // **raw 元画像**を表示する (original preview と同じ経路)。分析パネルの色取得・
+            // ヒストグラム・グレースケール/拡大鏡オーバーレイは raw fs_cache を読むので、表示も raw に
+            // 揃えることで「クリックした見た目の色 = 分析値」が一致する (Codex 指摘 + ユーザー要望)。
+            FsDisplayStage::Original => {
+                self.ensure_original_material_for_entry(
                     idx,
-                    e.texture.clone(),
-                    crate::source_coverage::SourceCoverage::FullSource,
-                    e.display_basis,
-                )
-            });
-            return preview_tex
-                .or_else(|| self.resolve_fs_pre_overlay_material(idx))
-                .or_else(|| self.ensure_erase_base_material(ctx, idx));
-        }
+                    crate::app::OriginalMaterialEntry::MaterialOnly,
+                );
+                return self.resolve_original_preview_material(idx);
+            }
 
-        if self.local_adjust_mode {
-            // 判定は副作用ゼロの `decide_local_adjust_preview_action` に集約 (= unit
-            // test できる)。caller である本関数は OS API 読み・cache lookup・worker
-            // spawn・source texture フォールバックの責務だけを持つ。
-            //
-            // `prepare_fullscreen_state` 経由では ctx がメインビューポートのものになり、
-            // フルスクリーンが OS フォーカスを持つ間は modifier event が届かないため、
-            // `original_preview_active` と同じく OS キー状態を見る (fs_prev_focused
-            // ガードは decide 関数内に集約済み)。
-            self.maybe_start_local_adjust_render(idx);
-            let total_layers = self
-                .local_adjust_page_layers
-                .get(&idx)
-                .map(|layers| layers.len())
-                .unwrap_or(0);
-            let focus_viewport = if self.fullscreen_embedded_still_active() {
-                ctx.viewport_id()
-            } else {
-                self.fullscreen_viewport_id()
-            };
-            let level_permit = crate::keyboard_input::focused_key_state_permit_for_viewport(
-                focus_viewport,
-                self.fs_prev_focused,
-            );
-            let action = decide_local_adjust_preview_action(
-                self.fs_prev_focused,
-                level_permit.is_some_and(ctrl_held_via_os),
-                level_permit.is_some_and(shift_held_via_os),
-                self.local_adjust_show_source,
-                self.local_adjust_preview_to_selected_layer,
-                total_layers > 0,
-                self.selected_local_adjust_layer_idx(idx),
-                total_layers,
-            );
-            match action {
-                LocalAdjustPreviewAction::ShowSource => {
-                    return self.resolve_local_adjust_source_material(ctx, idx);
+            FsDisplayStage::Erase => {
+                if !self.erase_preview_active {
+                    return self.ensure_erase_base_material(ctx, idx);
                 }
-                LocalAdjustPreviewAction::BypassLayer { layer_idx } => {
-                    self.maybe_start_local_adjust_layer_bypass_preview(idx, layer_idx);
-                    if let Some(tex) =
-                        self.current_local_adjust_layer_bypass_material(idx, layer_idx)
-                    {
-                        return Some(tex);
-                    }
-                    return self.resolve_local_adjust_source_material(ctx, idx);
-                }
-                LocalAdjustPreviewAction::PrefixPreview { layer_count } => {
-                    self.maybe_start_local_adjust_prefix_preview(idx, layer_count);
-                    if let Some(tex) =
-                        self.current_local_adjust_prefix_preview_material(idx, layer_count)
-                    {
-                        return Some(tex);
-                    }
-                    return self.resolve_local_adjust_source_material(ctx, idx);
-                }
-                LocalAdjustPreviewAction::FullComposite => {
-                    if let Some(local_adjust_tex) = self.ensure_local_adjust_material(ctx, idx) {
-                        return Some(local_adjust_tex);
-                    }
-                    return self.resolve_local_adjust_source_material(ctx, idx);
-                }
+                let preview_tex = self.erase_preview_cache.get(&idx).map(|e| {
+                    self.fs_resource_for_accepted_texture(
+                        idx,
+                        e.texture.clone(),
+                        crate::source_coverage::SourceCoverage::FullSource,
+                        e.display_basis,
+                    )
+                });
+                return preview_tex
+                    .or_else(|| self.resolve_fs_pre_overlay_material(idx))
+                    .or_else(|| self.ensure_erase_base_material(ctx, idx));
             }
-        }
 
-        if self.conceal_mode && !self.conceal_preview_active {
-            if let Some(local_adjust_tex) = self.ensure_local_adjust_material(ctx, idx) {
-                return Some(local_adjust_tex);
+            FsDisplayStage::LocalAdjust => {
+                // 判定は副作用ゼロの `decide_local_adjust_preview_action` に集約 (= unit
+                // test できる)。caller である本関数は OS API 読み・cache lookup・worker
+                // spawn・source texture フォールバックの責務だけを持つ。
+                //
+                // `prepare_fullscreen_state` 経由では ctx がメインビューポートのものになり、
+                // フルスクリーンが OS フォーカスを持つ間は modifier event が届かないため、
+                // `original_preview_active` と同じく OS キー状態を見る (fs_prev_focused
+                // ガードは decide 関数内に集約済み)。
+                self.maybe_start_local_adjust_render(idx);
+                let total_layers = self
+                    .local_adjust_page_layers
+                    .get(&idx)
+                    .map(|layers| layers.len())
+                    .unwrap_or(0);
+                let focus_viewport = if self.fullscreen_embedded_still_active() {
+                    ctx.viewport_id()
+                } else {
+                    self.fullscreen_viewport_id()
+                };
+                let level_permit = crate::keyboard_input::focused_key_state_permit_for_viewport(
+                    focus_viewport,
+                    self.fs_prev_focused,
+                );
+                let action = decide_local_adjust_preview_action(
+                    self.fs_prev_focused,
+                    level_permit.is_some_and(ctrl_held_via_os),
+                    level_permit.is_some_and(shift_held_via_os),
+                    self.local_adjust_show_source,
+                    self.local_adjust_preview_to_selected_layer,
+                    total_layers > 0,
+                    self.selected_local_adjust_layer_idx(idx),
+                    total_layers,
+                );
+                match action {
+                    LocalAdjustPreviewAction::ShowSource => {
+                        return self.resolve_local_adjust_source_material(ctx, idx);
+                    }
+                    LocalAdjustPreviewAction::BypassLayer { layer_idx } => {
+                        self.maybe_start_local_adjust_layer_bypass_preview(idx, layer_idx);
+                        if let Some(tex) =
+                            self.current_local_adjust_layer_bypass_material(idx, layer_idx)
+                        {
+                            return Some(tex);
+                        }
+                        return self.resolve_local_adjust_source_material(ctx, idx);
+                    }
+                    LocalAdjustPreviewAction::PrefixPreview { layer_count } => {
+                        self.maybe_start_local_adjust_prefix_preview(idx, layer_count);
+                        if let Some(tex) =
+                            self.current_local_adjust_prefix_preview_material(idx, layer_count)
+                        {
+                            return Some(tex);
+                        }
+                        return self.resolve_local_adjust_source_material(ctx, idx);
+                    }
+                    LocalAdjustPreviewAction::FullComposite => {
+                        if let Some(local_adjust_tex) = self.ensure_local_adjust_material(ctx, idx)
+                        {
+                            return Some(local_adjust_tex);
+                        }
+                        return self.resolve_local_adjust_source_material(ctx, idx);
+                    }
+                }
             }
-            if let Some(erase_result_tex) = self.ensure_erase_result_material(ctx, idx) {
-                return Some(erase_result_tex);
+
+            FsDisplayStage::Conceal => {
+                if let Some(local_adjust_tex) = self.ensure_local_adjust_material(ctx, idx) {
+                    return Some(local_adjust_tex);
+                }
+                if let Some(erase_result_tex) = self.ensure_erase_result_material(ctx, idx) {
+                    return Some(erase_result_tex);
+                }
+                return self.resolve_fs_pre_overlay_material(idx);
             }
-            return self.resolve_fs_pre_overlay_material(idx);
+            FsDisplayStage::Final => {}
         }
 
         // comic (テキスト注釈) は最前面 = パイプライン最終段 (D1)。注釈が無ければ
@@ -13396,8 +14187,30 @@ impl App {
         if let Some(comic) = self.ensure_comic_composite_material(ctx, idx) {
             return Some(comic);
         }
+        let annotation_waiting = self.comic_has_objects(ctx, idx);
+        if annotation_waiting {
+            *depth_wait = Some(crate::depth_parallax::DepthSourceWait::AnnotationBake);
+        }
         if let Some(texture) = self.ensure_final_composite_material(ctx, idx) {
-            return Some(texture);
+            let complete = self.current_final_composite_is_complete(idx);
+            if !complete && depth_wait.is_none() {
+                *depth_wait = Some(crate::depth_parallax::DepthSourceWait::IncompleteComposite);
+            }
+            return Some(
+                texture.with_page_material_kind(if complete && !annotation_waiting {
+                    FullscreenPageMaterialKind::Complete
+                } else {
+                    FullscreenPageMaterialKind::Provisional
+                }),
+            );
+        }
+        // A lower layer remains a valid 2D fallback while the selected final
+        // producer is pending. It is not yet the stable input for inference.
+        // RAW development previews are the explicit stable-preview exception.
+        let fallback_kind = self.fs_lower_layer_material_kind(idx);
+        let raw_preview = fallback_kind == FullscreenPageMaterialKind::Complete;
+        if !raw_preview {
+            depth_wait.get_or_insert(crate::depth_parallax::DepthSourceWait::IncompleteComposite);
         }
         if self.colorize_display_requires_final_effect(idx) {
             // RAW previews share the existing small, faithful rendition path.
@@ -13418,6 +14231,7 @@ impl App {
             return self.source_material_for_idx(idx);
         }
         self.resolve_fs_pre_overlay_material(idx)
+            .map(|material| material.with_page_material_kind(fallback_kind))
     }
 
     pub(crate) fn fs_navigation_sequence_blocks_new_target(&self) -> bool {
@@ -13472,6 +14286,174 @@ impl App {
         self.fs_nav_dropped_block_signature = Some(signature.clone());
         self.fs_nav_dropped_block_count = 1;
         crate::logger::log(format!("[fs-nav] dropped request: {signature}"));
+    }
+
+    /// Called before true-close cleanup, while the currently painted unit still
+    /// owns its textures. An unresolved target must retain its previous unit.
+    pub(crate) fn capture_fullscreen_close_return_presentation(
+        &mut self,
+    ) -> Option<FsCloseReturnPresentation> {
+        if !self.fullscreen_close_return_is_main_context()
+            || (self.fullscreen_idx.is_none() && self.fs_holdover_tex.is_none())
+        {
+            return None;
+        }
+        let close_return_draws_live = self.fs_close_return_navigation_wait_active()
+            && self.fs_close_return_current_unit_ready();
+        let painted_previous = (!close_return_draws_live)
+            .then(|| {
+                self.fullscreen_idx.and_then(|idx| {
+                    self.fs_holdover_tex
+                        .as_ref()
+                        .and_then(|holdover| holdover.last_painted_display_unit_for_snapshot(idx))
+                        .cloned()
+                })
+            })
+            .flatten();
+        let previous = painted_previous.or_else(|| match self.fs_nav_holdover_decision() {
+            FsNavHoldoverDecision::Draw(unit) => Some(unit),
+            FsNavHoldoverDecision::Unavailable | FsNavHoldoverDecision::TargetReady(_) => self
+                .fullscreen_idx
+                .and_then(|idx| self.capture_fs_display_unit(idx)),
+        });
+        let chrome = if let Some(idx) = self.fullscreen_idx {
+            self.capture_fs_navigation_chrome(idx)
+        } else {
+            self.fs_holdover_tex
+                .as_ref()
+                .and_then(FsHoldover::navigation_sequence)
+                .map_or(FsNavigationChromeContinuation::None, |sequence| {
+                    sequence.chrome
+                })
+        };
+        Some(FsCloseReturnPresentation {
+            request_id: NEXT_CLOSE_RETURN_PRESENTATION_ID
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            drawing: Box::new(FsCloseReturnDrawing { previous, chrome }),
+        })
+    }
+
+    /// Start only after the worker admission has retired the old DFS owner.
+    pub(crate) fn begin_close_return_navigation_sequence(
+        &mut self,
+        presentation: &FsCloseReturnPresentation,
+    ) {
+        self.fs_holdover_tex = Some(FsHoldover::NavigationSequence(FsNavigationSequence {
+            previous: presentation.drawing.previous.clone(),
+            chrome: presentation.drawing.chrome,
+            purpose: FsNavigationPurpose::CloseReturn {
+                request_id: presentation.request_id,
+            },
+            opened_at: std::time::Instant::now(),
+            target: FsNavigationSequenceTarget::FolderItems {
+                accepted_generation: self.items_generation,
+            },
+        }));
+        self.fs_nav_locked_gen = Some(self.items_generation);
+    }
+
+    pub(crate) fn finish_close_return_navigation_sequence(
+        &mut self,
+        request_id: u64,
+        finish: crate::app::FsNavigationSequenceFinish,
+    ) {
+        if self
+            .fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose,
+                FsNavigationPurpose::CloseReturn { request_id: owner } if owner == request_id)
+            })
+        {
+            self.finish_fs_navigation_sequence(finish);
+        }
+    }
+
+    /// Snapshot moves reuse the captured drawing payload, but never the close-return policy.
+    pub(crate) fn begin_snapshot_entry_navigation_sequence(
+        &mut self,
+        presentation: &FsCloseReturnPresentation,
+    ) {
+        self.begin_close_return_navigation_sequence(presentation);
+        self.fs_holdover_tex
+            .as_mut()
+            .and_then(FsHoldover::navigation_sequence_mut)
+            .unwrap()
+            .purpose = FsNavigationPurpose::SnapshotEntry {
+            request_id: presentation.request_id,
+        };
+    }
+
+    pub(crate) fn snapshot_entry_navigation_sequence_is_current(&self, request_id: u64) -> bool {
+        self.fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose,
+                FsNavigationPurpose::SnapshotEntry { request_id: owner } if owner == request_id)
+            })
+    }
+
+    pub(crate) fn fs_snapshot_entry_navigation_wait_active(&self) -> bool {
+        self.fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose, FsNavigationPurpose::SnapshotEntry { .. })
+            })
+    }
+
+    pub(crate) fn finish_snapshot_entry_navigation_sequence(
+        &mut self,
+        request_id: u64,
+        finish: crate::app::FsNavigationSequenceFinish,
+    ) {
+        if self.snapshot_entry_navigation_sequence_is_current(request_id) {
+            self.finish_fs_navigation_sequence(finish);
+        }
+    }
+
+    pub(crate) fn adopt_snapshot_entry_navigation_sequence(&mut self, request_id: u64) {
+        if !self.snapshot_entry_navigation_sequence_is_current(request_id) {
+            return;
+        }
+        let sequence = self
+            .fs_holdover_tex
+            .as_mut()
+            .and_then(FsHoldover::navigation_sequence_mut)
+            .unwrap();
+        sequence.purpose = FsNavigationPurpose::Ordinary;
+        sequence.target = FsNavigationSequenceTarget::FolderItems {
+            accepted_generation: self.items_generation,
+        };
+        self.fs_nav_locked_gen = Some(self.items_generation);
+    }
+
+    pub(crate) fn fs_close_return_navigation_wait_active(&self) -> bool {
+        self.fs_holdover_tex
+            .as_ref()
+            .and_then(FsHoldover::navigation_sequence)
+            .is_some_and(|sequence| {
+                matches!(sequence.purpose, FsNavigationPurpose::CloseReturn { .. })
+            })
+    }
+
+    /// The live source stays installed throughout C5. Readiness is for the whole
+    /// current composition, including its supplemental cover page.
+    fn fs_close_return_current_unit_ready(&mut self) -> bool {
+        let Some(idx) = self.fullscreen_idx else {
+            return false;
+        };
+        let composition = self.spread_display_composition_for_anchor(idx);
+        composition.pages.iter().all(|page| {
+            self.resolve_fs_display_tex(page.idx, true).is_some()
+                && self
+                    .raw_navigation_display_ready(page.idx, false)
+                    .unwrap_or(true)
+                && (!self.colorize_display_requires_final_effect(page.idx)
+                    || self.current_final_composite_is_complete(page.idx))
+        })
     }
 
     pub(crate) fn begin_fs_folder_navigation_sequence(
@@ -13595,7 +14577,10 @@ impl App {
     }
 
     pub(crate) fn finish_visible_container_fs_nav_failed(&mut self) {
-        if !self.fs_navigation_sequence_owned_by_smart_folder() {
+        if !self.fs_navigation_sequence_owned_by_smart_folder()
+            && !self.fs_close_return_navigation_wait_active()
+            && !self.fs_snapshot_entry_navigation_wait_active()
+        {
             self.finish_fs_navigation_sequence(
                 crate::app::FsNavigationSequenceFinish::RequestFailed,
             );
@@ -13706,6 +14691,11 @@ impl App {
     }
 
     pub(crate) fn bind_fs_navigation_sequence_to_current_target(&mut self) -> bool {
+        if self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
+        {
+            return false;
+        }
         let Some(idx) = self.fullscreen_idx else {
             return false;
         };
@@ -14084,6 +15074,7 @@ impl App {
     pub(crate) fn service_final_prepare_before_lookup(&mut self, ctx: &egui::Context) {
         self.reflect_held_page_turn_receipt_before_lookup(ctx);
         self.poll_final_effects(ctx);
+        self.resolve_page_turn_layout_before_lookup();
     }
 
     pub(crate) fn fs_navigation_rendition_target_pages(&self, fs_idx: usize) -> Option<Vec<usize>> {
@@ -14170,7 +15161,14 @@ impl App {
     /// `fs_holdover_tex` は旧ページの見た目を一時的に残すビュー単位の状態。
     /// ページ枠の fallback には渡さず、描画側が `image_rect` 全体へ旧単ページ、または
     /// 画面順の旧見開き 2 ページを 1 unit としてオーバーレイする。
-    fn fs_nav_holdover_decision(&self) -> FsNavHoldoverDecision {
+    fn fs_nav_holdover_decision(&mut self) -> FsNavHoldoverDecision {
+        if self.fs_close_return_navigation_wait_active()
+            && self.fs_close_return_current_unit_ready()
+        {
+            // Ordinary drawing reflects live zoom/rotation/pan. It must not
+            // consume this sequence, its fallback, or the target-input lock.
+            return FsNavHoldoverDecision::Unavailable;
+        }
         if let Some(sequence) = self
             .fs_holdover_tex
             .as_ref()
@@ -14274,7 +15272,7 @@ impl App {
         }
     }
 
-    fn fs_nav_holdover_without_latching(&self) -> Option<FsDisplayUnitHoldover> {
+    fn fs_nav_holdover_without_latching(&mut self) -> Option<FsDisplayUnitHoldover> {
         match self.fs_nav_holdover_decision() {
             FsNavHoldoverDecision::Draw(unit) => Some(unit),
             FsNavHoldoverDecision::Unavailable | FsNavHoldoverDecision::TargetReady(_) => None,
@@ -14324,6 +15322,8 @@ impl App {
         &mut self,
         finish: crate::app::FsNavigationSequenceFinish,
     ) {
+        #[cfg(test)]
+        self.record_snapshot_entry_finish_for_test(finish);
         let had_navigation_owner = matches!(
             self.fs_holdover_tex.as_ref(),
             Some(FsHoldover::FolderNavigation(_, _) | FsHoldover::NavigationSequence(_))
@@ -14380,7 +15380,10 @@ impl App {
     }
 
     pub(crate) fn suspend_fs_navigation_sequence_for_password(&mut self) -> bool {
-        if self.fs_navigation_sequence_owned_by_smart_folder() {
+        if self.fs_navigation_sequence_owned_by_smart_folder()
+            || self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
+        {
             return false;
         }
         let Some(sequence) = self
@@ -14523,7 +15526,10 @@ impl App {
         // The old visible PDF/ZIP may finish verification while a Smart Ctrl traversal is
         // preparing offscreen. That generation belongs to the source view, not the new folder
         // target; only the staged request's visible adoption may satisfy this holdover.
-        if self.fs_navigation_sequence_owned_by_smart_folder() {
+        if self.fs_navigation_sequence_owned_by_smart_folder()
+            || self.fs_close_return_navigation_wait_active()
+            || self.fs_snapshot_entry_navigation_wait_active()
+        {
             return;
         }
         if let Some(sequence) = self
@@ -14626,16 +15632,71 @@ impl App {
     /// フルスクリーン通常モードのズーム/パンが有効なら返す。
     /// 1.0 付近の誤差範囲だけ None。縮小も描画側へ渡す。
     pub(crate) fn fs_zoom_pan(&self) -> Option<(f32, egui::Vec2)> {
-        if zoom_differs_from_fit(self.fs_zoom) || self.fs_pan.length_sq() > PAN_EPSILON_SQ {
-            Some((self.fs_zoom, self.fs_pan))
+        Self::fs_zoom_pan_for(self.fs_zoom, self.fs_pan)
+    }
+
+    /// Only ordinary paint substitutes an animated pan; logical consumers keep
+    /// fs_zoom_pan and its final destination unchanged.
+    fn fs_page_scroll_paint_zoom_pan(
+        &self,
+        ctx: &egui::Context,
+        logical: Option<(f32, egui::Vec2)>,
+    ) -> Option<(f32, egui::Vec2)> {
+        let display_pan = self.fs_page_scroll_display_pan(ctx);
+        if display_pan == self.fs_pan {
+            logical
+        } else {
+            Some((logical.map_or(1.0, |(zoom, _)| zoom), display_pan))
+        }
+    }
+
+    fn fs_navigator_transform_pan(
+        &self,
+        _ctx: &egui::Context,
+        transform: DisplayedImageTransform,
+    ) -> egui::Vec2 {
+        // Input can arrive after the duration elapsed but before this frame's
+        // retirement/paint. Its transform still belongs to the previous paint,
+        // so the live animation owner, not a sample at the input time, selects
+        // the matching basis. Retirement then paints the final pan normally.
+        if self
+            .fs_page_scroll_animation
+            .as_ref()
+            .is_some_and(|animation| {
+                animation.to == self.fs_pan
+                    && animation.viewport == self.fs_page_scroll_destination_viewport()
+            })
+        {
+            normal_zoom_pan(transform).map_or(self.fs_pan, |(_, pan)| pan)
+        } else {
+            self.fs_pan
+        }
+    }
+
+    fn fs_zoom_pan_for(zoom: f32, pan: egui::Vec2) -> Option<(f32, egui::Vec2)> {
+        if zoom_differs_from_fit(zoom) || pan.length_sq() > PAN_EPSILON_SQ {
+            Some((zoom, pan))
         } else {
             None
         }
     }
 
-    /// ZipPla 風全画面ズームモードが何らかの形で動作中か (照準 or ズーム+パン中)。
+    /// Stored Z state (aiming or committed). Depth suspends this state without clearing it.
+    /// Runtime input/paint consumers use the effective-owner helpers below instead.
     pub(crate) fn fs_zoom_mode_engaged(&self) -> bool {
         self.fs_zoom_active || self.fs_zoom_aiming
+    }
+
+    pub(crate) fn fs_zoom_mode_effective(&self) -> bool {
+        self.fs_zoom_owner() == FsZoomOwner::ZoomMode
+    }
+
+    fn fs_zoom_mode_active(&self) -> bool {
+        self.fs_zoom_mode_effective() && self.fs_zoom_active
+    }
+
+    fn fs_zoom_mode_aiming(&self) -> bool {
+        self.fs_zoom_mode_effective() && self.fs_zoom_aiming
     }
 
     /// フルスクリーンの現ページが FsVideo コンテキストか (動画 / 音声 / 動画→音声モード)。
@@ -14653,7 +15714,7 @@ impl App {
 
     fn fs_zoom_mode_context_ok(&self, fs_idx: usize) -> bool {
         self.reading_flow.is_paged()
-            && !self.is_panorama_mode_active(fs_idx)
+            && !self.fs_exclusive_view_active(fs_idx).is_some()
             && !self.analysis_mode
             // 消しゴム / 補正レイヤー / 隠蔽 / 切り取り / 注釈 をまとめて除外 (Codex P2: 切り取り
             // モード漏れ防止のため手書き列挙でなく is_overlay_edit_mode_active を使う)。
@@ -14675,8 +15736,9 @@ impl App {
     /// Ring / mouse button などの一発操作から ZipPla 風ズームを切り替える。
     /// KeyHold ではないので照準表示はスキップし、現在のカーソル位置で即ズーム状態に入る。
     pub(crate) fn toggle_fs_zoom_mode_action(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        self.clear_fs_initial_placement_request();
         if !self.fs_zoom_mode_context_ok(fs_idx) {
-            self.fs_zoom_reset();
+            self.fs_zoom_reset_for_blocked_context();
             if !self.show_continuous_reading_shortcut_noop(
                 ctx,
                 fs_idx,
@@ -14717,6 +15779,17 @@ impl App {
         self.fs_zoom_aiming = false;
         self.fs_zoom_exit_pending = false;
         self.fs_zoom_z_was_down = false;
+    }
+
+    /// Input admission does not define the lifetime of the stored 2D zoom.
+    /// Depth displays fit while retaining that zoom for its eventual return to 2D.
+    /// Other excluded contexts (including Panorama) keep their existing reset behavior.
+    fn fs_zoom_reset_for_blocked_context(&mut self) {
+        if self.fs_exclusive_view.is_depth() || self.fs_exclusive_view.is_plane_view() {
+            self.fs_zoom_reset_transient();
+        } else {
+            self.fs_zoom_reset();
+        }
     }
 
     /// ZipPla 風全画面ズームのキー状態機械を 1 フレーム進める。Z (修飾なし) のホールド/離しを
@@ -14764,10 +15837,13 @@ impl App {
             .key_held_action(ctx, level_permit, KeyAction::FsZoomMode);
         let rising = z_press_event || (z_down && !self.fs_zoom_z_was_down);
         let falling = z_release_event || (!z_down && self.fs_zoom_z_was_down);
+        if rising {
+            self.clear_fs_initial_placement_request();
+        }
         if !self.fs_zoom_mode_context_ok(fs_idx) {
-            // コンテキスト外: ズーム解除し、エッジ状態もリセット
-            // (Z 押しっぱで対象外へ移った時の誤発火を防ぐ)。
-            self.fs_zoom_reset();
+            // 入力対象外では照準とエッジを畳む。Depth は確定済み2Dズームを
+            // 休止するだけで、ほかの対象外contextでは従来どおり解除する。
+            self.fs_zoom_reset_for_blocked_context();
             self.fs_zoom_z_was_down = z_down;
             self.show_continuous_reading_shortcut_noop(
                 ctx,
@@ -14886,7 +15962,7 @@ impl App {
             state.tex.clone(),
             state.original_preview_active,
         );
-        let active = self.fs_zoom_active;
+        let active = self.fs_zoom_mode_active();
         let pixel_grid = self.fs_pixel_grid_enabled;
         let tex_size = paint_resource
             .as_ref()
@@ -15074,11 +16150,12 @@ impl App {
         painted
     }
 
-    /// 利用者入力から通常表示の pan を変更する唯一の入口。
+    /// Shared input writer, except for the opt-in canvas drag boundary.
     ///
     /// Z ズームと連結読みはそれぞれ専用制約を持つため、このクランプを適用しない。
     fn set_fs_pan_from_input(&mut self, proposed_zoom: f32, proposed_pan: egui::Vec2) {
-        self.fs_pan = if self.fs_zoom_mode_engaged() {
+        self.clear_fs_initial_placement_request();
+        self.fs_pan = if self.fs_zoom_mode_effective() {
             proposed_pan
         } else {
             clamp_fullscreen_pan_from_layout(
@@ -15102,6 +16179,9 @@ impl App {
     ///
     /// 判定はここ 1 か所に集める。新しい入力を足すときは必ずこれを通すこと。
     pub(crate) fn fs_zoom_owner(&self) -> FsZoomOwner {
+        if self.fs_exclusive_view.is_depth() || self.fs_exclusive_view.is_plane_view() {
+            return FsZoomOwner::Image;
+        }
         if self.fs_zoom_mode_engaged() {
             return FsZoomOwner::ZoomMode;
         }
@@ -15141,7 +16221,7 @@ impl App {
         {
             return false;
         }
-        let Some(pano) = self.panorama_state.as_mut() else {
+        let Some(pano) = self.panorama_state_mut() else {
             return false;
         };
         let Some(fov_y) = panorama_touch_zoom_fov(pano.fov_y, factor, pano.projection) else {
@@ -15164,7 +16244,7 @@ impl App {
         {
             return false;
         }
-        let Some(pano) = self.panorama_state.as_mut() else {
+        let Some(pano) = self.panorama_state_mut() else {
             return false;
         };
         let Some((yaw, pitch)) =
@@ -15187,6 +16267,7 @@ impl App {
         if !factor.is_finite() || factor <= 0.0 {
             return false;
         }
+        self.clear_fs_initial_placement_request();
         // 分析モードは自前の zoom / pan を持つ。fs_zoom へ書くと画面は静止したまま
         // 見えない値だけが動く (利用者報告 2026-08-13)。
         let analysis = matches!(self.fs_zoom_owner(), FsZoomOwner::Analysis);
@@ -15209,6 +16290,8 @@ impl App {
             self.analysis_zoom = new_zoom;
             self.analysis_pan = proposed_pan;
         } else {
+            let candidate = self.plane_fill_lock_candidate();
+            self.lock_plane_fill_for_zoom(old_zoom, new_zoom, candidate);
             self.fs_zoom = new_zoom;
             self.set_fs_pan_from_input(new_zoom, proposed_pan);
         }
@@ -15219,6 +16302,7 @@ impl App {
     /// Keep the display center fixed: equal pivot/center points scale pan by
     /// the zoom ratio for both Image and Analysis. No viewport geometry is needed.
     fn apply_fs_key_zoom_step(&mut self, ctx: &egui::Context, zoom_in: bool) -> bool {
+        self.clear_fs_initial_placement_request();
         let factor = if zoom_in { 1.25 } else { 1.0 / 1.25 };
         let owner = self.fs_zoom_owner();
         let changed = match owner {
@@ -15267,18 +16351,19 @@ impl App {
         full_rect: egui::Rect,
         front: FsFrontPointerFrameInput,
     ) -> bool {
-        let (down, pressed, released, pos) = ctx.input(|i| {
+        let (down, pressed, released, pos, press_pos) = ctx.input(|i| {
             (
                 i.pointer.button_down(egui::PointerButton::Middle),
                 i.pointer.button_pressed(egui::PointerButton::Middle),
                 !front.owns_release(egui::PointerButton::Middle)
                     && i.pointer.button_released(egui::PointerButton::Middle),
                 i.pointer.interact_pos(),
+                crate::ui_helpers::button_press_origin(i, egui::PointerButton::Middle),
             )
         });
         self.retire_changed_drag_zoom(ctx);
         let owner = self.fs_zoom_owner();
-        if owner == FsZoomOwner::Panorama {
+        if matches!(owner, FsZoomOwner::Panorama) {
             // Preserve the original middle-button consumption contract in 360.
             if self
                 .fs_middle_zoom_drag
@@ -15301,7 +16386,10 @@ impl App {
             owner,
             rect.center(),
             true,
-            true,
+            !press_pos.is_some_and(|pos| {
+                self.visible_depth_panel_rect(ctx)
+                    .is_some_and(|panel| panel.contains(pos))
+            }),
             pressed,
             down,
             released,
@@ -15330,7 +16418,8 @@ impl App {
         let drag = self.fs_middle_zoom_drag.take().unwrap();
         if drag.input == ZoomDragInput::Scrub {
             if ctx.input(|i| i.pointer.primary_down()) {
-                self.fs_primary_suppression.arm_pointer_stream();
+                let _ =
+                    self.arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
             }
             return true;
         }
@@ -15361,7 +16450,8 @@ impl App {
             if drag.owner != owner || drag.surface != self.zoom_drag_surface() {
                 self.fs_middle_zoom_drag = None;
                 if input == ZoomDragInput::Scrub && down {
-                    self.fs_primary_suppression.arm_pointer_stream();
+                    let _ = self
+                        .arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
                 }
                 return input == ZoomDragInput::Scrub;
             }
@@ -15403,6 +16493,8 @@ impl App {
             {
                 match drag.owner {
                     FsZoomOwner::Image => {
+                        let candidate = self.plane_fill_lock_candidate();
+                        self.lock_plane_fill_for_zoom(self.fs_zoom, zoom, candidate);
                         self.fs_zoom = zoom;
                         self.set_fs_pan_from_input(zoom, pan);
                     }
@@ -15458,7 +16550,7 @@ impl App {
         let scrub_active = self.fs_middle_zoom_drag.as_ref().is_some_and(|drag| {
             drag.input == ZoomDragInput::Scrub && drag.surface == ZoomDragSurface::Overlay
         });
-        if scrub_active || (scrub_held && self.fs_pan_drag_start.is_none()) {
+        if scrub_active || (scrub_held && self.fs_canvas_drag.pan_start().is_none()) {
             let used = self.handle_drag_zoom(
                 ctx,
                 ZoomDragInput::Scrub,
@@ -15476,20 +16568,22 @@ impl App {
                 // A concurrent middle drag keeps the zoom owner; the scrub chord
                 // still claims this primary press so tools cannot start drawing.
                 if !used && primary_pressed {
-                    self.fs_primary_suppression.arm_pointer_stream();
+                    let _ = self
+                        .arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
                 }
                 ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
                 return true;
             }
         }
-        let active = self.fs_pan_drag_start.is_some();
+        let active = self.fs_canvas_drag.pan_start().is_some();
         if !space_held {
             if active {
-                self.fs_pan_drag_start = None;
+                self.fs_canvas_drag.set_pan_start(None);
                 // Ctrl added during an existing Space pan must not turn that
                 // same primary stream into a brush stroke or a new zoom.
                 if scrub_held && primary_down {
-                    self.fs_primary_suppression.arm_pointer_stream();
+                    let _ = self
+                        .arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
                     return true;
                 }
             }
@@ -15501,15 +16595,16 @@ impl App {
 
         if primary_pressed && !active {
             if let Some(pos) = pointer_pos {
-                self.fs_pan_drag_start = Some((pos, self.fs_pan));
+                self.fs_canvas_drag.set_pan_start(Some((pos, self.fs_pan)));
             }
         } else if primary_down
-            && let (Some((start_pos, start_pan)), Some(pos)) = (self.fs_pan_drag_start, pointer_pos)
+            && let (Some((start_pos, start_pan)), Some(pos)) =
+                (self.fs_canvas_drag.pan_start(), pointer_pos)
         {
             self.set_fs_pan_from_input(self.fs_zoom, start_pan + (pos - start_pos));
         }
         if primary_released {
-            self.fs_pan_drag_start = None;
+            self.fs_canvas_drag.set_pan_start(None);
         }
         ctx.set_cursor_icon(if primary_down {
             egui::CursorIcon::Grabbing
@@ -15524,10 +16619,29 @@ impl App {
         zoom: &mut f32,
         pan: &mut egui::Vec2,
         wheel_y: f32,
+        step: crate::settings::FullscreenWheelZoomStep,
         mouse: Option<egui::Pos2>,
         rect_center: egui::Pos2,
     ) -> bool {
-        let factor = 1.1_f32.powf(wheel_y / WHEEL_SENSITIVITY);
+        use crate::settings::FullscreenWheelZoomStep;
+        let factor = match step.normalized() {
+            // Preserve the legacy expression, including its f32 rounding.
+            FullscreenWheelZoomStep::Standard => 1.1_f32.powf(wheel_y / WHEEL_SENSITIVITY),
+            step => {
+                let percent = match step {
+                    FullscreenWheelZoomStep::Percent5 => 5.0,
+                    FullscreenWheelZoomStep::Percent10 => 10.0,
+                    FullscreenWheelZoomStep::Percent20 => 20.0,
+                    FullscreenWheelZoomStep::Percent30 => 30.0,
+                    FullscreenWheelZoomStep::Percent50 => 50.0,
+                    FullscreenWheelZoomStep::Percent100 => 100.0,
+                    FullscreenWheelZoomStep::Standard | FullscreenWheelZoomStep::Unknown => {
+                        unreachable!()
+                    }
+                };
+                (1.0_f32 + percent / 100.0).powf(wheel_y / WHEEL_ZOOM_POINTS_PER_NOTCH)
+            }
+        };
         let old_zoom = *zoom;
         *zoom = (old_zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
         if let Some(mouse) = mouse {
@@ -15538,6 +16652,10 @@ impl App {
 
     /// 現在のフルスクリーン画像が PDF ページなら、指定ズームで再レンダリングを要求する。
     pub(crate) fn maybe_rerender_pdf(&mut self, zoom: f32) {
+        if self.fs_exclusive_view.is_depth() {
+            self.fs_pdf_rerender_demand.suppress_for_depth();
+            return;
+        }
         if let Some(idx) = self.fullscreen_idx {
             // Continuous geometry owns one absolute demand for every visible source.
             // Issuing a second fit/zoom target here would supersede that same pending.
@@ -15552,13 +16670,21 @@ impl App {
     }
 
     pub(crate) fn apply_gamepad_fullscreen_zoom(&mut self, amount: f32, dt: f32) -> bool {
+        if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.is_panorama_mode_active(idx))
+        {
+            return false;
+        }
         // ZipPla 風ズーム中は専用経路なので、ゲームパッドで不可視の fs_zoom を動かさない。
-        if self.analysis_mode || self.fs_zoom_mode_engaged() || amount.abs() < 0.01 || dt <= 0.0 {
+        if self.analysis_mode || self.fs_zoom_mode_effective() || amount.abs() < 0.01 || dt <= 0.0 {
             return false;
         }
         let old_zoom = self.fs_zoom;
         let factor = 2.0_f32.powf(amount * dt);
         self.fs_zoom = (self.fs_zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        let candidate = self.plane_fill_lock_candidate();
+        self.lock_plane_fill_for_zoom(old_zoom, self.fs_zoom, candidate);
         if (self.fs_zoom - old_zoom).abs() <= f32::EPSILON {
             return false;
         }
@@ -15568,8 +16694,14 @@ impl App {
     }
 
     pub(crate) fn apply_gamepad_fullscreen_pan(&mut self, delta: egui::Vec2) -> bool {
+        if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.is_panorama_mode_active(idx))
+        {
+            return false;
+        }
         if self.analysis_mode
-            || self.fs_zoom_mode_engaged()
+            || self.fs_zoom_mode_effective()
             || delta.length_sq() <= f32::EPSILON
             || self.fs_zoom <= ZOOM_NEAR_ONE
         {
@@ -16869,6 +18001,34 @@ pub(crate) enum FinalUnitPosition {
     Previous,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlideshowNextTarget {
+    InItems { idx: usize },
+    Other,
+}
+
+/// Rendering owns the visibility fact; forwarded input must not advance Depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlideshowTimerPass {
+    ViewerRender {
+        viewport: egui::ViewportId,
+        visible: bool,
+    },
+    InputOnly,
+}
+
+impl SlideshowTimerPass {
+    fn visible_viewer(self) -> Option<egui::ViewportId> {
+        match self {
+            Self::ViewerRender {
+                viewport,
+                visible: true,
+            } => Some(viewport),
+            Self::ViewerRender { visible: false, .. } | Self::InputOnly => None,
+        }
+    }
+}
+
 impl FinalUnitPosition {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -17367,11 +18527,36 @@ fn resolve_spread_display_composition(
     )
 }
 
+fn spread_composition_requires_complete(
+    mode: SpreadMode,
+    final_cover: bool,
+    placement: crate::settings::SingletonSpreadEndpointSettings,
+    page_alone: crate::settings::PageAloneSettings,
+) -> bool {
+    (mode.has_cover() && final_cover)
+        || placement.first
+        || placement.last
+        || (mode.has_cover() && (page_alone.after_cover || page_alone.last))
+}
+
+fn effective_spread_page_alone(
+    mode: SpreadMode,
+    requested: crate::settings::PageAloneSettings,
+    complete: bool,
+) -> crate::settings::PageAloneSettings {
+    if mode.has_cover() && complete {
+        requested
+    } else {
+        Default::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct SpreadDisplayUnitsToken {
     items_generation: u64,
     spread_mode: SpreadMode,
     shift_anchor_idx: Option<usize>,
+    exact_start: Option<usize>,
     landscape_epoch: u64,
     page_alone: crate::settings::PageAloneSettings,
     nav: Arc<Vec<usize>>,
@@ -17398,12 +18583,14 @@ impl SpreadDisplayUnitsToken {
         items_generation: u64,
         spread_mode: SpreadMode,
         shift_anchor_idx: Option<usize>,
+        exact_start: Option<usize>,
         landscape_epoch: u64,
         page_alone: crate::settings::PageAloneSettings,
     ) -> bool {
         self.items_generation == items_generation
             && self.spread_mode == spread_mode
             && self.shift_anchor_idx == shift_anchor_idx
+            && self.exact_start == exact_start
             && self.landscape_epoch == landscape_epoch
             && self.page_alone == page_alone
             && self.matches_nav(nav)
@@ -17512,6 +18699,7 @@ impl FinalDemandTopologies {
             && self.visible.items_generation == token.items_generation
             && self.visible.spread_mode == token.spread_mode
             && self.visible.shift_anchor_idx == token.shift_anchor_idx
+            && self.visible.exact_start == token.exact_start
             && self.visible.landscape_epoch == token.landscape_epoch
             && self.visible.page_alone == token.page_alone
             && self.visible.composed == token.composed
@@ -17522,6 +18710,7 @@ fn build_display_unit_topology(
     nav: &[usize],
     mode: SpreadMode,
     shift: Option<usize>,
+    exact_start: Option<usize>,
     page_alone: crate::settings::PageAloneSettings,
     overrides: &HashMap<usize, crate::book_composition::PageOverride>,
     landscape: impl Fn(usize, usize) -> bool,
@@ -17531,7 +18720,14 @@ fn build_display_unit_topology(
     SPREAD_DISPLAY_UNITS_BUILD_COUNT.set(SPREAD_DISPLAY_UNITS_BUILD_COUNT.get() + 1);
     if mode.is_spread() {
         build_spread_display_units_with_overrides(
-            nav, mode, shift, page_alone, overrides, landscape, pairable,
+            nav,
+            mode,
+            shift,
+            exact_start,
+            page_alone,
+            overrides,
+            landscape,
+            pairable,
         )
     } else {
         nav.iter()
@@ -17695,6 +18891,7 @@ impl SpreadDisplayUnitsCache {
         generation: u64,
         mode: SpreadMode,
         shift_anchor: Option<usize>,
+        exact_start: Option<usize>,
         page_alone: crate::settings::PageAloneSettings,
     ) -> Option<Arc<Vec<SpreadDisplayUnit>>> {
         self.token
@@ -17703,6 +18900,7 @@ impl SpreadDisplayUnitsCache {
                 token.identifies_nav(nav, generation)
                     && token.spread_mode == mode
                     && token.shift_anchor_idx == shift_anchor
+                    && token.exact_start == exact_start
                     && token.page_alone == page_alone
             })
             .map(|_| Arc::clone(&self.units))
@@ -17714,6 +18912,7 @@ impl SpreadDisplayUnitsCache {
         items_generation: u64,
         spread_mode: SpreadMode,
         shift_anchor_idx: Option<usize>,
+        exact_start: Option<usize>,
         page_alone: crate::settings::PageAloneSettings,
     ) -> Option<Arc<Vec<SpreadDisplayUnit>>> {
         self.get_with_source(
@@ -17721,6 +18920,7 @@ impl SpreadDisplayUnitsCache {
             items_generation,
             spread_mode,
             shift_anchor_idx,
+            exact_start,
             page_alone,
             None,
         )
@@ -17732,6 +18932,7 @@ impl SpreadDisplayUnitsCache {
         items_generation: u64,
         spread_mode: SpreadMode,
         shift_anchor_idx: Option<usize>,
+        exact_start: Option<usize>,
         page_alone: crate::settings::PageAloneSettings,
         composed: Option<(
             crate::book_scope::BookScopeKey,
@@ -17748,6 +18949,7 @@ impl SpreadDisplayUnitsCache {
                         items_generation,
                         spread_mode,
                         shift_anchor_idx,
+                        exact_start,
                         self.landscape_epoch,
                         page_alone,
                     )
@@ -17761,6 +18963,7 @@ impl SpreadDisplayUnitsCache {
         items_generation: u64,
         spread_mode: SpreadMode,
         shift_anchor_idx: Option<usize>,
+        exact_start: Option<usize>,
         page_alone: crate::settings::PageAloneSettings,
         landscape_flags: &[bool],
         image_flags: &[bool],
@@ -17779,6 +18982,7 @@ impl SpreadDisplayUnitsCache {
             items_generation,
             spread_mode,
             shift_anchor_idx,
+            exact_start,
             landscape_epoch: self.landscape_epoch,
             page_alone,
             nav: Arc::clone(&nav),
@@ -17858,6 +19062,24 @@ impl SpreadDisplayUnitsCache {
             self.landscape_indices.remove(&idx);
         }
         self.landscape_epoch = self.landscape_epoch.wrapping_add(1);
+        crate::logger::log(format!(
+            "[spread-layout] landscape_flip idx={idx} old={was_landscape} new={landscape} epoch={}",
+            self.landscape_epoch
+        ));
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "spread_layout",
+                "landscape_flip",
+                None,
+                0,
+                &[
+                    ("idx", idx.into()),
+                    ("old", was_landscape.into()),
+                    ("new", landscape.into()),
+                    ("landscape_epoch", self.landscape_epoch.into()),
+                ],
+            );
+        }
     }
 
     pub(crate) fn mark_rotation_for_recheck(&mut self, items_generation: u64, idx: usize) {
@@ -18058,6 +19280,7 @@ fn build_spread_display_units_with_page_alone(
         nav,
         spread_mode,
         shift_anchor_idx,
+        None,
         page_alone,
         &HashMap::new(),
         is_landscape_idx,
@@ -18089,6 +19312,7 @@ fn build_spread_display_units_with_overrides(
     nav: &[usize],
     spread_mode: SpreadMode,
     shift_anchor_idx: Option<usize>,
+    exact_start: Option<usize>,
     page_alone: crate::settings::PageAloneSettings,
     overrides: &HashMap<usize, crate::book_composition::PageOverride>,
     mut is_landscape_idx: impl FnMut(usize, usize) -> bool,
@@ -18096,7 +19320,18 @@ fn build_spread_display_units_with_overrides(
 ) -> Vec<SpreadDisplayUnit> {
     let mut units = Vec::new();
     let mut pos = 0usize;
-    let shift_anchor_pos = shift_anchor_idx.and_then(|idx| nav.iter().position(|&n| n == idx));
+    // Exact origins restart at their own nav position; they never use the
+    // live shift's parity projection. A cover remains a singleton at zero.
+    let exact_pos = exact_start.and_then(|idx| nav.iter().position(|&n| n == idx));
+    let shift_anchor_pos = exact_pos
+        .map(|at| {
+            if at == 0 && spread_mode.has_cover() {
+                1
+            } else {
+                at
+            }
+        })
+        .or_else(|| shift_anchor_idx.and_then(|idx| nav.iter().position(|&n| n == idx)));
     let forced =
         spread_mode.has_cover() && nav.len() > 1 && (page_alone.after_cover || page_alone.last);
     if forced {
@@ -18493,6 +19728,7 @@ pub(crate) fn build_remote_spread_page_groups_with_overrides(
         &nav,
         spread_mode,
         shift_anchor_idx,
+        None,
         if complete_book_eligible {
             page_alone
         } else {
@@ -18714,6 +19950,20 @@ fn spread_shift_direction_for_input(
 
 // ── フルスクリーン状態の中間構造体 ──────────────────────────────────────
 
+/// Mutually exclusive branches of the ordinary fullscreen material selector.
+/// Raw blocking is distinct from Original because only Original ensures source material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FsDisplayStage {
+    RawDevelopmentBlocked,
+    Video,
+    Animated,
+    Original,
+    Erase,
+    LocalAdjust,
+    Conceal,
+    Final,
+}
+
 /// フルスクリーン描画 1 フレーム分の事前計算済み状態。
 struct FsFrameState {
     is_video: bool,
@@ -18790,13 +20040,15 @@ pub(crate) struct FsPageTurnDecision {
     passthrough_rendition_ready: bool,
 }
 
-const FS_PAGE_TURN_COALESCE_ACTIONS: [KeyAction; 6] = [
+const FS_PAGE_TURN_COALESCE_ACTIONS: [KeyAction; 8] = [
     KeyAction::FsPagePrev,
     KeyAction::FsPageNext,
     KeyAction::FsSpreadShiftLeft,
     KeyAction::FsSpreadShiftRight,
     KeyAction::FsSpreadShiftPrev,
     KeyAction::FsSpreadShiftNext,
+    KeyAction::FsSpreadStepPrev,
+    KeyAction::FsSpreadStepNext,
 ];
 
 const FS_FIXED_PAGE_TURN_CHORDS: [Chord; 4] = [
@@ -19362,7 +20614,7 @@ struct FsTopBarPageInfo {
     image_downscaled: bool,
     pdf_content_type: Option<PdfPageContentType>,
     /// このページ自身へ適用される AI 処理名と処理後サイズ。
-    ai_upscale_info: Option<(String, u32, u32)>,
+    ai_upscale_info: Option<(String, crate::app::DisplayedFinalAiState)>,
 }
 
 fn top_bar_info_text(
@@ -19376,7 +20628,7 @@ fn top_bar_info_text(
         let ai_info = page
             .ai_upscale_info
             .as_ref()
-            .map(|(label, width, height)| (label.as_str(), *width, *height));
+            .map(|(label, state)| (label.as_str(), *state));
         build_info_text(
             page.image_dims,
             page.image_file_size,
@@ -19429,12 +20681,90 @@ pub(crate) enum FsPageNav {
     Split(crate::page_split::PresentationStep),
 }
 
+/// A landing belongs to exactly one navigation request, including deferred opens.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FsPageLanding {
+    Start,
+    End,
+}
+
+impl FsPageLanding {
+    pub(crate) fn initial_placement_kind(self) -> FsInitialPlacementKind {
+        match self {
+            Self::Start => FsInitialPlacementKind::LandingStart,
+            Self::End => FsInitialPlacementKind::LandingEnd,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FsPageNavRequest {
+    pub(crate) nav: FsPageNav,
+    pub(crate) landing: Option<FsPageLanding>,
+}
+
+impl FsPageNavRequest {
+    pub(crate) fn is_none(self) -> bool {
+        self.nav.is_none()
+    }
+}
+
+impl From<FsPageNav> for FsPageNavRequest {
+    fn from(nav: FsPageNav) -> Self {
+        Self { nav, landing: None }
+    }
+}
+
+impl PartialEq<FsPageNav> for FsPageNavRequest {
+    fn eq(&self, other: &FsPageNav) -> bool {
+        self.nav == *other && self.landing.is_none()
+    }
+}
+
+impl PartialEq<FsPageNavRequest> for FsPageNav {
+    fn eq(&self, other: &FsPageNavRequest) -> bool {
+        other == self
+    }
+}
+
 #[derive(Default)]
 struct FsWheelFrameResult {
-    page_nav: FsPageNav,
+    script_slot: Option<FsScriptRequest>,
+    script_feedback: Vec<ScriptFeedback>,
+    viewer_replaced: bool,
+    page_nav: FsPageNavRequest,
     close: bool,
+    primary_click_close: bool,
     wheel_navigation_produced: bool,
     deferred: Option<FsWheelFrameProposal>,
+}
+
+struct FsSinglePageDraw {
+    transform: DisplayedImageTransform,
+    pdf_demand_rect: egui::Rect,
+    // Publish only with this completed paint, after the caller rebuilds its layout.
+    plane_cover: Option<crate::displayed_image_transform::PlaneCoverRecord>,
+}
+
+/// A displayed fill value belongs to one context and uninterrupted PlaneView owner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaneFillLockCandidate {
+    pub(crate) context: crate::app::ViewerContextId,
+    pub(crate) anchor: crate::plane_view::PlaneViewAnchor,
+    pub(crate) k_fill: f32,
+}
+
+/// Frozen termination facts; tilt itself remains outside the predicted pose.
+#[derive(Clone, Copy)]
+pub(crate) struct PlaneWheelEndInput {
+    pub(crate) tilt_is_identity: bool,
+    pub(crate) tilt_drag_owned: bool,
+}
+impl PlaneWheelEndInput {
+    fn apply(self, input: &mut crate::plane_view::PlaneViewWheelInput) {
+        input.tilt_is_identity = self.tilt_is_identity;
+        input.tilt_drag_owned = self.tilt_drag_owned;
+    }
 }
 
 struct FsWheelFrameProposal {
@@ -19444,11 +20774,16 @@ struct FsWheelFrameProposal {
     music_ctrl_wheel_gate_reached: bool,
     route_music_intervals: bool,
     wheel_input: FsWheelFrameInput,
-    page_nav: FsPageNav,
+    page_nav: FsPageNavRequest,
     canvas_click: FsCanvasClickAction,
+    click_anchor: Option<crate::plane_view::PlaneViewAnchor>,
     secondary_action: FsSecondaryAction,
+    side_panel_click_chrome: FullscreenSidePanelClickChrome,
     full_rect: egui::Rect,
     default_image_rect: egui::Rect,
+    plane_cover: Option<crate::plane_view::PlaneCoverInput>,
+    plane_fill_lock: Option<PlaneFillLockCandidate>,
+    plane_end: PlaneWheelEndInput,
     primary_suppression: FullscreenPrimarySuppressionDecision,
     fs_response: egui::Response,
     is_spread_double: bool,
@@ -19473,6 +20808,7 @@ enum FsWheelFrameInput {
 /// the current viewport and cannot carry child input past an immediate callback.
 struct FsWheelFrameSemanticInput {
     pointer_pos: Option<egui::Pos2>,
+    primary_press_origin: Option<egui::Pos2>,
     pointer_navigation_operation: Option<ViewerOperationId>,
     modifiers: egui::Modifiers,
     primary_started: bool,
@@ -19481,13 +20817,21 @@ struct FsWheelFrameSemanticInput {
     total_drag_delta: Option<egui::Vec2>,
     drag_delta: egui::Vec2,
     double_clicked: bool,
+    plane_drag_owned: bool,
     music_context_allowed: bool,
 }
 
 impl FsWheelFrameSemanticInput {
     fn capture(app: &App, ctx: &egui::Context, response: &egui::Response) -> Self {
+        let plane_frame_key =
+            egui::Id::unique(("plane_drag_used", app.edit_request_owner_context()));
+        let frame_nr = ctx.cumulative_frame_nr();
+        let plane_used = ctx.data(|data| data.get_temp::<u64>(plane_frame_key)) == Some(frame_nr);
         Self {
             pointer_pos: ctx.input(|input| input.pointer.hover_pos()),
+            primary_press_origin: ctx.input(|input| {
+                crate::ui_helpers::button_press_origin(input, egui::PointerButton::Primary)
+            }),
             pointer_navigation_operation: app
                 .page_turn_pointer_navigation_operation(ctx, "pointer"),
             modifiers: ctx.input(|input| input.modifiers),
@@ -19497,6 +20841,7 @@ impl FsWheelFrameSemanticInput {
             total_drag_delta: fullscreen_drag_pan_proposal(response, egui::Vec2::ZERO),
             drag_delta: response.drag_delta(),
             double_clicked: app.fs_front_pointer.backing_double_clicked(response),
+            plane_drag_owned: app.fs_canvas_drag.is_plane_drag() || plane_used,
             music_context_allowed: app.music_timeline_ctrl_wheel_context_allowed(ctx),
         }
     }
@@ -19506,6 +20851,19 @@ struct FsWheelAction {
     input: crate::wheel_input::WheelInput,
     segment: crate::wheel_input::WheelSegment,
     operation: Option<ViewerOperationId>,
+    class: FsWheelInPageClass,
+    scroll_origin: Option<in_page_scroll::FsDrawnUnitStamp>,
+    page_owner: (u64, Option<usize>, crate::page_split::PageSlice),
+    seek_hover: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FsWheelInPageClass {
+    InPageScroll(egui::Vec2),
+    ScrollThenPageTurn(egui::Vec2),
+    SettingZoom,
+    PlaneView,
+    Legacy,
 }
 
 /// Pass-local input proposals. Existing recognizers retain gesture ownership;
@@ -19515,11 +20873,13 @@ enum FsSecondaryAction {
     ShortTap {
         context: crate::ring_shortcut::RightDragContext,
         pos: egui::Pos2,
+        egui_click: bool,
     },
     LongPress(egui::Pos2),
     Recognized {
         context: crate::ring_shortcut::RightDragContext,
         pos: egui::Pos2,
+        egui_click: bool,
         recognition: crate::ring_shortcut::RightDragRecognition,
     },
 }
@@ -19528,9 +20888,67 @@ enum FsSecondaryInputOutcome {
     Continue,
     CloseRequested,
     ViewerReplaced,
+    ScriptSlot(FsScriptRequest),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FsScriptEntry {
+    ForwardedKey,
+    Key,
+    Pointer,
+    ContextMenu,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FsScriptDisplayIdentity {
+    destination: PresentationDestination,
+    items_generation: u64,
+    page: crate::app::operation_script_runtime::ScriptPageIdentity,
+}
+
+struct FsScriptRequest {
+    slot: u8,
+    entry: FsScriptEntry,
+    identity: FsScriptDisplayIdentity,
+    duplicate_slots: Vec<u8>,
+}
+
+/// One owner-pass request. A replaced input phase cannot accept later requests.
+#[derive(Default)]
+enum FsScriptRequestState {
+    #[default]
+    Empty,
+    Pending(FsScriptRequest),
+    Discarded,
+}
+
+#[derive(Default)]
+struct FsScriptFrame {
+    request: FsScriptRequestState,
+    navigation_accepted: bool,
+    notices: Vec<ScriptFeedback>,
 }
 
 impl FsSecondaryAction {
+    fn short_tap_owned_by_side_panel(&self, chrome: FullscreenSidePanelClickChrome) -> bool {
+        match self {
+            Self::ShortTap {
+                pos, egui_click, ..
+            }
+            | Self::Recognized {
+                pos,
+                egui_click,
+                recognition:
+                    crate::ring_shortcut::RightDragRecognition {
+                        outcome: crate::ring_shortcut::MouseFlickOutcome::ShortTap,
+                        command: None,
+                    },
+                ..
+            } => *egui_click && chrome.contains_pointer(*pos),
+            _ => false,
+        }
+    }
+
     fn executes_before_final_navigation(&self) -> bool {
         matches!(
             self,
@@ -19544,7 +20962,10 @@ impl FsSecondaryAction {
         )
     }
 
-    fn closes_viewer(&self, app: &App) -> bool {
+    fn closes_viewer(&self, app: &App, chrome: FullscreenSidePanelClickChrome) -> bool {
+        if self.short_tap_owned_by_side_panel(chrome) {
+            return false;
+        }
         let context = match self {
             Self::ShortTap { context, .. } => *context,
             Self::Recognized {
@@ -19571,10 +20992,12 @@ impl FsSecondaryAction {
 #[derive(Clone, Copy)]
 enum FsCanvasClickAction {
     None,
+    CloseViewer,
     ResetTransform,
     ToggleVideo(usize),
     DismissOverflow,
     PageSide(i32),
+    DepthFocusAt(egui::Pos2),
 }
 
 pub(crate) struct FullscreenRootFrameInput {
@@ -19610,6 +21033,8 @@ pub(crate) enum FsKeyPageTransition {
 
 #[derive(Default)]
 pub(crate) struct FsKeyAction {
+    /// Collected only; drawing-owned callers execute this at the end of their pass.
+    pub(crate) script_slot: Option<u8>,
     pub(crate) page_transition: FsKeyPageTransition,
     /// Esc / Enter / 右クリック相当。`handle_fullscreen_close_request` を通す
     /// (= 「ページを直接開く」設定 ON のコンテナページなら L1、それ以外は 1 段 close)。
@@ -19617,7 +21042,7 @@ pub(crate) struct FsKeyAction {
     /// BS = 階層を 1 段だけ戻す。コンテナページなら `close_fullscreen` を直接呼んで
     /// L2 ページ一覧へ (設定で分岐しない)。
     pub(crate) close_to_page_list: bool,
-    pub(crate) page_nav: FsPageNav,
+    pub(crate) page_nav: FsPageNavRequest,
     pub(crate) ctrl_nav: Option<i32>,
     pub(crate) list_order_nav: Option<bool>,
     pub(crate) sibling_nav: Option<i32>,
@@ -19626,6 +21051,66 @@ pub(crate) struct FsKeyAction {
     pub(crate) jump_to: Option<usize>,
     /// The key pass reached the former music Ctrl+wheel slot without an early return.
     pub(crate) music_ctrl_wheel_gate_reached: bool,
+}
+
+impl FsKeyAction {
+    fn has_navigation_request(&self) -> bool {
+        self.close
+            || self.close_to_page_list
+            || !self.page_nav.is_none()
+            || self.ctrl_nav.is_some()
+            || self.list_order_nav.is_some()
+            || self.sibling_nav.is_some()
+            || self.mouse_nav.is_some()
+            || self.jump_to.is_some()
+    }
+
+    pub(crate) fn navigation_already_accepted(&self) -> bool {
+        self.has_navigation_request() || self.page_transition != FsKeyPageTransition::Unchanged
+    }
+
+    /// Merge only the script's postprocessing, preserving the earlier input's request
+    /// and its operation identity. Empty or rejected runs have nothing to replace.
+    pub(crate) fn merge_script_action(
+        &mut self,
+        script: Self,
+        navigation_operation: &mut Option<ViewerOperationId>,
+    ) {
+        if self.page_transition == FsKeyPageTransition::Closed {
+            *navigation_operation = None;
+            return;
+        }
+        if !self.has_navigation_request() {
+            *navigation_operation = None;
+        }
+        self.music_ctrl_wheel_gate_reached |= script.music_ctrl_wheel_gate_reached;
+        if script.page_transition != FsKeyPageTransition::Unchanged {
+            self.page_transition = script.page_transition;
+        }
+        if self.page_transition == FsKeyPageTransition::Closed {
+            // Closed is an already-completed transition, never a second close request.
+            self.close = false;
+            self.close_to_page_list = false;
+            self.page_nav = FsPageNavRequest::default();
+            self.ctrl_nav = None;
+            self.list_order_nav = None;
+            self.sibling_nav = None;
+            self.mouse_nav = None;
+            self.jump_to = None;
+            *navigation_operation = None;
+        } else if !self.has_navigation_request() && script.has_navigation_request() {
+            self.close = script.close;
+            self.close_to_page_list = script.close_to_page_list;
+            self.page_nav = script.page_nav;
+            self.ctrl_nav = script.ctrl_nav;
+            self.list_order_nav = script.list_order_nav;
+            self.sibling_nav = script.sibling_nav;
+            self.mouse_nav = script.mouse_nav;
+            self.jump_to = script.jump_to;
+            // A script request has no key/pointer operation of its own.
+            *navigation_operation = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -19984,6 +21469,8 @@ pub fn draw_spread_shift_hud_snapshot_fixture(ui: &mut egui::Ui, unresolved: boo
         state: FsOverflowPanelState::SpreadAdjustment,
         root_rows: Vec::new(),
         navigator_corner: FullscreenNavigatorCorner::BottomRight,
+        reading_order: Default::default(),
+        page_turn_animation: None,
         shift,
         music_note_color_scheme: Default::default(),
         slideshow: Default::default(),
@@ -20006,6 +21493,8 @@ pub fn draw_composition_editor_hud_snapshot_fixture(
         state: FsOverflowPanelState::Root,
         root_rows: Vec::new(),
         navigator_corner: FullscreenNavigatorCorner::BottomRight,
+        reading_order: Default::default(),
+        page_turn_animation: None,
         shift: SpreadShiftHudView::default(),
         composition_available: available,
         composition_managed: managed,
@@ -20542,16 +22031,17 @@ impl App {
                 .complete_page_permutation(nav, self.items_generation)
                 .unwrap_or_else(|| self.spread_complete_page_permutation(nav))
         });
-        let page_alone = if complete_proof == Some(true) {
-            requested_page_alone
-        } else {
-            crate::settings::PageAloneSettings::default()
-        };
+        let page_alone = effective_spread_page_alone(
+            self.spread_mode,
+            requested_page_alone,
+            complete_proof == Some(true),
+        );
         if let Some(units) = self.spread_display_units_cache.get_with_source(
             nav,
             self.items_generation,
             self.spread_mode,
             self.spread_shift_anchor_idx(),
+            self.spread_step_start_idx(),
             page_alone,
             composed.clone(),
         ) {
@@ -20596,6 +22086,7 @@ impl App {
             nav,
             self.spread_mode,
             self.spread_shift_anchor_idx(),
+            self.spread_step_start_idx(),
             page_alone,
             overrides,
             |nav_pos, _| landscape_flags.get(nav_pos).copied().unwrap_or(false),
@@ -20607,6 +22098,7 @@ impl App {
             self.items_generation,
             self.spread_mode,
             self.spread_shift_anchor_idx(),
+            self.spread_step_start_idx(),
             page_alone,
             &landscape_flags,
             &image_flags,
@@ -20627,6 +22119,7 @@ impl App {
                 self.items_generation,
                 self.spread_mode,
                 self.spread_shift_anchor_idx(),
+                self.spread_step_start_idx(),
                 page_alone,
                 composed.clone(),
             )
@@ -20667,7 +22160,7 @@ impl App {
 
     /// Transient surface state remains a cheap per-frame gate. The complete-list proof above is
     /// owned by the same cached navigation token used to compose the visible unit.
-    fn spread_complete_book_context_eligible(&self) -> bool {
+    pub(crate) fn spread_complete_book_context_eligible(&self) -> bool {
         if !matches!(
             self.top_level_grid_view.surface(),
             crate::app::top_level_grid_view::TopLevelGridSurface::Folder
@@ -20739,7 +22232,7 @@ impl App {
         anchor_idx: usize,
     ) -> SpreadDisplayComposition {
         if !self.spread_mode.is_spread() {
-            if self.page_turn_prefetch_policy_enabled()
+            if self.next_unit_final_prepare_enabled()
                 && is_spread_pairable_item(self.items.get(anchor_idx))
             {
                 let nav = self.get_nav_indices();
@@ -20774,9 +22267,56 @@ impl App {
             .unwrap_or_else(|| self.facet_outside_composition(anchor_idx))
     }
 
+    /// Read the ordinary composition from its installed navigation/unit owners.
+    /// Missing topology/complete-list proof is unknown; never build it here.
+    fn peek_spread_display_composition_for_anchor(
+        &self,
+        anchor_idx: usize,
+    ) -> Option<SpreadDisplayComposition> {
+        if !self.spread_mode.is_spread() {
+            return SpreadDisplayComposition::from_navigation_pages(anchor_idx, &[anchor_idx]);
+        }
+        let navigation = &self.viewer_navigation_caches;
+        let cache = &self.spread_display_units_cache;
+        let token = cache.token.as_ref()?;
+        let nav = navigation.nav_indices.as_ref()?;
+        if !self.final_demand_visible_inputs_are_current()
+            || navigation.source != Some((self.items_generation, self.reading_flow))
+            || !Arc::ptr_eq(nav, &token.nav)
+        {
+            return None;
+        }
+        if !nav.contains(&anchor_idx) {
+            self.peek_rotation(anchor_idx)?;
+            return Some(self.facet_outside_composition(anchor_idx));
+        }
+        let final_cover = self.final_cover_spread_enabled_for_current_book();
+        let placement = self.spread_singleton_display_endpoint_settings();
+        let alone = self.page_alone_enabled_for_current_book();
+        let needs_complete =
+            spread_composition_requires_complete(self.spread_mode, final_cover, placement, alone);
+        let eligible = if needs_complete && self.spread_complete_book_context_eligible() {
+            cache.complete_page_permutation?
+        } else {
+            false
+        };
+        let page_alone = effective_spread_page_alone(self.spread_mode, alone, eligible);
+        if token.page_alone != page_alone {
+            return None;
+        }
+        self.spread_display_composition_for_cached_unit(
+            &cache.units,
+            cache.unit_position(anchor_idx)?,
+            anchor_idx,
+            final_cover,
+            placement,
+            eligible,
+        )
+    }
+
     /// A currently shown page may outlive a temporary facet. Keep that one real
     /// page without importing excluded neighbors or automatic endpoint companions.
-    fn facet_outside_composition(&self, idx: usize) -> SpreadDisplayComposition {
+    fn facet_outside_unit(&self, idx: usize) -> SpreadDisplayUnit {
         let directive = self
             .composed_book_layout()
             .and_then(|layout| layout.page_override(idx));
@@ -20787,6 +22327,7 @@ impl App {
             &[idx],
             self.spread_mode,
             None,
+            self.spread_step_start_idx(),
             crate::settings::PageAloneSettings::default(),
             &overrides,
             |_, page| {
@@ -20803,8 +22344,16 @@ impl App {
             },
             |_| true,
         );
+        units
+            .into_iter()
+            .next()
+            .expect("facet singleton contains its anchor")
+    }
+
+    fn facet_outside_composition(&self, idx: usize) -> SpreadDisplayComposition {
+        let unit = self.facet_outside_unit(idx);
         resolve_spread_display_composition(
-            &units,
+            std::slice::from_ref(&unit),
             0,
             self.spread_mode,
             false,
@@ -20854,14 +22403,12 @@ impl App {
     ) -> (bool, crate::settings::SingletonSpreadEndpointSettings, bool) {
         let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
         let singleton_placement_enabled = self.spread_singleton_display_endpoint_settings();
-        let eligible = ((self.spread_mode.has_cover() && final_cover_enabled)
-            || singleton_placement_enabled.first
-            || singleton_placement_enabled.last
-            || (self.spread_mode.has_cover() && {
-                let page_alone = self.page_alone_enabled_for_current_book();
-                page_alone.after_cover || page_alone.last
-            }))
-            && self.spread_complete_book_eligible(nav);
+        let eligible = spread_composition_requires_complete(
+            self.spread_mode,
+            final_cover_enabled,
+            singleton_placement_enabled,
+            self.page_alone_enabled_for_current_book(),
+        ) && self.spread_complete_book_eligible(nav);
         (final_cover_enabled, singleton_placement_enabled, eligible)
     }
 
@@ -20971,6 +22518,7 @@ impl App {
         token.items_generation == self.items_generation
             && token.spread_mode == self.spread_mode
             && token.shift_anchor_idx == self.spread_shift_anchor_idx()
+            && token.exact_start == self.spread_step_start_idx()
             && token.landscape_epoch == cache.landscape_epoch
             && token.composed == composed
             && !cache.rotation_recheck_all
@@ -21008,12 +22556,7 @@ impl App {
     /// One cold pure derivation under the existing unit owner. Never resolve
     /// shift, read metadata, select a display texture, or replace visible proof.
     pub(crate) fn prepare_final_demand_topologies(&mut self) {
-        if !self.settings.page_turn_animation_enabled
-            || !self.reading_flow.is_paged()
-            || self.spread_mode.is_split()
-            || self.fullscreen_idx.is_none()
-            || self.remote_session_blocks_local_control()
-        {
+        if self.fullscreen_idx.is_none() || !self.next_unit_final_prepare_enabled() {
             return;
         }
         // A validated resume adopts results before the runtime changes from
@@ -21118,6 +22661,7 @@ impl App {
             nav,
             self.spread_mode,
             token.shift_anchor_idx,
+            token.exact_start,
             page_alone,
             overrides,
             |_, idx| {
@@ -21138,11 +22682,7 @@ impl App {
     /// Observation only in D3-1. Slideshow uses its actual installed still-image
     /// navigation list; Collection's future snapshot is never guessed here.
     pub(crate) fn observe_next_final_unit_demand(&mut self) {
-        if !crate::perf::is_enabled()
-            || !self.settings.page_turn_animation_enabled
-            || !self.reading_flow.is_paged()
-            || self.spread_mode.is_split()
-        {
+        if !crate::perf::is_enabled() || !self.next_unit_final_prepare_enabled() {
             return;
         }
         let Some(idx) = self.fullscreen_idx else {
@@ -21276,6 +22816,7 @@ impl App {
             || token.spread_mode != self.spread_mode
             || token.landscape_epoch != cache.landscape_epoch
             || token.shift_anchor_idx != self.spread_shift_anchor_idx()
+            || token.exact_start != self.spread_step_start_idx()
             || cache.rotation_recheck_all
             || !cache.rotation_recheck_indices.is_empty()
             || self.viewer_navigation_caches.source
@@ -21434,7 +22975,7 @@ impl App {
     ///   分割したまま描くと左右が同じ絵になる。保存しない一時値なので戻せば分割も戻る。
     ///
     /// 連結読み中も分割する。同じステップ列から段を組むので、送りと並びが食い違わない。
-    fn split_direction_now(&self) -> Option<crate::page_split::SplitDirection> {
+    pub(crate) fn split_direction_now(&self) -> Option<crate::page_split::SplitDirection> {
         let direction = crate::page_split::SplitDirection::from_spread_mode(self.spread_mode)?;
         if self.fs_free_rotation.abs() > TRANSFORM_EPSILON {
             return None;
@@ -21474,8 +23015,10 @@ impl App {
 
     /// 表示中のページと分割モードから、左右の記憶を辻褄の合う値へ寄せる。
     ///
-    /// ページを開く入口 (一覧・しおり・検索・シークバー・履歴・Ctrl+↑↓) は多く、その
-    /// すべてに「左右を戻す」を足すと必ずどれか漏れる。**表示側で 1 か所そろえる。**
+    /// ページを開く入口 (一覧・しおり・検索・シークバー・履歴・Ctrl+↑↓) は多いので、
+    /// 新規入場・別ページの slice は共通 open の受理境界で `Full` に戻す。
+    /// ここでは寸法と分割方向を **表示側で 1 か所そろえる。** 明示 slice と、
+    /// 同一ページの refresh・方向切替で見ている半分は保つ。
     /// 分割していないページや分割 OFF では `Full` に戻すので、記憶が居残らない。
     fn reconcile_fullscreen_page_slice(&mut self, fs_idx: usize) {
         let Some(direction) = self.split_direction_now() else {
@@ -21630,10 +23173,13 @@ impl App {
         nav: &[usize],
     ) -> Vec<Vec<usize>> {
         let rotations = self.get_rotations_for_indices(nav);
-        build_spread_display_units_with_predicates(
+        build_spread_display_units_with_overrides(
             nav,
             self.spread_mode,
             self.spread_shift_anchor_idx(),
+            self.spread_step_start_idx(),
+            crate::settings::PageAloneSettings::default(),
+            &HashMap::new(),
             |nav_pos, idx| {
                 self.page_is_landscape(
                     idx,
@@ -22118,7 +23664,10 @@ impl App {
         self.fullscreen_navigator_interaction.invalidate();
     }
 
-    fn set_fullscreen_page_slice_for_display_unit(&mut self, slice: crate::page_split::PageSlice) {
+    pub(crate) fn set_fullscreen_page_slice_for_display_unit(
+        &mut self,
+        slice: crate::page_split::PageSlice,
+    ) {
         if self.fullscreen_page_slice == slice {
             return;
         }
@@ -22126,14 +23675,43 @@ impl App {
         self.fullscreen_page_slice = slice;
     }
 
+    /// Only an accepted same-source navigation can request a new initial pan.
+    /// Dimension/mode reconciliation continues to use the setter directly.
+    fn accept_fullscreen_page_slice_navigation(
+        &mut self,
+        anchor_idx: usize,
+        slice: crate::page_split::PageSlice,
+    ) {
+        self.accept_fullscreen_page_slice_navigation_with_landing(anchor_idx, slice, None);
+    }
+
+    fn accept_fullscreen_page_slice_navigation_with_landing(
+        &mut self,
+        anchor_idx: usize,
+        slice: crate::page_split::PageSlice,
+        landing: Option<FsPageLanding>,
+    ) {
+        let changed = self.fullscreen_page_slice != slice;
+        self.set_fullscreen_page_slice_for_display_unit(slice);
+        if changed {
+            self.request_fs_initial_placement_with_kind(
+                anchor_idx,
+                landing.map_or(
+                    FsInitialPlacementKind::Setting,
+                    FsPageLanding::initial_placement_kind,
+                ),
+            );
+        }
+    }
+
     pub(crate) fn similar_preview_session(
         &mut self,
         ctx: &egui::Context,
     ) -> Option<crate::similar_preview::SimilarPreviewSession> {
         let page_idx = self.fullscreen_idx?;
-        if self.is_panorama_mode_active(page_idx)
+        if self.fs_exclusive_view_active(page_idx).is_some()
             || self.analysis_mode
-            || self.fs_zoom_mode_engaged()
+            || self.fs_zoom_mode_effective()
             || self.is_overlay_edit_mode_active()
             || self.view_trim_mode
             || matches!(
@@ -23415,15 +24993,6 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn parked_live_music_close_slot_rect(
-        full_rect: egui::Rect,
-        edge_trigger: f32,
-    ) -> Option<egui::Rect> {
-        Self::parked_live_music_window_layout(full_rect, edge_trigger)
-            .map(|layout| Self::music_chrome_close_slot_rect(layout.top_rect))
-    }
-
-    #[cfg(windows)]
     fn music_chrome_title_clip_rect(
         top_rect: egui::Rect,
         first_right_control_left: f32,
@@ -23489,6 +25058,13 @@ impl App {
         info: &crate::app::ParkedLiveMusicWindowInfo,
         close_requested: &mut bool,
     ) {
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let painter = ui.painter_at(full_rect);
         let bg = crate::ui_music_timeline::MUSIC_VIEW_BG;
         painter.rect_filled(full_rect, 0.0, bg);
@@ -23580,6 +25156,7 @@ impl App {
         ui: &mut egui::Ui,
         full_rect: egui::Rect,
         id: &'static str,
+        pointer_close_owned_by_gesture: bool,
         close_requested: &mut bool,
     ) -> egui::Rect {
         let close_rect = detached_image_window_bar_close_button_rect(full_rect);
@@ -23599,7 +25176,13 @@ impl App {
             |p, c, r| draw_close_icon(p, c, r),
         )
         .hover_tip_dark("閉じる");
-        if close_resp.clicked() {
+        // The callback's canonical gesture owner consumes pointer close. Keep
+        // the existing keyboard/accessibility fact independent of pointer input.
+        if if pointer_close_owned_by_gesture {
+            close_resp.clicked_with_keyboard_or_accessibility()
+        } else {
+            close_resp.clicked()
+        } {
             *close_requested = true;
         }
         close_rect
@@ -23611,6 +25194,7 @@ impl App {
         ctx: &egui::Context,
         full_rect: egui::Rect,
         window: &crate::app::DeferredDetachedImageWindowView,
+        pointer_close_owned_by_gesture: bool,
         close_requested: &mut bool,
     ) {
         let hover_in_top = ctx.input(|i| {
@@ -23645,6 +25229,7 @@ impl App {
             ui,
             full_rect,
             "detached_image_close_btn",
+            pointer_close_owned_by_gesture,
             close_requested,
         );
         let mut next_x = close_rect.left();
@@ -23679,6 +25264,9 @@ impl App {
         batch: &mut DetachedImageWindowEventBatch,
     ) {
         match event {
+            crate::app::DeferredDetachedImageWindowEvent::Activation { request } => {
+                batch.activation_requests.push(request);
+            }
             crate::app::DeferredDetachedImageWindowEvent::PageOverview {
                 id,
                 command,
@@ -23806,7 +25394,7 @@ impl App {
         }
 
         let crate::app::DetachedRightDragEvent { sequence, kind } = event;
-        let (secondary_pressed, secondary_down, secondary_released, pointer_pos) = match kind {
+        let (button_events, secondary_down, pointer_pos) = match kind {
             crate::app::DetachedRightDragEventKind::Cancel { reason } => {
                 self.cancel_detached_right_drag_owner(window_id, reason.as_str());
                 self.log_detached_image_window_debug(format!(
@@ -23816,22 +25404,11 @@ impl App {
                 return;
             }
             crate::app::DetachedRightDragEventKind::Input {
-                secondary_pressed,
+                button_events,
                 secondary_down,
-                secondary_released,
                 pointer_pos,
-            } => (
-                secondary_pressed,
-                secondary_down,
-                secondary_released,
-                pointer_pos,
-            ),
+            } => (button_events, secondary_down, pointer_pos),
         };
-
-        if secondary_pressed && pointer_pos.is_some_and(|pos| pos.y <= TOP_BAR_HEIGHT) {
-            self.cancel_detached_right_drag_owner(window_id, "right_drag_passive_chrome");
-            return;
-        }
 
         let mode = self
             .settings
@@ -23844,71 +25421,135 @@ impl App {
             return;
         }
 
-        let fallback_pos = self.right_drag_pointer_pos(owner);
-        let Some(pos) = pointer_pos.or(fallback_pos) else {
-            if secondary_released {
-                self.cancel_detached_right_drag_owner(window_id, "right_drag_position_missing");
-            }
-            return;
-        };
-
-        let recognition = match mode {
-            RightDragMode::RingShortcut => {
-                let Some(ring_context) = right_drag_context.ring_context() else {
-                    self.cancel_detached_right_drag_owner(window_id, "right_drag_context_invalid");
-                    return;
-                };
-                if secondary_pressed {
-                    self.start_mouse_ring_flick(ctx, owner, ring_context, pos, None);
+        let mut outcome = MouseFlickOutcome::None;
+        for event in button_events {
+            let (pos, pressed, released) = match event {
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    ..
+                } => {
+                    self.cancel_detached_right_drag_owner(window_id, "right_drag_primary_press");
+                    continue;
                 }
-                self.recognize_mouse_ring_flick_with_pos(
-                    ctx,
-                    owner,
-                    ring_context,
-                    pos,
-                    secondary_down,
-                    secondary_released,
-                )
-            }
-            RightDragMode::MouseGesture => {
-                if secondary_pressed {
-                    self.start_mouse_gesture(ctx, owner, right_drag_context, pos, None);
+                egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: None,
+                } => {
+                    // This terminal owns only the current hold, not a command
+                    // already accepted from an earlier completed operation.
+                    self.cancel_right_drag_for_owner(owner);
+                    continue;
                 }
-                self.recognize_mouse_gesture_with_pos(
-                    ctx,
-                    owner,
-                    right_drag_context,
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
                     pos,
-                    secondary_down,
-                    secondary_released,
-                )
+                } => {
+                    if pos.y <= TOP_BAR_HEIGHT {
+                        self.cancel_detached_right_drag_owner(
+                            window_id,
+                            "right_drag_passive_chrome",
+                        );
+                        continue;
+                    }
+                    (pos, true, false)
+                }
+                egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: Some(pos),
+                } => (pos, false, true),
+                _ => continue,
+            };
+            let recognition = match mode {
+                RightDragMode::RingShortcut => {
+                    let Some(ring_context) = right_drag_context.ring_context() else {
+                        self.cancel_detached_right_drag_owner(
+                            window_id,
+                            "right_drag_context_invalid",
+                        );
+                        return;
+                    };
+                    if pressed {
+                        self.start_mouse_ring_flick(ctx, owner, ring_context, pos, None);
+                        continue;
+                    }
+                    self.recognize_mouse_ring_flick_with_pos(
+                        ctx,
+                        owner,
+                        ring_context,
+                        pos,
+                        !released,
+                        released,
+                    )
+                }
+                RightDragMode::MouseGesture => {
+                    if pressed {
+                        self.start_mouse_gesture(ctx, owner, right_drag_context, pos, None);
+                        continue;
+                    }
+                    self.recognize_mouse_gesture_with_pos(
+                        ctx,
+                        owner,
+                        right_drag_context,
+                        pos,
+                        !released,
+                        released,
+                    )
+                }
+                RightDragMode::Disabled | RightDragMode::Unknown(_) => unreachable!(),
+            };
+            outcome = recognition.outcome;
+            if let Some(command) = recognition.command {
+                self.queue_recognized_detached_right_drag_command(
+                    window_id,
+                    command,
+                    "passive_right_drag_recognized",
+                );
+                ctx.request_repaint();
+            } else if outcome == MouseFlickOutcome::ShortTap {
+                // Enabled ring/gesture modes preserve the existing configurable short-click
+                // behavior, but only after activation and an owning-context mount.
+                self.queue_recognized_detached_right_drag_command(
+                    window_id,
+                    RightDragCommand::ViewerShortRightClick {
+                        context: right_drag_context,
+                        pos,
+                    },
+                    "passive_right_drag_short_tap",
+                );
+                ctx.request_repaint();
             }
-            RightDragMode::Disabled | RightDragMode::Unknown(_) => unreachable!(),
-        };
-        let outcome = recognition.outcome;
-        if let Some(command) = recognition.command {
-            self.queue_recognized_detached_right_drag_command(
-                window_id,
-                command,
-                "passive_right_drag_recognized",
-            );
-            ctx.request_repaint();
-        } else if outcome == MouseFlickOutcome::ShortTap {
-            // Enabled ring/gesture modes preserve the existing configurable short-click
-            // behavior, but only after activation and an owning-context mount.
-            self.queue_recognized_detached_right_drag_command(
-                window_id,
-                RightDragCommand::ViewerShortRightClick {
-                    context: right_drag_context,
-                    pos,
-                },
-                "passive_right_drag_short_tap",
-            );
-            ctx.request_repaint();
+        }
+        if let Some(fallback_pos) = self.right_drag_pointer_pos(owner) {
+            let pos = pointer_pos.unwrap_or(fallback_pos);
+            match mode {
+                RightDragMode::RingShortcut => {
+                    if let Some(context) = right_drag_context.ring_context() {
+                        self.recognize_mouse_ring_flick_with_pos(
+                            ctx,
+                            owner,
+                            context,
+                            pos,
+                            secondary_down,
+                            false,
+                        );
+                    }
+                }
+                RightDragMode::MouseGesture => {
+                    self.recognize_mouse_gesture_with_pos(
+                        ctx,
+                        owner,
+                        right_drag_context,
+                        pos,
+                        secondary_down,
+                        false,
+                    );
+                }
+                RightDragMode::Disabled | RightDragMode::Unknown(_) => unreachable!(),
+            }
         }
         self.log_detached_image_window_debug(format!(
             "passive_right_drag_sample id={window_id} sequence={sequence} \
-             pressed={secondary_pressed} down={secondary_down} released={secondary_released} \
+             down={secondary_down} \
              outcome={outcome:?} mode={mode:?}"
         ));
     }
@@ -23918,7 +25559,6 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         mut batch: DetachedImageWindowEventBatch,
-        defer_activations: bool,
     ) {
         if let Some(target_window_id) = self.sidecar_restore_target_window_id() {
             // Only the restore target owns the modal. Sibling passive/native windows keep their
@@ -23989,33 +25629,36 @@ impl App {
                 window.activation_armed = activation_armed;
             }
         }
+        for request in batch.activation_requests.drain(..) {
+            if batch.close_ids.contains(&request.window_id) {
+                request.log(
+                    "discard",
+                    crate::app::DetachedActivationDecision::CloseOwned,
+                );
+            } else {
+                self.accept_discrete_detached_activation(ctx, request);
+            }
+        }
         batch.activate_ids.sort_unstable();
         batch.activate_ids.dedup();
         for id in batch.activate_ids {
-            if batch.close_ids.contains(&id) {
-                self.log_detached_image_window_debug(format!(
-                    "passive_activate_skipped id={id} close=true",
-                ));
-                continue;
-            }
-            if defer_activations {
-                self.queue_deferred_detached_window_activation(id, "deferred_passive_activate");
-                ctx.request_repaint();
-                break;
-            }
-            if self.activate_detached_image_window_snapshot(ctx, id) {
-                self.log_detached_image_window_debug(format!(
-                    "passive_activate_committed id={id} passive_windows={} active_context={}",
-                    self.detached_image_windows.len(),
-                    self.active_detached_context_is_at_rest()
-                ));
-                break;
+            let source = if self.detached_window_state_is_parked_live(id) {
+                crate::app::DetachedActivationSource::NativeMedia
             } else {
-                self.log_detached_image_window_debug(format!(
-                    "passive_activate_failed id={id} passive_windows={} active_context={}",
-                    self.detached_image_windows.len(),
-                    self.active_detached_context_is_at_rest()
-                ));
+                crate::app::DetachedActivationSource::ClientClick
+            };
+            let request = self.detached_activation_request(ctx, id, source);
+            if batch.close_ids.contains(&id) {
+                request.log(
+                    "discard",
+                    crate::app::DetachedActivationDecision::CloseOwned,
+                );
+            } else {
+                if self.accept_discrete_detached_activation(ctx, request)
+                    == crate::app::DetachedActivationDecision::Accepted
+                {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
             }
         }
         self.prune_deferred_detached_image_window_views();
@@ -24064,12 +25707,36 @@ impl App {
         reason: &'static str,
         activate_ids: Option<&[u64]>,
     ) {
+        self.close_detached_image_windows_by_ids_with_cause(
+            ctx,
+            close_ids,
+            reason,
+            activate_ids,
+            crate::app::ViewerCloseCause::User,
+        );
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn close_detached_image_windows_by_ids_with_cause(
+        &mut self,
+        ctx: &egui::Context,
+        close_ids: &[u64],
+        reason: &'static str,
+        activate_ids: Option<&[u64]>,
+        cause: crate::app::ViewerCloseCause,
+    ) {
         if close_ids.is_empty() {
             return;
         }
         let mut close_ids = close_ids.to_vec();
         close_ids.sort_unstable();
         close_ids.dedup();
+        let owners = close_ids
+            .iter()
+            .filter_map(|id| {
+                self.capture_detached_close_owner(Self::detached_session_lease(*id), cause)
+            })
+            .collect::<Vec<_>>();
         let activate_ids = activate_ids.unwrap_or(&[]);
         self.log_detached_image_window_debug(format!(
             "{reason} ids={:?} passive_before={} activate_ids={:?}",
@@ -24090,14 +25757,24 @@ impl App {
                 ));
             }
         }
-        let _ = self.teardown_paused_media_bundles_for_window_ids(&close_ids, reason);
+        let _ = self
+            .teardown_paused_media_bundles_with_close_owners(&close_ids, reason, cause, &owners);
         self.detached_image_windows
             .retain(|window| !close_ids.contains(&window.id));
         for id in &close_ids {
-            self.remove_detached_window_runtime(*id, reason);
+            if let Some(owner) = owners.iter().find(|owner| owner.lease.window_id == *id) {
+                self.remove_detached_window_runtime_owned(*owner, reason);
+            } else {
+                self.remove_detached_window_runtime(*id, reason);
+            }
             self.deferred_detached_image_window_views.remove(id);
         }
-        self.focus_main_after_detached_window_close_if_idle(ctx, reason);
+        if let Some(owner) = owners
+            .iter()
+            .find(|owner| owner.policy().main_focus == crate::app::DetachedCloseFocus::Existing)
+        {
+            self.focus_main_after_detached_close_if_idle(ctx, *owner, reason);
+        }
         ctx.request_repaint();
     }
 
@@ -24117,7 +25794,7 @@ impl App {
                 self.queue_deferred_detached_image_window_event(ctx, event, &mut deferred_batch);
             }
         }
-        self.apply_detached_image_window_event_batch(ctx, deferred_batch, true);
+        self.apply_detached_image_window_event_batch(ctx, deferred_batch);
     }
 
     #[cfg(all(windows, test))]
@@ -24139,7 +25816,7 @@ impl App {
             right_drag_events: events,
             ..Default::default()
         };
-        self.apply_detached_image_window_event_batch(ctx, batch, true);
+        self.apply_detached_image_window_event_batch(ctx, batch);
     }
 
     #[cfg(windows)]
@@ -24196,6 +25873,7 @@ impl App {
 
         if self.detached_image_windows.is_empty() {
             self.prune_deferred_detached_image_window_views();
+            self.sync_detached_native_input_targets(ctx);
             return;
         }
 
@@ -24236,6 +25914,7 @@ impl App {
 
         if self.detached_image_windows.is_empty() {
             self.prune_deferred_detached_image_window_views();
+            self.sync_detached_native_input_targets(ctx);
             return;
         }
         #[cfg(feature = "test-script")]
@@ -24254,7 +25933,6 @@ impl App {
             }
         }
         let mut render_batch = DetachedImageWindowEventBatch::default();
-        let mut unconfirmed_deferred_registered = false;
         for window in &deferred_windows {
             let sidecar_restore_presentation = self
                 .sidecar_restore_blocks_window(window.id)
@@ -24282,18 +25960,6 @@ impl App {
                 ));
             }
             let right_drag_owner = crate::ring_shortcut::RightDragOwner::DetachedWindow(window.id);
-            if !self.deferred_detached_window_registration_allowed(
-                window.id,
-                &mut unconfirmed_deferred_registered,
-            ) {
-                self.log_detached_image_window_debug(format!(
-                    "deferred_registration_delayed id={} reason=unconfirmed_hwnd_serialized \
-                     passive_windows={}",
-                    window.id,
-                    self.detached_image_windows.len()
-                ));
-                continue;
-            }
             self.request_detached_right_drag_guide_repaint(ctx, right_drag_owner, viewport_id);
             let apply_initial_placement = self
                 .detached_window_hwnd_alive_for_window_id(window.id)
@@ -24325,6 +25991,19 @@ impl App {
                 apply_initial_placement,
             );
             let shared = self.deferred_detached_image_window_shared(view);
+            let activation_template = self.detached_activation_request(
+                ctx,
+                window.id,
+                crate::app::DetachedActivationSource::ClientClick,
+            );
+            let activation_blocked = self.common_modal_dialog_open()
+                || self.document_open_modal_admission_blocked()
+                || sidecar_restore_presentation.is_some();
+            shared.set_activation_availability(if activation_blocked {
+                crate::app::detached_activation_gesture::ClientActivationAvailability::Blocked
+            } else {
+                crate::app::detached_activation_gesture::ClientActivationAvailability::Available
+            });
             ctx.show_viewport_deferred(viewport_id, builder, move |vp_ctx_ui, _class| {
                 let vp_ctx = &vp_ctx_ui.ctx().clone();
                 #[cfg(feature = "test-script")]
@@ -24357,10 +26036,13 @@ impl App {
                     .then(|| shared.capture_right_drag_event(vp_ctx, focused))
                     .flatten();
                 let mut bar_close_requested = false;
+                let mut activation_surface = egui::Rect::NOTHING;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(view.margin_color))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
+                        activation_surface = full_rect;
                         if first_callback {
                             Self::log_detached_frozen_page_restore_debug(
                                 &view,
@@ -24408,14 +26090,16 @@ impl App {
                             crate::test_script::discard_drawn_paint(vp_ctx.viewport_id());
                         }
                         if view.display.overview().is_some() {
-                            bar_close_requested |=
-                                Self::draw_page_overview_window_close(ui, full_rect);
+                            // Pointer close has the same canonical owner as the
+                            // ordinary bar, including an initial coalesced tap.
+                            Self::draw_page_overview_window_close(ui, full_rect);
                         } else {
                             Self::draw_detached_image_window_bar(
                                 ui,
                                 vp_ctx,
                                 full_rect,
                                 &view,
+                                true,
                                 &mut bar_close_requested,
                             );
                         }
@@ -24431,6 +26115,119 @@ impl App {
                         vp_ctx,
                         presentation,
                     );
+                }
+                use crate::app::detached_activation_gesture::{
+                    ClientActivationAvailability, ClientActivationSource,
+                };
+                let command_owned = bar_close_requested
+                    || view.display.overview().is_some()
+                    || right_drag.is_some()
+                    || vp_ctx.input(|input| {
+                        input.pointer.secondary_down()
+                            || input.events.iter().any(|event| {
+                                matches!(
+                                    event,
+                                    egui::Event::PointerButton {
+                                        button: egui::PointerButton::Secondary,
+                                        ..
+                                    }
+                                )
+                            })
+                    });
+                let availability = if activation_blocked {
+                    ClientActivationAvailability::Blocked
+                } else if command_owned {
+                    ClientActivationAvailability::CommandOwned
+                } else {
+                    ClientActivationAvailability::Available
+                };
+                let geometry = crate::touch_input::TapZoneGeometry {
+                    surface: activation_surface,
+                    excluded: Vec::new(),
+                    behavior: crate::touch_input::TouchSurfaceBehavior::Viewer {
+                        accepts_pinch: true,
+                        tap_zones: true,
+                    },
+                };
+                let mut client_scope = activation_template.clone();
+                client_scope.registration = vp_ctx.viewport_registration(viewport_id);
+                client_scope.allocation = client_scope
+                    .registration
+                    .and_then(crate::key_input::native_input_allocation_witness);
+                let close_rect = if view.display.overview().is_some() {
+                    Self::page_overview_window_close_rect(activation_surface)
+                } else {
+                    detached_image_window_bar_close_button_rect(activation_surface)
+                };
+                let source = shared.capture_client_activation(
+                    vp_ctx,
+                    geometry,
+                    availability,
+                    client_scope.clone(),
+                    close_rect,
+                );
+                if let Some(source) = source {
+                    let mut request = client_scope.clone();
+                    request.source = match source {
+                        ClientActivationSource::MouseClick => {
+                            crate::app::DetachedActivationSource::ClientClick
+                        }
+                        ClientActivationSource::TouchTap => {
+                            crate::app::DetachedActivationSource::TouchTap
+                        }
+                    };
+                    request.log("callback", crate::app::DetachedActivationDecision::Accepted);
+                    shared.push_event(crate::app::DeferredDetachedImageWindowEvent::Activation {
+                        request,
+                    });
+                    vp_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+                use crate::app::detached_activation_gesture::{
+                    ClientActivationCancelReason, ClientActivationDecision,
+                };
+                let log_client_decision = |origin: Option<crate::app::DetachedActivationRequest>,
+                                           source: ClientActivationSource,
+                                           boundary: &str,
+                                           decision: crate::app::DetachedActivationDecision,
+                                           reason: Option<ClientActivationCancelReason>| {
+                    let source = match source {
+                        ClientActivationSource::MouseClick => crate::app::DetachedActivationSource::ClientClick,
+                        ClientActivationSource::TouchTap => crate::app::DetachedActivationSource::TouchTap,
+                    };
+                    if let Some(mut request) = origin {
+                        request.source = source;
+                        if let Some(reason) = reason {
+                            request.log_client_cancelled(boundary, decision, reason);
+                        } else {
+                            request.log(boundary, decision);
+                        }
+                    } else {
+                        // No generation-time proof exists for this input. Record
+                        // that absence without attributing it to a successor.
+                        let reason = reason.map(|reason| format!(" reason={reason:?}")).unwrap_or_default();
+                        crate::logger::log(format!(
+                            "[detached-activation] boundary={boundary} source={source:?} decision={decision:?}{reason} window=unknown registration=None context=None viewport={viewport_id:?}"
+                        ));
+                    }
+                };
+                for scoped in shared.drain_client_activation_decisions() {
+                    match scoped.decision {
+                        ClientActivationDecision::CompletedClose(source) => {
+                            bar_close_requested = true;
+                            log_client_decision(scoped.scope, source, "callback", crate::app::DetachedActivationDecision::CloseOwned, None);
+                        }
+                        ClientActivationDecision::Cancelled { source, reason } => {
+                            let decision = match reason {
+                                ClientActivationCancelReason::NotParked => crate::app::DetachedActivationDecision::NotParked,
+                                ClientActivationCancelReason::ModalOwned => crate::app::DetachedActivationDecision::ModalOwned,
+                                ClientActivationCancelReason::CommandOwned => crate::app::DetachedActivationDecision::CommandOwned,
+                                ClientActivationCancelReason::Native(crate::key_input::NativeInputCancelReason::RetiredRegistration) => crate::app::DetachedActivationDecision::RetiredRegistration,
+                                _ => crate::app::DetachedActivationDecision::GestureCancelled,
+                            };
+                            log_client_decision(scoped.scope, source, "callback_discard", decision, Some(reason));
+                        }
+                        ClientActivationDecision::Completed(_) => {}
+                    }
                 }
                 // Passive deferred still windows carry only pointer samples back to the root;
                 // they contain no text input, so IME state remains owned by the root App pass.
@@ -24527,14 +26324,11 @@ impl App {
             let mut secondary_pressed = false;
             let mut secondary_down = false;
             let mut secondary_released = false;
+            let mut right_drag_button_events = Vec::new();
             let mut pointer_pos = None;
             let mut scroll_activation_candidate = false;
             let mut key_activation_candidate = false;
             let mut wheel_activation_candidate = false;
-
-            #[cfg(windows)]
-            let hwnd_before =
-                self.detached_window_hwnd_snapshot_before_show(window.id, "passive", viewport_id);
             let view = crate::app::DeferredDetachedImageWindowView::from_snapshot(
                 &window,
                 window_placement,
@@ -24542,6 +26336,9 @@ impl App {
                 None,
                 egui::Color32::BLACK,
             );
+            // Keep the existing native input observer registered for this live
+            // parked viewport; its non-client producer uses the shared queue.
+            let _native_transport = self.deferred_detached_image_window_shared(view.clone());
             #[cfg(feature = "test-script")]
             let mut test_script_passive_frame = None;
             let right_drag_guide = egui_owns_right_drag
@@ -24578,13 +26375,25 @@ impl App {
                     secondary_pressed,
                     secondary_down,
                     secondary_released,
+                    right_drag_button_events,
                     pointer_pos,
                     scroll_activation_candidate,
                     key_activation_candidate,
                     wheel_activation_candidate,
                 ) = vp_ctx.input(|i| {
                     if sidecar_restore_presentation.is_some() {
-                        return (false, false, false, false, false, None, false, false, false);
+                        return (
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            Vec::new(),
+                            None,
+                            false,
+                            false,
+                            false,
+                        );
                     }
                     let primary_pressed = i.pointer.primary_pressed();
                     let primary_released = i.pointer.primary_released();
@@ -24605,6 +26414,7 @@ impl App {
                         i.pointer.secondary_pressed(),
                         i.pointer.secondary_down(),
                         i.pointer.secondary_released(),
+                        i.pointer.button_events().collect(),
                         i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
                         scroll,
                         key,
@@ -24615,6 +26425,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         let full_rect = ui.max_rect();
                         if let Some(info) = parked_live_music_info.as_ref() {
                             self.draw_parked_live_music_window(
@@ -24652,6 +26463,7 @@ impl App {
                                 vp_ctx,
                                 full_rect,
                                 &view,
+                                false,
                                 &mut bar_close_requested,
                             );
                         }
@@ -24671,13 +26483,7 @@ impl App {
                 }
             });
             #[cfg(windows)]
-            self.register_detached_window_hwnd_after_show(
-                ctx,
-                window.id,
-                "passive",
-                viewport_id,
-                hwnd_before.as_deref(),
-            );
+            self.register_detached_window_hwnd_after_show(ctx, window.id, "passive", viewport_id);
             if apply_initial_placement && self.window_visible {
                 self.request_detached_window_visibility(
                     ctx,
@@ -24699,12 +26505,10 @@ impl App {
             let right_drag_kind = parked_live_egui_right_drag_event_kind(
                 egui_owns_right_drag,
                 right_drag_live,
-                primary_pressed,
                 window.focused_last_frame,
                 focused_now,
-                secondary_pressed,
+                right_drag_button_events,
                 secondary_down,
-                secondary_released,
                 pointer_pos,
             );
             if let Some(kind) = right_drag_kind {
@@ -24815,51 +26619,12 @@ impl App {
             }
             render_batch.focus_updates.push((window.id, focused_now));
         }
-        for id in self.take_parked_live_activation_requests_after_passive_render() {
-            if self.detached_window_state_is_parked_live(id) {
-                self.log_detached_image_window_debug(format!(
-                    "parked_live_native_activate_request_after_passive_render id={id}"
-                ));
-                render_batch.activate_ids.push(id);
-            } else {
-                self.log_detached_image_window_debug(format!(
-                    "parked_live_native_activate_request_dropped id={id} state={:?}",
-                    self.detached_window_state(id)
-                ));
-            }
-        }
-        self.apply_detached_image_window_event_batch(ctx, render_batch, false);
-    }
-
-    #[cfg(windows)]
-    fn install_key_input_subclass_for_viewport_rect(
-        &self,
-        viewport: egui::ViewportId,
-        outer_rect: egui::Rect,
-        pixels_per_point: f32,
-    ) {
-        use windows::Win32::Foundation::{HWND, RECT};
-
-        let Some(main_hwnd) = self.main_hwnd else {
-            return;
-        };
-        let scale = pixels_per_point.max(0.5);
-        let expected = RECT {
-            left: (outer_rect.min.x * scale).round() as i32,
-            top: (outer_rect.min.y * scale).round() as i32,
-            right: (outer_rect.max.x * scale).round() as i32,
-            bottom: (outer_rect.max.y * scale).round() as i32,
-        };
-        let Some(hwnd) = crate::dwm_transitions::find_visible_thread_window_matching_rect(
-            HWND(main_hwnd as *mut _),
-            expected,
-        ) else {
-            return;
-        };
-        let hwnd_raw = hwnd.0 as usize as u64;
-        if hwnd_raw != 0 {
-            crate::key_input::install_viewport_window_subclass(hwnd_raw, viewport);
-        }
+        // Native media has already submitted an identity-bearing intent at its
+        // input owner. These legacy transport IDs are acknowledgements only;
+        // discarded/committed requests must never be reconstructed from them.
+        self.take_parked_live_activation_requests_after_passive_render();
+        self.apply_detached_image_window_event_batch(ctx, render_batch);
+        self.sync_detached_native_input_targets(ctx);
     }
 
     pub(crate) fn fullscreen_seek_overlay_allowed(&self, fs_idx: usize, is_video: bool) -> bool {
@@ -24944,11 +26709,12 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// The fixed top bar may reserve image space only while the same chrome is drawable.
-    /// Keep this predicate shared with the draw gate so edit/capture/music modes cannot
-    /// leave an empty strip at the top of the fullscreen canvas.
+    /// Shared surface/mode gate for drawing, reserving space, and admitting new
+    /// top-bar presses. Overview owns its own header even while the ordinary
+    /// bar's previous-frame widget geometry is still recorded in this viewport.
     fn fullscreen_top_bar_chrome_allowed(&self, fs_idx: usize) -> bool {
-        !self.is_overlay_edit_mode_active()
+        self.page_overview.session().is_none()
+            && !self.is_overlay_edit_mode_active()
             && self.capture_region_selection.is_none()
             && !self.fs_music_view_active(fs_idx)
     }
@@ -24969,6 +26735,15 @@ impl App {
     }
 
     fn fs_front_menu_presented(&mut self, ctx: &egui::Context, full_rect: egui::Rect) -> bool {
+        self.fs_front_menu_presented_for_viewport(ctx, full_rect, ctx.viewport_id())
+    }
+
+    fn fs_front_menu_presented_for_viewport(
+        &mut self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        viewport: egui::ViewportId,
+    ) -> bool {
         let Some(idx) = self.fullscreen_idx else {
             return false;
         };
@@ -24977,18 +26752,31 @@ impl App {
                 self.items.get(idx),
                 Some(GridItem::Video(_) | GridItem::Audio(_))
             ),
-            self.panorama_state.is_some(),
-            self.is_panorama_mode_active(idx),
+            self.panorama_state().is_some(),
+            self.fs_exclusive_view_active(idx).is_some() && !self.fs_exclusive_view.is_plane_view(),
         );
-        let rotation = fs_rotation_popup_open(ctx);
-        let seek = fs_still_seek_strip_popup_open(ctx);
+        let (rotation, seek, any_popup) = if viewport == ctx.viewport_id() {
+            (
+                fs_rotation_popup_open(ctx),
+                fs_still_seek_strip_popup_open(ctx),
+                egui::Popup::is_any_open(ctx),
+            )
+        } else {
+            let popup = egui::Popup::current_open_id_for(ctx, viewport);
+            (
+                popup == Some(egui::Id::unique("fs_rotation_btn").with("popup")),
+                popup
+                    == Some(egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup")),
+                popup.is_some(),
+            )
+        };
         (self.fullscreen_top_bar_chrome_allowed(idx)
             && ((eligible.image && (self.fit_popup_open || self.spread_popup_open || rotation))
                 || (eligible.panorama && self.panorama_projection_popup_open)))
             || (seek && self.fullscreen_seek_menu_eligible(full_rect, idx))
             || self.fs_context_menu_presented()
             // egui memory is viewport scoped. Known menus above also need their draw gate.
-            || (egui::Popup::is_any_open(ctx) && !rotation && !seek)
+            || (any_popup && !rotation && !seek)
     }
 
     fn fullscreen_top_bar_locked_for_idx(&self, fs_idx: usize, is_video: bool) -> bool {
@@ -25023,6 +26811,18 @@ impl App {
             && self.still_info_panel_eligible_for_idx(fs_idx, is_video)
     }
 
+    /// Use the draw owner's visibility with the effective (mode-gated) lock.
+    /// Wheel and click admission must agree even when only the lock shows the panel.
+    fn fullscreen_info_panel_visible_for_idx(&self, fs_idx: Option<usize>, is_video: bool) -> bool {
+        let mut panel_state = self.fs_info_panel;
+        panel_state.locked =
+            fs_idx.is_some_and(|idx| self.still_info_panel_lock_effective_for_idx(idx, is_video));
+        panel_state.visible(
+            self.settings.fullscreen_side_panel_mode,
+            self.fullscreen_tag_picker_open,
+        )
+    }
+
     fn still_info_panel_eligible_for_idx(&self, fs_idx: usize, is_video: bool) -> bool {
         still_info_panel_lock_effective(
             true,
@@ -25034,13 +26834,14 @@ impl App {
                 export_crop_active: self.export_crop_mode,
                 view_trim_active: self.view_trim_mode,
                 analysis_active: self.analysis_mode,
-                panorama_active: self.is_panorama_mode_active(fs_idx),
+                panorama_active: self.fs_exclusive_view_active(fs_idx).is_some()
+                    && !self.fs_exclusive_view.is_plane_view(),
                 compare_wipe_active: matches!(
                     self.compare_view_mode,
                     crate::app::CompareViewMode::Wipe { .. }
                 ),
                 overlay_edit_active: self.is_overlay_edit_mode_active(),
-                zoom_active: self.fs_zoom_mode_engaged(),
+                zoom_active: self.fs_zoom_mode_effective(),
             },
         )
     }
@@ -25134,6 +26935,13 @@ impl App {
         chrome: FsNavigationChromeContinuation,
     ) {
         let full_rect = ui.max_rect();
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let layout = self.fs_navigation_gap_layout(full_rect, chrome);
         if let Some(unit) = unit {
             self.draw_fs_display_unit_holdover(ui, ctx, layout.media_rect, unit);
@@ -25407,41 +27215,12 @@ impl App {
             return;
         };
 
-        let painter = ui.painter();
-        let font = egui::FontId::monospace(13.0);
-        let text_color = FULLSCREEN_PAGE_NUMBER_TEXT_COLOR;
-        let galley = painter.layout_no_wrap(label, font, text_color);
-        let padding = egui::vec2(8.0, 4.0);
-        let size = galley.size() + padding * 2.0;
         let bottom_avoid = if self.fs_seek_overlay_visible {
             seek_geometry.total_height + 8.0
         } else {
             0.0
         };
-        let min = egui::pos2(
-            (full_rect.right() - 12.0 - size.x).max(full_rect.left() + 8.0),
-            (full_rect.bottom() - 12.0 - bottom_avoid - size.y).max(full_rect.top() + 8.0),
-        );
-        let rect = egui::Rect::from_min_size(min, size).intersect(full_rect);
-        if rect.width() < 12.0 || rect.height() < 8.0 {
-            return;
-        }
-
-        painter.rect_filled(
-            rect,
-            5.0,
-            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-        );
-        painter.rect_stroke(
-            rect,
-            5.0,
-            egui::Stroke::new(
-                1.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 32),
-            ),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(rect.min + padding, galley, text_color);
+        let _ = paint_fullscreen_page_number_pill(ui.painter(), full_rect, label, bottom_avoid);
     }
 
     #[cfg(test)]
@@ -25514,6 +27293,25 @@ impl App {
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
     ) {
+        self.land_still_page_navigation_target_with_landing(
+            ctx,
+            current_idx,
+            target_idx,
+            load_contract,
+            fs_navigation_perf,
+            None,
+        );
+    }
+
+    fn land_still_page_navigation_target_with_landing(
+        &mut self,
+        ctx: &egui::Context,
+        current_idx: usize,
+        target_idx: usize,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
+        landing: Option<FsPageLanding>,
+    ) {
         if self.continuous_reading_active_for_idx(current_idx)
             && self.continuous_reading_supported_idx(target_idx)
         {
@@ -25528,12 +27326,13 @@ impl App {
             );
         } else {
             let open_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
-            self.open_fullscreen_from_fs_navigation_with_contract(
+            self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
                 ctx,
                 target_idx,
                 crate::app::HistoryTrigger::UserChosen,
                 load_contract,
                 fs_navigation_perf,
+                landing,
             );
             finish_fs_navigation_perf_span(
                 fs_navigation_perf,
@@ -25687,6 +27486,7 @@ impl App {
         };
 
         self.fs_seek_overlay_visible = true;
+        crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
         let panel_painter = ui.painter().with_clip_rect(panel_rect);
         panel_painter.rect_filled(
             panel_rect,
@@ -25795,6 +27595,7 @@ impl App {
                     self.items_generation,
                     self.spread_mode,
                     self.spread_shift_anchor_idx(),
+                    self.spread_step_start_idx(),
                     if self.spread_complete_book_context_eligible() {
                         self.page_alone_enabled_for_current_book()
                     } else {
@@ -25943,9 +27744,7 @@ impl App {
             // `interact_pointer_pos` はボタンを押している間しか返らない。ホバーだけで
             // プレビューを出すので `hover_pos` も見る (2026-09-05 利用者報告:
             // 「ホバーでプレビューが出ない」)。
-            let pointer = strip_response
-                .interact_pointer_pos()
-                .or_else(|| strip_response.hover_pos());
+            let pointer = still_seek_preview_pointer(&strip_response);
             // The response handler owns the immutable press origin, live center, and release
             // commit. The page-position sync above is the only non-close path that discards a
             // committed center.
@@ -26022,7 +27821,14 @@ impl App {
             if !strip_closed_by_drag
                 && primary_allowed
                 && strip_response.clicked()
-                && let Some(source_pos) = pointed_source_pos
+                && let Some(click_pointer) = still_seek_response_pointer(&strip_response)
+                && still_seek_strip_body_accepts_pointer(
+                    strip_lock_rect,
+                    strip_toggle_rect,
+                    click_pointer,
+                )
+                && let Some(source_pos) =
+                    still_seek_source_position_at_pointer(&layout, click_pointer)
                 && let Some(resolved) = resolve_still_seek_target(
                     &info.image_indices,
                     spread_units,
@@ -26212,10 +28018,7 @@ impl App {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                let pointer_pos = response
-                    .interact_pointer_pos()
-                    .or_else(|| response.hover_pos());
-                let resolved_at_pointer = pointer_pos.and_then(|pointer_pos| {
+                let resolve_at_pointer = |pointer_pos: egui::Pos2| {
                     let fraction =
                         fullscreen_seek_fraction_from_x(track_rect, pointer_pos.x, bar_is_rtl);
                     resolve_still_seek_target(
@@ -26224,20 +28027,26 @@ impl App {
                         preview_units,
                         StillSeekPosition::TrackFraction(fraction),
                     )
-                });
+                };
+                let pointer_pos = still_seek_response_pointer(&response);
+                let resolved_at_pointer = pointer_pos.and_then(&resolve_at_pointer);
 
                 // ここも同じ。ドラッグ中は `interact_pointer_pos`、ホバー中は `hover_pos`。
                 if (response.hovered() || response.dragged())
-                    && let (Some(pointer_pos), Some(resolved)) =
-                        (pointer_pos, resolved_at_pointer.as_ref())
-                {
-                    if self
+                    && self
                         .settings
                         .still_seek_hover_preview_mode
                         .is_visible(strip_visible)
-                    {
-                        preview = Some(resolved.clone());
-                        preview_pointer_x = Some(pointer_pos.x);
+                    && let Some(preview_pointer) = still_seek_preview_pointer(&response)
+                {
+                    let resolved = if Some(preview_pointer) == pointer_pos {
+                        resolved_at_pointer.clone()
+                    } else {
+                        resolve_at_pointer(preview_pointer)
+                    };
+                    if let Some(resolved) = resolved {
+                        preview = Some(resolved);
+                        preview_pointer_x = Some(preview_pointer.x);
                     }
                 }
 
@@ -26502,11 +28311,6 @@ impl App {
                 builder_placement,
                 "detached_loading_shell",
             );
-            let hwnd_before = self.detached_window_hwnd_snapshot_before_show(
-                window_id,
-                "detached_loading_shell",
-                fs_id,
-            );
             let loading_location = self.address.clone();
             let mut cancel = false;
             ctx.show_viewport_immediate(fs_id, builder, |vp_ctx_ui, _class| {
@@ -26523,6 +28327,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(egui::Color32::BLACK))
                     .show(vp_ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         paint_fullscreen_loading_placeholder(
                             ui,
                             ui.max_rect(),
@@ -26538,7 +28343,6 @@ impl App {
                 window_id,
                 "detached_loading_shell",
                 fs_id,
-                hwnd_before.as_deref(),
             );
             self.fs_viewport_shown = true;
             self.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
@@ -26631,14 +28435,6 @@ impl App {
             }
             #[cfg(windows)]
             let keep_alive_window_id = self.active_detached_hwnd_window_id();
-            #[cfg(windows)]
-            let hwnd_before = keep_alive_window_id.and_then(|window_id| {
-                self.detached_window_hwnd_snapshot_before_show(
-                    window_id,
-                    "keep_alive_holdover",
-                    fs_id,
-                )
-            });
             ctx.show_viewport_immediate(fs_id, fs_builder, |ctx_ui, _class| {
                 let ctx = &ctx_ui.ctx().clone();
                 #[cfg(windows)]
@@ -26658,6 +28454,7 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(ctx_ui, |ui| {
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         self.draw_fs_navigation_gap_surface(
                             ui,
                             ctx,
@@ -26675,7 +28472,6 @@ impl App {
                     window_id,
                     "keep_alive_holdover",
                     fs_id,
-                    hwnd_before.as_deref(),
                 );
             }
             #[cfg(windows)]
@@ -26981,13 +28777,6 @@ impl App {
         } else {
             egui::Color32::BLACK
         };
-        let hwnd_before = backstop_window_id.and_then(|window_id| {
-            self.detached_window_hwnd_snapshot_before_show(
-                window_id,
-                "keepalive_backstop",
-                viewport_id,
-            )
-        });
         // Separate our drawing from what eframe does around it (render + present of
         // the child viewport), because only one of the two can be made cheaper.
         let show_t0 = std::time::Instant::now();
@@ -27002,7 +28791,15 @@ impl App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(canvas_color))
                 .show(vp_ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                     let full_rect = ui.max_rect();
+                    crate::cvd_sim::publish_indicator_layout(
+                        vp_ctx,
+                        crate::cvd_sim::IndicatorLayout {
+                            free: full_rect,
+                            obstacles: Vec::new(),
+                        },
+                    );
                     let layout = self.fs_navigation_gap_layout(full_rect, navigation_chrome);
                     if let Some(view) = overview_view.as_ref() {
                         self.draw_page_overview_readonly(ui, view);
@@ -27076,7 +28873,6 @@ impl App {
                 window_id,
                 "keepalive_backstop",
                 viewport_id,
-                hwnd_before.as_deref(),
             );
         }
         if detached_host_needs_create
@@ -27152,6 +28948,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(canvas_color))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 self.draw_fs_navigation_gap_surface(ui, ctx, holdover.as_ref(), navigation_chrome);
             });
         self.show_sidecar_restore_dialog(ctx);
@@ -27167,11 +28964,27 @@ impl App {
         }
     }
 
+    /// Shared read-only gate for ROOT input and fullscreen holdover drawing.
+    #[cfg(windows)]
+    pub(crate) fn main_embedded_fullscreen_reopen_pending(&self) -> bool {
+        self.native_video_in_window_active && self.fs_nav_deferred_reopen_wait_active()
+    }
+
+    /// Query the presentation hold without retiring its deadline or holdover.
+    #[cfg(windows)]
+    pub(crate) fn still_fullscreen_viewport_enter_suppressed_now(&self) -> bool {
+        self.fullscreen_idx.is_some()
+            && !self.native_video_in_window_active
+            && self
+                .still_fullscreen_viewport_enter_suppress_until
+                .is_some_and(|until| std::time::Instant::now() <= until)
+    }
+
     /// in-window 静止画から専用 fullscreen viewport へ切り替える直後、
     /// OS が新 viewport を前面表示するまで main 側の通常グリッド描画を抑止する。
     #[cfg(windows)]
     pub(crate) fn still_fullscreen_viewport_enter_suppressed(&mut self) -> bool {
-        let Some(until) = self.still_fullscreen_viewport_enter_suppress_until else {
+        let Some(_) = self.still_fullscreen_viewport_enter_suppress_until else {
             return false;
         };
 
@@ -27186,7 +28999,7 @@ impl App {
             return false;
         }
 
-        if std::time::Instant::now() <= until {
+        if self.still_fullscreen_viewport_enter_suppressed_now() {
             return true;
         }
 
@@ -27227,6 +29040,7 @@ impl App {
                 self.settings.fullscreen_image_margin_color,
             )))
             .show(root_ui, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                 if let Some(unit) = holdover.as_ref() {
                     let image_rect = ui.max_rect();
                     self.draw_fs_display_unit_holdover(ui, ctx, image_rect, unit);
@@ -27283,6 +29097,8 @@ impl App {
             std::time::Instant::now,
             Self::thread_cycles_now,
         );
+        self.depth_view_may_continue(self.fullscreen_idx.unwrap_or(usize::MAX));
+        self.plane_view_may_continue(self.fullscreen_idx.unwrap_or(usize::MAX));
         let Some(fs_idx) = self.fullscreen_idx else {
             // in-window 静止画モードで PDF/ZIP enumerate defer 中:
             // grid (= 白 CentralPanel) が露出するのを防ぐため、メインウィンドウに
@@ -27291,7 +29107,7 @@ impl App {
             // 別 viewport で同じ役割を担うので、ここで二重に描かないよう
             // `native_video_in_window_active` で gate する。
             #[cfg(windows)]
-            if self.native_video_in_window_active && self.fs_nav_deferred_reopen_wait_active() {
+            if self.main_embedded_fullscreen_reopen_pending() {
                 self.render_embedded_fs_nav_holdover(root_ui);
             }
             finish_fs_render_perf(
@@ -27319,6 +29135,7 @@ impl App {
         if self.native_video_backdrop_target_for_fs(fs_idx)
             && !self.viewer_session_is_detached_or_switching()
         {
+            self.retire_fs_initial_placement_request();
             self.prepare_viewer_target_for_frame(ctx, fs_idx, &mut fs_render_perf);
             self.similar_panel.retain_book_query();
             let hwnd_ready = self.native_video_presenter_hwnd_for_fs(fs_idx).is_some();
@@ -27355,7 +29172,7 @@ impl App {
         let mut close_fs = false;
         let mut presentation_close_requested = false;
         let mut close_to_page_list = false;
-        let mut page_nav = FsPageNav::None;
+        let mut page_nav = FsPageNavRequest::default();
         let mut ctrl_nav: Option<i32> = None;
         let mut list_order_nav: Option<bool> = None;
         let mut sibling_nav: Option<i32> = None;
@@ -27363,6 +29180,7 @@ impl App {
         let mut jump_to: Option<usize> = None;
         let mut navigation_operation: Option<ViewerOperationId> = None;
         let mut wheel_frame_proposal: Option<FsWheelFrameProposal> = None;
+        let mut script_frame = FsScriptFrame::default();
         // 境界ヒント即時消去のため、フレーム先頭の状態を捕捉する。
         // handle_fs_navigation 実行後に、ヒントが同じ start_time のまま残って
         // いれば「このフレームで再設定されていない」= 打ち切ってよい、と判定する。
@@ -27580,6 +29398,9 @@ impl App {
         let mut fs_vp_galleys = 0usize;
         let mut fs_vp_size = [0.0_f32; 2];
         let mut fs_vp_max_tex = 0usize;
+        // Read while the fullscreen viewport is current: Context clones share
+        // the viewport stack, so querying after show returns would read ROOT.
+        let mut fs_vp_prev_frame_causes = Vec::new();
         // 動画は native presenter が独立 HWND に描画するので、egui 側 viewport は
         // 黒 backdrop のみ。ここで GPU 経路かどうかを区別する必要は無い。
         let fs_state_gpu_video = false;
@@ -27589,10 +29410,6 @@ impl App {
         } else {
             None
         };
-        #[cfg(windows)]
-        let active_render_hwnd_before = active_render_window_id.and_then(|window_id| {
-            self.detached_window_hwnd_snapshot_before_show(window_id, "active_render", fs_id)
-        });
         #[cfg(windows)]
         if detached && !embedded && need_show && Self::detached_image_window_debug_enabled() {
             self.log_detached_image_window_debug(format!(
@@ -27617,9 +29434,21 @@ impl App {
         let test_script_pointer_show_owner = active_render_window_id
             .and_then(|window_id| self.test_script_pointer_show_owner(window_id, fs_id));
 
+        let mut slideshow_timer_pass = SlideshowTimerPass::InputOnly;
         {
             let mut render_fs_body = |root_ui: &mut egui::Ui, embedded: bool| {
                 let ctx = &root_ui.ctx().clone();
+                if crate::perf::is_enabled() {
+                    fs_vp_prev_frame_causes = ctx.repaint_causes();
+                }
+                // Input can synchronously move this viewer to another viewport (F12).
+                // Requests collected later still belong to the pass that began here.
+                let script_pass_destination = self.page_turn_destination();
+                slideshow_timer_pass = SlideshowTimerPass::ViewerRender {
+                    viewport: ctx.viewport_id(),
+                    visible: self.window_visible
+                        && ctx.input(|i| i.viewport().minimized != Some(true)),
+                };
                 #[cfg(windows)]
                 if !embedded {
                     self.capture_current_detached_viewport_registration(ctx);
@@ -27672,6 +29501,10 @@ impl App {
                     self.update_ime_state(ctx);
                     crate::touch_debug::log_egui_touch_events(ctx, self.frame_counter);
                 }
+                self.detect_operation_script_events(
+                    ctx,
+                    crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                );
                 let entry = self.begin_page_turn_viewer_frame(ctx, embedded, root_input.as_ref());
                 let (mut frame_close_response, continuation_committed) = match entry {
                     PageTurnFrameEntry::Continue {
@@ -27707,6 +29540,12 @@ impl App {
                         input_spread_double,
                         &mut root_operation,
                     );
+                    script_frame.navigation_accepted |= root_action.navigation_already_accepted();
+                    self.collect_fs_script_slot(
+                        &mut script_frame,
+                        root_action.script_slot,
+                        FsScriptEntry::ForwardedKey,
+                    );
                     let input_idx = match root_action.page_transition {
                         FsKeyPageTransition::Unchanged => input_idx,
                         FsKeyPageTransition::Rebased { idx } => idx,
@@ -27723,7 +29562,7 @@ impl App {
                         root_action.sibling_nav,
                         root_action.mouse_nav,
                         if continuation_committed {
-                            FsPageNav::None
+                            FsPageNavRequest::default()
                         } else {
                             root_action.page_nav
                         },
@@ -27765,24 +29604,6 @@ impl App {
                 } = presentation;
                 let mut presentation_trace_allowed = display_permission_allowed && !continuous;
                 frame_snapshot = Some((fs_idx, state.is_video));
-                #[cfg(windows)]
-                if !embedded {
-                    let (outer_rect, pixels_per_point, minimized) = ctx.input(|i| {
-                        let vp = i.viewport();
-                        (
-                            vp.outer_rect,
-                            i.pixels_per_point,
-                            vp.minimized.unwrap_or(false),
-                        )
-                    });
-                    if !minimized && let Some(rect) = outer_rect {
-                        self.install_key_input_subclass_for_viewport_rect(
-                            fs_id,
-                            rect,
-                            pixels_per_point,
-                        );
-                    }
-                }
                 #[cfg(windows)]
                 if detached {
                     let (outer_rect, _inner_rect, pixels_per_point, minimized, _maximized) = ctx
@@ -27909,12 +29730,7 @@ impl App {
                 if self.cursor_last_activity.is_none() {
                     self.cursor_last_activity = Some(std::time::Instant::now());
                 }
-                let cursor_active = ctx.input(|i| {
-                    i.pointer.delta() != egui::Vec2::ZERO
-                        || i.pointer.any_pressed()
-                        || i.pointer.any_click()
-                        || i.smooth_scroll_delta != egui::Vec2::ZERO
-                });
+                let cursor_active = ctx.input(fullscreen_cursor_active);
                 // Do not mutate cursor visibility here. Z aiming is updated below by
                 // handle_fs_key_input, after which one owner resolves pointer activity,
                 // idle latching, and ZoomAiming together for this frame.
@@ -27966,14 +29782,23 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(canvas_color))
                     .show(root_ui, |ui| {
+                        // CentralPanel inherits its host layer. egui's viewport fallback
+                        // is a Middle-order Window, but this owner is the fixed canvas.
+                        crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         if self.viewer_mutation_modal_active() { ui.disable(); }
                         let full_rect = ui.max_rect();
+                        crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
+                            free: full_rect,
+                            obstacles: Vec::new(),
+                        });
                         // Physical stream lifetime belongs to this viewer pass, before keys
                         // can replace its surface. Keep the terminal frame's suppression
                         // decision even after the persistent owner has returned to Idle.
                         let (overflow_pointer_input, overflow_touch_excluded) = self.capture_fs_front_pointer_input(ctx, full_rect);
                         let primary_suppression = self.advance_viewer_primary_pointer_frame(ctx, overflow_pointer_input.primary_owned);
                         if self.page_overview.session().is_some() {
+                            self.discard_fs_script_request(&mut script_frame,
+                                "ページ一覧へ切り替わったため実行できませんでした");
                             let key_action = self.handle_fs_key_input(ctx, fs_idx, is_spread_double);
                             let mut key_page_transition = key_action.page_transition;
                             if key_page_transition != FsKeyPageTransition::Closed {
@@ -28020,7 +29845,7 @@ impl App {
                         // paint cannot cover this early presentation.
                         let root_overflow_frame = if self.fs_overflow_panel_state == FsOverflowPanelState::Root
                             && !state.is_video && !self.fs_music_view_active(fs_idx)
-                            && !self.is_panorama_mode_active(fs_idx)
+                            && (self.fs_exclusive_view_active(fs_idx).is_none() || self.fs_exclusive_view.is_plane_view())
                             && self.fullscreen_top_bar_chrome_allowed(fs_idx)
                         {
                             if let Some(wheel) = hud_popup_wheel.as_mut() {
@@ -28054,7 +29879,7 @@ impl App {
                         let pdf_fit_mode = self.pdf_display_fit_mode();
                         let pdf_analysis_active = self.analysis_mode
                             && !is_spread_double
-                            && !self.is_panorama_mode_active(paint_idx);
+                            && !self.fs_exclusive_view_active(paint_idx).is_some();
                         let pdf_media_rect = if pdf_analysis_active {
                             analysis_image_rect(full_rect)
                         } else {
@@ -28221,7 +30046,14 @@ impl App {
                         } else {
                             self.handle_fs_key_input_with_operation(ctx, fs_idx, is_spread_double, &mut navigation_operation)
                         };
+                        script_frame.navigation_accepted |= key_action.navigation_already_accepted();
+                        self.collect_fs_script_slot(&mut script_frame, key_action.script_slot,
+                            FsScriptEntry::Key);
                         let overview_rendered = self.page_overview.session().is_some();
+                        if overview_rendered {
+                            self.discard_fs_script_request(&mut script_frame,
+                                "ページ一覧へ切り替わったため実行できませんでした");
+                        }
                         let key_page_transition = if overview_rendered {
                             close_fs |= self.render_page_overview_surface_with_primary_frame(
                                 ui, full_rect, primary_suppression, overflow_pointer_input.clone(),
@@ -28257,6 +30089,10 @@ impl App {
                             }
                         }
                         if overview_rendered { return; }
+                        // Paint foreground controls first so their current rectangle owns
+                        // pointer input and mouse-follow suppression on the first frame too.
+                        let depth_panel = self.draw_depth_panel(ctx, fs_idx);
+                        let depth_export_requested = depth_panel.as_ref().is_some_and(|panel| panel.export_requested);
                         let still_seek_geometry =
                             self.still_seek_geometry_for_idx(full_rect, fs_idx, state.is_video);
                         let resolved_fullscreen_media_rect = self.fullscreen_media_rect_with_geometry(
@@ -28269,7 +30105,7 @@ impl App {
                         if key_action.close_to_page_list {
                             close_to_page_list = true;
                         }
-                        page_nav = if continuation_committed { FsPageNav::None } else { key_action.page_nav };
+                        page_nav = if continuation_committed { FsPageNavRequest::default() } else { key_action.page_nav };
                         ctrl_nav = key_action.ctrl_nav;
                         list_order_nav = key_action.list_order_nav;
                         sibling_nav = key_action.sibling_nav;
@@ -28297,6 +30133,7 @@ impl App {
                         let mut wheel_result = self.handle_fs_wheel_and_click_frame(
                             ui,
                             ctx,
+                            cursor_active,
                             full_rect,
                             &state,
                             still_seek_geometry,
@@ -28314,6 +30151,14 @@ impl App {
                             overflow_pointer_input.clone(),
                             &overflow_touch_excluded,
                         );
+                        if let Some(request) = wheel_result.script_slot.take() {
+                            self.collect_fs_script_request_value(&mut script_frame, request);
+                        }
+                        script_frame.notices.append(&mut wheel_result.script_feedback);
+                        if wheel_result.viewer_replaced {
+                            self.discard_fs_script_request(&mut script_frame,
+                                "入力中に表示が切り替わったため実行できませんでした");
+                        }
                         if let Some(mut proposal) = wheel_result.deferred.take() {
                             proposal.frame_navigation_allowed = !continuation_committed;
                             proposal.music_ctrl_wheel_gate_reached = key_action.music_ctrl_wheel_gate_reached;
@@ -28329,7 +30174,9 @@ impl App {
                             close_fs = true;
                         }
                         // perf: ホイール/クリック起因のナビ
-                        if wheel_result.wheel_navigation_produced || !wheel_nav.is_none() {
+                        if wheel_result.primary_click_close {
+                            self.bump_input_seq("fs_close_click", None);
+                        } else if wheel_result.wheel_navigation_produced || !wheel_nav.is_none() {
                             self.bump_input_seq(
                                 "fs_wheel",
                                 Some(&format!("page_nav={wheel_nav:?}")),
@@ -28341,10 +30188,12 @@ impl App {
                         // phase, then paint the new surface without reusing its physical edges.
                         if self.page_overview.session().is_some() {
                             // Navigation candidates belong to the replaced ordinary input phase.
+                            self.discard_fs_script_request(&mut script_frame,
+                                "ページ一覧へ切り替わったため実行できませんでした");
                             // Keep no old key/wheel/click result alive across the surface change.
                             wheel_frame_proposal = None;
                             navigation_operation = None;
-                            page_nav = FsPageNav::None;
+                            page_nav = FsPageNavRequest::default();
                             ctrl_nav = None;
                             list_order_nav = None;
                             sibling_nav = None;
@@ -28386,7 +30235,14 @@ impl App {
 
                         fs_input_ms = input_t0.elapsed().as_secs_f64() * 1000.0;
 
+                        self.retire_fs_initial_placement_request();
+                        // Compare with the previous paint's receipt after input,
+                        // before invalidating it for this frame's new layout.
+                        self.retire_fs_page_scroll_animation(ctx);
+                        self.fullscreen_page_layout.drawn_unit = None;
                         if self.paint_viewer_presentation_interlude(ui, full_rect, ctx, detached, canvas_color) {
+                            self.discard_fs_script_request(&mut script_frame,
+                                "描画の末尾に到達しなかったため実行できませんでした");
                             return;
                         }
 
@@ -28399,7 +30255,7 @@ impl App {
                         );
                         // 360 度パノラマビューモード中は分析 / 補正 / 比較を抑止する
                         // (= 上バーの 360 / × / window のみ、機能制限モード)。
-                        let panorama_mode_active_now = self.is_panorama_mode_active(fs_idx);
+                        let panorama_mode_active_now = self.fs_exclusive_view_active(fs_idx).is_some() && !self.fs_exclusive_view.is_plane_view();
                         // 画像領域を狭めた側と同じ答えを描画側にも渡す (§1.158)。
                         let info_panel_lock_effective =
                             self.still_info_panel_lock_effective_for_idx(fs_idx, state.is_video);
@@ -28460,6 +30316,8 @@ impl App {
                         let media_t0 = std::time::Instant::now();
                         self.fullscreen_page_layout.clear();
                         let mut single_transform: Option<DisplayedImageTransform> = None;
+                        let mut single_plane_cover = None;
+                        let mut single_pdf_demand_rect = None;
                         let mut flat_crop = page_turn::FlatCrop::None;
                         let mut primary_draw = CompareFramePrimaryDraw::OrdinaryOnly;
                         let mut navigator_texture_sources = if spread_pair == SpreadPair::Single {
@@ -28494,8 +30352,8 @@ impl App {
                                 .then(|| self.final_effect_source_reload_holdover_for_draw(fs_idx, spread_pair, state.original_preview_active))
                                 .flatten();
                             self.fs_nav_holdover_for_draw()
-                                .map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "nav_holdover"))
-                                .or_else(|| reload.map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "final_effect_source_reload_holdover")))
+                                .map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "nav_holdover", if matches!(self.fs_holdover_tex, Some(FsHoldover::NavigationSequence(_))) { FsHoldoverTransform::NavigationPrevious } else { FsHoldoverTransform::Current }))
+                                .or_else(|| reload.map(|unit| FsFrameDisplayUnitSelection::Holdover(unit, "final_effect_source_reload_holdover", FsHoldoverTransform::Current)))
                                 .unwrap_or(FsFrameDisplayUnitSelection::Current)
                         } else {
                             FsFrameDisplayUnitSelection::Current
@@ -28580,7 +30438,7 @@ impl App {
                                         }
                                     } else if panorama_painted {
                                         navigator_texture_sources.submission = FsDisplayUnitSubmission::LegacyRendered;
-                                    } else if self.fs_zoom_mode_engaged()
+                                    } else if self.fs_zoom_mode_effective()
                                         && !state.is_video
                                         && !analysis_active
                                     {
@@ -28619,8 +30477,7 @@ impl App {
                                         let continuous_reading_active =
                                             self.continuous_reading_active_for_idx(paint_idx);
                                         let pixels_per_point = ctx.pixels_per_point();
-                                        let fit_scale_limits =
-                                            self.fullscreen_fit_scale_limits(pixels_per_point);
+                                        let fit_scale_limits = self.fullscreen_fit_scale_limits(pixels_per_point);
                                         if continuous_reading_active {
                                             navigator_texture_sources = self
                                                 .draw_fs_continuous_reading(
@@ -28676,10 +30533,22 @@ impl App {
                                                     self.view_trim_single_content_bbox(paint_idx)
                                                 };
                                                 let crop = self.prepare_single_crop_from_frame_state(paint_idx, &state);
-                                                let paint_resource =
-                                                    self.fullscreen_paint_payload_for_page(
-                                                        paint_idx, state.tex.clone(), state.original_preview_active,
-                                                    );
+                                                let mut paint_resource = self.fullscreen_paint_payload_for_page(
+                                                    paint_idx, state.tex.clone(), state.original_preview_active,
+                                                );
+                                                if self.fs_exclusive_view.is_depth() {
+                                                    // The display's pass-through choice remains authoritative.
+                                                    // Never promote a navigation rendition to a depth source.
+                                                    let depth_material = if state.page_turn_decision.paint_source == FsPageTurnPaintSource::PassThrough {
+                                                        crate::depth_parallax::DepthSourceMaterial::NotYet(crate::depth_parallax::DepthSourceWait::PageTransition)
+                                                    } else {
+                                                        let (selected, material) = self.resolve_fs_processed_payload_and_depth(ctx, paint_idx, state.original_preview_active);
+                                                        paint_resource = selected;
+                                                        material
+                                                    };
+                                                    #[cfg(windows)]
+                                                    self.advance_depth_source(ctx, depth_material);
+                                                }
                                                 let bg_style = self.fs_bg_style(ctx);
                                                 #[cfg(all(windows, feature = "test-script"))]
                                                 let test_script_content_proof = paint_resource
@@ -28696,7 +30565,7 @@ impl App {
                                                                 )
                                                             })
                                                     });
-                                                let painted = self.draw_fs_image_with_receipt(
+                                                let painted = self.draw_fs_image_with_initial_placement(
                                                     ui,
                                                     image_rect,
                                                     paint_idx,
@@ -28723,6 +30592,8 @@ impl App {
                                                     self.settings.page_turn_animation_enabled && !state.original_preview_active && self.page_turn_view_eligible(fs_idx),
                                                     crop,
                                                     page_turn::FlatCropPaint::AfterCanvas(&mut flat_crop),
+                                                    selected_display_unit.is_current(),
+                                                    state.original_preview_active,
                                                 );
                                                 #[cfg(all(windows, feature = "test-script"))]
                                                 if painted.is_some() {
@@ -28736,13 +30607,15 @@ impl App {
                                                                 )
                                                             });
                                                 }
-                                                single_transform = painted;
+                                                single_pdf_demand_rect = painted.as_ref().map(|draw| (paint_idx,draw.pdf_demand_rect));
+                                                single_plane_cover = painted.as_ref().and_then(|draw| draw.plane_cover);
+                                                single_transform = painted.map(|draw| draw.transform);
                                             }
                                         }
                                     } // else (= !panorama_painted) ブロック終端
                                 }
                                 SpreadPair::Double { left, right } => {
-                                    navigator_texture_sources = self.draw_fs_spread_with_submission(
+                                    navigator_texture_sources = self.draw_fs_spread_with_placement(
                                         ui,
                                         ctx,
                                         image_rect,
@@ -28754,6 +30627,8 @@ impl App {
                                         still_seek_geometry,
                                         selected_display_unit.is_current(),
                                         Some(&display_composition),
+                                        selected_display_unit.is_current(),
+                                        None,
                                     );
                                 }
                             }
@@ -28802,8 +30677,7 @@ impl App {
                         }
                         if let Some(transform) = single_transform {
                             self.fullscreen_page_layout
-                                .begin(FullscreenPageLayoutKind::Single);
-                            self.fullscreen_page_layout.push(transform);
+                                .publish_single(transform, single_plane_cover);
                         }
                         if similar_preview_presentation.is_none()
                             && !self.continuous_reading_active_for_idx(paint_idx)
@@ -28813,7 +30687,7 @@ impl App {
                             let layout_rebound =
                                 self.fullscreen_page_layout.rebind_occurrences(&occurrences);
                             let sources_rebound =
-                                navigator_texture_sources.rebind_occurrences(&occurrences);
+                                navigator_texture_sources.rebind_occurrences(&occurrences, || occurrences.first().and_then(|o| self.page_turn_unit_binding(o.navigation_anchor_idx)));
                             debug_assert_eq!(layout_rebound, sources_rebound);
                         }
                         fs_media_ms = media_t0.elapsed().as_secs_f64() * 1000.0;
@@ -28821,6 +30695,10 @@ impl App {
                         let original_preview_visual_active = self.original_preview_visual_active_for_frame(
                             ctx, paint_idx, state.original_preview_active, primary_draw,
                         );
+                        // Reuse the actual drawn original variant, including comparison.
+                        // HUD consumers never sample keys or compare selection themselves.
+                        let display_stage =
+                            self.fs_display_stage(fs_idx, original_preview_visual_active);
                         let edit_canvas_t0 = std::time::Instant::now();
                         if similar_preview_presentation.is_none() {
                         // ── 消しゴムモード: マスク塗り＋オーバーレイ描画 ──
@@ -28835,7 +30713,8 @@ impl App {
                                 self.handle_erase_paint(ctx, transform, overflow_pointer_input.clone());
                                 self.draw_erase_overlay(ui, ctx, transform);
                             }
-                            ctx.request_repaint();
+                            // Input, materialization polling/completion and the
+                            // bucket flash own repaints. An idle canvas is static.
                         } else if self.erase_mode {
                             // 遷移フレームでも次フレームを必ず描画させる (request_repaint)
                             ctx.request_repaint();
@@ -28851,7 +30730,6 @@ impl App {
                                 self.handle_conceal_paint(ctx, transform, overflow_pointer_input.clone());
                                 self.draw_conceal_overlay(ui, ctx, transform);
                             }
-                            ctx.request_repaint();
                         } else if self.conceal_mode {
                             ctx.request_repaint();
                         }
@@ -29010,7 +30888,7 @@ impl App {
                         // 静止画 canvas 背景ごと重ねる。見開きは新しい左右が両方揃ったフレームだけ
                         // typed state を解放するため、新旧ページの混在も片側の黒も出ない。
                         if display_permission_allowed && primary_draw.draws_ordinary()
-                            && let FsFrameDisplayUnitSelection::Holdover(unit, trace_source) = &selected_display_unit
+                            && let FsFrameDisplayUnitSelection::Holdover(unit, trace_source, transform) = &selected_display_unit
                         {
                             #[cfg(all(windows, feature = "test-script"))]
                             crate::test_script::observation::begin_draw(ctx);
@@ -29018,8 +30896,8 @@ impl App {
                                 self.trace_fs_texture_choice("fullscreen_overlay", trace_source,
                                     Some(page.idx()), page.texture.source_texture());
                             }
-                            navigator_texture_sources = self.draw_fs_display_unit_holdover_with_geometry(
-                                ui, ctx, image_rect, unit, still_seek_geometry,
+                            navigator_texture_sources = self.draw_fs_display_unit_holdover_for_selection(
+                                ui, ctx, image_rect, unit, still_seek_geometry, *transform,
                             );
                         }
 
@@ -29030,6 +30908,14 @@ impl App {
                                 || (display_permission_allowed && primary_draw.draws_ordinary() && !selected_display_unit.is_current()),
                         ); }
 
+                        if selected_display_unit.is_current()
+                            && checking_mode_surface.is_none()
+                            && display_permission_allowed
+                            && primary_draw.draws_ordinary()
+                            && similar_preview_presentation.is_none()
+                        {
+                            self.record_fs_scroll_drawn_unit(ctx, image_rect, &display_composition, &navigator_texture_sources);
+                        }
                         if presentation_trace_allowed {
                             self.emit_fs_page_turn_ready_for_display_unit(
                             ctx,
@@ -29060,8 +30946,13 @@ impl App {
                             original_preview_visual_active,
                         );
                         }
-                        self.sync_slideshow_anchor_for_frame(ctx, paint_idx, &state);
-                        self.draw_slideshow_progress_indicator(ui, content_rect, ctx);
+                        self.sync_slideshow_anchor_for_frame(
+                            ctx,
+                            paint_idx,
+                            &state,
+                            slideshow_timer_pass,
+                        );
+                        self.draw_slideshow_progress_indicator(ui, content_rect, depth_panel.as_ref(), ctx);
                         if !state.is_video {
                             self.draw_compare_pin_indicator(ui, content_rect, ctx);
                         }
@@ -29265,7 +31156,7 @@ impl App {
                             && !compare_wipe_active
                             && !panorama_mode_active_now
                             && self.reading_flow.is_paged()
-                            && !self.fs_zoom_mode_engaged()
+                            && !self.fs_zoom_mode_effective()
                         {
                             // ZipPla ズーム中 (照準含む) は表示トリムパネルも抑止する。
                             self.draw_view_trim_panel(ctx, full_rect, fs_idx, spread_pair);
@@ -29286,7 +31177,9 @@ impl App {
                                 still_seek_height,
                              overflow_pointer_input.clone(), );
                             side_panel_visible |= right_panel_visible;
-                        } else if panorama_mode_active_now {
+                        } else if self.fs_exclusive_view.is_depth() {
+                            // The depth panel was painted before canvas input.
+                        } else if self.is_panorama_mode_active(fs_idx) {
                             // 360 モード中はメタデータ / 補正 / 分析パネルを全て抑止
                             // (docs/panorama-360-view-plan.md フィードバック対応)。
                             // 上部ホバーバーの 360 / × / window だけが表示される。
@@ -29296,7 +31189,7 @@ impl App {
                             self.draw_pano_confirmation_banner(ui, ctx, full_rect, fs_idx);
                         } else if !compare_wipe_active
                             && !self.is_overlay_edit_mode_active()
-                            && !self.fs_zoom_mode_engaged()
+                            && !self.fs_zoom_mode_effective()
                         {
                             // ── メタデータパネル（通常ホバー or ClickToShow）──
                             // 消しゴム / 隠蔽加工モード中は自前パネルとの競合 + 編集集中度
@@ -29324,7 +31217,7 @@ impl App {
                                 panorama_active: panorama_mode_active_now,
                                 overlay_edit_active: self.is_overlay_edit_mode_active(),
                                 view_trim_active: self.view_trim_mode,
-                                zoom_active: self.fs_zoom_mode_engaged(),
+                                zoom_active: self.fs_zoom_mode_effective(),
                                 animated: self.fs_entry_is_animated(fs_idx),
                             });
                         let touch_chrome_latched = self.still_touch_chrome_is_latched(ctx);
@@ -29433,16 +31326,15 @@ impl App {
                             // 非対応画像でもボタンは disabled で常に表示する。
                             let panorama_trigger = self.detect_panorama(fs_idx);
                             let panorama_active =
-                                self.panorama_state.is_some() && panorama_trigger.is_some();
+                                self.panorama_state().is_some() && panorama_trigger.is_some();
                             // panorama_mode_active=true なら他のボタン (info / analysis /
                             // spread / 補正 / rotate / capture / VST / play / tile) は全て隠す。
-                            let panorama_mode_active = panorama_active;
+                            let panorama_mode_active = self.fs_exclusive_view_active(fs_idx).is_some() && !self.fs_exclusive_view.is_plane_view();
                             let mut panorama_pressed = false;
                             // 投影方式は 360 セッションの state。OFF 中はボタン自体を
                             // 出さないので、値は既定でよい。
                             let panorama_projection = self
-                                .panorama_state
-                                .as_ref()
+                                .panorama_state()
                                 .map(|pano| pano.projection)
                                 .unwrap_or(self.settings.panorama_projection);
                             let mut panorama_projection_choice: Option<
@@ -29459,7 +31351,7 @@ impl App {
                             }
                             let view_trim_active =
                                 self.view_trim_active_for_display(fs_idx, spread_pair);
-                            self.reconcile_specified_pdf_demand(ctx);
+                            self.reconcile_specified_pdf_demand_with_single(ctx, single_pdf_demand_rect);
                             let mut fit_mode_choice: Option<FullscreenFitMode> = None;
                             let mut specified_scale_edit = self.settings.fullscreen_specified_scale;
                             let mut specified_scale_max_edit = self.settings.fullscreen_specified_scale_max_tenths;
@@ -29503,7 +31395,7 @@ impl App {
                                     SpreadPair::Single => {
                                         let mut info = state.top_bar_page_info();
                                         info.ai_upscale_info =
-                                            self.top_bar_ai_upscale_info(fs_idx, info.image_dims);
+                                            self.top_bar_ai_upscale_info(fs_idx, display_stage);
                                         vec![info]
                                     }
                                     SpreadPair::Double { left, right } => [left, right]
@@ -29512,10 +31404,13 @@ impl App {
                                             if idx == fs_idx {
                                                 let mut info = state.top_bar_page_info();
                                                 info.ai_upscale_info = self
-                                                    .top_bar_ai_upscale_info(idx, info.image_dims);
+                                                    .top_bar_ai_upscale_info(idx, display_stage);
                                                 info
                                             } else {
-                                                self.cached_top_bar_page_info(idx)
+                                                self.cached_top_bar_page_info(
+                                                    idx,
+                                                    self.fs_display_stage(idx, original_preview_visual_active),
+                                                )
                                             }
                                         })
                                         .collect(),
@@ -29532,6 +31427,10 @@ impl App {
                             let pairing_availability = self.pairing_edit_availability();
                             let composition_spread_mode = self.composed_spread_mode();
                             let shift_view = self.spread_shift_hud_view();
+                            let depth_active = self.fs_exclusive_view.is_depth();
+                            let depth_allowed = self.depth_entry_allowed(fs_idx).is_ok();
+                            let mut depth_pressed = false;
+                            let mut view_trim_mode_edit = self.view_trim_mode;
                             Self::draw_fs_hover_bar(
                                 ui,
                                 ctx,
@@ -29581,7 +31480,7 @@ impl App {
                                 &mut fit_mode_choice,
                                 &mut fit_no_upscale_choice,
                                 &mut fit_no_downscale_choice,
-                                &mut self.view_trim_mode,
+                                &mut view_trim_mode_edit,
                                 view_trim_active,
                                 is_video_mode,
                                 video_meta,
@@ -29604,7 +31503,13 @@ impl App {
                                 self.frame_counter,
                                 (!extracted_result).then_some(&shift_view),
                                 frame_close_response.take(),
-                            );
+                            Some((depth_active, depth_allowed, &mut depth_pressed)),
+);
+                            if view_trim_mode_edit != self.view_trim_mode {
+                                if view_trim_mode_edit && self.fs_exclusive_view.is_plane_view() {
+                                    self.show_feedback_toast("魚眼を終了してから表示トリムを編集してください".into());
+                                } else { self.view_trim_mode = view_trim_mode_edit; }
+                            }
                             if top_bar_lock_pressed {
                                 self.settings.fullscreen_top_bar_locked =
                                     !self.settings.fullscreen_top_bar_locked;
@@ -29662,6 +31567,9 @@ impl App {
                                 );
                             }
                             // 360 度パノラマビュー: トグル
+                            if depth_pressed {
+                                self.toggle_depth_parallax(ctx, fs_idx);
+                            }
                             if panorama_pressed {
                                 self.toggle_panorama_mode(fs_idx);
                             }
@@ -29753,13 +31661,16 @@ impl App {
                         if state.is_video {
                             self.maybe_open_native_video_secondary_long_press_menu(ctx, fs_idx);
                         }
-                        if self.show_fs_context_menu(ctx) {
+                        let menu_result = self.show_fs_context_menu(ctx);
+                        self.collect_fs_script_slot(&mut script_frame, menu_result.script_slot,
+                            FsScriptEntry::ContextMenu);
+                        if menu_result.close {
                             close_fs = true;
                         }
 
                         // ── フルスクリーン左下ステータス表示 ──
                         if self.ai_upscale_enabled || self.ai_denoise_model.is_some() {
-                            self.draw_fs_ai_status(ui, fs_idx);
+                            self.draw_fs_ai_status(ui, fs_idx, display_stage);
                         }
 
                         self.draw_viewer_shared_overlays(ui, full_rect, ctx);
@@ -29768,6 +31679,11 @@ impl App {
                         // no panel, page, or gesture target should appear above its guide.
                         self.draw_still_touch_first_run_help_overlay(ui, ctx, full_rect, fs_idx);
 
+                        // Admit export after this pass has painted its actual source,
+                        // rotation, UV and geometry. The intent lasts only this frame.
+                        if depth_export_requested {
+                            self.open_depth_export(ctx, fs_idx);
+                        }
                         self.draw_viewer_shared_dialogs(ctx);
 
                         // The popup edits temporary fields during drawing. Restore the
@@ -29852,6 +31768,9 @@ impl App {
                                         self.disable_non_paged_fullscreen_modes(fs_idx);
                                     }
                                     ctx.request_repaint();
+                                }
+                                if requested_spread != spread_before && self.spread_mode != spread_before {
+                                    self.request_fs_initial_placement_after_composition_change();
                                 }
                             }
                         }
@@ -30004,10 +31923,17 @@ impl App {
                 // 「DL ボタンを押しても何も起きない」状態になる (実機 FB 2026-06-06)。
                 // メイン update 側は fullscreen 中スキップするので二重描画にはならない。
                 self.show_editing_addon_dialog(ctx);
+                if self.depth_addon_dialog_in_mounted_viewer() {
+                    self.show_depth_addon_dialog(ctx);
+                }
+                if self.mangajanai_addon_dialog_in_mounted_viewer() {
+                    self.show_mangajanai_addon_dialog(ctx);
+                }
 
                 // 編集内容貼り付けの全置換確認は、操作した fullscreen viewport 上に出す。
                 self.show_edit_bundle_paste_confirm_dialog(ctx);
                 self.show_bulk_page_edit_dialog(ctx);
+                self.show_mask_detect_dialog(ctx);
 
                 // `?` ヘルプは押された viewport 上に出す。専用フルスクリーン viewport では
                 // メイン側に描くと背面へ隠れるため、フルスクリーン中はこちらで描く。
@@ -30056,6 +31982,46 @@ impl App {
                     self.claim_fs_wheel_frame_after_ui(proposal);
                 }
 
+                let mut script_action = FsKeyAction {
+                    close: close_fs,
+                    close_to_page_list,
+                    page_nav,
+                    ctrl_nav,
+                    list_order_nav,
+                    sibling_nav,
+                    mouse_nav: mouse_nav.take(),
+                    jump_to,
+                    ..Default::default()
+                };
+                self.finish_fs_script_frame(
+                    ctx,
+                    script_pass_destination,
+                    &mut script_frame,
+                    &mut script_action,
+                    &mut navigation_operation,
+                    wheel_frame_proposal.is_some(),
+                    continuation_committed,
+                );
+                close_fs = script_action.close;
+                close_to_page_list = script_action.close_to_page_list;
+                page_nav = script_action.page_nav;
+                ctrl_nav = script_action.ctrl_nav;
+                list_order_nav = script_action.list_order_nav;
+                sibling_nav = script_action.sibling_nav;
+                mouse_nav = script_action.mouse_nav;
+                jump_to = script_action.jump_to;
+                match script_action.page_transition {
+                    FsKeyPageTransition::Unchanged => {}
+                    FsKeyPageTransition::Closed => {
+                        frame_exited = true;
+                        return;
+                    }
+                    FsKeyPageTransition::Rebased { idx } => {
+                        frame_snapshot =
+                            Some((idx, matches!(self.items.get(idx), Some(GridItem::Video(_)))));
+                    }
+                }
+
                 self.fs_prev_foreground_hwnd = current_foreground_hwnd();
                 fs_closure_ms = closure_t0.elapsed().as_secs_f64() * 1000.0;
                 fs_closure_cycles = Self::thread_cycles_now().saturating_sub(closure_cycles_t0);
@@ -30101,7 +32067,12 @@ impl App {
             fs_body_ms = fs_body_t0.elapsed().as_secs_f64() * 1000.0;
             fs_body_cycles = Self::thread_cycles_now().saturating_sub(fs_body_cycles_t0);
         }
+        self.discard_fs_script_request(
+            &mut script_frame,
+            "描画の末尾に到達しなかったため実行できませんでした",
+        );
         if frame_path_changed || frame_exited {
+            self.notify_fs_script_frame(&mut script_frame);
             finish_fs_render_perf(
                 &mut fs_render_perf,
                 self.frame_counter,
@@ -30111,17 +32082,12 @@ impl App {
             return;
         }
         let Some((fs_idx, fs_state_is_video)) = frame_snapshot else {
+            self.notify_fs_script_frame(&mut script_frame);
             return;
         };
         #[cfg(windows)]
         if let Some(window_id) = active_render_window_id {
-            self.register_detached_window_hwnd_after_show(
-                ctx,
-                window_id,
-                "active_render",
-                fs_id,
-                active_render_hwnd_before.as_deref(),
-            );
+            self.register_detached_window_hwnd_after_show(ctx, window_id, "active_render", fs_id);
             if need_show && Self::detached_image_window_debug_enabled() {
                 self.log_detached_image_window_debug(format!(
                     "open_visibility_probe stage=after_show label=active_render window_id={} \
@@ -30176,6 +32142,37 @@ impl App {
                 self.input_seq,
                 &[
                     ("idx", serde_json::Value::from(fs_idx as i64)),
+                    (
+                        "viewport",
+                        serde_json::Value::from(format!(
+                            "{:?}",
+                            if embedded {
+                                main_ctx.viewport_id()
+                            } else {
+                                fs_id
+                            }
+                        )),
+                    ),
+                    (
+                        "prev_frame_causes",
+                        serde_json::Value::Array(
+                            fs_vp_prev_frame_causes
+                                .iter()
+                                .map(|cause| {
+                                    serde_json::Value::from(format!(
+                                        "{}:{} {}",
+                                        cause.file, cause.line, cause.reason
+                                    ))
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("conceal_mode", serde_json::Value::from(self.conceal_mode)),
+                    ("erase_mode", serde_json::Value::from(self.erase_mode)),
+                    (
+                        "local_adjust_mode",
+                        serde_json::Value::from(self.local_adjust_mode),
+                    ),
                     ("total_ms", serde_json::Value::from(fs_viewport_ms)),
                     ("outer_ms", serde_json::Value::from(fs_outer_ms)),
                     ("closure_ms", serde_json::Value::from(fs_closure_ms)),
@@ -30293,7 +32290,7 @@ impl App {
         // ── ナビゲーション & スライドショー処理 ──
         if let Some(proposal) = wheel_frame_proposal {
             let navigation_allowed = proposal.frame_navigation_allowed;
-            let result = self.apply_fs_wheel_frame_proposal(
+            let mut result = self.apply_fs_wheel_frame_proposal(
                 proposal,
                 !navigation_allowed
                     || close_fs
@@ -30305,6 +32302,7 @@ impl App {
                     || jump_to.is_some(),
                 &mut navigation_operation,
             );
+            script_frame.notices.append(&mut result.script_feedback);
             if navigation_allowed
                 && (result.wheel_navigation_produced || !result.page_nav.is_none())
             {
@@ -30316,7 +32314,7 @@ impl App {
                 // secondary command can replace that canvas just like the immediate
                 // pointer path above. Spend the old phase once; retain only OS close.
                 navigation_operation = None;
-                page_nav = FsPageNav::None;
+                page_nav = FsPageNavRequest::default();
                 ctrl_nav = None;
                 list_order_nav = None;
                 sibling_nav = None;
@@ -30339,8 +32337,10 @@ impl App {
             navigation_idx,
             list_order_nav,
             navigation_operation,
+            slideshow_timer_pass,
             &mut fs_render_perf,
         );
+        self.notify_fs_script_frame(&mut script_frame);
         #[cfg(all(windows, feature = "test-script"))]
         if let (Some(window_id), Some(output)) =
             (active_render_window_id, test_script_pointer_show_output)
@@ -30612,11 +32612,11 @@ impl App {
             Some("analysis_mode")
         } else if self.view_trim_mode {
             Some("view_trim_mode")
-        } else if self.fs_zoom_mode_engaged() {
+        } else if self.fs_zoom_mode_effective() {
             Some("zoom_mode")
         } else if !matches!(self.compare_view_mode, crate::app::CompareViewMode::Off) {
             Some("compare_mode")
-        } else if self.is_panorama_mode_active(fs_idx) {
+        } else if self.fs_exclusive_view_active(fs_idx).is_some() {
             Some("panorama_mode")
         } else {
             let observation = self.original_preview_frame_observation(ctx, fs_idx);
@@ -31451,6 +33451,9 @@ impl App {
                     self.similar_panel.observe_ordinary_book_page(location);
                 }
             }
+            FsNavigationPurpose::CloseReturn { .. } | FsNavigationPurpose::SnapshotEntry { .. } => {
+                return;
+            }
         }
         self.fs_nav_locked_gen = None;
         self.fs_holdover_tex = None;
@@ -31482,6 +33485,10 @@ impl App {
     /// selected (including holdovers). Spread pages are accepted only as a complete
     /// unit, so the trace cannot report a half-painted pair as ready.
     fn take_matching_submitted_page_turn_ready(&mut self) -> Option<PendingFsPageTurnReady> {
+        if self.pending_fs_page_turn_ready.is_none() {
+            return None;
+        }
+        self.resolve_page_turn_layout_before_lookup();
         let pending = self.pending_fs_page_turn_ready.take()?;
         let FsDisplayUnitSubmission::Paged(receipt) = &pending.sources.submission else {
             return None;
@@ -31493,7 +33500,8 @@ impl App {
         if pending.items_generation != self.items_generation
             || pending.mode != self.spread_mode
             || pending.slice != self.fullscreen_page_slice
-            || !Arc::ptr_eq(&pending.units, &self.spread_display_units_cache.units)
+            || !pending.binding.matches_current(self)
+            || !pending.binding.matches_prepare_policy(self)
             || self.fullscreen_idx != Some(pending.composition.navigation_anchor_idx())
             || !receipt.matches_sources(self.page_turn_destination(), &pending.sources)
         {
@@ -31649,7 +33657,12 @@ impl App {
                 if !receipt.was_accepted() {
                     self.pending_fs_page_turn_ready = Some(PendingFsPageTurnReady {
                         items_generation: self.items_generation,
-                        units: Arc::clone(&self.spread_display_units_cache.units),
+                        binding: match self
+                            .page_turn_unit_binding(composition.navigation_anchor_idx())
+                        {
+                            Some(binding) => binding.for_pending(ctx),
+                            None => return,
+                        },
                         mode: self.spread_mode,
                         slice: self.fullscreen_page_slice,
                         composition: composition.clone(),
@@ -32056,27 +34069,45 @@ impl App {
 
     /// Stable source provenance, independent of the texture currently sampled.
     fn reconcile_specified_pdf_demand(&mut self, ctx: &egui::Context) {
+        self.reconcile_specified_pdf_demand_with_single(ctx, None);
+    }
+    fn reconcile_specified_pdf_demand_with_single(
+        &mut self,
+        ctx: &egui::Context,
+        single: Option<(usize, egui::Rect)>,
+    ) {
+        if self.fs_exclusive_view.is_depth() {
+            self.fs_pdf_rerender_demand.suppress_for_depth();
+            return;
+        }
         if self.effective_fullscreen_fit_mode() != FullscreenFitMode::SpecifiedScale
             || self.fs_holdover_tex.is_some()
             || self.fullscreen_page_layout.kind() == FullscreenPageLayoutKind::Continuous
         {
             return;
         }
-        self.reconcile_pdf_layout_demand(ctx, false);
+        self.reconcile_pdf_layout_demand(ctx, false, single);
     }
 
     fn reconcile_continuous_pdf_demand(&mut self, ctx: &egui::Context) {
-        self.reconcile_pdf_layout_demand(ctx, true);
+        self.reconcile_pdf_layout_demand(ctx, true, None);
     }
 
-    fn reconcile_pdf_layout_demand(&mut self, ctx: &egui::Context, continuous: bool) {
+    fn reconcile_pdf_layout_demand(
+        &mut self,
+        ctx: &egui::Context,
+        continuous: bool,
+        single: Option<(usize, egui::Rect)>,
+    ) {
         let mut demands = HashMap::<usize, f32>::new();
         for page in self.fullscreen_page_layout.displayed_pages() {
             let idx = page.transform.page_idx;
             if !matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
                 continue;
             }
-            let rect = page.transform.layout_full_image_rect;
+            let rect = single
+                .filter(|(page_idx, _)| *page_idx == idx)
+                .map_or(page.transform.layout_full_image_rect, |(_, rect)| rect);
             let required = rect.width().max(rect.height()) * ctx.pixels_per_point();
             demands
                 .entry(idx)
@@ -32084,7 +34115,7 @@ impl App {
                 .or_insert(required);
         }
         let single_z = self.fullscreen_page_layout.kind() == FullscreenPageLayoutKind::Single
-            && self.fs_zoom_mode_engaged();
+            && self.fs_zoom_mode_effective();
         let original_floor = (self.settings.fullscreen_fit_no_downscale && !single_z)
             || (continuous && self.effective_fullscreen_fit_mode() == FullscreenFitMode::Original);
         // A cover source can occur twice in continuous reading at different
@@ -32167,8 +34198,16 @@ impl App {
         resource: &FullscreenPaintPayload,
         view: crate::material_display_basis::MaterialDisplayView,
     ) -> Result<FullscreenFitInput, crate::material_display_basis::MaterialBasisUnavailable> {
+        self.fs_basis_fit_input(mode, resource.display_basis(), view)
+    }
+
+    fn fs_basis_fit_input(
+        &self,
+        mode: FullscreenFitMode,
+        accepted: crate::material_display_basis::MaterialDisplayBasis,
+        view: crate::material_display_basis::MaterialDisplayView,
+    ) -> Result<FullscreenFitInput, crate::material_display_basis::MaterialBasisUnavailable> {
         use crate::material_display_basis::MaterialLegacyBasis;
-        let accepted = resource.display_basis();
         if mode == FullscreenFitMode::SpecifiedScale {
             return Ok(FullscreenFitInput::from_mode(
                 mode,
@@ -32274,7 +34313,11 @@ impl App {
         .ok()
     }
 
-    fn cached_top_bar_page_info(&self, idx: usize) -> FsTopBarPageInfo {
+    fn cached_top_bar_page_info(
+        &self,
+        idx: usize,
+        display_stage: FsDisplayStage,
+    ) -> FsTopBarPageInfo {
         let (image_dims, image_downscaled) = match self.fs_cache.get(&idx) {
             Some(FsCacheEntry::RawPreview {
                 developed_dims: [w, h],
@@ -32348,7 +34391,7 @@ impl App {
             },
             ai_upscale_info: None,
         };
-        info.ai_upscale_info = self.top_bar_ai_upscale_info(idx, info.image_dims);
+        info.ai_upscale_info = self.top_bar_ai_upscale_info(idx, display_stage);
         info
     }
 
@@ -32358,72 +34401,33 @@ impl App {
     fn top_bar_ai_upscale_info(
         &self,
         idx: usize,
-        image_dims: Option<(u32, u32)>,
-    ) -> Option<(String, u32, u32)> {
+        display_stage: FsDisplayStage,
+    ) -> Option<(String, crate::app::DisplayedFinalAiState)> {
+        let state = self.displayed_final_ai_state(idx, display_stage);
+        if state == crate::app::DisplayedFinalAiState::NotRequested {
+            return None;
+        }
         let params = self.effective_params(idx);
-        let upscale_request = if matches!(
-            self.settings.ai_feature_mode,
-            crate::settings::AiFeatureMode::Disabled
-        ) {
-            None
-        } else {
-            match params.upscale_model_kind() {
-                Some(Some(kind)) if self.settings.ai_feature_mode.allows_upscale_model(kind) => {
-                    Some(Some(kind))
-                }
-                Some(None) => Some(None),
-                _ => None,
-            }
+        let stages = match state {
+            crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages),
+            crate::app::DisplayedFinalAiState::Processing
+            | crate::app::DisplayedFinalAiState::Waiting => self
+                .final_ai_prefetch_input_size(idx, params)
+                .map(|size| self.final_ai_stages_in_range(params, size)),
+            _ => None,
         };
         let denoise = self
-            .settings
-            .ai_feature_mode
-            .allows_denoise()
-            .then(|| params.denoise_model_kind())
-            .flatten();
-        if upscale_request.is_none() && denoise.is_none() {
-            return None;
-        }
-
-        let mut labels = Vec::new();
-        if let Some(kind) = denoise {
-            labels.push(kind.display_label().to_string());
-        }
-        if let Some(request) = upscale_request {
-            labels.push(match request {
-                Some(kind) => kind.display_label().to_string(),
-                None => self
-                    .ai_classify_cache
-                    .get(&idx)
-                    .map(|category| category.display_label().to_string())
-                    .unwrap_or_else(|| "自動".to_string()),
-            });
-        }
-
-        let (width, height) = if let Some(texture) = self.current_final_composite_texture(idx) {
-            let size = texture.size_vec2();
-            (size.x as u32, size.y as u32)
-        } else if upscale_request.is_some() {
-            let (width, height) = image_dims?;
-            if !crate::ai::upscale::should_process_rect(
-                width,
-                height,
-                self.settings.ai_upscale_limit(),
-            ) {
-                return None;
+            .effective_denoise_request(params)
+            .filter(|_| stages.is_none_or(|stages| stages.denoise));
+        let upscale = match state {
+            crate::app::DisplayedFinalAiState::Applied { stages, .. } => {
+                stages.info.upscale_model.map(Some)
             }
-            let (mut width, mut height) = (width.saturating_mul(4), height.saturating_mul(4));
-            let max_dim = crate::app::MAX_TEXTURE_DIM as u32;
-            if width.max(height) > max_dim {
-                let scale = max_dim as f64 / width.max(height) as f64;
-                width = ((width as f64 * scale).round() as u32).max(1);
-                height = ((height as f64 * scale).round() as u32).max(1);
-            }
-            (width, height)
-        } else {
-            return None;
+            _ => self
+                .effective_upscale_request(params)
+                .filter(|_| stages.is_none_or(|stages| stages.upscale)),
         };
-        Some((labels.join(" + "), width, height))
+        Some((self.ai_request_label(idx, denoise, upscale, false), state))
     }
 
     /// フルスクリーンビューポートの ViewportBuilder を構築する。
@@ -32725,7 +34729,9 @@ impl App {
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::BLACK))
-                .show(ctx_ui, |_ui| {});
+                .show(ctx_ui, |ui| {
+                    crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
+                });
             self.show_sidecar_restore_dialog(ctx);
         });
         if self.native_video_presenter_hwnd_for_fs(fs_idx).is_none()
@@ -33258,21 +35264,25 @@ impl App {
         };
         self.spread_shift.resolve(&self.page_identity_index, &nav);
         let rotations = self.get_rotations_for_indices(&nav);
-        let units = build_spread_display_units_with_predicates(
-            &nav,
-            self.spread_mode,
-            self.spread_shift_anchor_idx(),
-            |nav_pos, idx| {
-                self.page_is_landscape(
-                    idx,
-                    rotations
-                        .get(nav_pos)
-                        .copied()
-                        .unwrap_or(crate::rotation_db::Rotation::None),
-                )
-            },
-            |idx| is_spread_pairable_item(self.items.get(idx)),
-        );
+        let units = if self.spread_step.is_some() {
+            self.build_spread_display_units_for_nav(&nav)
+        } else {
+            Arc::new(build_spread_display_units_with_predicates(
+                &nav,
+                self.spread_mode,
+                self.spread_shift_anchor_idx(),
+                |nav_pos, idx| {
+                    self.page_is_landscape(
+                        idx,
+                        rotations
+                            .get(nav_pos)
+                            .copied()
+                            .unwrap_or(crate::rotation_db::Rotation::None),
+                    )
+                },
+                |idx| is_spread_pairable_item(self.items.get(idx)),
+            ))
+        };
         let landscape_flags = nav
             .iter()
             .enumerate()
@@ -33356,7 +35366,7 @@ impl App {
         // The four shift actions also provide ordinary one-page navigation in
         // Single/Split. Keep that route before the pairing-edit admission gate.
         if !self.spread_mode.is_spread() {
-            action.page_nav = FsPageNav::Delta(dir);
+            action.page_nav = FsPageNav::Delta(dir).into();
             return;
         }
         let rules = self.accepted_spread_shift_rules();
@@ -33381,11 +35391,11 @@ impl App {
                     return;
                 }
                 self.adjust_spread_target = None;
-                action.page_nav = FsPageNav::Target(new_idx);
+                action.page_nav = FsPageNav::Target(new_idx).into();
             }
         } else {
             // Single モード: 1 ページ移動にフォールバック (ユーザー要望)
-            action.page_nav = FsPageNav::Delta(dir);
+            action.page_nav = FsPageNav::Delta(dir).into();
         }
     }
 
@@ -33420,11 +35430,13 @@ impl App {
         } else {
             crate::settings::PageAloneSettings::default()
         };
-        let units = build_spread_display_units_with_page_alone(
+        let units = build_spread_display_units_with_overrides(
             nav,
             initial_spread_mode,
             self.spread_shift_anchor_idx(),
+            self.spread_step_start_idx(),
             page_alone,
+            &HashMap::new(),
             |_, idx| {
                 self.page_is_landscape(
                     idx,
@@ -33531,7 +35543,7 @@ impl App {
         let threshold = self.settings.fullscreen_cursor_hide_delay_secs;
         let next = next_fullscreen_cursor_hide_reason(
             self.cursor_hide_reason,
-            self.fs_zoom_aiming,
+            self.fs_zoom_mode_aiming(),
             cursor_active,
             clean,
             clean && idle >= threshold,
@@ -33604,18 +35616,37 @@ impl App {
             let Some(new_idx) = self.poll_and_remap_book_target(ctx, new_idx) else {
                 return;
             };
-            if self.defer_book_composition_navigation_open(
+            let landing =
+                self.fs_initial_placement_request
+                    .and_then(|request| match request.kind {
+                        FsInitialPlacementKind::LandingStart => Some(FsPageLanding::Start),
+                        FsInitialPlacementKind::LandingEnd => Some(FsPageLanding::End),
+                        FsInitialPlacementKind::Setting => None,
+                    });
+            if self.defer_book_composition_navigation_open_with_landing(
                 new_idx,
                 crate::app::HistoryTrigger::UserChosen,
                 FsOpenMaterialization::Eager,
                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                 crate::app::book_composition_permission::BookTargetPurpose::Explicit,
+                landing,
             ) {
                 ctx.request_repaint();
                 return;
             }
             let cursor_state = self.fullscreen_cursor_state();
-            self.open_fullscreen(new_idx, crate::app::HistoryTrigger::UserChosen);
+            if landing.is_some() {
+                self.open_fullscreen_with_materialization_and_contract_and_landing(
+                    new_idx,
+                    crate::app::HistoryTrigger::UserChosen,
+                    FsOpenMaterialization::Eager,
+                    crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+                    None,
+                    landing,
+                );
+            } else {
+                self.open_fullscreen(new_idx, crate::app::HistoryTrigger::UserChosen);
+            }
             if self.fullscreen_idx != Some(new_idx) {
                 return;
             }
@@ -33641,7 +35672,7 @@ impl App {
         {
             #[cfg(windows)]
             if self.fullscreen_embedded_still_active() {
-                return (!self.pending_return_to_parent.is_pending(), None);
+                return (true, None);
             }
             return (
                 true,
@@ -33667,13 +35698,11 @@ impl App {
         // 処理するとナビが二重発火するので委譲する。true を返して
         // handle_keyboard / handle_clipboard_shortcuts (= グリッド用) を抑止する。
         //
-        // ただし「ページを直接開く」設定 ON の ZIP/PDF や画像のみ通常フォルダの Esc/右クリックは
-        // `handle_fullscreen_close_request` で `pending_return_to_parent` を立て、入力ナビ合流点が
-        // 親一覧への AddressBarNav を発行する設計。embedded 中にここで常に true を返すと、
-        // その予約を消化できず閉じられない。
+        // close continuation も描画後の共通 dispatcher が消費する。ここでグリッドの
+        // handle_keyboard に先取りさせると、embedded の early-return で帰還先が失われる。
         #[cfg(windows)]
         if self.fullscreen_embedded_still_active() {
-            return !self.pending_return_to_parent.is_pending();
+            return true;
         }
         // モーダル表示中に main/root 側へ漏れたキーは背面操作へ流さず捨てる。
         if self.any_modal_dialog_open_for_fullscreen_keys() {
@@ -33733,17 +35762,236 @@ impl App {
         let spread_pair = self.resolve_visible_spread_pair(fs_idx);
         let is_spread_double = matches!(spread_pair, SpreadPair::Double { .. });
         let mut navigation_operation = None;
-        let key_action = self.handle_fs_key_input_with_operation(
+        let mut key_action = self.handle_fs_key_input_with_operation(
             ctx,
             fs_idx,
             is_spread_double,
             &mut navigation_operation,
         );
 
+        let feedback = if let Some(slot) = key_action.script_slot.take() {
+            self.run_fullscreen_script_slot_for_action(
+                ctx,
+                slot,
+                &mut key_action,
+                &mut navigation_operation,
+            )
+        } else {
+            None
+        };
+        self.finish_fullscreen_key_action_with_operation(
+            ctx,
+            fs_idx,
+            key_action,
+            navigation_operation,
+        );
+        self.notify_fullscreen_script_feedback(feedback);
+        true
+    }
+
+    /// Shared by root fallback and other confirmed before-render script entries.
+    /// Drawing owners can use the same action merge after validating their extra
+    /// pass-local navigation facts at their own execution boundary.
+    pub(crate) fn run_fullscreen_script_slot_for_action(
+        &mut self,
+        ctx: &egui::Context,
+        slot: u8,
+        key_action: &mut FsKeyAction,
+        navigation_operation: &mut Option<ViewerOperationId>,
+    ) -> Option<ScriptFeedback> {
+        if key_action.page_transition == FsKeyPageTransition::Closed {
+            *navigation_operation = None;
+            return None;
+        }
+        let (result, feedback) = self.run_script_slot_with_feedback(
+            ctx,
+            slot,
+            crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+            key_action.navigation_already_accepted(),
+        );
+        if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
+            action, ..
+        } = result
+        {
+            key_action.merge_script_action(action, navigation_operation);
+        }
+        feedback
+    }
+
+    fn fs_script_display_identity(&self) -> FsScriptDisplayIdentity {
+        FsScriptDisplayIdentity {
+            destination: self.page_turn_destination(),
+            items_generation: self.items_generation,
+            page: self.operation_script_page_identity(),
+        }
+    }
+
+    fn collect_fs_script_slot(
+        &mut self,
+        frame: &mut FsScriptFrame,
+        slot: Option<u8>,
+        entry: FsScriptEntry,
+    ) {
+        let Some(slot) = slot else { return };
+        let identity = self.fs_script_display_identity();
+        self.collect_fs_script_request_value(
+            frame,
+            FsScriptRequest {
+                slot,
+                entry,
+                identity,
+                duplicate_slots: Vec::new(),
+            },
+        );
+    }
+
+    fn collect_fs_script_request_value(
+        &mut self,
+        frame: &mut FsScriptFrame,
+        mut request: FsScriptRequest,
+    ) {
+        let mut duplicates = std::mem::take(&mut request.duplicate_slots);
+        if matches!(frame.request, FsScriptRequestState::Empty) {
+            frame.request = FsScriptRequestState::Pending(request);
+        } else {
+            duplicates.insert(0, request.slot);
+        }
+        for slot in duplicates {
+            frame.notices.push(ScriptFeedback::Warning(format!(
+                "スクリプト操作 {slot}: 同じフレームの追加の要求を破棄しました"
+            )));
+        }
+    }
+
+    fn discard_fs_script_request(&mut self, frame: &mut FsScriptFrame, reason: &str) {
+        if let FsScriptRequestState::Pending(request) =
+            std::mem::replace(&mut frame.request, FsScriptRequestState::Discarded)
+        {
+            crate::logger::log(format!(
+                "operation script discarded entry={:?}: {reason}",
+                request.entry
+            ));
+            frame.notices.push(ScriptFeedback::Warning(format!(
+                "スクリプト操作 {}: {reason}",
+                request.slot
+            )));
+        }
+    }
+
+    fn notify_fs_script_frame(&mut self, frame: &mut FsScriptFrame) {
+        self.notify_fullscreen_script_feedback(std::mem::take(&mut frame.notices));
+    }
+
+    /// Publish after the caller's navigation/close dispatcher has chosen the final surface.
+    pub(crate) fn notify_fullscreen_script_feedback(
+        &mut self,
+        feedback: impl IntoIterator<Item = ScriptFeedback>,
+    ) {
+        let mut warnings = Vec::new();
+        let mut notice = None;
+        for feedback in feedback {
+            match feedback {
+                ScriptFeedback::Warning(text) => warnings.push(text),
+                ScriptFeedback::Notice(text) => notice = Some(text),
+            }
+        }
+        if !warnings.is_empty() {
+            self.publish_script_feedback_on_surface(
+                crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                ScriptFeedback::Warning(warnings.join("\n")),
+            );
+        } else if let Some(text) = notice {
+            self.publish_script_feedback_on_surface(
+                crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+                ScriptFeedback::Notice(text),
+            );
+        }
+    }
+
+    /// Runs only while the actual owner viewport is still on egui's stack.
+    /// Warnings stay local until the outer dispatcher has also finished.
+    fn finish_fs_script_frame(
+        &mut self,
+        ctx: &egui::Context,
+        pass_destination: PresentationDestination,
+        frame: &mut FsScriptFrame,
+        action: &mut FsKeyAction,
+        navigation_operation: &mut Option<ViewerOperationId>,
+        wheel_deferred: bool,
+        continuation_committed: bool,
+    ) {
+        if action.page_transition == FsKeyPageTransition::Closed {
+            self.discard_fs_script_request(frame, "表示が終了したため実行できませんでした");
+            return;
+        }
+        if wheel_deferred {
+            self.discard_fs_script_request(
+                frame,
+                "ホイールの処理が保留されたため実行できませんでした",
+            );
+            return;
+        }
+        if self.page_overview.session().is_some() {
+            self.discard_fs_script_request(
+                frame,
+                "ページ一覧へ切り替わったため実行できませんでした",
+            );
+            return;
+        }
+        let FsScriptRequestState::Pending(request) = std::mem::take(&mut frame.request) else {
+            return;
+        };
+        if request.identity.destination != pass_destination
+            || pass_destination != self.page_turn_destination()
+            || request.identity != self.fs_script_display_identity()
+        {
+            frame.notices.push(ScriptFeedback::Warning(format!(
+                "スクリプト操作 {}: 表示対象が変わったため実行できませんでした",
+                request.slot
+            )));
+            return;
+        }
+        let (result, feedback) = self.run_script_slot_with_feedback(
+            ctx,
+            request.slot,
+            crate::app::operation_script_runtime::ScriptInputSurface::Viewer,
+            action.navigation_already_accepted()
+                || frame.navigation_accepted
+                || continuation_committed
+                || self.pending_return_to_parent.is_pending()
+                || self.mouse_ring_nav.is_some(),
+        );
+        frame.notices.extend(feedback);
+        if let crate::app::operation_script_runtime::ScriptRunResult::Fullscreen {
+            action: script_action,
+            ..
+        } = result
+        {
+            action.merge_script_action(script_action, navigation_operation);
+        }
+    }
+
+    /// Finish an action collected before drawing through the ordinary root dispatcher.
+    pub(crate) fn finish_fullscreen_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key_action: FsKeyAction,
+    ) {
+        self.finish_fullscreen_key_action_with_operation(ctx, fs_idx, key_action, None);
+    }
+
+    fn finish_fullscreen_key_action_with_operation(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key_action: FsKeyAction,
+        navigation_operation: Option<ViewerOperationId>,
+    ) {
         let fs_idx = match key_action.page_transition {
             FsKeyPageTransition::Unchanged => fs_idx,
             FsKeyPageTransition::Rebased { idx } => idx,
-            FsKeyPageTransition::Closed => return true,
+            FsKeyPageTransition::Closed => return,
         };
 
         if !key_action.page_nav.is_none() {
@@ -33778,7 +36026,6 @@ impl App {
             key_action.list_order_nav,
             navigation_operation,
         );
-        true
     }
 
     fn apply_fullscreen_ai_model_selection(
@@ -34013,10 +36260,14 @@ impl App {
                     crate::key_input::SyntheticNavigationKey::F12 => KeyName::F12,
                     #[cfg(any(test, feature = "test-script"))]
                     crate::key_input::SyntheticNavigationKey::G => KeyName::G,
+                    #[cfg(any(test, feature = "test-script"))]
+                    crate::key_input::SyntheticNavigationKey::V => KeyName::V,
                     #[cfg(test)]
                     crate::key_input::SyntheticNavigationKey::Tab => KeyName::Tab,
                     #[cfg(test)]
                     crate::key_input::SyntheticNavigationKey::Space => KeyName::Space,
+                    #[cfg(test)]
+                    crate::key_input::SyntheticNavigationKey::K => KeyName::K,
                 };
                 crate::test_script::KeymapLevelObservation {
                     frame_nr: observation.frame_nr,
@@ -34071,6 +36322,7 @@ impl App {
 
         let pdf_warm_adoption = crate::test_script::pdf_warm_adoption_checkpoint();
         crate::test_script::TestScriptSnapshot {
+            gamepad: self.gamepad.script_snapshot(self.settings.gamepad_enabled),
             root_pass: ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT),
             publish_seq: 0,
             publish_phase: "head".into(),
@@ -34259,12 +36511,13 @@ impl App {
         let initial_demand = self
             .spread_display_composition_for_anchor(fs_idx)
             .presentation_demand(self.spread_mode, self.fullscreen_page_slice);
-        let target_load_allowed = self.page_overview.session().is_none()
-            && !self.continuous_reading_active_for_idx(fs_idx)
-            && matches!(self.book_presentation_target_allowed(&initial_demand),
+        let target_load_allowed = self.paged_viewer_materialization_allowed(
+            matches!(self.book_presentation_target_allowed(&initial_demand),
                 crate::book_composition::PresentationDecision::Allowed(ref allowed)
                     if initial_demand.iter().zip(allowed).any(|(occurrence, allowed)|
-                        occurrence.item_index == fs_idx && *allowed));
+                        occurrence.item_index == fs_idx && *allowed)),
+            self.continuous_reading_active_for_idx(fs_idx),
+        );
         let stop_page_needs_load = matches!(
             self.fs_display_page_load_state(fs_idx),
             FsPageLoadState::NeedsLoad
@@ -34317,9 +36570,8 @@ impl App {
         // Resolve permission in the actual drawing context after its pre-draw input commit.
         let presentation = self.resolve_book_fullscreen_presentation(fs_idx);
         let paint_idx = presentation.paint_idx;
-        let target_allowed = self.page_overview.session().is_none()
-            && presentation.allowed
-            && !presentation.continuous;
+        let target_allowed = self
+            .paged_viewer_materialization_allowed(presentation.allowed, presentation.continuous);
         if target_allowed {
             if paint_idx != fs_idx {
                 self.ensure_fs_page_turn_target_load(page_turn_decision, paint_idx);
@@ -34443,7 +36695,8 @@ impl App {
         if self.compare_view_mode.is_overlay() {
             self.deactivate_compare_view();
             self.show_feedback_toast("[比較: Normal]".to_string());
-        } else if !self.is_panorama_mode_active(fs_idx) && self.close_click_side_panels() {
+        } else if self.fs_exclusive_view_active(fs_idx).is_none() && self.close_click_side_panels()
+        {
             // ClickToShow の明示オープンは Esc で先に閉じる。
             if adjustment_open_before_escape {
                 crate::ime_focus::record_side_panel_close(
@@ -34615,6 +36868,13 @@ impl App {
         let close_clicked = close_response
             .as_ref()
             .is_some_and(BarButtonResponse::clicked);
+        if close_clicked && self.fs_exclusive_view.is_depth() {
+            self.toggle_depth_parallax(ctx, fs_idx);
+            return PageTurnFrameEntry::Continue {
+                close_response,
+                committed: false,
+            };
+        }
         if close_clicked && self.is_panorama_mode_active(fs_idx) {
             self.toggle_panorama_mode(fs_idx);
             return PageTurnFrameEntry::Continue {
@@ -34767,6 +37027,542 @@ impl App {
         self.handle_fs_key_input_with_operation(ctx, fs_idx, is_spread_double, &mut None)
     }
 
+    fn apply_fullscreen_shared_spread_actions(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        generic_view_mode: Option<FullscreenViewMode>,
+        new_spread: Option<SpreadMode>,
+        key_num: u8,
+        action: &mut FsKeyAction,
+    ) -> bool {
+        let mut accepted_mode = true;
+        let composition_before = (generic_view_mode.is_some() || new_spread.is_some()).then(|| {
+            (
+                self.spread_mode,
+                self.fullscreen_page_slice,
+                self.spread_display_composition_for_anchor(fs_idx),
+            )
+        });
+        if let Some(view_mode) = generic_view_mode {
+            self.apply_fullscreen_view_mode(ctx, fs_idx, view_mode);
+            accepted_mode = self.spread_mode
+                == view_mode.resolve(
+                    self.composed_book_layout()
+                        .map_or(self.reading_direction, |layout| {
+                            composition_view_direction(layout.direction)
+                        }),
+                    if self.composed_book_layout().is_some() {
+                        self.composed_book_has_cover()
+                    } else {
+                        self.spread_mode.has_cover()
+                    },
+                );
+        }
+
+        if let Some(mode) = new_spread {
+            let accepted = if mode == SpreadMode::Single {
+                self.apply_fullscreen_view_mode(ctx, fs_idx, FullscreenViewMode::Single);
+                self.spread_mode == mode
+            } else {
+                self.apply_fullscreen_spread_mode(ctx, fs_idx, mode)
+            };
+            // Report only the state actually applied after persistence.
+            accepted_mode = accepted && self.spread_mode == mode;
+            if accepted_mode {
+                self.show_feedback_toast(format!("[{}:{}]", key_num, mode.label()));
+            }
+        }
+        if let Some(before) = composition_before {
+            let Some(idx) = self.fullscreen_idx else {
+                action.page_transition = FsKeyPageTransition::Closed;
+                return false;
+            };
+            let after = (
+                self.spread_mode,
+                self.fullscreen_page_slice,
+                self.spread_display_composition_for_anchor(idx),
+            );
+            if before != after {
+                // Preparation preceded these keys. Reuse the ordinary rebase so
+                // this pass paints the new unit, including its reconciled half,
+                // rather than consuming its placement with the old geometry.
+                action.page_transition = FsKeyPageTransition::Rebased { idx };
+            }
+        }
+        accepted_mode
+    }
+
+    /// Shared semantic image action bodies; input matching remains in the collector.
+    fn apply_fullscreen_shared_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key_action: KeyAction,
+        action: &mut FsKeyAction,
+    ) -> bool {
+        use KeyAction::*;
+        match key_action {
+            FsDepthParallax => {
+                if !fullscreen_depth_input_allowed(
+                    matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+                    self.fs_music_view_active(fs_idx),
+                ) {
+                    return false;
+                }
+                self.toggle_depth_parallax(ctx, fs_idx);
+            }
+            FsSlideshow => {
+                if !fullscreen_slideshow_input_allowed(self.fs_music_view_active(fs_idx))
+                    || !fullscreen_slideshow_view_allowed(self.fs_exclusive_view_active(fs_idx))
+                {
+                    return false;
+                }
+                self.toggle_fullscreen_slideshow(fs_idx);
+            }
+            FsSpreadSingle | FsViewSpread | FsSpreadLtr | FsSpreadLtrCover | FsSpreadRtl
+            | FsSpreadRtlCover => {
+                let (view, spread, number) = match key_action {
+                    FsSpreadSingle => (None, Some(SpreadMode::Single), 1),
+                    FsViewSpread => (Some(FullscreenViewMode::Spread), None, 0),
+                    FsSpreadLtr => (None, Some(SpreadMode::Ltr), 2),
+                    FsSpreadLtrCover => (None, Some(SpreadMode::LtrCover), 3),
+                    FsSpreadRtl => (None, Some(SpreadMode::Rtl), 4),
+                    _ => (None, Some(SpreadMode::RtlCover), 5),
+                };
+                return self.apply_fullscreen_shared_spread_actions(
+                    ctx, fs_idx, view, spread, number, action,
+                );
+            }
+            FsReadingDirectionToggle => {
+                if !self.continuous_reading_supported_idx(fs_idx) {
+                    return false;
+                }
+
+                let direction = self.reading_direction.next();
+                self.set_reading_direction_for_fullscreen(ctx, fs_idx, direction);
+                if self.reading_direction == direction {
+                    self.show_feedback_toast(format!("[7:{}]", direction.label()));
+                } else {
+                    return false;
+                }
+            }
+            FsFitModeCycle => {
+                return self.try_cycle_fullscreen_fit_mode(ctx, fs_idx);
+            }
+            FsZoomIn | FsZoomOut => {
+                if self.fs_video_key_context_active(fs_idx) || self.fs_music_view_active(fs_idx) {
+                    return false;
+                }
+                self.apply_fs_key_zoom_step(ctx, key_action == FsZoomIn);
+            }
+            FsToggleMetadata => {
+                let video = matches!(self.items.get(fs_idx), Some(GridItem::Video(_)));
+                let music = self.fs_music_view_active(fs_idx);
+                if crate::ui_helpers::fs_side_panel_key_owner(video, music)
+                    != crate::ui_helpers::FsSidePanelKeyOwner::Egui
+                    || (self.fs_exclusive_view_active(fs_idx).is_some()
+                        && !self.fs_exclusive_view.is_depth())
+                {
+                    return false;
+                }
+                if self.fs_exclusive_view.is_depth() {
+                    self.toggle_depth_panel();
+                } else {
+                    if self.adjustment_mode.is_open() {
+                        crate::ime_focus::record_side_panel_close(
+                            ctx,
+                            "ui_fullscreen::handle_fs_key_input:FsToggleMetadata",
+                        );
+                    }
+                    self.cycle_fs_side_panel_mode();
+                }
+            }
+            FsNavigatorToggle => {
+                self.set_fullscreen_navigator_visible(!self.settings.fullscreen_navigator_visible)
+            }
+            FsPageTurnAnimationToggle => self.toggle_page_turn_animation(),
+            FsPixelGrid => {
+                if self.fs_exclusive_view_active(fs_idx).is_some() {
+                    return false;
+                }
+                if self.analysis_mode
+                    && !matches!(
+                        self.resolve_visible_spread_pair(fs_idx),
+                        SpreadPair::Double { .. }
+                    )
+                {
+                    self.analysis_grayscale = !self.analysis_grayscale;
+                } else {
+                    self.toggle_fs_pixel_grid();
+                }
+            }
+            FsBgCycle => {
+                if self.is_panorama_mode_active(fs_idx)
+                    || self.analysis_mode
+                    || self.adjustment_mode.is_open()
+                {
+                    return false;
+                }
+
+                // 背景切替は透過 (alpha) のある画像でのみ意味を持つ。見開きはどちらかに透過が
+                // あれば許可。RGB のみの不透明画像では切替しても見た目が変わらないので無効化し案内する。
+                let idxs: Vec<usize> = match self.resolve_visible_spread_pair(fs_idx) {
+                    SpreadPair::Double { left, right } => vec![left, right],
+                    SpreadPair::Single => vec![fs_idx],
+                };
+                if !idxs.iter().any(|&i| self.fs_image_has_alpha(i)) {
+                    self.show_feedback_warning(
+                        "透過画像ではないため背景は切り替えできません".to_string(),
+                    );
+                    return false;
+                } else {
+                    let modulo: u8 = if self.ai_upscale_enabled { 2 } else { 3 };
+                    self.fs_transparent_bg_mode = (self.fs_transparent_bg_mode + 1) % modulo;
+                    let label = transparent_bg_toast(self.fs_transparent_bg_mode);
+                    self.show_feedback_toast(label.to_string());
+                    // AI アップスケール (composite-first) では表示物が背景別の (idx,bg) 結果。
+                    // adjustment_cache 等は idx のみキーで背景非依存に残るため、背景を変えても旧背景の
+                    // 派生結果が表示され続け固着する。色補正変更時と同じ無効化を行い、新背景の
+                    // (idx,bg) から表示を作り直させる (v1.0.0 安定性: Issue C)。
+                    if self.ai_upscale_enabled {
+                        for &i in &idxs {
+                            self.clear_adjustment_caches(i);
+                        }
+                    }
+                }
+            }
+            FsCapture => {
+                if self.fs_context_menu_idx.is_some() {
+                    return false;
+                }
+                return self.try_save_image_capture_to_file(ctx, fs_idx);
+            }
+            FsCopyPath | FsCopyFileName | FsCopyImage => {
+                if self.fs_context_menu_idx.is_some() || !self.grid_item_input_allowed() {
+                    return false;
+                }
+                return self.execute_copy_key_action(ctx, key_action);
+            }
+            FsClose => {
+                action.close |= self.apply_still_reader_escape(ctx, fs_idx);
+            }
+            FsBackToList => {
+                let viewing_container_page = self
+                    .current_folder
+                    .as_deref()
+                    .is_some_and(crate::folder_tree::is_open_as_container)
+                    || self.auto_open_for_current_container();
+                if viewing_container_page {
+                    action.close_to_page_list = true;
+                } else {
+                    action.close = true;
+                }
+            }
+            FsPagePrev | FsPageNext => {
+                action.page_nav = self
+                    .spread_page_nav(if key_action == FsPageNext { 1 } else { -1 })
+                    .into();
+            }
+            FsJumpFirst | FsJumpLast => {
+                action.jump_to =
+                    self.fullscreen_boundary_jump_target(fs_idx, key_action == FsJumpLast);
+            }
+            FsFixedJumpPrev | FsFixedJumpNext => {
+                let rtl = self.input_advances_right_to_left();
+                let forward = if key_action == FsFixedJumpNext {
+                    !rtl
+                } else {
+                    rtl
+                };
+                if let Some(new_idx) = self.fullscreen_large_jump_target(fs_idx, forward) {
+                    action.jump_to = Some(new_idx);
+                } else {
+                    self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
+                        scope: FsBoundaryEdgeScope::Page,
+                        at_end: forward,
+                        at: std::time::Instant::now(),
+                    });
+                }
+            }
+            FsCtrlNavPrev | FsCtrlNavNext => {
+                action.ctrl_nav = Some(if key_action == FsCtrlNavNext { 1 } else { -1 });
+            }
+            FsSiblingPrev | FsSiblingNext => {
+                action.sibling_nav = Some(if key_action == FsSiblingNext { 1 } else { -1 });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Script entry: apply the ordinary ownership gates, then run the shared body.
+    pub(crate) fn execute_fullscreen_script_action(
+        &mut self,
+        ctx: &egui::Context,
+        key_action: KeyAction,
+    ) -> (FsKeyAction, bool, bool) {
+        let mut action = FsKeyAction::default();
+        let Some(fs_idx) = self.fullscreen_idx else {
+            return (action, true, false);
+        };
+        if self.items.get(fs_idx).is_none()
+            || self.ime_input_active(ctx)
+            || self.operation_script_keyboard_blocked(ctx)
+            || self.any_modal_dialog_open_for_fullscreen_keys()
+            || self.is_overlay_edit_mode_active()
+            || self.page_overview.session().is_some()
+            || fs_still_seek_strip_popup_open(ctx)
+            || self.capture_region_selection.is_some()
+            || (key_action == KeyAction::FsClose && self.fs_entry_is_animated(fs_idx))
+        {
+            return (action, true, false);
+        }
+        if matches!(
+            key_action,
+            KeyAction::FsPagePrev
+                | KeyAction::FsPageNext
+                | KeyAction::FsJumpFirst
+                | KeyAction::FsJumpLast
+                | KeyAction::FsFixedJumpPrev
+                | KeyAction::FsFixedJumpNext
+                | KeyAction::FsCtrlNavPrev
+                | KeyAction::FsCtrlNavNext
+                | KeyAction::FsSiblingPrev
+                | KeyAction::FsSiblingNext
+        ) && self.fs_navigation_front_menu_presented(ctx)
+        {
+            return (action, true, false);
+        }
+        let media = matches!(
+            self.items.get(fs_idx),
+            Some(GridItem::Video(_) | GridItem::Audio(_))
+        );
+        if media {
+            #[cfg(windows)]
+            {
+                if self.fs_context_menu_idx.is_some()
+                    || self.normalize_scan_is_modal_for_current_player(fs_idx)
+                    || (key_action == KeyAction::VideoLoop
+                        && self.video_continuous_mode.is_enabled())
+                    || (self.fs_music_view_active(fs_idx)
+                        && self.music_fullscreen_editor_or_modal_blocks_input(ctx, fs_idx))
+                {
+                    return (action, true, false);
+                }
+                let surface = if self.fs_music_view_active(fs_idx) {
+                    VideoKeyActionSurface::EguiMusic
+                } else {
+                    VideoKeyActionSurface::EguiVideo
+                };
+                let before_key = self
+                    .page_path_key(fs_idx)
+                    .or_else(|| self.rating_path_key(fs_idx));
+                return match self.execute_video_key_action(ctx, fs_idx, key_action, surface) {
+                    VideoKeyActionResult::Accepted(mut action) => {
+                        match self.fullscreen_idx {
+                            None => action.page_transition = FsKeyPageTransition::Closed,
+                            Some(idx)
+                                if idx != fs_idx
+                                    || self
+                                        .page_path_key(idx)
+                                        .or_else(|| self.rating_path_key(idx))
+                                        != before_key =>
+                            {
+                                action.page_transition = FsKeyPageTransition::Rebased { idx };
+                            }
+                            _ => {}
+                        }
+                        (action, false, false)
+                    }
+                    VideoKeyActionResult::Rejected => (action, true, false),
+                };
+            }
+            #[cfg(not(windows))]
+            return (action, true, false);
+        }
+        let before_key = self
+            .page_path_key(fs_idx)
+            .or_else(|| self.rating_path_key(fs_idx));
+        let accepted = if let Some((family, edit)) =
+            crate::app::operation_script_grid::script_rating_key_edit(key_action)
+        {
+            self.apply_fullscreen_shared_rating_edit(Some(fs_idx), family, edit)
+        } else {
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, key_action, &mut action)
+        };
+        match self.fullscreen_idx {
+            None => action.page_transition = FsKeyPageTransition::Closed,
+            Some(idx)
+                if idx != fs_idx
+                    || self
+                        .page_path_key(idx)
+                        .or_else(|| self.rating_path_key(idx))
+                        != before_key =>
+            {
+                action.page_transition = FsKeyPageTransition::Rebased { idx };
+            }
+            _ => {}
+        }
+        let delegated = matches!(
+            key_action,
+            KeyAction::FsSpreadSingle
+                | KeyAction::FsViewSpread
+                | KeyAction::FsSpreadLtr
+                | KeyAction::FsSpreadLtrCover
+                | KeyAction::FsSpreadRtl
+                | KeyAction::FsSpreadRtlCover
+        ) && self.operation_script_fullscreen_transition_pending();
+        (action, !accepted && !delegated, delegated)
+    }
+
+    pub(crate) fn apply_fullscreen_shared_rating_edit(
+        &mut self,
+        fs_idx: Option<usize>,
+        family: crate::keymap::RatingTargetFamily,
+        edit: crate::keymap::RatingEdit,
+    ) -> bool {
+        let noop = self.operation_script_rating_noop(family, fs_idx, edit);
+        self.apply_fullscreen_shared_rating_edit_outcome(fs_idx, family, edit)
+            .changed
+            || noop
+    }
+
+    pub(crate) fn apply_fullscreen_shared_rating_edit_outcome(
+        &mut self,
+        fs_idx: Option<usize>,
+        family: crate::keymap::RatingTargetFamily,
+        edit: crate::keymap::RatingEdit,
+    ) -> FullscreenRatingEditOutcome {
+        use crate::app::book_preferred_rating::{BookPreferredRatingTarget, ContainerRatingToast};
+        use crate::keymap::RatingTargetFamily;
+        let (changed, target) = match family {
+            RatingTargetFamily::Container => (
+                self.apply_rating_edit_to_current_container(edit),
+                FullscreenRatingTarget::Container,
+            ),
+            RatingTargetFamily::Item => (
+                fs_idx.is_some_and(|idx| self.apply_rating_edit_to_fullscreen_item(idx, edit)),
+                FullscreenRatingTarget::Item,
+            ),
+            RatingTargetFamily::BookPreferred => {
+                match self.resolve_book_preferred_viewer_target() {
+                    BookPreferredRatingTarget::Book(target) => (
+                        self.apply_rating_edit_to_container_target(
+                            &target,
+                            edit,
+                            ContainerRatingToast::Book,
+                        ),
+                        FullscreenRatingTarget::Book,
+                    ),
+                    BookPreferredRatingTarget::ViewerItem => (
+                        fs_idx.is_some_and(|idx| {
+                            self.apply_rating_edit_to_fullscreen_item(idx, edit)
+                        }),
+                        FullscreenRatingTarget::Item,
+                    ),
+                    BookPreferredRatingTarget::Unavailable(reason) => {
+                        self.report_book_preferred_unavailable(reason);
+                        (false, FullscreenRatingTarget::Unavailable)
+                    }
+                }
+            }
+        };
+        FullscreenRatingEditOutcome { changed, target }
+    }
+
+    /// Snapshot reads never resolve shifts, hydrate rotations or rebuild viewer owners.
+    pub(crate) fn operation_script_navigation_indices(&self) -> Vec<usize> {
+        let continuous = self
+            .fullscreen_idx
+            .is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
+        if self.viewer_navigation_caches.source == Some((self.items_generation, self.reading_flow))
+        {
+            let cached = if continuous {
+                &self.viewer_navigation_caches.still_image_indices
+            } else {
+                &self.viewer_navigation_caches.nav_indices
+            };
+            if let Some(cached) = cached {
+                return cached.as_ref().clone();
+            }
+        }
+        if continuous {
+            crate::ui_helpers::still_image_display_indices(&self.items, self.current_reader_order())
+        } else {
+            build_nav_indices(&self.items, self.current_reader_order())
+        }
+    }
+
+    /// Read the adopted display-unit proof without hydrating or repairing it.
+    fn operation_script_display_unit_indices(&self, idx: usize) -> Option<Vec<usize>> {
+        self.items.get(idx)?;
+        if !self.spread_mode.is_spread() {
+            return Some(vec![idx]);
+        }
+        self.resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Current)
+            .flatten()
+            .map(|composition| {
+                composition
+                    .pages_in_screen_order(self.spread_mode)
+                    .iter()
+                    .map(|page| page.idx)
+                    .collect()
+            })
+    }
+
+    pub(crate) fn operation_script_image_page_state(
+        &self,
+        idx: usize,
+    ) -> (Option<Vec<usize>>, Option<bool>, Option<bool>) {
+        if self.spread_mode.is_spread() {
+            // The existing resident proof validates context, nav, topology and rotation
+            // epochs without loading or repairing anything. Missing proof stays unknown.
+            let pages = self.operation_script_display_unit_indices(idx);
+            let first = self
+                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Previous)
+                .map(|previous| previous.is_none());
+            let last = self
+                .resident_final_unit_composition_from_snapshot(idx, FinalUnitPosition::Next)
+                .map(|next| next.is_none());
+            return (pages, first, last);
+        }
+        let nav = self.operation_script_navigation_indices();
+        let first_item = nav.first().copied() == Some(idx);
+        let last_item = nav.last().copied() == Some(idx);
+        let (first, last) = if let Some(direction) = self.split_direction_now() {
+            let slice = self.fullscreen_page_slice;
+            let split = if slice.is_half() {
+                Some(true)
+            } else {
+                self.rotation_cache
+                    .get(&idx)
+                    .copied()
+                    .or_else(|| self.prepared_composed_rotation(idx))
+                    .and_then(|rotation| match self.split_decision(idx, rotation) {
+                        SplitDecision::DimensionsUnknown => None,
+                        SplitDecision::Split { .. } => Some(true),
+                        _ => Some(false),
+                    })
+            };
+            (
+                if !first_item {
+                    Some(false)
+                } else {
+                    split.map(|split| !split || slice == direction.first())
+                },
+                if !last_item {
+                    Some(false)
+                } else {
+                    split.map(|split| !split || slice == direction.second())
+                },
+            )
+        } else {
+            (Some(first_item), Some(last_item))
+        };
+        (Some(vec![idx]), first, last)
+    }
+
     fn handle_fs_key_input_with_operation(
         &mut self,
         ctx: &egui::Context,
@@ -34780,7 +37576,7 @@ impl App {
         // マウスドライバ / AHK 経由で積まれた進む/戻る pending は **early-return より前に
         // drain** する。フォーカス無し / モーダル表示中で早期 return すると pending が
         // 次フレームに持ち越されて誤発火するため (Codex P2)。ブロック中は count を捨てる。
-        let (browser_back_count, browser_forward_count) = crate::take_pending_mouse_nav();
+        let (browser_back_presses, browser_forward_presses) = crate::take_pending_mouse_nav();
         let owner = self.keyboard_owner_for_pass(ctx);
         let fullscreen_raw_key_permit = owner.fullscreen_raw_key_permit();
         let input_permits = crate::keyboard_input::keyboard_input_permits(ctx);
@@ -34808,10 +37604,11 @@ impl App {
                 && ctx.memory(|memory| memory.focused().is_some()),
         );
         let mut action = FsKeyAction {
+            script_slot: None,
             page_transition: FsKeyPageTransition::Unchanged,
             close: false,
             close_to_page_list: false,
-            page_nav: FsPageNav::None,
+            page_nav: FsPageNavRequest::default(),
             ctrl_nav: None,
             list_order_nav: None,
             sibling_nav: None,
@@ -34885,7 +37682,8 @@ impl App {
         }
 
         // ZipPla 風全画面ズーム (Z ホールド) のエッジ検出。編集/分析/見開き/連結/パノラマ/動画では
-        // 無効化され、コンテキスト外なら状態をリセットする。編集モードの early-return より前に
+        // 無効化される。Depth は確定状態を保持し、ほかのコンテキスト外ではリセットする。
+        // 編集モードの early-return より前に
         // 毎フレーム呼び、Z 押しっぱで対象外へ移ったときに状態が残らないようにする。
         self.update_fs_zoom_mode_keys(ctx, fs_idx, input_permits.current_level);
 
@@ -34912,12 +37710,32 @@ impl App {
 
         if !self.ime_input_active(ctx)
             && !self.is_overlay_edit_mode_active()
+            && self.consume_cvd_sim_shortcuts(ctx)
+        {
+            return action;
+        }
+
+        if !self.ime_input_active(ctx)
+            && !self.is_overlay_edit_mode_active()
             && self
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::ToggleAlwaysOnTop)
         {
             self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
             return action;
+        }
+
+        if !self.ime_input_active(ctx) && !self.is_overlay_edit_mode_active() {
+            for (index, key_action) in crate::app::operation_script_runtime::SCRIPT_SLOT_ACTIONS
+                .iter()
+                .copied()
+                .enumerate()
+            {
+                if self.keymap.consume_action_no_repeat(ctx, key_action) {
+                    action.script_slot = Some((index + 1) as u8);
+                    return action;
+                }
+            }
         }
 
         if !self.ime_input_active(ctx)
@@ -34951,6 +37769,9 @@ impl App {
         }
 
         if self.local_adjust_mode {
+            if self.local_adjust_mask_input_blocked() {
+                return action;
+            }
             if !self.ime_input_active(ctx)
                 && !ctx.egui_wants_keyboard_input()
                 && self.consume_context_shortcuts_help_key(ctx)
@@ -35144,13 +37965,9 @@ impl App {
                     self.show_feedback_toast("編集中の図形操作を解除しました".to_string());
                     ctx.request_repaint();
                 } else {
-                    self.cache_current_edit_preview_if_ready();
-                    self.local_adjust_mode = false;
-                    self.fold_local_adjust_edit_state();
-                    self.local_adjust_repair_point_pick_active = None;
-                    self.local_adjust_add_layer_dialog_open = false;
-                    self.local_adjust_change_mask_dialog_open = false;
-                    self.local_adjust_effect_picker_dialog_open = false;
+                    self.exit_local_adjust_mode(
+                        crate::app::page_edit_item_change::LocalAdjustmentExitPreview::CacheCurrent,
+                    );
                 }
             }
             return action;
@@ -35247,14 +38064,11 @@ impl App {
                 &[KeyAction::VideoPrevFile, KeyAction::VideoNextFile],
             )
         {
-            self.music_navigate_file(
+            action = self.execute_egui_media_key_action(
                 ctx,
                 fs_idx,
-                if nav == KeyAction::VideoNextFile {
-                    1
-                } else {
-                    -1
-                },
+                nav,
+                VideoKeyActionSurface::EguiMusic,
             );
             return action;
         }
@@ -35343,7 +38157,19 @@ impl App {
             }
             // この egui 経路では close は `action.close` で呼び出し側に伝える (esc と同じ方式、
             // 8838 参照)。close_fullscreen を直接呼ばない。
-            action.close = true;
+            #[cfg(windows)]
+            {
+                action = self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCloseFullscreen,
+                    VideoKeyActionSurface::EguiMusic,
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                action.close = true;
+            }
             return action;
         }
 
@@ -35420,9 +38246,18 @@ impl App {
             && !ctx.egui_wants_keyboard_input()
             && !self.music_bookmark_modal_open()
             && self.keymap.consume_action(ctx, KeyAction::VideoPlayPause)
-            && let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx)
         {
-            player.toggle_play();
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoPlayPause,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
+            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                player.toggle_play();
+            }
         }
 
         // GIF / APNG / animated WebP は動画と同じ既存の再生トグル操作を使う。
@@ -35461,6 +38296,14 @@ impl App {
             && !self.music_bookmark_modal_open()
             && self.keymap.consume_action(ctx, KeyAction::VideoLoop)
         {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoLoop,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
             self.cycle_music_loop_mode(ctx, fs_idx);
         }
 
@@ -35474,6 +38317,14 @@ impl App {
             && !self.music_bookmark_modal_open()
             && self.keymap.consume_action(ctx, KeyAction::VideoSeekStart)
         {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoSeekStart,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
             self.music_seek_start(fs_idx);
         }
 
@@ -35507,21 +38358,39 @@ impl App {
         {
             let vol_up = self.keymap.consume_action(ctx, KeyAction::VideoVolumeUp);
             let vol_down = self.keymap.consume_action(ctx, KeyAction::VideoVolumeDown);
+            #[cfg(windows)]
             if vol_up || vol_down {
-                let new_v = if let Some(FsCacheEntry::Video { player, .. }) =
-                    self.fs_cache.get(&fs_idx)
-                {
-                    let dir = if vol_up { 1 } else { -1 };
-                    let v =
-                        crate::settings::step_video_volume_by_fader_key_step(player.volume(), dir);
-                    player.set_volume(v);
-                    Some(v)
-                } else {
-                    None
-                };
-                if let Some(v) = new_v {
-                    self.settings.video_volume = v;
-                    self.settings.save();
+                self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    if vol_up {
+                        KeyAction::VideoVolumeUp
+                    } else {
+                        KeyAction::VideoVolumeDown
+                    },
+                    VideoKeyActionSurface::EguiMusic,
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                if vol_up || vol_down {
+                    let new_v = if let Some(FsCacheEntry::Video { player, .. }) =
+                        self.fs_cache.get(&fs_idx)
+                    {
+                        let dir = if vol_up { 1 } else { -1 };
+                        let v = crate::settings::step_video_volume_by_fader_key_step(
+                            player.volume(),
+                            dir,
+                        );
+                        player.set_volume(v);
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    if let Some(v) = new_v {
+                        self.settings.video_volume = v;
+                        self.settings.save();
+                    }
                 }
             }
         }
@@ -35536,6 +38405,14 @@ impl App {
             && !self.music_bookmark_modal_open()
             && self.keymap.consume_action(ctx, KeyAction::VideoMute)
         {
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoMute,
+                VideoKeyActionSurface::EguiMusic,
+            );
+            #[cfg(not(windows))]
             self.toggle_video_session_mute_for_fs_idx(fs_idx);
         }
 
@@ -35592,56 +38469,97 @@ impl App {
                 && self
                     .keymap
                     .consume_fixed_chord(ctx, Chord::key(KeyName::Right));
-            let small_secs = self
-                .settings
-                .video_seek_seconds(crate::settings::VideoSeekStep::Small);
-            let medium_secs = self
-                .settings
-                .video_seek_seconds(crate::settings::VideoSeekStep::Medium);
-            let large_secs = self
-                .settings
-                .video_seek_seconds(crate::settings::VideoSeekStep::Large);
-            let delta = if plain_left || medium_left {
-                -medium_secs
+            #[cfg(windows)]
+            if let Some(action) = if plain_left || medium_left {
+                Some(KeyAction::VideoSeekBackMedium)
             } else if plain_right || medium_right {
-                medium_secs
+                Some(KeyAction::VideoSeekForwardMedium)
             } else if shift_left {
-                -small_secs
+                Some(KeyAction::VideoSeekBackSmall)
             } else if shift_right {
-                small_secs
+                Some(KeyAction::VideoSeekForwardSmall)
             } else if ctrl_left {
-                -large_secs
+                Some(KeyAction::VideoSeekBackLarge)
             } else if ctrl_right {
-                large_secs
+                Some(KeyAction::VideoSeekForwardLarge)
             } else {
-                0.0
-            };
-            if delta != 0.0 {
-                self.music_seek_relative(fs_idx, delta);
+                None
+            } {
+                self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    action,
+                    VideoKeyActionSurface::EguiMusic,
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                let small_secs = self
+                    .settings
+                    .video_seek_seconds(crate::settings::VideoSeekStep::Small);
+                let medium_secs = self
+                    .settings
+                    .video_seek_seconds(crate::settings::VideoSeekStep::Medium);
+                let large_secs = self
+                    .settings
+                    .video_seek_seconds(crate::settings::VideoSeekStep::Large);
+                let delta = if plain_left || medium_left {
+                    -medium_secs
+                } else if plain_right || medium_right {
+                    medium_secs
+                } else if shift_left {
+                    -small_secs
+                } else if shift_right {
+                    small_secs
+                } else if ctrl_left {
+                    -large_secs
+                } else if ctrl_right {
+                    large_secs
+                } else {
+                    0.0
+                };
+                if delta != 0.0 {
+                    self.music_seek_relative(fs_idx, delta);
+                }
             }
         }
 
         // ナビゲーションキーは input_mut で消費して、パネル内ウィジェット（スライダー等）に
         // 奪われないようにする
+        let navigation_allowed = !self.fs_navigation_front_menu_presented(ctx);
+
         let esc = self.consume_still_reader_close_key(ctx, fs_idx);
-        let list_next = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsListOrderNext);
-        let list_prev = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsListOrderPrev);
+        let list_next = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsListOrderNext)
+        } else {
+            0
+        };
+        let list_prev = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsListOrderPrev)
+        } else {
+            0
+        };
         // 左右キーは上下と分離して処理（RTL 反転のため）
-        let ctrl_d_count = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsCtrlNavNext);
-        let ctrl_u_count = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsCtrlNavPrev);
+        let ctrl_d_count = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsCtrlNavNext)
+        } else {
+            0
+        };
+        let ctrl_u_count = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsCtrlNavPrev)
+        } else {
+            0
+        };
         let ctrl_d = ctrl_d_count > 0;
         let ctrl_u = ctrl_u_count > 0;
         // Ctrl+←/→: 見開き「1 ページずらし」(応急補正)。Single モードでは 1 ページ移動に
         // フォールバックする。動画は Ctrl+←/→ が大シークなので画像 (= !is_video_fs) のみ消費。
-        let ctrl_left = !is_video_fs
+        let ctrl_left = navigation_allowed
+            && !is_video_fs
             && !fs_music_view_active
             && self
                 .keymap
@@ -35651,7 +38569,8 @@ impl App {
                     KeyAction::FsSpreadShiftLeft,
                 )
                 .should_navigate();
-        let ctrl_right = !is_video_fs
+        let ctrl_right = navigation_allowed
+            && !is_video_fs
             && !fs_music_view_active
             && self
                 .keymap
@@ -35661,7 +38580,8 @@ impl App {
                     KeyAction::FsSpreadShiftRight,
                 )
                 .should_navigate();
-        let spread_shift_prev = !is_video_fs
+        let spread_shift_prev = navigation_allowed
+            && !is_video_fs
             && !fs_music_view_active
             && self
                 .keymap
@@ -35671,7 +38591,8 @@ impl App {
                     KeyAction::FsSpreadShiftPrev,
                 )
                 .should_navigate();
-        let spread_shift_next = !is_video_fs
+        let spread_shift_next = navigation_allowed
+            && !is_video_fs
             && !fs_music_view_active
             && self
                 .keymap
@@ -35681,6 +38602,26 @@ impl App {
                     KeyAction::FsSpreadShiftNext,
                 )
                 .should_navigate();
+        let spread_step_prev_input = if navigation_allowed && !is_video_fs && !fs_music_view_active
+        {
+            self.keymap.consume_page_turn_action(
+                ctx,
+                input_permits.current_level,
+                KeyAction::FsSpreadStepPrev,
+            )
+        } else {
+            crate::keymap::PageTurnConsumeResult::NoMatch
+        };
+        let spread_step_next_input = if navigation_allowed && !is_video_fs && !fs_music_view_active
+        {
+            self.keymap.consume_page_turn_action(
+                ctx,
+                input_permits.current_level,
+                KeyAction::FsSpreadStepNext,
+            )
+        } else {
+            crate::keymap::PageTurnConsumeResult::NoMatch
+        };
         if !is_video_fs && !fs_music_view_active {
             if self
                 .keymap
@@ -35703,25 +38644,33 @@ impl App {
                 self.set_page_alone_preferences_for_fullscreen(ctx, preferences);
             }
         }
-        let ctrl_page_down_count = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsSiblingNext);
-        let ctrl_page_up_count = self
-            .keymap
-            .consume_action_press_count(ctx, KeyAction::FsSiblingPrev);
+        let ctrl_page_down_count = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsSiblingNext)
+        } else {
+            0
+        };
+        let ctrl_page_up_count = if navigation_allowed {
+            self.keymap
+                .consume_action_press_count(ctx, KeyAction::FsSiblingPrev)
+        } else {
+            0
+        };
         // PageUp/Down のスクロール用 consume も、実際に連続描画している条件
         // (continuous_reading_active_for_idx) に揃える。reading_flow だけで判定すると、
         // 非対応アイテム/解析/比較中に PageUp/Down を消費しておきながら無反応 (デッドキー) になる。
         let continuous_mode_for_page_keys = self.continuous_reading_active_for_idx(fs_idx);
-        let page_down = continuous_mode_for_page_keys
+        let page_down = navigation_allowed
+            && continuous_mode_for_page_keys
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsContinuousScrollForward);
-        let page_up = continuous_mode_for_page_keys
+        let page_up = navigation_allowed
+            && continuous_mode_for_page_keys
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsContinuousScrollBack);
-        let page_next_input = if !is_video_fs {
+        let page_next_input = if navigation_allowed && !is_video_fs {
             self.keymap.consume_page_turn_action(
                 ctx,
                 input_permits.current_level,
@@ -35730,7 +38679,7 @@ impl App {
         } else {
             crate::keymap::PageTurnConsumeResult::NoMatch
         };
-        let page_prev_input = if !is_video_fs {
+        let page_prev_input = if navigation_allowed && !is_video_fs {
             self.keymap.consume_page_turn_action(
                 ctx,
                 input_permits.current_level,
@@ -35741,34 +38690,40 @@ impl App {
         };
         let page_next = page_next_input.should_navigate();
         let page_prev = page_prev_input.should_navigate();
-        let fixed_jump_next =
-            !is_video_fs && self.keymap.consume_action(ctx, KeyAction::FsFixedJumpNext);
-        let fixed_jump_prev =
-            !is_video_fs && self.keymap.consume_action(ctx, KeyAction::FsFixedJumpPrev);
-        let fixed_jump_next_no_rtl = !is_video_fs
+        let fixed_jump_next = navigation_allowed
+            && !is_video_fs
+            && self.keymap.consume_action(ctx, KeyAction::FsFixedJumpNext);
+        let fixed_jump_prev = navigation_allowed
+            && !is_video_fs
+            && self.keymap.consume_action(ctx, KeyAction::FsFixedJumpPrev);
+        let fixed_jump_next_no_rtl = navigation_allowed
+            && !is_video_fs
             && !continuous_mode_for_page_keys
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsFixedJumpNextNoRtl);
-        let fixed_jump_prev_no_rtl = !is_video_fs
+        let fixed_jump_prev_no_rtl = navigation_allowed
+            && !is_video_fs
             && !continuous_mode_for_page_keys
             && self
                 .keymap
                 .consume_action(ctx, KeyAction::FsFixedJumpPrevNoRtl);
         // マウス戻る/進む (Extra1/Extra2 = native XButton) を Ctrl+↑/↓ と等価に扱う。
-        let mouse_back =
-            has_focus && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
-        let mouse_forward =
-            has_focus && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2));
+        let mouse_back = navigation_allowed
+            && has_focus
+            && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
+        let mouse_forward = navigation_allowed
+            && has_focus
+            && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2));
         // WM_APPCOMMAND / VK_BROWSER_BACK/FORWARD 経路 (上で関数頭で drain 済み) を消費。
         // 詳細は main.rs の `install_mouse_nav_hook` 参照。
-        let browser_back = has_focus && browser_back_count > 0;
-        let browser_forward = has_focus && browser_forward_count > 0;
+        let browser_back = navigation_allowed && has_focus && browser_back_presses.count > 0;
+        let browser_forward = navigation_allowed && has_focus && browser_forward_presses.count > 0;
         // 音声も「映像なし動画」として動画と同じ前/次ファイルキー (VideoPrevFile/NextFile =
         // 既定 plain ↑↓) を共有する (ユーザー確定 2026-07-03: 操作カスタマイズ上は動画フルスクリーン
         // と音声を共通スコープ扱い)。音声は 7837 の早期 return で modal/IME/TextEdit フォーカス中は
         // ここへ来ないので追加ガード不要。
-        let video_file_nav = if is_video_fs || current_item_is_audio {
+        let video_file_nav = if navigation_allowed && (is_video_fs || current_item_is_audio) {
             self.keymap.consume_first_action(
                 ctx,
                 FS_VIDEO_ACTIVE_SCOPES,
@@ -35782,7 +38737,8 @@ impl App {
         // Preserve the identity selected by the consumer, whose initial press
         // takes precedence over a repeat; do not re-search immutable ingress.
         let consume_arrow = |key: KeyName, enabled: bool, allow_shift: bool| {
-            let Some(permit) = fullscreen_raw_key_permit.filter(|_| enabled) else {
+            let Some(permit) = fullscreen_raw_key_permit.filter(|_| navigation_allowed && enabled)
+            else {
                 return crate::keymap::PageTurnConsumeResult::NoMatch;
             };
             let plain = self.keymap.consume_fixed_page_turn_chord(
@@ -35818,7 +38774,7 @@ impl App {
         // ジャンプ」に割り当てる。動画再生中は Video* action (音量 / 前後ファイル) が優先。
         // 非スタック / 非フラットでは従来どおり Shift+↓↑ はプレーン ↓↑ のエイリアス (ページ送り)。
         let stack_flat_nav = self.stack_showing_flat && !is_video_fs;
-        let stack_jump = if stack_flat_nav {
+        let stack_jump = if navigation_allowed && stack_flat_nav {
             self.keymap.consume_first_action(
                 ctx,
                 FS_IMAGE_ACTIVE_SCOPES,
@@ -35856,12 +38812,26 @@ impl App {
             !is_video_fs && !fs_music_view_active,
             !stack_flat_nav,
         );
+        // Route the one typed consume result, never re-read the current modifier level.
+        // Foreground menus reject navigation before consumption. The replacement
+        // policy itself remains at the existing page-turn routing point.
+        let replace_up_down = self.settings.fullscreen_up_down_key_action.normalized()
+            == crate::settings::FullscreenUpDownKeyAction::InPageScroll
+            && (self.fs_context_menu_idx.is_some() || self.fs_in_page_scroll_surface());
+        let plain_scroll = |input: crate::keymap::PageTurnConsumeResult| {
+            replace_up_down
+                && matches!(input, crate::keymap::PageTurnConsumeResult::Trigger(input)
+                if input.chord == Chord::key(KeyName::Up) || input.chord == Chord::key(KeyName::Down))
+        };
+        let scroll_down = plain_scroll(arrow_down_input);
+        let scroll_up = plain_scroll(arrow_up_input);
         let arrow_down = video_file_nav == Some(KeyAction::VideoNextFile)
-            || (arrow_down_input.should_navigate() && !stack_shift_arrow);
+            || (arrow_down_input.should_navigate() && !stack_shift_arrow && !scroll_down);
         let arrow_up = video_file_nav == Some(KeyAction::VideoPrevFile)
-            || (arrow_up_input.should_navigate() && !stack_shift_arrow);
-        let key_home = self.keymap.consume_action(ctx, KeyAction::FsJumpFirst);
-        let key_end = self.keymap.consume_action(ctx, KeyAction::FsJumpLast);
+            || (arrow_up_input.should_navigate() && !stack_shift_arrow && !scroll_up);
+        let key_home =
+            navigation_allowed && self.keymap.consume_action(ctx, KeyAction::FsJumpFirst);
+        let key_end = navigation_allowed && self.keymap.consume_action(ctx, KeyAction::FsJumpLast);
         let current_item_is_video = matches!(self.items.get(fs_idx), Some(GridItem::Video(_)));
         // `fs_music_view_active` は is_video_fs 直後で定義済み (spread-shift で先に使うため)。
         // 静止画と音楽ビューはこの egui 経路で同じ FsToggleMetadata を消費する。
@@ -35904,6 +38874,7 @@ impl App {
             && self.keymap.consume_action(ctx, KeyAction::FsExport);
         if !current_item_is_video && !fs_music_view_active && self.fs_context_menu_idx.is_none() {
             self.handle_copy_action_keys(ctx, true);
+            self.handle_exif_copy_key(ctx);
         }
         let key_sns_split = !is_video_fs
             && !fs_music_view_active
@@ -35929,8 +38900,8 @@ impl App {
             && self.keymap.consume_action(ctx, KeyAction::FsCompareCycle);
         // S: スライドショー 再生/停止 (旧 P キー、左手で押しやすいよう S に移行)。音声は
         // 画像スライドショーに参加しない。
-        let key_s =
-            !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsSlideshow);
+        let key_s = fullscreen_slideshow_input_allowed(fs_music_view_active)
+            && self.keymap.consume_action(ctx, KeyAction::FsSlideshow);
         let key_seek_strip_toggle = self.fs_context_menu_idx.is_none()
             && self.fullscreen_seek_overlay_allowed(fs_idx, current_item_is_video)
             && self
@@ -35980,12 +38951,49 @@ impl App {
         let key_b_bg =
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsBgCycle);
         // 360 モード中は他モード切替系のキーを抑止 (= フィードバック反映の「機能制限モード」)。
-        // - 抑止対象: Z (分析) / S (スライドショー) / M (ルーペ) / B (bg cycle)
+        // - 抑止対象: Z (分析) / S (スライドショー) / M (ルーペ)
         //   / G (ピクセルグリッド) / I (メタデータ) / C 系 (比較)
+        //   / Shift+B (背景切替。360° だけで止め、3D では許可する)
         // - E / Ctrl+G / Ctrl+M / Ctrl+T は各編集モードの共通入口まで通し、
         //   そこで理由付き no-op にする。
         // - 抑止しない: V (= 360 を抜ける手段)、Esc / 矢印 / Wheel / F1-F5 / BS (= ナビ・レーティング)
-        let pano_active_now = self.is_panorama_mode_active(fs_idx);
+        if fullscreen_depth_input_allowed(is_video_fs, fs_music_view_active)
+            && self.keymap.consume_action(ctx, KeyAction::FsDepthParallax)
+        {
+            self.toggle_depth_parallax(ctx, fs_idx);
+        }
+        if !is_video_fs
+            && !fs_music_view_active
+            && self.keymap.consume_action(ctx, KeyAction::FsPlaneTiltReset)
+        {
+            self.reset_plane_tilt(ctx);
+        }
+        for (action, notches) in [(KeyAction::FsFisheyeIn, 1.), (KeyAction::FsFisheyeOut, -1.)] {
+            if !is_video_fs && !fs_music_view_active && self.keymap.consume_action(ctx, action) {
+                let full_rect = ctx.content_rect();
+                let seek_geometry = self.still_seek_geometry_for_idx(full_rect, fs_idx, false);
+                let canvas = self.fullscreen_media_rect_with_geometry(
+                    full_rect,
+                    fs_idx,
+                    false,
+                    seek_geometry,
+                );
+                let cover = self.plane_cover_input_for_canvas(ctx, canvas);
+                if let Some(input) = self.plane_view_wheel_input(
+                    canvas,
+                    None,
+                    notches,
+                    self.fs_zoom,
+                    self.fs_pan,
+                    self.plane_view_pose(),
+                    cover,
+                ) {
+                    let outcome = crate::plane_view::plane_view_wheel_transition(input);
+                    self.apply_plane_view_outcome(ctx, outcome);
+                }
+            }
+        }
+        let pano_active_now = self.fs_exclusive_view_active(fs_idx).is_some();
         // 描画・PageUp/Down・通常ナビと同じ正本を使う。reading_flow だけでは、比較等で
         // 実際には単ページ描画へフォールバック中なのに連結表示扱いする食い違いが起きる。
         let continuous_reading = self.continuous_reading_active_for_idx(fs_idx);
@@ -35993,12 +39001,17 @@ impl App {
             .detached_viewer_image_edit_tools_disabled_reason()
             .is_some();
         let key_z = key_z_raw && !pano_active_now;
-        let key_s = key_s && !pano_active_now;
+        let key_s =
+            key_s && fullscreen_slideshow_view_allowed(self.fs_exclusive_view_active(fs_idx));
         let key_e = key_e_raw;
         let key_m = key_m && !pano_active_now;
-        let key_b_bg = key_b_bg && !pano_active_now;
+        // 透過部分の下地は3Dでも毎描画反映する。背景切替の抑止は360°固有。
+        let key_b_bg = key_b_bg && !self.is_panorama_mode_active(fs_idx);
         let key_g = key_g && !pano_active_now;
-        let key_i = key_i && !pano_active_now;
+        let key_i = key_i
+            && (!pano_active_now
+                || self.fs_exclusive_view.is_depth()
+                || self.fs_exclusive_view.is_plane_view());
         let key_compare_x = key_compare_x && !pano_active_now;
         let key_compare_alt_c = key_compare_alt_c && !pano_active_now;
         let key_compare_shift_c = key_compare_shift_c && !pano_active_now;
@@ -36109,7 +39122,11 @@ impl App {
             .keymap
             .consume_rating_action(ctx, crate::keymap::RatingTargetFamily::Container);
         if let Some(edit) = container_rating_key {
-            self.apply_rating_edit_to_current_container(edit);
+            self.apply_fullscreen_shared_rating_edit(
+                Some(fs_idx),
+                crate::keymap::RatingTargetFamily::Container,
+                edit,
+            );
         }
 
         // レーティング 1〜5 / 解除 (既定: F1〜F6)
@@ -36132,34 +39149,25 @@ impl App {
         };
         if let Some(edit) = rating_key {
             if let Some(idx) = rating_idx(self) {
-                self.apply_rating_edit_to_fullscreen_item(idx, edit);
+                self.apply_fullscreen_shared_rating_edit(
+                    Some(idx),
+                    crate::keymap::RatingTargetFamily::Item,
+                    edit,
+                );
             }
         }
         if let Some(edit) = self
             .keymap
             .consume_rating_action(ctx, crate::keymap::RatingTargetFamily::BookPreferred)
         {
-            use crate::app::book_preferred_rating::{
-                BookPreferredRatingTarget, ContainerRatingToast,
-            };
-            match self.resolve_book_preferred_viewer_target() {
-                BookPreferredRatingTarget::Book(target) => {
-                    self.apply_rating_edit_to_container_target(
-                        &target,
-                        edit,
-                        ContainerRatingToast::Book,
-                    );
-                }
-                BookPreferredRatingTarget::ViewerItem => {
-                    if let Some(idx) = rating_idx(self) {
-                        self.apply_rating_edit_to_fullscreen_item(idx, edit);
-                    }
-                }
-                BookPreferredRatingTarget::Unavailable(reason) => {
-                    self.report_book_preferred_unavailable(reason)
-                }
-            }
+            let idx = rating_idx(self);
+            self.apply_fullscreen_shared_rating_edit(
+                idx,
+                crate::keymap::RatingTargetFamily::BookPreferred,
+                edit,
+            );
         }
+
         // Publication can move/reorder the page or return to the grid. Continue this accepted
         // key pass from its new owner; callers also use this outcome before painting old state.
         let Some(current_idx) = self.fullscreen_idx else {
@@ -36304,10 +39312,20 @@ impl App {
             let zoom_out = self.keymap.consume_action(ctx, KeyAction::FsZoomOut);
             if zoom_in || zoom_out {
                 if zoom_in {
-                    self.apply_fs_key_zoom_step(ctx, true);
+                    self.apply_fullscreen_shared_key_action(
+                        ctx,
+                        fs_idx,
+                        KeyAction::FsZoomIn,
+                        &mut action,
+                    );
                 }
                 if zoom_out {
-                    self.apply_fs_key_zoom_step(ctx, false);
+                    self.apply_fullscreen_shared_key_action(
+                        ctx,
+                        fs_idx,
+                        KeyAction::FsZoomOut,
+                        &mut action,
+                    );
                 }
             }
         }
@@ -36335,6 +39353,13 @@ impl App {
         let key_u = !current_item_is_video
             && !fs_music_view_active
             && self.keymap.consume_action(ctx, KeyAction::FsAiModelNext);
+        let manga_action = (!current_item_is_video && !fs_music_view_active)
+            .then(|| {
+                [KeyAction::FsMangaScopeCycle, KeyAction::FsMangaScaleCycle]
+                    .into_iter()
+                    .find(|action| self.keymap.consume_action(ctx, *action))
+            })
+            .flatten();
         // N キー: AI デノイズサイクル
         let key_n = !current_item_is_video
             && !fs_music_view_active
@@ -36456,9 +39481,6 @@ impl App {
             } else {
                 None
             };
-        if let Some(view_mode) = generic_view_mode {
-            self.apply_fullscreen_view_mode(ctx, fs_idx, view_mode);
-        }
         let new_spread = if key_1 {
             Some(SpreadMode::Single)
         } else if key_2 {
@@ -36477,14 +39499,7 @@ impl App {
             None
         };
 
-        if let Some(mode) = new_spread {
-            let accepted = if mode == SpreadMode::Single {
-                self.apply_fullscreen_view_mode(ctx, fs_idx, FullscreenViewMode::Single);
-                self.spread_mode == mode
-            } else {
-                self.apply_fullscreen_spread_mode(ctx, fs_idx, mode)
-            };
-            // Report only the state actually applied after persistence.
+        if generic_view_mode.is_some() || new_spread.is_some() {
             let key_num = if key_1 {
                 1
             } else if key_2 {
@@ -36500,13 +39515,18 @@ impl App {
             } else {
                 9
             };
-            if accepted && self.spread_mode == mode {
-                self.show_feedback_toast(format!("[{}:{}]", key_num, mode.label()));
+            self.apply_fullscreen_shared_spread_actions(
+                ctx,
+                fs_idx,
+                generic_view_mode,
+                new_spread,
+                key_num,
+                &mut action,
+            );
+            if action.page_transition == FsKeyPageTransition::Closed {
+                return action;
             }
         }
-        // 表示操作の数字キーは、連結読みで画面中央に来る ZIP 区切りページ上でも有効にする。
-        // セパレータは画像処理の対象ではないが、0/6/7 はフォルダ単位の表示設定なので
-        // レンダラと同じ連結読み対応判定 (画像 / ZIP画像 / PDFページ) を使う。
         let display_mode_keys_supported = self.continuous_reading_supported_idx(fs_idx);
         if key_6 && display_mode_keys_supported {
             let flow = self.reading_flow.next();
@@ -36516,21 +39536,29 @@ impl App {
             }
         }
         if key_7 && display_mode_keys_supported {
-            let direction = self.reading_direction.next();
-            self.set_reading_direction_for_fullscreen(ctx, fs_idx, direction);
-            if self.reading_direction == direction {
-                self.show_feedback_toast(format!("[7:{}]", direction.label()));
-            }
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsReadingDirectionToggle,
+                &mut action,
+            );
         }
         if key_0 && display_mode_keys_supported {
-            self.cycle_fullscreen_fit_mode(ctx, fs_idx);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsFitModeCycle,
+                &mut action,
+            );
         }
 
         // U キー: AI アップスケールモデルをサイクル
         // 現在効いているスコープ (個別 > お気に入り標準 > 標準) を書き換える。
         if let Some((model_key, label)) = ai_direct_model {
             self.apply_fullscreen_ai_model_selection(fs_idx, model_key, label, "AI");
-        } else if key_u || key_u_shift || key_u_alt {
+        } else if key_u_alt {
+            self.reset_fullscreen_ai_models(fs_idx);
+        } else if key_u || key_u_shift {
             let items =
                 crate::adjustment::upscale_menu_items_for_mode(self.settings.ai_feature_mode);
             let cur = items.iter().position(|(_, k)| {
@@ -36552,9 +39580,7 @@ impl App {
                 ));
             } else {
                 let cur = cur.unwrap_or(0);
-                let next = if key_u_alt {
-                    0
-                } else if key_u_shift {
+                let next = if key_u_shift {
                     (cur + items.len() - 1) % items.len()
                 } else {
                     (cur + 1) % items.len()
@@ -36562,6 +39588,10 @@ impl App {
                 let (label, key) = items[next];
                 self.apply_fullscreen_ai_model_selection(fs_idx, key, label, "U");
             }
+        }
+
+        if let Some(action) = manga_action {
+            self.apply_manga_key_action(ctx, fs_idx, action);
         }
 
         // N キー: AI デノイズをトグル
@@ -36670,26 +39700,22 @@ impl App {
             self.toggle_compare_diff_mode(ctx, fs_idx);
         }
 
-        if esc && self.apply_still_reader_escape(ctx, fs_idx) {
-            action.close = true;
+        if esc {
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, KeyAction::FsClose, &mut action);
         }
         // BS = 階層を 1 段だけ戻す。ZIP/PDF ページ、または「ページを直接開く」対象の
         // 画像のみ通常フォルダを見ているときは、その本/フォルダのページ一覧 (L2) へ戻る
         // (= close_fullscreen を直接呼ぶ)。通常フォルダ内画像では、グリッド側の BS ハンドラが
         // 別ビューポート中は抑止されるため、ここで一覧へ戻す。Ctrl+BS (個別補正解除) は
         // Modifiers::NONE 限定なので影響しない。
-        let viewing_container_page = self
-            .current_folder
-            .as_deref()
-            .is_some_and(crate::folder_tree::is_open_as_container)
-            || self.auto_open_for_current_container();
         if self.keymap.consume_action(ctx, KeyAction::FsBackToList) {
             crate::modifier_probe::record_modified_action(ctx, "FsBackToList", "keymap");
-            if viewing_container_page {
-                action.close_to_page_list = true;
-            } else {
-                action.close = true;
-            }
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsBackToList,
+                &mut action,
+            );
         }
         if list_next > 0 || list_prev > 0 {
             if action.close || action.close_to_page_list {
@@ -36711,13 +39737,12 @@ impl App {
         }
         // I / Tab は左右パネルの呼び出しモードを切り替える。
         if key_i {
-            if self.adjustment_mode.is_open() {
-                crate::ime_focus::record_side_panel_close(
-                    ctx,
-                    "ui_fullscreen::handle_fs_key_input:FsToggleMetadata",
-                );
-            }
-            self.cycle_fs_side_panel_mode();
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsToggleMetadata,
+                &mut action,
+            );
         }
         // V: 360 度パノラマビューモード トグル。
         // 検出済み (= 360 ボタンが有効な状態) のときだけ反応する。非対応画像で
@@ -36732,10 +39757,20 @@ impl App {
             self.toggle_panorama_mode(fs_idx);
         }
         if key_n_navigator {
-            self.set_fullscreen_navigator_visible(!self.settings.fullscreen_navigator_visible);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsNavigatorToggle,
+                &mut action,
+            );
         }
         if key_page_turn_animation {
-            self.toggle_page_turn_animation();
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsPageTurnAnimationToggle,
+                &mut action,
+            );
         }
         if key_z && !is_spread_double {
             if !self.analysis_mode && self.adjustment_mode.is_open() {
@@ -36748,7 +39783,12 @@ impl App {
         }
         if self.analysis_mode && !is_spread_double {
             if key_g {
-                self.analysis_grayscale = !self.analysis_grayscale;
+                self.apply_fullscreen_shared_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsPixelGrid,
+                    &mut action,
+                );
             }
             if key_m {
                 self.analysis_mosaic_grid = !self.analysis_mosaic_grid;
@@ -36757,7 +39797,12 @@ impl App {
                 }
             }
         } else if key_g && !is_video_fs {
-            self.toggle_fs_pixel_grid();
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsPixelGrid,
+                &mut action,
+            );
         } else if key_m && !self.adjustment_mode.is_open() {
             // M: ルーペ表示のトグル (分析モード外でのみ。分析モードでは既存のモザイクグリッド操作)
             self.toggle_fs_loupe_lock();
@@ -36772,32 +39817,8 @@ impl App {
         // 通常: 黒 → 白 → 市松 の 3 モード循環。
         // AI アップスケール有効時 (composite-first): 市松は出力にパターンが焼き込まれて崩れるので
         // 黒/白の 2 モード循環に制限する。デノイズのみの場合はアルファ保持パスを通るので市松 OK。
-        if key_b_bg && !self.analysis_mode && !self.adjustment_mode.is_open() {
-            // 背景切替は透過 (alpha) のある画像でのみ意味を持つ。見開きはどちらかに透過が
-            // あれば許可。RGB のみの不透明画像では切替しても見た目が変わらないので無効化し案内する。
-            let idxs: Vec<usize> = match self.resolve_visible_spread_pair(fs_idx) {
-                SpreadPair::Double { left, right } => vec![left, right],
-                SpreadPair::Single => vec![fs_idx],
-            };
-            if !idxs.iter().any(|&i| self.fs_image_has_alpha(i)) {
-                self.show_feedback_warning(
-                    "透過画像ではないため背景は切り替えできません".to_string(),
-                );
-            } else {
-                let modulo: u8 = if self.ai_upscale_enabled { 2 } else { 3 };
-                self.fs_transparent_bg_mode = (self.fs_transparent_bg_mode + 1) % modulo;
-                let label = transparent_bg_toast(self.fs_transparent_bg_mode);
-                self.show_feedback_toast(label.to_string());
-                // AI アップスケール (composite-first) では表示物が背景別の (idx,bg) 結果。
-                // adjustment_cache 等は idx のみキーで背景非依存に残るため、背景を変えても旧背景の
-                // 派生結果が表示され続け固着する。色補正変更時と同じ無効化を行い、新背景の
-                // (idx,bg) から表示を作り直させる (v1.0.0 安定性: Issue C)。
-                if self.ai_upscale_enabled {
-                    for &i in &idxs {
-                        self.clear_adjustment_caches(i);
-                    }
-                }
-            }
+        if key_b_bg {
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, KeyAction::FsBgCycle, &mut action);
         }
 
         // E: 消しゴムモード切り替え (分析・補正中は無効)。
@@ -36921,7 +39942,7 @@ impl App {
         }
 
         if key_ctrl_s_capture {
-            self.save_image_capture_to_file(ctx, fs_idx);
+            self.apply_fullscreen_shared_key_action(ctx, fs_idx, KeyAction::FsCapture, &mut action);
         }
         if key_ctrl_b_book {
             self.add_fullscreen_image_to_active_book(ctx, fs_idx);
@@ -36987,7 +40008,7 @@ impl App {
         // 実効方向かを設定で選べる。Ctrl/Shift+左右などの明示コマンドは従来どおり
         // ページ表示の綴じ方向を使い、この設定へ巻き込まない。
         // 入力の左右は読み順で決める。ペア並び順 (`is_rtl`) は別の問い。
-        let page_rtl = self.spread_mode.advances_right_to_left();
+        let page_rtl = self.input_advances_right_to_left();
         let seek_bar_rtl = self
             .settings
             .fullscreen_seek_direction
@@ -37040,6 +40061,45 @@ impl App {
                 crate::app::HistoryTrigger::UserChosen,
             );
         }
+        // Geometry-changing key handlers above have finished. These local input
+        // results expire in this pass, before wheel/click planning starts.
+        if self.fs_context_menu_idx.is_none() && self.fs_in_page_scroll_surface() {
+            if scroll_down {
+                self.apply_fs_page_scroll_key(ctx, KeyAction::FsPageScrollDown);
+            }
+            if scroll_up {
+                self.apply_fs_page_scroll_key(ctx, KeyAction::FsPageScrollUp);
+            }
+            if !owner.blocks_legacy_keymap_shortcuts()
+                && !self.fs_overflow_panel_state.is_open()
+                && !self.fs_navigation_front_menu_presented(ctx)
+            {
+                for key_action in [
+                    KeyAction::FsPageScrollUp,
+                    KeyAction::FsPageScrollDown,
+                    KeyAction::FsPageScrollLeft,
+                    KeyAction::FsPageScrollRight,
+                    KeyAction::FsPageNScrollNext,
+                    KeyAction::FsPageNScrollPrev,
+                ] {
+                    if self.keymap.consume_action(ctx, key_action) {
+                        self.apply_fs_page_scroll_key(ctx, key_action);
+                    }
+                }
+                for (key_action, next) in [
+                    (KeyAction::FsPageScrollOrTurnNext, true),
+                    (KeyAction::FsPageScrollOrTurnPrev, false),
+                ] {
+                    if let Some(input) = self.keymap.consume_action_press(ctx, key_action) {
+                        let request = self.fs_page_scroll_or_turn_key(ctx, next, input.kind);
+                        if !request.is_none() {
+                            action.page_nav = request;
+                            *navigation_operation = input.operation_id.map(ViewerOperationId::Key);
+                        }
+                    }
+                }
+            }
+        }
         let nav_next = if vertical_reading {
             (arrow_right && !horizontal_cursor_rtl) || (arrow_left && horizontal_cursor_rtl)
         } else if horizontal_reading {
@@ -37063,7 +40123,37 @@ impl App {
         // 一部スキップしつつスライドショーを継続できる。フォルダをまたぐ Ctrl+↑↓ や
         // S / Space / Esc は従来どおり停止する。
         if nav_next && !ctrl_d {
-            action.page_nav = self.spread_page_nav(1);
+            #[cfg(windows)]
+            if video_file_nav == Some(KeyAction::VideoNextFile) {
+                action.page_nav = self
+                    .execute_egui_media_key_action(
+                        ctx,
+                        fs_idx,
+                        KeyAction::VideoNextFile,
+                        if fs_music_view_active {
+                            VideoKeyActionSurface::EguiMusic
+                        } else {
+                            VideoKeyActionSurface::EguiVideo
+                        },
+                    )
+                    .page_nav;
+            } else {
+                self.apply_fullscreen_shared_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsPageNext,
+                    &mut action,
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                self.apply_fullscreen_shared_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsPageNext,
+                    &mut action,
+                );
+            }
             *navigation_operation = self.page_turn_consumed_key_operation(if arrow_down {
                 arrow_down_input
             } else if arrow_left {
@@ -37073,7 +40163,37 @@ impl App {
             });
         }
         if nav_prev && !ctrl_u {
-            action.page_nav = self.spread_page_nav(-1);
+            #[cfg(windows)]
+            if video_file_nav == Some(KeyAction::VideoPrevFile) {
+                action.page_nav = self
+                    .execute_egui_media_key_action(
+                        ctx,
+                        fs_idx,
+                        KeyAction::VideoPrevFile,
+                        if fs_music_view_active {
+                            VideoKeyActionSurface::EguiMusic
+                        } else {
+                            VideoKeyActionSurface::EguiVideo
+                        },
+                    )
+                    .page_nav;
+            } else {
+                self.apply_fullscreen_shared_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsPagePrev,
+                    &mut action,
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                self.apply_fullscreen_shared_key_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::FsPagePrev,
+                    &mut action,
+                );
+            }
             *navigation_operation = self.page_turn_consumed_key_operation(if arrow_up {
                 arrow_up_input
             } else if arrow_right {
@@ -37159,12 +40279,25 @@ impl App {
         let mouse_nav_forward = mouse_forward || browser_forward;
         let mouse_nav_back = mouse_back || browser_back;
         if mouse_nav_forward || mouse_nav_back {
-            action.mouse_nav = self.apply_mouse_back_forward_button(
+            let forward = mouse_nav_forward;
+            let has_non_repeat = if forward {
+                mouse_forward || browser_forward_presses.has_non_repeat
+            } else {
+                mouse_back || browser_back_presses.has_non_repeat
+            };
+            let result = self.dispatch_mouse_button_with_repeat(
                 ctx,
-                mouse_nav_forward,
+                if forward {
+                    crate::ring_shortcut::MouseButtonSlot::Forward
+                } else {
+                    crate::ring_shortcut::MouseButtonSlot::Back
+                },
                 crate::app::ActionSurface::Viewer,
                 "fullscreen-egui-mouse",
+                !has_non_repeat,
             );
+            action.mouse_nav = result.navigation;
+            action.script_slot = result.script_slot;
             return action;
         }
         // Preserve the historical conflict rule: when both directions are present in one
@@ -37187,7 +40320,17 @@ impl App {
                     "ctrl_nav_back"
                 }
             ));
-            action.ctrl_nav = Some(ctrl_nav_delta);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                if ctrl_nav_delta > 0 {
+                    KeyAction::FsCtrlNavNext
+                } else {
+                    KeyAction::FsCtrlNavPrev
+                },
+                &mut action,
+            );
+            action.ctrl_nav = action.ctrl_nav.map(|unit| unit * ctrl_nav_delta.abs());
         }
         let sibling_nav_delta = if ctrl_page_up_count > 0 {
             -(ctrl_page_up_count as i32)
@@ -37195,14 +40338,36 @@ impl App {
             ctrl_page_down_count as i32
         };
         if sibling_nav_delta != 0 {
-            action.sibling_nav = Some(sibling_nav_delta);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                if sibling_nav_delta > 0 {
+                    KeyAction::FsSiblingNext
+                } else {
+                    KeyAction::FsSiblingPrev
+                },
+                &mut action,
+            );
+            action.sibling_nav = action
+                .sibling_nav
+                .map(|unit| unit * sibling_nav_delta.abs());
         }
         if page_next {
-            action.page_nav = self.spread_page_nav(1);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsPageNext,
+                &mut action,
+            );
             *navigation_operation = self.page_turn_consumed_key_operation(page_next_input);
         }
         if page_prev {
-            action.page_nav = self.spread_page_nav(-1);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsPagePrev,
+                &mut action,
+            );
             *navigation_operation = self.page_turn_consumed_key_operation(page_prev_input);
         }
         if fixed_jump_next || fixed_jump_prev {
@@ -37214,17 +40379,18 @@ impl App {
                     KeyAction::FsFixedJumpPrev
                 },
             );
-            let forward = if fixed_jump_next { !page_rtl } else { page_rtl };
-            if let Some(new_idx) = self.fullscreen_large_jump_target(fs_idx, forward) {
-                action.jump_to = Some(new_idx);
-            } else {
-                self.fs_boundary_hint = Some(FsBoundaryHint::Edge {
-                    scope: crate::ui_fullscreen::FsBoundaryEdgeScope::Page,
-                    at_end: forward,
-                    at: std::time::Instant::now(),
-                });
-            }
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                if fixed_jump_next {
+                    KeyAction::FsFixedJumpNext
+                } else {
+                    KeyAction::FsFixedJumpPrev
+                },
+                &mut action,
+            );
         }
+
         if fixed_jump_next_no_rtl || fixed_jump_prev_no_rtl {
             *navigation_operation = self.page_turn_navigation_key_operation(
                 ctx,
@@ -37250,13 +40416,46 @@ impl App {
             *navigation_operation =
                 self.page_turn_navigation_key_operation(ctx, KeyAction::FsJumpFirst);
             // Home もフォルダ内移動なのでスライドショーは止めない。
-            action.jump_to = self.fullscreen_boundary_jump_target(fs_idx, false);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsJumpFirst,
+                &mut action,
+            );
         }
         if key_end {
             *navigation_operation =
                 self.page_turn_navigation_key_operation(ctx, KeyAction::FsJumpLast);
             // End もフォルダ内移動なのでスライドショーは止めない。
-            action.jump_to = self.fullscreen_boundary_jump_target(fs_idx, true);
+            self.apply_fullscreen_shared_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::FsJumpLast,
+                &mut action,
+            );
+        }
+
+        // Resolve the new step after existing navigation priorities. A second
+        // key in this frame must not change pairing behind another accepted target.
+        if !action.close
+            && !action.close_to_page_list
+            && action.ctrl_nav.is_none()
+            && action.list_order_nav.is_none()
+            && action.sibling_nav.is_none()
+            && action.mouse_nav.is_none()
+            && action.jump_to.is_none()
+            && action.page_nav.is_none()
+            && (spread_step_prev_input.should_navigate()
+                || spread_step_next_input.should_navigate())
+        {
+            let (dir, input) = if spread_step_next_input.should_navigate() {
+                (1, spread_step_next_input)
+            } else {
+                (-1, spread_step_prev_input)
+            };
+            let operation = self.page_turn_consumed_key_operation(input);
+            self.queue_spread_step_action_for_frame(ctx, fs_idx, dir, &mut action, operation);
+            *navigation_operation = operation;
         }
 
         action
@@ -37401,6 +40600,7 @@ impl App {
                 None
             }
             FsNavigatorInputEvent::MouseWheel { .. } => None,
+            FsNavigatorInputEvent::PointerButtonReleased { .. } => None,
         })?;
         Some(target)
     }
@@ -37411,6 +40611,9 @@ impl App {
         fs_idx: usize,
         captured_display_unit: bool,
     ) -> bool {
+        if self.fs_exclusive_view.is_depth() || self.fs_exclusive_view.is_plane_view() {
+            return false;
+        }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let hold_active =
             crate::keyboard_input::focused_key_state_permit(ctx).is_some_and(|permit| {
@@ -37482,16 +40685,25 @@ impl App {
     }
 
     pub(crate) fn toggle_page_turn_animation(&mut self) {
-        let enabled = !self.settings.page_turn_animation_enabled;
+        let choice = (!self.settings.page_turn_animation_enabled)
+            .then_some(self.settings.page_turn_animation_style);
+        self.set_page_turn_animation(choice);
+    }
+
+    pub(crate) fn set_page_turn_animation(
+        &mut self,
+        choice: Option<crate::settings::PageTurnAnimationStyle>,
+    ) {
         self.adopt_page_turn_animation_settings(
-            enabled,
+            choice.is_some(),
             self.settings.page_turn_animation_duration_ms,
+            choice.unwrap_or(self.settings.page_turn_animation_style),
         );
         // Same established persistence route as the navigator overflow toggles.
         self.settings.save();
         self.show_feedback_toast(format!(
             "[ページめくりアニメーション {}]",
-            if enabled { "ON" } else { "OFF" }
+            page_turn_animation_label(choice)
         ));
     }
 
@@ -37558,17 +40770,28 @@ impl App {
                     true,
                     None,
                 ),
+                FullscreenOverflowItemId::PageReadingOrder => (
+                    item.label().into(),
+                    format!(
+                        "{}  >",
+                        self.settings.fullscreen_n_scroll_order.normalized().label()
+                    ),
+                    true,
+                    None,
+                ),
                 FullscreenOverflowItemId::PageTurnAnimationToggle => (
                     self.keymap.first_chord_bracket_label(
                         item.label(),
                         KeyAction::FsPageTurnAnimationToggle,
                     ),
-                    if self.settings.page_turn_animation_enabled {
-                        "ON"
-                    } else {
-                        "OFF"
-                    }
-                    .into(),
+                    format!(
+                        "{}  >",
+                        page_turn_animation_label(
+                            self.settings
+                                .page_turn_animation_enabled
+                                .then_some(self.settings.page_turn_animation_style)
+                        )
+                    ),
                     true,
                     None,
                 ),
@@ -37622,6 +40845,18 @@ impl App {
                     true,
                     None,
                 ),
+                FullscreenOverflowItemId::DetachedViewer => {
+                    let state = self.detached_toggle_row_state();
+                    (
+                        self.keymap.first_chord_bracket_label(
+                            item.label(),
+                            KeyAction::ToggleDetachedViewerMode,
+                        ),
+                        if state.on { "ON" } else { "OFF" }.into(),
+                        state.disabled_reason.is_none(),
+                        state.disabled_reason,
+                    )
+                }
             };
             root_rows.push(FsOverflowPanelRow {
                 item,
@@ -37635,6 +40870,11 @@ impl App {
             state: self.fs_overflow_panel_state,
             root_rows,
             navigator_corner: self.settings.fullscreen_navigator_corner.normalized(),
+            reading_order: self.settings.fullscreen_n_scroll_order.normalized(),
+            page_turn_animation: self
+                .settings
+                .page_turn_animation_enabled
+                .then_some(self.settings.page_turn_animation_style),
             shift: self.spread_shift_hud_view(),
             music_note_color_scheme: self.settings.music_note_color_scheme,
             composition_available: self.composition_editor_available(),
@@ -37836,6 +41076,8 @@ impl App {
             state: FsOverflowPanelState::MusicNoteColor,
             root_rows: Vec::new(),
             navigator_corner: FullscreenNavigatorCorner::BottomRight,
+            reading_order: Default::default(),
+            page_turn_animation: None,
             shift: Default::default(),
             music_note_color_scheme: self.settings.music_note_color_scheme,
             slideshow: FsSlideshowSettings::from_settings(&self.settings),
@@ -37945,8 +41187,11 @@ impl App {
                 FullscreenOverflowItemId::NavigatorPosition => {
                     self.fs_overflow_panel_state = FsOverflowPanelState::NavigatorPosition;
                 }
+                FullscreenOverflowItemId::PageReadingOrder => {
+                    self.fs_overflow_panel_state = FsOverflowPanelState::PageReadingOrder;
+                }
                 FullscreenOverflowItemId::PageTurnAnimationToggle => {
-                    self.toggle_page_turn_animation()
+                    self.fs_overflow_panel_state = FsOverflowPanelState::PageTurnAnimation;
                 }
                 FullscreenOverflowItemId::SlideshowSettings => {
                     self.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
@@ -37961,10 +41206,21 @@ impl App {
                 }
                 FullscreenOverflowItemId::PixelGrid => self.toggle_fs_pixel_grid(),
                 FullscreenOverflowItemId::LoupeLock => self.toggle_fs_loupe_lock(),
+                FullscreenOverflowItemId::DetachedViewer => {
+                    self.dismiss_fs_overflow_panel();
+                    self.toggle_detached_viewer_mode();
+                }
             },
             FsOverflowPanelAction::SetNavigatorCorner(corner) => {
                 self.set_fullscreen_navigator_corner(corner);
                 self.fs_overflow_panel_state = FsOverflowPanelState::Root;
+            }
+            FsOverflowPanelAction::SetPageTurnAnimation(choice) => {
+                self.set_page_turn_animation(choice);
+            }
+            FsOverflowPanelAction::SetReadingOrder(order) => {
+                self.settings.fullscreen_n_scroll_order = order.normalized();
+                self.settings.save();
             }
             FsOverflowPanelAction::JumpShiftAnchor(target) => {
                 if view.shift.enabled
@@ -38135,7 +41391,7 @@ impl App {
         image_rect: egui::Rect,
         fs_idx: usize,
     ) -> Option<PanoramaNavigatorLayout> {
-        let pano = self.panorama_state.as_ref()?;
+        let pano = self.panorama_state()?;
         let (source_w, source_h) = self.source_dims_for_idx(fs_idx)?;
         build_panorama_navigator_layout(
             egui::vec2(source_w, source_h),
@@ -38152,7 +41408,7 @@ impl App {
         layout: &FlatNavigatorLayout,
         image_rect: egui::Rect,
     ) -> f32 {
-        if !self.fs_zoom_mode_engaged() {
+        if !self.fs_zoom_mode_effective() {
             return self.fs_zoom;
         }
         if let [page] = layout.pages.as_slice() {
@@ -38231,7 +41487,7 @@ impl App {
         layout: &FlatNavigatorLayout,
         image_rect: egui::Rect,
     ) -> bool {
-        if !self.fs_zoom_mode_engaged() {
+        if !self.fs_zoom_mode_effective() {
             return false;
         }
         self.fs_zoom = self.fs_navigator_current_manual_zoom(layout, image_rect);
@@ -38267,10 +41523,14 @@ impl App {
 
         if wheel_y.abs() > 0.5 {
             ctx.input_mut(|input| {
+                let before = input.events.len();
                 input.smooth_scroll_delta = egui::Vec2::ZERO;
                 input
                     .events
                     .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
+                if input.events.len() < before {
+                    crate::wheel_input::finish_raw_wheel_consumption(input);
+                }
             });
         }
 
@@ -38377,7 +41637,7 @@ impl App {
                     {
                         let current_uv = panorama_navigator_screen_to_uv(layout.content_rect, pos);
                         let delta_uv = current_uv - start_uv;
-                        if let Some(pano) = self.panorama_state.as_mut() {
+                        if let Some(pano) = self.panorama_state_mut() {
                             pano.yaw = panorama_navigator_wrap_yaw(
                                 start_yaw - delta_uv.x * std::f32::consts::TAU,
                             );
@@ -38428,8 +41688,7 @@ impl App {
                             );
                             let (yaw, pitch) = panorama_navigator_uv_to_yaw_pitch(uv);
                             let projection = self
-                                .panorama_state
-                                .as_ref()
+                                .panorama_state()
                                 .map(|pano| pano.projection)
                                 .unwrap_or_default();
                             let fov_y = panorama_navigator_fov_from_height(
@@ -38437,7 +41696,7 @@ impl App {
                                 layout.content_rect.height(),
                                 projection,
                             );
-                            if let Some(pano) = self.panorama_state.as_mut() {
+                            if let Some(pano) = self.panorama_state_mut() {
                                 pano.yaw = yaw;
                                 pano.pitch = pitch;
                                 pano.fov_y = fov_y;
@@ -38466,7 +41725,7 @@ impl App {
                     ) {
                         interaction = Some(PanoramaNavigatorInteraction::Header(action));
                     } else if layout.canvas_rect.contains(*pos)
-                        && let Some(pano) = self.panorama_state.as_ref()
+                        && let Some(pano) = self.panorama_state()
                     {
                         let pos = clamp_to_canvas(*pos);
                         interaction = Some(PanoramaNavigatorInteraction::Pan {
@@ -38495,7 +41754,7 @@ impl App {
                     {
                         let uv = panorama_navigator_screen_to_uv(layout.content_rect, click_pos);
                         let (yaw, pitch) = panorama_navigator_uv_to_yaw_pitch(uv);
-                        if let Some(pano) = self.panorama_state.as_mut() {
+                        if let Some(pano) = self.panorama_state_mut() {
                             pano.yaw = yaw;
                             pano.pitch = pitch;
                             pano.sanitize();
@@ -38531,6 +41790,31 @@ impl App {
                             }
                             Some(PanoramaNavigatorInteraction::Select { .. }) | None => {}
                         }
+                    }
+                }
+                FsNavigatorInputEvent::PointerButtonReleased { button } => {
+                    let owns_gesture = match button {
+                        egui::PointerButton::Primary => {
+                            primary_down = false;
+                            matches!(
+                                interaction,
+                                Some(
+                                    PanoramaNavigatorInteraction::Header(_)
+                                        | PanoramaNavigatorInteraction::Pan { .. }
+                                )
+                            )
+                        }
+                        egui::PointerButton::Secondary => {
+                            secondary_down = false;
+                            matches!(
+                                interaction,
+                                Some(PanoramaNavigatorInteraction::Select { .. })
+                            )
+                        }
+                        _ => false,
+                    };
+                    if owns_gesture {
+                        interaction = None;
                     }
                 }
                 FsNavigatorInputEvent::PointerButton { pos, .. } => {
@@ -38612,10 +41896,14 @@ impl App {
 
         if wheel_y.abs() > 0.5 {
             ctx.input_mut(|input| {
+                let before = input.events.len();
                 input.smooth_scroll_delta = egui::Vec2::ZERO;
                 input
                     .events
                     .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
+                if input.events.len() < before {
+                    crate::wheel_input::finish_raw_wheel_consumption(input);
+                }
             });
         }
 
@@ -38772,7 +42060,7 @@ impl App {
                             let proposed_pan = zoom_preserve_pivot(
                                 target_screen,
                                 image_rect.center(),
-                                self.fs_pan,
+                                self.fs_navigator_transform_pan(ctx, page.main),
                                 old_zoom,
                                 new_zoom,
                             ) + (image_rect.center() - target_screen);
@@ -38815,7 +42103,7 @@ impl App {
                         ) {
                             interaction.gesture =
                                 FsNavigatorPointerGesture::AwaitingPan { start: pos };
-                        } else if self.fs_zoom_mode_engaged() {
+                        } else if self.fs_zoom_mode_effective() {
                             let current_view_pos = layout.visible_rect.center();
                             if let Some((page, source_pos)) =
                                 layout.nearest_page_at(current_view_pos)
@@ -38868,9 +42156,10 @@ impl App {
                             FsNavigatorGeometryIntent::Center { .. }
                         );
                         let transitioned = self.fs_navigator_adopt_manual_zoom(&layout, image_rect);
-                        let proposed_pan = page
-                            .main
-                            .pan_to_center_source_normalized(source_uv, self.fs_pan);
+                        let proposed_pan = page.main.pan_to_center_source_normalized(
+                            source_uv,
+                            self.fs_navigator_transform_pan(ctx, page.main),
+                        );
                         self.set_fs_pan_from_input(self.fs_zoom, proposed_pan);
                         interaction.gesture = FsNavigatorPointerGesture::Idle;
                         interaction.geometry = if transitioned || had_pending_center {
@@ -38915,6 +42204,30 @@ impl App {
                         }
                     }
                 }
+                FsNavigatorInputEvent::PointerButtonReleased { button } => {
+                    let owns_gesture = match button {
+                        egui::PointerButton::Primary => {
+                            primary_down = false;
+                            matches!(
+                                interaction.gesture,
+                                FsNavigatorPointerGesture::Header(_)
+                                    | FsNavigatorPointerGesture::AwaitingPan { .. }
+                                    | FsNavigatorPointerGesture::Pan { .. }
+                            )
+                        }
+                        egui::PointerButton::Secondary => {
+                            secondary_down = false;
+                            matches!(
+                                interaction.gesture,
+                                FsNavigatorPointerGesture::Select { .. }
+                            )
+                        }
+                        _ => false,
+                    };
+                    if owns_gesture {
+                        interaction.gesture = FsNavigatorPointerGesture::Idle;
+                    }
+                }
                 FsNavigatorInputEvent::PointerButton { pos, .. } => {
                     event_pointer_pos = Some(*pos);
                 }
@@ -38949,6 +42262,7 @@ impl App {
         };
         let interaction = self.fullscreen_navigator_interaction.panorama();
 
+        crate::cvd_sim::add_indicator_obstacle(ctx, layout.panel_rect);
         let painter = ui.painter();
         painter.rect_filled(
             layout.panel_rect,
@@ -39247,9 +42561,10 @@ impl App {
                 .iter()
                 .find(|page| page.main.page_idx == page_idx)
         {
-            let proposed_pan = page
-                .main
-                .pan_to_center_source_normalized(source_uv, self.fs_pan);
+            let proposed_pan = page.main.pan_to_center_source_normalized(
+                source_uv,
+                self.fs_navigator_transform_pan(ctx, page.main),
+            );
             self.set_fs_pan_from_input(self.fs_zoom, proposed_pan);
             interaction.geometry = FsNavigatorGeometryIntent::None;
             if let FsNavigatorPointerGesture::AwaitingPan { start } = interaction.gesture {
@@ -39268,6 +42583,7 @@ impl App {
             ctx.request_repaint();
         }
 
+        crate::cvd_sim::add_indicator_obstacle(ctx, layout.panel_rect);
         let painter = ui.painter();
         painter.rect_filled(
             layout.panel_rect,
@@ -39501,6 +42817,7 @@ impl App {
         music_front_pointer_owned: bool,
         navigation_operation: &mut Option<ViewerOperationId>,
     ) -> (FsPageNav, bool) {
+        let cursor_active = ctx.input(fullscreen_cursor_active);
         let (overflow_pointer_input, overflow_touch_excluded) =
             self.capture_fs_front_pointer_input(ctx, full_rect);
         let primary_suppression =
@@ -39508,6 +42825,7 @@ impl App {
         let result = self.handle_fs_wheel_and_click_frame(
             ui,
             ctx,
+            cursor_active,
             full_rect,
             state,
             seek_geometry,
@@ -39523,13 +42841,14 @@ impl App {
             overflow_pointer_input.clone(),
             &overflow_touch_excluded,
         );
-        (result.page_nav, result.close)
+        (result.page_nav.nav, result.close)
     }
 
     fn handle_fs_wheel_and_click_frame(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
+        cursor_active: bool,
         full_rect: egui::Rect,
         state: &FsFrameState,
         seek_geometry: StillSeekGeometry,
@@ -39547,7 +42866,9 @@ impl App {
     ) -> FsWheelFrameResult {
         *navigator_reservation = None;
         if self.retire_changed_drag_zoom(ctx) {
-            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress;
+            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
+                FullscreenPrimarySuppressionReason::Other,
+            );
         }
         let mut navigator_frame_input = FsNavigatorFrameInput::for_current_pass(ctx)
             .without_front_buttons(&overflow_pointer_input);
@@ -39559,7 +42880,7 @@ impl App {
                 .retain(|event| !matches!(event, FsNavigatorInputEvent::MouseWheel { .. }));
             navigator_frame_input.wheel_y = 0.0;
         }
-        let mut page_nav = FsPageNav::None;
+        let mut page_nav = FsPageNavRequest::default();
         // 同じ面の認識器を回す呼び出しが下に複数ある。接触の開始フレームを処理した
         // 呼び出しが所有者を決めるので、**全部で同じ値を使う**。
         let touch_tap_zones = self.fs_touch_tap_zones_enabled();
@@ -39662,6 +42983,28 @@ impl App {
                     }))
         });
 
+        let compare_wipe_active = matches!(
+            self.compare_view_mode,
+            crate::app::CompareViewMode::Wipe { .. }
+        );
+        let panel_fs_idx = self.fullscreen_idx;
+        let panorama_active = panel_fs_idx
+            .is_some_and(|idx| self.fs_exclusive_view_active(idx).is_some())
+            && !self.fs_exclusive_view.is_plane_view();
+        let music_view_active = panel_fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
+        let side_panel_chrome_enabled =
+            still_side_panel_chrome_enabled(StillSidePanelChromeInputs {
+                is_music_view: music_view_active,
+                analysis_active: self.analysis_mode && !is_spread_double && !panorama_active,
+                is_video: state.is_video,
+                compare_wipe_active,
+                panorama_active,
+                overlay_edit_active: self.is_overlay_edit_mode_active(),
+                view_trim_active: self.view_trim_mode,
+                zoom_active: self.fs_zoom_mode_effective(),
+                animated: panel_fs_idx.is_some_and(|idx| self.fs_entry_is_animated(idx)),
+            });
+
         // VST editor windows are bridge-process native windows. In the
         // cross-process owner-popup case, egui can still report this viewport as
         // focused while Win32 sends keyboard input to the VST editor. Check the
@@ -39751,7 +43094,11 @@ impl App {
                     );
                 }
                 self.fs_focus_regained_at = Some(std::time::Instant::now());
-                self.fs_primary_suppression.arm_pointer_stream();
+                primary_suppression =
+                    primary_suppression.overridden_by(self.arm_fs_primary_suppression(
+                        ctx,
+                        FullscreenPrimarySuppressionReason::FocusRestore,
+                    ));
                 let touch_scope = self.fullscreen_idx.map(|fs_idx| StillTouchChromeLatch {
                     fs_idx,
                     session_started_at: self.fullscreen_opened_at(),
@@ -39776,15 +43123,16 @@ impl App {
                     ctx.cumulative_frame_nr(),
                     true,
                 );
-                let _ = self.fs_primary_suppression.apply(
-                    FullscreenPrimarySuppressionEvent::TouchFrame {
-                        suppresses_current_frame: !touch_frame.commands().is_empty(),
-                        active: touch_frame.is_active(),
-                        completed: !touch_frame.is_active()
-                            && touch_frame.has_touch_derived_pointer_activity(),
-                        cancelled: touch_frame.touch_cancelled(),
-                    },
-                );
+                primary_suppression =
+                    primary_suppression.overridden_by(self.fs_primary_suppression.apply(
+                        FullscreenPrimarySuppressionEvent::TouchFrame {
+                            suppresses_current_frame: !touch_frame.commands().is_empty(),
+                            active: touch_frame.is_active(),
+                            completed: !touch_frame.is_active()
+                                && touch_frame.has_touch_derived_pointer_activity(),
+                            cancelled: touch_frame.touch_cancelled(),
+                        },
+                    ));
                 if let Some(scope) = touch_scope.filter(|_| !overflow_pointer_input.primary_owned) {
                     if help_phase.is_none()
                         && touch_frame
@@ -39825,29 +43173,53 @@ impl App {
                         StillTouchForegroundReclaimAction::None => {}
                     }
                 }
+                if self.fs_double_click_close_active(state.is_video) && !modal_input_blocked {
+                    let response = overflow_pointer_input.backing_response(ui.interact(
+                        full_rect,
+                        egui::Id::unique("fs_click"),
+                        egui::Sense::click_and_drag(),
+                    ));
+                    if touch_frame.should_suppress_response(&response) {
+                        primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
+                            FullscreenPrimarySuppressionReason::Other,
+                        );
+                    }
+                    let canvas_click = self.plan_fs_canvas_click(
+                        ctx,
+                        &response,
+                        full_rect,
+                        seek_geometry,
+                        state.is_video,
+                        primary_suppression.suppresses_current_frame(),
+                        continuous_active,
+                        side_panel_chrome_enabled,
+                        navigator_exclusion,
+                        seek_panel_interactive,
+                        self.fs_zoom,
+                        self.fs_pan,
+                        Some(&overflow_pointer_input),
+                        primary_suppression,
+                        self.fs_exclusive_view.is_plane_view(),
+                    );
+                    let close = self.apply_fs_canvas_click(
+                        canvas_click,
+                        &mut page_nav,
+                        navigation_operation,
+                        None,
+                    );
+                    return FsWheelFrameResult {
+                        close,
+                        primary_click_close: matches!(
+                            canvas_click,
+                            FsCanvasClickAction::CloseViewer
+                        ),
+                        ..Default::default()
+                    };
+                }
                 return FsWheelFrameResult::default();
             }
         }
 
-        let compare_wipe_active = matches!(
-            self.compare_view_mode,
-            crate::app::CompareViewMode::Wipe { .. }
-        );
-        let panel_fs_idx = self.fullscreen_idx;
-        let panorama_active = panel_fs_idx.is_some_and(|idx| self.is_panorama_mode_active(idx));
-        let music_view_active = panel_fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
-        let side_panel_chrome_enabled =
-            still_side_panel_chrome_enabled(StillSidePanelChromeInputs {
-                is_music_view: music_view_active,
-                analysis_active: self.analysis_mode && !is_spread_double && !panorama_active,
-                is_video: state.is_video,
-                compare_wipe_active,
-                panorama_active,
-                overlay_edit_active: self.is_overlay_edit_mode_active(),
-                view_trim_active: self.view_trim_mode,
-                zoom_active: self.fs_zoom_mode_engaged(),
-                animated: panel_fs_idx.is_some_and(|idx| self.fs_entry_is_animated(idx)),
-            });
         let passive_side_panel_hover_enabled =
             still_passive_side_panel_hover_enabled(self.cursor_hidden(), touch_chrome_latched);
         self.update_metadata_panel_hover_latch(
@@ -39864,16 +43236,8 @@ impl App {
         // **「パネルが出ているか」をここで綴り直さない** (backlog §1.158)。描画側と別の式に
         // すると、ロックだけで出ているパネルの上でホイールが画像へ抜ける (実機報告
         // 2026-09-02)。答えは `FullscreenInfoPanelState` が 1 か所で出す。
-        let has_right_panel = {
-            let mut panel_state = self.fs_info_panel;
-            panel_state.locked = panel_fs_idx.is_some_and(|idx| {
-                self.still_info_panel_lock_effective_for_idx(idx, state.is_video)
-            });
-            panel_state.visible(
-                self.settings.fullscreen_side_panel_mode,
-                self.fullscreen_tag_picker_open,
-            )
-        };
+        let has_right_panel =
+            self.fullscreen_info_panel_visible_for_idx(panel_fs_idx, state.is_video);
         let music_modal_open = music_view_active
             && (self.music_bookmark_modal_open()
                 || panel_fs_idx.is_some_and(|idx| self.music_normalize_modal_active(idx)));
@@ -39893,75 +43257,100 @@ impl App {
                 panel_fs_idx
                     .is_some_and(|idx| self.still_info_panel_lock_effective_for_idx(idx, false)),
             );
-        // When the OS cursor is hidden, egui still exposes the last hover position.
-        // Treat that position as stale and block passive hover side effects until a
-        // real input event revives the cursor.
-        let passive_hover_enabled = !self.cursor_hidden();
+        // Route this frame's input with the same Idle-release rule as cursor visibility.
+        // Use activity captured before UI can consume scroll; passive hover stays gated
+        // by cursor_hidden above, and ZoomAiming keeps its own wheel behavior.
+        let pointer_position_live =
+            fullscreen_pointer_position_live(self.cursor_hide_reason, cursor_active);
         // ZipPla ズーム中 (照準含む) は左右パネルを抑止しているので、当たり判定でもパネル領域を
         // 無効化する。さもないと右ホバー帯 / ピン留めメタデータ等でホイール (倍率変更) や
         // クリック (ページ送り) が奪われる (Codex P2)。
-        let cursor_in_seek_panel = passive_hover_enabled
+        let cursor_in_seek_panel = pointer_position_live
             && ctx.input(|i| {
                 i.pointer
                     .hover_pos()
                     .is_some_and(|p| seek_panel_interactive && seek_panel_rect.contains(p))
             });
-        let cursor_in_panel = passive_hover_enabled
-            && !self.fs_zoom_mode_engaged()
-            && ctx.input(|i| {
-                i.pointer
-                    .hover_pos()
-                    .map(|p| {
-                        let in_side_panel = fullscreen_side_panel_contains_pointer_with_seek_height(
-                            full_rect,
-                            p,
-                            side_panel_chrome_enabled,
-                            self.settings.fullscreen_side_panel_mode,
-                            has_right_panel,
-                            self.adjustment_mode.is_open(),
-                            navigator_exclusion,
-                            seek_geometry.total_height,
-                        );
-                        let in_music_side_panel = music_side_panel_contains_pointer(
-                            full_rect,
-                            p,
-                            music_left_panel_visible,
-                            music_right_panel_visible,
-                        );
-                        let in_erase_panel =
-                            self.erase_mode && self.erase_panel_rect(full_rect).contains(p);
-                        let in_local_adjust_panel = self.local_adjust_mode
-                            && (self.local_adjust_panel_rect(full_rect).contains(p)
-                                || self.local_adjust_tool_panel_rect(full_rect).contains(p));
-                        let in_conceal_panel =
-                            self.conceal_mode && self.conceal_panel_rect(full_rect).contains(p);
-                        let in_export_crop_panel = self.export_crop_mode
-                            && self.export_crop_panel_rect(full_rect).contains(p);
-                        let in_sns_split_panel = self.sns_split.is_some()
-                            && self.sns_split_panel_rect(full_rect).contains(p);
-                        let in_view_trim_panel =
-                            self.view_trim_mode && self.view_trim_panel_rect(full_rect).contains(p);
-                        // テキスト注釈モードの左 (一覧) / 右 (詳細) パネル。一覧 ScrollArea を
-                        // ホイールでスクロールしたいので、パネル上のホイールはズームに使わない
-                        // (実機 FB 2026-06-07)。text mode では image_rect == full_rect なので
-                        // (analysis/vst3_compact 以外。1992 行) text_panel_rect(full_rect) が
-                        // 実際のパネル矩形と一致する。
-                        let in_text_panel = self.text_mode
-                            && (self.text_panel_rect(full_rect).contains(p)
-                                || self.text_detail_panel_rect(full_rect).contains(p));
-                        in_side_panel
-                            || in_music_side_panel
-                            || in_erase_panel
-                            || in_local_adjust_panel
-                            || in_conceal_panel
-                            || in_export_crop_panel
-                            || in_sns_split_panel
-                            || in_view_trim_panel
-                            || in_text_panel
-                            || cursor_in_seek_panel
-                    })
-                    .unwrap_or(false)
-            });
+        let cursor_in_depth_panel = self.fs_exclusive_view.is_depth()
+            && matches!(&self.fs_exclusive_view, crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible)
+            && ctx
+                .input(|input| input.pointer.hover_pos())
+                .is_some_and(|point| {
+                    ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+                        .is_some_and(|rect| rect.contains(point))
+                });
+        let cursor_in_panel = cursor_in_depth_panel
+            || pointer_position_live
+                && !self.fs_zoom_mode_effective()
+                && ctx.input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .map(|p| {
+                            let in_side_panel =
+                                fullscreen_side_panel_contains_pointer_with_seek_height(
+                                    full_rect,
+                                    p,
+                                    side_panel_chrome_enabled,
+                                    self.settings.fullscreen_side_panel_mode,
+                                    has_right_panel,
+                                    self.adjustment_mode.is_open(),
+                                    navigator_exclusion,
+                                    seek_geometry.total_height,
+                                );
+                            let in_music_side_panel = music_side_panel_contains_pointer(
+                                full_rect,
+                                p,
+                                music_left_panel_visible,
+                                music_right_panel_visible,
+                            );
+                            let in_erase_panel =
+                                self.erase_mode && self.erase_panel_rect(full_rect).contains(p);
+                            let in_local_adjust_panel = self.local_adjust_mode
+                                && (self.local_adjust_panel_rect(full_rect).contains(p)
+                                    || self.local_adjust_tool_panel_rect(full_rect).contains(p));
+                            let in_conceal_panel =
+                                self.conceal_mode && self.conceal_panel_rect(full_rect).contains(p);
+                            let in_export_crop_panel = self.export_crop_mode
+                                && self.export_crop_panel_rect(full_rect).contains(p);
+                            let in_sns_split_panel = self.sns_split.is_some()
+                                && self.sns_split_panel_rect(full_rect).contains(p);
+                            let in_view_trim_panel = self.view_trim_mode
+                                && self.view_trim_panel_rect(full_rect).contains(p);
+                            // テキスト注釈モードの左 (一覧) / 右 (詳細) パネル。一覧 ScrollArea を
+                            // ホイールでスクロールしたいので、パネル上のホイールはズームに使わない
+                            // (実機 FB 2026-06-07)。text mode では image_rect == full_rect なので
+                            // (analysis/vst3_compact 以外。1992 行) text_panel_rect(full_rect) が
+                            // 実際のパネル矩形と一致する。
+                            let in_text_panel = self.text_mode
+                                && (self.text_panel_rect(full_rect).contains(p)
+                                    || self.text_detail_panel_rect(full_rect).contains(p));
+                            in_side_panel
+                                || in_music_side_panel
+                                || in_erase_panel
+                                || in_local_adjust_panel
+                                || in_conceal_panel
+                                || in_export_crop_panel
+                                || in_sns_split_panel
+                                || in_view_trim_panel
+                                || in_text_panel
+                                || cursor_in_seek_panel
+                        })
+                        .unwrap_or(false)
+                });
+
+        if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) || modal_input_blocked {
+            self.cancel_plane_drag(ctx);
+        }
+        // Depth controls admit drags by their press, not by the hover position
+        // after later moves in the same pass. Each button owns its admission
+        // position; a primary press must not reject a later middle press.
+        let depth_panel = self.visible_depth_panel_rect(ctx);
+        let middle_press_in_depth_panel = ctx.input(|input| {
+            crate::ui_helpers::button_press_origin(input, egui::PointerButton::Middle)
+                .is_some_and(|pos| depth_panel.is_some_and(|panel| panel.contains(pos)))
+        });
+        let middle_drag_start_in_panel =
+            (cursor_in_panel && !cursor_in_depth_panel) || middle_press_in_depth_panel;
 
         // Hover モードでは左端だけが左補正パネルを召喚する。右端は右情報パネル、
         // 上端は上バーの各経路へ委ねる。ClickToShow は呼び出しバーでのみ開閉する。
@@ -40010,7 +43399,7 @@ impl App {
             }
             self.persist_pending_view_trim_state();
             self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
-        } else if self.fs_zoom_mode_engaged() {
+        } else if self.fs_zoom_mode_effective() {
             // ZipPla ズーム中 (照準含む) は左端ホバーで補正パネルを開かない (パン操作の邪魔をしない)。
             if self.adjustment_mode.is_open() {
                 crate::ime_focus::record_side_panel_close(
@@ -40134,6 +43523,37 @@ impl App {
                     touch_chrome_latched,
                 })
         });
+        let lens_press_in_chrome = ctx
+            .input(|input| {
+                crate::ui_helpers::button_press_origin(input, egui::PointerButton::Primary)
+            })
+            .is_some_and(|pos| {
+                self.fs_side_panel_click_chrome(
+                    ctx,
+                    full_rect,
+                    seek_geometry,
+                    state.is_video,
+                    side_panel_chrome_enabled,
+                    None,
+                )
+                .contains_pointer(pos)
+                    || (top_bar_visible && fullscreen_top_bar_rect(full_rect).contains(pos))
+            });
+        let primary_plane_owned = self.handle_plane_drag(
+            ctx,
+            default_image_rect,
+            !lens_press_in_chrome
+                && !self.spread_popup_open
+                && !self.fit_popup_open
+                && !self.panorama_projection_popup_open
+                && !fs_rotation_popup_open(ctx)
+                && !fs_still_seek_strip_popup_open(ctx)
+                && !self.fs_overflow_panel_state.is_open()
+                && self.fs_context_menu_idx.is_none()
+                && !modal_input_blocked
+                && !overflow_pointer_input.primary_owned
+                && !primary_suppression.suppresses_current_frame(),
+        );
         // 編集モード限定の固定入力。既存の panel 判定と top bar の表示矩形をそのまま使い、
         // キャンバス上の筆系ツールだけで「判定 → 半径へ適用 → wheel 消費」を完結させる。
         // 筆以外、各パネル上、popup / modal 中は input に触れず、下流の従来経路へ残す。
@@ -40176,45 +43596,87 @@ impl App {
                 )
             });
         if scrub_active || (scrub_canvas && scrub_held) {
-            let (pressed, down, released, pos) = ctx.input(|i| {
-                (
-                    i.pointer.primary_pressed(),
-                    i.pointer.primary_down(),
-                    i.pointer.primary_released(),
-                    i.pointer.interact_pos(),
-                )
+            // Fold physical primary streams, not aggregate pressed/released
+            // flags: a release followed by a new press belongs to two flows.
+            let flows = ctx.input(|input| {
+                let mut edges = input
+                    .pointer
+                    .button_events()
+                    .filter(|edge| match edge {
+                        egui::PointerButtonEvent::Pressed { button, .. }
+                        | egui::PointerButtonEvent::Released { button, .. } => {
+                            *button == egui::PointerButton::Primary
+                        }
+                    })
+                    .peekable();
+                let mut flows = Vec::new();
+                while let Some(edge) = edges.next() {
+                    match edge {
+                        egui::PointerButtonEvent::Pressed { pos, .. } => {
+                            let released = matches!(
+                                edges.peek(),
+                                Some(egui::PointerButtonEvent::Released { .. })
+                            );
+                            if released {
+                                edges.next();
+                            }
+                            flows.push((true, !released, released, Some(pos), Some(pos)));
+                        }
+                        egui::PointerButtonEvent::Released { pos, .. } => {
+                            // This flow started in a previous pass. Service its
+                            // end even when the current chord/admission rejects.
+                            flows.push((false, false, true, pos, None));
+                        }
+                    }
+                }
+                if flows.is_empty() {
+                    flows.push((
+                        false,
+                        input.pointer.primary_down(),
+                        false,
+                        input.pointer.interact_pos(),
+                        crate::ui_helpers::button_press_origin(input, egui::PointerButton::Primary),
+                    ));
+                }
+                flows
             });
             let owner = self.fs_zoom_owner();
             let rect = self.fs_zoom_pivot_rect(full_rect, default_image_rect);
-            let can_start = !modal_input_blocked
-                && !edit_popup_open
-                && self.fs_context_menu_idx.is_none()
-                && pos.is_some_and(|pos| {
-                    full_rect.contains(pos)
-                        && !cursor_in_panel
-                        && !(top_bar_visible && fullscreen_top_bar_rect(full_rect).contains(pos))
-                })
-                && !overflow_pointer_input.primary_owned
-                && !primary_suppression.suppresses_current_frame()
-                && self.fs_pan_drag_start.is_none()
-                && self.fs_rotation_drag_start.is_none();
-            let used = self.handle_drag_zoom(
-                ctx,
-                ZoomDragInput::Scrub,
-                ZoomDragSurface::Viewer,
-                owner,
-                rect.center(),
-                scrub_held && scrub_canvas && !modal_input_blocked,
-                can_start,
-                pressed,
-                down,
-                released,
-                pos,
-            );
-            if used || (scrub_held && can_start && pressed) {
-                if pressed {
-                    self.fs_primary_suppression.arm_pointer_stream();
-                }
+            let mut used_any = false;
+            for (pressed, down, released, pos, press_origin) in flows {
+                let can_start = !modal_input_blocked
+                    && !edit_popup_open
+                    && self.fs_context_menu_idx.is_none()
+                    && press_origin.is_some_and(|pos| {
+                        full_rect.contains(pos)
+                            && !(cursor_in_panel && !cursor_in_depth_panel)
+                            && !depth_panel.is_some_and(|panel| panel.contains(pos))
+                            && !(top_bar_visible
+                                && fullscreen_top_bar_rect(full_rect).contains(pos))
+                    })
+                    && !overflow_pointer_input.primary_owned
+                    && !primary_suppression.suppresses_current_frame()
+                    && !primary_plane_owned
+                    && self.fs_canvas_drag.pan_start().is_none()
+                    && self.fs_canvas_drag.rotation_start().is_none();
+                let used = self.handle_drag_zoom(
+                    ctx,
+                    ZoomDragInput::Scrub,
+                    ZoomDragSurface::Viewer,
+                    owner,
+                    rect.center(),
+                    scrub_held && scrub_canvas && !modal_input_blocked,
+                    can_start,
+                    pressed,
+                    down,
+                    released,
+                    pos,
+                );
+                used_any |= used || (scrub_held && can_start && pressed);
+            }
+            if used_any {
+                let _ =
+                    self.arm_fs_primary_suppression(ctx, FullscreenPrimarySuppressionReason::Other);
                 ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
                 return FsWheelFrameResult::default();
             }
@@ -40235,7 +43697,7 @@ impl App {
             compare_wipe_active,
             overlay_edit_active: self.is_overlay_edit_mode_active(),
             view_trim_active: self.view_trim_mode,
-            zoom_active: self.fs_zoom_mode_engaged(),
+            zoom_active: self.fs_zoom_mode_effective(),
         });
         // タップ判定を使わない面でも、ピンチだけは受け取る。上の driver 群と同じ値。
         let touch_tap_zones_enabled = touch_tap_zones;
@@ -40270,6 +43732,9 @@ impl App {
         if top_bar_visible {
             touch_excluded.push(fullscreen_top_bar_rect(full_rect));
         }
+        if let Some(rect) = self.visible_depth_panel_rect(ctx) {
+            touch_excluded.push(rect);
+        }
         // Use the same frontmost surface captured for both pointer buttons. A popup
         // above overflow keeps its pre-existing touch handling instead of becoming overflow.
         touch_excluded.extend_from_slice(overflow_touch_excluded);
@@ -40297,9 +43762,13 @@ impl App {
             crate::touch_input::TapZoneGeometry {
                 surface: full_rect,
                 excluded: touch_excluded,
-                behavior: crate::touch_input::TouchSurfaceBehavior::Viewer {
-                    accepts_pinch: true,
-                    tap_zones: touch_tap_zones_enabled,
+                behavior: if self.fs_exclusive_view.is_plane_view() && touch_tap_zones_enabled {
+                    crate::touch_input::TouchSurfaceBehavior::TransformedViewer
+                } else {
+                    crate::touch_input::TouchSurfaceBehavior::Viewer {
+                        accepts_pinch: true,
+                        tap_zones: touch_tap_zones_enabled,
+                    }
                 },
             },
             ctx.cumulative_frame_nr(),
@@ -40396,9 +43865,9 @@ impl App {
                         // resolver as FsPageNext/FsPagePrev.
                         let base = fullscreen_click_nav_delta_for_side(
                             left,
-                            self.spread_mode.advances_right_to_left(),
+                            self.input_advances_right_to_left(),
                         );
-                        page_nav = self.spread_page_nav(base);
+                        page_nav = self.spread_page_nav(base).into();
                         *navigation_operation = self
                             .page_turn_pointer_navigation_operation(ctx, "touch")
                             .or_else(|| {
@@ -40427,7 +43896,9 @@ impl App {
                         ctx.request_repaint();
                     }
                     crate::touch_input::TouchCommand::PinchEnd => {
-                        self.maybe_rerender_pdf(self.fs_zoom);
+                        if !matches!(self.fs_zoom_owner(), FsZoomOwner::Panorama) {
+                            self.maybe_rerender_pdf(self.fs_zoom);
+                        }
                     }
                     // Grid-only commands cannot be produced by this viewer
                     // surface profile.
@@ -40467,8 +43938,7 @@ impl App {
             self.cancel_mouse_ring_flick();
             self.cancel_mouse_gesture();
             self.fs_secondary_press.cancel();
-            self.fs_pan_drag_start = None;
-            self.fs_rotation_drag_start = None;
+            self.fs_canvas_drag = crate::plane_view::FsCanvasDrag::default();
             return FsWheelFrameResult::default();
         }
 
@@ -40524,20 +43994,31 @@ impl App {
         // 走っているときはカーソルがパネルを通過しても継続させる (UX のブレ防止)。
         let middle_short_click = self.update_mouse_middle_short_click_with_release(
             ctx,
-            !cursor_in_panel && !overflow_pointer_input.middle_owned,
+            (!cursor_in_panel || cursor_in_depth_panel) && !overflow_pointer_input.middle_owned,
             crate::app::ActionSurface::Viewer,
             !overflow_pointer_input.owns_release(egui::PointerButton::Middle),
+            self.visible_depth_panel_rect(ctx),
         );
         if !overflow_pointer_input.middle_owned
-            && (!cursor_in_panel || self.fs_middle_zoom_drag.is_some())
+            && (!middle_drag_start_in_panel || self.fs_middle_zoom_drag.is_some())
         {
             self.handle_middle_drag_zoom(ctx, default_image_rect, overflow_pointer_input.clone());
         }
-        if middle_short_click {
-            self.dispatch_viewer_middle_short_click(ctx);
-        }
+        let middle_script_slot = middle_short_click
+            .then(|| self.dispatch_viewer_middle_short_click(ctx))
+            .flatten()
+            .map(|slot| FsScriptRequest {
+                slot,
+                entry: FsScriptEntry::Pointer,
+                identity: self.fs_script_display_identity(),
+                duplicate_slots: Vec::new(),
+            });
         if self.page_overview.session().is_some() {
-            return FsWheelFrameResult::default();
+            return FsWheelFrameResult {
+                script_slot: middle_script_slot,
+                viewer_replaced: true,
+                ..Default::default()
+            };
         }
 
         // 動画タイルモード中でも Ctrl なし Wheel は前後アイテム移動に使う。
@@ -40574,15 +44055,23 @@ impl App {
             // Positive raw-event correlation is required before the
             // recognizer may suppress this response. This is terminal-frame
             // evidence, not a new cross-frame owner.
-            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress;
+            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
+                FullscreenPrimarySuppressionReason::Other,
+            );
         }
+        let close_mode_primary_suppression = primary_suppression;
         if overflow_pointer_input.primary_owned {
             // A terminal TouchFrame::Allow must not reuse the front widget's release.
-            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress;
+            primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
+                FullscreenPrimarySuppressionReason::Other,
+            );
         }
         // ── フォーカス復帰クリック / touch replacement の抑制 ──
-        self.fs_front_pointer
-            .accept_backing_click(&fs_response, primary_suppression.suppresses_current_frame());
+        self.fs_front_pointer.accept_backing_click(
+            &fs_response,
+            primary_suppression.suppresses_current_frame(),
+            &overflow_pointer_input,
+        );
         let wheel_options = ctx.options(|o| o.input_options);
         let wheel_segments =
             ctx.input(|input| crate::wheel_input::remaining_wheel_segments(input, wheel_options));
@@ -40630,6 +44119,7 @@ impl App {
                     .unwrap_or(false);
             let handle_wheel_here = should_handle_fullscreen_wheel(
                 cursor_in_panel_for_wheel,
+                cursor_in_depth_panel,
                 in_video_tile,
                 ctrl_held,
                 modal_for_keys,
@@ -40698,25 +44188,63 @@ impl App {
                             || self.panorama_projection_popup_open,
                         suppress_egui_wheel,
                         handle_wheel_here,
-                        self.fs_zoom_aiming,
-                        self.fs_zoom_active,
+                        self.fs_zoom_mode_aiming(),
+                        self.fs_zoom_mode_active(),
                         self.is_overlay_edit_mode_active(),
                         continuous_active,
                         self.frame_counter
                     ));
                 }
             }
+            let class = if self.plane_wheel_route(wheel.modifiers) {
+                FsWheelInPageClass::PlaneView
+            } else {
+                self.fs_wheel_segment_in_page_scroll(wheel, cursor_in_seek_panel)
+            };
             if wheel_y.abs() > 0.5 && suppress_egui_wheel {
                 // F12 detached 動画では native presenter child HWND がホイールを
                 // `NavigateItem` / tile 列変更に変換する。親の egui detached viewport にも
                 // 同じ wheel が届く環境があるため、ここでは消費だけして二重ナビを防ぐ。
                 crate::wheel_input::consume_wheel_segment(ctx, segment);
-            } else if wheel_y.abs() > 0.5 && handle_wheel_here {
+            } else if handle_wheel_here
+                && !(class == FsWheelInPageClass::PlaneView && cursor_in_panel_for_wheel)
+                && {
+                    match class {
+                        FsWheelInPageClass::InPageScroll(delta) => {
+                            delta.is_finite() && delta != egui::Vec2::ZERO
+                        }
+                        FsWheelInPageClass::ScrollThenPageTurn(delta) => {
+                            delta.is_finite() && delta.y != 0.0
+                        }
+                        FsWheelInPageClass::PlaneView => segment.vertical_before_axis_mapping != 0.,
+                        FsWheelInPageClass::SettingZoom | FsWheelInPageClass::Legacy => {
+                            wheel_y.abs() > 0.5
+                        }
+                    }
+                }
+            {
+                let scroll_origin = if matches!(
+                    class,
+                    FsWheelInPageClass::InPageScroll(_) | FsWheelInPageClass::ScrollThenPageTurn(_)
+                ) && self.fs_scroll_layout_matches(ctx)
+                {
+                    self.fullscreen_page_layout.drawn_unit.clone()
+                } else {
+                    None
+                };
                 accepted_wheel.push(FsWheelAction {
                     input: wheel,
                     segment,
                     operation: self
                         .page_turn_wheel_navigation_operation(ctx, segment.last_raw_ordinal),
+                    class,
+                    scroll_origin,
+                    page_owner: (
+                        self.items_generation,
+                        self.fullscreen_idx,
+                        self.fullscreen_page_slice,
+                    ),
+                    seek_hover: cursor_in_seek_panel,
                 });
             }
 
@@ -40734,8 +44262,16 @@ impl App {
         );
         // Preserve the released wheel-before-click classification without mutating
         // a page which an intermediate navigation has already left.
-        let (click_zoom, click_pan) =
-            self.propose_fs_wheel_click_transform(ctx, default_image_rect, &accepted_wheel);
+        let plane_cover = self.plane_cover_input_for_canvas(ctx, default_image_rect);
+        let plane_fill_lock = self.plane_fill_lock_candidate();
+        let plane_end = self.plane_wheel_end_input();
+        let (click_zoom, click_pan, wheel_navigation_produced, click_plane_active) = self
+            .predict_fs_wheel_frame_with_cover(
+                ctx,
+                default_image_rect,
+                &accepted_wheel,
+                plane_cover,
+            );
         let canvas_click = self.plan_fs_canvas_click(
             ctx,
             &fs_response,
@@ -40749,13 +44285,28 @@ impl App {
             seek_panel_interactive,
             click_zoom,
             click_pan,
+            Some(&overflow_pointer_input),
+            close_mode_primary_suppression,
+            click_plane_active,
         );
-        let wheel_navigation_produced = accepted_wheel
-            .iter()
-            .any(|action| self.fs_wheel_action_requests_navigation(action));
-        let close = secondary_action.closes_viewer(self);
+        // Input planning precedes source update and paint in both presentations.
+        // The proposal may be applied after paint when wheel navigation is mixed.
+        if let FsCanvasClickAction::DepthFocusAt(pos) = canvas_click {
+            self.plan_depth_focus_click(ctx, pos);
+        }
+        let side_panel_click_chrome = self.fs_side_panel_click_chrome(
+            ctx,
+            full_rect,
+            seek_geometry,
+            state.is_video,
+            side_panel_chrome_enabled,
+            navigator_exclusion,
+        );
+        let primary_click_close = matches!(canvas_click, FsCanvasClickAction::CloseViewer);
+        let close =
+            primary_click_close || secondary_action.closes_viewer(self, side_panel_click_chrome);
         let pointer_nav = match canvas_click {
-            FsCanvasClickAction::PageSide(base) => self.spread_page_nav(base),
+            FsCanvasClickAction::PageSide(base) => self.spread_page_nav(base).into(),
             _ => page_nav,
         };
         let mixed_navigation = accepted_wheel.len() > 1 && wheel_navigation_produced;
@@ -40768,9 +44319,14 @@ impl App {
             wheel_input: FsWheelFrameInput::Unconsumed(accepted_wheel),
             page_nav,
             canvas_click,
+            click_anchor: self.fullscreen_idx.map(|idx| self.plane_view_anchor(idx)),
             secondary_action,
+            side_panel_click_chrome,
             full_rect,
             default_image_rect,
+            plane_cover,
+            plane_fill_lock,
+            plane_end,
             primary_suppression,
             fs_response,
             is_spread_double,
@@ -40784,24 +44340,56 @@ impl App {
         };
         if merge_at_frame_tail && mixed_navigation {
             FsWheelFrameResult {
+                script_slot: middle_script_slot,
+                script_feedback: Vec::new(),
+                viewer_replaced: false,
                 page_nav: pointer_nav,
                 close,
+                primary_click_close,
                 wheel_navigation_produced,
                 deferred: Some(proposal),
             }
         } else {
-            self.apply_fs_wheel_frame_proposal(
+            let mut result = self.apply_fs_wheel_frame_proposal_in_phase(
                 proposal,
                 suppress_wheel_navigation,
                 navigation_operation,
-            )
+                true,
+            );
+            result.script_slot =
+                self.merge_fs_pointer_script_slots(middle_script_slot, result.script_slot);
+            result
         }
     }
 
+    fn plane_wheel_action_matches_page(&self, action: &FsWheelAction) -> bool {
+        action.page_owner
+            == (
+                self.items_generation,
+                self.fullscreen_idx,
+                self.fullscreen_page_slice,
+            )
+    }
+
+    fn plane_wheel_route(&self, modifiers: egui::Modifiers) -> bool {
+        modifiers.ctrl
+            && modifiers.shift
+            && !modifiers.alt
+            && !self.fs_zoom_mode_effective()
+            && !self.analysis_mode
+            && !self.is_overlay_edit_mode_active()
+            && !self
+                .fullscreen_idx
+                .is_some_and(|idx| self.is_panorama_mode_active(idx))
+    }
+
     fn fs_wheel_action_requests_navigation(&self, action: &FsWheelAction) -> bool {
+        if !matches!(action.class, FsWheelInPageClass::Legacy) {
+            return false;
+        }
         let ctrl = action.input.modifiers.ctrl;
-        if self.fs_zoom_aiming
-            || (self.fs_zoom_active && ctrl)
+        if self.fs_zoom_mode_aiming()
+            || (self.fs_zoom_mode_active() && ctrl)
             || self.analysis_mode
             || self
                 .fullscreen_idx
@@ -40813,10 +44401,10 @@ impl App {
         {
             return false;
         }
-        if self.fs_zoom_active {
+        if self.fs_zoom_mode_active() {
             return true;
         }
-        if should_zoom_fullscreen_wheel(ctrl, self.is_overlay_edit_mode_active()) {
+        if should_zoom_fullscreen_wheel(ctrl, self.is_overlay_edit_mode_active(), action.class) {
             return false;
         }
         let unmodified = !action.input.modifiers.shift && !ctrl && !action.input.modifiers.alt;
@@ -40844,8 +44432,8 @@ impl App {
         let options = ctx.options(|options| options.input_options);
         ctx.input(|input| crate::wheel_input::remaining_wheel_segments(input, options))
             .into_iter()
-            .filter(|segment| {
-                eligible.iter().any(|accepted| {
+            .filter_map(|segment| {
+                let accepted = eligible.iter().find(|accepted| {
                     match (
                         segment.first_raw_ordinal,
                         segment.last_raw_ordinal,
@@ -40857,18 +44445,33 @@ impl App {
                         }
                         _ => false,
                     }
+                })?;
+                Some(FsWheelAction {
+                    input: segment.input,
+                    segment,
+                    // Preserve ingress attribution and admission even when front UI
+                    // splits a segment or a new layout is painted before dispatch.
+                    operation: eligible
+                        .iter()
+                        .find(|accepted| {
+                            accepted.segment.last_raw_ordinal == segment.last_raw_ordinal
+                        })
+                        .and_then(|accepted| accepted.operation),
+                    class: match accepted.class {
+                        FsWheelInPageClass::InPageScroll(_) => {
+                            FsWheelInPageClass::InPageScroll(segment.input.delta)
+                        }
+                        FsWheelInPageClass::ScrollThenPageTurn(_) => {
+                            FsWheelInPageClass::ScrollThenPageTurn(segment.input.delta)
+                        }
+                        FsWheelInPageClass::PlaneView => FsWheelInPageClass::PlaneView,
+                        FsWheelInPageClass::SettingZoom => FsWheelInPageClass::SettingZoom,
+                        FsWheelInPageClass::Legacy => FsWheelInPageClass::Legacy,
+                    },
+                    scroll_origin: accepted.scroll_origin.clone(),
+                    page_owner: accepted.page_owner,
+                    seek_hover: accepted.seek_hover,
                 })
-            })
-            .map(|segment| FsWheelAction {
-                input: segment.input,
-                segment,
-                // A bar action may have changed the projected destination by
-                // now. Retain the immutable ingress fact captured by its owner,
-                // rather than attributing this input to the new destination.
-                operation: eligible
-                    .iter()
-                    .find(|accepted| accepted.segment.last_raw_ordinal == segment.last_raw_ordinal)
-                    .and_then(|accepted| accepted.operation),
             })
             .collect()
     }
@@ -40892,6 +44495,21 @@ impl App {
         suppress_wheel_navigation: bool,
         navigation_operation: &mut Option<ViewerOperationId>,
     ) -> FsWheelFrameResult {
+        self.apply_fs_wheel_frame_proposal_in_phase(
+            proposal,
+            suppress_wheel_navigation,
+            navigation_operation,
+            false,
+        )
+    }
+
+    fn apply_fs_wheel_frame_proposal_in_phase(
+        &mut self,
+        proposal: FsWheelFrameProposal,
+        suppress_wheel_navigation: bool,
+        navigation_operation: &mut Option<ViewerOperationId>,
+        script_owner_available: bool,
+    ) -> FsWheelFrameResult {
         let FsWheelFrameProposal {
             context,
             viewport,
@@ -40900,10 +44518,15 @@ impl App {
             route_music_intervals,
             wheel_input,
             mut page_nav,
-            canvas_click,
+            mut canvas_click,
+            click_anchor,
             secondary_action,
+            side_panel_click_chrome,
             full_rect,
             default_image_rect,
+            plane_cover,
+            mut plane_fill_lock,
+            plane_end,
             primary_suppression,
             fs_response,
             is_spread_double,
@@ -40943,17 +44566,135 @@ impl App {
                 (actions, input)
             }
         };
+        if (input.plane_drag_owned && !matches!(canvas_click, FsCanvasClickAction::ResetTransform))
+            || click_anchor != self.fullscreen_idx.map(|idx| self.plane_view_anchor(idx))
+        {
+            canvas_click = FsCanvasClickAction::None;
+        }
         let suppress_intermediate_navigation = suppress_wheel_navigation
-            || secondary_action.closes_viewer(self)
+            || secondary_action.closes_viewer(self, side_panel_click_chrome)
             // This existing command owner can change the page, context, mode,
             // or input admission. Preserve its order before the single final
             // navigation as a whole, including future command actions.
             || secondary_action.executes_before_final_navigation()
-            || matches!(canvas_click, FsCanvasClickAction::PageSide(_));
+            || matches!(canvas_click, FsCanvasClickAction::PageSide(_) | FsCanvasClickAction::CloseViewer);
         let mut wheel_navigation_produced = false;
+        let mut page_scroll_moved = false;
         let mut wheel_actions = accepted_wheel.into_iter().peekable();
         while let Some(wheel_action) = wheel_actions.next() {
+            self.plane_view_may_continue(self.fullscreen_idx.unwrap_or(usize::MAX));
+            if plane_fill_lock
+                .is_some_and(|candidate| !self.plane_fill_lock_candidate_matches(candidate))
+            {
+                plane_fill_lock = None;
+            }
             let wheel = wheel_action.input;
+            if wheel_action.class == FsWheelInPageClass::PlaneView {
+                if !wheel_navigation_produced
+                    && self.plane_wheel_action_matches_page(&wheel_action)
+                    && self.plane_wheel_route(wheel.modifiers)
+                {
+                    if let Some(mut input) = self.plane_view_wheel_input(
+                        default_image_rect,
+                        input.pointer_pos,
+                        wheel_action.segment.vertical_before_axis_mapping
+                            / WHEEL_ZOOM_POINTS_PER_NOTCH,
+                        self.fs_zoom,
+                        self.fs_pan,
+                        self.plane_view_pose(),
+                        plane_cover,
+                    ) {
+                        plane_end.apply(&mut input);
+                        let outcome = crate::plane_view::plane_view_wheel_transition(input);
+                        self.apply_plane_view_outcome(ctx, outcome);
+                        if plane_fill_lock.is_some_and(|candidate| {
+                            !self.plane_fill_lock_candidate_matches(candidate)
+                        }) {
+                            plane_fill_lock = None;
+                        }
+                    }
+                }
+                continue;
+            }
+            if let FsWheelInPageClass::InPageScroll(_) = wheel_action.class {
+                if !wheel_navigation_produced
+                    && !suppress_wheel_navigation
+                    && wheel_action.scroll_origin.as_ref().is_some_and(|origin| {
+                        self.fullscreen_page_layout.drawn_unit.as_ref() == Some(origin)
+                    })
+                    && self.fs_context_menu_idx.is_none()
+                    && let FsWheelInPageClass::InPageScroll(delta) =
+                        self.fs_wheel_segment_in_page_scroll(wheel, wheel_action.seek_hover)
+                {
+                    let pan = self.fs_page_scroll_wheel_pan(ctx, self.fs_zoom, self.fs_pan, delta);
+                    self.write_fs_page_scroll_pan_with_animation(
+                        ctx,
+                        pan,
+                        wheel.source != egui::MouseWheelSource::Trackpad,
+                    );
+                }
+                continue;
+            }
+            let scroll_turn_navigation =
+                if let FsWheelInPageClass::ScrollThenPageTurn(_) = wheel_action.class {
+                    if wheel_navigation_produced
+                        || suppress_wheel_navigation
+                        || wheel_action.page_owner
+                            != (
+                                self.items_generation,
+                                self.fullscreen_idx,
+                                self.fullscreen_page_slice,
+                            )
+                        || self.fs_context_menu_idx.is_some()
+                        || !matches!(
+                            self.fs_wheel_segment_in_page_scroll(wheel, wheel_action.seek_hover),
+                            FsWheelInPageClass::ScrollThenPageTurn(_)
+                        )
+                    {
+                        continue;
+                    }
+                    // Receipt absence is also an ingress fact. A newly published
+                    // thumbnail receipt must not reinterpret an admitted failure turn
+                    // as a scroll during delayed merge; spend that stale input only.
+                    if wheel_action.scroll_origin != self.fullscreen_page_layout.drawn_unit {
+                        continue;
+                    }
+                    match self.fs_page_scroll_or_turn_wheel(
+                        ctx,
+                        self.fs_zoom,
+                        self.fs_pan,
+                        wheel.delta,
+                        page_scroll_moved,
+                    ) {
+                        in_page_scroll::FsPageScrollOutcome::Move(pan) => {
+                            page_scroll_moved = true;
+                            self.write_fs_page_scroll_pan_with_animation(
+                                ctx,
+                                pan,
+                                wheel.source != egui::MouseWheelSource::Trackpad,
+                            );
+                            continue;
+                        }
+                        in_page_scroll::FsPageScrollOutcome::Blocked => continue,
+                        in_page_scroll::FsPageScrollOutcome::Turn => Some(FsPageNavRequest {
+                            nav: self.spread_page_nav(if wheel.delta.y < 0.0 { 1 } else { -1 }),
+                            landing: Some(if wheel.delta.y < 0.0 {
+                                FsPageLanding::Start
+                            } else {
+                                FsPageLanding::End
+                            }),
+                        }),
+                    }
+                } else {
+                    None
+                };
+            if wheel_action.class == FsWheelInPageClass::SettingZoom
+                && (self.fs_context_menu_idx.is_some()
+                    || self.fs_wheel_segment_in_page_scroll(wheel, wheel_action.seek_hover)
+                        != FsWheelInPageClass::SettingZoom)
+            {
+                continue;
+            }
             let wheel_y = wheel.delta.y;
             let modifiers = wheel.modifiers;
             let ctrl_held = modifiers.ctrl;
@@ -40986,16 +44727,18 @@ impl App {
                     self.fullscreen_media_rect_with_geometry(full_rect, idx, is_video, geometry)
                 })
                 .unwrap_or(default_image_rect);
-            let mut wheel_navigation = FsPageNav::None;
-            if self.fs_zoom_aiming || (self.fs_zoom_active && ctrl_held) {
+            let mut wheel_navigation = scroll_turn_navigation.unwrap_or_default();
+            if scroll_turn_navigation.is_some() {
+                // The shared page-local proposal already resolved this request.
+            } else if self.fs_zoom_mode_aiming() || (self.fs_zoom_mode_active() && ctrl_held) {
                 // ZipPla 準拠: 照準中 (Z 押下中) はホイールで枠サイズ=倍率。ズーム確定後は
                 // Ctrl+ホイールのときだけ倍率変更。
                 crate::modifier_probe::record_modified_action(ctx, "FsWheelZoom", "zoom_mode");
                 self.adjust_fs_zoom_factor(wheel_y);
-            } else if self.fs_zoom_active {
+            } else if self.fs_zoom_mode_active() {
                 // ZipPla 準拠: ズーム確定中の修飾なしホイールは通常どおり前後ページ移動。
                 let base = if wheel_y < 0.0 { 1 } else { -1 };
-                wheel_navigation = self.spread_page_nav(base);
+                wheel_navigation = self.spread_page_nav(base).into();
                 *navigation_operation = wheel_action.operation;
             } else if self.analysis_mode {
                 // 分析モード: ホイールでズーム
@@ -41006,6 +44749,7 @@ impl App {
                     &mut self.analysis_zoom,
                     &mut self.analysis_pan,
                     wheel_y,
+                    self.settings.fullscreen_wheel_zoom_step,
                     mouse,
                     image_rect.center(),
                 );
@@ -41023,7 +44767,12 @@ impl App {
                 let delta = self.continuous_reading_wheel_delta_px(default_image_rect, wheel_y);
                 self.scroll_vertical_reading_by(ctx, delta, crate::app::HistoryTrigger::UserChosen);
             } else {
-                if should_zoom_fullscreen_wheel(ctrl_held, self.is_overlay_edit_mode_active()) {
+                if should_zoom_fullscreen_wheel(
+                    ctrl_held,
+                    self.is_overlay_edit_mode_active(),
+                    wheel_action.class,
+                ) {
+                    self.clear_fs_initial_placement_request();
                     // 通常モード: Ctrl+ホイールでズーム。
                     // 消しゴム / 隠蔽加工モード中は画像上の修飾なしホイールも
                     // ズームへ割り当てる。パネル上は cursor_in_panel でここへ来ないため
@@ -41036,10 +44785,12 @@ impl App {
                         &mut proposed_zoom,
                         &mut proposed_pan,
                         wheel_y,
+                        self.settings.fullscreen_wheel_zoom_step,
                         mouse,
                         default_image_rect.center(),
                     );
                     if changed {
+                        self.lock_plane_fill_for_zoom(self.fs_zoom, proposed_zoom, plane_fill_lock);
                         self.fs_zoom = proposed_zoom;
                         self.set_fs_pan_from_input(proposed_zoom, proposed_pan);
                         self.maybe_rerender_pdf(self.fs_zoom);
@@ -41064,7 +44815,7 @@ impl App {
                             crate::ring_shortcut::VideoNormalWheelResolvedAction::NavigateDelta(
                                 delta,
                             ),
-                        ) => wheel_navigation = self.spread_page_nav(delta),
+                        ) => wheel_navigation = self.spread_page_nav(delta).into(),
                         Some(crate::ring_shortcut::VideoNormalWheelResolvedAction::VolumeStep(
                             step,
                         )) => {
@@ -41087,7 +44838,7 @@ impl App {
                         }
                         None => {
                             let base = if wheel_y < 0.0 { 1 } else { -1 };
-                            wheel_navigation = self.spread_page_nav(base);
+                            wheel_navigation = self.spread_page_nav(base).into();
                             *navigation_operation = wheel_action.operation;
                         }
                     }
@@ -41113,7 +44864,7 @@ impl App {
                             wheel_action.operation,
                         );
                     }
-                    page_nav = FsPageNav::None;
+                    page_nav = FsPageNavRequest::default();
                 }
             }
         }
@@ -41132,6 +44883,8 @@ impl App {
                 self.maybe_rerender_pdf(1.0);
             }
             // 右クリックは analysis_panel 側で処理
+        } else if input.plane_drag_owned {
+            // Admission binds the entire primary stream, including its release pass.
         } else if self.handle_panorama_drag_if_active(
             ctx,
             full_rect,
@@ -41150,18 +44903,34 @@ impl App {
             let pointer_pos = input.pointer_pos;
             let pointer_in_seek_panel =
                 pointer_pos.is_some_and(|p| seek_panel_interactive && seek_panel_rect.contains(p));
+            // drag_started is reported after movement crosses egui's threshold.
+            // The press owns admission even if that first move crosses the panel.
+            let can_start_drag = !input.primary_press_origin.is_some_and(|pos| {
+                self.visible_depth_panel_rect(ctx)
+                    .is_some_and(|panel| panel.contains(pos))
+            });
 
             // 見開き 2 ページ表示中はフリー回転が描画に反映されないため、Ctrl+ドラッグ回転を無効化する
             if pointer_in_seek_panel {
                 // 下部シークバー上の入力はバー側のウィジェットに任せる。
             } else if mods.ctrl && !is_spread_double && self.reading_flow.is_paged() {
+                if self.settings.fullscreen_bound_drag_pan
+                    && self.fs_bounded_drag_pan_surface(false)
+                    && primary_down
+                    && let Some(total_delta) = input.total_drag_delta
+                    && let Some((_, origin_pan)) = self.fs_canvas_drag.pan_start_mut()
+                {
+                    // Resume from the current pan after the Ctrl-owned frames (§8.6).
+                    *origin_pan = self.fs_pan - total_delta;
+                }
                 // Ctrl+ドラッグ → 回転
-                if primary_pressed {
+                if primary_pressed && can_start_drag {
                     if let Some(pos) = pointer_pos {
-                        self.fs_rotation_drag_start = Some((pos, self.fs_free_rotation));
+                        self.fs_canvas_drag
+                            .set_rotation_start(Some((pos, self.fs_free_rotation)));
                     }
                 } else if primary_down {
-                    if let Some((start_pos, start_rot)) = self.fs_rotation_drag_start {
+                    if let Some((start_pos, start_rot)) = self.fs_canvas_drag.rotation_start() {
                         if let Some(pos) = pointer_pos {
                             let center = default_image_rect.center() + self.fs_pan;
                             let start_angle =
@@ -41207,45 +44976,55 @@ impl App {
                 // 画面内に残る範囲で動く。
                 // 連結読みのドラッグは直前の分岐で、主軸スクロールと直交パンに分けて扱う。
                 if primary_pressed
+                    && can_start_drag
                     && let (Some(pos), Some(total_delta)) = (pointer_pos, input.total_drag_delta)
                 {
-                    self.fs_pan_drag_start = Some((pos - total_delta, self.fs_pan));
+                    self.fs_canvas_drag
+                        .set_pan_start(Some((pos - total_delta, self.fs_pan)));
                 }
-                if let Some((_, start_pan)) = self.fs_pan_drag_start
-                    && let Some(proposed_pan) =
-                        input.total_drag_delta.map(|delta| start_pan + delta)
+                if let Some((_, start_pan)) = self.fs_canvas_drag.pan_start()
+                    && let Some(total_delta) = input.total_drag_delta
                 {
-                    self.set_fs_pan_from_input(self.fs_zoom, proposed_pan);
+                    let proposed_pan = start_pan + total_delta;
+                    let outcome = if self.settings.fullscreen_bound_drag_pan {
+                        self.apply_fs_bounded_drag_pan(ctx, proposed_pan)
+                    } else {
+                        in_page_scroll::FsBoundedDragPanOutcome::OutsideSurface
+                    };
+                    match outcome {
+                        in_page_scroll::FsBoundedDragPanOutcome::OutsideSurface => {
+                            self.set_fs_pan_from_input(self.fs_zoom, proposed_pan);
+                        }
+                        in_page_scroll::FsBoundedDragPanOutcome::WaitingForLayout => {}
+                        in_page_scroll::FsBoundedDragPanOutcome::Position(pan) => {
+                            if let Some((_, origin_pan)) = self.fs_canvas_drag.pan_start_mut() {
+                                for axis in 0..2 {
+                                    if pan[axis] != proposed_pan[axis] {
+                                        // Discard only the motion stopped by the bound (§8.1).
+                                        origin_pan[axis] = pan[axis] - total_delta[axis];
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if primary_released {
-                self.fs_pan_drag_start = None;
-                self.fs_rotation_drag_start = None;
-            }
-
-            // ダブルクリック → ズーム/パン/回転リセット
-            match canvas_click {
-                FsCanvasClickAction::None => {}
-                FsCanvasClickAction::ResetTransform => {
-                    self.fs_zoom = 1.0;
-                    self.fs_pan = egui::Vec2::ZERO;
-                    self.fs_free_rotation = 0.0;
-                    self.maybe_rerender_pdf(1.0);
-                }
-                FsCanvasClickAction::ToggleVideo(idx) => {
-                    if let Some(player) = self.fs_video_player(idx) {
-                        player.toggle_play();
-                    }
-                }
-                FsCanvasClickAction::DismissOverflow => {
-                    self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
-                }
-                FsCanvasClickAction::PageSide(base) => {
-                    page_nav = self.spread_page_nav(base);
-                    *navigation_operation = input.pointer_navigation_operation;
-                }
+                self.fs_canvas_drag.set_pan_start(None);
+                self.fs_canvas_drag.set_rotation_start(None);
             }
         }
+        if (input.plane_drag_owned && !matches!(canvas_click, FsCanvasClickAction::ResetTransform))
+            || click_anchor != self.fullscreen_idx.map(|idx| self.plane_view_anchor(idx))
+        {
+            canvas_click = FsCanvasClickAction::None;
+        }
+        close |= self.apply_fs_canvas_click(
+            canvas_click,
+            &mut page_nav,
+            navigation_operation,
+            input.pointer_navigation_operation,
+        );
         // 分析モード中は右クリックを色固定に使うため、終了トリガーにしない
         // コンテキストメニュー表示中は右クリック処理をスキップ
         // 表示モード / フィットのポップアップ表示中も、右クリックはメニューを閉じる
@@ -41267,71 +45046,390 @@ impl App {
         // must run this egui block instead — otherwise right-click (close) and the right-drag
         // ring shortcut do nothing (実機 FB 2026-07). The context is `current_right_drag_context()`
         // = VideoFullscreen (item is Video), so it shows the video ring, not the image ring.
-        match self.apply_fs_secondary_input(ctx, secondary_action) {
+        let mut script_slot = None;
+        let mut script_feedback = Vec::new();
+        let mut viewer_replaced = false;
+        match self.apply_fs_secondary_input(ctx, secondary_action, side_panel_click_chrome) {
             FsSecondaryInputOutcome::Continue => {}
             FsSecondaryInputOutcome::CloseRequested => close = true,
+            FsSecondaryInputOutcome::ScriptSlot(request) => {
+                if script_owner_available {
+                    script_slot = Some(request);
+                } else {
+                    let slot = request.slot;
+                    script_feedback.push(ScriptFeedback::Warning(format!(
+                        "スクリプト操作 {slot}: 保留されたホイールの処理内では実行できませんでした"
+                    )));
+                }
+            }
             FsSecondaryInputOutcome::ViewerReplaced => {
+                viewer_replaced = true;
                 // A live return can retain this page until main consumes it.
                 // It still ends this input owner's navigation, just like a
                 // completed viewer or replaced destination/items.
-                page_nav = FsPageNav::None;
+                page_nav = FsPageNavRequest::default();
                 *navigation_operation = None;
             }
         }
 
         if self.page_overview.session().is_some() {
-            return FsWheelFrameResult::default();
+            return FsWheelFrameResult {
+                script_slot,
+                script_feedback,
+                viewer_replaced: true,
+                ..Default::default()
+            };
         }
         FsWheelFrameResult {
+            script_slot,
+            script_feedback,
+            viewer_replaced,
             page_nav,
             close,
+            primary_click_close: matches!(canvas_click, FsCanvasClickAction::CloseViewer),
             wheel_navigation_produced,
             deferred: None,
         }
     }
 
-    fn propose_fs_wheel_click_transform(
+    /// Both the regular proposal and focus-reclaim early return apply the same
+    /// canvas action, including initial-placement retirement and PDF rerendering.
+    fn apply_fs_canvas_click(
+        &mut self,
+        canvas_click: FsCanvasClickAction,
+        page_nav: &mut FsPageNavRequest,
+        navigation_operation: &mut Option<ViewerOperationId>,
+        pointer_navigation_operation: Option<ViewerOperationId>,
+    ) -> bool {
+        let mut close = false;
+        match canvas_click {
+            FsCanvasClickAction::None | FsCanvasClickAction::DepthFocusAt(_) => {}
+            FsCanvasClickAction::CloseViewer => close = true,
+            FsCanvasClickAction::ResetTransform => {
+                if self.fs_exclusive_view.is_plane_view() {
+                    self.set_fs_exclusive_view(
+                        crate::fs_exclusive_view::FsExclusiveView::None,
+                        "plane_reset",
+                    );
+                }
+                self.clear_fs_initial_placement_request();
+                self.fs_automatic_initial_view = None;
+                self.fs_zoom = 1.0;
+                self.fs_pan = egui::Vec2::ZERO;
+                self.fs_free_rotation = 0.0;
+                self.maybe_rerender_pdf(1.0);
+            }
+            FsCanvasClickAction::ToggleVideo(idx) => {
+                if let Some(player) = self.fs_video_player(idx) {
+                    player.toggle_play();
+                }
+            }
+            FsCanvasClickAction::DismissOverflow => {
+                self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
+            }
+            FsCanvasClickAction::PageSide(base) => {
+                *page_nav = self.spread_page_nav(base).into();
+                *navigation_operation = pointer_navigation_operation;
+            }
+        }
+        close
+    }
+
+    /// Freeze accepted material facts with this pass's display conditions.
+    fn plane_cover_input_for_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        canvas: egui::Rect,
+    ) -> Option<crate::plane_view::PlaneCoverInput> {
+        let idx = self.fullscreen_idx?;
+        let accepted = self
+            .fullscreen_page_layout
+            .plane_cover
+            .as_deref()
+            .copied()?;
+        if accepted.anchor != self.plane_view_anchor(idx) {
+            return None;
+        }
+        let rotation = self.get_rotation(idx);
+        let trim = self.view_trim_single_content_bbox(idx);
+        let content_bbox = self.fs_page_content_bbox(idx, rotation, trim);
+        let ppp = ctx.pixels_per_point();
+        let side = self
+            .spread_display_composition_for_anchor(idx)
+            .singleton_placement();
+        let placement = if side == SingletonSpreadPlacement::Center {
+            ResolvedDisplayPlacement::Normal {
+                zoom_pan: self.fs_zoom_pan(),
+            }
+        } else {
+            ResolvedDisplayPlacement::SingletonSpread {
+                side,
+                gap: quantize_points_to_physical_pixels(
+                    self.settings.spread_page_gap_px.min(200) as f32,
+                    ppp,
+                ),
+                zoom_pan: self.fs_zoom_pan(),
+            }
+        };
+        let input = DisplayedImageTransformInput {
+            viewport_rect: canvas,
+            pixels_per_point: ppp,
+            rotation,
+            free_rotation_rad: self.fs_free_rotation,
+            content_bbox,
+            fit_mode: self
+                .fs_basis_fit_input(
+                    self.effective_fullscreen_fit_mode(),
+                    accepted.material.display_basis,
+                    crate::material_display_basis::MaterialDisplayView::Single,
+                )
+                .ok()?,
+            fit_scale_limits: self.fullscreen_fit_scale_limits(ppp),
+            placement,
+            ..accepted.input
+        };
+        Some(crate::plane_view::PlaneCoverInput {
+            transform: input,
+            layout_source_size: accepted.layout_source_size,
+            material: accepted.material,
+        })
+    }
+
+    fn plane_cover_record(
         &self,
+        page_idx: usize,
+        input: DisplayedImageTransformInput,
+        layout_source_size: Option<egui::Vec2>,
+        material: crate::plane_view_wgpu::PlaneMaterialDescription,
+    ) -> Option<crate::displayed_image_transform::PlaneCoverRecord> {
+        (self.fullscreen_idx == Some(page_idx)).then(|| {
+            crate::displayed_image_transform::PlaneCoverRecord {
+                anchor: self.plane_view_anchor(page_idx),
+                input,
+                layout_source_size,
+                material,
+            }
+        })
+    }
+
+    #[cfg(test)]
+    fn propose_fs_wheel_click_transform(
+        &mut self,
         ctx: &egui::Context,
         image_rect: egui::Rect,
         actions: &[FsWheelAction],
     ) -> (f32, egui::Vec2) {
+        let (zoom, pan, _, _) = self.predict_fs_wheel_frame(ctx, image_rect, actions);
+        (zoom, pan)
+    }
+
+    pub(crate) fn apply_plane_view_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        out: crate::plane_view::PlaneViewWheelOutcome,
+    ) {
+        if let Some(block) = out.blocked {
+            self.show_fullscreen_nav_noop(
+                ctx,
+                crate::ui_fullscreen::FsNavNoOpReason::PlaneEntry(block),
+                false,
+            );
+            return;
+        }
+        // The pure transition drops stale poses before interpreting this page's
+        // input. Retiring that old owner is the continuation boundary's job;
+        // it must not turn a no-op into a user transform on the new page.
+        let current = self.plane_view_pose().filter(|pose| {
+            self.fullscreen_idx
+                .is_some_and(|idx| pose.anchor == self.plane_view_anchor(idx))
+        });
+        if !out.changes_view(current, self.fs_zoom, self.fs_pan) {
+            return;
+        }
+        self.clear_fs_initial_placement_request();
+        self.fs_zoom = out.zoom;
+        self.fs_pan = out.pan;
+        match (&mut self.fs_exclusive_view, out.pose) {
+            (crate::fs_exclusive_view::FsExclusiveView::PlaneView(state), Some(pose))
+                if state.pose.anchor == pose.anchor =>
+            {
+                state.pose = pose
+            }
+            (_, Some(pose)) => self.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::PlaneView(
+                    crate::plane_view::PlaneViewState::new(pose),
+                ),
+                "plane_enter",
+            ),
+            (crate::fs_exclusive_view::FsExclusiveView::PlaneView(_), None) => self
+                .set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::None,
+                    "plane_leave",
+                ),
+            _ => {}
+        }
+        self.maybe_rerender_pdf(self.fs_zoom);
+    }
+
+    /// Ordered simulation is shared by click planning and delayed-merge admission.
+    /// The page-local step itself is the same pure proposal used at application.
+    #[cfg(test)]
+    fn predict_fs_wheel_frame(
+        &mut self,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        actions: &[FsWheelAction],
+    ) -> (f32, egui::Vec2, bool, bool) {
+        let cover = self.plane_cover_input_for_canvas(ctx, image_rect);
+        self.predict_fs_wheel_frame_with_cover(ctx, image_rect, actions, cover)
+    }
+
+    fn predict_fs_wheel_frame_with_cover(
+        &mut self,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        actions: &[FsWheelAction],
+        cover: Option<crate::plane_view::PlaneCoverInput>,
+    ) -> (f32, egui::Vec2, bool, bool) {
+        let plane_end = self.plane_wheel_end_input();
+        let mut plane = self.plane_view_pose().filter(|pose| {
+            self.fullscreen_idx
+                .is_some_and(|idx| pose.anchor == self.plane_view_anchor(idx))
+        });
         let mut zoom = self.fs_zoom;
         let mut pan = self.fs_pan;
-        let ordinary_zoom = !self.fs_zoom_mode_engaged()
+        let mut moved = false;
+        let mut navigation = false;
+        let ordinary_zoom = !self.fs_zoom_mode_effective()
             && !self.analysis_mode
             && !self
                 .fullscreen_idx
                 .is_some_and(|idx| self.is_panorama_mode_active(idx));
-        if ordinary_zoom {
-            let mouse = ctx.input(|input| input.pointer.hover_pos());
-            for action in actions {
-                if action.input.modifiers.ctrl
-                    && self
-                        .fullscreen_idx
-                        .is_some_and(|idx| self.fs_music_view_active(idx))
-                {
+        let has_local_scroll = actions.iter().any(|action| {
+            matches!(
+                action.class,
+                FsWheelInPageClass::InPageScroll(_) | FsWheelInPageClass::ScrollThenPageTurn(_)
+            )
+        });
+        let mouse = ctx.input(|input| input.pointer.hover_pos());
+        for action in actions {
+            match action.class {
+                FsWheelInPageClass::PlaneView => {
+                    if !navigation
+                        && self.plane_wheel_action_matches_page(action)
+                        && self.plane_wheel_route(action.input.modifiers)
+                    {
+                        if let Some(mut input) = self.plane_view_wheel_input(
+                            image_rect,
+                            mouse,
+                            action.segment.vertical_before_axis_mapping
+                                / WHEEL_ZOOM_POINTS_PER_NOTCH,
+                            zoom,
+                            pan,
+                            plane,
+                            cover,
+                        ) {
+                            plane_end.apply(&mut input);
+                            let outcome = crate::plane_view::plane_view_wheel_transition(input);
+                            if outcome.changes_view(plane, zoom, pan) {
+                                plane = outcome.pose;
+                                zoom = outcome.zoom;
+                                pan = outcome.pan;
+                            }
+                        }
+                    }
                     continue;
                 }
-                if should_zoom_fullscreen_wheel(
-                    action.input.modifiers.ctrl,
-                    self.is_overlay_edit_mode_active(),
-                ) && Self::apply_wheel_zoom(
-                    &mut zoom,
-                    &mut pan,
-                    action.input.delta.y,
-                    mouse,
-                    image_rect.center(),
-                ) {
-                    pan = clamp_fullscreen_pan_from_layout(&self.fullscreen_page_layout, zoom, pan);
+                FsWheelInPageClass::InPageScroll(delta) => {
+                    if self.fs_context_menu_idx.is_none()
+                        && action.scroll_origin.as_ref().is_some_and(|origin| {
+                            self.fullscreen_page_layout.drawn_unit.as_ref() == Some(origin)
+                        })
+                        && matches!(
+                            self.fs_wheel_segment_in_page_scroll(action.input, action.seek_hover),
+                            FsWheelInPageClass::InPageScroll(_)
+                        )
+                    {
+                        let next_pan = self.fs_page_scroll_wheel_pan(ctx, zoom, pan, delta);
+                        if next_pan != pan {
+                            zoom = self.fs_page_scroll_drawn_zoom();
+                            pan = next_pan;
+                        }
+                    }
+                    continue;
                 }
+                FsWheelInPageClass::ScrollThenPageTurn(delta) => {
+                    if self.fs_context_menu_idx.is_some()
+                        || action.page_owner
+                            != (
+                                self.items_generation,
+                                self.fullscreen_idx,
+                                self.fullscreen_page_slice,
+                            )
+                        || action.scroll_origin != self.fullscreen_page_layout.drawn_unit
+                        || !matches!(
+                            self.fs_wheel_segment_in_page_scroll(action.input, action.seek_hover),
+                            FsWheelInPageClass::ScrollThenPageTurn(_)
+                        )
+                    {
+                        continue;
+                    }
+                    match self.fs_page_scroll_or_turn_wheel(ctx, zoom, pan, delta, moved) {
+                        in_page_scroll::FsPageScrollOutcome::Move(next_pan) => {
+                            moved = true;
+                            zoom = self.fs_page_scroll_drawn_zoom();
+                            pan = next_pan;
+                        }
+                        in_page_scroll::FsPageScrollOutcome::Turn => {
+                            navigation = true;
+                            break;
+                        }
+                        in_page_scroll::FsPageScrollOutcome::Blocked => {}
+                    }
+                    continue;
+                }
+                FsWheelInPageClass::SettingZoom => {
+                    if self.fs_context_menu_idx.is_some()
+                        || self.fs_wheel_segment_in_page_scroll(action.input, action.seek_hover)
+                            != FsWheelInPageClass::SettingZoom
+                    {
+                        continue;
+                    }
+                }
+                FsWheelInPageClass::Legacy => {}
+            }
+            let requests_navigation = self.fs_wheel_action_requests_navigation(action);
+            navigation |= requests_navigation;
+            if has_local_scroll && requests_navigation {
+                break;
+            }
+            if !ordinary_zoom
+                || (action.input.modifiers.ctrl
+                    && self
+                        .fullscreen_idx
+                        .is_some_and(|idx| self.fs_music_view_active(idx)))
+            {
+                continue;
+            }
+            if should_zoom_fullscreen_wheel(
+                action.input.modifiers.ctrl,
+                self.is_overlay_edit_mode_active(),
+                action.class,
+            ) && Self::apply_wheel_zoom(
+                &mut zoom,
+                &mut pan,
+                action.input.delta.y,
+                self.settings.fullscreen_wheel_zoom_step,
+                mouse,
+                image_rect.center(),
+            ) {
+                pan = clamp_fullscreen_pan_from_layout(&self.fullscreen_page_layout, zoom, pan);
             }
         }
-        (zoom, pan)
+        (zoom, pan, navigation, plane.is_some())
     }
-
     fn plan_fs_canvas_click(
-        &self,
+        &mut self,
         _ctx: &egui::Context,
         response: &egui::Response,
         full_rect: egui::Rect,
@@ -41344,85 +45442,254 @@ impl App {
         seek_panel_interactive: bool,
         zoom: f32,
         pan: egui::Vec2,
+        front: Option<&FsFrontPointerFrameInput>,
+        close_mode_primary_suppression: FullscreenPrimarySuppressionDecision,
+        plane_active: bool,
     ) -> FsCanvasClickAction {
-        if primary_suppressed
-            || self.is_overlay_edit_mode_active()
+        let close_mode = self.fs_double_click_close_active(is_video);
+        let excluded = self.is_overlay_edit_mode_active()
             || self.analysis_mode
             || self
                 .fullscreen_idx
-                .is_some_and(|idx| self.is_panorama_mode_active(idx))
-        {
+                .is_some_and(|idx| self.is_panorama_mode_active(idx));
+        if excluded || (primary_suppressed && !close_mode) {
+            self.fs_front_pointer.clicks.previous_close_candidate = false;
             return FsCanvasClickAction::None;
         }
-        let has_transform = zoom_differs_from_fit(zoom)
-            || self.fs_free_rotation.abs() > TRANSFORM_EPSILON
+        let rotation = self.fs_free_rotation;
+        let has_transform = plane_active
+            || zoom_differs_from_fit(zoom)
+            || rotation.abs() > TRANSFORM_EPSILON
             || pan.length_sq() > PAN_EPSILON_SQ;
-        if self.fs_front_pointer.backing_double_clicked(response) && has_transform {
-            return FsCanvasClickAction::ResetTransform;
-        }
-        if fullscreen_click_belongs_to_view(zoom, self.fs_free_rotation)
-            || self.fs_context_menu_idx.is_some()
-            || (response.dragged() && response.drag_delta().length() > 3.0)
-            || !response.clicked()
-        {
-            return FsCanvasClickAction::None;
-        }
-        if is_video {
-            #[cfg(windows)]
-            let tile_active = self.video_tile_mode_active;
-            #[cfg(not(windows))]
-            let tile_active = false;
-            let in_video_panel = response.interact_pointer_pos().is_some_and(|pos| {
-                (pos.x < full_rect.min.x + full_rect.width() * 0.25
-                    || pos.x > full_rect.max.x - full_rect.width() * 0.25)
-                    && pos.y >= full_rect.min.y + 44.0
-            });
-            return if !tile_active && !in_video_panel {
-                self.fullscreen_idx
-                    .map(FsCanvasClickAction::ToggleVideo)
-                    .unwrap_or(FsCanvasClickAction::None)
+        // Dedicated media, continuous, zoom-mode and editing surfaces retain
+        // their released click/reset policy.
+        let ordinary_still = !is_video && !continuous_active && self.fs_in_page_scroll_surface();
+        let belongs_to_view = plane_active
+            || if ordinary_still {
+                self.fs_view_has_moved(zoom, pan, rotation)
+            } else {
+                zoom > ZOOM_NEAR_ONE || rotation.abs() > TRANSFORM_EPSILON
+            };
+        let can_reset = if ordinary_still {
+            belongs_to_view
+        } else {
+            has_transform
+        };
+        if close_mode {
+            let surface = FsCloseClickSurface {
+                blocked: self.fs_overflow_panel_state.is_open()
+                    || self.fs_context_menu_idx.is_some()
+                    || self.spread_popup_open
+                    || self.fit_popup_open
+                    || self.panorama_projection_popup_open
+                    || fs_rotation_popup_open(_ctx)
+                    || fs_still_seek_strip_popup_open(_ctx),
+                depth: self.fs_exclusive_view.is_depth(),
+                chrome: self.fs_side_panel_click_chrome(
+                    _ctx,
+                    full_rect,
+                    seek_geometry,
+                    is_video,
+                    side_panel_chrome_enabled,
+                    navigator_exclusion,
+                ),
+                seek_panel: seek_panel_interactive.then(|| seek_geometry.panel_rect(full_rect)),
+            };
+            let facts = self.fs_front_pointer.accept_close_mode_clicks(
+                _ctx,
+                response,
+                front.expect("close mode planning requires the owning pass's front input"),
+                close_mode_primary_suppression,
+                |pos, modifiers| surface.is_candidate(pos, modifiers),
+            );
+            // The reset uses accepted double clicks, independently of close
+            // candidacy, and retains its existing priority over all chrome.
+            if facts.double_clicked && can_reset {
+                return FsCanvasClickAction::ResetTransform;
+            }
+            let depth_focus_click = surface.depth
+                && facts
+                    .last_click
+                    .is_some_and(|(_, modifiers)| modifiers.ctrl);
+            if (belongs_to_view && !depth_focus_click) || self.fs_context_menu_idx.is_some() {
+                return FsCanvasClickAction::None;
+            }
+            if facts.close_double_clicked {
+                return FsCanvasClickAction::CloseViewer;
+            }
+            let Some((pos, modifiers)) = facts.last_click else {
+                return FsCanvasClickAction::None;
+            };
+            if self.fs_overflow_panel_state.is_open() {
+                return FsCanvasClickAction::DismissOverflow;
+            }
+            if !surface.blocked && !surface.owns_position(pos) && surface.depth && modifiers.ctrl {
+                FsCanvasClickAction::DepthFocusAt(pos)
             } else {
                 FsCanvasClickAction::None
-            };
-        }
-        if self.fs_overflow_panel_state.is_open() {
-            return FsCanvasClickAction::DismissOverflow;
-        }
-        if self.spread_popup_open
-            || self.fit_popup_open
-            || self.panorama_projection_popup_open
-            || fs_rotation_popup_open(_ctx)
-            || fs_still_seek_strip_popup_open(_ctx)
-            || continuous_active
-        {
-            return FsCanvasClickAction::None;
-        }
-        let Some(pos) = response.interact_pointer_pos() else {
-            return FsCanvasClickAction::None;
-        };
-        let has_right_panel = self.metadata_panel_click_shown()
-            || self.fs_info_panel.hover_active
-            || self.fullscreen_tag_picker_open;
-        let in_side_panel = fullscreen_side_panel_contains_pointer_with_seek_height(
-            full_rect,
-            pos,
-            side_panel_chrome_enabled,
-            self.settings.fullscreen_side_panel_mode,
-            has_right_panel,
-            self.adjustment_mode.is_open(),
-            navigator_exclusion,
-            seek_geometry.total_height,
-        );
-        if in_side_panel
-            || (seek_panel_interactive && seek_geometry.panel_rect(full_rect).contains(pos))
-        {
-            FsCanvasClickAction::None
+            }
         } else {
-            FsCanvasClickAction::PageSide(fullscreen_click_nav_base_delta(
-                pos.x,
-                full_rect.center().x,
-                self.spread_mode.advances_right_to_left(),
-            ))
+            self.fs_front_pointer.clicks.previous_close_candidate = false;
+            if self.fs_front_pointer.backing_double_clicked(response) && can_reset {
+                return FsCanvasClickAction::ResetTransform;
+            }
+            // Response position follows later pointer moves in the same batch. Keep
+            // both position and modifiers of the accepted release for a Depth focus.
+            let depth_focus_pos = if self.fs_exclusive_view.is_depth() {
+                _ctx.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::PointerButton {
+                                button,
+                                pressed: false,
+                                modifiers,
+                                ..
+                            }
+                            | egui::Event::PointerButtonReleased { button, modifiers } => {
+                                Some((*button, *modifiers))
+                            }
+                            _ => None,
+                        })
+                        .zip(input.pointer.released_buttons_with_click_counts())
+                        .filter_map(|((button, modifiers), (_, click))| {
+                            (button == egui::PointerButton::Primary)
+                                .then_some(click)
+                                .flatten()
+                                .map(|(point, _)| (point, modifiers))
+                        })
+                        .last()
+                        .filter(|(_, modifiers)| modifiers.ctrl)
+                        .map(|(point, _)| point)
+                })
+            } else {
+                None
+            };
+            if (belongs_to_view && depth_focus_pos.is_none())
+                || self.fs_context_menu_idx.is_some()
+                || (response.dragged() && response.drag_delta().length() > 3.0)
+                || !response.clicked()
+            {
+                return FsCanvasClickAction::None;
+            }
+            if is_video {
+                #[cfg(windows)]
+                let tile_active = self.video_tile_mode_active;
+                #[cfg(not(windows))]
+                let tile_active = false;
+                let in_video_panel = response.interact_pointer_pos().is_some_and(|pos| {
+                    (pos.x < full_rect.min.x + full_rect.width() * 0.25
+                        || pos.x > full_rect.max.x - full_rect.width() * 0.25)
+                        && pos.y >= full_rect.min.y + 44.0
+                });
+                return if !tile_active && !in_video_panel {
+                    self.fullscreen_idx
+                        .map(FsCanvasClickAction::ToggleVideo)
+                        .unwrap_or(FsCanvasClickAction::None)
+                } else {
+                    FsCanvasClickAction::None
+                };
+            }
+            if self.fs_overflow_panel_state.is_open() {
+                return FsCanvasClickAction::DismissOverflow;
+            }
+            if self.spread_popup_open
+                || self.fit_popup_open
+                || self.panorama_projection_popup_open
+                || fs_rotation_popup_open(_ctx)
+                || fs_still_seek_strip_popup_open(_ctx)
+                || continuous_active
+            {
+                return FsCanvasClickAction::None;
+            }
+            let Some(pos) = depth_focus_pos.or_else(|| response.interact_pointer_pos()) else {
+                return FsCanvasClickAction::None;
+            };
+            if self
+                .fs_side_panel_click_chrome(
+                    _ctx,
+                    full_rect,
+                    seek_geometry,
+                    is_video,
+                    side_panel_chrome_enabled,
+                    navigator_exclusion,
+                )
+                .contains_pointer(pos)
+                || (seek_panel_interactive && seek_geometry.panel_rect(full_rect).contains(pos))
+            {
+                FsCanvasClickAction::None
+            } else if depth_focus_pos.is_some() {
+                FsCanvasClickAction::DepthFocusAt(pos)
+            } else {
+                FsCanvasClickAction::PageSide(fullscreen_click_nav_base_delta(
+                    pos.x,
+                    full_rect.center().x,
+                    self.input_advances_right_to_left(),
+                ))
+            }
+        }
+    }
+
+    fn fs_side_panel_click_chrome(
+        &self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        seek_geometry: StillSeekGeometry,
+        is_video: bool,
+        chrome_enabled: bool,
+        navigator_exclusion: Option<egui::Rect>,
+    ) -> FullscreenSidePanelClickChrome {
+        let has_right_panel =
+            self.fullscreen_info_panel_visible_for_idx(self.fullscreen_idx, is_video);
+        FullscreenSidePanelClickChrome {
+            panels: fullscreen_side_panel_rects_with_seek_height(
+                full_rect,
+                chrome_enabled,
+                self.settings.fullscreen_side_panel_mode,
+                has_right_panel,
+                self.adjustment_mode.is_open(),
+                seek_geometry.total_height,
+            ),
+            navigator_exclusion,
+            depth_panel: self.visible_depth_panel_rect(ctx),
+        }
+    }
+
+    fn visible_depth_panel_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        match &self.fs_exclusive_view {
+            crate::fs_exclusive_view::FsExclusiveView::Depth(state) if state.panel_visible => {
+                ctx.data(|data| data.get_temp(self.depth_panel_rect_id()))
+            }
+            _ => None,
+        }
+    }
+
+    fn plan_depth_focus_click(&mut self, ctx: &egui::Context, pos: egui::Pos2) {
+        use crate::depth_parallax::{DepthSourcePhase, DepthSourceWait};
+        if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.original_preview_active(ctx, idx))
+        {
+            return;
+        }
+        let crate::fs_exclusive_view::FsExclusiveView::Depth(state) = &mut self.fs_exclusive_view
+        else {
+            return;
+        };
+        match state.source {
+            DepthSourcePhase::Failed { .. } => {}
+            DepthSourcePhase::WaitingForStableTexture
+                if state.wait_reason == DepthSourceWait::OriginalHold => {}
+            _ if state.ready().is_some() => {
+                state.pending_focus_click = Some((pos, ctx.cumulative_pass_nr()));
+            }
+            DepthSourcePhase::ReadingBack { .. }
+            | DepthSourcePhase::Estimating { .. }
+            | DepthSourcePhase::WaitingForStableTexture => {
+                self.show_feedback_toast("奥行きの計算が終わると使えます".into());
+            }
+            DepthSourcePhase::Ready { .. } => {}
         }
     }
 
@@ -41431,6 +45698,15 @@ impl App {
         ctx: &egui::Context,
         full_rect: egui::Rect,
     ) -> (FsFrontPointerFrameInput, Vec<egui::Rect>) {
+        if self.settings.fullscreen_primary_click
+            == crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+            && (self.page_overview.session().is_some()
+                || self.similar_panel.preview.has_active_gesture())
+        {
+            // These are different input surfaces even when keys entered and
+            // left them without a pointer edge. Retire the old canvas column.
+            self.fs_front_pointer.clicks = FsBackingClickBoundary::default();
+        }
         let visible_panel = fs_overflow_pointer_surface(
             ctx,
             fs_overflow_panel_rect(full_rect, self.fs_overflow_panel_state),
@@ -41444,9 +45720,18 @@ impl App {
             )
         });
         let menu_presented = self.fs_front_menu_presented(ctx, full_rect);
-        let mut pointer = self
-            .fs_front_pointer
-            .capture(ctx, menu_presented, &visible_panel);
+        let primary_top_bar = self.fs_primary_click_top_bar(ctx, full_rect);
+        let mut pointer = if let Some(top_bar) = primary_top_bar {
+            self.fs_front_pointer.capture_with_primary_chrome(
+                ctx,
+                menu_presented,
+                &visible_panel,
+                |pos| top_bar.contains(pos),
+            )
+        } else {
+            self.fs_front_pointer
+                .capture(ctx, menu_presented, &visible_panel)
+        };
         pointer.secondary_owner = secondary_owner;
         // Front admission retires the backing gesture for that same button. The
         // physical owner above is independent and survives these cancellations.
@@ -41469,6 +45754,61 @@ impl App {
             visible_panel
         };
         (pointer, touch_excluded)
+    }
+
+    /// Only still-image mouse input selects the new policy. In particular,
+    /// Audio and video->audio mode share the existing music-view predicate.
+    fn fs_double_click_close_active(&self, is_video: bool) -> bool {
+        self.settings.fullscreen_primary_click
+            == crate::settings::FullscreenPrimaryClickMode::DoubleClickClose
+            && !is_video
+            && !self
+                .fullscreen_idx
+                .is_some_and(|idx| self.fs_music_view_active(idx))
+    }
+
+    fn fs_primary_click_top_bar(
+        &mut self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+    ) -> Option<egui::Rect> {
+        let idx = self.fullscreen_idx?;
+        let is_video = matches!(self.items.get(idx), Some(GridItem::Video(_)));
+        if !self.fs_double_click_close_active(is_video)
+            || !self.fullscreen_top_bar_chrome_allowed(idx)
+        {
+            return None;
+        }
+        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let bar_rect = fullscreen_top_bar_rect(full_rect);
+        let hover_in_top = ctx.input(|input| {
+            !self.cursor_hidden()
+                && input.pointer.hover_pos().is_some_and(|pos| {
+                    pos.y < TOP_BAR_HOVER_Y
+                        && fullscreen_edge_hover_allowed(pos, navigator_exclusion)
+                })
+        });
+        // Use the draw gate and its recorded geometry. A later move in this
+        // batch may hide the bar, but cannot reassign its earlier button edges.
+        (draw_icons::bar_button_surface_was_presented(ctx, self.frame_counter, bar_rect)
+            || still_top_bar_visible_from_inputs(StillTopBarVisibilityInputs {
+                locked: self.resolved_still_chrome().top_locked,
+                hover_in_top,
+                side_panel_visible: self.adjustment_mode.is_open()
+                    || self.fullscreen_info_panel_visible_for_idx(Some(idx), is_video),
+                spread_popup_open: self.spread_popup_open,
+                fit_popup_open: self.fit_popup_open,
+                rotation_popup_open: fs_rotation_popup_open(ctx),
+                panorama_projection_popup_open: self.panorama_projection_popup_open,
+                overflow_panel_open: self.fs_overflow_panel_state.is_open(),
+                view_trim_mode: self.view_trim_mode,
+                touch_chrome_latched: still_touch_chrome_latched(
+                    ctx,
+                    idx,
+                    self.fullscreen_opened_at(),
+                ),
+            }))
+        .then_some(bar_rect)
     }
 
     fn dismiss_fs_overflow_on_touch_tap(
@@ -41524,7 +45864,14 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         action: FsSecondaryAction,
+        side_panel_click_chrome: FullscreenSidePanelClickChrome,
     ) -> FsSecondaryInputOutcome {
+        // Keep the viewer's wider short-tap tolerance unless egui classified
+        // this exact release as a click that a side-panel widget can receive.
+        // Leave raw input intact so the panel's later context_menu sees it.
+        if action.short_tap_owned_by_side_panel(side_panel_click_chrome) {
+            return FsSecondaryInputOutcome::Continue;
+        }
         let short_click_outcome = |close| {
             if close {
                 FsSecondaryInputOutcome::CloseRequested
@@ -41541,19 +45888,30 @@ impl App {
                 }
                 FsSecondaryInputOutcome::Continue
             }
-            FsSecondaryAction::ShortTap { context, pos } => short_click_outcome(
+            FsSecondaryAction::ShortTap { context, pos, .. } => short_click_outcome(
                 self.apply_viewer_short_right_click_action(context, self.fullscreen_idx, pos),
             ),
             FsSecondaryAction::Recognized {
                 context,
                 pos,
                 recognition,
+                ..
             } => {
                 if let Some(command) = recognition.command {
                     let destination = self.page_turn_destination();
                     let items = self.items_generation;
-                    if let Some(nav) = self.execute_right_drag_command(ctx, command) {
+                    let (nav, script_slot) =
+                        self.execute_right_drag_command_for_fullscreen_render(ctx, command);
+                    if let Some(nav) = nav {
                         self.mouse_ring_nav = Some(nav);
+                    }
+                    if let Some(slot) = script_slot {
+                        return FsSecondaryInputOutcome::ScriptSlot(FsScriptRequest {
+                            slot,
+                            entry: FsScriptEntry::Pointer,
+                            identity: self.fs_script_display_identity(),
+                            duplicate_slots: Vec::new(),
+                        });
                     }
                     if self.pending_return_to_parent.is_pending()
                         || self.fullscreen_idx.is_none()
@@ -41572,6 +45930,21 @@ impl App {
                         ),
                 )
             }
+        }
+    }
+
+    fn merge_fs_pointer_script_slots(
+        &mut self,
+        first: Option<FsScriptRequest>,
+        second: Option<FsScriptRequest>,
+    ) -> Option<FsScriptRequest> {
+        match (first, second) {
+            (Some(mut first), Some(mut second)) => {
+                first.duplicate_slots.push(second.slot);
+                first.duplicate_slots.append(&mut second.duplicate_slots);
+                Some(first)
+            }
+            (first, second) => first.or(second),
         }
     }
 
@@ -41619,6 +45992,37 @@ impl App {
 
     // ── ナビゲーション & スライドショー ─────────────────────────────────
 
+    /// The installed still-image order shared by Depth prefetch and its gate.
+    /// Spread's ordinary two-page step remains owned by `advance_slideshow`.
+    pub(crate) fn slideshow_next_target(&self, cur: usize) -> SlideshowNextTarget {
+        if self.spread_mode.is_split()
+            || matches!(
+                self.navigation_scope,
+                crate::app::ViewerNavigationScope::CollectionRoot
+            )
+        {
+            return SlideshowNextTarget::Other;
+        }
+        let cached = (self.viewer_navigation_caches.source
+            == Some((self.items_generation, self.reading_flow)))
+        .then(|| self.viewer_navigation_caches.still_image_indices.as_deref())
+        .flatten();
+        let uncached;
+        let still = if let Some(cached) = cached {
+            cached.as_slice()
+        } else {
+            uncached = crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.current_reader_order(),
+            );
+            &uncached
+        };
+        crate::ui_helpers::adjacent_idx_in_order(still, cur, 1)
+            .map_or(SlideshowNextTarget::Other, |idx| {
+                SlideshowNextTarget::InItems { idx }
+            })
+    }
+
     /// スライドショーを 1 ステップ進める。動画はスキップ ([adjacent_slideshow_idx])。
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
@@ -41664,6 +46068,13 @@ impl App {
             FsPageNav::None | FsPageNav::Boundary { .. } | FsPageNav::Wrap(_) => None,
         };
         if let Some(idx) = next_idx {
+            if self.fs_exclusive_view.is_depth()
+                && self.slideshow_next_target(cur) == (SlideshowNextTarget::InItems { idx })
+                && self.depth_slideshow_gate(ctx, idx, std::time::Instant::now())
+                    == crate::app::depth_view::DepthSlideshowGate::Wait
+            {
+                return;
+            }
             // フォルダ内の次の静止画系アイテムへ前進。
             let slice = match slide_nav {
                 FsPageNav::Split(step) => Some(step.slice),
@@ -41680,10 +46091,7 @@ impl App {
         // 末尾到達: 設定に従う。
         match self.settings.slideshow_end_action {
             crate::settings::SlideshowEndAction::Stop => {
-                self.slideshow_playing = false;
-                self.slideshow_anchor_idx = None;
-                self.continuous_reading_scroll_transition = None;
-                self.slideshow_scroll_range_cache = None;
+                self.stop_slideshow_playback();
             }
             crate::settings::SlideshowEndAction::LoopFolder => {
                 self.loop_slideshow_to_first(ctx);
@@ -41715,6 +46123,7 @@ impl App {
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
         let was_playing = self.slideshow_playing;
+        self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
         self.slideshow_anchor_idx = None;
         self.continuous_reading_scroll_transition = None;
@@ -41722,8 +46131,18 @@ impl App {
         was_playing
     }
 
+    fn discard_depth_slideshow_prefetch(&mut self) {
+        if let crate::fs_exclusive_view::FsExclusiveView::Depth(state) = &mut self.fs_exclusive_view
+        {
+            state.next = None;
+        }
+    }
+
     /// HUD・キー/マウス割当・リング/ジェスチャで共有する、active viewer のトグル出口。
     pub(crate) fn toggle_fullscreen_slideshow(&mut self, fs_idx: usize) {
+        if self.page_edit_tools_owned_by_projected_context() && self.is_overlay_edit_mode_active() {
+            return;
+        }
         if self.slideshow_playing {
             self.stop_slideshow_playback();
         } else if matches!(
@@ -41756,6 +46175,7 @@ impl App {
                 crate::app::book_composition_permission::BookTargetPurpose::FirstInBook,
             );
         } else {
+            self.discard_depth_slideshow_prefetch();
             self.slideshow_playing = false;
             self.slideshow_anchor_idx = None;
             self.continuous_reading_scroll_transition = None;
@@ -41819,6 +46239,7 @@ impl App {
             }
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
                 if !self.try_start_slideshow_next_folder(ctx, idx) {
+                    self.discard_depth_slideshow_prefetch();
                     self.slideshow_playing = false;
                     self.slideshow_anchor_idx = None;
                     self.continuous_reading_scroll_transition = None;
@@ -41836,7 +46257,7 @@ impl App {
         // ★固定 中は snapshot 内の次 playable image-like entry に遷移して slideshow 継続 (= §4.6)。
         if self.is_snapshot_active() {
             self.capture_fs_nav_holdover(fs_idx);
-            return self.snapshot_advance_for_slideshow(/*forward=*/ true);
+            return self.snapshot_advance_for_slideshow(ctx, /*forward=*/ true);
         }
         // タグビューも検索結果と同じ扱い: 合成結果ビューに「次のフォルダ」は無いので
         // false を返し、呼び出し側のループ fallback (先頭へ戻る) に任せる。ゲートから
@@ -41863,6 +46284,7 @@ impl App {
             // ツリーの端 (これ以上先の本がない): fall through して ZIP を抜けて次フォルダへ。
         }
         if self.start_collection_outer_fullscreen_navigation(ctx, fs_idx, true, true, false) {
+            self.discard_depth_slideshow_prefetch();
             self.slideshow_playing = false;
             self.slideshow_anchor_idx = None;
             self.continuous_reading_scroll_transition = None;
@@ -41875,6 +46297,7 @@ impl App {
         let Some(folder) = self.effective_folder() else {
             return false;
         };
+        self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
         self.slideshow_anchor_idx = None;
         self.continuous_reading_scroll_transition = None;
@@ -41932,7 +46355,21 @@ impl App {
         self.continuous_reading_scroll_transition = None;
     }
 
-    fn current_slideshow_frame_ready(&self, fs_idx: usize, state: &FsFrameState) -> bool {
+    fn current_slideshow_frame_ready(
+        &self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        state: &FsFrameState,
+        pass: SlideshowTimerPass,
+    ) -> bool {
+        if self.fs_exclusive_view.is_depth() {
+            return pass.visible_viewer().is_some()
+                && self.depth_page_progress(
+                    ctx,
+                    fs_idx,
+                    crate::app::depth_view::DepthPageRole::Current,
+                ) != crate::app::depth_view::DepthPageProgress::Producing;
+        }
         // 動画は ready 扱いにして必ずタイマーを進める。動画フレームは `state.tex` を
         // 持たず、サムネが未生成だと永久に「未 ready」で止まりうるため。タイマーが
         // 回れば advance_slideshow が adjacent_slideshow_idx で動画を飛ばして次へ送る
@@ -41953,8 +46390,11 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
         state: &FsFrameState,
+        pass: SlideshowTimerPass,
     ) {
-        if !self.slideshow_playing {
+        if !self.slideshow_playing
+            || (self.fs_exclusive_view.is_depth() && pass == SlideshowTimerPass::InputOnly)
+        {
             return;
         }
         // The interval is time to view the adopted flat page. Keep the existing
@@ -41967,7 +46407,7 @@ impl App {
         // 動画でスライドショーを止めない (ユーザー設定: 動画はスキップして継続)。
         // 自動送り (advance_slideshow) は adjacent_slideshow_idx で動画を飛ばすので、
         // 動画に居るのは手動ナビで来た場合のみ。1 間隔だけ表示して次の静止画へ送る。
-        let ready = self.current_slideshow_frame_ready(fs_idx, state);
+        let ready = self.current_slideshow_frame_ready(ctx, fs_idx, state, pass);
         if self.slideshow_anchor_idx == Some(fs_idx) {
             if !ready {
                 self.slideshow_anchor_idx = None;
@@ -42036,6 +46476,16 @@ impl App {
         target: usize,
         purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
     ) -> Option<usize> {
+        self.admit_book_page_navigation_with_purpose_and_landing(ctx, target, purpose, None)
+    }
+
+    fn admit_book_page_navigation_with_purpose_and_landing(
+        &mut self,
+        ctx: &egui::Context,
+        target: usize,
+        purpose: Option<crate::app::book_composition_permission::BookTargetPurpose>,
+        landing: Option<FsPageLanding>,
+    ) -> Option<usize> {
         // Capture before polling: adopting a new projection can remap pages and
         // change their pairing while this request still owns its original unit.
         let navigation_origin = purpose.map(|_| self.capture_book_navigation_origin());
@@ -42044,11 +46494,12 @@ impl App {
         let purpose =
             purpose.unwrap_or_else(|| self.book_target_navigation_purpose(target, contract));
         let deferred = if let Some(navigation_origin) = navigation_origin {
-            self.defer_book_composition_wrapped_navigation(
+            self.defer_book_composition_wrapped_navigation_with_landing(
                 target,
                 contract,
                 purpose,
                 navigation_origin,
+                landing,
             )
         } else if self
             .fullscreen_idx
@@ -42056,12 +46507,13 @@ impl App {
         {
             self.defer_book_composition_continuous_seek(target, contract, purpose)
         } else {
-            self.defer_book_composition_navigation_open(
+            self.defer_book_composition_navigation_open_with_landing(
                 target,
                 crate::app::HistoryTrigger::UserChosen,
                 FsOpenMaterialization::Eager,
                 contract,
                 purpose,
+                landing,
             )
         };
         if deferred {
@@ -42078,23 +46530,38 @@ impl App {
         contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         purpose: crate::app::book_composition_permission::BookTargetPurpose,
     ) {
+        self.complete_book_navigation_target_with_landing(
+            ctx, target, history, contract, purpose, None,
+        );
+    }
+
+    pub(crate) fn complete_book_navigation_target_with_landing(
+        &mut self,
+        ctx: &egui::Context,
+        target: usize,
+        history: crate::app::HistoryTrigger,
+        contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        purpose: crate::app::book_composition_permission::BookTargetPurpose,
+        landing: Option<FsPageLanding>,
+    ) {
         use crate::app::book_composition_permission::BookTargetPurpose;
         let Some(target) = self.poll_and_remap_book_target(ctx, target) else {
             return;
         };
         if purpose == BookTargetPurpose::Explicit {
             let mut perf = None;
-            self.open_fullscreen_from_fs_navigation_with_contract(
-                ctx, target, history, contract, &mut perf,
+            self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
+                ctx, target, history, contract, &mut perf, landing,
             );
             return;
         }
-        if self.defer_book_composition_navigation_open(
+        if self.defer_book_composition_navigation_open_with_landing(
             target,
             history,
             FsOpenMaterialization::Eager,
             contract,
             purpose,
+            landing,
         ) {
             return;
         }
@@ -42105,7 +46572,9 @@ impl App {
             self.update_fs_page_turn_burst_after_navigation(ctx, current, Some(target));
         if self.begin_fs_page_navigation_sequence(ctx, current, target, accept_rendition) {
             let mut perf = None;
-            self.land_still_page_navigation_target(ctx, current, target, contract, &mut perf);
+            self.land_still_page_navigation_target_with_landing(
+                ctx, current, target, contract, &mut perf, landing,
+            );
         }
     }
 
@@ -42116,6 +46585,25 @@ impl App {
         history_trigger: crate::app::HistoryTrigger,
         load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
         fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
+    ) {
+        self.open_fullscreen_from_fs_navigation_with_contract_and_landing(
+            ctx,
+            idx,
+            history_trigger,
+            load_contract,
+            fs_navigation_perf,
+            None,
+        );
+    }
+
+    pub(crate) fn open_fullscreen_from_fs_navigation_with_contract_and_landing(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        history_trigger: crate::app::HistoryTrigger,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
+        landing: Option<FsPageLanding>,
     ) {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
@@ -42131,12 +46619,13 @@ impl App {
         } else {
             self.book_target_navigation_purpose(idx, load_contract)
         };
-        if self.defer_book_composition_navigation_open(
+        if self.defer_book_composition_navigation_open_with_landing(
             idx,
             history_trigger,
             FsOpenMaterialization::Eager,
             load_contract,
             purpose,
+            landing,
         ) {
             ctx.request_repaint();
             return;
@@ -42269,12 +46758,13 @@ impl App {
             let open_fullscreen_perf = fs_navigation_perf
                 .as_mut()
                 .map(|perf| &mut perf.open_fullscreen);
-            self.open_fullscreen_with_materialization_and_contract(
+            self.open_fullscreen_with_materialization_and_contract_and_landing(
                 idx,
                 history_trigger,
                 FsOpenMaterialization::Eager,
                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                 open_fullscreen_perf,
+                landing,
             );
             let restore_cursor_state_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
             self.restore_fullscreen_cursor_state(ctx, cursor_state);
@@ -42349,12 +46839,13 @@ impl App {
         let open_fullscreen_perf = fs_navigation_perf
             .as_mut()
             .map(|perf| &mut perf.open_fullscreen);
-        self.open_fullscreen_with_materialization_and_contract(
+        self.open_fullscreen_with_materialization_and_contract_and_landing(
             idx,
             history_trigger,
             materialization,
             load_contract,
             open_fullscreen_perf,
+            landing,
         );
         // `open_fullscreen` resets cursor idleness for a new fullscreen entry.
         // Fullscreen-internal navigation should keep the mouse cursor state continuous;
@@ -42474,7 +46965,7 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
-            self.set_fullscreen_page_slice_for_display_unit(slice);
+            self.accept_fullscreen_page_slice_navigation(idx, slice);
             ctx.request_repaint();
         } else {
             if self.defer_book_composition_slideshow_open(idx, slice, purpose) {
@@ -42494,7 +46985,10 @@ impl App {
         self.slideshow_anchor_idx = None;
         // The accepted curl still owns presentation; arm the interval only after
         // its canonical flat is adopted, using the existing frame anchor owner.
-        if self.slideshow_playing && !self.page_turn_presentation_pending() {
+        if self.slideshow_playing
+            && !self.fs_exclusive_view.is_depth()
+            && !self.page_turn_presentation_pending()
+        {
             self.schedule_next_slideshow_from_now();
         }
     }
@@ -42605,6 +47099,12 @@ impl App {
         if self.is_snapshot_active() {
             return None;
         }
+        if self.tag_view.active {
+            return None;
+        }
+        // Independent physical viewers retain their own sibling mode above. Only a
+        // Smart-origin display wait shares the tree traversal's Smart request here.
+        let sibling = sibling && !self.smart_folder_book_navigation_available();
         if sibling {
             if self.global_search.active
                 || self.favsearch.active
@@ -42709,6 +47209,7 @@ impl App {
             .preview
             .end_gesture_with_reason("navigation_or_close");
         self.page_turn_excluded_navigation_with_operation(ctx, "list_order_navigation", operation);
+        self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
         self.slideshow_anchor_idx = None;
         self.continuous_reading_scroll_transition = None;
@@ -42727,6 +47228,7 @@ impl App {
             crate::app::FolderNavMode::ListOrder {
                 snapshot,
                 from_index,
+                fullscreen: true,
             },
         );
     }
@@ -42741,10 +47243,8 @@ impl App {
         if self.fs_list_order_navigation_blocks_new_target() {
             return;
         }
-        // A follow-up for the same staged Smart DFS belongs to its typed request. The generic
-        // folder-items sequence blocks unrelated targets until adoption, so admit this input
-        // before consulting that block; sibling/page navigation remains blocked as before.
-        if self.accumulate_staged_smart_fullscreen_ctrl_step(forward) {
+        // Compatible list-origin presses belong to the existing request, even before adoption.
+        if self.accumulate_list_origin_fullscreen_navigation(forward, false) {
             return;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
@@ -42752,12 +47252,6 @@ impl App {
             return;
         }
         if self.fs_nav_is_locked() {
-            if self
-                .top_level_grid_view
-                .accumulate_collection_outer_navigation(true, forward)
-            {
-                return;
-            }
             if let Some((current, mode)) = self.locked_fullscreen_folder_nav_request(false) {
                 // A follow-up accepted during the display-wait window targets the next items
                 // generation. Keep the existing holdover handle, but do not let readiness of
@@ -42773,6 +47267,7 @@ impl App {
         // 挙動にする (フォルダ内移動の矢印/ホイール/クリックは継続のまま)。
         // SlideshowNext 自動送りはこの関数を経由せず start_folder_nav を直接呼ぶので
         // ここでは止まらない。
+        self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
         self.slideshow_anchor_idx = None;
         self.continuous_reading_scroll_transition = None;
@@ -42783,11 +47278,7 @@ impl App {
         // 経路 (Ctrl+G DrilledInto の global_search_ctrl_nav_fullscreen など) も含めて
         // 確実にカバーするため、Ctrl+↑↓ ハンドラの入口で一括で消す
         // (Codex 第 8/9 P2 指摘)。
-        let detached_collection_origin = self.top_level_grid_view.collection_session().is_none()
-            && matches!(
-                self.top_level_grid_view.return_to(),
-                Some(crate::app::top_level_grid_view::TopLevelGridRestore::Collection(_))
-            );
+        let detached_collection_origin = self.has_detached_collection_navigation_origin();
         if detached_collection_origin
             && self.zip_nav.is_some()
             && self.zip_nav_dfs_fullscreen(Some(ctx), fs_idx, forward)
@@ -42795,12 +47286,12 @@ impl App {
             return;
         }
         if detached_collection_origin
-            && self.start_collection_outer_fullscreen_navigation(
+            && self.start_list_origin_fullscreen_navigation(
                 ctx,
                 fs_idx,
                 forward,
-                false,
                 native_toast,
+                false,
             )
         {
             return;
@@ -42821,12 +47312,12 @@ impl App {
         if matches!(
             self.navigation_scope,
             crate::app::ViewerNavigationScope::CollectionRoot
-        ) && self.start_collection_outer_fullscreen_navigation(
+        ) && self.start_list_origin_fullscreen_navigation(
             ctx,
             fs_idx,
             forward,
-            false,
             native_toast,
+            false,
         ) {
             return;
         }
@@ -42892,6 +47383,15 @@ impl App {
             return;
         }
 
+        if self.tag_view.active {
+            if self.tag_view.nav_stack.is_empty() {
+                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
+            } else {
+                self.handle_fullscreen_list_order_nav_context(ctx, fs_idx, forward, native_toast);
+            }
+            return;
+        }
+
         if self.show_search_bar {
             self.cancel_pending_folder_nav();
             self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
@@ -42912,19 +47412,7 @@ impl App {
             return;
         }
 
-        if self.start_collection_outer_fullscreen_navigation(
-            ctx,
-            fs_idx,
-            forward,
-            false,
-            native_toast,
-        ) {
-            return;
-        }
-
-        if self.top_level_grid_view.smart_folder().is_some() {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            let _ = self.start_smart_folder_scope_nav(forward, true);
+        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, false) {
             return;
         }
 
@@ -42944,9 +47432,13 @@ impl App {
         forward: bool,
         native_toast: bool,
     ) {
-        if self.fs_list_order_navigation_blocks_new_target()
-            || self.fs_navigation_sequence_blocks_new_target()
-        {
+        if self.fs_list_order_navigation_blocks_new_target() {
+            return;
+        }
+        if self.accumulate_list_origin_fullscreen_navigation(forward, true) {
+            return;
+        }
+        if self.fs_navigation_sequence_blocks_new_target() {
             return;
         }
         if self.fs_nav_is_locked() {
@@ -42956,10 +47448,24 @@ impl App {
             }
             return;
         }
+        self.discard_depth_slideshow_prefetch();
         self.slideshow_playing = false;
         self.slideshow_anchor_idx = None;
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
+        // Only an independent collection owner precedes physical viewer routing and
+        // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
+        if self.independent_collection_sibling_navigation_available()
+            && self.start_list_origin_fullscreen_navigation(
+                ctx,
+                fs_idx,
+                forward,
+                native_toast,
+                true,
+            )
+        {
+            return;
+        }
         #[cfg(windows)]
         if self.detached_physical_folder_nav_available() {
             if let Some(cur) = self.effective_folder() {
@@ -43005,6 +47511,19 @@ impl App {
             return;
         }
 
+        if self.tag_view.active {
+            if self.tag_view.nav_stack.is_empty() {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SearchSiblingUnsupported,
+                    native_toast,
+                );
+            } else {
+                self.handle_fullscreen_list_order_nav_context(ctx, fs_idx, forward, native_toast);
+            }
+            return;
+        }
+
         if self.show_search_bar {
             self.cancel_pending_folder_nav();
             self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
@@ -43014,6 +47533,9 @@ impl App {
         if self.items_are_subfolder_expansion_view {
             self.cancel_pending_folder_nav();
             self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
+            return;
+        }
+        if self.start_list_origin_fullscreen_navigation(ctx, fs_idx, forward, native_toast, true) {
             return;
         }
         if self.items_are_smart_folder_view {
@@ -43029,7 +47551,7 @@ impl App {
         }
     }
 
-    fn show_fullscreen_nav_noop(
+    pub(crate) fn show_fullscreen_nav_noop(
         &mut self,
         ctx: &egui::Context,
         reason: FsNavNoOpReason,
@@ -43088,12 +47610,23 @@ impl App {
         });
     }
 
-    /// 画素編集系モードの全入口が通る 360° 排他述語。
+    /// 編集の入場と非同期完了が通る、移動待ち・排他表示の共通受付。
     ///
-    /// false の場合は既存の no-op 案内と同じ単一 state を更新するため、キーリピートや
-    /// 非同期 continuation が重なっても通知を積み上げない。
+    /// false の場合は既存の単一の案内を更新するため、キーリピートや非同期
+    /// continuation が重なっても通知を積み上げない。
     pub(crate) fn fullscreen_edit_mode_entry_allowed(&mut self, fs_idx: usize) -> bool {
-        if !self.is_panorama_mode_active(fs_idx) {
+        if !self.page_edit_mode_navigation_entry_allowed() {
+            return false;
+        }
+        if self.fs_exclusive_view.is_plane_view() {
+            self.show_feedback_toast("魚眼を終了してから編集してください".into());
+            return false;
+        }
+        if self.fs_exclusive_view.is_depth() {
+            self.show_feedback_toast("3D 写真を終了してから編集してください".to_owned());
+            return false;
+        }
+        if !self.fs_exclusive_view_active(fs_idx).is_some() {
             return true;
         }
         self.set_fullscreen_nav_noop(FsNavNoOpReason::PanoramaEditUnavailable);
@@ -43121,6 +47654,7 @@ impl App {
 
     pub(crate) fn nav_noop_title(reason: FsNavNoOpReason) -> &'static str {
         match reason {
+            FsNavNoOpReason::PlaneEntry(reason) => reason.message(),
             FsNavNoOpReason::LocalFilterActive => "Ctrl+F検索中はフォルダ移動しません",
             FsNavNoOpReason::SearchResultList => "検索結果を開いてからCtrl+↑↓で移動できます",
             FsNavNoOpReason::SearchSiblingUnsupported => "検索中は兄弟フォルダ移動しません",
@@ -43151,7 +47685,7 @@ impl App {
         ctrl_nav: Option<i32>,
         sibling_nav: Option<i32>,
         mouse_nav: Option<crate::ui_main::AddressBarNav>,
-        page_nav: FsPageNav,
+        page_nav: impl Into<FsPageNavRequest>,
         jump_to: Option<usize>,
         fs_idx: usize,
     ) {
@@ -43181,7 +47715,7 @@ impl App {
         ctrl_nav: Option<i32>,
         sibling_nav: Option<i32>,
         mouse_nav: Option<crate::ui_main::AddressBarNav>,
-        page_nav: FsPageNav,
+        page_nav: impl Into<FsPageNavRequest>,
         jump_to: Option<usize>,
         fs_idx: usize,
         operation: Option<ViewerOperationId>,
@@ -43209,7 +47743,7 @@ impl App {
         ctrl_nav: Option<i32>,
         sibling_nav: Option<i32>,
         mouse_nav: Option<crate::ui_main::AddressBarNav>,
-        page_nav: FsPageNav,
+        page_nav: impl Into<FsPageNavRequest>,
         jump_to: Option<usize>,
         fs_idx: usize,
         list_order_nav: Option<bool>,
@@ -43223,11 +47757,12 @@ impl App {
             ctrl_nav,
             sibling_nav,
             mouse_nav,
-            page_nav,
+            page_nav.into(),
             jump_to,
             fs_idx,
             list_order_nav,
             operation,
+            SlideshowTimerPass::InputOnly,
             &mut fs_render_perf,
         );
     }
@@ -43240,13 +47775,29 @@ impl App {
         ctrl_nav: Option<i32>,
         sibling_nav: Option<i32>,
         mouse_nav: Option<crate::ui_main::AddressBarNav>,
-        page_nav: FsPageNav,
+        page_nav: FsPageNavRequest,
         jump_to: Option<usize>,
         fs_idx: usize,
         list_order_nav: Option<bool>,
         operation: Option<ViewerOperationId>,
+        slideshow_timer_pass: SlideshowTimerPass,
         fs_render_perf: &mut Option<FsRenderPerfRecorder>,
     ) {
+        let FsPageNavRequest {
+            nav: page_nav,
+            landing,
+        } = page_nav;
+        // Own manual navigation and slideshow timers at their common boundary.
+        // Accepted OS close reaches teardown; the independent modal owner is
+        // protected earlier by accept_active_detached_window_close.
+        if (self.depth_export_dialog_open()
+            || self.depth_independent_addon_modal_owner()
+                == Some(self.edit_request_owner_context())
+            || self.mangajanai_independent_modal_owner() == Some(self.edit_request_owner_context()))
+            && !close_fs
+        {
+            return;
+        }
         if self.viewer_mutation_modal_active() {
             return;
         }
@@ -43361,17 +47912,13 @@ impl App {
                 );
             }
             let detached = self.viewer_session_is_detached();
-            self.handle_fullscreen_close_request();
-            if !detached && !presentation_was_transitioning {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                #[cfg(windows)]
-                self.observe_viewport_presentation_command(
-                    ctx.viewport_id(),
-                    crate::presentation_observer::WindowAction::Focus,
-                    "ui_fullscreen::close_request_focus",
-                    "viewport_command=Focus",
-                );
-            }
+            let outcome = self.handle_fullscreen_close_request();
+            self.route_fullscreen_close_entry_focus(
+                ctx,
+                outcome,
+                !detached && !presentation_was_transitioning,
+                "ui_fullscreen::close_request_focus",
+            );
             // keep_fullscreen_viewport_alive の cleanup フレーム (Visible(false) 送信) を保証。
             // 修正後の keep_alive はアイドル時ゼロコスト早期 return するため、偶発的な
             // input/focus repaint に頼らず明示的に次フレームを起こす。
@@ -43519,12 +48066,13 @@ impl App {
             };
             if jump_to.is_none()
                 && let Some(delta) = collection_delta
-                && self.start_collection_manual_display_unit_navigation(
+                && self.start_collection_manual_display_unit_navigation_with_landing(
                     ctx,
                     fs_idx,
                     delta,
                     crate::app::ManualMediaNavigationLanding::Fullscreen,
                     self.manual_nav_wrap_enabled(),
+                    landing,
                 )
             {
                 self.page_turn_excluded_navigation_with_operation(
@@ -43591,13 +48139,15 @@ impl App {
                             "navigation_wrap",
                             operation,
                         );
-                        self.set_fullscreen_page_slice_for_display_unit(slice);
+                        self.accept_fullscreen_page_slice_navigation_with_landing(
+                            fs_idx, slice, landing,
+                        );
                         self.update_fs_page_turn_burst_after_navigation(ctx, fs_idx, None);
                         self.fs_boundary_hint = None;
                         ctx.request_repaint();
                     }
                 } else if !self.fs_navigation_sequence_blocks_new_target()
-                    && let Some(new_idx) = self.admit_book_page_navigation_with_purpose(
+                    && let Some(new_idx) = self.admit_book_page_navigation_with_purpose_and_landing(
                         ctx,
                         target.idx,
                         Some(if target.forward {
@@ -43605,6 +48155,7 @@ impl App {
                         } else {
                             crate::app::book_composition_permission::BookTargetPurpose::Previous
                         }),
+                        landing,
                     )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -43621,12 +48172,13 @@ impl App {
                             "navigation_wrap",
                             operation,
                         );
-                        self.land_still_page_navigation_target(
+                        self.land_still_page_navigation_target_with_landing(
                             ctx,
                             fs_idx,
                             new_idx,
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
+                            landing,
                         );
                         if self.fullscreen_idx == Some(new_idx)
                             && let Some(slice) = target.slice
@@ -43646,11 +48198,19 @@ impl App {
                             operation,
                         );
                     }
-                    self.set_fullscreen_page_slice_for_display_unit(step.slice);
+                    self.accept_fullscreen_page_slice_navigation_with_landing(
+                        fs_idx, step.slice, landing,
+                    );
                     self.update_fs_page_turn_burst_after_navigation(ctx, fs_idx, None);
                     ctx.request_repaint();
                 } else if !self.fs_navigation_sequence_blocks_new_target()
-                    && let Some(source_idx) = self.admit_book_page_navigation(ctx, step.source_idx)
+                    && let Some(source_idx) = self
+                        .admit_book_page_navigation_with_purpose_and_landing(
+                            ctx,
+                            step.source_idx,
+                            None,
+                            landing,
+                        )
                 {
                     let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
                     let step = crate::page_split::PresentationStep { source_idx, ..step };
@@ -43680,12 +48240,13 @@ impl App {
                             );
                         }
                         let land_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
-                        self.land_still_page_navigation_target(
+                        self.land_still_page_navigation_target_with_landing(
                             ctx,
                             fs_idx,
                             step.source_idx,
                             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                             &mut fs_navigation_perf,
+                            landing,
                         );
                         finish_fs_navigation_perf_span(
                             &mut fs_navigation_perf,
@@ -43727,7 +48288,10 @@ impl App {
                 } else {
                     let moved = new_idx != fs_idx;
                     if (!moved || !self.fs_navigation_sequence_blocks_new_target())
-                        && let Some(new_idx) = self.admit_book_page_navigation(ctx, new_idx)
+                        && let Some(new_idx) = self
+                            .admit_book_page_navigation_with_purpose_and_landing(
+                                ctx, new_idx, None, landing,
+                            )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
                         let accept_rendition = self.update_fs_page_turn_burst_after_navigation(
@@ -43778,12 +48342,13 @@ impl App {
                                 }
                             }
                             let land_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
-                            self.land_still_page_navigation_target(
+                            self.land_still_page_navigation_target_with_landing(
                                 ctx,
                                 fs_idx,
                                 new_idx,
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
+                                landing,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -43856,7 +48421,8 @@ impl App {
                     let new_idx = step.idx;
                     let moved = new_idx != fs_idx;
                     if (!moved || !self.fs_navigation_sequence_blocks_new_target())
-                        && let Some(new_idx) = self.admit_book_page_navigation_with_purpose(
+                        && let Some(new_idx) = self
+                            .admit_book_page_navigation_with_purpose_and_landing(
                             ctx,
                             new_idx,
                             step.wrapped.then_some(if nav_delta > 0 {
@@ -43864,6 +48430,7 @@ impl App {
                             } else {
                                 crate::app::book_composition_permission::BookTargetPurpose::Previous
                             }),
+                            landing,
                         )
                     {
                         let fs_idx = self.fullscreen_idx.unwrap_or(fs_idx);
@@ -43921,12 +48488,13 @@ impl App {
                                 }
                             }
                             let land_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
-                            self.land_still_page_navigation_target(
+                            self.land_still_page_navigation_target_with_landing(
                                 ctx,
                                 fs_idx,
                                 new_idx,
                                 crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
                                 &mut fs_navigation_perf,
+                                landing,
                             );
                             finish_fs_navigation_perf_span(
                                 &mut fs_navigation_perf,
@@ -43969,6 +48537,8 @@ impl App {
         // フォルダを変えた場合は close_fullscreen が slideshow_playing=false にする。
         let slideshow_perf_t0 = start_fs_navigation_perf_span(&fs_navigation_perf);
         if self.slideshow_playing
+            && (!self.fs_exclusive_view.is_depth()
+                || slideshow_timer_pass.visible_viewer().is_some())
             && self.page_overview.session().is_none()
             && !self.viewer_mutation_modal_active()
             && !close_fs
@@ -44381,8 +48951,125 @@ impl App {
         submitted: Option<&mut FsNavigatorTextureSources>,
         live_eligible: bool,
         crop: Option<crate::export_crop::CropSettings>,
-        mut flat_crop: page_turn::FlatCropPaint<'_>,
+        flat_crop: page_turn::FlatCropPaint<'_>,
     ) -> Option<DisplayedImageTransform> {
+        self.draw_fs_image_with_initial_placement(
+            ui,
+            full_rect,
+            page_idx,
+            source_size,
+            layout_source,
+            resolved_transform,
+            white_companion_override,
+            singleton_placement,
+            tex,
+            thumb_tex,
+            is_video,
+            vst3_waiting_for_video,
+            fs_load_failed,
+            rotation,
+            zoom_pan,
+            free_rotation_rad,
+            bg_style,
+            location_display,
+            pixel_grid_enabled,
+            fit_mode,
+            fit_scale_limits,
+            content_bbox,
+            submitted,
+            live_eligible,
+            crop,
+            flat_crop,
+            matches!(layout_source, FsPageLayoutSource::CurrentItem),
+            false,
+        )
+        .map(|draw| draw.transform)
+    }
+
+    fn commit_fs_single_page_placement(
+        &mut self,
+        page_idx: usize,
+        selected_current: bool,
+        full_rect: egui::Rect,
+        initial_zero_pan_unit: Option<egui::Rect>,
+        initial_placement_applied: bool,
+        material: FullscreenPageMaterialKind,
+        bounded_pan: Option<egui::Vec2>,
+    ) {
+        let initial_origin_automatic = initial_placement_applied.then(|| {
+            self.fs_initial_placement_request
+                .expect("validated initial placement")
+                .origin_automatic
+        });
+        if initial_placement_applied {
+            self.resolve_fs_initial_placement(
+                self.fullscreen_idx.unwrap_or(page_idx),
+                selected_current,
+                full_rect,
+                initial_zero_pan_unit,
+                material,
+            );
+        }
+        if let Some(pan) = bounded_pan {
+            self.commit_fs_draw_pan(pan, initial_origin_automatic);
+        }
+    }
+
+    fn draw_fs_image_with_initial_placement(
+        &mut self,
+        ui: &mut egui::Ui,
+        full_rect: egui::Rect,
+        page_idx: usize,
+        source_size: Option<egui::Vec2>,
+        layout_source: FsPageLayoutSource,
+        resolved_transform: Option<DisplayedImageTransform>,
+        white_companion_override: Option<(egui::Rect, egui::Rect)>,
+        singleton_placement: SingletonSpreadPlacement,
+        tex: Option<&FullscreenPaintPayload>,
+        thumb_tex: Option<&FullscreenPaintResource>,
+        is_video: bool,
+        vst3_waiting_for_video: bool,
+        fs_load_failed: bool,
+        rotation: crate::rotation_db::Rotation,
+        mut zoom_pan: Option<(f32, egui::Vec2)>,
+        free_rotation_rad: f32,
+        bg_style: &FsBgStyle,
+        // 読込中プレースホルダ直下に出す対象パス (`location_display_for` 参照)。
+        // 空ならラベル描画をスキップ。
+        location_display: &str,
+        pixel_grid_enabled: bool,
+        fit_mode: FullscreenFitMode,
+        fit_scale_limits: FullscreenFitScaleLimits,
+        // 余白カットフィット用の中身 bbox (正規化 0..1)。**表示トリムの値をそのまま渡す。**
+        // 分割中にどちらの半分を描くかは、この関数が自分で解決する (下記)。
+        content_bbox: Option<egui::Rect>,
+        submitted: Option<&mut FsNavigatorTextureSources>,
+        mut live_eligible: bool,
+        crop: Option<crate::export_crop::CropSettings>,
+        mut flat_crop: page_turn::FlatCropPaint<'_>,
+        selected_current: bool,
+        original_preview_active: bool,
+    ) -> Option<FsSinglePageDraw> {
+        let pixel_grid_enabled = pixel_grid_enabled && !self.fs_exclusive_view.is_plane_view();
+        if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
+            self.clear_plane_last_drawn();
+        }
+        if matches!(layout_source, FsPageLayoutSource::CurrentItem)
+            && !self.fs_exclusive_view.is_depth()
+            && self.fs_pdf_rerender_demand.resume_after_depth()
+            && !self.fs_zoom_mode_effective()
+        {
+            self.maybe_rerender_pdf(self.fs_zoom);
+        }
+        if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
+            self.resolve_fs_initial_placement(
+                self.fullscreen_idx.unwrap_or(page_idx),
+                selected_current,
+                full_rect,
+                None,
+                FullscreenPageMaterialKind::Provisional,
+            );
+        }
         // Current items resolve the active split here. A captured holdover keeps
         // its capture-time crop even if the replacement item or mode changes.
         let content_bbox = match layout_source {
@@ -44405,7 +49092,19 @@ impl App {
         let mut fallback = (!is_video && tex.is_some())
             .then_some(thumb_resource.as_ref())
             .flatten();
+        let input_zoom_pan = if selected_current
+            && matches!(layout_source, FsPageLayoutSource::CurrentItem)
+            && self.fs_in_page_scroll_surface()
+        {
+            self.fs_page_scroll_paint_zoom_pan(ui.ctx(), zoom_pan)
+        } else {
+            zoom_pan
+        };
+        let input_live_eligible = live_eligible;
+        let mut selected_provisional = None;
         while let Some(resource) = display_tex.take() {
+            zoom_pan = input_zoom_pan;
+            live_eligible = input_live_eligible;
             let tex_size = resource.full_source_size_vec2();
             let layout_source_size = match layout_source {
                 FsPageLayoutSource::Captured { layout_size, .. } => Some(layout_size),
@@ -44427,7 +49126,7 @@ impl App {
                     .map(|t| t.fit_input)
                     .or_else(|| self.fs_fit_input_for_payload(page_idx, fit_mode, resource))?,
             };
-            let transform_input = DisplayedImageTransformInput {
+            let mut transform_input = DisplayedImageTransformInput {
                 pixel_fit: RectPixelFit::Texels,
                 page_idx,
                 viewport_rect: full_rect,
@@ -44463,6 +49162,56 @@ impl App {
                         }
                     }),
             };
+            let mut initial_placement_applied = false;
+            let mut initial_zero_pan_unit = None;
+            if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
+                initial_zero_pan_unit = self.fs_initial_placement_request.and_then(|request| {
+                    let mut zero_input = transform_input;
+                    zero_input.placement =
+                        if singleton_placement == SingletonSpreadPlacement::Center {
+                            ResolvedDisplayPlacement::Normal {
+                                zoom_pan: Some((request.origin_zoom, egui::Vec2::ZERO)),
+                            }
+                        } else {
+                            ResolvedDisplayPlacement::SingletonSpread {
+                                side: singleton_placement,
+                                gap: quantize_points_to_physical_pixels(
+                                    self.settings.spread_page_gap_px.min(200) as f32,
+                                    ui.ctx().pixels_per_point(),
+                                ),
+                                zoom_pan: Some((request.origin_zoom, egui::Vec2::ZERO)),
+                            }
+                        };
+                    let zero = resolve_fs_image_transform(zero_input, layout_source_size)?;
+                    Some(
+                        white_companion_rect(&zero)
+                            .map_or(zero.paint_rect, |white| zero.paint_rect.union(white)),
+                    )
+                });
+                if let Some(pan) = self.fs_initial_placement_pan(
+                    self.fullscreen_idx.unwrap_or(page_idx),
+                    selected_current,
+                    full_rect,
+                    initial_zero_pan_unit,
+                ) {
+                    initial_placement_applied = true;
+                    zoom_pan = Self::fs_zoom_pan_for(self.fs_zoom, pan);
+                    transform_input.placement = match transform_input.placement {
+                        ResolvedDisplayPlacement::Normal { .. } => {
+                            ResolvedDisplayPlacement::Normal { zoom_pan }
+                        }
+                        ResolvedDisplayPlacement::SingletonSpread { side, gap, .. } => {
+                            ResolvedDisplayPlacement::SingletonSpread {
+                                side,
+                                gap,
+                                zoom_pan,
+                            }
+                        }
+                        z => z,
+                    };
+                    live_eligible &= zoom_pan.is_none();
+                }
+            }
             let transform = match resolved_transform {
                 Some(layout) => resolve_fs_transform_in_layout_rect(
                     transform_input,
@@ -44470,38 +49219,90 @@ impl App {
                 ),
                 None => resolve_fs_image_transform(transform_input, layout_source_size),
             };
-            let Some(transform) = transform else {
+            let Some(mut transform) = transform else {
                 return None;
             };
-            let painter = ui
-                .painter()
-                .with_clip_rect(canonical_demand::single_clip_rect(
-                    ui.painter().clip_rect(),
-                    full_rect,
-                    zoom_pan,
-                    free_rotation_rad,
-                    content_bbox,
-                    fit_mode,
-                    fit_scale_limits,
-                ));
-            let white = white_companion_override
-                .or_else(|| white_companion_rect(&transform).map(|rect| (rect, full_rect)));
-            let Some(paint_resource) = self.prepare_fs_paged_paint_payload(
-                resource,
-                &transform,
-                &painter,
-                bg_style,
-                layout_source,
-                live_eligible && using_full_texture && submitted.is_some(),
-            ) else {
-                display_tex = fallback.take();
-                using_full_texture = false;
-                continue;
+            let painter_for = |zoom_pan| {
+                ui.painter()
+                    .with_clip_rect(canonical_demand::single_clip_rect(
+                        ui.painter().clip_rect(),
+                        full_rect,
+                        zoom_pan,
+                        free_rotation_rad,
+                        content_bbox,
+                        fit_mode,
+                        fit_scale_limits,
+                    ))
             };
-            if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
-                self.observe_raw_presentation(page_idx);
+            let mut painter = painter_for(zoom_pan);
+            let depth_selected = matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                && self.depth_view_may_continue(page_idx)
+                && self.depth_paint_ready(resource);
+            let mut plane_selected = if matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                && self.plane_view_may_continue(page_idx)
+            {
+                self.select_plane_material(
+                    ui.ctx(),
+                    resource,
+                    transform_input.source_size,
+                    transform_input.texture_size,
+                )
+                .and_then(|material| {
+                    let old = material.description;
+                    let basis_view = crate::material_display_basis::MaterialDisplayView::Single;
+                    let old_fit = self
+                        .fs_basis_fit_input(fit_mode, old.display_basis, basis_view)
+                        .ok()?;
+                    let old_layout = match old.display_basis.legacy(basis_view) {
+                        crate::material_display_basis::MaterialLegacyBasis::Raster {
+                            layout_size,
+                            ..
+                        } => Some(layout_size),
+                        crate::material_display_basis::MaterialLegacyBasis::SourceLayout {
+                            basis,
+                        } => Some(basis.layout_size),
+                        crate::material_display_basis::MaterialLegacyBasis::Unavailable(_) => None,
+                    };
+                    let old_size = egui::vec2(old.source_size[0] as f32, old.source_size[1] as f32);
+                    let input = DisplayedImageTransformInput {
+                        source_size: old_size,
+                        texture_size: old.texture_size,
+                        fit_mode: old_fit,
+                        ..transform_input
+                    };
+                    let drawn = resolve_fs_image_transform(input, old_layout)?;
+                    crate::plane_view::placement_frames_match(
+                        transform.placement_frame,
+                        drawn.placement_frame,
+                        transform_input.pixels_per_point,
+                    )
+                    .then_some((material, drawn, input, old_layout))
+                })
+            } else {
+                None
+            };
+            let paint_resource = if depth_selected || plane_selected.is_some() {
+                resource.clone()
+            } else {
+                let Some(prepared) = self.prepare_fs_paged_paint_payload(
+                    resource,
+                    &transform,
+                    &painter,
+                    bg_style,
+                    layout_source,
+                    live_eligible && using_full_texture && submitted.is_some(),
+                ) else {
+                    display_tex = fallback.take();
+                    using_full_texture = false;
+                    continue;
+                };
+                prepared
+            };
+            let mut pdf_demand_rect = transform.layout_full_image_rect;
+            if let Some((_, drawn, _, _)) = &plane_selected {
+                transform = *drawn;
             }
-            let page = PreparedPagedPage {
+            let mut page = PreparedPagedPage {
                 crop,
                 occurrence: SpreadPageOccurrence {
                     idx: page_idx,
@@ -44517,10 +49318,180 @@ impl App {
                     && using_full_texture
                     && matches!(layout_source, FsPageLayoutSource::CurrentItem),
             };
+            let mut bounded_pan = None;
+            if matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                && self.fs_draw_pan_eligible(selected_current, original_preview_active)
+                && (depth_selected || plane_selected.as_ref().map_or(page.resource.page_material_kind(), |(material,_,_,_)| material.description.material_kind) == FullscreenPageMaterialKind::Complete)
+                // Freeze the existing binding choice using the uncorrected view.
+                && (depth_selected || plane_selected.is_some() || submitted.is_none() || self.page_turn_prepared_held_page(&page).is_none())
+                && normal_zoom_pan(transform).is_some()
+            {
+                let correction = draw_pan_correction(std::slice::from_ref(&transform));
+                if correction != egui::Vec2::ZERO {
+                    let (zoom, pan) = normal_zoom_pan(transform).expect("normal image placement");
+                    let pan = pan + correction;
+                    bounded_pan = Some(pan);
+                    zoom_pan = Self::fs_zoom_pan_for(zoom, pan);
+                    transform_input.placement = match transform_input.placement {
+                        ResolvedDisplayPlacement::SingletonSpread { side, gap, .. } => {
+                            ResolvedDisplayPlacement::SingletonSpread {
+                                side,
+                                gap,
+                                zoom_pan,
+                            }
+                        }
+                        _ => ResolvedDisplayPlacement::Normal { zoom_pan },
+                    };
+                    let current_transform =
+                        resolve_fs_image_transform(transform_input, layout_source_size)?;
+                    pdf_demand_rect = current_transform.layout_full_image_rect;
+                    transform = if let Some((_, _, old_input, old_layout)) = &mut plane_selected {
+                        old_input.placement = transform_input.placement;
+                        resolve_fs_image_transform(*old_input, *old_layout)?
+                    } else {
+                        current_transform
+                    };
+                    live_eligible &= zoom_pan.is_none();
+                    painter = painter_for(zoom_pan);
+                    if !depth_selected && plane_selected.is_none() {
+                        let Some(prepared) = self.prepare_fs_paged_paint_payload(
+                            resource,
+                            &transform,
+                            &painter,
+                            bg_style,
+                            layout_source,
+                            live_eligible && using_full_texture && submitted.is_some(),
+                        ) else {
+                            display_tex = fallback.take();
+                            using_full_texture = false;
+                            continue;
+                        };
+                        if prepared.page_material_kind() != FullscreenPageMaterialKind::Complete {
+                            // Select the actual provisional material using the original
+                            // frame pan, discarding the complete candidate's proposal.
+                            display_tex = Some(selected_provisional.insert(prepared));
+                            using_full_texture = false;
+                            continue;
+                        }
+                        page.resource = prepared;
+                    }
+                    page.transform = transform;
+                    page.painter = painter.clone();
+                    page.live = live_eligible
+                        && using_full_texture
+                        && matches!(layout_source, FsPageLayoutSource::CurrentItem);
+                }
+            }
+            let white = white_companion_override
+                .or_else(|| white_companion_rect(&transform).map(|rect| (rect, full_rect)));
+            self.commit_fs_single_page_placement(
+                page_idx,
+                selected_current,
+                full_rect,
+                initial_zero_pan_unit,
+                initial_placement_applied,
+                if depth_selected {
+                    FullscreenPageMaterialKind::Complete
+                } else {
+                    plane_selected
+                        .as_ref()
+                        .map_or(page.resource.page_material_kind(), |(material, _, _, _)| {
+                            material.description.material_kind
+                        })
+                },
+                bounded_pan,
+            );
+            if let Some((material, _, old_input, old_layout)) = plane_selected {
+                let description = material.description;
+                assert!(self.paint_plane_view(&painter, material, &transform, full_rect, bg_style));
+                let plane_cover =
+                    self.plane_cover_record(page_idx, old_input, old_layout, description);
+                if let Some(submitted) = submitted {
+                    submitted.pages.clear();
+                    submitted.pages.push(FsNavigatorTextureSource {
+                        occurrence: SpreadPageOccurrence::navigation(page_idx, page_idx),
+                        resource: resource.clone(),
+                        provenance: FsDisplayUnitPageProvenance::Live,
+                    });
+                    submitted.submission = FsDisplayUnitSubmission::LegacyRendered;
+                }
+                return Some(FsSinglePageDraw {
+                    transform,
+                    pdf_demand_rect,
+                    plane_cover,
+                });
+            }
+            if depth_selected {
+                let mut export_input = transform_input;
+                export_input.free_rotation_rad = 0.0;
+                export_input.fit_mode = self
+                    .fs_fit_input_for_payload(page_idx, FullscreenFitMode::Page, resource)
+                    .expect("Depth selected complete source has a Page fit basis");
+                export_input.fit_scale_limits = FullscreenFitScaleLimits {
+                    pixels_per_point: transform_input.pixels_per_point,
+                    ..Default::default()
+                };
+                export_input.placement = match transform_input.placement {
+                    ResolvedDisplayPlacement::SingletonSpread { side, gap, .. } => {
+                        ResolvedDisplayPlacement::SingletonSpread {
+                            side,
+                            gap,
+                            zoom_pan: None,
+                        }
+                    }
+                    _ => ResolvedDisplayPlacement::Normal { zoom_pan: None },
+                };
+                let export_transform = resolve_fs_image_transform(export_input, layout_source_size)
+                    .expect("Depth export baseline has valid source geometry");
+                assert!(
+                    self.try_paint_depth(
+                        &painter,
+                        ui.ctx(),
+                        resource,
+                        &transform,
+                        &export_transform,
+                        full_rect,
+                        bg_style,
+                    ),
+                    "Depth adoption and paint must use the same pass/source"
+                );
+                if let Some(submitted) = submitted {
+                    submitted.pages.clear();
+                    // The shader still presents this source as one page. Keep the
+                    // trace paired with the returned Single layout, even though
+                    // the exclusive owner disables navigator and paper-turn input.
+                    submitted.pages.push(FsNavigatorTextureSource {
+                        occurrence: SpreadPageOccurrence::navigation(page_idx, page_idx),
+                        resource: resource.clone(),
+                        provenance: FsDisplayUnitPageProvenance::Live,
+                    });
+                    submitted.submission = FsDisplayUnitSubmission::LegacyRendered;
+                }
+                return Some(FsSinglePageDraw {
+                    transform,
+                    pdf_demand_rect,
+                    plane_cover: None,
+                });
+            }
+            if matches!(layout_source, FsPageLayoutSource::CurrentItem) {
+                self.observe_raw_presentation(page_idx);
+            }
             let page = if submitted.is_some() {
                 self.page_turn_bind_prepared(page)
             } else {
                 page
+            };
+            let plane_cover = if selected_current
+                && matches!(layout_source, FsPageLayoutSource::CurrentItem)
+                && page.transform == transform
+                && let Some(description) = Self::plane_material_description(
+                    &page.resource,
+                    transform_input.source_size,
+                    transform_input.texture_size,
+                ) {
+                self.plane_cover_record(page_idx, transform_input, layout_source_size, description)
+            } else {
+                None
             };
             let transform = page.transform;
             let img_rect = transform.full_image_rect;
@@ -44582,7 +49553,11 @@ impl App {
                     ui.ctx().pixels_per_point(),
                 );
             }
-            return Some(transform);
+            return Some(FsSinglePageDraw {
+                transform,
+                pdf_demand_rect,
+                plane_cover,
+            });
         }
         if let Some(submitted) = submitted {
             submitted.pages.clear();
@@ -44941,14 +49916,17 @@ impl App {
         self.scroll_vertical_reading_by(ctx, delta, history_trigger);
     }
 
-    fn persist_spread_presentation(
+    pub(crate) fn persist_spread_presentation(
         &mut self,
         mode: SpreadMode,
         flow: ReadingFlow,
         direction: ReadingDirection,
-    ) -> Result<(), String> {
+    ) -> Result<SpreadPresentationPersistence, String> {
+        if !self.remembers_spread_presentation() {
+            return Ok(SpreadPresentationPersistence::NotRemembered);
+        }
         let Some(key) = self.spread_container_key() else {
-            return Ok(());
+            return Ok(SpreadPresentationPersistence::NotRemembered);
         };
         self.spread_db.as_ref().map_err(Clone::clone)?;
         if !self.admit_book_append_followup_mutation() {
@@ -44970,7 +49948,7 @@ impl App {
         self.record_current_container_content_identity(
             crate::content_identity::ContentIdentityTrigger::Edit,
         );
-        Ok(())
+        Ok(SpreadPresentationPersistence::Saved)
     }
 
     fn persist_current_final_cover_spread_preference(
@@ -45128,6 +50106,7 @@ impl App {
             ));
             return;
         }
+        retire_spread_step(&mut self.spread_step);
         self.page_alone_preferences = preferences;
         self.record_current_container_content_identity(
             crate::content_identity::ContentIdentityTrigger::Edit,
@@ -45139,6 +50118,8 @@ impl App {
     }
 
     pub(crate) fn reset_continuous_reading_transform(&mut self) {
+        self.clear_fs_initial_placement_request();
+        self.fs_automatic_initial_view = None;
         self.spread_display_units_cache
             .retire_continuous_admission();
         self.fs_continuous_fit_reference = ContinuousSpecifiedFitReference::Legacy;
@@ -45166,6 +50147,14 @@ impl App {
     }
 
     fn reset_fullscreen_fit_transform(&mut self, fs_idx: usize) {
+        if self.fs_exclusive_view.is_plane_view() {
+            self.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::None,
+                "plane_fit_reset",
+            );
+        }
+        self.clear_fs_initial_placement_request();
+        self.fs_automatic_initial_view = None;
         self.fs_continuous_fit_reference = ContinuousSpecifiedFitReference::Legacy;
         self.fs_zoom = 1.0;
         self.fs_pan = egui::Vec2::ZERO;
@@ -45262,6 +50251,9 @@ impl App {
         fs_idx: usize,
         mode: FullscreenFitMode,
     ) {
+        if self.fs_exclusive_view.is_depth() {
+            return;
+        }
         let mode = mode.effective_for_flow(self.reading_flow);
         if self.settings.fullscreen_fit_mode == mode
             && self.settings.margin_fit_enabled == matches!(mode, FullscreenFitMode::MarginFit)
@@ -45308,13 +50300,22 @@ impl App {
     }
 
     pub(crate) fn cycle_fullscreen_fit_mode(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        self.try_cycle_fullscreen_fit_mode(ctx, fs_idx);
+    }
+
+    fn try_cycle_fullscreen_fit_mode(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
+        if self.fs_exclusive_view_active(fs_idx)
+            == Some(crate::fs_exclusive_view::ExclusiveViewKind::Depth)
+        {
+            return false;
+        }
         // The key, ring, gesture and mouse buttons share the same image-only operation.
         // A stale image-context command must not change the next image's fit during media playback.
         if !self.continuous_reading_supported_idx(fs_idx)
             || self.fs_music_view_active(fs_idx)
             || self.is_overlay_edit_mode_active()
         {
-            return;
+            return false;
         }
         let next = self.effective_fullscreen_fit_mode().next_for_flow(
             self.reading_flow,
@@ -45325,6 +50326,7 @@ impl App {
             "[0:{}]",
             self.effective_fullscreen_fit_mode().label()
         ));
+        true
     }
 
     fn set_default_fullscreen_fit_for_flow(
@@ -45375,6 +50377,9 @@ impl App {
         self.sns_split_spread_ctx = None;
         self.reset_sns_split_mode();
         self.cache_current_edit_preview_if_ready();
+        // View-mode switching also resets keep_manual_override below. Preserve
+        // that dedicated exit sequence and cancel its detection at the same boundary.
+        self.cancel_mask_detect_for_tool(crate::app::MaskDetectTool::LocalAdjust);
         self.local_adjust_mode = false;
         self.local_adjust_repair_point_pick_active = None;
         self.local_adjust_add_layer_dialog_open = false;
@@ -45423,18 +50428,22 @@ impl App {
         if mode == self.spread_mode {
             if self.reset_live_spread_shift(false) {
                 self.normalize_spread_position(ctx);
+                self.request_fs_initial_placement_after_composition_change();
             }
             return true;
         }
         let previous_surface = self.capture_book_mode_transition(mode);
         let direction = mode.reading_direction().unwrap_or(self.reading_direction);
-        if let Err(error) = self.persist_spread_presentation(mode, self.reading_flow, direction) {
-            crate::logger::log(format!("spread: failed to save mode: {error}"));
-            return false;
-        }
+        let persisted = match self.persist_spread_presentation(mode, self.reading_flow, direction) {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                crate::logger::log(format!("spread: failed to save mode: {error}"));
+                return false;
+            }
+        };
         self.invalidate_similar_preview();
         self.spread_mode = mode;
-        if self.extracted_result_surface().is_none() {
+        if persisted == SpreadPresentationPersistence::Saved {
             self.settings.update_active_favorite_spread_mode(mode);
         }
         self.reset_live_spread_shift(false);
@@ -45457,6 +50466,7 @@ impl App {
                 ContinuousAdmissionEpisode::ModeTransition(previous);
         }
         self.normalize_spread_position(ctx);
+        self.request_fs_initial_placement_after_composition_change();
         true
     }
 
@@ -45500,7 +50510,7 @@ impl App {
 
     /// Mode-only switching preserves the accepted composition and dormant E
     /// shift. The sole persisted field is the exact book's legacy mode column.
-    fn composition_owns_view_settings(&self) -> bool {
+    pub(crate) fn composition_owns_view_settings(&self) -> bool {
         matches!(
             self.projection_recipe,
             crate::app::book_materialization::ProjectionRecipe::Book(_)
@@ -45564,6 +50574,41 @@ impl App {
             demand,
             identities,
         })
+    }
+
+    /// The paged draw owns load/resolve only while its ordinary material surface is active.
+    fn paged_viewer_materialization_allowed(&self, allowed: bool, continuous: bool) -> bool {
+        self.page_overview.session().is_none() && allowed && !continuous
+    }
+
+    /// Read the pages the paged draw can materialize without starting permission requests.
+    /// Missing permission-free occurrences become allowed when the draw retains its demand;
+    /// existing Checking/Hidden decisions must already suspend the pre-draw Waiting gate.
+    pub(crate) fn paged_draw_materialization_demand(
+        &mut self,
+        anchor_idx: usize,
+    ) -> Vec<crate::book_composition::PresentationOccurrence> {
+        if !self.reading_flow.is_paged() {
+            return Vec::new();
+        }
+        let base = self.spread_display_composition_for_anchor(anchor_idx);
+        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let permitted = match self.book_presentation_target_allowed(&demand) {
+            crate::book_composition::PresentationDecision::Allowed(allowed) => {
+                base.permitted_projection(self.spread_mode, &allowed)
+            }
+            crate::book_composition::PresentationDecision::Checking
+            | crate::book_composition::PresentationDecision::Hidden => None,
+        };
+        if !self.paged_viewer_materialization_allowed(
+            permitted.is_some(),
+            self.continuous_reading_active_for_idx(anchor_idx),
+        ) {
+            return Vec::new();
+        }
+        permitted
+            .unwrap()
+            .presentation_demand(self.spread_mode, self.fullscreen_page_slice)
     }
 
     fn resolve_book_fullscreen_presentation(&mut self, anchor_idx: usize) -> FsBookPresentation {
@@ -45739,6 +50784,7 @@ impl App {
             crate::logger::log(format!("spread: failed to save view mode: {error}"));
             return;
         }
+        retire_spread_step(&mut self.spread_step);
         self.invalidate_similar_preview();
         self.spread_mode = mode;
         self.reading_direction = direction;
@@ -45758,6 +50804,7 @@ impl App {
                 ContinuousAdmissionEpisode::ModeTransition(previous);
         }
         self.normalize_spread_position(ctx);
+        self.request_fs_initial_placement_after_composition_change();
     }
 
     pub(crate) fn set_reading_flow_for_fullscreen(
@@ -45772,16 +50819,21 @@ impl App {
         let composed = self.composition_owns_view_settings();
         let persisted = if composed {
             self.persist_fullscreen_reading_flow(flow)
+                .map(|()| SpreadPresentationPersistence::Saved)
         } else {
             self.persist_spread_presentation(self.spread_mode, flow, self.reading_direction)
         };
-        if let Err(error) = persisted {
-            crate::logger::log(format!("spread: failed to save reading flow: {error}"));
-            return;
-        }
+        let persisted = match persisted {
+            Ok(persisted) => persisted,
+            Err(error) => {
+                crate::logger::log(format!("spread: failed to save reading flow: {error}"));
+                return;
+            }
+        };
+        retire_spread_step(&mut self.spread_step);
         self.invalidate_similar_preview();
         self.reading_flow = flow;
-        if self.extracted_result_surface().is_none() && !composed {
+        if persisted == SpreadPresentationPersistence::Saved && !composed {
             self.settings.update_active_favorite_reading_flow(flow);
         }
         if !composed {
@@ -45809,12 +50861,22 @@ impl App {
             return false;
         }
         self.spread_mode = new_mode;
-        if self.extracted_result_surface().is_none() {
+        if self.remembers_spread_presentation() {
             self.settings.update_active_favorite_spread_mode(new_mode);
         }
         self.adjust_spread_target = None;
         self.similar_panel.reset_info_target();
         true
+    }
+
+    /// 左右入力の前後を決める、現在の viewer context の実効読み方向。
+    /// 単ページなど方向を持たないモードでは、独立した読み方向の設定を使う。
+    /// 見開きのペア並び順や、シークバーに合わせるカーソル設定とは別の判定。
+    pub(crate) fn input_advances_right_to_left(&self) -> bool {
+        self.spread_mode
+            .canonical_reading_direction()
+            .unwrap_or(self.reading_direction)
+            == ReadingDirection::Rtl
     }
 
     pub(crate) fn set_reading_direction_for_fullscreen(
@@ -48608,7 +53670,7 @@ impl App {
             return false;
         }
         let viewport_h = full_rect.height().max(1.0);
-        if let Some(pano) = self.panorama_state.as_mut() {
+        if let Some(pano) = self.panorama_state_mut() {
             // 左ドラッグ → yaw/pitch (「掴んで引っ張る」感覚、Google Street View 流)。
             // 画像がドラッグ方向と同じ向きに動くようにする。
             //
@@ -48662,7 +53724,7 @@ impl App {
         if !self.is_panorama_mode_active(fs_idx) {
             return false;
         }
-        if let Some(pano) = self.panorama_state.as_mut() {
+        if let Some(pano) = self.panorama_state_mut() {
             if pano.apply_wheel_delta(wheel_y) {
                 ctx.request_repaint();
             }
@@ -48708,7 +53770,7 @@ impl App {
         if !uploaded_ready {
             return false;
         }
-        let Some(pano) = self.panorama_state.as_ref() else {
+        let Some(pano) = self.panorama_state() else {
             return false;
         };
         let aspect = if image_rect.height() > 0.0 {
@@ -49019,6 +54081,7 @@ impl App {
             image_rect.bottom() - 10.0 - pill_size.y * 0.5,
         );
         let pill_rect = egui::Rect::from_center_size(pill_center, pill_size);
+        crate::cvd_sim::add_indicator_obstacle(ctx, pill_rect.expand(0.5));
         ui.painter().rect_filled(
             pill_rect,
             egui::CornerRadius::same(6),
@@ -49182,6 +54245,7 @@ impl App {
         );
 
         // 半透明背景
+        crate::cvd_sim::add_indicator_obstacle(ctx, banner_rect.expand(6.0));
         ui.painter().rect_filled(
             banner_rect.expand(6.0),
             egui::CornerRadius::same(8),
@@ -49598,6 +54662,7 @@ impl App {
             ),
             panel_size,
         );
+        crate::cvd_sim::add_indicator_obstacle(ctx, panel_rect);
         ui.painter().rect_filled(
             panel_rect,
             4.0,
@@ -49636,25 +54701,7 @@ impl App {
         if self.fs_checker_texture.is_some() {
             return;
         }
-        // 16×16 の 2 値グレー。タイルは 8×8 の 2 色。
-        // Photoshop / GIMP 標準に近い中間グレーで、目に邪魔にならない配色。
-        let mut rgba = Vec::with_capacity(16 * 16 * 4);
-        for y in 0..16 {
-            for x in 0..16 {
-                let cell = ((x / 8) + (y / 8)) % 2;
-                let v: u8 = if cell == 0 { 224 } else { 176 };
-                rgba.extend_from_slice(&[v, v, v, 255]);
-            }
-        }
-        let ci = egui::ColorImage::from_rgba_unmultiplied([16, 16], &rgba);
-        let options = egui::TextureOptions {
-            magnification: egui::TextureFilter::Nearest,
-            minification: egui::TextureFilter::Nearest,
-            wrap_mode: egui::TextureWrapMode::Repeat,
-            mipmap_mode: None,
-        };
-        let tex = ctx.load_texture("fs_transparent_checker", ci, options);
-        self.fs_checker_texture = Some(tex);
+        self.fs_checker_texture = Some(crate::ui_helpers::checker_texture(ctx));
     }
 
     /// 現在の `fs_transparent_bg_mode` から描画スタイルを返す。
@@ -49693,71 +54740,58 @@ impl App {
         ui.ctx().request_repaint();
     }
 
-    fn draw_slideshow_progress_indicator(
-        &self,
-        ui: &egui::Ui,
-        content_rect: egui::Rect,
-        ctx: &egui::Context,
-    ) {
-        if !self.slideshow_playing {
-            return;
-        }
-        if self
-            .fullscreen_idx
-            .is_some_and(|idx| self.continuous_reading_active_for_idx(idx))
+    fn slideshow_progress(&self, now: std::time::Instant) -> Option<(f32, std::time::Duration)> {
+        if !self.slideshow_playing
+            || self
+                .fullscreen_idx
+                .is_some_and(|idx| self.continuous_reading_active_for_idx(idx))
         {
-            return;
+            return None;
         }
-
-        let now = std::time::Instant::now();
-        let interval = self.slideshow_interval_duration();
-        let interval_secs = interval.as_secs_f32().max(0.001);
+        let interval_secs = self.slideshow_interval_duration().as_secs_f32().max(0.001);
         let anchored = self
             .fullscreen_idx
             .is_some_and(|idx| self.slideshow_anchor_idx == Some(idx));
+        let remaining = self.slideshow_next_at.saturating_duration_since(now);
         let progress = if anchored {
-            let remaining = self.slideshow_next_at.saturating_duration_since(now);
             ((interval_secs - remaining.as_secs_f32()) / interval_secs).clamp(0.0, 1.0)
         } else {
             0.0
         };
-
-        let painter = ui.painter();
-        let center = egui::pos2(content_rect.max.x - 22.0, content_rect.min.y + 22.0);
-        let radius = 8.0;
-        painter.circle_stroke(
-            center,
-            radius,
-            egui::Stroke::new(1.2, egui::Color32::from_white_alpha(42)),
-        );
-
-        if progress > 0.0 {
-            let start = -std::f32::consts::FRAC_PI_2;
-            let sweep = std::f32::consts::TAU * progress;
-            let segments = ((36.0 * progress).ceil() as usize).clamp(2, 36);
-            let mut points = Vec::with_capacity(segments + 1);
-            for i in 0..=segments {
-                let t = i as f32 / segments as f32;
-                let angle = start + sweep * t;
-                points.push(egui::pos2(
-                    center.x + radius * angle.cos(),
-                    center.y + radius * angle.sin(),
-                ));
-            }
-            painter.add(egui::Shape::line(
-                points,
-                egui::Stroke::new(2.0, egui::Color32::from_white_alpha(120)),
-            ));
-        }
-
         let repaint = if anchored {
-            self.slideshow_next_at
-                .saturating_duration_since(now)
-                .min(std::time::Duration::from_millis(100))
+            remaining.min(std::time::Duration::from_millis(100))
         } else {
             std::time::Duration::from_millis(100)
         };
-        ctx.request_repaint_after(repaint);
+        Some((progress, repaint))
+    }
+
+    fn draw_slideshow_progress_indicator(
+        &self,
+        ui: &egui::Ui,
+        content_rect: egui::Rect,
+        depth_panel: Option<&crate::ui_depth_parallax::DepthPanelResponse>,
+        ctx: &egui::Context,
+    ) {
+        // Called after anchor synchronization and the current page's Depth receipt.
+        // The panel's same-pass slot starts as Noop, so early render exits paint no ring.
+        let progress = self.slideshow_progress(std::time::Instant::now());
+        if let Some(panel) = depth_panel {
+            panel.set_slideshow_progress(progress.map(|(fraction, _)| fraction));
+        } else if let Some((fraction, _)) = progress {
+            let center = egui::pos2(content_rect.right() - 22.0, content_rect.top() + 22.0);
+            let rect = egui::Rect::from_center_size(
+                center,
+                egui::Vec2::splat(crate::ui_slideshow_progress::RING_DIAMETER),
+            );
+            ui.painter().add(crate::ui_slideshow_progress::ring_shape(
+                rect,
+                Some(fraction),
+            ));
+        }
+        if let Some((_, repaint)) = progress {
+            ctx.request_repaint_after(repaint);
+        }
     }
 
     fn resolve_fs_loupe_page_payload(
@@ -49806,7 +54840,7 @@ impl App {
         full_rect: egui::Rect,
         fs_idx: usize,
     ) {
-        if self.is_panorama_mode_active(fs_idx) {
+        if self.fs_exclusive_view_active(fs_idx).is_some() {
             return;
         }
         if fs_loupe_suppressed_by_edit_mode(
@@ -49931,9 +54965,25 @@ impl App {
             .map_or_else(StillSeekGeometry::bar_only, |page| {
                 self.still_seek_geometry_for_idx(ui.max_rect(), page.idx(), false)
             });
-        self.draw_fs_display_unit_holdover_with_geometry(ui, ctx, image_rect, unit, seek_geometry);
+        let transform = if matches!(
+            self.fs_holdover_tex,
+            Some(FsHoldover::NavigationSequence(_))
+        ) {
+            FsHoldoverTransform::NavigationPrevious
+        } else {
+            FsHoldoverTransform::Current
+        };
+        self.draw_fs_display_unit_holdover_for_selection(
+            ui,
+            ctx,
+            image_rect,
+            unit,
+            seek_geometry,
+            transform,
+        );
     }
 
+    #[cfg(test)]
     fn draw_fs_display_unit_holdover_with_geometry(
         &mut self,
         ui: &mut egui::Ui,
@@ -49942,6 +54992,35 @@ impl App {
         unit: &FsDisplayUnitHoldover,
         seek_geometry: StillSeekGeometry,
     ) -> FsNavigatorTextureSources {
+        self.draw_fs_display_unit_holdover_for_selection(
+            ui,
+            ctx,
+            image_rect,
+            unit,
+            seek_geometry,
+            FsHoldoverTransform::Current,
+        )
+    }
+
+    fn draw_fs_display_unit_holdover_for_selection(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        unit: &FsDisplayUnitHoldover,
+        seek_geometry: StillSeekGeometry,
+        transform: FsHoldoverTransform,
+    ) -> FsNavigatorTextureSources {
+        let captured_placement = match (transform, unit.layout_projection) {
+            (
+                FsHoldoverTransform::NavigationPrevious,
+                FsDisplayUnitLayoutProjection::Painted(
+                    placement @ (ResolvedDisplayPlacement::Normal { .. }
+                    | ResolvedDisplayPlacement::SingletonSpread { .. }),
+                ),
+            ) => Some(placement),
+            _ => None,
+        };
         let mut sources = FsNavigatorTextureSources::default();
         ui.painter().rect_filled(
             image_rect,
@@ -49957,13 +55036,51 @@ impl App {
                 let resolved_transform = captured_white.and_then(|captured| {
                     captured.reprojected_real_transform(image_rect, ctx.pixels_per_point())
                 });
+                let resolved_transform = resolved_transform.or_else(|| {
+                    let placement = captured_placement?;
+                    let resource: FullscreenPaintPayload = page.texture.clone().into();
+                    resolve_fs_image_transform(
+                        DisplayedImageTransformInput {
+                            page_idx: page.idx(),
+                            viewport_rect: image_rect,
+                            source_size: page
+                                .source_size
+                                .unwrap_or(resource.full_source_size_vec2()),
+                            texture_size: resource.full_source_size_vec2(),
+                            rotation: page.rotation,
+                            free_rotation_rad: self.fs_free_rotation,
+                            content_bbox: page.content_bbox,
+                            fit_mode: self.captured_fit_input_for_replay(page.fit_input),
+                            fit_scale_limits: if page.fit_input.mode()
+                                == FullscreenFitMode::SpecifiedScale
+                            {
+                                FullscreenFitScaleLimits {
+                                    pixels_per_point: ctx.pixels_per_point(),
+                                    ..page.fit_scale_limits
+                                }
+                            } else {
+                                self.fullscreen_fit_scale_limits(ctx.pixels_per_point())
+                            },
+                            pixels_per_point: ctx.pixels_per_point(),
+                            placement,
+                            pixel_fit: RectPixelFit::Texels,
+                        },
+                        Some(page.layout_size),
+                    )
+                });
                 let white_companion_override = resolved_transform.and_then(|_| {
                     captured_white.and_then(|captured| {
                         captured.reprojected_white(image_rect, ctx.pixels_per_point())
                     })
                 });
                 let zoom_pan = captured_white.map_or_else(
-                    || self.fs_zoom_pan(),
+                    || match captured_placement {
+                        Some(
+                            ResolvedDisplayPlacement::Normal { zoom_pan }
+                            | ResolvedDisplayPlacement::SingletonSpread { zoom_pan, .. },
+                        ) => zoom_pan,
+                        _ => self.fs_zoom_pan(),
+                    },
                     |captured| match captured.real_transform.placement {
                         ResolvedDisplayPlacement::Normal { zoom_pan }
                         | ResolvedDisplayPlacement::Z { zoom_pan, .. }
@@ -50037,7 +55154,7 @@ impl App {
                 }
             }
             [left, right] => {
-                sources = self.draw_fs_spread_with_geometry(
+                sources = self.draw_fs_spread_with_placement(
                     ui,
                     ctx,
                     image_rect,
@@ -50047,15 +55164,27 @@ impl App {
                     FsPageTurnDecision::normal(),
                     Some((left, right)),
                     seek_geometry,
+                    true,
+                    None,
+                    false,
+                    captured_placement,
                 );
                 let occurrences = [left.occurrence, right.occurrence];
-                debug_assert!(self.fullscreen_page_layout.rebind_occurrences(&occurrences));
-                debug_assert!(sources.rebind_occurrences(&occurrences));
+                let layout_rebound = self.fullscreen_page_layout.rebind_occurrences(&occurrences);
+                debug_assert!(layout_rebound);
+                let sources_rebound = sources.rebind_occurrences(&occurrences, || {
+                    occurrences
+                        .first()
+                        .and_then(|o| self.page_turn_unit_binding(o.navigation_anchor_idx))
+                });
+                debug_assert!(sources_rebound);
             }
             _ => debug_assert!(false, "display unit must contain one or two pages"),
         }
         if let [page] = unit.pages.as_slice() {
-            let _ = sources.rebind_occurrences(&[page.occurrence]);
+            let _ = sources.rebind_occurrences(&[page.occurrence], || {
+                self.page_turn_unit_binding(page.occurrence.navigation_anchor_idx)
+            });
         }
         sources
     }
@@ -50173,9 +55302,49 @@ impl App {
         submit_final: bool,
         composition: Option<&SpreadDisplayComposition>,
     ) -> FsNavigatorTextureSources {
+        self.draw_fs_spread_with_placement(
+            ui,
+            ctx,
+            image_rect,
+            left_idx,
+            right_idx,
+            original_preview_active,
+            page_turn_decision,
+            display_override,
+            seek_geometry,
+            submit_final,
+            composition,
+            display_override.is_none(),
+            None,
+        )
+    }
+
+    fn draw_fs_spread_with_placement(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        left_idx: usize,
+        right_idx: usize,
+        original_preview_active: bool,
+        page_turn_decision: FsPageTurnDecision,
+        display_override: Option<(&FsDisplayUnitHoldoverPage, &FsDisplayUnitHoldoverPage)>,
+        seek_geometry: StillSeekGeometry,
+        submit_final: bool,
+        composition: Option<&SpreadDisplayComposition>,
+        selected_current: bool,
+        captured_placement: Option<ResolvedDisplayPlacement>,
+    ) -> FsNavigatorTextureSources {
+        if display_override.is_none() {
+            self.resolve_fs_initial_placement(
+                self.fullscreen_idx.unwrap_or(left_idx),
+                selected_current,
+                image_rect,
+                None,
+                FullscreenPageMaterialKind::Provisional,
+            );
+        }
         self.fullscreen_page_layout.clear();
-        let mut prepared_pages: [Option<PreparedPagedPage>; 2] = [None, None];
-        let mut missing_pages = [None, None];
         let submitted_sources;
         let occurrences = display_override
             .map(|(left, right)| [left.occurrence, right.occurrence])
@@ -50202,7 +55371,23 @@ impl App {
                 };
                 [occurrence_for(left_idx), occurrence_for(right_idx)]
             });
-        let zoom_pan = self.fs_zoom_pan();
+        let mut zoom_pan = captured_placement.map_or_else(
+            || {
+                if display_override.is_none()
+                    && selected_current
+                    && self.fs_in_page_scroll_surface()
+                {
+                    self.fs_page_scroll_paint_zoom_pan(ctx, self.fs_zoom_pan())
+                } else {
+                    self.fs_zoom_pan()
+                }
+            },
+            |placement| match placement {
+                ResolvedDisplayPlacement::Normal { zoom_pan }
+                | ResolvedDisplayPlacement::SingletonSpread { zoom_pan, .. }
+                | ResolvedDisplayPlacement::Z { zoom_pan, .. } => zoom_pan,
+            },
+        );
         let fit_mode = display_override
             .map(|(left, _)| self.captured_fit_input_for_replay(left.fit_input).mode())
             .unwrap_or_else(|| self.effective_fullscreen_fit_mode());
@@ -50340,113 +55525,6 @@ impl App {
                 self.fs_page_coordinate_source_size(right_idx),
             ),
         };
-        let layout_size = |idx,
-                           rotation,
-                           captured: Option<&FsDisplayUnitHoldoverPage>,
-                           resource: Option<&FullscreenPaintPayload>| {
-            captured
-                .map(|page| rotated_display_size(page.layout_size, rotation))
-                .or_else(|| {
-                    resource.and_then(|resource| {
-                        self.fs_spread_page_layout_size(idx, resource)
-                            .map(|size| rotated_display_size(size, rotation))
-                    })
-                })
-                .or_else(|| {
-                    self.fs_thumbnail_resource_for_display(idx)
-                        .ok()
-                        .and_then(|resource| {
-                            self.fs_spread_page_layout_size(idx, &resource.into())
-                                .map(|size| rotated_display_size(size, rotation))
-                        })
-                })
-        };
-        let (left_size, right_size) = (
-            layout_size(
-                left_idx,
-                left_rot,
-                display_override.map(|(left, _)| left),
-                left_display_tex.as_ref(),
-            ),
-            layout_size(
-                right_idx,
-                right_rot,
-                display_override.map(|(_, right)| right),
-                right_display_tex.as_ref(),
-            ),
-        );
-        let (left_size, right_size) = if fit_mode == FullscreenFitMode::SpecifiedScale {
-            // The unit and each page use the same selected-material resolver.
-            // In particular a retained partial material must not rediscover O
-            // through the thumbnail cache after that cache has been evicted.
-            let selected_fit =
-                |idx,
-                 captured: Option<&FsDisplayUnitHoldoverPage>,
-                 resource: Option<&FullscreenPaintPayload>| {
-                    captured.map(|page| page.fit_input).or_else(|| {
-                        match resource.cloned().or_else(|| {
-                            self.fs_thumbnail_resource_for_display(idx)
-                                .ok()
-                                .map(Into::into)
-                        }) {
-                            Some(resource) => self.fs_spread_fit_input(idx, fit_mode, &resource),
-                            None => None,
-                        }
-                    })
-                };
-            let left_basis = selected_fit(
-                left_idx,
-                display_override.map(|(left, _)| left),
-                left_display_tex.as_ref(),
-            );
-            let right_basis = selected_fit(
-                right_idx,
-                display_override.map(|(_, right)| right),
-                right_display_tex.as_ref(),
-            );
-            (
-                left_basis.map(|input| {
-                    rotated_display_size(fit_input_layout_size(input, egui::Vec2::ZERO), left_rot)
-                }),
-                right_basis.map(|input| {
-                    rotated_display_size(fit_input_layout_size(input, egui::Vec2::ZERO), right_rot)
-                }),
-            )
-        } else {
-            (left_size, right_size)
-        };
-        let (left_page_layout_source, right_page_layout_source) = match display_override {
-            Some((left, right)) => (
-                FsPageLayoutSource::Captured {
-                    layout_size: left.layout_size,
-                    post_filter: left.post_filter,
-                    fit_input: left.fit_input,
-                },
-                FsPageLayoutSource::Captured {
-                    layout_size: right.layout_size,
-                    post_filter: right.post_filter,
-                    fit_input: right.fit_input,
-                },
-            ),
-            None => (
-                FsPageLayoutSource::CurrentItem,
-                FsPageLayoutSource::CurrentItem,
-            ),
-        };
-
-        // ズーム/パンが有効な場合は image_rect でクリップする
-        // (ズーム時にページが image_rect 外へはみ出して他の UI を覆わないようにするため)
-        let painter = ui
-            .painter()
-            .with_clip_rect(canonical_demand::spread_clip_rect(
-                ui.painter().clip_rect(),
-                image_rect,
-                zoom_pan,
-                [content_left, content_right],
-                fit_mode,
-                fit_scale_limits,
-                self.fs_zoom_mode_engaged(),
-            ));
         let left_allow_thumbnail = display_override.is_none()
             && !settling_with_renditions
             && (pass_through
@@ -50459,367 +55537,1013 @@ impl App {
                 || (!pass_through
                     && (original_preview_active
                         || !self.colorize_display_requires_final_effect(right_idx))));
-        if let (Some(ls), Some(rs)) = (left_size, right_size) {
-            let spread_gap = quantize_points_to_physical_pixels(
-                self.settings.spread_page_gap_px.min(200) as f32,
-                pixels_per_point,
+        // Preserve the released layout/fallback path without an entry-position request.
+        let can_bound_pan = display_override.is_none()
+            && captured_placement.is_none()
+            && self.fs_draw_pan_eligible(selected_current, original_preview_active);
+        let select_initial_material = display_override.is_none()
+            && captured_placement.is_none()
+            && !self.fs_zoom_mode_effective()
+            && selected_current
+            && self.fs_initial_placement_request.is_some();
+        let mut left_using_full_texture = left_display_tex.is_some();
+        let mut right_using_full_texture = right_display_tex.is_some();
+        let mut left_fallback_available =
+            select_initial_material && left_using_full_texture && left_allow_thumbnail;
+        let mut right_fallback_available =
+            select_initial_material && right_using_full_texture && right_allow_thumbnail;
+        if select_initial_material {
+            left_display_tex = self.fs_spread_page_paint_resource(
+                left_idx,
+                left_display_tex.as_ref(),
+                left_allow_thumbnail,
             );
-            let full_bbox = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            let left_bbox = content_left.unwrap_or(full_bbox);
-            let right_bbox = content_right.unwrap_or(full_bbox);
-            let content_active = content_left.is_some() || content_right.is_some();
-            let specified = display_override
-                .and_then(|(left, _)| fit_input_specified_size(left.fit_input))
-                .unwrap_or(self.settings.fullscreen_specified_scale);
-            let Some((geometry, auto_fit)) = canonical_demand::spread_auto_layout(
-                [ls, rs],
-                [content_left, content_right],
-                fit_mode,
-                specified,
-                display_override
-                    .and_then(|(left, _)| fit_input_specified_max_tenths(left.fit_input))
-                    .unwrap_or(self.settings.fullscreen_specified_scale_max_tenths),
-                image_rect,
-                spread_gap,
-                fit_scale_limits,
-            ) else {
-                return FsNavigatorTextureSources::default();
-            };
-            let spread_gap = auto_fit.gap;
-            let fit_scale = auto_fit.scale;
-
-            // Height matching now depends only on fit mode, so the geometry is final before the
-            // ZipPla solve. The old result-dependent geometry feedback loop is structurally gone,
-            // and zoom needs to be resolved only once.
-            let zip_input = if self.fs_zoom_mode_engaged() {
-                let top_m = TOP_BAR_HOVER_Y.min(image_rect.height() * 0.25);
-                let bottom_m = (seek_geometry.total_height + 8.0).min(image_rect.height() * 0.25);
-                let pan_band = egui::Rect::from_min_max(
-                    egui::pos2(image_rect.left(), image_rect.top() + top_m),
-                    egui::pos2(image_rect.right(), image_rect.bottom() - bottom_m),
+            right_display_tex = self.fs_spread_page_paint_resource(
+                right_idx,
+                right_display_tex.as_ref(),
+                right_allow_thumbnail,
+            );
+        }
+        let input_zoom_pan = zoom_pan;
+        let mut propose_initial_placement = select_initial_material;
+        // Each side can select its thumbnail once. An unpaintable partial unit
+        // gets one final pass using the unchanged, committed transform.
+        'material_selection: loop {
+            zoom_pan = input_zoom_pan;
+            let mut prepared_pages: [Option<PreparedPagedPage>; 2] = [None, None];
+            let mut missing_pages = [None, None];
+            let layout_size =
+                |idx,
+                 rotation,
+                 captured: Option<&FsDisplayUnitHoldoverPage>,
+                 resource: Option<&FullscreenPaintPayload>| {
+                    captured
+                        .map(|page| rotated_display_size(page.layout_size, rotation))
+                        .or_else(|| {
+                            resource.and_then(|resource| {
+                                self.fs_spread_page_layout_size(idx, resource)
+                                    .map(|size| rotated_display_size(size, rotation))
+                            })
+                        })
+                        .or_else(|| {
+                            self.fs_thumbnail_resource_for_display(idx)
+                                .ok()
+                                .and_then(|resource| {
+                                    self.fs_spread_page_layout_size(idx, &resource.into())
+                                        .map(|size| rotated_display_size(size, rotation))
+                                })
+                        })
+                };
+            let (left_size, right_size) = (
+                layout_size(
+                    left_idx,
+                    left_rot,
+                    display_override.map(|(left, _)| left),
+                    left_display_tex.as_ref(),
+                ),
+                layout_size(
+                    right_idx,
+                    right_rot,
+                    display_override.map(|(_, right)| right),
+                    right_display_tex.as_ref(),
+                ),
+            );
+            let (left_size, right_size) = if fit_mode == FullscreenFitMode::SpecifiedScale {
+                // The unit and each page use the same selected-material resolver.
+                // In particular a retained partial material must not rediscover O
+                // through the thumbnail cache after that cache has been evicted.
+                let selected_fit =
+                    |idx,
+                     captured: Option<&FsDisplayUnitHoldoverPage>,
+                     resource: Option<&FullscreenPaintPayload>| {
+                        captured.map(|page| page.fit_input).or_else(|| {
+                            match resource.cloned().or_else(|| {
+                                self.fs_thumbnail_resource_for_display(idx)
+                                    .ok()
+                                    .map(Into::into)
+                            }) {
+                                Some(resource) => {
+                                    self.fs_spread_fit_input(idx, fit_mode, &resource)
+                                }
+                                None => None,
+                            }
+                        })
+                    };
+                let left_basis = selected_fit(
+                    left_idx,
+                    display_override.map(|(left, _)| left),
+                    left_display_tex.as_ref(),
                 );
-                let cursor = ctx
-                    .input(|i| i.pointer.hover_pos())
-                    .unwrap_or_else(|| image_rect.center());
-                Some((pan_band, cursor))
-            } else {
-                None
-            };
-            let zip_result = zip_input.map(|(pan_band, cursor)| {
-                resolve_spread_zip_zoom(
-                    image_rect,
-                    pan_band,
-                    cursor,
-                    geometry.fit_size,
-                    spread_gap,
-                    fit_scale,
-                    self.fs_zoom_factor,
-                    self.fs_zoom_active,
+                let right_basis = selected_fit(
+                    right_idx,
+                    display_override.map(|(_, right)| right),
+                    right_display_tex.as_ref(),
+                );
+                (
+                    left_basis.map(|input| {
+                        rotated_display_size(
+                            fit_input_layout_size(input, egui::Vec2::ZERO),
+                            left_rot,
+                        )
+                    }),
+                    right_basis.map(|input| {
+                        rotated_display_size(
+                            fit_input_layout_size(input, egui::Vec2::ZERO),
+                            right_rot,
+                        )
+                    }),
                 )
-            });
-            if let Some(result) = zip_result {
-                self.fs_zoom_factor = result.factor;
-            }
-            let resolved_zoom_pan = zip_result
-                .and_then(|result| result.zoom_pan)
-                .or(zoom_pan.filter(|_| zip_input.is_none()));
-            let aim_frame = zip_result.and_then(|result| result.aim_frame);
-            let (total_scale, base_center) = match resolved_zoom_pan {
-                Some((zoom, pan)) => (fit_scale * zoom, image_rect.center() + pan),
-                None => (fit_scale, image_rect.center()),
+            } else {
+                (left_size, right_size)
             };
-            let center = base_center - geometry.content_center_offset * total_scale;
-            let resolved_placement = if zip_input.is_some() {
-                ResolvedDisplayPlacement::Z {
-                    active: self.fs_zoom_active,
-                    factor: self.fs_zoom_factor,
-                    zoom_pan: resolved_zoom_pan,
-                    singleton_side: SingletonSpreadPlacement::Center,
-                    singleton_gap: 0.0,
+            let (left_page_layout_source, right_page_layout_source) = match display_override {
+                Some((left, right)) => (
+                    FsPageLayoutSource::Captured {
+                        layout_size: left.layout_size,
+                        post_filter: left.post_filter,
+                        fit_input: left.fit_input,
+                    },
+                    FsPageLayoutSource::Captured {
+                        layout_size: right.layout_size,
+                        post_filter: right.post_filter,
+                        fit_input: right.fit_input,
+                    },
+                ),
+                None => (
+                    FsPageLayoutSource::CurrentItem,
+                    FsPageLayoutSource::CurrentItem,
+                ),
+            };
+
+            // ズーム/パンが有効な場合は image_rect でクリップする
+            // (ズーム時にページが image_rect 外へはみ出して他の UI を覆わないようにするため)
+            if let (Some(ls), Some(rs)) = (left_size, right_size) {
+                let spread_gap = quantize_points_to_physical_pixels(
+                    self.settings.spread_page_gap_px.min(200) as f32,
+                    pixels_per_point,
+                );
+                let full_bbox =
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                let left_bbox = content_left.unwrap_or(full_bbox);
+                let right_bbox = content_right.unwrap_or(full_bbox);
+                let content_active = content_left.is_some() || content_right.is_some();
+                let specified = display_override
+                    .and_then(|(left, _)| fit_input_specified_size(left.fit_input))
+                    .unwrap_or(self.settings.fullscreen_specified_scale);
+                let Some((geometry, auto_fit)) = canonical_demand::spread_auto_layout(
+                    [ls, rs],
+                    [content_left, content_right],
+                    fit_mode,
+                    specified,
+                    display_override
+                        .and_then(|(left, _)| fit_input_specified_max_tenths(left.fit_input))
+                        .unwrap_or(self.settings.fullscreen_specified_scale_max_tenths),
+                    image_rect,
+                    spread_gap,
+                    fit_scale_limits,
+                ) else {
+                    return FsNavigatorTextureSources::default();
+                };
+                let spread_gap = auto_fit.gap;
+                let fit_scale = auto_fit.scale;
+
+                // Height matching now depends only on fit mode, so the geometry is final before the
+                // ZipPla solve. The old result-dependent geometry feedback loop is structurally gone,
+                // and zoom needs to be resolved only once.
+                let zip_input = if captured_placement.is_none() && self.fs_zoom_mode_effective() {
+                    let top_m = TOP_BAR_HOVER_Y.min(image_rect.height() * 0.25);
+                    let bottom_m =
+                        (seek_geometry.total_height + 8.0).min(image_rect.height() * 0.25);
+                    let pan_band = egui::Rect::from_min_max(
+                        egui::pos2(image_rect.left(), image_rect.top() + top_m),
+                        egui::pos2(image_rect.right(), image_rect.bottom() - bottom_m),
+                    );
+                    let cursor = ctx
+                        .input(|i| i.pointer.hover_pos())
+                        .unwrap_or_else(|| image_rect.center());
+                    Some((pan_band, cursor))
+                } else {
+                    None
+                };
+                let zip_result = zip_input.map(|(pan_band, cursor)| {
+                    resolve_spread_zip_zoom(
+                        image_rect,
+                        pan_band,
+                        cursor,
+                        geometry.fit_size,
+                        spread_gap,
+                        fit_scale,
+                        self.fs_zoom_factor,
+                        self.fs_zoom_mode_active(),
+                    )
+                });
+                if let Some(result) = zip_result {
+                    self.fs_zoom_factor = result.factor;
+                }
+                let mut resolved_zoom_pan = zip_result
+                    .and_then(|result| result.zoom_pan)
+                    .or(zoom_pan.filter(|_| zip_input.is_none()));
+                let aim_frame = zip_result.and_then(|result| result.aim_frame);
+                let total_scale = resolved_zoom_pan.map_or(fit_scale, |(zoom, _)| fit_scale * zoom);
+                let mut resolved_placement = if zip_input.is_some() {
+                    ResolvedDisplayPlacement::Z {
+                        active: self.fs_zoom_mode_active(),
+                        factor: self.fs_zoom_factor,
+                        zoom_pan: resolved_zoom_pan,
+                        singleton_side: SingletonSpreadPlacement::Center,
+                        singleton_gap: 0.0,
+                    }
+                } else {
+                    ResolvedDisplayPlacement::Normal {
+                        zoom_pan: resolved_zoom_pan,
+                    }
+                };
+
+                // ZipPla ズーム確定中は gap も合成ページと同率 (total_scale / fit_scale = zoom) で拡大し、
+                // composite に含めた gap_page と整合させる (Codex P3: 照準枠 ↔ 確定の表示範囲を一致)。
+                // 通常表示・照準・手動 Ctrl+ホイールズームでは従来どおり一定の gap を使う。
+                let effective_gap = if captured_placement.is_none() && self.fs_zoom_mode_active() {
+                    spread_gap * (total_scale / fit_scale.max(f32::EPSILON))
+                } else {
+                    spread_gap
+                };
+
+                // 見える領域を中央に配置し、フルページ矩形はその背後へ戻す。
+                let resolve_layout =
+                    |app: &mut App,
+                     placement: ResolvedDisplayPlacement,
+                     zp: Option<(f32, egui::Vec2)>| {
+                        let (scale, base_center) = zp
+                            .map_or((fit_scale, image_rect.center()), |(zoom, pan)| {
+                                (fit_scale * zoom, image_rect.center() + pan)
+                            });
+                        let center = base_center - geometry.content_center_offset * scale;
+                        let total_scale = scale;
+                        let resolved_placement = placement;
+                        let spread_rects = layout_spread_page_rects(
+                            center,
+                            geometry,
+                            total_scale,
+                            effective_gap,
+                            pixels_per_point,
+                            left_bbox,
+                            right_bbox,
+                            content_active,
+                        );
+
+                        // 左右を独立に物理ピクセルへ寄せると、レイアウトが空けた間隔が最終矩形では
+                        // 保たれない (§1.154)。寄せ終わった矩形を先に求め、1 か所で両方を置き直す。
+                        // 片側だけ寄せ直さないのは、それだと組が中心からずれるため。
+                        let (spread_offsets, unit, pages) = {
+                            let mut resolve =
+                                |rect,
+                                 idx,
+                                 source_size,
+                                 layout_source,
+                                 rot,
+                                 display_tex,
+                                 allow_thumbnail,
+                                 content_bbox| {
+                                    let handle = app.fs_spread_page_paint_resource(
+                                        idx,
+                                        display_tex,
+                                        allow_thumbnail && !select_initial_material,
+                                    )?;
+                                    app.resolve_fs_spread_page_payload_transform(
+                                        &handle,
+                                        image_rect,
+                                        rect,
+                                        idx,
+                                        source_size,
+                                        layout_source,
+                                        rot,
+                                        content_bbox,
+                                        pixels_per_point,
+                                        resolved_placement,
+                                    )
+                                };
+                            let left = resolve(
+                                spread_rects.left_rect,
+                                left_idx,
+                                left_coordinate_size,
+                                left_page_layout_source,
+                                left_rot,
+                                left_display_tex.as_ref(),
+                                left_allow_thumbnail,
+                                content_left,
+                            );
+                            let right = resolve(
+                                spread_rects.right_rect,
+                                right_idx,
+                                right_coordinate_size,
+                                right_page_layout_source,
+                                right_rot,
+                                right_display_tex.as_ref(),
+                                right_allow_thumbnail,
+                                content_right,
+                            );
+                            match (left, right) {
+                                (Some(left), Some(right)) => {
+                                    let offsets = align_spread_pages_for_gap(
+                                        &left,
+                                        &right,
+                                        (effective_gap.max(0.0) * pixels_per_point).round(),
+                                        pixels_per_point,
+                                    );
+                                    let unit = left
+                                        .paint_rect
+                                        .translate(offsets.0)
+                                        .union(right.paint_rect.translate(offsets.1));
+                                    (
+                                        offsets,
+                                        Some(unit),
+                                        [
+                                            Some(left.translated_by(offsets.0)),
+                                            Some(right.translated_by(offsets.1)),
+                                        ],
+                                    )
+                                }
+                                _ => ((egui::Vec2::ZERO, egui::Vec2::ZERO), None, [left, right]),
+                            }
+                        };
+
+                        (spread_rects, spread_offsets, unit, pages)
+                    };
+                let mut initial_placement_applied = false;
+                let mut initial_zero_pan_unit = None;
+                if propose_initial_placement {
+                    initial_zero_pan_unit = self.fs_initial_placement_request.and_then(|request| {
+                        resolve_layout(
+                            self,
+                            ResolvedDisplayPlacement::Normal {
+                                zoom_pan: Some((request.origin_zoom, egui::Vec2::ZERO)),
+                            },
+                            Some((request.origin_zoom, egui::Vec2::ZERO)),
+                        )
+                        .2
+                    });
+                    if let Some(pan) = self.fs_initial_placement_pan(
+                        self.fullscreen_idx.unwrap_or(left_idx),
+                        selected_current,
+                        image_rect,
+                        initial_zero_pan_unit,
+                    ) {
+                        initial_placement_applied = true;
+                        zoom_pan = Self::fs_zoom_pan_for(self.fs_zoom, pan);
+                        resolved_zoom_pan = zoom_pan;
+                        resolved_placement = ResolvedDisplayPlacement::Normal { zoom_pan };
+                    }
+                }
+                let (mut spread_rects, spread_offsets, _, _) =
+                    resolve_layout(self, resolved_placement, resolved_zoom_pan);
+                let mut bounded_pan = None;
+                let painter = ui
+                    .painter()
+                    .with_clip_rect(canonical_demand::spread_clip_rect(
+                        ui.painter().clip_rect(),
+                        image_rect,
+                        zoom_pan,
+                        [content_left, content_right],
+                        fit_mode,
+                        fit_scale_limits,
+                        self.fs_zoom_mode_effective(),
+                    ));
+                let mut selected_transforms = [None, None];
+                let mut native_materials = [None, None];
+                if select_initial_material {
+                    // Preflight only paint-only Native leases. Normal inputs always
+                    // prepare successfully and must not repeat GPU work while the
+                    // other side selects its one existing thumbnail alternative.
+                    for (
+                        side,
+                        idx,
+                        rect,
+                        source_size,
+                        layout_source,
+                        rot,
+                        content_bbox,
+                        offset,
+                        handle,
+                    ) in [
+                        (
+                            0,
+                            left_idx,
+                            spread_rects.left_rect,
+                            left_coordinate_size,
+                            left_page_layout_source,
+                            left_rot,
+                            content_left,
+                            spread_offsets.0,
+                            left_display_tex.clone(),
+                        ),
+                        (
+                            1,
+                            right_idx,
+                            spread_rects.right_rect,
+                            right_coordinate_size,
+                            right_page_layout_source,
+                            right_rot,
+                            content_right,
+                            spread_offsets.1,
+                            right_display_tex.clone(),
+                        ),
+                    ] {
+                        let Some(handle) = handle else {
+                            continue;
+                        };
+                        let Some(transform) = self
+                            .resolve_fs_spread_page_payload_transform(
+                                &handle,
+                                image_rect,
+                                rect,
+                                idx,
+                                source_size,
+                                layout_source,
+                                rot,
+                                content_bbox,
+                                pixels_per_point,
+                                resolved_placement,
+                            )
+                            .map(|transform| transform.translated_by(offset))
+                        else {
+                            continue;
+                        };
+                        selected_transforms[side] = Some(transform);
+                        if matches!(&handle, FullscreenPaintPayload::PresentationMaterial(material) if material.source_texture().is_none())
+                        {
+                            native_materials[side] = self.prepare_fs_paged_paint_payload(
+                                &handle,
+                                &transform,
+                                &painter,
+                                &bg_style,
+                                layout_source,
+                                submit_final
+                                    && !original_preview_active
+                                    && !color_faithful_rendition_unit
+                                    && self.page_turn_view_eligible(idx)
+                                    && zoom_pan.is_none(),
+                            );
+                            if native_materials[side].is_none() {
+                                selected_transforms[side] = None;
+                                let fallback_available = if side == 0 {
+                                    &mut left_fallback_available
+                                } else {
+                                    &mut right_fallback_available
+                                };
+                                if *fallback_available {
+                                    *fallback_available = false;
+                                    if let Some(fallback) =
+                                        self.fs_spread_page_paint_resource(idx, None, true)
+                                    {
+                                        if side == 0 {
+                                            left_display_tex = Some(fallback);
+                                            left_using_full_texture = false;
+                                        } else {
+                                            right_display_tex = Some(fallback);
+                                            right_using_full_texture = false;
+                                        }
+                                        continue 'material_selection;
+                                    }
+                                    // The rejected Native still supplies the measured
+                                    // unit geometry. Its absent selected transform
+                                    // excludes it from paint; the other side retains
+                                    // the committed pan instead of losing its layout.
+                                }
+                            }
+                        }
+                    }
+                    if initial_placement_applied && selected_transforms.iter().any(Option::is_none)
+                    {
+                        // Preserve partial painting, using only the committed pan.
+                        // No Normal material has been prepared yet in this pass.
+                        propose_initial_placement = false;
+                        continue 'material_selection;
+                    }
+                }
+                self.fullscreen_page_layout
+                    .begin(FullscreenPageLayoutKind::Spread);
+                for (
+                    page_offset,
+                    rect,
+                    idx,
+                    source_size,
+                    layout_source,
+                    rot,
+                    location,
+                    display_tex,
+                    allow_thumbnail,
+                    content_bbox,
+                ) in [
+                    (
+                        spread_offsets.0,
+                        spread_rects.left_rect,
+                        left_idx,
+                        left_coordinate_size,
+                        left_page_layout_source,
+                        left_rot,
+                        &left_location,
+                        left_display_tex.clone(),
+                        left_allow_thumbnail,
+                        content_left,
+                    ),
+                    (
+                        spread_offsets.1,
+                        spread_rects.right_rect,
+                        right_idx,
+                        right_coordinate_size,
+                        right_page_layout_source,
+                        right_rot,
+                        &right_location,
+                        right_display_tex.clone(),
+                        right_allow_thumbnail,
+                        content_right,
+                    ),
+                ] {
+                    let using_full_texture = if idx == left_idx {
+                        left_using_full_texture
+                    } else {
+                        right_using_full_texture
+                    };
+                    let live_eligible = submit_final
+                        && !original_preview_active
+                        && !color_faithful_rendition_unit
+                        && self.settings.page_turn_animation_enabled
+                        && self.page_turn_view_eligible(idx)
+                        && (!select_initial_material || (zoom_pan.is_none() && using_full_texture));
+                    let prepared = if select_initial_material {
+                        let side = usize::from(idx == right_idx);
+                        match (display_tex.as_ref(), selected_transforms[side]) {
+                            (Some(handle), Some(transform)) => {
+                                let resource = if matches!(handle, FullscreenPaintPayload::PresentationMaterial(material) if material.source_texture().is_none())
+                                {
+                                    native_materials[side].take()
+                                } else {
+                                    self.prepare_fs_paged_paint_payload(
+                                        handle,
+                                        &transform,
+                                        &painter,
+                                        &bg_style,
+                                        layout_source,
+                                        live_eligible,
+                                    )
+                                };
+                                resource.map(|resource| PreparedPagedPage {
+                                    crop: None,
+                                    occurrence: SpreadPageOccurrence::navigation(idx, idx),
+                                    transform,
+                                    resource,
+                                    painter: painter.clone(),
+                                    underlay: bg_style.clone(),
+                                    spine: None,
+                                    live: live_eligible
+                                        && matches!(layout_source, FsPageLayoutSource::CurrentItem),
+                                })
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        self.prepare_fs_spread_page(
+                            &painter,
+                            image_rect,
+                            rect,
+                            idx,
+                            source_size,
+                            layout_source,
+                            rot,
+                            &bg_style,
+                            location,
+                            display_tex.as_ref(),
+                            allow_thumbnail,
+                            content_bbox,
+                            pixels_per_point,
+                            resolved_placement,
+                            page_offset,
+                            live_eligible,
+                        )
+                    };
+                    if let Some(mut page) = prepared {
+                        if let Some(occurrence) =
+                            occurrences.iter().find(|occurrence| occurrence.idx == idx)
+                        {
+                            page.occurrence = *occurrence;
+                        }
+                        page.spine = Some(spread_rects.spine);
+                        prepared_pages[usize::from(idx == right_idx)] = Some(page);
+                    } else {
+                        missing_pages[usize::from(idx == right_idx)] =
+                            Some((idx, rect, location.as_str()));
+                    }
+                }
+                // Both entry paths select their actual materials first. Without an
+                // initial-placement request the original slots and gap stay the
+                // layout basis, even when a per-page fallback was selected.
+                if can_bound_pan
+                    && let [Some(left), Some(right)] = &prepared_pages
+                    && [left, right].iter().all(|page| {
+                        page.resource.page_material_kind() == FullscreenPageMaterialKind::Complete
+                    })
+                    && (!submit_final
+                        || [left, right]
+                            .iter()
+                            .all(|page| self.page_turn_prepared_held_page(page).is_none()))
+                {
+                    let correction = draw_pan_correction(&[left.transform, right.transform]);
+                    if correction != egui::Vec2::ZERO {
+                        let (zoom, pan) =
+                            normal_zoom_pan(left.transform).expect("normal spread placement");
+                        let proposed_pan = pan + correction;
+                        let proposed_zoom_pan = Self::fs_zoom_pan_for(zoom, proposed_pan);
+                        let proposed_placement = ResolvedDisplayPlacement::Normal {
+                            zoom_pan: proposed_zoom_pan,
+                        };
+                        // The layout basis remains the original display candidates,
+                        // including when a paint-only Native needs its thumbnail.
+                        let (proposed_rects, proposed_offsets, _, _) =
+                            resolve_layout(self, proposed_placement, proposed_zoom_pan);
+                        let proposed_painter =
+                            ui.painter()
+                                .with_clip_rect(canonical_demand::spread_clip_rect(
+                                    ui.painter().clip_rect(),
+                                    image_rect,
+                                    proposed_zoom_pan,
+                                    [content_left, content_right],
+                                    fit_mode,
+                                    fit_scale_limits,
+                                    self.fs_zoom_mode_effective(),
+                                ));
+                        let mut proposed_pages = [None, None];
+                        for (
+                            side,
+                            idx,
+                            source_size,
+                            layout_source,
+                            rot,
+                            bbox,
+                            resource,
+                            allow_thumbnail,
+                            location,
+                            rect,
+                            offset,
+                        ) in [
+                            (
+                                0,
+                                left_idx,
+                                left_coordinate_size,
+                                left_page_layout_source,
+                                left_rot,
+                                content_left,
+                                left_display_tex.as_ref(),
+                                left_allow_thumbnail,
+                                left_location.as_str(),
+                                proposed_rects.left_rect,
+                                proposed_offsets.0,
+                            ),
+                            (
+                                1,
+                                right_idx,
+                                right_coordinate_size,
+                                right_page_layout_source,
+                                right_rot,
+                                content_right,
+                                right_display_tex.as_ref(),
+                                right_allow_thumbnail,
+                                right_location.as_str(),
+                                proposed_rects.right_rect,
+                                proposed_offsets.1,
+                            ),
+                        ] {
+                            proposed_pages[side] = self.prepare_fs_spread_page(
+                                &proposed_painter,
+                                image_rect,
+                                rect,
+                                idx,
+                                source_size,
+                                layout_source,
+                                rot,
+                                &bg_style,
+                                location,
+                                resource,
+                                allow_thumbnail,
+                                bbox,
+                                pixels_per_point,
+                                proposed_placement,
+                                offset,
+                                false,
+                            );
+                        }
+                        if proposed_pages.iter().all(|page| {
+                            page.as_ref().is_some_and(|page| {
+                                page.resource.page_material_kind()
+                                    == FullscreenPageMaterialKind::Complete
+                            })
+                        }) {
+                            prepared_pages = proposed_pages;
+                            spread_rects = proposed_rects;
+                            zoom_pan = proposed_zoom_pan;
+                            bounded_pan = Some(proposed_pan);
+                        } else if select_initial_material {
+                            // Only the existing entry-position path reflows after
+                            // selecting a thumbnail. Do not retain either side's
+                            // proposed pan when the complete unit was rejected.
+                            for (side, page) in proposed_pages.into_iter().enumerate() {
+                                match page {
+                                    Some(page)
+                                        if page.resource.page_material_kind()
+                                            == FullscreenPageMaterialKind::Provisional =>
+                                    {
+                                        if side == 0 {
+                                            left_display_tex = Some(page.resource);
+                                            left_using_full_texture = false;
+                                            left_fallback_available = false;
+                                        } else {
+                                            right_display_tex = Some(page.resource);
+                                            right_using_full_texture = false;
+                                            right_fallback_available = false;
+                                        }
+                                    }
+                                    None => propose_initial_placement = false,
+                                    _ => {}
+                                }
+                            }
+                            continue 'material_selection;
+                        } else {
+                            // Discard the proposal for the whole unit. A newly chosen
+                            // provisional fallback still paints in the original slot;
+                            // its sibling retains the original selected transform.
+                            for (
+                                side,
+                                idx,
+                                source_size,
+                                layout_source,
+                                rot,
+                                bbox,
+                                location,
+                                rect,
+                                offset,
+                            ) in [
+                                (
+                                    0,
+                                    left_idx,
+                                    left_coordinate_size,
+                                    left_page_layout_source,
+                                    left_rot,
+                                    content_left,
+                                    left_location.as_str(),
+                                    spread_rects.left_rect,
+                                    spread_offsets.0,
+                                ),
+                                (
+                                    1,
+                                    right_idx,
+                                    right_coordinate_size,
+                                    right_page_layout_source,
+                                    right_rot,
+                                    content_right,
+                                    right_location.as_str(),
+                                    spread_rects.right_rect,
+                                    spread_offsets.1,
+                                ),
+                            ] {
+                                match proposed_pages[side].take() {
+                                    Some(page)
+                                        if page.resource.page_material_kind()
+                                            == FullscreenPageMaterialKind::Provisional =>
+                                    {
+                                        prepared_pages[side] = self.prepare_fs_spread_page(
+                                            &painter,
+                                            image_rect,
+                                            rect,
+                                            idx,
+                                            source_size,
+                                            layout_source,
+                                            rot,
+                                            &bg_style,
+                                            location,
+                                            Some(&page.resource),
+                                            false,
+                                            bbox,
+                                            pixels_per_point,
+                                            resolved_placement,
+                                            offset,
+                                            false,
+                                        );
+                                    }
+                                    None => prepared_pages[side] = None,
+                                    _ => {}
+                                }
+                                if prepared_pages[side].is_none() {
+                                    missing_pages[side] = Some((idx, rect, location));
+                                }
+                            }
+                        }
+                    }
+                }
+                let initial_origin_automatic = initial_placement_applied.then(|| {
+                    self.fs_initial_placement_request
+                        .expect("validated initial placement")
+                        .origin_automatic
+                });
+                if initial_placement_applied {
+                    let material_kind = if prepared_pages.iter().all(|page| {
+                        page.as_ref().is_some_and(|page| {
+                            page.resource.page_material_kind()
+                                == FullscreenPageMaterialKind::Complete
+                        })
+                    }) {
+                        FullscreenPageMaterialKind::Complete
+                    } else {
+                        FullscreenPageMaterialKind::Provisional
+                    };
+                    self.resolve_fs_initial_placement(
+                        self.fullscreen_idx.unwrap_or(left_idx),
+                        selected_current,
+                        image_rect,
+                        initial_zero_pan_unit,
+                        material_kind,
+                    );
+                }
+                if let Some(pan) = bounded_pan {
+                    debug_assert!(prepared_pages.iter().all(|page| {
+                        page.as_ref().is_some_and(|page| {
+                            page.resource.page_material_kind()
+                                == FullscreenPageMaterialKind::Complete
+                        })
+                    }));
+                    self.commit_fs_draw_pan(pan, initial_origin_automatic);
+                }
+                {
+                    for slot in &mut prepared_pages {
+                        if let Some(mut page) = slot.take() {
+                            if let Some(occurrence) = occurrences
+                                .iter()
+                                .find(|occurrence| occurrence.idx == page.transform.page_idx)
+                            {
+                                page.occurrence = *occurrence;
+                            }
+                            page.spine = Some(spread_rects.spine);
+                            if select_initial_material {
+                                self.observe_raw_presentation(page.occurrence.idx);
+                            }
+                            if submit_final {
+                                page = self.page_turn_bind_prepared(page);
+                            }
+                            self.fullscreen_page_layout.push_spread_occurrence(
+                                page.transform,
+                                page.occurrence,
+                                if page.occurrence.idx == left_idx {
+                                    SingletonSpreadPlacement::Left
+                                } else {
+                                    SingletonSpreadPlacement::Right
+                                },
+                                spread_rects.spine.1,
+                            );
+                            *slot = Some(page);
+                        }
+                    }
+                }
+                submitted_sources = self.submit_fs_spread_prepared(
+                    ctx,
+                    prepared_pages,
+                    display_override.is_some(),
+                    submit_final,
+                );
+                for (idx, rect, location) in missing_pages.into_iter().flatten() {
+                    self.paint_fs_spread_loading(&painter, rect, idx, &location);
+                }
+
+                // ZipPla ズーム照準中の枠 (見開き)。離すと枠の範囲が全画面化する。
+                if let Some(frame) = aim_frame {
+                    let frame_painter = ui.painter().with_clip_rect(image_rect);
+                    let dim = egui::Color32::from_black_alpha(120);
+                    for r in capture_region_outside_rects(image_rect, frame) {
+                        frame_painter.rect_filled(r, 0.0, dim);
+                    }
+                    frame_painter.rect_stroke(
+                        frame,
+                        0.0,
+                        egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                        egui::StrokeKind::Outside,
+                    );
                 }
             } else {
-                ResolvedDisplayPlacement::Normal {
-                    zoom_pan: resolved_zoom_pan,
+                if display_override.is_none() {
+                    self.resolve_fs_initial_placement(
+                        self.fullscreen_idx.unwrap_or(left_idx),
+                        selected_current,
+                        image_rect,
+                        None,
+                        FullscreenPageMaterialKind::Provisional,
+                    );
                 }
-            };
+                let painter = ui
+                    .painter()
+                    .with_clip_rect(canonical_demand::spread_clip_rect(
+                        ui.painter().clip_rect(),
+                        image_rect,
+                        zoom_pan,
+                        [content_left, content_right],
+                        fit_mode,
+                        fit_scale_limits,
+                        self.fs_zoom_mode_effective(),
+                    ));
 
-            // ZipPla ズーム確定中は gap も合成ページと同率 (total_scale / fit_scale = zoom) で拡大し、
-            // composite に含めた gap_page と整合させる (Codex P3: 照準枠 ↔ 確定の表示範囲を一致)。
-            // 通常表示・照準・手動 Ctrl+ホイールズームでは従来どおり一定の gap を使う。
-            let effective_gap = if self.fs_zoom_active && self.fs_zoom_mode_engaged() {
-                spread_gap * (total_scale / fit_scale.max(f32::EPSILON))
-            } else {
-                spread_gap
-            };
-
-            // 見える領域を中央に配置し、フルページ矩形はその背後へ戻す。
-            let spread_rects = layout_spread_page_rects(
-                center,
-                geometry,
-                total_scale,
-                effective_gap,
-                pixels_per_point,
-                left_bbox,
-                right_bbox,
-                content_active,
-            );
-
-            // 左右を独立に物理ピクセルへ寄せると、レイアウトが空けた間隔が最終矩形では
-            // 保たれない (§1.154)。寄せ終わった矩形を先に求め、1 か所で両方を置き直す。
-            // 片側だけ寄せ直さないのは、それだと組が中心からずれるため。
-            let spread_offsets = {
-                let mut resolve = |rect,
-                                   idx,
-                                   source_size,
-                                   layout_source,
-                                   rot,
-                                   display_tex,
-                                   allow_thumbnail,
-                                   content_bbox| {
-                    let handle =
-                        self.fs_spread_page_paint_resource(idx, display_tex, allow_thumbnail)?;
-                    self.resolve_fs_spread_page_payload_transform(
-                        &handle,
+                // サイズ不明の場合は均等分割フォールバック
+                // (ズーム/パンはサイズが分かってからでないと正しく計算できないため適用しない)
+                let spread_gap = quantize_points_to_physical_pixels(
+                    self.settings.spread_page_gap_px.min(200) as f32,
+                    pixels_per_point,
+                );
+                let half_w = (image_rect.width() - spread_gap).max(2.0) / 2.0;
+                let left_rect = egui::Rect::from_min_size(
+                    image_rect.min,
+                    egui::vec2(half_w, image_rect.height()),
+                );
+                let right_rect = egui::Rect::from_min_size(
+                    egui::pos2(image_rect.min.x + half_w + spread_gap, image_rect.min.y),
+                    egui::vec2(half_w, image_rect.height()),
+                );
+                for (
+                    rect,
+                    idx,
+                    source_size,
+                    layout_source,
+                    rot,
+                    location,
+                    display_tex,
+                    allow_thumbnail,
+                    content_bbox,
+                ) in [
+                    (
+                        left_rect,
+                        left_idx,
+                        left_coordinate_size,
+                        left_page_layout_source,
+                        left_rot,
+                        &left_location,
+                        left_display_tex.as_ref(),
+                        left_allow_thumbnail,
+                        content_left,
+                    ),
+                    (
+                        right_rect,
+                        right_idx,
+                        right_coordinate_size,
+                        right_page_layout_source,
+                        right_rot,
+                        &right_location,
+                        right_display_tex.as_ref(),
+                        right_allow_thumbnail,
+                        content_right,
+                    ),
+                ] {
+                    if let Some(mut page) = self.prepare_fs_spread_page(
+                        &painter,
                         image_rect,
                         rect,
                         idx,
                         source_size,
                         layout_source,
                         rot,
+                        &bg_style,
+                        location,
+                        display_tex,
+                        allow_thumbnail,
                         content_bbox,
                         pixels_per_point,
-                        resolved_placement,
-                    )
-                };
-                let left = resolve(
-                    spread_rects.left_rect,
-                    left_idx,
-                    left_coordinate_size,
-                    left_page_layout_source,
-                    left_rot,
-                    left_display_tex.as_ref(),
-                    left_allow_thumbnail,
-                    content_left,
-                );
-                let right = resolve(
-                    spread_rects.right_rect,
-                    right_idx,
-                    right_coordinate_size,
-                    right_page_layout_source,
-                    right_rot,
-                    right_display_tex.as_ref(),
-                    right_allow_thumbnail,
-                    content_right,
-                );
-                match (left, right) {
-                    (Some(left), Some(right)) => align_spread_pages_for_gap(
-                        &left,
-                        &right,
-                        (effective_gap.max(0.0) * pixels_per_point).round(),
-                        pixels_per_point,
-                    ),
-                    // 片方でも最終矩形が出せないなら合わせない (もう片方だけ動かすと
-                    // 組が中心からずれる)。
-                    _ => (egui::Vec2::ZERO, egui::Vec2::ZERO),
-                }
-            };
-
-            self.fullscreen_page_layout
-                .begin(FullscreenPageLayoutKind::Spread);
-            for (
-                page_offset,
-                rect,
-                idx,
-                source_size,
-                layout_source,
-                rot,
-                location,
-                display_tex,
-                allow_thumbnail,
-                content_bbox,
-            ) in [
-                (
-                    spread_offsets.0,
-                    spread_rects.left_rect,
-                    left_idx,
-                    left_coordinate_size,
-                    left_page_layout_source,
-                    left_rot,
-                    &left_location,
-                    left_display_tex.as_ref(),
-                    left_allow_thumbnail,
-                    content_left,
-                ),
-                (
-                    spread_offsets.1,
-                    spread_rects.right_rect,
-                    right_idx,
-                    right_coordinate_size,
-                    right_page_layout_source,
-                    right_rot,
-                    &right_location,
-                    right_display_tex.as_ref(),
-                    right_allow_thumbnail,
-                    content_right,
-                ),
-            ] {
-                if let Some(mut page) = self.prepare_fs_spread_page(
-                    &painter,
-                    image_rect,
-                    rect,
-                    idx,
-                    source_size,
-                    layout_source,
-                    rot,
-                    &bg_style,
-                    location,
-                    display_tex,
-                    allow_thumbnail,
-                    content_bbox,
-                    pixels_per_point,
-                    resolved_placement,
-                    page_offset,
-                    submit_final
-                        && !original_preview_active
-                        && !color_faithful_rendition_unit
-                        && self.settings.page_turn_animation_enabled
-                        && self.page_turn_view_eligible(idx),
-                ) {
-                    if let Some(occurrence) =
-                        occurrences.iter().find(|occurrence| occurrence.idx == idx)
-                    {
-                        page.occurrence = *occurrence;
+                        ResolvedDisplayPlacement::Normal { zoom_pan: None },
+                        // 寸法未確定のフォールバック。間隔合わせの前提 (最終幅が分かって
+                        // いること) が成り立たないので、ここでは合わせない。
+                        egui::Vec2::ZERO,
+                        false,
+                    ) {
+                        if let Some(occurrence) =
+                            occurrences.iter().find(|occurrence| occurrence.idx == idx)
+                        {
+                            page.occurrence = *occurrence;
+                        }
+                        page.live = false;
+                        prepared_pages[usize::from(idx == right_idx)] = Some(page);
+                    } else {
+                        missing_pages[usize::from(idx == right_idx)] =
+                            Some((idx, rect, location.as_str()));
                     }
-                    page.spine = Some(spread_rects.spine);
-                    if submit_final {
-                        page = self.page_turn_bind_prepared(page);
-                    }
-                    self.fullscreen_page_layout
-                        .push_occurrence(page.transform, page.occurrence);
-                    prepared_pages[usize::from(idx == right_idx)] = Some(page);
-                } else {
-                    missing_pages[usize::from(idx == right_idx)] =
-                        Some((idx, rect, location.as_str()));
                 }
-            }
-            submitted_sources = self.submit_fs_spread_prepared(
-                ctx,
-                prepared_pages,
-                display_override.is_some(),
-                submit_final,
-            );
-            for (idx, rect, location) in missing_pages.into_iter().flatten() {
-                self.paint_fs_spread_loading(&painter, rect, idx, &location);
+                submitted_sources = self.submit_fs_spread_prepared(
+                    ctx,
+                    prepared_pages,
+                    display_override.is_some(),
+                    submit_final,
+                );
+                for (idx, rect, location) in missing_pages.into_iter().flatten() {
+                    self.paint_fs_spread_loading(&painter, rect, idx, &location);
+                }
+                // フォールバック分岐: サイズ未確定でアスペクト比が崩れる可能性があるため、
+                // ルーペ用レイアウトには書かない (ルーペは非見開きパスのロジックで描画しない)。
+                self.fullscreen_page_layout.clear();
             }
 
-            // ZipPla ズーム照準中の枠 (見開き)。離すと枠の範囲が全画面化する。
-            if let Some(frame) = aim_frame {
-                let frame_painter = ui.painter().with_clip_rect(image_rect);
-                let dim = egui::Color32::from_black_alpha(120);
-                for r in capture_region_outside_rects(image_rect, frame) {
-                    frame_painter.rect_filled(r, 0.0, dim);
-                }
-                frame_painter.rect_stroke(
-                    frame,
-                    0.0,
-                    egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                    egui::StrokeKind::Outside,
-                );
-            }
-        } else {
-            // サイズ不明の場合は均等分割フォールバック
-            // (ズーム/パンはサイズが分かってからでないと正しく計算できないため適用しない)
-            let spread_gap = quantize_points_to_physical_pixels(
-                self.settings.spread_page_gap_px.min(200) as f32,
-                pixels_per_point,
-            );
-            let half_w = (image_rect.width() - spread_gap).max(2.0) / 2.0;
-            let left_rect =
-                egui::Rect::from_min_size(image_rect.min, egui::vec2(half_w, image_rect.height()));
-            let right_rect = egui::Rect::from_min_size(
-                egui::pos2(image_rect.min.x + half_w + spread_gap, image_rect.min.y),
-                egui::vec2(half_w, image_rect.height()),
-            );
-            for (
-                rect,
-                idx,
-                source_size,
-                layout_source,
-                rot,
-                location,
-                display_tex,
-                allow_thumbnail,
-                content_bbox,
-            ) in [
-                (
-                    left_rect,
-                    left_idx,
-                    left_coordinate_size,
-                    left_page_layout_source,
-                    left_rot,
-                    &left_location,
-                    left_display_tex.as_ref(),
-                    left_allow_thumbnail,
-                    content_left,
-                ),
-                (
-                    right_rect,
-                    right_idx,
-                    right_coordinate_size,
-                    right_page_layout_source,
-                    right_rot,
-                    &right_location,
-                    right_display_tex.as_ref(),
-                    right_allow_thumbnail,
-                    content_right,
-                ),
-            ] {
-                if let Some(mut page) = self.prepare_fs_spread_page(
-                    &painter,
-                    image_rect,
-                    rect,
-                    idx,
-                    source_size,
-                    layout_source,
-                    rot,
-                    &bg_style,
-                    location,
-                    display_tex,
-                    allow_thumbnail,
-                    content_bbox,
-                    pixels_per_point,
-                    ResolvedDisplayPlacement::Normal { zoom_pan: None },
-                    // 寸法未確定のフォールバック。間隔合わせの前提 (最終幅が分かって
-                    // いること) が成り立たないので、ここでは合わせない。
-                    egui::Vec2::ZERO,
-                    false,
-                ) {
-                    if let Some(occurrence) =
-                        occurrences.iter().find(|occurrence| occurrence.idx == idx)
-                    {
-                        page.occurrence = *occurrence;
-                    }
-                    page.live = false;
-                    prepared_pages[usize::from(idx == right_idx)] = Some(page);
-                } else {
-                    missing_pages[usize::from(idx == right_idx)] =
-                        Some((idx, rect, location.as_str()));
-                }
-            }
-            submitted_sources = self.submit_fs_spread_prepared(
-                ctx,
-                prepared_pages,
-                display_override.is_some(),
-                submit_final,
-            );
-            for (idx, rect, location) in missing_pages.into_iter().flatten() {
-                self.paint_fs_spread_loading(&painter, rect, idx, &location);
-            }
-            // フォールバック分岐: サイズ未確定でアスペクト比が崩れる可能性があるため、
-            // ルーペ用レイアウトには書かない (ルーペは非見開きパスのロジックで描画しない)。
-            self.fullscreen_page_layout.clear();
+            break;
         }
-
         submitted_sources
     }
 
@@ -51233,7 +56957,7 @@ impl App {
         full_rect: egui::Rect,
         page_infos: &[FsTopBarPageInfo],
         close_fs: &mut bool,
-        page_nav: &mut FsPageNav,
+        page_nav: &mut FsPageNavRequest,
         side_panel_mode: crate::settings::FsSidePanelMode,
         side_panel_mode_pressed: &mut bool,
         side_panel_visible: bool,
@@ -51322,6 +57046,7 @@ impl App {
         touch_target_frame: u64,
         shift_view: Option<&SpreadShiftHudView>,
         pre_resolved_close: Option<BarButtonResponse>,
+        mut depth_controls: Option<(bool, bool, &mut bool)>,
     ) {
         let menu_eligibility =
             FsTopMenuEligibility::new(is_video, panorama_active, panorama_mode_active);
@@ -51416,14 +57141,23 @@ impl App {
                 |p, c, r| draw_close_icon(p, c, r),
             )
         };
-        let close_tooltip = if panorama_active {
+        let depth_active = depth_controls
+            .as_ref()
+            .is_some_and(|(active, _, _)| *active);
+        let close_tooltip = if depth_active {
+            "3D 写真を終了 (フルスクリーンを閉じるには Esc)"
+        } else if panorama_active {
             "360° モードを抜ける (フルスクリーンを閉じるには Esc)"
         } else {
             "閉じる [Esc]"
         };
         let close_resp = close_resp.hover_tip_dark(close_tooltip);
         if close_resp.clicked() {
-            if panorama_active {
+            if depth_active {
+                if let Some((_, _, pressed)) = depth_controls.as_mut() {
+                    **pressed = true;
+                }
+            } else if panorama_active {
                 // 360 モード中は × → 360 解除 (toggle_panorama_mode が OFF 経路に入る)。
                 *panorama_pressed = true;
             } else {
@@ -51431,7 +57165,7 @@ impl App {
             }
         }
         if close_resp.hovered() {
-            *page_nav = FsPageNav::None;
+            *page_nav = FsPageNavRequest::default();
         }
         next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
 
@@ -51452,7 +57186,7 @@ impl App {
                 *overflow_request = Some(FsOverflowOpenRequest::Root);
             }
             if overflow_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
@@ -51480,7 +57214,7 @@ impl App {
                 *top_bar_lock_pressed = true;
             }
             if lock_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
@@ -51514,7 +57248,7 @@ impl App {
                 *window_mode_pressed = true;
             }
             if wm_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
@@ -51547,7 +57281,7 @@ impl App {
                 }
             }
             if camera_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
@@ -51575,14 +57309,14 @@ impl App {
                 *vst3_pressed = true;
             }
             if vst_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
 
         // ▶/⏸ スライドショーボタン (画像モード) または ▦ タイルボタン (動画モード)
         // 360 モード中は非表示。
-        if panorama_mode_active {
+        if panorama_mode_active && !depth_active {
             // skip
         } else if is_video {
             let tile_resp = draw_bar_button(
@@ -51603,7 +57337,7 @@ impl App {
                 *tile_pressed = true;
             }
             if tile_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
         } else {
             let play_resp = draw_bar_button(
@@ -51642,7 +57376,7 @@ impl App {
                 *slideshow_pressed = true;
             }
             if play_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
 
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
@@ -51668,7 +57402,7 @@ impl App {
                 keymap.first_chord_bracket_label("左回転", KeyAction::FsRotateCcw)
             ));
             if rotate_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             let popup = crate::os_theme::dark_menu_popup(&rotate_resp);
             fs_close_menu_on_outside_press(&popup, &rotate_resp);
@@ -51723,7 +57457,7 @@ impl App {
                 *side_panel_mode_pressed = true;
             }
             if info_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
@@ -51757,7 +57491,7 @@ impl App {
                 *panorama_projection_popup_open = !*panorama_projection_popup_open;
             }
             if proj_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         } else if *panorama_projection_popup_open {
@@ -51903,12 +57637,13 @@ impl App {
                 }
             };
             // 入れるかの判断は V キー / 復帰と同じ関数が持つ。理由文は上の分岐が選ぶ。
-            let is_enabled = crate::panorama::entry_allowed(
-                panorama_trigger,
-                is_video,
-                *reading_flow,
-                is_spread_double,
-            );
+            let is_enabled = !depth_active
+                && crate::panorama::entry_allowed(
+                    panorama_trigger,
+                    is_video,
+                    *reading_flow,
+                    is_spread_double,
+                );
             let pano_resp = draw_bar_button(
                 ui,
                 next_x,
@@ -51936,13 +57671,49 @@ impl App {
                 *panorama_pressed = true;
             }
             if pano_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         }
 
         // 📖 表示モードボタン (画像のみ。動画では非表示)
         // 360 モード中も非表示 (360 は強制 Single)。
+        if let Some((active, allowed, pressed)) = depth_controls.as_mut() {
+            let response = draw_bar_button(
+                ui,
+                next_x,
+                bar_rect.min.y + BAR_BUTTON_MARGIN,
+                "fs_depth_parallax_btn",
+                |hovered| bar_button_bg(hovered && *allowed, *active),
+                *active,
+                |painter, center, _| {
+                    painter.text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        "3D",
+                        egui::FontId::proportional(14.0),
+                        if *allowed || *active {
+                            egui::Color32::WHITE
+                        } else {
+                            egui::Color32::from_gray(90)
+                        },
+                    );
+                },
+            );
+            let shortcut = keymap.chord_labels(KeyAction::FsDepthParallax).join(" / ");
+            let response = response.hover_tip_dark(if shortcut.is_empty() {
+                "3D 写真".to_owned()
+            } else {
+                format!("3D 写真 [{shortcut}]")
+            });
+            if response.clicked() && (*allowed || *active) {
+                **pressed = true;
+            }
+            if response.hovered() {
+                *page_nav = FsPageNavRequest::default();
+            }
+            next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
+        }
         let spread_active = spread_mode.is_spread() || !reading_flow.is_paged();
         let sm = *spread_mode;
         let mut spread_resp_rect = egui::Rect::NOTHING;
@@ -52008,7 +57779,7 @@ impl App {
                 *fit_popup_open = false;
             }
             if spread_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
         } else if *spread_popup_open {
             // 動画モードに切り替わったときは popup を閉じる (表示モードは画像のみ)
@@ -52379,7 +58150,7 @@ impl App {
                 *spread_popup_open = false;
             }
             if mf_resp.hovered() {
-                *page_nav = FsPageNav::None;
+                *page_nav = FsPageNavRequest::default();
             }
             next_x -= BAR_BUTTON_SIZE + BAR_BUTTON_GAP;
         } else if *fit_popup_open {
@@ -52463,7 +58234,7 @@ impl App {
             let row_ai_info = page
                 .ai_upscale_info
                 .as_ref()
-                .map(|(label, width, height)| (label.as_str(), *width, *height));
+                .map(|(label, state)| (label.as_str(), *state));
             let info_text = top_bar_info_text(page, is_video, video_meta);
             let (path_font_size, info_font_size, row_y) = if two_rows {
                 (
@@ -52554,7 +58325,7 @@ impl App {
                     format!("{}\n{}", page.location_display, info_text)
                 };
                 if response.hovered() {
-                    *page_nav = FsPageNav::None;
+                    *page_nav = FsPageNavRequest::default();
                 }
                 let _ = response.hover_tip_dark(full_text);
             }
@@ -52616,6 +58387,21 @@ fn fs_ai_status_bottom_offset(
     // 画面下端より下に出ることはないので、退避量が正になったら効かせない。
     let label = (top - LABEL_GAP - screen_bottom).min(SCREEN_MARGIN);
     seek.min(label)
+}
+
+/// Keep completion fading paused until both AI and its displayed composite finish.
+fn fs_ai_status_activity(
+    job: crate::app::FinalAiJobState,
+    displayed: crate::app::DisplayedFinalAiState,
+    is_loading: bool,
+    has_ai_pending: bool,
+    raw_active: bool,
+) -> (bool, bool, bool) {
+    let is_upscaling = job == crate::app::FinalAiJobState::Running
+        || displayed == crate::app::DisplayedFinalAiState::Processing;
+    let is_upscaled = matches!(displayed, crate::app::DisplayedFinalAiState::Applied { .. });
+    let any_busy = is_loading || has_ai_pending || is_upscaling || raw_active;
+    (is_upscaling, is_upscaled, any_busy)
 }
 
 /// 読み込み中であることは画像左下のラベルが単独で持つ。ここへ同じ行を積むと、この枠が
@@ -52793,7 +58579,7 @@ impl FsHudPopupWheelInput {
 }
 
 fn consume_fs_hud_popup_wheel(ctx: &egui::Context) {
-    crate::wheel_input::consume_wheel_input(ctx);
+    crate::wheel_input::consume_popup_wheel_input(ctx);
 }
 
 fn fs_fit_popup_frame() -> egui::Frame {
@@ -53188,26 +58974,41 @@ impl App {
     /// 現在有効な AI 処理のモデル名を結合して返す。
     /// `show_auto_prefix` が true の場合、自動選択時に「自動: 」プレフィックスを付ける。
     fn ai_model_label(&self, fs_idx: usize, show_auto_prefix: bool) -> String {
+        self.ai_request_label(
+            fs_idx,
+            self.ai_denoise_model,
+            self.ai_upscale_enabled
+                .then_some(self.ai_upscale_model_override),
+            show_auto_prefix,
+        )
+    }
+
+    fn ai_request_label(
+        &self,
+        idx: usize,
+        denoise: Option<crate::ai::ModelKind>,
+        upscale: Option<Option<crate::ai::ModelKind>>,
+        show_auto_prefix: bool,
+    ) -> String {
         let mut labels = Vec::new();
-        if let Some(denoise_kind) = self.ai_denoise_model {
-            labels.push(denoise_kind.display_label().to_string());
+        if let Some(kind) = denoise {
+            labels.push(kind.display_label().to_string());
         }
-        if self.ai_upscale_enabled {
-            let upscale_label = match self.ai_upscale_model_override {
-                Some(k) => k.display_label().to_string(),
+        if let Some(request) = upscale {
+            labels.push(match request {
+                Some(kind) => kind.display_label().to_string(),
                 None => self
                     .ai_classify_cache
-                    .get(&fs_idx)
-                    .map(|c| {
+                    .get(&idx)
+                    .map(|category| {
                         if show_auto_prefix {
-                            format!("自動: {}", c.display_label())
+                            format!("自動: {}", category.display_label())
                         } else {
-                            c.display_label().to_string()
+                            category.display_label().to_string()
                         }
                     })
                     .unwrap_or_else(|| "自動".to_string()),
-            };
-            labels.push(upscale_label);
+            });
         }
         labels.join(" + ")
     }
@@ -53221,32 +59022,36 @@ impl App {
     }
 
     /// フルスクリーン左下に AI 処理ステータスを表示する。
-    fn draw_fs_ai_status(&mut self, ui: &mut egui::Ui, fs_idx: usize) {
+    fn draw_fs_ai_status(
+        &mut self,
+        ui: &mut egui::Ui,
+        fs_idx: usize,
+        display_stage: FsDisplayStage,
+    ) {
         let has_ai_pending = !self.final_ai_pending.is_empty();
-        let is_upscaling = self
-            .final_ai_pending
-            .keys()
-            .any(|key| key.edit_key.idx == fs_idx);
-        let is_prefetching_ai = !is_upscaling
-            && self
-                .final_ai_pending
-                .keys()
-                .any(|key| key.edit_key.idx != fs_idx);
-        let is_upscaled = self
-            .final_ai_cache
-            .keys()
-            .any(|key| key.edit_key.idx == fs_idx);
+        let displayed = self.displayed_final_ai_state(fs_idx, display_stage);
+        self.notify_displayed_manga_note(ui.ctx(), fs_idx, displayed);
+        let job = self.final_ai_job_state(fs_idx);
         let is_loading = self.fs_pending.contains_key(&fs_idx);
         let raw_indicator = self
             .settings
             .fullscreen_prefetch_status_visible
             .then(|| self.raw_prefetch_indicator(fs_idx))
             .flatten();
-        let any_busy = is_loading
-            || has_ai_pending
-            || raw_indicator
+        let (is_upscaling, is_upscaled, any_busy) = fs_ai_status_activity(
+            job,
+            displayed,
+            is_loading,
+            has_ai_pending,
+            raw_indicator
                 .as_ref()
-                .is_some_and(|row| row.active_count > 0);
+                .is_some_and(|row| row.active_count > 0),
+        );
+        let is_prefetching_ai = !is_upscaling
+            && self
+                .final_ai_pending
+                .keys()
+                .any(|key| key.edit_key.idx != fs_idx);
 
         let prefetch_indicator = self.final_ai_prefetch_indicator(fs_idx);
         let content = fs_ai_status_content(
@@ -53274,7 +59079,9 @@ impl App {
                 egui::Color32::from_rgb(180, 210, 255),
             ));
         } else if content.lines.contains(&FsAiStatusLine::Complete) {
-            let label = self.ai_model_label(fs_idx, false);
+            let label = self
+                .top_bar_ai_upscale_info(fs_idx, display_stage)
+                .map_or_else(|| self.ai_model_label(fs_idx, false), |(label, _)| label);
             lines.push((
                 format!("AI 処理完了 ({})", label),
                 egui::Color32::from_rgb(80, 220, 80),
@@ -53339,7 +59146,7 @@ impl App {
             self.fs_loading_label_top,
             ctx.content_rect().bottom(),
         );
-        egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
+        let status_area = egui::Area::new(egui::Id::unique("fs_ai_status_overlay"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, bottom_offset))
             .show(&ctx, |ui| {
@@ -53364,6 +59171,8 @@ impl App {
                         }
                     });
             });
+
+        crate::cvd_sim::add_indicator_obstacle(&ctx, status_area.response.rect);
 
         // フェードアウト中のみ毎フレーム再描画。処理中の進捗更新は
         // poll_final_ai 側が完了時に repaint を要求するのでここでの busy-loop repaint は不要。
@@ -53611,6 +59420,7 @@ impl App {
         // ジョブ寿命に連動した専用ステータスも描く。トーストが無いフレームでも必要。
         self.draw_erase_inpaint_progress(ui, full_rect, ctx, drawing_surface);
         self.draw_animation_expansion_progress(ui, full_rect, ctx, drawing_surface);
+        self.draw_depth_wait_indicator(ui, full_rect, ctx, drawing_surface);
 
         let Some((ref text, start_time, duration)) = self.fs_feedback_toast else {
             return;
@@ -53695,7 +59505,7 @@ impl App {
         if let Some(action) = self.fs_feedback_toast_action.clone() {
             let resp = action.response(&toast_ui, toast_rect);
             if resp.clicked() {
-                action.activate(ctx);
+                self.activate_feedback_action(&action, ctx);
                 self.fs_feedback_toast = None;
                 self.fs_feedback_toast_action = None;
                 self.fs_feedback_toast_surface = None;
@@ -53704,6 +59514,72 @@ impl App {
 
         // フェードアウト中は 30fps で再描画
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+
+    /// A visual hint for the existing pending Depth owner, independent of its panel.
+    pub(crate) fn draw_depth_wait_indicator(
+        &self,
+        ui: &egui::Ui,
+        full_rect: egui::Rect,
+        ctx: &egui::Context,
+        drawing_surface: crate::app::ActionSurface,
+    ) {
+        if drawing_surface != crate::app::ActionSurface::Viewer
+            || !self.window_visible
+            || ctx.input(|input| input.viewport().minimized == Some(true))
+        {
+            return;
+        }
+        let Some(status) = self.depth_wait_status() else {
+            return;
+        };
+        let crate::fs_exclusive_view::FsExclusiveView::Depth(state) = &self.fs_exclusive_view
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let elapsed = now
+            .checked_duration_since(state.wait_started_at)
+            .unwrap_or_default();
+        if !status.visible_at(state.wait_started_at, now) {
+            // A single delayed wake owns the flicker gate even for a quiet NotYet
+            // source. This does not poll the request or animate a hidden bar.
+            ctx.request_repaint_after(
+                std::time::Duration::from_millis(150).saturating_sub(elapsed),
+            );
+            return;
+        }
+        let image_region = self
+            .fullscreen_page_layout
+            .single_page()
+            .map_or(full_rect, |page| page.transform.viewport_rect);
+        let mut available = image_region.intersect(full_rect).shrink(8.0);
+        // Reserve hover chrome as well as locked chrome; page info lives at the
+        // bottom and must not compete with the waiting message on small screens.
+        available.min.y = available.min.y.max(full_rect.top() + 160.0);
+        available.max.y = available.max.y.min(full_rect.bottom() - 48.0);
+        if state.panel_visible
+            && let Some(panel) =
+                ctx.data(|data| data.get_temp::<egui::Rect>(self.depth_panel_rect_id()))
+            && panel.intersects(available)
+        {
+            available.max.x = available.max.x.min(panel.left() - 12.0);
+        }
+        let cancel = self
+            .keymap
+            .first_chord_label(KeyAction::FsDepthParallax)
+            .map(|label| format!("{label} で取り消し"));
+        if crate::ui_depth_wait::paint_depth_wait_indicator(
+            ui,
+            available,
+            status.overlay_text(),
+            cancel.as_deref(),
+            elapsed,
+        )
+        .is_some()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
     }
 
     /// 現ページの全フレーム展開中に、初回 decode / 先読み後の昇格を問わず出すステータス。
@@ -53923,6 +59799,10 @@ impl App {
                 Self::nav_noop_title(FsNavNoOpReason::PanoramaEditUnavailable),
                 vec!["V キーで 360° ビューを終了してから編集してください"],
             ),
+            FsBoundaryHint::NavNoOp {
+                reason: reason @ FsNavNoOpReason::PlaneEntry(_),
+                ..
+            } => (Self::nav_noop_title(reason), Vec::new()),
             FsBoundaryHint::NavNoOp {
                 reason:
                     reason @ (FsNavNoOpReason::RawDevelopmentPending
@@ -54454,16 +60334,20 @@ impl App {
     }
 
     pub(crate) fn save_image_capture_to_file(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        self.try_save_image_capture_to_file(ctx, fs_idx);
+    }
+
+    fn try_save_image_capture_to_file(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
         if self.capture_pending.is_some() {
             self.show_feedback_warning("キャプチャ保存中です".to_string());
-            return;
+            return false;
         }
 
         let work = match self.prepare_capture_pixel_work(ctx, fs_idx) {
             Ok(work) => work,
             Err(err) => {
                 self.show_feedback_error(err);
-                return;
+                return false;
             }
         };
         let format = self.settings.capture_format;
@@ -54495,14 +60379,20 @@ impl App {
                 self.capture_pending = Some(crate::app::CapturePending { rx });
                 self.show_feedback_toast(format!("キャプチャを保存中 ({})", format.label()));
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                true
             }
             Err(err) => {
                 self.show_feedback_warning(format!("保存 worker を開始できません: {err}"));
+                false
             }
         }
     }
 
     pub(crate) fn begin_capture_region_selection(&mut self, ctx: &egui::Context, fs_idx: usize) {
+        if self.fs_exclusive_view.is_plane_view() {
+            self.show_feedback_warning("魚眼中は範囲コピーを使用できません".into());
+            return;
+        }
         if self.is_overlay_edit_mode_active() || self.analysis_mode {
             self.show_feedback_warning("通常表示で範囲コピーしてください".to_string());
             return;
@@ -54532,8 +60422,8 @@ impl App {
 
         let wait_for_release = ctx.input(|i| i.pointer.primary_down());
         self.capture_region_selection = Some(CaptureRegionSelection::new(fs_idx, wait_for_release));
-        self.fs_pan_drag_start = None;
-        self.fs_rotation_drag_start = None;
+        self.fs_canvas_drag.set_pan_start(None);
+        self.fs_canvas_drag.set_rotation_start(None);
         self.show_feedback_warning("ドラッグでコピー範囲を選択".to_string());
         ctx.request_repaint();
     }
@@ -54777,6 +60667,18 @@ impl App {
                         }
                     }
                 }
+                egui::Event::PointerButtonReleased {
+                    button: egui::PointerButton::Primary,
+                    ..
+                } => {
+                    primary_down = false;
+                    if selection.wait_for_release {
+                        selection.wait_for_release = false;
+                        continue;
+                    }
+                    self.capture_region_selection = None;
+                    return Some(CaptureRegionTerminalEffect::Cancel);
+                }
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
@@ -54880,6 +60782,12 @@ impl App {
         work: crate::capture::CapturePixelWork,
         toast: &str,
     ) {
+        #[cfg(test)]
+        let Some(work) =
+            crate::ui_dialogs::context_menu::intercept_capture_clipboard_work_for_test(work)
+        else {
+            return;
+        };
         let clipboard_seq = crate::ui_dialogs::context_menu::reserve_clipboard_write_sequence();
         std::thread::Builder::new()
             .name("image-capture-clipboard".into())
@@ -54925,6 +60833,16 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
     ) -> Result<crate::capture::CapturePixelWork, String> {
+        if self.fs_exclusive_view.is_plane_view() {
+            let request =
+                self.plane_frame_request(crate::plane_view_wgpu::PlaneOutputChoice::Canvas)?;
+            let basename = format!(
+                "{}_fisheye",
+                self.capture_basename_for_idx(idx)
+                    .unwrap_or_else(|| "image".into())
+            );
+            return Ok(crate::capture::CapturePixelWork::PlaneView { basename, request });
+        }
         match self.resolve_visible_spread_output_pair(idx) {
             SpreadPair::Single => self
                 .prepare_capture_pixel_job(ctx, idx)
@@ -55037,6 +60955,16 @@ impl App {
         indices
     }
 
+    /// 本だけの選択も受け付け、実行時に中のページを選ぶ案内を出す。
+    /// メニューとツールバーは実処理と同じチェック優先・smart folder の規則を使う。
+    pub(crate) fn grid_book_add_has_selection(&self) -> bool {
+        self.checked
+            .iter()
+            .copied()
+            .chain(self.selected.filter(|_| self.checked.is_empty()))
+            .any(|idx| self.items.get(idx).is_some() && self.smart_folder_rule_qualifies_index(idx))
+    }
+
     pub(crate) fn add_grid_selection_to_named_book(
         &mut self,
         ctx: &egui::Context,
@@ -55055,7 +60983,17 @@ impl App {
         let target_folder = crate::books::book_folder(&self.book_root_path(), &book_name);
         let mut sources = Vec::new();
         let mut errors = Vec::new();
+        let mut skipped_containers = 0;
         for idx in indices {
+            // 本体はページへ変換しない。エラー文ではなく種類で除外し、画像との混在を許す。
+            if self
+                .items
+                .get(idx)
+                .is_some_and(grid_book_add_skips_container)
+            {
+                skipped_containers += 1;
+                continue;
+            }
             // ファイル名スタックの集約セルは、そのメンバー画像を 1 枚ずつ通常の Grid 追加と同じ規則
             // (同一本ページ拒否 + 色補正/非破壊回転の焼き込み) で展開する。Stack セルは
             // book_page_source_for_idx の対象外 (1 idx = N メンバー) なので専用経路で個別変換する。
@@ -55088,8 +61026,20 @@ impl App {
             return;
         }
         let count = sources.len();
-        self.start_book_append_to_named(ctx, book_name.clone(), sources);
-        self.show_feedback_warning(format!("「{book_name}」へ追加中: {count} ページ"));
+        if count == 0 {
+            self.show_feedback_warning(if skipped_containers > 0 {
+                BOOK_ADD_CONTAINERS_ONLY_HINT.to_string()
+            } else {
+                "選択中に追加できるページがありません".to_string()
+            });
+            return;
+        }
+        self.start_book_append_to_named(ctx, book_name.clone(), sources, skipped_containers);
+        let mut message = format!("「{book_name}」へ追加中: {count} ページ");
+        if skipped_containers > 0 {
+            message.push_str(&format!(" (フォルダ・本 {skipped_containers} 件は対象外)"));
+        }
+        self.show_feedback_warning(message);
     }
 
     pub(crate) fn add_clipboard_image_to_active_book(&mut self, ctx: &egui::Context) {
@@ -55131,7 +61081,7 @@ impl App {
             }
         };
         let book_name = self.active_book_name();
-        self.start_book_append_to_named(ctx, book_name, vec![source]);
+        self.start_book_append_to_named(ctx, book_name, vec![source], 0);
         self.show_feedback_warning("追加先の本へ追加中".to_string());
     }
 
@@ -55319,7 +61269,7 @@ impl App {
 
     /// `stage` は**呼び出し側が渡す**。同じ builder を製本と一括エクスポートが共有しており、
     /// 出力ごとに欲しい段が違うため (製本 = 編集まで / Ctrl+E = 表示用補正まで が既定)。
-    fn book_baked_edit_snapshot(
+    pub(crate) fn book_baked_edit_snapshot(
         &mut self,
         key: &str,
         idx: Option<usize>,
@@ -55677,10 +61627,22 @@ impl App {
         std::collections::VecDeque<crate::ui_dialogs::export_batch::ExportBatchTarget>,
         usize,
     ) {
+        self.grid_batch_export_targets_for_indices(self.grid_selection_indices())
+    }
+
+    pub(crate) fn grid_batch_export_targets_for_indices(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> (
+        std::collections::VecDeque<crate::ui_dialogs::export_batch::ExportBatchTarget>,
+        usize,
+    ) {
+        #[cfg(test)]
+        self.note_combine_work(|work| work.materializations += 1);
         use crate::ui_dialogs::export_batch::ExportBatchTarget;
         let mut targets = std::collections::VecDeque::new();
         let mut skipped = 0usize;
-        for idx in self.grid_selection_indices() {
+        for idx in indices {
             // スタックの集約セルは、本への追加と同じくメンバーを 1 枚ずつ展開する
             // (1 idx = N メンバーなので idx ベースの経路には乗らない)。
             if let Some(member_paths) = self.stack_member_paths(idx) {
@@ -55825,7 +61787,7 @@ impl App {
     }
 
     /// `Ok(None)` は対象外 (フォルダ / 動画 / 音声 / アーカイブ本体など)。
-    fn batch_export_item_for_idx(
+    pub(crate) fn batch_export_item_for_idx(
         &mut self,
         idx: usize,
     ) -> Result<Option<crate::export_batch::BatchExportItem>, String> {
@@ -55851,13 +61813,9 @@ impl App {
             rotation,
             self.settings.bake_stage_export_batch,
         )?;
-        Ok(Some(crate::export_batch::BatchExportItem {
-            filename,
-            dirname,
-            source,
-            edits,
-            composition_check: self.output_composition_check(idx),
-        }))
+        let mut item = crate::export_batch::BatchExportItem::new(filename, dirname, source, edits);
+        item.composition_check = self.output_composition_check(idx);
+        Ok(Some(item))
     }
 
     /// スタックメンバー (集約ビューでは `items` に現れない実ファイル)。idx を持たない
@@ -55880,15 +61838,14 @@ impl App {
             rotation,
             self.settings.bake_stage_export_batch,
         )?;
-        Ok(crate::export_batch::BatchExportItem {
-            filename: crate::capture::basename_for_path(path),
-            dirname: Self::batch_export_dirname_for_path(path),
-            source: crate::books::CompositeSource::File {
+        Ok(crate::export_batch::BatchExportItem::new(
+            crate::capture::basename_for_path(path),
+            Self::batch_export_dirname_for_path(path),
+            crate::books::CompositeSource::File {
                 path: path.to_path_buf(),
             },
             edits,
-            composition_check: None,
-        })
+        ))
     }
 
     /// `<dirname>` に入る名前。ZIP 内画像と PDF ページは、書庫そのものではなく
@@ -55907,7 +61864,7 @@ impl App {
         }
     }
 
-    fn batch_export_dirname_for_path(path: &std::path::Path) -> String {
+    pub(crate) fn batch_export_dirname_for_path(path: &std::path::Path) -> String {
         path.parent()
             .and_then(|parent| parent.file_name())
             .and_then(|name| name.to_str())
@@ -56039,7 +61996,11 @@ impl App {
                 }
                 (frames, Some(source_size))
             }
-            (Some(_), crate::export_dialog::ExportComposite::Spread { .. }) => {
+            (
+                Some(_),
+                crate::export_dialog::ExportComposite::Spread { .. }
+                | crate::export_dialog::ExportComposite::PlaneView(_),
+            ) => {
                 self.show_feedback_warning("SNS 分割の単ページを準備できませんでした".to_string());
                 return false;
             }
@@ -56065,6 +62026,12 @@ impl App {
                 selection[0] = true;
             }
         }
+        if matches!(
+            &target.composite,
+            crate::export_dialog::ExportComposite::PlaneView(_)
+        ) {
+            selection = [true, false, false, false, false];
+        }
         let original_include_metadata = self.settings.export_embed_metadata;
 
         // ここより前の失敗では one-shot の layout / 見開き pivot を保持する。
@@ -56072,7 +62039,7 @@ impl App {
         if sns_split_export {
             self.complete_sns_split_mode();
         }
-        self.export_dialog = Some(crate::export_dialog::ExportDialogState {
+        self.export_dialog = Some(Box::new(crate::export_dialog::ExportDialogState {
             source: target.source,
             source_label: target.source_label,
             original_format: target.original_format.clone(),
@@ -56092,7 +62059,14 @@ impl App {
             } else {
                 self.settings.export_default_scale
             },
-            basename: crate::capture::basename_from_text(&format!("{}_edited", target.basename)),
+            basename: crate::capture::basename_from_text(&if matches!(
+                &target.composite,
+                crate::export_dialog::ExportComposite::PlaneView(_)
+            ) {
+                target.basename.clone()
+            } else {
+                format!("{}_edited", target.basename)
+            }),
             output_dir_text: output_dir.display().to_string(),
             source_dir: target.source_dir,
             include_metadata: original_include_metadata,
@@ -56105,7 +62079,7 @@ impl App {
             original_include_metadata,
             initial_focus_done: false,
             error: None,
-        });
+        }));
         ctx.request_repaint();
         true
     }
@@ -56115,6 +62089,21 @@ impl App {
         ctx: &egui::Context,
         fs_idx: usize,
     ) -> Result<ExportDialogTarget, String> {
+        if self.fs_exclusive_view.is_plane_view() {
+            let request =
+                self.plane_frame_request(crate::plane_view_wgpu::PlaneOutputChoice::Export(
+                    crate::export_dialog::ExportScale::Full,
+                ))?;
+            let (_, label, _, source_dir, basename) = self.export_source_info_for_idx(fs_idx)?;
+            return Ok(ExportDialogTarget {
+                source: crate::export_dialog::ExportSource::RenderedSpread,
+                source_label: format!("魚眼の見た目: {label}"),
+                original_format: crate::save_with_metadata::SrcFormat::Other("fisheye".into()),
+                source_dir,
+                basename: format!("{basename}_fisheye"),
+                composite: crate::export_dialog::ExportComposite::PlaneView(request),
+            });
+        }
         match self.resolve_visible_spread_output_pair(fs_idx) {
             SpreadPair::Single => self.prepare_single_export_dialog_target(ctx, fs_idx),
             SpreadPair::Double { left, right } => {
@@ -56450,57 +62439,25 @@ impl App {
                 ui.add_enabled(
                     metadata_possible,
                     egui::Checkbox::new(&mut state.include_metadata, "AI プロンプト / EXIF を保持"),
-                );
+                )
+                .on_hover_text(concat!(
+                    "EXIF の縮小画像は外します。外せなかったときや、XMP などに縮小画像が残っていそうなときは、",
+                    "書き出しの後で知らせます (隠した部分が縮小画像に残ることがあります)。",
+                ));
                 if !metadata_possible {
-                    ui.small("形式変換、PDF、見開き合成ではメタデータ保持は無効です");
+                    ui.small("形式変換、PDF、見開き合成、魚眼ではメタデータ保持は無効です");
                 }
 
                 ui.add_space(6.0);
                 ui.label("出力サイズ");
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    for scale in crate::export_dialog::ExportScale::FIXED {
-                        let [w, h] = scale.scaled_size(base_size);
-                        ui.radio_value(
-                            &mut state.scale,
-                            scale,
-                            format!("{} ({}×{})", scale.label(), w, h),
-                        );
-                    }
-                    // 長辺 px 指定 (AI アップスケールの巨大サイズを一定上限へ収める用途)。
-                    let mut long_edge_px = match state.scale {
-                        crate::export_dialog::ExportScale::LongEdge(px) => px,
-                        _ => crate::export_dialog::ExportScale::DEFAULT_LONG_EDGE,
-                    };
-                    let is_long_edge =
-                        matches!(state.scale, crate::export_dialog::ExportScale::LongEdge(_));
-                    let [lw, lh] = crate::export_dialog::ExportScale::LongEdge(long_edge_px)
-                        .scaled_size(base_size);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .radio(is_long_edge, format!("長辺指定 ({lw}×{lh})"))
-                            .clicked()
-                        {
-                            state.scale = crate::export_dialog::ExportScale::LongEdge(long_edge_px);
-                        }
-                        let resp = ui.add(
-                            egui::DragValue::new(&mut long_edge_px)
-                                .range(
-                                    crate::export_dialog::ExportScale::LONG_EDGE_MIN
-                                        ..=crate::export_dialog::ExportScale::LONG_EDGE_MAX,
-                                )
-                                .suffix("px"),
-                        );
-                        crate::ui_helpers::set_accessibility_label(&resp, "長辺指定");
-                        if resp.changed() {
-                            state.scale = crate::export_dialog::ExportScale::LongEdge(long_edge_px);
-                        }
-                    });
-                });
+                let composite = &state.composite;
+                draw_export_size_options(ui, &mut state.scale, |scale| composite.output_size(scale, base_size));
 
                 ui.separator();
                 ui.label("出力するバリエーション");
-                if sns_split_export {
+                if matches!(&state.composite,crate::export_dialog::ExportComposite::PlaneView(_)) {
+                    ui.label("魚眼の見た目を書き出します");
+                } else if sns_split_export {
                     let reason = "SNS 分割では現在の設定のみ書き出します";
                     let mut current_selected = true;
                     ui.add_enabled(
@@ -56613,66 +62570,14 @@ impl App {
     }
 
     pub(crate) fn draw_export_progress_dialog(&mut self, ctx: &egui::Context) {
+        if self.export_pending.is_some() {
+            self.reject_busy_image_combine_shortcut(ctx);
+        }
         let Some(pending) = self.export_pending.as_mut() else {
             return;
         };
-        let mut dismiss_finished = false;
-        let mut request_cancel = false;
-        let progress = if pending.total == 0 {
-            0.0
-        } else {
-            pending.done as f32 / pending.total as f32
-        };
-
-        // CLAUDE.md「ダイアログ (egui::Window)」: anchor() はドラッグ不可になるため
-        // 必ず default_pos() を使う。
-        let progress_default_pos = ctx.content_rect().center() - egui::vec2(190.0, 100.0);
-        egui::Window::new("エクスポート進行状況")
-            .drag_area(egui::WindowDrag::Anywhere)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(progress_default_pos)
-            .show(ctx, |ui| {
-                ui.set_min_width(380.0);
-                ui.label(&pending.last_message);
-                ui.add(
-                    egui::ProgressBar::new(progress)
-                        .show_percentage()
-                        .text(format!("{} / {}", pending.done, pending.total)),
-                );
-                if !pending.errors.is_empty() {
-                    ui.add_space(8.0);
-                    ui.colored_label(
-                        egui::Color32::from_rgb(255, 140, 140),
-                        format!("{} 件のエラー", pending.errors.len()),
-                    );
-                    egui::ScrollArea::vertical()
-                        .scroll_source(egui::scroll_area::ScrollSource {
-                            drag: egui::scroll_area::DragScroll::Always,
-                            ..Default::default()
-                        })
-                        .max_height(120.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for err in &pending.errors {
-                                ui.small(format!("{}: {}", err.label, err.message));
-                            }
-                        });
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if pending.finished {
-                        if ui.button("閉じる").clicked() {
-                            dismiss_finished = true;
-                        }
-                    } else if pending.cancel_requested {
-                        ui.add_enabled(false, egui::Button::new("キャンセル中..."));
-                    } else if ui.button("キャンセル").clicked() {
-                        request_cancel = true;
-                    }
-                });
-            });
-
+        let (dismiss_finished, request_cancel) =
+            crate::ui_dialogs::export_batch::draw_progress_window(ctx, pending);
         if request_cancel {
             pending.cancel_requested = true;
             pending
@@ -56682,6 +62587,14 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if dismiss_finished {
+            if pending.origin == crate::export_dialog::ExportOrigin::Combine
+                && matches!(
+                    self.image_combine.session,
+                    Some(crate::ui_dialogs::image_combine::CombineSession::Writing { .. })
+                )
+            {
+                self.finish_combine_write(ctx);
+            }
             self.export_pending = None;
         }
     }
@@ -56690,6 +62603,7 @@ impl App {
         let Some(pending) = self.export_pending.as_mut() else {
             return;
         };
+        let combine = pending.origin == crate::export_dialog::ExportOrigin::Combine;
         let mut clear_pending = false;
         let mut toast: Option<String> = None;
         let mut reveal_path: Option<std::path::PathBuf> = None;
@@ -56704,6 +62618,10 @@ impl App {
                 Ok(crate::export_dialog::ExportEvent::Started { label }) => {
                     pending.last_message = format!("{label} を保存中");
                 }
+                Ok(crate::export_dialog::ExportEvent::Step { label }) => {
+                    pending.done = pending.done.saturating_add(1);
+                    pending.last_message = format!("処理しました: {label}");
+                }
                 Ok(crate::export_dialog::ExportEvent::Completed(success)) => {
                     pending.done = pending.done.saturating_add(1);
                     pending.last_message = format!("保存しました: {}", success.label);
@@ -56714,37 +62632,56 @@ impl App {
                     pending.last_message = format!("保存に失敗: {}", err.label);
                     pending.errors.push(err);
                 }
+                Ok(crate::export_dialog::ExportEvent::Skipped { label, path }) => {
+                    pending.done = pending.done.saturating_add(1);
+                    pending.last_message = format!("スキップしました: {label}");
+                    pending.skipped.push(crate::export_dialog::ExportSuccess {
+                        ai_results: Vec::new(),
+                        label,
+                        path,
+                    });
+                }
+                Ok(crate::export_dialog::ExportEvent::ThumbnailNotice { label, path, kinds }) => {
+                    pending
+                        .thumbnail_notices
+                        .push(crate::export_dialog::ExportThumbnailNotice { label, path, kinds });
+                }
                 Ok(crate::export_dialog::ExportEvent::Cancelled) => {
-                    toast = Some("エクスポートをキャンセルしました".to_string());
-                    // キャンセル時も既に書き出されたファイルがあれば refresh
-                    if !pending.successes.is_empty() {
-                        refresh_after_done = true;
+                    pending.end = Some(crate::export_dialog::ExportEnd::Cancelled);
+                    refresh_after_done = true;
+                    if pending.thumbnail_notices.is_empty() {
+                        toast = Some("エクスポートをキャンセルしました".to_string());
+                        clear_pending = true;
+                    } else {
+                        pending.last_message = export_end_summary(pending);
                     }
-                    clear_pending = true;
                     break;
                 }
                 Ok(crate::export_dialog::ExportEvent::AllDone) => {
-                    pending.finished = true;
-                    // batch 完了時にまとめて 1 回 refresh
-                    if !pending.successes.is_empty() {
-                        refresh_after_done = true;
-                    }
-                    if pending.errors.is_empty() {
-                        if pending.successes.len() == 1 {
+                    pending.end = Some(crate::export_dialog::ExportEnd::Done);
+                    refresh_after_done = true;
+                    if !pending.thumbnail_notices.is_empty() || !pending.errors.is_empty() {
+                        pending.last_message = export_end_summary(pending);
+                    } else {
+                        if combine {
+                            // The combine finish handler publishes its own mIV-open toast.
+                        } else if pending.skipped.is_empty() && pending.successes.len() == 1 {
                             reveal_path = pending.successes.first().map(|s| s.path.clone());
                         } else {
+                            toast = Some(export_done_message(
+                                pending.successes.len(),
+                                pending.skipped.len(),
+                            ));
+                        }
+                        let notes = export_ai_note_suffix(pending);
+                        if !notes.is_empty() {
                             toast = Some(format!(
-                                "{} 件をエクスポートしました",
-                                pending.successes.len()
+                                "{}{}",
+                                export_done_message(pending.successes.len(), pending.skipped.len()),
+                                notes
                             ));
                         }
                         clear_pending = true;
-                    } else {
-                        pending.last_message = format!(
-                            "完了: 成功 {} / 失敗 {}",
-                            pending.successes.len(),
-                            pending.errors.len()
-                        );
                     }
                     break;
                 }
@@ -56753,8 +62690,9 @@ impl App {
                     // AllDone を既に受け取り済み (= worker は正常終了) の場合は、
                     // ここで「中断されました」toast を出すと AllDone エラー集計の
                     // 進捗ダイアログを 1 フレで上書きしてしまう。
-                    // finished が立っていればダイアログ表示を維持する。
-                    if !pending.finished {
+                    // 終了状態があればダイアログ表示を維持する。
+                    if pending.end.is_none() {
+                        crate::logger::log("export worker disconnected without terminal event");
                         toast = Some("エクスポート worker が中断されました".to_string());
                         clear_pending = true;
                     }
@@ -56763,17 +62701,31 @@ impl App {
             }
         }
 
-        // 完了 (AllDone / Cancelled) で書き出されたファイルの parent をまとめて 1 件
-        // pending に積む。複数 success path はすべて同じ output_dir なので、最初の
-        // 成功 path だけを渡せば十分。
-        let first_success_path = if refresh_after_done {
-            self.export_pending
-                .as_ref()
-                .and_then(|p| p.successes.first().map(|s| s.path.clone()))
+        // Same-as-source can write into multiple folders. Refresh the displayed one once.
+        // Combine schedules its operation rescan and selection in its finish handler.
+        let first_success_path = if refresh_after_done && !combine {
+            self.export_pending.as_ref().and_then(|p| {
+                p.successes
+                    .iter()
+                    .find(|success| {
+                        self.operation_output_listing_folder(&success.path)
+                            .is_some()
+                    })
+                    .map(|success| success.path.clone())
+            })
         } else {
             None
         };
 
+        if combine
+            && (refresh_after_done || clear_pending)
+            && matches!(
+                self.image_combine.session,
+                Some(crate::ui_dialogs::image_combine::CombineSession::Writing { .. })
+            )
+        {
+            self.finish_combine_write(ctx);
+        }
         if clear_pending {
             self.export_pending = None;
         } else if self.export_pending.is_some() {
@@ -56793,7 +62745,7 @@ impl App {
     fn start_export_from_dialog(
         &mut self,
         ctx: &egui::Context,
-        state_slot: &mut Option<crate::export_dialog::ExportDialogState>,
+        state_slot: &mut Option<Box<crate::export_dialog::ExportDialogState>>,
     ) -> Result<(), String> {
         let state = state_slot
             .as_ref()
@@ -56827,7 +62779,7 @@ impl App {
             return Err("出力するバリエーションを選んでください".to_string());
         }
 
-        let suffixes: Vec<u8> = entries.iter().map(|entry| entry.suffix).collect();
+        let suffixes: Vec<&str> = entries.iter().map(|entry| entry.suffix.as_str()).collect();
         let resolved_basename = crate::export_dialog::resolve_session_basename(
             &output_dir,
             &basename,
@@ -56881,7 +62833,7 @@ impl App {
         // (AllDone) の単一トリガで refresh する。中間 Completed イベントでの
         // note_exported_file_for_folder_refresh は呼ばない (Codex review CONFIRMED)。
         let effective_include_metadata = state.include_metadata && metadata_possible;
-        let state = state_slot
+        let state = *state_slot
             .take()
             .expect("validated export dialog state must still exist");
         let request = crate::export_dialog::ExportRequest {
@@ -57055,6 +63007,47 @@ impl App {
         markers
     }
 
+    /// Resolve media keys through the same executor used by scripts.
+    #[cfg(windows)]
+    fn execute_egui_media_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: KeyAction,
+        surface: VideoKeyActionSurface,
+    ) -> FsKeyAction {
+        match self.execute_video_key_action(ctx, fs_idx, action, surface) {
+            VideoKeyActionResult::Accepted(action) => action,
+            VideoKeyActionResult::Rejected => FsKeyAction::default(),
+        }
+    }
+
+    /// Egui keys and scripts return navigation to their existing drawing owner.
+    #[cfg(windows)]
+    pub(crate) fn execute_egui_video_file_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+    ) -> FsKeyAction {
+        if self.fs_music_view_active(fs_idx) && self.music_normalize_modal_active(fs_idx) {
+            self.music_navigate_file(ctx, fs_idx, if forward { 1 } else { -1 });
+            return FsKeyAction::default();
+        }
+        let mut action = FsKeyAction::default();
+        self.apply_fullscreen_shared_key_action(
+            ctx,
+            fs_idx,
+            if forward {
+                KeyAction::FsPageNext
+            } else {
+                KeyAction::FsPagePrev
+            },
+            &mut action,
+        );
+        action
+    }
+
     /// 動画再生時のキー入力を処理する。フルスクリーン中で `state.is_video` のときに
     /// 1 フレームに 1 回呼ぶ。
     pub(crate) fn handle_video_input(
@@ -57069,6 +63062,10 @@ impl App {
         }
 
         if self.consume_saved_position_clear_shortcuts(ctx, crate::app::ActionSurface::Viewer) {
+            return;
+        }
+
+        if self.consume_cvd_sim_shortcuts(ctx) {
             return;
         }
 
@@ -57388,7 +63385,17 @@ impl App {
         let escape_for_tile = false;
 
         if close_video {
-            self.close_fullscreen_to_page_list();
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoCloseFullscreen,
+                VideoKeyActionSurface::EguiVideo,
+            );
+            #[cfg(not(windows))]
+            {
+                self.close_fullscreen_to_page_list();
+            }
             return;
         }
         if shift_enter {
@@ -57399,7 +63406,12 @@ impl App {
         }
         #[cfg(windows)]
         if play_pause && self.video_tile_mode_active {
-            self.play_selected_video_tile(ctx, fs_idx);
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoPlayPause,
+                VideoKeyActionSurface::EguiVideo,
+            );
             return;
         }
         #[cfg(windows)]
@@ -57410,7 +63422,17 @@ impl App {
         #[cfg(not(windows))]
         let _ = (tile_left_ctrl, tile_right_ctrl, tile_left);
         if save_frame_key {
-            self.save_video_frame_to_file(ctx, fs_idx);
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoCapture,
+                VideoKeyActionSurface::EguiVideo,
+            );
+            #[cfg(not(windows))]
+            {
+                self.save_video_frame_to_file(ctx, fs_idx);
+            }
             return;
         }
         if add_book_key {
@@ -57451,36 +63473,52 @@ impl App {
         }
 
         // 先に現在の音量だけ取り出す (player borrow を短く保つ)
-        let cur_volume = match self.fs_cache.get(&fs_idx) {
+        let _cur_volume = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => player.volume(),
             _ => return,
         };
         // Phase 7.H: 音量は Shift+↑↓ 限定 (= dB fader key step)。プレーン ↑↓ はファイル移動。
+        #[cfg(not(windows))]
         let new_vol = if shift_up {
             Some(crate::settings::step_video_volume_by_fader_key_step(
-                cur_volume, 1,
+                _cur_volume,
+                1,
             ))
         } else if shift_down {
             Some(crate::settings::step_video_volume_by_fader_key_step(
-                cur_volume, -1,
+                _cur_volume,
+                -1,
             ))
         } else {
             None
         };
 
+        #[cfg(not(windows))]
         let small_seek_secs = self
             .settings
             .video_seek_seconds(crate::settings::VideoSeekStep::Small);
+        #[cfg(not(windows))]
         let medium_seek_secs = self
             .settings
             .video_seek_seconds(crate::settings::VideoSeekStep::Medium);
+        #[cfg(not(windows))]
         let large_seek_secs = self
             .settings
             .video_seek_seconds(crate::settings::VideoSeekStep::Large);
 
         // player に作用させる (借用はこの if-let のスコープ内で完結)
         let mut seek_outcome: Option<crate::video::RelativeSeekOutcome> = None;
+        #[cfg(windows)]
+        if play_pause {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoPlayPause,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            #[cfg(not(windows))]
             if play_pause {
                 player.toggle_play();
             }
@@ -57491,33 +63529,86 @@ impl App {
                 player.step_frame(1);
             }
             // Phase 7.H シーク粒度は Small / Medium / Large の共通設定を使う。
+        }
+        #[cfg(windows)]
+        for (pressed, action) in [
+            (left || medium_left, KeyAction::VideoSeekBackMedium),
+            (right || medium_right, KeyAction::VideoSeekForwardMedium),
+            (shift_left, KeyAction::VideoSeekBackSmall),
+            (shift_right, KeyAction::VideoSeekForwardSmall),
+            (ctrl_left, KeyAction::VideoSeekBackLarge),
+            (ctrl_right, KeyAction::VideoSeekForwardLarge),
+        ] {
+            if pressed {
+                let (_, outcome) = self.execute_video_key_action_with_seek_outcome(
+                    ctx,
+                    fs_idx,
+                    action,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+                seek_outcome = outcome;
+            }
+        }
+        #[cfg(not(windows))]
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             if left || medium_left {
-                seek_outcome =
-                    Some(player.seek_relative(-medium_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    -medium_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if right || medium_right {
-                seek_outcome =
-                    Some(player.seek_relative(medium_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    medium_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if shift_left {
-                seek_outcome =
-                    Some(player.seek_relative(-small_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    -small_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if shift_right {
-                seek_outcome =
-                    Some(player.seek_relative(small_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    small_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if ctrl_left {
-                seek_outcome =
-                    Some(player.seek_relative(-large_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    -large_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if ctrl_right {
-                seek_outcome =
-                    Some(player.seek_relative(large_seek_secs, crate::video::SeekOrigin::User));
+                seek_outcome = Some(player.seek_relative(
+                    large_seek_secs,
+                    crate::video::SeekPlayback::PreserveIntent,
+                    crate::video::SeekOrigin::User,
+                ));
             }
             if let Some(v) = new_vol {
                 player.set_volume(v);
             }
+        }
+        #[cfg(windows)]
+        if shift_up || shift_down {
+            let _ = self.execute_video_key_action_with_seek_outcome(
+                ctx,
+                fs_idx,
+                if shift_up {
+                    KeyAction::VideoVolumeUp
+                } else {
+                    KeyAction::VideoVolumeDown
+                },
+                VideoKeyActionSurface::EguiVideo,
+            );
         }
         // 先頭 / 末尾に達してシークが発行されなかった場合は境界トーストで通知する
         // (player 借用が終わってから self を触る)。
@@ -57534,12 +63625,27 @@ impl App {
         // 設定への反映 (player 借用は終わっているので self.settings を書き換え可能)。
         // Phase 8 (Codex P3-1): 即時 save 化。グリッド列数や動画タイル列数が
         // 即時保存されるのと挙動を揃え、強制終了時の loss を防ぐ。
+        #[cfg(windows)]
+        if shift_up || shift_down {
+            self.persist_video_key_volume(fs_idx);
+        }
+        #[cfg(not(windows))]
         if let Some(v) = new_vol {
             self.settings.video_volume = v;
             self.settings.save();
         }
         if mute_key {
-            self.toggle_video_session_mute_for_fs_idx(fs_idx);
+            #[cfg(windows)]
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoMute,
+                VideoKeyActionSurface::EguiVideo,
+            );
+            #[cfg(not(windows))]
+            {
+                self.toggle_video_session_mute_for_fs_idx(fs_idx);
+            }
         }
         if loop_key {
             // cycle_native_video_loop_common は app/native_video.rs (cfg(windows)) に
@@ -57547,7 +63653,12 @@ impl App {
             // mimageviewer の動画機能自体が Windows 限定 (`pub mod video;` が cfg(windows))
             // なので非 Windows では何もしない。
             #[cfg(windows)]
-            self.cycle_native_video_loop_common(ctx, fs_idx);
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoLoop,
+                VideoKeyActionSurface::EguiVideo,
+            );
             #[cfg(not(windows))]
             let _ = (ctx, fs_idx);
         }
@@ -57564,8 +63675,17 @@ impl App {
         let _ = tile_key;
         #[cfg(windows)]
         if let Some(action) = seek_strip_action {
-            self.apply_video_seek_strip_action(fs_idx, action);
-            self.sync_native_video_seek_strip(ctx, fs_idx);
+            if action == KeyAction::VideoSeekStripToggle {
+                self.execute_egui_media_key_action(
+                    ctx,
+                    fs_idx,
+                    action,
+                    VideoKeyActionSurface::EguiVideo,
+                );
+            } else {
+                self.apply_video_seek_strip_action(fs_idx, action);
+                self.sync_native_video_seek_strip(ctx, fs_idx);
+            }
         }
         if perf_key {
             self.video_perf_overlay_visible = !self.video_perf_overlay_visible;
@@ -57589,10 +63709,24 @@ impl App {
             #[cfg(not(windows))]
             let _ = (ctx, fs_idx);
         }
+        #[cfg(windows)]
+        if rewind_key {
+            self.execute_egui_media_key_action(
+                ctx,
+                fs_idx,
+                KeyAction::VideoSeekStart,
+                VideoKeyActionSurface::EguiVideo,
+            );
+        }
+        #[cfg(not(windows))]
         if rewind_key && let Some(p) = self.fs_video_player(fs_idx) {
-            // `seek(0.0)` は内部で `apply_command(Play)` を発行し autoplay intent を
+            // `StartPlayback` の seek は autoplay intent を
             // 立てるので、追加 `toggle_play()` は不要 (Codex P2-1 2026-05-17)。
-            p.seek(0.0, crate::video::SeekOrigin::User);
+            p.seek(
+                0.0,
+                crate::video::SeekPlayback::StartPlayback,
+                crate::video::SeekOrigin::User,
+            );
         }
 
         // 何らかの動画ショートカット入力があれば HUD のフェードタイマをリセット
@@ -57606,7 +63740,7 @@ impl App {
             let markers = self.collect_video_nav_markers(fs_idx);
             let current = self
                 .fs_video_player(fs_idx)
-                .map(|p| p.position())
+                .map(|p| p.user_seek_base_secs())
                 .unwrap_or(0.0);
             let target: Option<NavMarker> = if next_marker_key {
                 markers
@@ -57623,7 +63757,11 @@ impl App {
             match target {
                 Some(m) => {
                     if let Some(p) = self.fs_video_player(fs_idx) {
-                        p.seek(m.pts, crate::video::SeekOrigin::User);
+                        p.seek(
+                            m.pts,
+                            crate::video::SeekPlayback::PreserveIntent,
+                            crate::video::SeekOrigin::User,
+                        );
                     }
                     // CH/BM ループ中ならマーカージャンプ後に loop_target を更新
                     #[cfg(windows)]
@@ -57659,7 +63797,11 @@ impl App {
                     // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                     // 既に先頭に居なければ動画先頭へ seek。
                     if let Some(p) = self.fs_video_player(fs_idx) {
-                        p.seek(0.0, crate::video::SeekOrigin::User);
+                        p.seek(
+                            0.0,
+                            crate::video::SeekPlayback::PreserveIntent,
+                            crate::video::SeekOrigin::User,
+                        );
                     }
                     #[cfg(windows)]
                     self.apply_loop_mode_to_player(fs_idx);
@@ -57695,7 +63837,7 @@ impl App {
                     if player.error().is_some() || player.info().is_none() {
                         None
                     } else {
-                        Some((player.path().clone(), player.position()))
+                        Some((player.path().clone(), player.user_seek_base_secs()))
                     }
                 }
                 _ => None,
@@ -57945,6 +64087,13 @@ impl App {
         music_ctrl_wheel_key_gate_reached: bool,
         overflow_input: MusicOverflowFrameInput,
     ) -> MusicViewFrameUiState {
+        crate::cvd_sim::publish_indicator_layout(
+            ctx,
+            crate::cvd_sim::IndicatorLayout {
+                free: full_rect,
+                obstacles: Vec::new(),
+            },
+        );
         let mut backing_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(MUSIC_VIEW_BACKING_UI_SALT)
@@ -58207,6 +64356,7 @@ impl App {
                             event,
                             egui::Event::PointerMoved(_)
                                 | egui::Event::PointerButton { .. }
+                                | egui::Event::PointerButtonReleased { .. }
                                 | egui::Event::PointerGone
                                 | egui::Event::Touch { .. }
                         )
@@ -58218,6 +64368,7 @@ impl App {
                         event,
                         egui::Event::PointerMoved(_)
                             | egui::Event::PointerButton { .. }
+                            | egui::Event::PointerButtonReleased { .. }
                             | egui::Event::PointerGone
                             | egui::Event::Touch { .. }
                     )
@@ -59305,7 +65456,202 @@ mod music_full_width_hud_tests {
 
 #[cfg(test)]
 mod tests {
+    include!("ui_fullscreen/spread_step_tests.rs");
+    include!("ui_fullscreen/cvd_indicator_tests.rs");
     include!("ui_fullscreen/compare_original_tests.rs");
+
+    #[test]
+    fn realmachine55_front_positionless_release_keeps_backing_navigator_edges() {
+        let ctx = egui::Context::default();
+        install_fs_navigator_input_tracking(&ctx);
+        let mut owner = FsFrontPointerOwnership::default();
+        let front = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 80.0));
+        let backing = egui::pos2(240.0, 160.0);
+        let _ = ctx
+            .run_pass(
+                navigator_ordered_input(
+                    vec![navigator_button_event(
+                        front.center(),
+                        egui::PointerButton::Primary,
+                        true,
+                    )],
+                    0.0,
+                ),
+                |ctx| {
+                    owner.capture(ctx, false, &[front]);
+                },
+            )
+            .drop_without_applying_deltas();
+        assert!(owner.is_active());
+        let _ = ctx
+            .run_pass(
+                navigator_ordered_input(
+                    vec![
+                        egui::Event::PointerButtonReleased {
+                            button: egui::PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        navigator_button_event(backing, egui::PointerButton::Primary, true),
+                        navigator_button_event(backing, egui::PointerButton::Primary, false),
+                    ],
+                    0.1,
+                ),
+                |ctx| {
+                    let front_input = owner.capture(ctx, false, &[front]);
+                    let events = front_input.canvas_events(ctx);
+                    assert_eq!(
+                        events.iter().map(|(_, owned)| *owned).collect::<Vec<_>>(),
+                        [true, false, false]
+                    );
+                    let navigator = FsNavigatorFrameInput::for_current_pass(ctx)
+                        .without_front_buttons(&front_input);
+                    assert_eq!(navigator.events.len(), 2);
+                    assert!(
+                        matches!(navigator.events[1], FsNavigatorInputEvent::PointerButton {
+                    pressed: false, adjudicated_click: Some((pos, 1)), ..
+                } if pos == backing)
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        assert!(!owner.is_active());
+    }
+
+    #[test]
+    fn realmachine55_navigator_positionless_release_cancels_without_header_action() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for panorama in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, image_rect, fs_idx) = if panorama {
+                setup_panorama_navigator_input_test(&ctx)
+            } else {
+                setup_flat_navigator_input_test()
+            };
+            let header_rect = if panorama {
+                app.panorama_navigator_layout(image_rect, fs_idx)
+                    .unwrap()
+                    .header_rect
+            } else {
+                app.fs_navigator_layout(image_rect).unwrap().header_rect
+            };
+            let corner = fs_navigator_corner_button_rect(header_rect, 0).center();
+            let initial_corner = app.settings.fullscreen_navigator_corner;
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![navigator_button_event(
+                        corner,
+                        egui::PointerButton::Primary,
+                        true,
+                    )],
+                    0.0
+                )
+            ));
+            assert!(app.fullscreen_navigator_interaction.is_active());
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![egui::Event::PointerButtonReleased {
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    0.1
+                )
+            ));
+            assert!(!app.fullscreen_navigator_interaction.is_active());
+            assert_eq!(app.settings.fullscreen_navigator_corner, initial_corner);
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![
+                        navigator_button_event(corner, egui::PointerButton::Primary, true),
+                        navigator_button_event(corner, egui::PointerButton::Primary, false),
+                    ],
+                    0.2
+                )
+            ));
+            assert_eq!(
+                app.settings.fullscreen_navigator_corner.normalized(),
+                FullscreenNavigatorCorner::TopLeft
+            );
+        }
+    }
+
+    #[test]
+    fn realmachine55_navigator_positionless_release_retires_only_its_selection() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
+        for panorama in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, image_rect, fs_idx) = if panorama {
+                setup_panorama_navigator_input_test(&ctx)
+            } else {
+                setup_flat_navigator_input_test()
+            };
+            let canvas = if panorama {
+                app.panorama_navigator_layout(image_rect, fs_idx)
+                    .unwrap()
+                    .canvas_rect
+            } else {
+                app.fs_navigator_layout(image_rect).unwrap().canvas_rect
+            };
+            let zoom = app.fs_zoom;
+            let fov = app.panorama_state().map(|state| state.fov_y);
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![
+                        navigator_button_event(
+                            canvas.left_top() + egui::vec2(8.0, 8.0),
+                            egui::PointerButton::Secondary,
+                            true
+                        ),
+                        egui::Event::PointerMoved(canvas.center()),
+                    ],
+                    0.0
+                )
+            ));
+            assert!(app.fullscreen_navigator_interaction.is_active());
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![egui::Event::PointerButtonReleased {
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    0.1
+                )
+            ));
+            assert!(app.fullscreen_navigator_interaction.is_active());
+            assert!(run_flat_navigator_input_frame(
+                &mut app,
+                &ctx,
+                image_rect,
+                navigator_ordered_input(
+                    vec![egui::Event::PointerButtonReleased {
+                        button: egui::PointerButton::Secondary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    0.2
+                )
+            ));
+            assert!(!app.fullscreen_navigator_interaction.is_active());
+            assert_eq!(app.fs_zoom, zoom);
+            assert_eq!(app.panorama_state().map(|state| state.fov_y), fov);
+        }
+    }
+
     #[test]
     fn chrome_suppression_right_close_hit_keeps_raw_lock_in_still_and_music() {
         use crate::ui_helpers::MetadataPanelOpenState;
@@ -60481,6 +66827,90 @@ mod tests {
     mod still_seek_menu;
     mod still_seek_rotation;
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_media_exchange_first_builder_inherits_placement_and_f11_intent() {
+        use crate::app::detached_media_exchange_tests as fixture;
+        for maximized in [false, true] {
+            // 0 normal, 1 settled borderless, 2 entering, 3 leaving, 4 return Settle.
+            for phase in 0..5 {
+                let mut app = crate::app::setup_app_for_test();
+                let ctx = egui::Context::default();
+                let root = app.tmp.path().to_path_buf();
+                fixture::install_items(&mut app, &ctx, &root, false);
+                let (a, _) = fixture::activate_independent_media(&mut app, &ctx);
+                app.with_active_viewer_context(|owner| {
+                    let p = fixture::placement(maximized);
+                    fixture::prepare_f11_exchange(owner, &ctx, a, p, phase);
+                    owner.open_fullscreen_from_fs_navigation(
+                        &ctx,
+                        2,
+                        crate::app::HistoryTrigger::UserChosen,
+                    );
+                    let b = owner.detached_viewer_window_id().unwrap();
+                    assert_ne!(a, b);
+                    assert_eq!(owner.detached_window_runtime_placement(b), Some(p));
+                    let borderless = phase == 1 || phase == 2;
+                    assert_eq!(owner.detached_viewer_borderless_fullscreen, borderless);
+                    assert!(owner.detached_viewer_borderless_transition.is_none());
+                    assert_eq!(
+                        owner.detached_viewer_restore_placement,
+                        borderless.then_some(p)
+                    );
+                    let builder = owner.build_detached_viewer_viewport_builder(
+                        2,
+                        Some(true),
+                        DetachedViewportBuilderVisibility::Preserve,
+                        true,
+                        None,
+                        "exchange_first_builder",
+                    );
+                    assert_eq!(builder.decorations, Some(!borderless));
+                    let target = if borderless {
+                        crate::detached_window_geometry::PhysicalWindowPlacement {
+                            outer: owner.detached_viewer_borderless_target_rect(),
+                            maximized: false,
+                        }
+                    } else {
+                        p
+                    };
+                    let (position, size) =
+                        crate::detached_window_geometry::provisional_builder_geometry(
+                            target,
+                            !borderless,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        builder.position,
+                        Some(window_geometry_pos_to_viewport(
+                            position,
+                            owner.settings.ui_scale_factor
+                        ))
+                    );
+                    assert_eq!(
+                        builder.inner_size,
+                        Some(window_geometry_size_to_viewport(
+                            size,
+                            owner.settings.ui_scale_factor
+                        ))
+                    );
+                    assert_eq!(
+                        owner.active_detached_viewport_maximized_on_visible_commit(),
+                        !borderless && maximized
+                    );
+                    if borderless {
+                        owner.toggle_detached_viewer_borderless_fullscreen(&ctx);
+                        let leaving = owner.detached_viewer_borderless_transition.unwrap();
+                        assert!(!leaving.target_borderless);
+                        assert_eq!(leaving.target_outer, p.outer);
+                        assert_eq!(owner.detached_viewer_restore_placement, Some(p));
+                    }
+                })
+                .unwrap();
+            }
+        }
+    }
 
     #[cfg(windows)]
     #[test]
@@ -62930,20 +69360,36 @@ mod tests {
     fn parked_live_visible_presenter_emits_no_egui_right_drag_events() {
         let potential_events = [
             parked_live_egui_right_drag_event_kind(
-                false, true, true, true, false, false, false, false, None,
+                false,
+                true,
+                true,
+                false,
+                vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    pos: egui::pos2(120.0, 80.0),
+                }],
+                false,
+                None,
             ),
             parked_live_egui_right_drag_event_kind(
-                false, true, false, true, true, false, false, false, None,
+                false,
+                true,
+                true,
+                true,
+                Vec::new(),
+                false,
+                None,
             ),
             parked_live_egui_right_drag_event_kind(
                 false,
                 false,
-                false,
                 true,
                 true,
+                vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    pos: egui::pos2(120.0, 80.0),
+                }],
                 true,
-                true,
-                false,
                 Some(egui::pos2(120.0, 80.0)),
             ),
         ];
@@ -62962,25 +69408,26 @@ mod tests {
             parked_live_egui_right_drag_event_kind(
                 true,
                 false,
-                false,
                 true,
                 true,
+                vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    pos
+                }],
                 true,
-                true,
-                false,
                 Some(pos),
             ),
             Some(crate::app::DetachedRightDragEventKind::Input {
-                secondary_pressed: true,
+                button_events: vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    pos
+                }],
                 secondary_down: true,
-                secondary_released: false,
                 pointer_pos: Some(pos),
             })
         );
         assert_eq!(
-            parked_live_egui_right_drag_event_kind(
-                true, true, false, true, true, false, false, false, None,
-            ),
+            parked_live_egui_right_drag_event_kind(true, true, true, true, Vec::new(), false, None,),
             Some(crate::app::DetachedRightDragEventKind::Cancel {
                 reason: crate::app::DetachedRightDragCancelReason::ButtonStateLost,
             })
@@ -62989,15 +69436,60 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn parked_live_primary_press_reports_typed_right_drag_cancel() {
+    fn parked_live_primary_press_preserves_typed_order_for_right_drag_cancel() {
+        let pos = egui::pos2(120.0, 80.0);
         assert_eq!(
             parked_live_egui_right_drag_event_kind(
-                true, true, true, true, true, false, true, false, None,
+                true,
+                true,
+                true,
+                true,
+                vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    pos
+                }],
+                true,
+                Some(pos),
             ),
-            Some(crate::app::DetachedRightDragEventKind::Cancel {
-                reason: crate::app::DetachedRightDragCancelReason::PrimaryButtonPressed,
+            Some(crate::app::DetachedRightDragEventKind::Input {
+                button_events: vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    pos
+                }],
+                secondary_down: true,
+                pointer_pos: Some(pos),
             })
         );
+    }
+
+    #[test]
+    fn section1842_pointer_position_liveness_shares_the_idle_release_rule() {
+        for (current, cursor_active, live) in [
+            (None, false, true),
+            (None, true, true),
+            (Some(FsCursorHide::Idle), false, false),
+            (Some(FsCursorHide::Idle), true, true),
+            (Some(FsCursorHide::ZoomAiming), false, false),
+            (Some(FsCursorHide::ZoomAiming), true, false),
+        ] {
+            assert_eq!(
+                fullscreen_pointer_position_live(current, cursor_active),
+                live,
+                "current={current:?} cursor_active={cursor_active}"
+            );
+            let zoom_aiming = current == Some(FsCursorHide::ZoomAiming);
+            assert_eq!(
+                next_fullscreen_cursor_hide_reason(
+                    current,
+                    zoom_aiming,
+                    cursor_active,
+                    true,
+                    false
+                ),
+                if live { None } else { current },
+                "visibility must use the same rule: {current:?} cursor_active={cursor_active}"
+            );
+        }
     }
 
     fn setup_zoom_cursor_app() -> crate::app::AppTestEnvForTest {
@@ -64572,7 +71064,7 @@ mod tests {
                         .show(root_ui, |ui| {
                             let keymap = Keymap::default();
                             let mut close = false;
-                            let mut page_nav = FsPageNav::None;
+                            let mut page_nav = FsPageNavRequest::default();
                             let mut side_panel_mode_pressed = false;
                             let mut overflow_request = None;
                             let slideshow_playing = false;
@@ -64677,6 +71169,7 @@ mod tests {
                                 None,
                                 false,
                                 1,
+                                None,
                                 None,
                                 None,
                             );
@@ -64820,7 +71313,7 @@ mod tests {
                         .show(root_ui, |ui| {
                             let keymap = Keymap::default();
                             let mut close = false;
-                            let mut page_nav = FsPageNav::None;
+                            let mut page_nav = FsPageNavRequest::default();
                             let mut side_panel_mode_pressed = false;
                             let mut overflow_request = None;
                             let slideshow_playing = false;
@@ -64916,6 +71409,7 @@ mod tests {
                                 None,
                                 false,
                                 1,
+                                None,
                                 None,
                                 None,
                             );
@@ -65426,6 +71920,8 @@ mod tests {
         for state in [
             FsOverflowPanelState::Root,
             FsOverflowPanelState::NavigatorPosition,
+            FsOverflowPanelState::PageReadingOrder,
+            FsOverflowPanelState::PageTurnAnimation,
             FsOverflowPanelState::SpreadAdjustment,
             FsOverflowPanelState::MusicNoteColor,
             FsOverflowPanelState::Slideshow,
@@ -65455,6 +71951,8 @@ mod tests {
                             })
                             .collect(),
                         navigator_corner: FullscreenNavigatorCorner::BottomRight,
+                        reading_order: Default::default(),
+                        page_turn_animation: None,
                         shift: SpreadShiftHudView {
                             status: "保存した基点が現在の一覧にありません".into(),
                             anchor: "基点: chapter/003.jpg（現在の一覧外）".into(),
@@ -65513,8 +72011,13 @@ mod tests {
                     for _ in 0..3 {
                         (before, clip) = draw(vec![]);
                     }
+                    let body_fits = panel.height() + 0.01
+                        >= FS_OVERFLOW_PANEL_HEADER_HEIGHT
+                            + FS_OVERFLOW_PANEL_PADDING * 2.0
+                            + fs_overflow_panel_body_row_count(state) as f32
+                                * FS_OVERFLOW_PANEL_ROW_HEIGHT;
                     before.assert_height(
-                        if size.y > 400.0 {
+                        if body_fits {
                             HeightExpectation::Fits
                         } else {
                             HeightExpectation::Scrolls
@@ -65539,12 +72042,14 @@ mod tests {
                             (before.content.y - expected_body).abs() <= tolerance,
                             "fixed rows changed height: state={state:?}, spacing={ambient_spacing}, layout={before:?}"
                         );
-                        assert!(
-                            (before.inner.height() - expected_body).abs() <= tolerance,
-                            "body budget counted extra spacing: state={state:?}, spacing={ambient_spacing}, layout={before:?}"
-                        );
+                        if body_fits {
+                            assert!(
+                                (before.inner.height() - expected_body).abs() <= tolerance,
+                                "body budget counted extra spacing: state={state:?}, spacing={ambient_spacing}, layout={before:?}"
+                            );
+                        }
                     }
-                    if size.y < 400.0 {
+                    if !body_fits {
                         let (mut after, mut after_clip) = (before, clip);
                         for frame in 0..40 {
                             (after, after_clip) = draw(if frame == 0 {
@@ -65586,6 +72091,15 @@ mod tests {
     ) -> egui_kittest::Harness<'static> {
         let mut app = crate::app::setup_app_for_test();
         app.settings.page_turn_animation_enabled = animation_enabled;
+        app.settings.page_turn_animation_style = if state == FsOverflowPanelState::PageTurnAnimation
+        {
+            crate::settings::PageTurnAnimationStyle::Slide
+        } else {
+            crate::settings::PageTurnAnimationStyle::Curl
+        };
+        let animation_choice = (animation_enabled
+            || state == FsOverflowPanelState::PageTurnAnimation)
+            .then_some(app.settings.page_turn_animation_style);
         let animation_row = app
             .fullscreen_overflow_panel_view(false)
             .root_rows
@@ -65654,6 +72168,13 @@ mod tests {
                                     enabled: true,
                                     disabled_reason: None,
                                 },
+                                FsOverflowPanelRow {
+                                    item: FullscreenOverflowItemId::DetachedViewer,
+                                    label: "別ウィンドウ表示 [F12]".into(),
+                                    status: "OFF".into(),
+                                    enabled: true,
+                                    disabled_reason: None,
+                                },
                             ];
                             let mut root_rows = root_rows;
                             root_rows.insert(3, animation_row.clone());
@@ -65677,10 +72198,22 @@ mod tests {
                                     disabled_reason: None,
                                 },
                             );
+                            root_rows.insert(
+                                4,
+                                FsOverflowPanelRow {
+                                    item: FullscreenOverflowItemId::PageReadingOrder,
+                                    label: "ページ内の読み順".into(),
+                                    status: "縦優先 (N 字)  >".into(),
+                                    enabled: true,
+                                    disabled_reason: None,
+                                },
+                            );
                             let view = FsOverflowPanelView {
                                 state,
                                 root_rows,
                                 navigator_corner: FullscreenNavigatorCorner::BottomRight,
+                                reading_order: Default::default(),
+                                page_turn_animation: animation_choice,
                                 shift: Default::default(),
                                 composition_available: true,
                                 composition_managed: false,
@@ -65694,7 +72227,7 @@ mod tests {
                 });
             });
         harness.run();
-        if size.y >= 614.0 {
+        if size.y >= 720.0 {
             let (inner, content, offset) = harness.ctx.data(|data| {
                 data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
                     .unwrap()
@@ -65724,9 +72257,8 @@ mod tests {
 
     #[test]
     fn fullscreen_overflow_panel_tall_viewport_keeps_the_production_body_height() {
-        // Ten root rows need a viewport at least 608pt high, including the
-        // toolbar, header, panel padding and outer margins.
-        for size in [egui::vec2(720.0, 614.0), egui::vec2(720.0, 720.0)] {
+        // 構成編集を含む12行は636pt。上バーと余白も含め720ptで収まる。
+        for size in [egui::vec2(720.0, 720.0), egui::vec2(720.0, 800.0)] {
             // The shared fixture retains its original Fits assertion; no PNG is
             // needed to detect the 8pt viewport shrink from build_ui's outer frame.
             let _ = fullscreen_overflow_panel_harness(FsOverflowPanelState::Root, size, false);
@@ -65758,7 +72290,7 @@ mod tests {
         snapshot_fullscreen_overflow_panel(
             "fullscreen_overflow_panel_root_tall",
             FsOverflowPanelState::Root,
-            egui::vec2(720.0, 614.0),
+            egui::vec2(720.0, 720.0),
             false,
         );
     }
@@ -65770,6 +72302,26 @@ mod tests {
             FsOverflowPanelState::Root,
             egui::vec2(720.0, 440.0),
             true,
+        );
+    }
+
+    #[test]
+    fn fullscreen_overflow_panel_snapshot_page_turn_submenu() {
+        snapshot_fullscreen_overflow_panel(
+            "fullscreen_overflow_panel_page_turn_submenu",
+            FsOverflowPanelState::PageTurnAnimation,
+            egui::vec2(720.0, 440.0),
+            true,
+        );
+    }
+
+    #[test]
+    fn fullscreen_overflow_panel_snapshot_reading_order() {
+        snapshot_fullscreen_overflow_panel(
+            "fullscreen_overflow_panel_reading_order",
+            FsOverflowPanelState::PageReadingOrder,
+            egui::vec2(720.0, 340.0),
+            false,
         );
     }
 
@@ -65795,12 +72347,16 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(row(&mut app).label, "ページめくりアニメーション");
-        assert_eq!(row(&mut app).status, "OFF");
+        assert_eq!(row(&mut app).status, "OFF  >");
         app.keymap = Keymap::from_ini_str("[FsImage]\nFsPageTurnAnimationToggle = Ctrl+Shift+A\n");
         let mut settings = app.settings.clone();
         settings.page_turn_animation_enabled = true;
         app.install_preferences_settings(settings);
-        assert_eq!(row(&mut app).status, "ON");
+        assert_eq!(row(&mut app).status, "めくる  >");
+        let mut settings = app.settings.clone();
+        settings.page_turn_animation_style = crate::settings::PageTurnAnimationStyle::Slide;
+        app.install_preferences_settings(settings);
+        assert_eq!(row(&mut app).status, "スライド  >");
         assert_eq!(
             row(&mut app).label,
             app.keymap.first_chord_bracket_label(
@@ -65818,11 +72374,41 @@ mod tests {
 
     #[test]
     fn page_turn_animation_overflow_click_uses_the_production_row_and_handler() {
+        use crate::settings::PageTurnAnimationStyle::{Curl, Slide};
         use egui_kittest::kittest::Queryable;
+        fn selected_text_positions(shape: &egui::Shape, positions: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "選択中" => {
+                    positions.push(text.pos)
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        selected_text_positions(shape, positions);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut app = crate::app::setup_app_for_test();
         app.fs_overflow_panel_state = FsOverflowPanelState::Root;
         let duration = app.settings.page_turn_animation_duration_ms;
-        for enabled in [true, false] {
+        assert_eq!(
+            fs_overflow_panel_body_row_count(FsOverflowPanelState::PageTurnAnimation),
+            4
+        );
+        assert!(!FsOverflowPanelState::PageTurnAnimation.closes_on_file_change());
+        let mut saved_style = Curl;
+        for (label, choice) in [
+            ("ページめくりアニメーション", None),
+            ("スライド", Some(Some(Slide))),
+            ("OFF", Some(None)),
+            ("めくる", Some(Some(Curl))),
+            ("スライド", Some(Some(Slide))),
+            ("OFF", Some(None)),
+        ] {
+            let destination = app.page_turn_destination();
+            app.page_turn_presentation
+                .seed_operation_for_test(destination, 772);
             {
                 let mut fonts_ready = false;
                 let mut harness = crate::test_ui::builder()
@@ -65840,15 +72426,402 @@ mod tests {
                         });
                     });
                 harness.run();
-                harness.get_by_label("ページめくりアニメーション").click();
+                harness.get_by_label(label).click();
                 harness.run();
+                let mut selected_positions = Vec::new();
+                for clipped in &harness.output().shapes {
+                    selected_text_positions(&clipped.shape, &mut selected_positions);
+                }
+                assert_eq!(
+                    selected_positions.len(),
+                    1,
+                    "exactly one choice is marked selected"
+                );
+                let selected_index: usize = match choice.flatten() {
+                    None => 0,
+                    Some(Curl) => 1,
+                    Some(Slide) => 2,
+                };
+                let (row, _, _): (egui::Rect, egui::Rect, egui::Rect) = harness.ctx.data(|data| {
+                    data.get_temp(egui::Id::unique((
+                        "fs_overflow_row_test",
+                        ("page_turn_animation", selected_index),
+                    )))
+                    .unwrap()
+                });
+                assert!(
+                    row.contains(selected_positions[0]),
+                    "the selected marker belongs to the chosen row"
+                );
             }
-            assert_eq!(app.settings.page_turn_animation_enabled, enabled);
             assert_eq!(app.settings.page_turn_animation_duration_ms, duration);
-            assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Root);
+            assert_eq!(
+                app.fs_overflow_panel_state,
+                FsOverflowPanelState::PageTurnAnimation
+            );
+            if let Some(choice) = choice {
+                saved_style = choice.unwrap_or(saved_style);
+                assert_eq!(app.settings.page_turn_animation_enabled, choice.is_some());
+                assert_eq!(app.settings.page_turn_animation_style, saved_style);
+                assert_eq!(app.page_turn_presentation.operation_for_test(), None);
+                assert_eq!(
+                    app.fullscreen_overflow_panel_view(false)
+                        .page_turn_animation,
+                    choice
+                );
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some(
+                        format!(
+                            "[ページめくりアニメーション {}]",
+                            page_turn_animation_label(choice)
+                        )
+                        .as_str()
+                    )
+                );
+                let stored =
+                    crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+                assert_eq!(stored.page_turn_animation_enabled, choice.is_some());
+                assert_eq!(stored.page_turn_animation_style, saved_style);
+                assert_eq!(stored.page_turn_animation_duration_ms, duration);
+            } else {
+                assert!(!app.settings.page_turn_animation_enabled);
+                assert_eq!(app.settings.page_turn_animation_style, Curl);
+                assert_eq!(
+                    app.page_turn_presentation.operation_for_test(),
+                    Some((destination, 772))
+                );
+                assert!(app.fs_feedback_toast.is_none());
+            }
+        }
+        let ctx = egui::Context::default();
+        let view = app.fullscreen_overflow_panel_view(false);
+        app.apply_fs_overflow_panel_action(&ctx, &view, false, FsOverflowPanelAction::Back);
+        assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Root);
+    }
+
+    #[test]
+    fn page_turn_animation_key_toggle_preserves_style_and_persists() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(PathBuf::from("page.jpg"))];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.fullscreen_idx = Some(0);
+        app.keymap = Keymap::from_ini_str("[FsImage]\nFsPageTurnAnimationToggle = A\n");
+        let ctx = egui::Context::default();
+        #[cfg(windows)]
+        let _clear = ClearTestKeyFrame;
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+        for style in [
+            crate::settings::PageTurnAnimationStyle::Curl,
+            crate::settings::PageTurnAnimationStyle::Slide,
+        ] {
+            app.settings.page_turn_animation_style = style;
+            for enabled in [true, false] {
+                let destination = app.page_turn_destination();
+                app.page_turn_presentation
+                    .seed_operation_for_test(destination, 772);
+                ctx.begin_pass(egui::RawInput {
+                    events: vec![plain_key_press(egui::Key::A)],
+                    ..Default::default()
+                });
+                cache_fullscreen_keyboard_owner_for_test(&ctx);
+                app.handle_fs_key_input(&ctx, 0, false);
+                let _ = ctx.end_pass().drop_without_applying_deltas();
+                assert_eq!(app.settings.page_turn_animation_enabled, enabled);
+                assert_eq!(app.settings.page_turn_animation_style, style);
+                assert_eq!(app.page_turn_presentation.operation_for_test(), None);
+                let stored =
+                    crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+                assert_eq!(stored.page_turn_animation_enabled, enabled);
+                assert_eq!(stored.page_turn_animation_style, style);
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some(
+                        format!(
+                            "[ページめくりアニメーション {}]",
+                            page_turn_animation_label(enabled.then_some(style))
+                        )
+                        .as_str()
+                    )
+                );
+                ctx.begin_pass(egui::RawInput {
+                    events: vec![plain_key_release(egui::Key::A)],
+                    ..Default::default()
+                });
+                let _ = ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn page_turn_animation_overflow_style_selection_preserves_mounted_context() {
+        use crate::settings::PageTurnAnimationStyle::{Curl, Slide};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(app.tmp.path().join("main.png"))];
+        app.fullscreen_idx = Some(0);
+        app.adopt_page_turn_animation_settings(true, 400, Curl);
+        let main = app.page_turn_destination();
+        app.page_turn_presentation.seed_operation_for_test(main, 41);
+        app.fs_overflow_panel_state = FsOverflowPanelState::Root;
+        let before_items = app.items.clone();
+        let before_input = app.input_seq;
+        let view = app.fullscreen_overflow_panel_view(false);
+        app.apply_fs_overflow_panel_action(
+            &ctx,
+            &view,
+            false,
+            FsOverflowPanelAction::Activate(FullscreenOverflowItemId::PageTurnAnimationToggle),
+        );
+        assert_eq!(
+            app.fs_overflow_panel_state,
+            FsOverflowPanelState::PageTurnAnimation
+        );
+        assert_eq!(
+            app.page_turn_presentation.operation_for_test(),
+            Some((main, 41))
+        );
+        assert_eq!(app.settings.page_turn_animation_style, Curl);
+        assert!(app.fs_feedback_toast.is_none());
+        let view = app.fullscreen_overflow_panel_view(false);
+        app.apply_fs_overflow_panel_action(
+            &ctx,
+            &view,
+            false,
+            FsOverflowPanelAction::SetPageTurnAnimation(Some(Slide)),
+        );
+        assert!(app.settings.page_turn_animation_enabled);
+        assert_eq!(app.settings.page_turn_animation_style, Slide);
+        assert_eq!(app.settings.page_turn_animation_duration_ms, 400);
+        assert_eq!(app.page_turn_presentation.operation_for_test(), None);
+        assert_eq!(app.page_turn_destination(), main);
+        assert_eq!(app.items, before_items);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.input_seq, before_input);
+        assert_eq!(
+            app.fs_overflow_panel_state,
+            FsOverflowPanelState::PageTurnAnimation
+        );
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("[ページめくりアニメーション スライド]")
+        );
+        let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert!(stored.page_turn_animation_enabled);
+        assert_eq!(stored.page_turn_animation_style, Slide);
+        assert_eq!(stored.page_turn_animation_duration_ms, 400);
+    }
+
+    #[test]
+    fn detached_overflow_root_row_follows_keymap_preference_and_disabled_route() {
+        let mut app = crate::app::setup_app_for_test();
+        let row = |app: &mut App| {
+            let view = app.fullscreen_overflow_panel_view(false);
+            assert_eq!(
+                view.root_rows.len(),
+                FullscreenOverflowItemId::fixed_order().len()
+            );
+            assert_eq!(
+                view.root_rows
+                    .iter()
+                    .map(|row| row.item)
+                    .collect::<Vec<_>>(),
+                FullscreenOverflowItemId::fixed_order()
+            );
+            view.root_rows.last().unwrap().clone()
+        };
+        for chord in ["F12", "", "Ctrl+Alt+Shift+F12"] {
+            app.keymap =
+                Keymap::from_ini_str(&format!("[Global]\nToggleDetachedViewerMode = {chord}\n"));
+            for on in [false, true] {
+                app.settings.detached_viewer_enabled = on;
+                let row = row(&mut app);
+                assert_eq!(row.item, FullscreenOverflowItemId::DetachedViewer);
+                assert_eq!(
+                    row.label,
+                    app.keymap.first_chord_bracket_label(
+                        "別ウィンドウ表示",
+                        KeyAction::ToggleDetachedViewerMode
+                    )
+                );
+                if chord.is_empty() {
+                    assert_eq!(row.label, "別ウィンドウ表示");
+                }
+                assert_eq!(row.status, if on { "ON" } else { "OFF" });
+                assert!(row.enabled);
+                assert_eq!(row.disabled_reason, None);
+            }
+        }
+        #[cfg(windows)]
+        {
+            app.items = vec![GridItem::Image(PathBuf::from("overflow-disabled.png"))];
+            app.fullscreen_idx = Some(0);
+            app.settings.detached_viewer_open_images_in_window = true;
+            let row = row(&mut app);
+            assert!(!row.enabled);
+            app.toggle_detached_viewer_mode();
+            assert_eq!(
+                Some(app.fs_feedback_toast.as_ref().unwrap().0.as_str()),
+                row.disabled_reason
+            );
+        }
+    }
+
+    #[test]
+    fn detached_overflow_long_chord_keeps_status_separate() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let keymap =
+            Keymap::from_ini_str("[Global]\nToggleDetachedViewerMode = Ctrl+Alt+Shift+F12\n");
+        let label = keymap
+            .first_chord_bracket_label("別ウィンドウ表示", KeyAction::ToggleDetachedViewerMode);
+        assert!(label.contains("F12"));
+        for status in ["ON", "OFF"] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(240.0);
+                draw_fs_overflow_panel_row(ui, "detached-long", &label, status, false, true, None);
+            })
+            .drop_without_applying_deltas();
+            let (row, label, status): (egui::Rect, egui::Rect, egui::Rect) = ctx.data(|data| {
+                data.get_temp(egui::Id::unique(("fs_overflow_row_test", "detached-long")))
+                    .unwrap()
+            });
+            assert!(row.contains_rect(label));
+            assert!(row.contains_rect(status));
+            assert!(label.right() + 8.0 <= status.left(), "{label:?} {status:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_overflow_activation_closes_panel_and_uses_shared_toggle() {
+        use crate::app::ViewerPresentation;
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(PathBuf::from("overflow-toggle.png"))];
+        app.fullscreen_idx = Some(0);
+        app.settings.video_in_window_mode = false;
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        for on in [true, false] {
+            app.fs_overflow_panel_state = FsOverflowPanelState::Root;
+            let view = app.fullscreen_overflow_panel_view(false);
+            app.apply_fs_overflow_panel_action(
+                &ctx,
+                &view,
+                false,
+                FsOverflowPanelAction::Activate(FullscreenOverflowItemId::DetachedViewer),
+            );
+            assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Closed);
+            assert_eq!(app.settings.detached_viewer_enabled, on);
+            assert_eq!(
+                app.viewer_presentation,
+                if on {
+                    ViewerPresentation::DetachedWindow
+                } else {
+                    ViewerPresentation::Fullscreen
+                }
+            );
             let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
-            assert_eq!(stored.page_turn_animation_enabled, enabled);
-            assert_eq!(stored.page_turn_animation_duration_ms, duration);
+            assert_eq!(stored.detached_viewer_enabled, on);
+        }
+        app.video_audio_mode = Some(0);
+        app.fs_overflow_panel_state = FsOverflowPanelState::Root;
+        let view = app.fullscreen_overflow_panel_view(false);
+        let row = view.root_rows.last().unwrap();
+        assert!(row.enabled && row.disabled_reason.is_none());
+        app.apply_fs_overflow_panel_action(
+            &ctx,
+            &view,
+            false,
+            FsOverflowPanelAction::Activate(FullscreenOverflowItemId::DetachedViewer),
+        );
+        assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Closed);
+        assert!(!app.settings.detached_viewer_enabled);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("音声モードを終了してから")
+        );
+    }
+
+    #[test]
+    fn detached_overflow_last_row_scrolls_into_view_below_fixed_header() {
+        use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+        assert_eq!(
+            fs_overflow_panel_body_row_count(FsOverflowPanelState::Root),
+            12
+        );
+        assert_eq!(
+            FS_OVERFLOW_PANEL_HEADER_HEIGHT
+                + FS_OVERFLOW_PANEL_PADDING * 2.0
+                + 12.0 * FS_OVERFLOW_PANEL_ROW_HEIGHT,
+            636.0
+        );
+        for size in [egui::vec2(720.0, 680.0), egui::vec2(1093.0, 614.0)] {
+            let mut harness =
+                fullscreen_overflow_panel_harness(FsOverflowPanelState::Root, size, false);
+            let layout = |ctx: &egui::Context| -> ScrollLayout {
+                let (inner, content, offset) = ctx.data(|data| {
+                    data.get_temp(egui::Id::unique("fs_overflow_scroll_test_layout"))
+                        .unwrap()
+                });
+                ScrollLayout {
+                    inner,
+                    content,
+                    offset,
+                }
+            };
+            let before = layout(&harness.ctx);
+            let panel = fs_overflow_panel_rect(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+                FsOverflowPanelState::Root,
+            )
+            .unwrap();
+            let close = harness
+                .ctx
+                .read_response(egui::Id::unique("fs_overflow_panel_close"))
+                .unwrap()
+                .rect;
+            assert!(close.bottom() <= before.inner.top());
+            assert!(panel.contains_rect(close));
+            before.assert_height(
+                HeightExpectation::Scrolls,
+                panel,
+                harness.ctx.pixels_per_point(),
+            );
+            harness.event(egui::Event::PointerMoved(before.inner.center()));
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -4000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            // wheelの平滑化を既存のscroll-layout検査と同じ固定フレーム数だけ進める。
+            harness.run_steps(40);
+            let after = layout(&harness.ctx);
+            after.assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+            let (last, _, _): (egui::Rect, egui::Rect, egui::Rect) = harness.ctx.data(|data| {
+                data.get_temp(egui::Id::unique((
+                    "fs_overflow_row_test",
+                    ("fs_overflow_root", FullscreenOverflowItemId::DetachedViewer),
+                )))
+                .unwrap()
+            });
+            assert!(after.inner.expand(1.0).contains_rect(last));
+            assert_eq!(
+                harness
+                    .ctx
+                    .read_response(egui::Id::unique("fs_overflow_panel_close"))
+                    .unwrap()
+                    .rect,
+                close
+            );
         }
     }
 
@@ -66507,29 +73480,19 @@ mod tests {
         );
     }
 
-    /// Dragging a page that fits the window must not cost the reader their click-to-turn.
-    ///
-    /// Panning used to be limited to views that overflow. Reported 2026-08-15: on a page that
-    /// fits, dragging did nothing and read as a hang. Now every page can be dragged - which means
-    /// the pan is no longer evidence that the reader wants clicks to stop turning pages.
+    /// The 2026-11-15 decision gives moved views their clicks until reset.
     #[test]
-    fn a_dragged_page_still_turns_on_click_but_a_zoomed_one_does_not() {
-        // Fit or shrunk, wherever it has been dragged to: clicks still turn pages.
-        assert!(!fullscreen_click_belongs_to_view(1.0, 0.0));
-        assert!(!fullscreen_click_belongs_to_view(0.4, 0.0));
-
-        // Zoomed in or rotated: the click is for the view, as before.
-        assert!(fullscreen_click_belongs_to_view(2.5, 0.0));
-        assert!(fullscreen_click_belongs_to_view(1.0, 0.35));
-
-        // The reset offered on double-click is the wider condition, so a page dragged off centre
-        // can still be recentred even though its clicks kept turning pages.
-        let panned = egui::vec2(120.0, -40.0);
-        assert!(panned.length_sq() > PAN_EPSILON_SQ);
+    fn a_dragged_or_zoomed_page_claims_canvas_clicks() {
+        let app = crate::app::setup_app_for_test();
+        assert!(!app.fs_view_has_moved(1.0, egui::Vec2::ZERO, 0.0));
+        assert!(app.fs_view_has_moved(1.0, egui::vec2(120.0, -40.0), 0.0));
+        assert!(app.fs_view_has_moved(0.4, egui::Vec2::ZERO, 0.0));
+        assert!(app.fs_view_has_moved(2.5, egui::Vec2::ZERO, 0.0));
+        assert!(app.fs_view_has_moved(1.0, egui::Vec2::ZERO, 0.35));
     }
 
     #[test]
-    fn canvas_double_click_resets_shrunk_zoom_without_changing_single_click_ownership() {
+    fn canvas_double_click_resets_moved_zoom_and_suppresses_single_click() {
         for zoom in [
             0.8,
             1.25,
@@ -66541,6 +73504,8 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let mut app = crate::app::setup_app_for_test();
+            app.items = vec![GridItem::Image(PathBuf::from("c:/canvas/zoom.png"))];
+            app.fullscreen_idx = Some(0);
             app.fs_zoom = zoom;
             app.fs_pan = egui::Vec2::ZERO;
             app.fs_free_rotation = 0.0;
@@ -66567,13 +73532,14 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        app.capture_fs_front_pointer_input(&ctx, rect);
+                        let (front, _) = app.capture_fs_front_pointer_input(&ctx, rect);
                         let response = ui.interact(
                             rect,
                             egui::Id::new("zoom-reset-canvas"),
                             egui::Sense::click_and_drag(),
                         );
-                        app.fs_front_pointer.accept_backing_click(&response, false);
+                        app.fs_front_pointer
+                            .accept_backing_click(&response, false, &front);
                         let action = app.plan_fs_canvas_click(
                             &ctx,
                             &response,
@@ -66587,10 +73553,13 @@ mod tests {
                             false,
                             zoom,
                             egui::Vec2::ZERO,
+                            None,
+                            FullscreenPrimarySuppressionDecision::Allow,
+                            false,
                         );
                         if frame == 2 {
                             assert!(response.clicked(), "zoom={zoom}");
-                            if zoom > ZOOM_NEAR_ONE {
+                            if zoom_differs_from_fit(zoom) {
                                 assert!(matches!(action, FsCanvasClickAction::None));
                             } else {
                                 assert!(
@@ -67025,7 +73994,7 @@ mod tests {
                 record_test_spread_layout(&mut app, first_previous_pair);
                 let mut first_action = FsKeyAction::default();
                 app.queue_spread_shift_action(2, dir, &mut first_action);
-                let FsPageNav::Target(first_target_idx) = first_action.page_nav else {
+                let FsPageNav::Target(first_target_idx) = first_action.page_nav.nav else {
                     panic!();
                 };
                 let first_target_pair = app.resolve_spread_pair(first_target_idx);
@@ -67083,7 +74052,7 @@ mod tests {
                 record_test_spread_layout(&mut app, first_target_pair);
                 let mut repeat_action = FsKeyAction::default();
                 app.queue_spread_shift_action(first_target_idx, dir, &mut repeat_action);
-                let FsPageNav::Target(repeat_target_idx) = repeat_action.page_nav else {
+                let FsPageNav::Target(repeat_target_idx) = repeat_action.page_nav.nav else {
                     panic!();
                 };
                 let repeat_target_pages =
@@ -69409,7 +76378,11 @@ mod tests {
 
         let pending = PendingFsPageTurnReady {
             items_generation: 3,
-            units: Arc::new(Vec::new()),
+            binding: page_turn::PageTurnUnitBinding::for_test(page_turn::PresentationDestination {
+                context: crate::app::ViewerContextId::for_test(0),
+                window: None,
+                viewport: egui::ViewportId::ROOT,
+            }),
             mode: SpreadMode::Single,
             slice: crate::page_split::PageSlice::Full,
             composition: SpreadDisplayComposition::from_navigation_pages(0, &[0]).unwrap(),
@@ -70562,6 +77535,7 @@ mod tests {
                         &mut zoom,
                         &mut pan,
                         -WHEEL_SENSITIVITY,
+                        crate::settings::FullscreenWheelZoomStep::Standard,
                         Some(egui::Pos2::ZERO),
                         egui::Pos2::ZERO
                     ));
@@ -70666,11 +77640,11 @@ mod tests {
         app.analysis_zoom = 3.0;
         app.analysis_pan = egui::vec2(30.0, 40.0);
         let unchanged = (app.fs_zoom, app.fs_pan, app.analysis_zoom, app.analysis_pan);
-        let fov = app.panorama_state.as_ref().unwrap().fov_y;
+        let fov = app.panorama_state().unwrap().fov_y;
         assert!(app.apply_fs_key_zoom_step(&ctx, true));
-        assert!((app.panorama_state.as_ref().unwrap().fov_y - fov / 1.25).abs() < 1e-6);
+        assert!((app.panorama_state().unwrap().fov_y - fov / 1.25).abs() < 1e-6);
         assert!(app.apply_fs_key_zoom_step(&ctx, false));
-        assert!((app.panorama_state.as_ref().unwrap().fov_y - fov).abs() < 1e-6);
+        assert!((app.panorama_state().unwrap().fov_y - fov).abs() < 1e-6);
         // Repeated steps eventually reach each projection's existing FOV clamp.
         for zoom_in in [true, false] {
             for _ in 0..100 {
@@ -70682,7 +77656,10 @@ mod tests {
             (app.fs_zoom, app.fs_pan, app.analysis_zoom, app.analysis_pan),
             unchanged
         );
-        app.panorama_state = None;
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::None,
+            "panorama_off",
+        );
         for aiming in [true, false] {
             app.fs_zoom_aiming = aiming;
             app.fs_zoom_active = !aiming;
@@ -70791,7 +77768,7 @@ mod tests {
                     assert!(matches!(result.0, FsPageNav::None));
                     assert_eq!(app.fs_zoom, if frame == 0 { 2.0 } else { 4.0 });
                     assert_eq!(app.fs_middle_zoom_drag.is_some(), frame < 3);
-                    assert!(app.fs_pan_drag_start.is_none());
+                    assert!(app.fs_canvas_drag.pan_start().is_none());
                 } else {
                     assert!(app.fs_middle_zoom_drag.is_none());
                     assert_eq!(app.fs_zoom, 2.0);
@@ -71173,7 +78150,7 @@ mod tests {
                 &transform,
                 vec![erase_preview_canvas_primary(pos, false)],
             );
-            assert!(app.fs_pan_drag_start.is_none());
+            assert!(app.fs_canvas_drag.pan_start().is_none());
             assert!(app.fs_middle_zoom_drag.is_none());
         }
     }
@@ -71476,7 +78453,11 @@ mod tests {
             ] {
                 let ctx = egui::Context::default();
                 let (mut app, _, _) = setup_panorama_navigator_input_test(&ctx);
-                let panorama = app.panorama_state.take().unwrap();
+                let panorama = app.panorama_state().cloned().unwrap();
+                app.set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::None,
+                    "test_take_panorama",
+                );
                 let pivot = egui::pos2(300.0, 200.0);
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
                 let button = if input == ZoomDragInput::Middle {
@@ -71518,7 +78499,10 @@ mod tests {
                     .drop_without_applying_deltas();
                 match next {
                     FsZoomOwner::ZoomMode => app.fs_zoom_active = true,
-                    FsZoomOwner::Panorama => app.panorama_state = Some(panorama),
+                    FsZoomOwner::Panorama => app.set_fs_exclusive_view(
+                        crate::fs_exclusive_view::FsExclusiveView::Panorama(panorama),
+                        "panorama_on",
+                    ),
                     FsZoomOwner::Analysis => app.analysis_mode = true,
                     _ => unreachable!(),
                 }
@@ -71590,7 +78574,10 @@ mod tests {
             let ctx = egui::Context::default();
             let (mut app, _, _) = setup_panorama_navigator_input_test(&ctx);
             if owner != FsZoomOwner::Panorama {
-                app.panorama_state = None;
+                app.set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::None,
+                    "panorama_off",
+                );
             }
             app.analysis_mode = owner == FsZoomOwner::Analysis;
             app.fs_zoom_active = owner == FsZoomOwner::ZoomMode;
@@ -71647,7 +78634,7 @@ mod tests {
                 };
                 assert_eq!(
                     actual,
-                    if owner == FsZoomOwner::Panorama {
+                    if matches!(owner, FsZoomOwner::Panorama) {
                         2.0
                     } else {
                         zoom
@@ -71948,7 +78935,7 @@ mod tests {
             false,
             Some(pos)
         ));
-        assert!(app.fs_pan_drag_start.is_none());
+        assert!(app.fs_canvas_drag.pan_start().is_none());
         assert!(app.fs_middle_zoom_drag.is_some());
         // Continuing over a panel is allowed. The dead zone keeps the latest zoom/pan.
         let start = (app.fs_zoom, app.fs_pan);
@@ -72023,7 +79010,7 @@ mod tests {
             false,
             Some(pos)
         ));
-        assert!(app.fs_pan_drag_start.is_some());
+        assert!(app.fs_canvas_drag.pan_start().is_some());
         assert!(app.handle_overlay_space_pan_drag(
             &ctx,
             false,
@@ -72035,7 +79022,7 @@ mod tests {
             false,
             Some(pos)
         ));
-        assert!(app.fs_pan_drag_start.is_none());
+        assert!(app.fs_canvas_drag.pan_start().is_none());
         assert!(app.fs_middle_zoom_drag.is_none());
         assert!(app.fs_primary_suppression.is_active());
     }
@@ -72188,7 +79175,8 @@ mod tests {
         }
     }
 
-    fn setup_flat_navigator_input_test() -> (crate::app::AppTestEnvForTest, egui::Rect, usize) {
+    pub(super) fn setup_flat_navigator_input_test()
+    -> (crate::app::AppTestEnvForTest, egui::Rect, usize) {
         let mut app = crate::app::setup_app_for_test();
         let fs_idx = app.items.len();
         app.items.push(GridItem::Image(PathBuf::default()));
@@ -72234,11 +79222,16 @@ mod tests {
                 animation: crate::fs_animation::StaticAnimationState::Still,
             },
         );
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.0,
-            0.0,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         assert!(app.is_panorama_mode_active(fs_idx));
         (app, image_rect, fs_idx)
     }
@@ -72315,6 +79308,8 @@ mod tests {
 
     #[test]
     fn navigator_corner_press_never_starts_canvas_interaction_and_release_cleans_owner() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -72376,6 +79371,8 @@ mod tests {
     /// 一度出したナビゲータを消せなかった (§1.63)。閉じるボタンが画面上の出口。
     #[test]
     fn navigator_close_button_clears_the_persisted_visibility() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -72504,6 +79501,8 @@ mod tests {
     /// タッチには副ボタンが無いので、指から届く方に「移動」を置いている。
     #[test]
     fn navigator_primary_drag_moves_the_frame_and_secondary_selects_a_range() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -72677,7 +79676,11 @@ mod tests {
         }
     }
 
-    fn begin_navigator_preview_for_test(app: &mut App, ctx: &egui::Context, fs_idx: usize) {
+    pub(super) fn begin_navigator_preview_for_test(
+        app: &mut App,
+        ctx: &egui::Context,
+        fs_idx: usize,
+    ) {
         install_fs_navigator_input_tracking(ctx);
         let session = app
             .similar_preview_session(ctx)
@@ -72707,6 +79710,7 @@ mod tests {
             .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
         app.list_order = Some(Arc::new(crate::app::ListOrderSnapshot {
             owner: app.virtual_list_context_id(),
+            scope: crate::app::ListOrderScope::Folder,
             entries: vec![crate::app::ListOrderEntry {
                 path: folder,
                 kind: crate::app::ListOrderEntryKind::Folder,
@@ -73854,6 +80858,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn locked_fullscreen_similar_panel_move_button_admits_the_physical_scan() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, _, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
@@ -73944,6 +80950,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn book_query_demand_follows_panel_and_fullscreen_render_routes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         use crate::similar_book_query::BookQueryDemandSnapshot;
 
         let (mut app, _, fs_idx) = setup_flat_navigator_input_test();
@@ -74163,6 +81171,7 @@ mod tests {
         spread_mode: crate::settings::SpreadMode,
         pinned_normal: bool,
     ) {
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         configure_similar_preview_layout_mode(&mut app, fs_idx, mode);
@@ -74430,6 +81439,8 @@ mod tests {
 
     #[test]
     fn navigator_ordered_primary_and_secondary_streams_finish_without_stale_drag_owner() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -74496,6 +81507,8 @@ mod tests {
 
     #[test]
     fn navigator_press_inside_then_release_outside_same_frame_finishes_owned_pan() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -74522,6 +81535,8 @@ mod tests {
 
     #[test]
     fn navigator_selection_release_before_header_click_commits_in_event_order() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -74563,6 +81578,8 @@ mod tests {
 
     #[test]
     fn reserved_selection_is_consumed_only_by_the_next_original_geometry_frame() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         begin_navigator_preview_for_test(&mut app, &ctx, fs_idx);
@@ -74652,6 +81669,8 @@ mod tests {
 
     #[test]
     fn navigator_wheel_ownership_uses_position_at_each_ordered_event() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -74712,6 +81731,8 @@ mod tests {
 
     #[test]
     fn navigator_begin_pass_tracking_covers_passive_gaps_and_pointer_gone() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
@@ -74990,6 +82011,8 @@ mod tests {
 
     #[test]
     fn preview_release_then_navigator_press_is_owned_and_applied_to_original_layout() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         begin_navigator_preview_for_test(&mut app, &ctx, fs_idx);
@@ -75056,6 +82079,8 @@ mod tests {
 
     #[test]
     fn reserved_preview_navigator_input_never_leaks_when_original_layout_is_unavailable() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         begin_navigator_preview_for_test(&mut app, &ctx, fs_idx);
@@ -75116,6 +82141,8 @@ mod tests {
 
     #[test]
     fn preview_navigator_header_and_wheel_actions_are_each_applied_once() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         begin_navigator_preview_for_test(&mut app, &ctx, fs_idx);
@@ -75229,6 +82256,8 @@ mod tests {
 
     #[test]
     fn navigator_zoom_mode_short_press_then_header_preserves_off_center_view_until_next_layout() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         app.fs_zoom_active = true;
@@ -75340,6 +82369,8 @@ mod tests {
 
     #[test]
     fn navigator_center_intent_survives_header_and_park_until_real_layout_consumes_it() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let source_uv = egui::pos2(0.75, 0.35);
@@ -75410,6 +82441,8 @@ mod tests {
 
     #[test]
     fn navigator_pending_center_then_new_pan_uses_the_centered_baseline() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let source_uv = egui::pos2(0.8, 0.4);
@@ -75637,6 +82670,8 @@ mod tests {
 
     #[test]
     fn navigator_double_click_still_centers_the_selected_source_position() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -75680,6 +82715,8 @@ mod tests {
 
     #[test]
     fn navigator_fixed_visible_header_release_respects_focus_event_order() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let run_case = |release_before_focus_loss: bool| {
             let (mut app, image_rect, _) = setup_flat_navigator_input_test();
             let ctx = egui::Context::default();
@@ -75720,6 +82757,8 @@ mod tests {
 
     #[test]
     fn navigator_focus_restore_requires_a_new_press_before_flat_pan_restarts() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         let layout = app.fs_navigator_layout(image_rect).unwrap();
@@ -75768,6 +82807,8 @@ mod tests {
 
     #[test]
     fn navigator_zoom_mode_same_pass_double_click_keeps_clicked_center_until_real_layout() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, fs_idx) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         app.fs_zoom_active = true;
@@ -75856,6 +82897,8 @@ mod tests {
 
     #[test]
     fn panorama_navigator_header_release_respects_focus_event_order() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let run_case = |release_before_focus_loss: bool| {
             let ctx = egui::Context::default();
             let (mut app, image_rect, _) = setup_panorama_navigator_input_test(&ctx);
@@ -75904,6 +82947,8 @@ mod tests {
 
     #[test]
     fn panorama_navigator_same_pass_double_click_uses_adjudicated_release_position() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let (mut app, image_rect, fs_idx) = setup_panorama_navigator_input_test(&ctx);
         let layout = app.panorama_navigator_layout(image_rect, fs_idx).unwrap();
@@ -75930,7 +82975,7 @@ mod tests {
                 0.0,
             ),
         ));
-        let pano = app.panorama_state.as_ref().unwrap();
+        let pano = app.panorama_state().unwrap();
         assert!((pano.yaw - expected_yaw).abs() < 1.0e-4);
         assert!((pano.pitch - expected_pitch).abs() < 1.0e-4);
         assert!(!app.fullscreen_navigator_interaction.is_active());
@@ -75938,6 +82983,8 @@ mod tests {
 
     #[test]
     fn navigator_consumption_still_updates_side_panel_hover_latches() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (mut app, image_rect, _) = setup_flat_navigator_input_test();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
@@ -76093,6 +83140,8 @@ mod tests {
 
     #[test]
     fn normal_video_wheel_setting_only_replaces_the_unmodified_media_fallback() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = crate::app::setup_app_for_test();
         let video_path = PathBuf::from("c:/test/wheel-video.mp4");
         let audio_path = PathBuf::from("c:/test/wheel-audio.flac");
@@ -77484,6 +84533,8 @@ mod tests {
 
     #[test]
     fn continuous_touch_drag_keeps_terminal_delta_and_next_tap_while_mouse_stays_unchanged() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         fn touch(phase: egui::TouchPhase, pos: egui::Pos2) -> egui::Event {
             egui::Event::Touch {
                 device_id: egui::TouchDeviceId(41),
@@ -77573,7 +84624,9 @@ mod tests {
         let drag_end = egui::pos2(400.0, 240.0);
 
         run_frame(&mut app, &ctx, screen, &state, Vec::new(), true);
-        app.fs_primary_suppression.arm_pointer_stream();
+        app.fs_primary_suppression = FullscreenPrimarySuppression::pointer_stream_for_test(
+            FullscreenPrimarySuppressionReason::Other,
+        );
         let nav = run_frame(
             &mut app,
             &ctx,
@@ -77615,7 +84668,9 @@ mod tests {
         );
 
         let tap = egui::pos2(600.0, 300.0);
-        app.fs_primary_suppression.arm_pointer_stream();
+        app.fs_primary_suppression = FullscreenPrimarySuppression::pointer_stream_for_test(
+            FullscreenPrimarySuppressionReason::Other,
+        );
         run_frame(
             &mut app,
             &ctx,
@@ -78946,6 +86001,8 @@ mod tests {
 
     #[test]
     fn touch_panel_dismiss_release_clears_suppression_and_next_drags_pan() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         fn touch(phase: egui::TouchPhase, pos: egui::Pos2) -> egui::Event {
             egui::Event::Touch {
                 device_id: egui::TouchDeviceId(31),
@@ -79077,7 +86134,9 @@ mod tests {
 
         let drag_start = tap;
         let touch_dragged = tap + egui::vec2(64.0, 24.0);
-        app.fs_primary_suppression.arm_pointer_stream();
+        app.fs_primary_suppression = FullscreenPrimarySuppression::pointer_stream_for_test(
+            FullscreenPrimarySuppressionReason::Other,
+        );
         run_frame(
             &mut app,
             &ctx,
@@ -79162,7 +86221,9 @@ mod tests {
         );
 
         app.fs_pan = egui::Vec2::ZERO;
-        app.fs_primary_suppression.arm_pointer_stream();
+        app.fs_primary_suppression = FullscreenPrimarySuppression::pointer_stream_for_test(
+            FullscreenPrimarySuppressionReason::Other,
+        );
         run_frame(
             &mut app,
             &ctx,
@@ -79201,6 +86262,8 @@ mod tests {
 
     #[test]
     fn fullscreen_right_drag_left_cancel_consumes_release_and_keeps_normal_click() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
             egui::Event::PointerButton {
                 pos,
@@ -79301,7 +86364,7 @@ mod tests {
         assert!(app.mouse_ring_flick.is_none());
         assert_eq!(
             app.fs_primary_suppression,
-            FullscreenPrimarySuppression::PointerStream
+            FullscreenPrimarySuppression::PointerStream(FullscreenPrimarySuppressionReason::Other)
         );
 
         let release_result = run_frame(
@@ -79347,17 +86410,27 @@ mod tests {
     fn fullscreen_primary_suppression_has_a_terminal_event_for_every_owner() {
         use FullscreenPrimarySuppressionDecision::{Allow, Preserve, Suppress};
         use FullscreenPrimarySuppressionEvent::{PointerFrame, PointerStreamStarted, TouchFrame};
+        use FullscreenPrimarySuppressionReason::Other;
 
         let mut suppression = FullscreenPrimarySuppression::default();
         assert_eq!(suppression.apply(PointerFrame { released: false }), Allow);
 
-        assert_eq!(suppression.apply(PointerStreamStarted), Suppress);
-        assert_eq!(suppression, FullscreenPrimarySuppression::PointerStream);
+        assert_eq!(
+            suppression.apply(PointerStreamStarted(Other)),
+            Suppress(Other),
+        );
+        assert_eq!(
+            suppression,
+            FullscreenPrimarySuppression::PointerStream(Other),
+        );
         assert_eq!(
             suppression.apply(PointerFrame { released: false }),
-            Suppress
+            Suppress(Other)
         );
-        assert_eq!(suppression.apply(PointerFrame { released: true }), Suppress);
+        assert_eq!(
+            suppression.apply(PointerFrame { released: true }),
+            Suppress(Other),
+        );
         assert_eq!(suppression, FullscreenPrimarySuppression::Idle);
 
         assert_eq!(
@@ -79367,7 +86440,7 @@ mod tests {
                 completed: false,
                 cancelled: false,
             }),
-            Suppress
+            Suppress(Other)
         );
         assert_eq!(suppression, FullscreenPrimarySuppression::TouchStream);
         assert_eq!(
@@ -79377,7 +86450,7 @@ mod tests {
                 completed: true,
                 cancelled: false,
             }),
-            Suppress
+            Suppress(Other)
         );
         assert_eq!(
             suppression,
@@ -79393,7 +86466,7 @@ mod tests {
                     completed: true,
                     cancelled: false,
                 }),
-                Suppress
+                Suppress(Other)
             );
             assert_eq!(
                 suppression,
@@ -79409,7 +86482,7 @@ mod tests {
                 completed: false,
                 cancelled: false,
             }),
-            Suppress
+            Suppress(Other)
         );
         assert_eq!(
             suppression.apply(TouchFrame {
@@ -79425,7 +86498,10 @@ mod tests {
         // A focus-reclaim press is provisionally mouse-owned. Positive touch
         // correlation corrects that owner and replaces the pointer decision,
         // allowing canvas gestures for every active frame.
-        assert_eq!(suppression.apply(PointerStreamStarted), Suppress);
+        assert_eq!(
+            suppression.apply(PointerStreamStarted(Other)),
+            Suppress(Other),
+        );
         let pointer = suppression.apply(PointerFrame { released: false });
         let touch = suppression.apply(TouchFrame {
             suppresses_current_frame: false,
@@ -79457,7 +86533,10 @@ mod tests {
 
         // Correlated replacement/control input remains suppressed, and its
         // touch completion clears the corrected owner without a pointer edge.
-        assert_eq!(suppression.apply(PointerStreamStarted), Suppress);
+        assert_eq!(
+            suppression.apply(PointerStreamStarted(Other)),
+            Suppress(Other),
+        );
         assert_eq!(
             suppression.apply(TouchFrame {
                 suppresses_current_frame: true,
@@ -79465,7 +86544,7 @@ mod tests {
                 completed: false,
                 cancelled: false,
             }),
-            Suppress
+            Suppress(Other)
         );
         assert_eq!(suppression, FullscreenPrimarySuppression::TouchStream);
         assert_eq!(
@@ -79475,13 +86554,16 @@ mod tests {
                 completed: true,
                 cancelled: false,
             }),
-            Suppress
+            Suppress(Other)
         );
         assert_eq!(suppression, FullscreenPrimarySuppression::Idle);
 
         // With no touch evidence, the touch query cannot weaken the existing
         // mouse reclaim contract. The release frame is still consumed.
-        assert_eq!(suppression.apply(PointerStreamStarted), Suppress);
+        assert_eq!(
+            suppression.apply(PointerStreamStarted(Other)),
+            Suppress(Other),
+        );
         let pointer = suppression.apply(PointerFrame { released: false });
         let touch = suppression.apply(TouchFrame {
             suppresses_current_frame: false,
@@ -79490,8 +86572,11 @@ mod tests {
             cancelled: false,
         });
         assert_eq!(touch, Preserve);
-        assert_eq!(pointer.overridden_by(touch), Suppress);
-        assert_eq!(suppression.apply(PointerFrame { released: true }), Suppress);
+        assert_eq!(pointer.overridden_by(touch), Suppress(Other),);
+        assert_eq!(
+            suppression.apply(PointerFrame { released: true }),
+            Suppress(Other),
+        );
         assert_eq!(suppression, FullscreenPrimarySuppression::Idle);
     }
 
@@ -79541,7 +86626,8 @@ mod tests {
             )
             .drop_without_applying_deltas();
 
-        let mut suppression = FullscreenPrimarySuppression::PointerStream;
+        let mut suppression =
+            FullscreenPrimarySuppression::PointerStream(FullscreenPrimarySuppressionReason::Other);
         let mut probe = None;
         let _ = ctx
             .run_pass(
@@ -81401,6 +88487,156 @@ mod tests {
         ));
     }
 
+    fn grid_book_add_container_items(root: &std::path::Path) -> Vec<GridItem> {
+        vec![
+            GridItem::Folder(root.join("folder")),
+            GridItem::ZipFile(root.join("book.zip")),
+            GridItem::PdfFile(root.join("book.pdf")),
+            GridItem::ConvertibleArchive {
+                path: root.join("book.7z"),
+                format: crate::archive_converter::ArchiveFormat::SevenZ,
+            },
+        ]
+    }
+
+    #[test]
+    fn grid_book_add_selection_admission_keeps_container_guidance_and_checked_priority() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = grid_book_add_container_items(app.tmp.path());
+        assert!(!app.grid_book_add_has_selection());
+        app.selected = Some(0);
+        assert!(
+            app.grid_book_add_has_selection(),
+            "本だけでも案内を表示できる"
+        );
+        app.checked.insert(99);
+        assert!(
+            !app.grid_book_add_has_selection(),
+            "チェック優先で無効な idx は除く"
+        );
+        app.checked.insert(1);
+        assert!(app.grid_book_add_has_selection());
+        app.checked.clear();
+        app.selected = Some(99);
+        assert!(!app.grid_book_add_has_selection());
+    }
+
+    #[test]
+    fn grid_book_add_skips_all_container_types_and_starts_remaining_page() {
+        let mut app = crate::app::setup_app_for_test();
+        let src = app.tmp.path().join("source.jpg");
+        let root = app.tmp.path().join("books");
+        std::fs::write(&src, b"unchanged page bytes").unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.items = grid_book_add_container_items(app.tmp.path());
+        app.items.push(GridItem::Image(src));
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
+        app.checked = (0..app.items.len()).collect();
+        app.rebuild_visible_indices();
+        let ctx = egui::Context::default();
+
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+
+        let pending = app
+            .book_op_pending
+            .take()
+            .expect("remaining page starts append worker");
+        // Join the physical append before the disposable AppTestEnv/data-dir override is dropped.
+        let result = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("book append worker completes")
+            .expect("book append succeeds");
+        let crate::books::BookOpResult::Append(summary) = result else {
+            panic!("expected append result");
+        };
+        assert_eq!(summary.added, 1);
+        assert_eq!(
+            std::fs::read(summary.first_path.expect("appended page")).unwrap(),
+            b"unchanged page bytes"
+        );
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("「target」へ追加中: 1 ページ (フォルダ・本 4 件は対象外)")
+        );
+    }
+
+    #[test]
+    fn grid_book_add_container_only_selection_guides_without_starting_worker() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = grid_book_add_container_items(app.tmp.path());
+        let ctx = egui::Context::default();
+        // カーソル単独の各種類と、チェック選択の両方を同じ受付で扱う。
+        for idx in 0..app.items.len() {
+            app.selected = Some(idx);
+            app.add_grid_selection_to_named_book(&ctx, "target".into());
+            assert!(app.book_op_pending.is_none());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                Some(BOOK_ADD_CONTAINERS_ONLY_HINT)
+            );
+        }
+        app.checked = (0..app.items.len()).collect();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some(BOOK_ADD_CONTAINERS_ONLY_HINT)
+        );
+        assert!(!app.book_root_path().exists());
+    }
+
+    #[test]
+    fn grid_book_add_container_skips_preserve_media_and_same_book_rejections() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        let ctx = egui::Context::default();
+        let source_path = app.tmp.path().join("source.jpg");
+        let invalid_items = [
+            (
+                GridItem::Video(app.tmp.path().join("movie.mp4")),
+                BOOK_ADD_MIXED_UNSUPPORTED_HINT,
+            ),
+            (
+                GridItem::Audio(app.tmp.path().join("sound.mp3")),
+                BOOK_ADD_MIXED_UNSUPPORTED_HINT,
+            ),
+            (
+                GridItem::Image(root.join("target/0001_page.jpg")),
+                BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT,
+            ),
+        ];
+        for (invalid, message) in invalid_items {
+            app.items = grid_book_add_container_items(app.tmp.path());
+            app.items.push(GridItem::Image(source_path.clone()));
+            app.items.push(invalid);
+            app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
+            app.checked = (0..app.items.len()).collect();
+            app.rebuild_visible_indices();
+            app.add_grid_selection_to_named_book(&ctx, "target".into());
+            assert!(
+                app.book_op_pending.is_none(),
+                "invalid page must reject the whole append"
+            );
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                Some(message)
+            );
+            assert!(!root.exists());
+        }
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.checked.clear();
+        app.selected = Some(0);
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some(BOOK_GRID_VIDEO_HINT)
+        );
+    }
+
     #[test]
     fn book_add_messages_reject_partial_grid_adds() {
         assert_eq!(
@@ -81439,21 +88675,35 @@ mod tests {
     #[test]
     fn ctrl_wheel_is_handled_even_over_panels() {
         assert!(should_handle_fullscreen_wheel(
-            true, false, true, false, false
+            true, false, false, true, false, false
         ));
         assert!(!should_handle_fullscreen_wheel(
-            true, false, false, false, false
+            true, false, false, false, false, false
         ));
         assert!(should_handle_fullscreen_wheel(
-            false, false, false, false, false
+            false, false, false, false, false, false
         ));
         assert!(!should_handle_fullscreen_wheel(
-            false, false, true, true, false
+            false, false, false, true, true, false
         ));
         // 表示モード / フィットのポップアップ表示中は Ctrl+ホイールでも抑制する。
         assert!(!should_handle_fullscreen_wheel(
-            false, false, true, false, true
+            false, false, false, true, false, true
         ));
+    }
+
+    #[test]
+    fn depth_panel_blocks_plain_and_ctrl_wheel_admission() {
+        for ctrl in [false, true] {
+            assert!(!should_handle_fullscreen_wheel(
+                true, true, false, ctrl, false, false
+            ));
+            // The seek-hover projection must not admit wheel over an
+            // overlapping Depth panel either.
+            assert!(!should_handle_fullscreen_wheel(
+                false, true, false, ctrl, false, false
+            ));
+        }
     }
 
     #[test]
@@ -81490,6 +88740,7 @@ mod tests {
                         egui::Pos2::ZERO,
                         egui::vec2(420.0, 300.0),
                     )),
+                    predicted_dt: 1.0 / 165.0,
                     events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
                         .chain(vec![
                             egui::Event::PointerMoved(egui::pos2(220.0, 220.0)),
@@ -81524,6 +88775,24 @@ mod tests {
             )
             .drop_without_applying_deltas();
         assert_eq!(app.music_timeline_row_secs, before);
+        ctx.run_pass(
+            egui::RawInput {
+                predicted_dt: 1.0 / 165.0,
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.input(|input| {
+                    assert!(input.events.is_empty());
+                    assert_eq!(input.smooth_scroll_delta, egui::Vec2::ZERO);
+                    assert_eq!(
+                        input.zoom_delta(),
+                        1.0,
+                        "the raw audio-track popup ends its Ctrl tail"
+                    );
+                })
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -81719,7 +88988,7 @@ mod tests {
             "シークバー hover はスクロール可能パネル扱いせず、plain wheel をページ移動へ流す"
         );
         assert!(should_handle_fullscreen_wheel(
-            seek_hover, false, false, false, false
+            seek_hover, false, false, false, false, false
         ));
 
         let seek_drag = fullscreen_cursor_in_panel_for_wheel(true, true, true);
@@ -81728,13 +88997,13 @@ mod tests {
             "シークバードラッグ中だけは wheel による二重操作を抑制する"
         );
         assert!(!should_handle_fullscreen_wheel(
-            seek_drag, false, false, false, false
+            seek_drag, false, false, false, false, false
         ));
 
         let side_panel = fullscreen_cursor_in_panel_for_wheel(true, false, false);
         assert!(side_panel);
         assert!(!should_handle_fullscreen_wheel(
-            side_panel, false, false, false, false
+            side_panel, false, false, false, false, false
         ));
     }
 
@@ -82298,6 +89567,7 @@ mod tests {
         dragged: bool,
         drag_stopped: bool,
         clicked: bool,
+        preview_pointer: Option<egui::Pos2>,
         interaction: StillSeekStripInteraction,
         gesture: StillSeekGesture,
     }
@@ -82348,7 +89618,7 @@ mod tests {
                         &mut state.gesture,
                     );
                     if response.clicked()
-                        && let Some(pointer) = response.interact_pointer_pos()
+                        && let Some(pointer) = still_seek_response_pointer(&response)
                     {
                         state.page = (((pointer.x - row.left()) / row.width()) * 9.0)
                             .round()
@@ -82359,6 +89629,7 @@ mod tests {
                         dragged: response.dragged(),
                         drag_stopped: response.drag_stopped(),
                         clicked: response.clicked(),
+                        preview_pointer: still_seek_preview_pointer(&response),
                         interaction,
                         gesture: state.gesture,
                     });
@@ -82731,6 +90002,7 @@ mod tests {
         drag_stopped: bool,
         clicked: bool,
         pointer: Option<egui::Pos2>,
+        preview_pointer: Option<egui::Pos2>,
         action: StillSeekTrackAction,
     }
 
@@ -82741,6 +90013,328 @@ mod tests {
         strip_open: bool,
         seek_activity_frames: usize,
         observations: Vec<StillSeekTrackResponseObservation>,
+    }
+
+    fn seek_native_state(ctx: &egui::Context) -> egui_winit::State {
+        struct NoDisplay;
+        impl winit::raw_window_handle::HasDisplayHandle for NoDisplay {
+            fn display_handle(
+                &self,
+            ) -> Result<
+                winit::raw_window_handle::DisplayHandle<'_>,
+                winit::raw_window_handle::HandleError,
+            > {
+                Err(winit::raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        egui_winit::State::new(
+            ctx.clone(),
+            egui::ViewportId::ROOT,
+            &NoDisplay,
+            Some(1.0),
+            None,
+            None,
+        )
+    }
+    fn seek_native_batch(state: &mut egui_winit::State, phase: usize) -> Vec<egui::Event> {
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        let moved = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, 96.0),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        let events = match phase {
+            0 => vec![moved(200.0), button(ElementState::Pressed)],
+            1 => vec![moved(220.0)],
+            _ => vec![
+                WindowEvent::CursorLeft {
+                    device_id: DeviceId::dummy(),
+                },
+                button(ElementState::Released),
+                moved(350.0),
+            ],
+        };
+        for event in events {
+            let _ = state.on_pointer_event(&event, 1.0);
+        }
+        state.egui_input_mut().take().events
+    }
+
+    fn seek_native_unknown_end_then_click(
+        state: &mut egui_winit::State,
+        click: egui::Pos2,
+        later: egui::Pos2,
+    ) -> Vec<egui::Event> {
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        let moved = |pos: egui::Pos2| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(f64::from(pos.x), f64::from(pos.y)),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        for event in [
+            WindowEvent::CursorLeft {
+                device_id: DeviceId::dummy(),
+            },
+            button(ElementState::Released),
+            moved(click),
+            button(ElementState::Pressed),
+            button(ElementState::Released),
+            moved(later),
+        ] {
+            let _ = state
+                .on_pointer_event(&event, 1.0)
+                .expect("native pointer event");
+        }
+        let events = state.egui_input_mut().take().events;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            egui::Event::PointerButtonReleased {
+                button: egui::PointerButton::Primary,
+                ..
+            }
+        )));
+        events
+    }
+
+    fn seek_native_click_then_pending_press(state: &mut egui_winit::State) -> Vec<egui::Event> {
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        let moved = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, 96.0),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        for event in [
+            moved(320.0),
+            button(ElementState::Pressed),
+            button(ElementState::Released),
+            moved(180.0),
+            button(ElementState::Pressed),
+            moved(200.0),
+        ] {
+            let _ = state
+                .on_pointer_event(&event, 1.0)
+                .expect("native pointer event");
+        }
+        state.egui_input_mut().take().events
+    }
+
+    fn diagnose_native_seek_frame<T: std::fmt::Debug>(
+        stage: &str,
+        ctx: &egui::Context,
+        observations: &[T],
+    ) {
+        eprintln!(
+            "native seek {stage}: raw={:#?}, completed_passes={}, observations={observations:#?}",
+            ctx.input(|input| input.raw.events.clone()),
+            ctx.cumulative_pass_nr(),
+        );
+    }
+
+    #[test]
+    fn realmachine55_seek_track_click_target_and_new_drag_origin_stay_separate() {
+        use winit::event::{DeviceId, WindowEvent};
+        let mut harness = still_seek_track_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        // Harness::event queues one frame per event. State's normalized batch
+        // must instead enter RawInput intact so its edges share one egui pass.
+        harness.input_mut().events = seek_native_click_then_pending_press(&mut native);
+        harness.step();
+        diagnose_native_seek_frame(
+            "track click/new pending",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.clicked && last.primary_down && !last.drag_started);
+        assert_eq!(last.pointer, Some(egui::pos2(320.0, 96.0)));
+        assert_eq!(last.preview_pointer, Some(egui::pos2(200.0, 96.0)));
+        assert_eq!(
+            harness.ctx.pointer_interact_pos(),
+            Some(egui::pos2(200.0, 96.0))
+        );
+        assert_eq!(harness.state().page, 7);
+        let _ = native
+            .on_pointer_event(
+                &WindowEvent::CursorMoved {
+                    device_id: DeviceId::dummy(),
+                    position: winit::dpi::PhysicalPosition::new(180.0, 60.0),
+                },
+                1.0,
+            )
+            .unwrap();
+        harness.input_mut().events = native.egui_input_mut().take().events;
+        harness.step();
+        diagnose_native_seek_frame(
+            "track new drag",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        assert!(harness.state().observations.last().unwrap().drag_started);
+        assert_eq!(
+            harness.state().gesture,
+            StillSeekGesture::Track(crate::video::seek_strip::SeekRowGesture::OpenStrip {
+                origin: egui::pos2(180.0, 96.0),
+            }),
+        );
+        assert!(harness.state().strip_open);
+    }
+
+    #[test]
+    fn realmachine55_seek_strip_click_target_and_new_drag_origin_stay_separate() {
+        let mut harness = still_seek_strip_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        harness.input_mut().events = seek_native_click_then_pending_press(&mut native);
+        harness.step();
+        diagnose_native_seek_frame(
+            "strip click/new pending",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.clicked && !last.drag_started);
+        assert_eq!(last.preview_pointer, Some(egui::pos2(200.0, 96.0)));
+        assert_eq!(harness.state().page, 7);
+        harness.step();
+        diagnose_native_seek_frame(
+            "strip new drag",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        assert!(harness.state().observations.last().unwrap().drag_started);
+        assert!(matches!(
+            harness.state().gesture,
+            StillSeekGesture::Strip { origin_pointer, .. } if origin_pointer == egui::pos2(180.0, 96.0)
+        ));
+    }
+
+    #[test]
+    fn realmachine55_unknown_seek_track_end_preserves_a_fresh_completed_click() {
+        let mut harness = still_seek_track_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        for phase in 0..2 {
+            harness.input_mut().events = seek_native_batch(&mut native, phase);
+            harness.step();
+        }
+        diagnose_native_seek_frame(
+            "track old drag",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        assert!(harness.state().observations.last().unwrap().dragged);
+        let click = egui::pos2(320.0, 96.0);
+        let later = egui::pos2(280.0, 96.0);
+        harness.input_mut().events = seek_native_unknown_end_then_click(&mut native, click, later);
+        harness.step();
+        diagnose_native_seek_frame(
+            "track unknown end/new click",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.clicked && last.drag_stopped);
+        assert!(!last.primary_down && !last.dragged);
+        assert_eq!(last.pointer, Some(click));
+        assert_eq!(last.preview_pointer, Some(later));
+        assert_eq!(last.action, StillSeekTrackAction::Seek);
+        assert_eq!(
+            harness.state().page,
+            7,
+            "use the fresh Up, not the later hover"
+        );
+        assert_eq!(harness.state().gesture, StillSeekGesture::Idle);
+    }
+
+    #[test]
+    fn realmachine55_unknown_seek_strip_end_preserves_click_without_committing_old_drag() {
+        let mut harness = still_seek_strip_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        for phase in 0..2 {
+            harness.input_mut().events = seek_native_batch(&mut native, phase);
+            harness.step();
+        }
+        diagnose_native_seek_frame(
+            "strip old drag",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        assert!(harness.state().observations.last().unwrap().dragged);
+        harness.input_mut().events = seek_native_unknown_end_then_click(
+            &mut native,
+            egui::pos2(320.0, 96.0),
+            egui::pos2(280.0, 96.0),
+        );
+        harness.step();
+        diagnose_native_seek_frame(
+            "strip unknown end/new click",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.clicked && last.drag_stopped);
+        assert!(!last.interaction.closed_by_drag);
+        assert_eq!(last.preview_pointer, Some(egui::pos2(280.0, 96.0)));
+        assert_eq!(
+            harness.state().page,
+            7,
+            "the new click keeps its own release point"
+        );
+        assert_eq!(harness.state().gesture, StillSeekGesture::Idle);
+    }
+
+    #[test]
+    fn realmachine55_positionless_seek_track_terminal_does_not_seek_at_later_move() {
+        let mut harness = still_seek_track_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        for phase in 0..3 {
+            harness.input_mut().events = seek_native_batch(&mut native, phase);
+            harness.step();
+        }
+        diagnose_native_seek_frame(
+            "track unknown end",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.drag_stopped);
+        assert!(!last.primary_down);
+        assert_eq!(last.action, StillSeekTrackAction::None);
+        assert_eq!(harness.state().gesture, StillSeekGesture::Idle);
+    }
+    #[test]
+    fn realmachine55_positionless_seek_strip_terminal_does_not_commit_or_close() {
+        let mut harness = still_seek_strip_handler_harness();
+        harness.run();
+        let mut native = seek_native_state(&harness.ctx);
+        for phase in 0..3 {
+            harness.input_mut().events = seek_native_batch(&mut native, phase);
+            harness.step();
+        }
+        diagnose_native_seek_frame(
+            "strip unknown end",
+            &harness.ctx,
+            &harness.state().observations,
+        );
+        let last = harness.state().observations.last().unwrap();
+        assert!(last.drag_stopped);
+        assert!(!last.interaction.closed_by_drag);
+        assert_eq!(harness.state().gesture, StillSeekGesture::Idle);
     }
 
     fn still_seek_track_handler_harness()
@@ -82756,9 +90350,7 @@ mod tests {
                         ui.make_persistent_id(0x5EE4_u64),
                         egui::Sense::click_and_drag(),
                     );
-                    let pointer = response
-                        .interact_pointer_pos()
-                        .or_else(|| response.hover_pos());
+                    let pointer = still_seek_response_pointer(&response);
                     let interaction =
                         handle_still_seek_track_response(&response, &mut state.gesture);
                     if interaction.note_seek_activity {
@@ -82783,6 +90375,7 @@ mod tests {
                         drag_stopped: response.drag_stopped(),
                         clicked: response.clicked(),
                         pointer,
+                        preview_pointer: still_seek_preview_pointer(&response),
                         action: interaction.action,
                     });
                 },
@@ -88218,6 +95811,71 @@ mod tests {
     }
 
     #[test]
+    fn realmachine55_native_unknown_capture_release_cancels_without_copy_or_stale_owner() {
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        let ctx = egui::Context::default();
+        let (mut app, full_rect, image_rect, idx) = setup_capture_region_input_test(&ctx);
+        arm_capture_region_for_test(
+            &mut app,
+            &ctx,
+            idx,
+            navigator_ordered_input(Vec::new(), 0.0),
+        );
+        let mut state = seek_native_state(&ctx);
+        let start = image_rect.min + egui::vec2(80.0, 70.0);
+        let mouse = |phase| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: phase,
+            button: MouseButton::Left,
+        };
+        let moved = |pos: egui::Pos2| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(pos.x as f64, pos.y as f64),
+        };
+        for event in [
+            moved(start),
+            mouse(ElementState::Pressed),
+            moved(image_rect.center()),
+        ] {
+            let _ = state.on_pointer_event(&event, 1.0);
+        }
+        let (effect, _) = run_capture_region_input_frame(
+            &mut app,
+            &ctx,
+            full_rect,
+            idx,
+            navigator_ordered_input(state.egui_input_mut().take().events, 0.1),
+        );
+        assert!(effect.is_none());
+        assert!(
+            app.capture_region_selection
+                .as_ref()
+                .unwrap()
+                .target
+                .is_some()
+        );
+        for event in [
+            WindowEvent::CursorLeft {
+                device_id: DeviceId::dummy(),
+            },
+            mouse(ElementState::Released),
+            moved(image_rect.center()),
+        ] {
+            let _ = state.on_pointer_event(&event, 1.0);
+        }
+        let (effect, _) = run_capture_region_input_frame(
+            &mut app,
+            &ctx,
+            full_rect,
+            idx,
+            navigator_ordered_input(state.egui_input_mut().take().events, 0.2),
+        );
+        assert_eq!(effect, Some(CaptureRegionTerminalEffect::Cancel));
+        assert!(app.capture_region_selection.is_none());
+        assert!(!ctx.input(|input| input.pointer.primary_down()));
+    }
+
+    #[test]
     fn capture_region_canvas_drag_releases_at_panel_with_clamped_copy_after_pointer_gone() {
         let ctx = egui::Context::default();
         let (mut app, full_rect, image_rect, fs_idx) = setup_capture_region_input_test(&ctx);
@@ -89502,9 +97160,21 @@ mod tests {
 
     #[test]
     fn fullscreen_wheel_zoom_includes_overlay_edit_modes() {
-        assert!(should_zoom_fullscreen_wheel(true, false));
-        assert!(should_zoom_fullscreen_wheel(false, true));
-        assert!(!should_zoom_fullscreen_wheel(false, false));
+        assert!(should_zoom_fullscreen_wheel(
+            true,
+            false,
+            FsWheelInPageClass::Legacy
+        ));
+        assert!(should_zoom_fullscreen_wheel(
+            false,
+            true,
+            FsWheelInPageClass::Legacy
+        ));
+        assert!(!should_zoom_fullscreen_wheel(
+            false,
+            false,
+            FsWheelInPageClass::Legacy
+        ));
     }
 
     #[test]
@@ -90315,6 +97985,70 @@ mod tests {
     /// 2026-08-26 に `still_touch_chrome_latched` が実機でこれを踏み、フルスクリーン動画の
     /// シーク中に UI スレッドが固まった。当時この形はコードベース全体でその 1 箇所だけだった。
     /// 見つけたら、`ctx` を要る値へ先に落としてから closure に入る。
+    /// The older helper-argument audit does not recognize direct Context methods
+    /// or a newline between `ctx` and `.input`. Cover both in the new PlaneView
+    /// adapters and harness, without extending this change to unrelated old tests.
+    #[test]
+    fn plane_context_lock_closures_do_not_read_context_again() {
+        fn recursive_reads(source: &str) -> Vec<usize> {
+            let opener = regex::Regex::new(
+                r"\bctx\s*\.\s*(?:data_mut|data|input_mut|input|memory_mut|memory|options|fonts|output_mut|output)\s*\("
+            ).unwrap();
+            let read = regex::Regex::new(
+                r"\bctx\s*\.\s*(?:data_mut|data|input_mut|input|memory_mut|memory|options|fonts|output_mut|output|viewport_id|cumulative_frame_nr|pixels_per_point)\s*\("
+            ).unwrap();
+            let mut violations = Vec::new();
+            for start in opener.find_iter(source) {
+                if !source[start.end()..].trim_start().starts_with('|') {
+                    continue;
+                }
+                let mut depth = 1;
+                let mut end = start.end();
+                for (offset, ch) in source[start.end()..].char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end = start.end() + offset;
+                        break;
+                    }
+                }
+                if read.is_match(&source[start.end()..end]) {
+                    violations.push(source[..start.start()].lines().count());
+                }
+            }
+            violations
+        }
+        assert!(
+            !recursive_reads(
+                "ctx.data_mut(|data| data.insert_temp(id, ctx.cumulative_frame_nr()))"
+            )
+            .is_empty()
+        );
+        assert!(
+            !recursive_reads(
+                "ctx\n.input(|input| segments(input, ctx.options(|opts| opts.input_options)))"
+            )
+            .is_empty()
+        );
+        assert!(recursive_reads("ctx.data_mut(|data| data.insert_temp(id, frame_nr))").is_empty());
+        for (name, source) in [
+            ("app/plane_view.rs", include_str!("app/plane_view.rs")),
+            (
+                "ui_fullscreen/plane_view_tests.rs",
+                include_str!("ui_fullscreen/plane_view_tests.rs"),
+            ),
+        ] {
+            assert!(
+                recursive_reads(source).is_empty(),
+                "{name}: recursive Context reads at {:?}",
+                recursive_reads(source)
+            );
+        }
+    }
+
     #[test]
     fn egui_context_closures_do_not_hand_ctx_to_helpers() {
         fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -90958,7 +98692,18 @@ mod tests {
             Some((7168, 9216)),
             None,
             true,
-            Some(("漫画", 28672, 36864)),
+            Some((
+                "漫画",
+                crate::app::DisplayedFinalAiState::Applied {
+                    width: 28672,
+                    height: 36864,
+                    stages: crate::app::FinalAiStages {
+                        info: Default::default(),
+                        denoise: false,
+                        upscale: true,
+                    },
+                },
+            )),
             None,
         );
         let ai_end = s.find(')').expect("AI closing paren exists");
@@ -90980,6 +98725,52 @@ mod tests {
     }
 
     #[test]
+    fn info_text_ai_states_use_observed_status_and_only_applied_has_dimensions() {
+        use crate::app::{DisplayedFinalAiState as D, NotAppliedReason as R};
+        for (state, suffix) in [
+            (D::NotRequested, ""),
+            (
+                D::Applied {
+                    width: 4800,
+                    height: 6400,
+                    stages: crate::app::FinalAiStages {
+                        info: Default::default(),
+                        denoise: false,
+                        upscale: true,
+                    },
+                },
+                " (AI 処理済み: 漫画 4800×6400)",
+            ),
+            (D::Processing, " (AI 処理中: 漫画)"),
+            (D::Waiting, " (AI 処理待ち: 漫画)"),
+            (
+                D::NotApplied(R::SizeLimit),
+                " (AI 未適用: 漫画、大きさの上限)",
+            ),
+            (D::NotApplied(R::Failed), " (AI 未適用: 漫画、失敗)"),
+            (D::NotApplied(R::Unavailable), " (AI 未適用: 漫画)"),
+            (
+                D::NotApplied(R::OriginalShown),
+                " (AI 未適用: 漫画、元画像を表示中)",
+            ),
+            (D::NotApplied(R::EditingShown), " (AI 未適用: 漫画、編集中)"),
+            (
+                D::NotApplied(R::Animated),
+                " (AI 未適用: 漫画、アニメーション)",
+            ),
+        ] {
+            assert_eq!(
+                build_info_text(Some((1200, 1600)), None, false, Some(("漫画", state)), None),
+                format!("1200 × 1600{suffix}")
+            );
+        }
+        assert_eq!(
+            build_info_text(None, None, false, Some(("自動", D::Waiting)), None),
+            "(AI 処理待ち: 自動)"
+        );
+    }
+
+    #[test]
     fn spread_top_bar_keeps_ai_model_for_both_page_rows() {
         let pages = [
             FsTopBarPageInfo {
@@ -90988,7 +98779,18 @@ mod tests {
                 image_file_size: Some(100),
                 image_downscaled: false,
                 pdf_content_type: None,
-                ai_upscale_info: Some(("高速汎用".to_string(), 2560, 1920)),
+                ai_upscale_info: Some((
+                    "高速汎用".to_string(),
+                    crate::app::DisplayedFinalAiState::Applied {
+                        width: 2560,
+                        height: 1920,
+                        stages: crate::app::FinalAiStages {
+                            info: Default::default(),
+                            denoise: false,
+                            upscale: true,
+                        },
+                    },
+                )),
             },
             FsTopBarPageInfo {
                 location_display: "right.png".to_string(),
@@ -90996,7 +98798,10 @@ mod tests {
                 image_file_size: Some(200),
                 image_downscaled: false,
                 pdf_content_type: None,
-                ai_upscale_info: Some(("漫画".to_string(), 3200, 2400)),
+                ai_upscale_info: Some((
+                    "漫画".to_string(),
+                    crate::app::DisplayedFinalAiState::Processing,
+                )),
             },
         ];
 
@@ -91005,7 +98810,617 @@ mod tests {
             .map(|page| top_bar_info_text(page, false, None))
             .collect::<Vec<_>>();
         assert!(rows[0].contains("高速汎用 2560×1920"), "{}", rows[0]);
-        assert!(rows[1].contains("漫画 3200×2400"), "{}", rows[1]);
+        assert!(rows[1].contains("AI 処理中: 漫画"), "{}", rows[1]);
+    }
+
+    #[test]
+    fn top_bar_ai_label_uses_each_pages_effective_request_and_existing_classification() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![
+            GridItem::Image(std::path::PathBuf::from("C:/hud/left.png")),
+            GridItem::Image(std::path::PathBuf::from("C:/hud/right.png")),
+        ];
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("auto".into());
+        app.settings.global_preset.denoise_model =
+            Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        let denoise = crate::ai::ModelKind::DenoiseRealplksr.display_label();
+        let mut right = app.settings.global_preset.clone();
+        right.upscale_model = None;
+        right.denoise_model = None;
+        app.adjustment_page_params.insert(1, right);
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .0,
+            format!("{denoise} + 自動")
+        );
+        app.ai_classify_cache
+            .insert(0, crate::ai::ImageCategory::Comic);
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .0,
+            format!("{denoise} + 漫画")
+        );
+        assert!(
+            app.top_bar_ai_upscale_info(1, app.fs_display_stage(1, false))
+                .is_none()
+        );
+        // Existing lower-left wording continues to use the current runtime request.
+        app.sync_upscale_from_preset(0);
+        assert_eq!(
+            app.ai_model_label(0, true),
+            format!("{denoise} + 自動: 漫画")
+        );
+    }
+
+    #[test]
+    fn fullscreen_display_stage_preserves_selector_priority_and_tool_preview_branches() {
+        use crate::app::raw_page_store::{RawDevelopBlocked, RawDevelopPhase};
+        use FsDisplayStage as S;
+        let mut app = crate::app::raw_page_store::tests::app_with_raw_and_jpeg();
+        app.analysis_mode = true;
+        app.erase_mode = true;
+        app.local_adjust_mode = true;
+        app.conceal_mode = true;
+        app.conceal_preview_active = false;
+        *app.raw_pages.page(0).unwrap().develop.lock().unwrap() =
+            RawDevelopPhase::Blocked(RawDevelopBlocked::Unsupported);
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Animated {
+                frames: Vec::new(),
+                current_frame: 0,
+                frame_pixels: Vec::new(),
+                playback: crate::fs_animation::AnimationPlayback::Paused,
+                load_seq: 0,
+            },
+        );
+        assert_eq!(app.fs_display_stage(0, true), S::RawDevelopmentBlocked);
+        // Keep every lower-priority condition enabled as each higher branch retires.
+        app.items[0] = GridItem::Video(PathBuf::from("stage.mp4"));
+        assert_eq!(app.fs_display_stage(0, true), S::Video);
+        app.items[0] = GridItem::Image(PathBuf::from("stage.png"));
+        assert_eq!(app.fs_display_stage(0, true), S::Animated);
+        app.fs_cache.remove(&0);
+        assert_eq!(app.fs_display_stage(0, false), S::Original);
+        app.analysis_mode = false;
+        assert_eq!(app.fs_display_stage(0, true), S::Original);
+        for preview in [false, true] {
+            app.erase_preview_active = preview;
+            assert_eq!(app.fs_display_stage(0, false), S::Erase);
+        }
+        app.erase_mode = false;
+        assert_eq!(app.fs_display_stage(0, false), S::LocalAdjust);
+        app.local_adjust_mode = false;
+        assert_eq!(app.fs_display_stage(0, false), S::Conceal);
+        app.conceal_preview_active = true;
+        assert_eq!(app.fs_display_stage(0, false), S::Final);
+        app.conceal_mode = false;
+        assert_eq!(app.fs_display_stage(0, false), S::Final);
+    }
+
+    #[test]
+    fn editing_display_does_not_report_ready_ai_as_processing_or_applied() {
+        use crate::app::{DisplayedFinalAiState as D, FinalAiJobState as J, NotAppliedReason as R};
+        for complete in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = setup_navigation_readiness_app(1);
+            app.settings.global_preset.colorize.mode = crate::colorize::ColorizeMode::Disabled;
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+            insert_navigation_original_page(&mut app, &ctx, 0);
+            let key = app
+                .final_ai_key_for_pixels(
+                    app.current_edit_result_key(0),
+                    [2, 2],
+                    app.effective_params(0),
+                )
+                .unwrap();
+            app.final_ai_cache.insert(
+                key,
+                crate::app::FinalAiEntry {
+                    info: Default::default(),
+                    diagnostic_metadata: None,
+                    canonical_dims: None,
+                    source_size: [2, 2],
+                    pixels: Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE)),
+                    used_upscale: true,
+                },
+            );
+            if complete {
+                app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            }
+            let baseline = app.displayed_final_ai_state(0, app.fs_display_stage(0, false));
+            assert_eq!(matches!(baseline, D::Applied { .. }), complete);
+            assert_eq!(baseline == D::Processing, !complete);
+            assert_eq!(app.final_ai_job_state(0), J::Ready);
+            for (erase, erase_preview, local, conceal, conceal_preview, editing) in [
+                (true, false, false, false, false, true),
+                (true, true, false, false, false, true),
+                (false, false, false, false, false, false),
+                (false, false, true, false, false, true),
+                (false, false, false, true, false, true),
+                (false, false, false, true, true, false),
+                (false, false, false, false, false, false),
+            ] {
+                app.erase_mode = erase;
+                app.erase_preview_active = erase_preview;
+                app.local_adjust_mode = local;
+                app.conceal_mode = conceal;
+                app.conceal_preview_active = conceal_preview;
+                let stage = app.fs_display_stage(0, false);
+                let displayed = app.displayed_final_ai_state(0, stage);
+                let (label, hud_state) = app.top_bar_ai_upscale_info(0, stage).unwrap();
+                assert_eq!(hud_state, displayed);
+                let activity = fs_ai_status_activity(J::Ready, displayed, false, false, false);
+                if editing {
+                    assert_eq!(displayed, D::NotApplied(R::EditingShown));
+                    assert_eq!(activity, (false, false, false));
+                    if local {
+                        for show_source in [false, true] {
+                            for to_selected in [false, true] {
+                                app.local_adjust_show_source = show_source;
+                                app.local_adjust_preview_to_selected_layer = to_selected;
+                                let local_stage = app.fs_display_stage(0, false);
+                                assert_eq!(local_stage, FsDisplayStage::LocalAdjust);
+                                assert_eq!(app.displayed_final_ai_state(0, local_stage), displayed);
+                            }
+                        }
+                    }
+                    // Keep parentheses balanced in literals: the source scan in
+                    // `egui_context_closures_do_not_hand_ctx_to_helpers` counts raw parens.
+                    assert_eq!(
+                        build_info_text(None, None, false, Some((&label, displayed)), None),
+                        format!("(AI 未適用: {label}、編集中)")
+                    );
+                    // A real running job retains the existing processing/busy indication.
+                    assert_eq!(
+                        fs_ai_status_activity(J::Running, displayed, false, true, false),
+                        (true, false, true)
+                    );
+                } else {
+                    assert_eq!(displayed, baseline);
+                    assert_eq!(activity, (!complete, complete, !complete));
+                }
+            }
+            app.erase_mode = true;
+            app.settings.global_preset.upscale_model = None;
+            assert_eq!(
+                app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+                D::NotRequested
+            );
+        }
+    }
+
+    #[test]
+    fn spread_top_bar_and_cached_page_share_the_drawn_frame_stage() {
+        use crate::app::{DisplayedFinalAiState as D, NotAppliedReason as R};
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![
+            GridItem::Image(std::path::PathBuf::from("C:/hud/left.png")),
+            GridItem::Image(std::path::PathBuf::from("C:/hud/right.png")),
+        ];
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("auto".into());
+        app.ai_classify_cache
+            .insert(0, crate::ai::ImageCategory::Comic);
+        let mut right = app.settings.global_preset.clone();
+        right.upscale_model = None;
+        right.denoise_model = Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        app.adjustment_page_params.insert(1, right);
+        let labels = [
+            "漫画",
+            crate::ai::ModelKind::DenoiseRealplksr.display_label(),
+        ];
+        // Supply the frame's already observed value. No key or OS observation is
+        // needed for the partner row or the cached-page metadata path.
+        for (original_preview_active, analysis_mode, expected) in [
+            (false, false, D::Waiting),
+            (true, false, D::NotApplied(R::OriginalShown)),
+            (false, true, D::NotApplied(R::OriginalShown)),
+        ] {
+            let mut frame = FsFrameState::overview_shell();
+            frame.original_preview_active = original_preview_active;
+            app.analysis_mode = analysis_mode;
+            for (idx, label) in labels.into_iter().enumerate() {
+                let stage = app.fs_display_stage(idx, frame.original_preview_active);
+                let primary = app.top_bar_ai_upscale_info(idx, stage);
+                let cached = app.cached_top_bar_page_info(idx, stage).ai_upscale_info;
+                assert_eq!(primary, Some((label.to_owned(), expected)));
+                assert_eq!(cached, primary);
+                let displayed = app.displayed_final_ai_state(idx, stage);
+                assert_eq!(displayed, expected);
+                assert_eq!(
+                    fs_ai_status_activity(
+                        crate::app::FinalAiJobState::Ready,
+                        displayed,
+                        false,
+                        false,
+                        false,
+                    ),
+                    (false, false, false)
+                );
+            }
+        }
+        app.settings.global_preset.upscale_model = None;
+        assert!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, true))
+                .is_none()
+        );
+        assert!(
+            app.cached_top_bar_page_info(0, app.fs_display_stage(0, true))
+                .ai_upscale_info
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn top_bar_ai_label_only_names_the_admitted_and_recorded_stages() {
+        use crate::app::{DisplayedFinalAiState as D, FinalAiStages};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(std::path::PathBuf::from(
+            "C:/hud/stages.png",
+        ))];
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+        app.settings.global_preset.denoise_model =
+            Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        app.settings.ai_upscale_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(1024));
+        app.settings.ai_denoise_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        let denoise = crate::ai::ModelKind::DenoiseRealplksr.display_label();
+        let source = Arc::new(egui::ColorImage::filled([1200, 1600], egui::Color32::WHITE));
+        let source_tex = ctx.load_texture(
+            "hud-stages-source",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.fs_cache.insert(
+            0,
+            FsCacheEntry::Static {
+                pdf_rerender_failures: Vec::new(),
+                pdf_metadata: None,
+                tex: source_tex,
+                pixels: source,
+                source_dims: Some([1200, 1600]),
+                load_seq: 0,
+                animation: crate::fs_animation::StaticAnimationState::Still,
+            },
+        );
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+            .unwrap();
+        assert_eq!(state, D::Waiting);
+        assert_eq!(label, denoise);
+        let ai_key = app
+            .final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [1200, 1600],
+                app.effective_params(0),
+            )
+            .unwrap();
+        let pixels = Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE));
+        app.final_ai_cache.insert(
+            ai_key,
+            crate::app::FinalAiEntry {
+                info: Default::default(),
+                diagnostic_metadata: None,
+                canonical_dims: None,
+                source_size: [1200, 1600],
+                pixels: pixels.clone(),
+                used_upscale: false,
+            },
+        );
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+            .unwrap();
+        assert_eq!(state, D::Processing);
+        assert_eq!(label, denoise);
+        let raw = app.fs_cache.remove(&0).unwrap();
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+            .unwrap();
+        assert_eq!(state, D::Waiting);
+        assert_eq!(label, denoise);
+        app.fs_cache.insert(0, raw);
+        let final_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [1200, 1600],
+            app.effective_params(0),
+        );
+        let tex = ctx.load_texture(
+            "hud-stages-final",
+            pixels.clone(),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.bind_display_texture_identity(&tex, final_key.edit_key.item_id);
+        let mut final_entry = crate::app::FinalCompositeEntry::raster(
+            None,
+            [1200, 1600],
+            pixels,
+            tex,
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        final_entry.ai_applied = Some(FinalAiStages {
+            info: Default::default(),
+            denoise: true,
+            upscale: false,
+        });
+        app.final_composite_cache.insert(final_key, final_entry);
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+            .unwrap();
+        assert_eq!(label, denoise);
+        assert_eq!(
+            state,
+            D::Applied {
+                width: 8,
+                height: 12,
+                stages: FinalAiStages {
+                    info: Default::default(),
+                    denoise: true,
+                    upscale: false
+                }
+            }
+        );
+        // In-range requests cannot put an upscale name on an unupscaled result.
+        app.settings.ai_upscale_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .0,
+            denoise
+        );
+        app.fs_cache.remove(&0);
+        assert_eq!(
+            app.top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+                .unwrap()
+                .0,
+            denoise
+        );
+    }
+
+    #[test]
+    fn mangajanai_top_bar_names_the_completed_model_instead_of_saved_base() {
+        use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+        let ctx = egui::Context::default();
+        let mut app = setup_navigation_readiness_app(1);
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("auto".into());
+        app.settings.global_preset.denoise_model = None;
+        app.settings.global_preset.manga_upscale = Some("all:2x".into());
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        insert_navigation_original_page(&mut app, &ctx, 0);
+        let key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [2, 2],
+            app.effective_params(0),
+        );
+        let model = ModelKind::UpscaleMangaJaNai2x1500p;
+        let info = AiResultInfo {
+            upscale_model: Some(model),
+            manga_unavailable: None,
+        };
+        let pixels = Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE));
+        let texture = ctx.load_texture(
+            "manga-completed",
+            pixels.clone(),
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        );
+        app.bind_display_texture_identity(&texture, key.edit_key.item_id);
+        let mut entry = crate::app::FinalCompositeEntry::raster(
+            None,
+            [2, 2],
+            pixels,
+            texture,
+            crate::app::DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            true,
+        );
+        entry.ai_applied = Some(crate::app::FinalAiStages {
+            info,
+            denoise: false,
+            upscale: true,
+        });
+        app.final_composite_cache.insert(key, entry);
+        let (label, _) = app
+            .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+            .unwrap();
+        assert_eq!(label, model.display_label());
+        let mut entry = app.final_composite_cache.remove(&key).unwrap();
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+        let missing_key = app.final_composite_key_for_pixels(
+            app.current_edit_result_key(0),
+            [2, 2],
+            app.effective_params(0),
+        );
+        let base = ModelKind::UpscaleRealEsrGeneralV3;
+        entry.ai_applied.as_mut().unwrap().info = AiResultInfo {
+            upscale_model: Some(base),
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        };
+        app.final_composite_cache.insert(missing_key, entry);
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, FsDisplayStage::Final)
+            .unwrap();
+        assert_eq!(label, base.display_label());
+        let crate::app::DisplayedFinalAiState::Applied { stages, .. } = state else {
+            panic!("completed result");
+        };
+        assert!(stages.info.note().unwrap().contains(base.display_label()));
+    }
+
+    #[test]
+    fn section1839_failed_source_is_terminal_in_ai_hud_and_status() {
+        use crate::app::{DisplayedFinalAiState as D, FinalAiJobState as J, NotAppliedReason as R};
+        for requested in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let path = app.tmp.path().join("section1839-failed.png");
+            app.items.push(GridItem::Image(path));
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            app.settings.global_preset.upscale_model =
+                requested.then(|| "realesr_general_v3".to_owned());
+            app.settings.global_preset.denoise_model = None;
+            app.fs_cache.insert(0, FsCacheEntry::Failed);
+            let stage = app.fs_display_stage(0, false);
+            let displayed = app.displayed_final_ai_state(0, stage);
+            assert_eq!(app.final_ai_job_state(0), J::Failed);
+            assert_eq!(
+                displayed,
+                if requested {
+                    D::NotApplied(R::Failed)
+                } else {
+                    D::NotRequested
+                }
+            );
+            assert_eq!(
+                app.top_bar_ai_upscale_info(0, stage)
+                    .map(|(_, state)| state),
+                requested.then_some(D::NotApplied(R::Failed))
+            );
+            assert_eq!(
+                fs_ai_status_activity(J::Failed, displayed, false, false, false),
+                (false, false, false),
+                "a failed source is neither AI processing nor completed"
+            );
+        }
+    }
+
+    #[test]
+    fn fs_ai_status_waits_for_composite_before_starting_completion_fade() {
+        use crate::app::{DisplayedFinalAiState as D, FinalAiJobState as J, FinalAiStages};
+        let (processing, complete, busy) =
+            fs_ai_status_activity(J::Ready, D::Processing, false, false, false);
+        assert!(processing && busy);
+        assert!(!complete);
+        let content = fs_ai_status_content(
+            true,
+            false,
+            FsAiStatusSignals {
+                is_upscaling: processing,
+                is_upscaled: complete,
+                is_prefetching_ai: false,
+                erase_complete: false,
+                has_prefetch_indicator: false,
+            },
+        );
+        assert!(content.lines.contains(&FsAiStatusLine::Processing));
+        assert!(!content.lines.contains(&FsAiStatusLine::Complete));
+        let (processing, complete, busy) = fs_ai_status_activity(
+            J::Ready,
+            D::Applied {
+                width: 8,
+                height: 12,
+                stages: FinalAiStages {
+                    info: Default::default(),
+                    denoise: false,
+                    upscale: true,
+                },
+            },
+            false,
+            false,
+            false,
+        );
+        assert!(!processing && !busy && complete);
+        let content = fs_ai_status_content(
+            true,
+            false,
+            FsAiStatusSignals {
+                is_upscaling: processing,
+                is_upscaled: complete,
+                is_prefetching_ai: false,
+                erase_complete: false,
+                has_prefetch_indicator: false,
+            },
+        );
+        assert!(content.lines.contains(&FsAiStatusLine::Complete));
+        assert_eq!(
+            fs_ai_status_activity(
+                J::Ready,
+                D::NotApplied(crate::app::NotAppliedReason::OriginalShown),
+                false,
+                false,
+                false
+            ),
+            (false, false, false)
+        );
+    }
+
+    #[test]
+    fn top_bar_ai_label_reads_retained_pdf_input_size_without_raw_pixels() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::paged_prefetch_tests::pdf_book(&ctx);
+        app.settings.global_preset.denoise_model =
+            Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        app.settings.ai_upscale_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(1));
+        app.settings.ai_denoise_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        crate::app::paged_prefetch_tests::retain_pdf_ai(&mut app, 0);
+        assert!(!app.fs_cache.contains_key(&0));
+        assert_eq!(
+            app.final_ai_job_state(0),
+            crate::app::FinalAiJobState::Ready
+        );
+        let (label, state) = app
+            .top_bar_ai_upscale_info(0, app.fs_display_stage(0, false))
+            .unwrap();
+        assert_eq!(state, crate::app::DisplayedFinalAiState::Processing);
+        assert_eq!(
+            label,
+            crate::ai::ModelKind::DenoiseRealplksr.display_label()
+        );
+    }
+
+    #[test]
+    fn fs_ai_status_old_same_idx_cache_does_not_show_complete() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(std::path::PathBuf::from(
+            "C:/hud/stale.png",
+        ))];
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+        let mut key = app
+            .final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [4, 6],
+                app.effective_params(0),
+            )
+            .unwrap();
+        key.edit_key.source_gen = key.edit_key.source_gen.wrapping_add(1);
+        app.final_ai_cache.insert(
+            key,
+            crate::app::FinalAiEntry {
+                info: Default::default(),
+                diagnostic_metadata: None,
+                canonical_dims: None,
+                source_size: [4, 6],
+                pixels: Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE)),
+                used_upscale: true,
+            },
+        );
+        let content = fs_ai_status_content(
+            true,
+            true,
+            FsAiStatusSignals {
+                is_upscaling: app.final_ai_job_state(0) == crate::app::FinalAiJobState::Running,
+                is_prefetching_ai: false,
+                is_upscaled: matches!(
+                    app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+                    crate::app::DisplayedFinalAiState::Applied { .. }
+                ),
+                erase_complete: false,
+                has_prefetch_indicator: false,
+            },
+        );
+        assert!(!content.lines.contains(&FsAiStatusLine::Complete));
     }
 
     #[cfg(windows)]
@@ -91027,9 +99442,11 @@ mod tests {
             DetachedRightDragEvent {
                 sequence,
                 kind: DetachedRightDragEventKind::Input {
-                    secondary_pressed: true,
+                    button_events: vec![egui::PointerButtonEvent::Pressed {
+                        button: egui::PointerButton::Secondary,
+                        pos: egui::pos2(1.0, 2.0),
+                    }],
                     secondary_down: true,
-                    secondary_released: false,
                     pointer_pos: Some(egui::pos2(1.0, 2.0)),
                 },
             }
@@ -91161,7 +99578,7 @@ mod specified_scale_consumer_tests {
 
     /// Calls the actual single/Z consumer and records its returned paint transform,
     /// exactly as the fullscreen frame does before central demand reconciliation.
-    fn single(
+    pub(super) fn single(
         app: &mut App,
         ctx: &egui::Context,
         rect: egui::Rect,
@@ -91964,6 +100381,7 @@ mod specified_scale_consumer_tests {
             },
         );
         app.final_ai_result_backlog.push(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 77,
@@ -92074,6 +100492,16 @@ mod specified_scale_consumer_tests {
             events,
             ..Default::default()
         };
+        fit_popup_frame_with_input(ctx, full_rect, raw_input, open, value)
+    }
+
+    fn fit_popup_frame_with_input(
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        raw_input: egui::RawInput,
+        open: &mut bool,
+        value: &mut FullscreenSpecifiedScale,
+    ) -> egui::FullOutput {
         let output = crate::test_ui::headless_paint_output(ctx.run_pass(raw_input, |ctx| {
             ctx.root_ui(|root_ui| {
                 egui::CentralPanel::default()
@@ -92081,7 +100509,7 @@ mod specified_scale_consumer_tests {
                     .show(root_ui, |ui| {
                         let keymap = Keymap::default();
                         let mut close = false;
-                        let mut page_nav = FsPageNav::None;
+                        let mut page_nav = FsPageNavRequest::default();
                         let mut side_panel_mode_pressed = false;
                         let mut overflow_request = None;
                         let slideshow_playing = false;
@@ -92178,6 +100606,7 @@ mod specified_scale_consumer_tests {
                             None,
                             false,
                             1,
+                            None,
                             None,
                             None,
                         );
@@ -92925,6 +101354,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_review_real_live_drag_defers_common_save_to_existing_boundary() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
         let mut app = pdf_app(&ctx, 1);
@@ -93040,6 +101471,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_real_popup_retains_disabled_axes_and_edits_common_cap() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         use crate::settings::{FavoriteEntry, FavoriteViewState, SpecifiedScaleAxisSetting};
         for (favorite, inherited) in [(false, false), (true, false), (true, true)] {
             let ctx = egui::Context::default();
@@ -93202,6 +101635,67 @@ mod specified_scale_consumer_tests {
     }
 
     #[test]
+    fn specified_scale_popup_keeps_line_wheel_tail_scrolling_on_empty_passes() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 320.0));
+        let mut open = true;
+        let mut value = FullscreenSpecifiedScale::default();
+        let offset = || {
+            ctx.data(|data| {
+                data.get_temp::<egui::Vec2>(egui::Id::unique("fs_fit_popup_scroll_offset"))
+                    .unwrap()
+                    .y
+            })
+        };
+        let mut previous = 0.0;
+        for pass in 0..10 {
+            let events = if pass == 5 {
+                let (inner, _, _) = ctx.data(|data| {
+                    data.get_temp::<(egui::Rect, egui::Rect, egui::Vec2)>(egui::Id::unique(
+                        "fs_fit_popup_scroll_layout",
+                    ))
+                    .unwrap()
+                });
+                vec![egui::Event::PointerMoved(inner.center())]
+            } else if pass == 6 {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                }]
+            } else {
+                vec![]
+            };
+            let mut raw = crate::wheel_input::tests::smoothing_input(pass, events);
+            raw.screen_rect = Some(rect);
+            let output = fit_popup_frame_with_input(&ctx, rect, raw, &mut open, &mut value);
+            assert!(open);
+            if pass >= 6 {
+                let current = offset();
+                assert!(
+                    current > previous,
+                    "popup must keep scrolling: pass={pass}, previous={previous}, current={current}"
+                );
+                let (inner, _, content) = ctx.data(|data| {
+                    data.get_temp::<(egui::Rect, egui::Rect, egui::Vec2)>(egui::Id::unique(
+                        "fs_fit_popup_scroll_layout",
+                    ))
+                    .unwrap()
+                });
+                assert!(
+                    current < content.y - inner.height(),
+                    "probe must stay away from the end"
+                );
+                previous = current;
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn specified_scale_popup_uses_available_height_and_scrolls_only_when_needed() {
         use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
         for (size, should_scroll) in [
@@ -93340,6 +101834,7 @@ mod specified_scale_consumer_tests {
                         .map(|i| (format!("fixture {i}"), format!("metadata value {i}")))
                         .collect(),
                 )],
+                ..Default::default()
             }),
         );
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -93349,6 +101844,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_popup_wheel_does_not_scroll_the_real_metadata_panel() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (ctx, mut app, viewport) = specified_popup_metadata_fixture(egui::vec2(820.0, 400.0));
         let mut frame = 0;
         let mut draw = |app: &mut App, events| {
@@ -93531,6 +102028,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_overflow_wheel_reaches_real_front_panel_only_inside_its_rect() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         // Keep an exposed metadata body beneath the root menu as its row count changes.
         let tall_height = TOP_BAR_HEIGHT
             + FS_OVERFLOW_PANEL_MARGIN * 2.0
@@ -93624,6 +102123,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_popup_closing_frame_consumes_wheel_then_restores_back_panel() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         for overflow in [false, true] {
             let (ctx, mut app, viewport) =
                 specified_popup_metadata_fixture(egui::vec2(820.0, 400.0));
@@ -93703,6 +102204,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_overflow_key_close_owns_wheel_and_forwards_key() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (ctx, mut app, viewport) = specified_popup_metadata_fixture(egui::vec2(820.0, 240.0));
         let mut frame = 0;
         let mut draw = |app: &mut App, events| {
@@ -93782,6 +102285,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn composition_editor_hud_entry_owns_same_frame_escape_wheel_and_navigator_c9() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         use crate::app::book_materialization::{BookScope, ProjectionRecipe};
         use crate::book_composition::{BookCompositionService, PageDomain};
         let (ctx, mut app, viewport) = specified_popup_metadata_fixture(egui::vec2(820.0, 600.0));
@@ -93916,6 +102421,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_overflow_wheel_owns_real_pinned_navigator_overlap() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let (ctx, mut app, viewport) = specified_popup_metadata_fixture(egui::vec2(820.0, 240.0));
         app.settings.fullscreen_navigator_visible = true;
         app.settings.fullscreen_navigator_corner = FullscreenNavigatorCorner::TopRight;
@@ -94154,6 +102661,8 @@ mod specified_scale_consumer_tests {
     #[cfg(windows)]
     #[test]
     fn specified_scale_real_hud_rows_route_mode_and_limit_to_existing_handlers() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
         let mut app = pdf_app(&ctx, 1);
@@ -94205,6 +102714,7 @@ mod specified_scale_consumer_tests {
     fn run_text_mode_annotation_ime_enter(same_pass: bool) {
         use comic_core::{AnnotationObject, TextBlock};
 
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         install_fs_navigator_input_tracking(&ctx);
         crate::ime_focus::install_ime_input_policy(&ctx);
@@ -94352,6 +102862,7 @@ mod specified_scale_consumer_tests {
         same_pass: bool,
         with_ime: bool,
     ) {
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         install_fs_navigator_input_tracking(&ctx);
@@ -95166,7 +103677,11 @@ pub(crate) mod page_turn_submission_tests {
                     )
                     .unwrap();
                 app.fullscreen_page_layout.push_occurrence(transform, *page);
-                assert!(sources.rebind_occurrences(&screen));
+                assert!(sources.rebind_occurrences(&screen, || {
+                    screen
+                        .first()
+                        .and_then(|o| app.page_turn_unit_binding(o.navigation_anchor_idx))
+                }));
                 sources
             }
             [left, right] => app.draw_fs_spread_with_submission(
@@ -95240,7 +103755,7 @@ pub(crate) mod page_turn_submission_tests {
         });
     }
 
-    fn seed_interrupted_leaf(ctx: &egui::Context, app: &mut App, next: usize) {
+    pub(super) fn seed_interrupted_leaf(ctx: &egui::Context, app: &mut App, next: usize) {
         seed_leaf(ctx, app);
         frame(ctx, |_, ctx| {
             let operation = ViewerOperationId::Slideshow(next_operation_batch());
@@ -95330,19 +103845,272 @@ pub(crate) mod page_turn_submission_tests {
         }
     }
 
+    fn reading_direction_app(
+        ctx: &egui::Context,
+        mode: SpreadMode,
+        direction: ReadingDirection,
+        current: usize,
+    ) -> crate::app::AppTestEnvForTest {
+        let mut app = ready_app(ctx, mode);
+        app.settings.page_turn_animation_enabled = false;
+        assert_eq!(
+            app.settings.fullscreen_horizontal_cursor_direction,
+            crate::settings::FullscreenHorizontalCursorDirection::FollowPage
+        );
+        app.reading_direction = direction;
+        app.fullscreen_idx = Some(current);
+        app.selected = Some(current);
+        app
+    }
+
+    #[test]
+    fn input_direction_uses_each_spread_mode_or_the_viewer_reading_direction() {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        for (mode, expected) in [
+            (SpreadMode::Single, [false, true]),
+            (SpreadMode::Vertical, [false, true]),
+            (SpreadMode::Ltr, [false, false]),
+            (SpreadMode::LtrCover, [false, false]),
+            (SpreadMode::Rtl, [true, true]),
+            (SpreadMode::RtlCover, [true, true]),
+            (SpreadMode::SplitLtr, [false, false]),
+            (SpreadMode::SplitRtl, [true, true]),
+        ] {
+            app.spread_mode = mode;
+            for (direction, expected) in [ReadingDirection::Ltr, ReadingDirection::Rtl]
+                .into_iter()
+                .zip(expected)
+            {
+                app.reading_direction = direction;
+                assert_eq!(
+                    app.input_advances_right_to_left(),
+                    expected,
+                    "{mode:?} {direction:?}"
+                );
+            }
+        }
+    }
+
+    fn reading_direction_key(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+        let mut release = pressed(key);
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        frame_with_events(ctx, vec![pressed(key), release], |ctx| {
+            crate::keyboard_input::cache_keyboard_owner(
+                ctx,
+                crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                    scope: crate::keyboard_input::ShortcutScope::new(
+                        ctx.viewport_id(),
+                        crate::keyboard_input::ShortcutSurface::Fullscreen,
+                    ),
+                },
+            );
+            let current = app.fullscreen_idx.unwrap();
+            let mut operation = None;
+            let action = app.handle_fs_key_input_with_operation(
+                ctx,
+                current,
+                app.spread_mode.is_spread(),
+                &mut operation,
+            );
+            app.handle_fs_navigation_with_operation(
+                ctx,
+                action.close,
+                action.close_to_page_list,
+                action.ctrl_nav,
+                action.sibling_nav,
+                action.mouse_nav,
+                action.page_nav,
+                action.jump_to,
+                current,
+                operation,
+            );
+        });
+    }
+
+    #[test]
+    fn single_rtl_arrow_right_goes_to_previous_page() {
+        let ctx = egui::Context::default();
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Rtl, 1);
+        reading_direction_key(&mut app, &ctx, egui::Key::ArrowRight);
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
+
+    #[test]
+    fn single_rtl_arrow_left_goes_to_next_page() {
+        let ctx = egui::Context::default();
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Rtl, 1);
+        reading_direction_key(&mut app, &ctx, egui::Key::ArrowLeft);
+        assert_eq!(app.fullscreen_idx, Some(2));
+    }
+
+    #[test]
+    fn single_ltr_arrow_right_still_goes_to_next_page() {
+        let ctx = egui::Context::default();
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Ltr, 1);
+        reading_direction_key(&mut app, &ctx, egui::Key::ArrowRight);
+        assert_eq!(app.fullscreen_idx, Some(2));
+    }
+
+    #[test]
+    fn single_rtl_arrow_right_can_still_follow_a_left_to_right_seek_bar() {
+        let ctx = egui::Context::default();
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Rtl, 1);
+        app.settings.fullscreen_horizontal_cursor_direction =
+            crate::settings::FullscreenHorizontalCursorDirection::FollowSeekBar;
+        app.settings.fullscreen_seek_direction =
+            crate::settings::FullscreenSeekDirection::LeftToRight;
+        reading_direction_key(&mut app, &ctx, egui::Key::ArrowRight);
+        assert_eq!(app.fullscreen_idx, Some(2));
+    }
+
+    #[test]
+    fn rtl_spread_arrow_right_still_goes_to_previous_spread() {
+        let ctx = egui::Context::default();
+        // The spread's own direction takes precedence over the Single-mode direction.
+        let mut app = reading_direction_app(&ctx, SpreadMode::Rtl, ReadingDirection::Ltr, 2);
+        reading_direction_key(&mut app, &ctx, egui::Key::ArrowRight);
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
+
+    #[test]
+    fn single_reading_direction_key_flips_arrow_right_navigation() {
+        let ctx = egui::Context::default();
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Ltr, 1);
+        // Inspect the handler's requests at a fixed middle page so display-readiness
+        // waits from a preceding navigation do not become part of this state test.
+        for (key, direction, expected_nav) in [
+            (
+                egui::Key::ArrowRight,
+                ReadingDirection::Ltr,
+                FsPageNav::Delta(1),
+            ),
+            (egui::Key::Num7, ReadingDirection::Rtl, FsPageNav::None),
+            (
+                egui::Key::ArrowRight,
+                ReadingDirection::Rtl,
+                FsPageNav::Delta(-1),
+            ),
+            (egui::Key::Num7, ReadingDirection::Ltr, FsPageNav::None),
+            (
+                egui::Key::ArrowRight,
+                ReadingDirection::Ltr,
+                FsPageNav::Delta(1),
+            ),
+        ] {
+            let mut release = pressed(key);
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            frame_with_events(&ctx, vec![pressed(key), release], |ctx| {
+                crate::keyboard_input::cache_keyboard_owner(
+                    ctx,
+                    crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                        scope: crate::keyboard_input::ShortcutScope::new(
+                            ctx.viewport_id(),
+                            crate::keyboard_input::ShortcutSurface::Fullscreen,
+                        ),
+                    },
+                );
+                let action = app.handle_fs_key_input(ctx, 1, false);
+                assert_eq!(app.spread_mode, SpreadMode::Single);
+                assert_eq!(app.reading_direction, direction, "key={key:?}");
+                assert_eq!(action.page_nav, expected_nav, "key={key:?}");
+                assert_eq!(app.fullscreen_idx, Some(1));
+            });
+        }
+    }
+
+    fn single_rtl_canvas_click(pos: egui::Pos2, expected: usize) {
+        let ctx = egui::Context::default();
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = reading_direction_app(&ctx, SpreadMode::Single, ReadingDirection::Rtl, 1);
+        app.settings.fullscreen_primary_click =
+            crate::settings::FullscreenPrimaryClickMode::PageTurn;
+        app.settings.touch_still_chrome_learned = true;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+        // Use the begin-pass tracking and full-rect CentralPanel setup from
+        // fullscreen_right_drag_left_cancel_consumes_release_and_keeps_normal_click.
+        // Establish the backing widget, then drive an actual press/release through
+        // the fullscreen canvas handler, rather than supplying its RTL argument.
+        for frame in 0..3 {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if frame > 0 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 1,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            app.frame_counter += 1;
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    time: Some(frame as f64 * 0.05),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.root_ui(|root_ui| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(root_ui, |ui| {
+                            let state = app.prepare_fullscreen_state(ctx, 1, FsPageTurnDecision::normal());
+                            let (nav, close) = app.handle_fs_wheel_and_click_with_geometry(
+                                ui,
+                                ctx,
+                                rect,
+                                &state,
+                                StillSeekGeometry::bar_only(),
+                                false,
+                                0,
+                                &mut None,
+                                None,
+                                false,
+                            );
+                            assert!(!close);
+                            if frame < 2 {
+                                assert!(nav.is_none());
+                            } else {
+                                assert_eq!(nav, FsPageNav::Delta(expected as i32 - 1),
+                                    "the released click must follow Single-mode RTL reading direction");
+                                app.handle_fs_navigation(
+                                    ctx, false, false, None, None, None, nav, None, 1,
+                                );
+                            }
+                        });
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(app.fullscreen_idx, Some(expected));
+    }
+
+    #[test]
+    fn single_rtl_right_canvas_click_goes_to_previous_page() {
+        single_rtl_canvas_click(egui::pos2(450.0, 200.0), 0);
+    }
+
+    #[test]
+    fn single_rtl_left_canvas_click_goes_to_next_page() {
+        single_rtl_canvas_click(egui::pos2(150.0, 200.0), 2);
+    }
+
     #[test]
     fn page_turn_actual_navigation_waits_for_adopted_flat_then_bookmark_uses_new_page() {
         #[cfg(windows)]
         let _serial = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
-        seed_interrupted_leaf(&ctx, &mut app, 2);
-        adopt_interrupted_target(&ctx, &mut app);
         app.items[2] = GridItem::PdfPage {
             pdf_path: PathBuf::from("c:/page-turn/next.pdf"),
             page_num: 2,
             content_type: Some(PdfPageContentType::Raster { w: 80, h: 120 }),
         };
+        seed_interrupted_leaf(&ctx, &mut app, 2);
+        adopt_interrupted_target(&ctx, &mut app);
         let requests = app.book_bookmark_request_seq;
         frame_with_events(&ctx, vec![pressed(egui::Key::B)], |ctx| {
             assert!(matches!(
@@ -95362,6 +104130,37 @@ pub(crate) mod page_turn_submission_tests {
         });
         #[cfg(windows)]
         crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn regression_1750_continuation_rejects_post_capture_pdf_replacement() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        seed_interrupted_leaf(&ctx, &mut app, 2);
+        adopt_interrupted_target(&ctx, &mut app);
+        let generation = app.items_generation;
+        let item_id = app.current_edit_result_key(2).item_id;
+        app.items[2] = GridItem::PdfPage {
+            pdf_path: PathBuf::from("c:/page-turn/next.pdf"),
+            page_num: 2,
+            content_type: Some(PdfPageContentType::Raster { w: 80, h: 120 }),
+        };
+        assert_eq!(app.items_generation, generation);
+        assert_ne!(app.current_edit_result_key(2).item_id, item_id);
+        frame_with_events(&ctx, vec![], |ctx| {
+            assert!(matches!(
+                app.begin_current_page_turn_frame_for_test(ctx),
+                PageTurnFrameEntry::Continue {
+                    committed: false,
+                    ..
+                }
+            ));
+            assert_eq!(app.fullscreen_idx, Some(1));
+            assert!(!app.page_turn_barrier_active());
+            assert!(!app.commit_page_turn_continuation(ctx));
+        });
     }
 
     #[test]
@@ -95416,6 +104215,8 @@ pub(crate) mod page_turn_submission_tests {
 
     #[test]
     fn page_turn_actual_close_widget_release_wins_before_continuation() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         app.settings.fullscreen_top_bar_locked = true;
@@ -95501,6 +104302,8 @@ pub(crate) mod page_turn_submission_tests {
 
     #[test]
     fn page_turn_actual_completion_rebinds_resized_geometry_before_flat_adoption() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         seed_interrupted_leaf(&ctx, &mut app, 2);
@@ -95546,13 +104349,15 @@ pub(crate) mod page_turn_submission_tests {
     #[cfg(windows)]
     #[test]
     fn page_turn_actual_completion_video_hands_off_both_still_routes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         for embedded in [false, true] {
             let ctx = egui::Context::default();
             let mut app = ready_app(&ctx, SpreadMode::Single);
             app.native_video_in_window_active = embedded;
+            app.items[2] = GridItem::Video(PathBuf::from("c:/page-turn/next.mp4"));
             seed_interrupted_leaf(&ctx, &mut app, 2);
             adopt_interrupted_target(&ctx, &mut app);
-            app.items[2] = GridItem::Video(PathBuf::from("c:/page-turn/next.mp4"));
             frame_with_events(&ctx, vec![], |ctx| {
                 assert!(matches!(
                     app.begin_page_turn_viewer_frame(ctx, embedded, None),
@@ -95571,13 +104376,15 @@ pub(crate) mod page_turn_submission_tests {
     #[cfg(windows)]
     #[test]
     fn page_turn_actual_f12_continuation_keeps_existing_video_refusal() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.detached_viewer_independent_active = true;
+        app.items[2] = GridItem::Video(PathBuf::from("c:/page-turn/next.mp4"));
         seed_interrupted_leaf(&ctx, &mut app, 2);
         adopt_interrupted_target(&ctx, &mut app);
-        app.items[2] = GridItem::Video(PathBuf::from("c:/page-turn/next.mp4"));
         frame_with_events(&ctx, vec![], |ctx| {
             assert!(app.should_block_detached_independent_still_navigation_to_video(2));
             assert!(matches!(
@@ -95810,6 +104617,8 @@ pub(crate) mod page_turn_submission_tests {
 
     #[test]
     fn paged_actual_single_and_spread_animate_then_flat_without_partial_unit_receipts() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::Rtl] {
             let ctx = egui::Context::default();
             page_turn::install(&ctx);
@@ -95875,6 +104684,8 @@ pub(crate) mod page_turn_submission_tests {
     }
     #[test]
     fn paged_resident_raw_spread_animates_while_normal_pipeline_materializes() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         page_turn::install(&ctx);
         let mut app = ready_app(&ctx, SpreadMode::Ltr);
@@ -95983,7 +104794,9 @@ pub(crate) mod page_turn_submission_tests {
                     }
                     app.pending_fs_page_turn_ready = Some(PendingFsPageTurnReady {
                         items_generation: app.items_generation,
-                        units: Arc::clone(&app.spread_display_units_cache.units),
+                        binding: app
+                            .page_turn_unit_binding(composition.navigation_anchor_idx())
+                            .unwrap(),
                         mode: app.spread_mode,
                         slice: app.fullscreen_page_slice,
                         composition,
@@ -96073,7 +104886,8 @@ pub(crate) mod page_turn_submission_tests {
             let ctx = egui::Context::default();
             let mut app = ready_app(&ctx, SpreadMode::Single);
             seed_interrupted_leaf(&ctx, &mut app, 2);
-            app.adopt_page_turn_animation_settings(enabled, 600);
+            let style = app.settings.page_turn_animation_style;
+            app.adopt_page_turn_animation_settings(enabled, 600, style);
             assert!(app.page_turn_completion_active());
             let held = app
                 .page_turn_held_resource(1)
@@ -96188,6 +105002,8 @@ pub(crate) mod page_turn_submission_tests {
 
     #[test]
     fn paged_deferred_proof_rejects_changed_input_generation() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         page_turn::install(&ctx);
         let mut app = ready_app(&ctx, SpreadMode::Single);
@@ -96230,6 +105046,8 @@ pub(crate) mod page_turn_submission_tests {
 
     #[test]
     fn paged_discarded_outgoing_pass_cannot_become_replayed_curl() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         page_turn::install(&ctx);
         let mut app = ready_app(&ctx, SpreadMode::Single);
@@ -96308,7 +105126,9 @@ pub(crate) mod page_turn_submission_tests {
                 .map(|p| SpreadPageOccurrence::navigation(p.idx(), 3))
                 .collect();
             assert!(
-                !sources.rebind_occurrences(&wrong_roles),
+                !sources.rebind_occurrences(&wrong_roles, || wrong_roles
+                    .first()
+                    .and_then(|o| app.page_turn_unit_binding(o.navigation_anchor_idx))),
                 "proof cannot invent navigation roles after submission"
             );
         });
@@ -96465,6 +105285,43 @@ pub(crate) mod page_turn_submission_tests {
 
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
+    #[test]
+    fn realmachine55_music_positionless_release_retires_only_its_button_stream() {
+        let owner = crate::app::ViewerContextId::for_test(55);
+        let mut stream = MusicOverflowPointerStream::default();
+        let press = |button| egui::Event::PointerButton {
+            pos: egui::pos2(20.0, 30.0),
+            button,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = |button| egui::Event::PointerButtonReleased {
+            button,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for button in [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+            egui::PointerButton::Extra1,
+            egui::PointerButton::Extra2,
+        ] {
+            stream.update(&press(button), owner, true);
+            stream.update(&release(button), owner, false);
+            assert!(matches!(stream, MusicOverflowPointerStream::Idle));
+        }
+        stream.update(&press(egui::PointerButton::Primary), owner, true);
+        stream.update(&press(egui::PointerButton::Secondary), owner, false);
+        stream.update(&release(egui::PointerButton::Primary), owner, false);
+        assert!(
+            matches!(stream, MusicOverflowPointerStream::Captured { buttons, .. }
+            if buttons == 1 << (egui::PointerButton::Secondary as u8))
+        );
+        stream.update(&release(egui::PointerButton::Secondary), owner, false);
+        stream.update(&press(egui::PointerButton::Primary), owner, false);
+        assert!(matches!(stream, MusicOverflowPointerStream::Idle));
+    }
+
     use super::*;
     use crate::music_note_color::MusicNoteColorScheme;
 
@@ -96516,6 +105373,8 @@ mod music_overflow_tests {
                 state: FsOverflowPanelState::MusicNoteColor,
                 root_rows: Vec::new(),
                 navigator_corner: FullscreenNavigatorCorner::BottomRight,
+                reading_order: Default::default(),
+                page_turn_animation: None,
                 shift: Default::default(),
                 music_note_color_scheme: MusicNoteColorScheme::Fifths,
                 slideshow: Default::default(),
@@ -98089,5 +106948,618 @@ mod music_overflow_tests {
 #[path = "ui_fullscreen/manual_nav_wrap_tests.rs"]
 mod manual_nav_wrap_tests;
 
+#[cfg(test)]
+mod operation_script_fullscreen_tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, mut run: impl FnMut(&egui::Context)) {
+        frame_on(ctx, egui::ViewportId::ROOT, events, |ctx| run(ctx));
+    }
+
+    fn frame_on(
+        ctx: &egui::Context,
+        viewport: egui::ViewportId,
+        events: Vec<egui::Event>,
+        mut run: impl FnMut(&egui::Context),
+    ) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            viewport_id: viewport,
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        if viewport != egui::ViewportId::ROOT {
+            raw.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    focused: Some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        let _ = ctx
+            .run_pass(raw, |ctx| run(ctx))
+            .drop_without_applying_deltas();
+    }
+
+    fn key(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::F16,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn execute(action: KeyAction, from_key: bool) -> (String, String) {
+        execute_with_placement(action, from_key, false)
+    }
+
+    fn execute_with_placement(action: KeyAction, from_key: bool, linked: bool) -> (String, String) {
+        let ctx = egui::Context::default();
+        let initial = if action == KeyAction::FsSpreadSingle {
+            SpreadMode::Ltr
+        } else {
+            SpreadMode::Single
+        };
+        let mut app = page_turn_submission_tests::ready_app(&ctx, initial);
+        app.fullscreen_idx = Some(1);
+        #[cfg(windows)]
+        if linked {
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+        }
+        #[cfg(not(windows))]
+        assert!(!linked);
+        if action == KeyAction::FsDepthParallax {
+            // Exit an existing projection, avoiding any model download/setup in this test.
+            app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+            ));
+        }
+        if action == KeyAction::FsCapture {
+            let (_sender, rx) = std::sync::mpsc::channel();
+            app.capture_pending = Some(crate::app::CapturePending { rx });
+        }
+        if matches!(
+            action,
+            KeyAction::FsCopyPath | KeyAction::FsCopyFileName | KeyAction::FsCopyImage
+        ) {
+            app.fs_context_menu_idx = Some(1);
+        }
+        if action == KeyAction::FsBgCycle {
+            // Unknown alpha is intentionally allowed by the released key path.
+            app.fs_cache.clear();
+        }
+        app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+            "[{}]\n{} = F16\n",
+            action.context().ini_name(),
+            action.ini_name()
+        ));
+        let mut result = None;
+        let viewport = if linked {
+            app.fullscreen_viewport_id()
+        } else {
+            egui::ViewportId::ROOT
+        };
+        frame_on(
+            &ctx,
+            viewport,
+            if from_key { vec![key(false)] } else { vec![] },
+            |ctx| {
+                let outcome = if from_key {
+                    let double = matches!(
+                        app.resolve_visible_spread_pair(1),
+                        SpreadPair::Double { .. }
+                    );
+                    app.handle_fs_key_input(ctx, 1, double)
+                } else {
+                    app.execute_fullscreen_script_action(ctx, action).0
+                };
+                result = Some((
+                    format!(
+                        "{:?}",
+                        (
+                            outcome.page_transition,
+                            outcome.close,
+                            outcome.close_to_page_list,
+                            outcome.page_nav,
+                            outcome.ctrl_nav,
+                            outcome.sibling_nav,
+                            outcome.jump_to,
+                        )
+                    ),
+                    format!(
+                        "{:?}",
+                        (
+                            (
+                                app.spread_mode,
+                                app.reading_direction,
+                                app.fullscreen_page_slice,
+                                app.fullscreen_idx,
+                                app.effective_fullscreen_fit_mode(),
+                                app.settings.fullscreen_side_panel_mode
+                            ),
+                            (
+                                app.fs_zoom,
+                                app.analysis_zoom,
+                                app.fs_transparent_bg_mode,
+                                app.fs_pixel_grid_enabled,
+                                app.analysis_grayscale,
+                                app.settings.fullscreen_navigator_visible,
+                                app.settings.page_turn_animation_enabled,
+                                app.get_rating(1),
+                                app.slideshow_playing,
+                                app.fs_exclusive_view.is_depth()
+                            ),
+                        )
+                    ),
+                ));
+            },
+        );
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+        result.unwrap()
+    }
+
+    #[test]
+    fn operation_script_image_actions_match_actual_key_handler() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        for action in [
+            KeyAction::FsSpreadSingle,
+            KeyAction::FsViewSpread,
+            KeyAction::FsSpreadLtr,
+            KeyAction::FsSpreadLtrCover,
+            KeyAction::FsSpreadRtl,
+            KeyAction::FsSpreadRtlCover,
+            KeyAction::FsReadingDirectionToggle,
+            KeyAction::FsBgCycle,
+            KeyAction::FsFitModeCycle,
+            KeyAction::FsZoomIn,
+            KeyAction::FsZoomOut,
+            KeyAction::FsToggleMetadata,
+            KeyAction::FsNavigatorToggle,
+            KeyAction::FsPixelGrid,
+            KeyAction::FsPageTurnAnimationToggle,
+            KeyAction::FsPagePrev,
+            KeyAction::FsPageNext,
+            KeyAction::FsJumpFirst,
+            KeyAction::FsJumpLast,
+            KeyAction::FsFixedJumpPrev,
+            KeyAction::FsFixedJumpNext,
+            KeyAction::FsSiblingPrev,
+            KeyAction::FsSiblingNext,
+            KeyAction::FsCtrlNavPrev,
+            KeyAction::FsCtrlNavNext,
+            KeyAction::FsClose,
+            KeyAction::FsBackToList,
+            KeyAction::RatingItem3,
+            KeyAction::RatingItemStepUp,
+            KeyAction::RatingBookPreferred3,
+        ] {
+            assert_eq!(
+                execute(action, true),
+                execute(action, false),
+                "{}",
+                action.ini_name()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn operation_script_linked_all_image_actions_match_actual_key_handler() {
+        let _serial = crate::key_input::lock_test_input();
+        for operation in crate::operation_script::ALLOWED_OPERATIONS
+            .iter()
+            .filter(|operation| {
+                operation
+                    .contexts
+                    .contains(crate::operation_script::ScriptContext::FsImage)
+            })
+        {
+            assert_eq!(
+                execute_with_placement(operation.action, true, true),
+                execute_with_placement(operation.action, false, true),
+                "{} (copy uses menu refusal; capture uses busy refusal)",
+                operation.action.ini_name()
+            );
+        }
+    }
+
+    #[test]
+    fn operation_script_slot_key_is_collected_without_running_and_rejects_repeat() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot20 = F16\n");
+        let before = app.fs_zoom;
+        // egui derives repeat from keys_down, overriding RawInput's flag. Keep
+        // the Context alive so these frames represent one held physical key.
+        for repeat in [false, true, true] {
+            frame(&ctx, vec![key(repeat)], |ctx| {
+                assert!(
+                    ctx.input(|input| input.events.iter().any(|event| matches!(
+                        event,
+                        egui::Event::Key { key: egui::Key::F16, pressed: true, repeat: actual, .. }
+                            if *actual == repeat
+                    ))),
+                    "the input must reach the handler with its intended repeat classification"
+                );
+                let action = app.handle_fs_key_input(ctx, 0, false);
+                assert_eq!(action.script_slot, (!repeat).then_some(20));
+                assert!(action.page_nav.is_none());
+                assert!(!action.close);
+                assert_eq!(app.fs_zoom, before);
+            });
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn operation_script_slot_key_rejects_native_repeat_and_claims_egui_twin() {
+        let _serial = crate::key_input::lock_test_input();
+        for repeat in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+            app.keymap = crate::keymap::Keymap::from_ini_str("[Global]\nScriptSlot20 = F16\n");
+            let before = app.fs_zoom;
+            // Deliberately supply an egui initial press too: a native repeat
+            // must be claimed without falling through to that twin event.
+            frame(&ctx, vec![key(false)], |ctx| {
+                crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
+                    operation_id: crate::key_input::KeyOperationId::unassigned(),
+                    source_hwnd: 0,
+                    source_viewport: ctx.viewport_id(),
+                    virtual_key: 0x7F, // VK_F16
+                    scan_code: 0,
+                    extended: false,
+                    pressed: true,
+                    repeat,
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                }]);
+                assert!(crate::key_input::is_frame_active(ctx.viewport_id()));
+                let edges = crate::key_input::native_operation_key_edges(ctx.viewport_id());
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].repeat, repeat);
+
+                let action = app.handle_fs_key_input(ctx, 0, false);
+                assert_eq!(action.script_slot, (!repeat).then_some(20));
+                assert!(action.page_nav.is_none());
+                assert!(!action.close);
+                assert_eq!(app.fs_zoom, before);
+                assert!(ctx.input(|input| !input.events.iter().any(|event| matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::F16,
+                        pressed: true,
+                        ..
+                    }
+                ))));
+                assert!(app.handle_fs_key_input(ctx, 0, false).script_slot.is_none());
+            });
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[test]
+    fn operation_script_copy_and_capture_keep_menu_refusal() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.fs_context_menu_idx = Some(0);
+        frame(&ctx, vec![], |ctx| {
+            for action in [
+                KeyAction::FsCapture,
+                KeyAction::FsCopyPath,
+                KeyAction::FsCopyFileName,
+                KeyAction::FsCopyImage,
+            ] {
+                let (outcome, rejected, delegated) =
+                    app.execute_fullscreen_script_action(ctx, action);
+                assert!(rejected, "{}", action.ini_name());
+                assert!(!delegated);
+                assert_eq!(outcome.page_transition, FsKeyPageTransition::Unchanged);
+                assert!(outcome.page_nav.is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn operation_script_capture_busy_is_rejected_without_starting_another_worker() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        let (_sender, rx) = std::sync::mpsc::channel();
+        app.capture_pending = Some(crate::app::CapturePending { rx });
+        frame(&ctx, vec![], |ctx| {
+            let (_, rejected, delegated) =
+                app.execute_fullscreen_script_action(ctx, KeyAction::FsCapture);
+            assert!(rejected);
+            assert!(!delegated);
+            assert!(app.capture_pending.is_some());
+        });
+    }
+
+    #[test]
+    fn operation_script_fit_depth_refusal_and_zoom_clamp_have_distinct_results() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+            crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+        ));
+        let fit = app.effective_fullscreen_fit_mode();
+        frame(&ctx, vec![], |ctx| {
+            let (_, rejected, delegated) =
+                app.execute_fullscreen_script_action(ctx, KeyAction::FsFitModeCycle);
+            assert!(rejected);
+            assert!(!delegated);
+            assert_eq!(app.effective_fullscreen_fit_mode(), fit);
+        });
+        app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::None;
+        app.fs_zoom = ZOOM_MAX;
+        frame(&ctx, vec![], |ctx| {
+            let (_, rejected, delegated) =
+                app.execute_fullscreen_script_action(ctx, KeyAction::FsZoomIn);
+            assert!(
+                !rejected,
+                "the accepted zoom is already at its ordinary clamp"
+            );
+            assert!(!delegated);
+            assert_eq!(app.fs_zoom, ZOOM_MAX);
+        });
+    }
+
+    fn assert_rating_noop_continues_to_page_next(rating: u8, rating_action: KeyAction) {
+        use crate::app::operation_script_runtime::{ScriptInputSurface, ScriptRunResult};
+        use crate::operation_script::{CompiledOperationScript, OperationScriptState};
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.rating_cache.insert(0, rating);
+        app.settings.operation_script_enabled = true;
+        let source = format!(
+            "fn slots() {{ [#{{slot:1,label:\"test\",run:\"entry\"}}] }}\nfn entry(s) {{ [\"{}\",\"FsPageNext\"] }}",
+            rating_action.ini_name()
+        );
+        app.operation_script.state = OperationScriptState::Ready(Box::new(
+            CompiledOperationScript::compile(&source).unwrap(),
+        ));
+        frame(&ctx, vec![], |ctx| {
+            let ScriptRunResult::Fullscreen {
+                action,
+                rejected,
+                delegated,
+            } = app.run_script_slot(ctx, 1, ScriptInputSurface::Viewer, false)
+            else {
+                panic!("viewer result")
+            };
+            assert!(!rejected);
+            assert!(!delegated);
+            assert_eq!(action.page_nav, FsPageNav::Delta(1));
+            assert_eq!(app.get_rating(0), rating);
+        });
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn operation_script_same_rating_still_returns_page_next() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        assert_rating_noop_continues_to_page_next(3, KeyAction::RatingItem3);
+    }
+
+    #[test]
+    fn operation_script_rating_step_at_bound_still_returns_page_next() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        assert_rating_noop_continues_to_page_next(5, KeyAction::RatingItemStepUp);
+    }
+
+    #[test]
+    fn operation_script_mouse_slot_is_returned_to_the_input_owner() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.settings.ring_shortcuts.mouse_buttons_image.back =
+            crate::ring_shortcut::RingActionId::ScriptSlot9;
+        frame(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(100.0, 100.0)),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(100.0, 100.0),
+                    button: egui::PointerButton::Extra1,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| {
+                let action = app.handle_fs_key_input(ctx, 0, false);
+                assert_eq!(action.script_slot, Some(9));
+                assert!(action.mouse_nav.is_none());
+                assert_eq!(app.fullscreen_idx, Some(0));
+            },
+        );
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+    }
+
+    #[test]
+    fn operation_script_closed_result_does_not_dispatch_close_twice() {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        app.fullscreen_idx = None;
+        app.meta_undo.push(crate::undo_stack::UndoEntry::Rating {
+            changes: vec![crate::undo_stack::RatingChange {
+                path_key: "c:/page-turn/0.png".into(),
+                source_path: PathBuf::from("c:/page-turn/0.png"),
+                meta: None,
+                xmp_target: None,
+                before: 0,
+                after: 3,
+            }],
+            origin: None,
+            summary: "rating".into(),
+        });
+        let before = app.input_seq;
+        app.finish_fullscreen_key_action(
+            &ctx,
+            0,
+            FsKeyAction {
+                page_transition: FsKeyPageTransition::Closed,
+                close: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.input_seq, before);
+        assert!(
+            app.meta_undo.pop_undo().is_some(),
+            "rating close keeps its undo history"
+        );
+    }
+
+    #[test]
+    fn operation_script_page_edges_follow_display_units_and_ignore_wrapping() {
+        let ctx = egui::Context::default();
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+        app.settings.fullscreen_manual_nav_wrap = true;
+        assert_eq!(app.operation_script_image_page_state(0), (None, None, None));
+        assert!(
+            app.rotation_cache.is_empty(),
+            "snapshot must not hydrate the rotation DB"
+        );
+        app.spread_display_composition_for_anchor(0);
+        let (_, first, last) = app.operation_script_image_page_state(0);
+        assert_eq!(first, Some(true));
+        assert_eq!(last, Some(false));
+        app.fullscreen_idx = Some(2);
+        let (pages, first, last) = app.operation_script_image_page_state(2);
+        assert_eq!(pages, Some(vec![2, 3]));
+        assert_eq!(first, Some(false));
+        assert_eq!(last, Some(true));
+
+        app.spread_mode = SpreadMode::SplitLtr;
+        app.fullscreen_idx = Some(0);
+        app.fullscreen_page_slice = crate::page_split::PageSlice::Left;
+        assert_eq!(
+            app.operation_script_image_page_state(0),
+            (Some(vec![0]), Some(true), Some(false))
+        );
+        app.fullscreen_page_slice = crate::page_split::PageSlice::Right;
+        assert_eq!(app.operation_script_image_page_state(0).1, Some(false));
+        app.fullscreen_idx = Some(3);
+        assert_eq!(app.operation_script_image_page_state(3).2, Some(true));
+    }
+}
+
 #[cfg(all(test, windows))]
 mod conceal_preview_tests;
+
+fn export_ai_note_suffix(pending: &crate::export_dialog::ExportPending) -> String {
+    let mut notes = crate::ai::upscale_selection::AiNoteCounts::default();
+    for output in &pending.successes {
+        for info in &output.ai_results {
+            notes.add(*info);
+        }
+    }
+    notes.suffix()
+}
+
+fn export_end_summary(pending: &crate::export_dialog::ExportPending) -> String {
+    let heading = if pending.end == Some(crate::export_dialog::ExportEnd::Cancelled) {
+        "キャンセルしました"
+    } else {
+        "完了"
+    };
+    format!(
+        "{heading}: 成功 {} / スキップ {} / 失敗 {}{}",
+        pending.successes.len(),
+        pending.skipped.len(),
+        pending.errors.len(),
+        export_ai_note_suffix(pending),
+    )
+}
+
+fn export_done_message(success: usize, skipped: usize) -> String {
+    match (success, skipped) {
+        (_, 0) => format!("{success} 件をエクスポートしました"),
+        (0, _) => format!("既にある {skipped} 件をスキップしました (書き出した画像はありません)"),
+        _ => format!("{success} 件をエクスポートしました (既にある {skipped} 件はスキップ)"),
+    }
+}
+
+/// Shared dialog renderer; PlaneView resolves each choice against the frozen canvas/device limits.
+fn draw_export_size_options(
+    ui: &mut egui::Ui,
+    scale: &mut crate::export_dialog::ExportScale,
+    mut output_size: impl FnMut(crate::export_dialog::ExportScale) -> [usize; 2],
+) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.;
+        for choice in crate::export_dialog::ExportScale::FIXED {
+            let [w, h] = output_size(choice);
+            ui.radio_value(scale, choice, format!("{} ({}×{})", choice.label(), w, h));
+        }
+        let mut long_edge_px = match *scale {
+            crate::export_dialog::ExportScale::LongEdge(px) => px,
+            _ => crate::export_dialog::ExportScale::DEFAULT_LONG_EDGE,
+        };
+        let is_long_edge = matches!(*scale, crate::export_dialog::ExportScale::LongEdge(_));
+        let [lw, lh] = output_size(crate::export_dialog::ExportScale::LongEdge(long_edge_px));
+        ui.horizontal(|ui| {
+            if ui
+                .radio(is_long_edge, format!("長辺指定 ({lw}×{lh})"))
+                .clicked()
+            {
+                *scale = crate::export_dialog::ExportScale::LongEdge(long_edge_px);
+            }
+            let resp = ui.add(
+                egui::DragValue::new(&mut long_edge_px)
+                    .range(
+                        crate::export_dialog::ExportScale::LONG_EDGE_MIN
+                            ..=crate::export_dialog::ExportScale::LONG_EDGE_MAX,
+                    )
+                    .suffix("px"),
+            );
+            crate::ui_helpers::set_accessibility_label(&resp, "長辺指定");
+            if resp.changed() {
+                *scale = crate::export_dialog::ExportScale::LongEdge(long_edge_px);
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+#[path = "ui_fullscreen/operation_script_merge_tests.rs"]
+mod operation_script_merge_tests;
+
+#[cfg(test)]
+mod operation_script_owner_tests;
+
+#[cfg(all(test, windows))]
+mod operation_script_media_tests;
+
+#[cfg(test)]
+mod operation_script_event_tests;

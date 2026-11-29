@@ -35,6 +35,15 @@ struct CollectionNavigationOrigin {
     items_generation: u64,
     intent_sequence: u64,
     anchor: Option<CollectionNavigationAnchor>,
+    grid_source: CollectionNavigationGridSource,
+}
+
+/// Grid roots validate the selected row; physical book lists keep their accepted
+/// source owner through asynchronous traversal, independently of row refreshes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CollectionNavigationGridSource {
+    Root,
+    PhysicalSource(Box<super::top_level_grid_view::CollectionGridPhysicalLoadOwner>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +54,7 @@ enum CollectionNavigationAction {
         queued_steps: i32,
         display_unit_step: bool,
         landing: ManualMediaNavigationLanding,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
         still_only: bool,
         wrap: bool,
     },
@@ -86,6 +96,17 @@ enum CollectionNavigationAction {
 }
 
 impl CollectionNavigationAction {
+    fn resume_slideshow(&self) -> bool {
+        matches!(
+            self,
+            Self::Slideshow { .. }
+                | Self::OuterFullscreen {
+                    resume_slideshow: true,
+                    ..
+                }
+        )
+    }
+
     fn startup_list_intent(&self) -> super::StartupListIntent {
         match self {
             Self::OuterGrid { .. } => super::StartupListIntent::ExplicitList,
@@ -271,6 +292,7 @@ impl PreparedCollectionPhysicalNavigation {
             self.request.action,
             CollectionNavigationAction::OuterGrid { .. }
         ) {
+            app.notify_depth_slideshow_folder_nav_exit(self.resume_slideshow());
             app.close_fullscreen_for_folder_nav_reopen();
         }
         app.install_collection_navigation_root_with_origin(
@@ -279,6 +301,7 @@ impl PreparedCollectionPhysicalNavigation {
             &self.target,
             false,
             return_to,
+            |_, _| {},
         )
         .expect("prepared immutable physical target cannot reject at install");
         app.commit_collection_grid_source_open(
@@ -296,8 +319,9 @@ impl PreparedCollectionPhysicalNavigation {
                     .continuation()
                     .map(super::DeferredFsTarget::CollectionNavigation)
                     .unwrap_or(super::DeferredFsTarget::None),
-                resume_to_last_page: app.settings.book_nav_resume.resumes(),
+                resume_to_last_page: (app.settings.book_nav_resume.resumes()).into(),
                 from_explicit_open: false,
+                viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                 preserve_after_password_prompt: false,
             });
         }
@@ -311,11 +335,14 @@ impl PreparedCollectionPhysicalNavigation {
                 if !self.deferred_pdf() =>
             {
                 let restore_video_tile = self.restore_video_tile;
-                let _ = app.reopen_fullscreen_after_folder_nav_load(
+                // The native request's origin/action owns this viewer continuation, even
+                // when preparation crossed ordinary physical/conversion navigation owners.
+                let _ = app.reopen_fullscreen_after_folder_nav_load_with_adoption(
                     ctx,
                     restore_video_tile,
                     self.resume_slideshow(),
                     self.request.action.history_trigger(),
+                    super::ViewerOpenAdoption::ContextContinuation,
                 );
             }
             CollectionNavigationAction::OuterFullscreen { .. }
@@ -340,14 +367,7 @@ impl PreparedCollectionPhysicalNavigation {
     }
 
     fn resume_slideshow(&self) -> bool {
-        matches!(
-            self.request.action,
-            CollectionNavigationAction::Slideshow { .. }
-                | CollectionNavigationAction::OuterFullscreen {
-                    resume_slideshow: true,
-                    ..
-                }
-        )
+        self.request.action.resume_slideshow()
     }
 
     fn continuation(&self) -> Option<super::CollectionArchiveNavigationContinuation> {
@@ -633,6 +653,7 @@ pub(in crate::app) enum CollectionNavigationPending {
     AwaitingManualContinuation {
         steps: i32,
         landing: ManualMediaNavigationLanding,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
         display_unit_step: bool,
         still_only: bool,
         wrap: bool,
@@ -755,9 +776,29 @@ impl CollectionNavigationPending {
         display_unit_step: bool,
         wrap: bool,
     ) -> bool {
+        self.accumulate_manual_with_landing(
+            delta,
+            landing,
+            still_only,
+            display_unit_step,
+            wrap,
+            None,
+        )
+    }
+
+    pub(crate) fn accumulate_manual_with_landing(
+        &mut self,
+        delta: i32,
+        landing: ManualMediaNavigationLanding,
+        still_only: bool,
+        display_unit_step: bool,
+        wrap: bool,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
         if let Self::AwaitingManualContinuation {
             steps,
             landing: active_landing,
+            page_landing: active_page_landing,
             display_unit_step: active_display_unit_step,
             still_only: active_still_only,
             wrap: active_wrap,
@@ -765,6 +806,7 @@ impl CollectionNavigationPending {
         } = self
         {
             if *active_landing != landing
+                || *active_page_landing != page_landing
                 || *active_still_only != still_only
                 || *active_display_unit_step != display_unit_step
                 || *active_wrap != wrap
@@ -788,6 +830,7 @@ impl CollectionNavigationPending {
             delta: active,
             queued_steps,
             landing: active_landing,
+            page_landing: active_page_landing,
             still_only: active_still_only,
             display_unit_step: active_display_unit_step,
             wrap: active_wrap,
@@ -797,6 +840,7 @@ impl CollectionNavigationPending {
             return false;
         };
         if *active_landing != landing
+            || *active_page_landing != page_landing
             || *active_still_only != still_only
             || *active_display_unit_step != display_unit_step
             || *active_wrap != wrap
@@ -1207,6 +1251,10 @@ impl App {
         kind: Option<CollectionResolvedKind>,
         password: Option<String>,
     ) -> Result<PhysicalHistoryPreflight, String> {
+        let folder_order_handle = self.folder_order_handle();
+        let duration_wanted = self.listing_may_sort_by_duration();
+        let page_count_fingerprint = self.listing_page_count_facts_fingerprint();
+        let duration_cache_dir = crate::catalog::default_cache_dir();
         let tree_options = crate::folder_tree::FolderTreeOptions::from_settings(&self.settings);
         let show_hidden_files = self.settings.show_hidden_files;
         let archive_cache_db = self.archive_cache_db.clone();
@@ -1267,7 +1315,11 @@ impl App {
                                 &tree_options.file_type_visibility,
                                 Some(worker_cancel.flag()),
                             )
-                            .map(PhysicalHistoryPreflightPayload::Folder)
+                            .map(|mut scan| {
+                                super::folder_scan::collect_folder_listing_metadata_facts(&path, &mut scan, &duration_cache_dir, duration_wanted, page_count_fingerprint);
+                                scan.folder_order_input = crate::folder_order::FolderOrderListingInput::read_worker(folder_order_handle.as_ref(), &path);
+                                PhysicalHistoryPreflightPayload::Folder(scan)
+                            })
                             .map_err(|error| format!("フォルダを読み込めません: {error}"))
                         }
                         CollectionResolvedKind::Zip => {
@@ -1539,6 +1591,7 @@ impl App {
         let partner =
             partner_idx.and_then(|index| Self::collection_navigation_identity_at(prepared, index));
         Some(CollectionNavigationOrigin {
+            grid_source: CollectionNavigationGridSource::Root,
             context_id: self.collection_grid_context_id(),
             collection_id: session.identity.collection_id,
             surface_generation: self.top_level_grid_view.generation(),
@@ -1584,7 +1637,19 @@ impl App {
                 }
                 CollectionGridPosition::Root => None,
             };
+            let grid_source = if current_idx.is_none()
+                && matches!(
+                    session.position,
+                    CollectionGridPosition::PhysicalSource { .. }
+                ) {
+                CollectionNavigationGridSource::PhysicalSource(Box::new(
+                    self.collection_grid_physical_reload_owner(&self.effective_folder()?)?,
+                ))
+            } else {
+                CollectionNavigationGridSource::Root
+            };
             return Some(CollectionNavigationOrigin {
+                grid_source,
                 context_id: self.collection_grid_context_id(),
                 collection_id: session.identity.collection_id,
                 surface_generation: self.top_level_grid_view.generation(),
@@ -1607,6 +1672,7 @@ impl App {
                 partner: None,
             });
         Some(CollectionNavigationOrigin {
+            grid_source: CollectionNavigationGridSource::Root,
             context_id: self.collection_grid_context_id(),
             collection_id: restore.identity.collection_id,
             surface_generation: self.top_level_grid_view.generation(),
@@ -1824,7 +1890,29 @@ impl App {
         landing: ManualMediaNavigationLanding,
         wrap: bool,
     ) -> bool {
-        self.start_collection_manual_navigation_inner(ctx, fs_idx, delta, landing, false, wrap)
+        self.start_collection_manual_navigation_with_landing(
+            ctx, fs_idx, delta, landing, wrap, None,
+        )
+    }
+
+    pub(crate) fn start_collection_manual_navigation_with_landing(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        delta: i32,
+        landing: ManualMediaNavigationLanding,
+        wrap: bool,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.start_collection_manual_navigation_inner(
+            ctx,
+            fs_idx,
+            delta,
+            landing,
+            false,
+            wrap,
+            page_landing,
+        )
     }
 
     pub(crate) fn start_collection_manual_display_unit_navigation(
@@ -1835,7 +1923,29 @@ impl App {
         landing: ManualMediaNavigationLanding,
         wrap: bool,
     ) -> bool {
-        self.start_collection_manual_navigation_inner(ctx, fs_idx, delta, landing, true, wrap)
+        self.start_collection_manual_display_unit_navigation_with_landing(
+            ctx, fs_idx, delta, landing, wrap, None,
+        )
+    }
+
+    pub(crate) fn start_collection_manual_display_unit_navigation_with_landing(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        delta: i32,
+        landing: ManualMediaNavigationLanding,
+        wrap: bool,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.start_collection_manual_navigation_inner(
+            ctx,
+            fs_idx,
+            delta,
+            landing,
+            true,
+            wrap,
+            page_landing,
+        )
     }
 
     fn start_collection_manual_navigation_inner(
@@ -1846,6 +1956,7 @@ impl App {
         landing: ManualMediaNavigationLanding,
         display_unit_step: bool,
         wrap: bool,
+        page_landing: Option<crate::ui_fullscreen::FsPageLanding>,
     ) -> bool {
         if delta == 0 {
             return false;
@@ -1872,6 +1983,7 @@ impl App {
                 let accepted = match &mut pending {
                     CollectionNavigationPending::AwaitingManualContinuation {
                         steps,
+                        page_landing: active_page_landing,
                         display_unit_step: active_display_unit_step,
                         still_only: active_still_only,
                         wrap: active_wrap,
@@ -1884,14 +1996,16 @@ impl App {
                         *active_display_unit_step = display_unit_step;
                         *active_still_only = still_only;
                         *active_wrap = wrap;
+                        *active_page_landing = page_landing;
                         true
                     }
-                    _ => pending.accumulate_manual(
+                    _ => pending.accumulate_manual_with_landing(
                         delta,
                         landing,
                         still_only,
                         display_unit_step,
                         wrap,
+                        page_landing,
                     ),
                 };
                 if accepted {
@@ -1925,12 +2039,13 @@ impl App {
             .advance_collection_navigation_sequence();
         if self
             .top_level_grid_view
-            .accumulate_collection_manual_navigation(
+            .accumulate_collection_manual_navigation_with_landing(
                 delta,
                 landing,
                 still_only,
                 display_unit_step,
                 wrap,
+                page_landing,
             )
         {
             if let Some(pending) = self
@@ -1954,6 +2069,7 @@ impl App {
                 queued_steps: 0,
                 display_unit_step,
                 landing,
+                page_landing,
                 still_only,
                 wrap,
             },
@@ -2016,6 +2132,139 @@ impl App {
         self.continuous_reading_scroll_transition = None;
         self.slideshow_scroll_range_cache = None;
         *outer = true;
+    }
+
+    /// Share the origin's order between tree and sibling input. The caller keeps its
+    /// existing snapshot/search/filter priority and (for tree input) ZIP-internal DFS.
+    pub(crate) fn start_list_origin_grid_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        forward: bool,
+        sibling: bool,
+    ) -> bool {
+        if sibling
+            && self
+                .top_level_grid_view
+                .collection_session()
+                .is_some_and(|session| matches!(session.position, CollectionGridPosition::Root))
+        {
+            return false;
+        }
+        self.start_collection_outer_grid_navigation(ctx, forward)
+            || ((!sibling || self.smart_folder_book_navigation_available())
+                && self.start_smart_folder_scope_nav(forward, false))
+    }
+
+    pub(crate) fn smart_folder_book_navigation_available(&self) -> bool {
+        self.top_level_grid_view
+            .smart_folder()
+            .is_some_and(|state| {
+                !matches!(
+                    state.position,
+                    super::top_level_grid_view::SmartFolderPosition::Root
+                )
+            })
+    }
+
+    pub(crate) fn has_detached_collection_navigation_origin(&self) -> bool {
+        // Keep Ctrl+up/down's existing return-origin semantics. A temporary list can
+        // also retain this return destination; sibling input uses the owner below.
+        self.top_level_grid_view.collection_session().is_none()
+            && matches!(
+                self.top_level_grid_view.return_to(),
+                Some(TopLevelGridRestore::Collection(_))
+            )
+    }
+
+    pub(crate) fn collection_sibling_navigation_origin_available(&self) -> bool {
+        match self.top_level_grid_view.surface() {
+            TopLevelGridSurface::Collection(_) => {
+                self.top_level_grid_view.collection_session().is_some()
+            }
+            TopLevelGridSurface::Folder => {
+                self.navigation_scope == super::ViewerNavigationScope::DetachedPhysical
+                    && self.has_detached_collection_navigation_origin()
+            }
+            // Snapshot/Search return_to is a restoration destination, not this list's owner.
+            _ => false,
+        }
+    }
+
+    pub(crate) fn independent_collection_sibling_navigation_available(&self) -> bool {
+        self.projected_viewer_context_id() != self.viewer_context_main()
+            && self.collection_sibling_navigation_origin_available()
+    }
+
+    pub(crate) fn start_list_origin_fullscreen_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        forward: bool,
+        native_toast: bool,
+        sibling: bool,
+    ) -> bool {
+        if (!sibling || self.collection_sibling_navigation_origin_available())
+            && self.start_collection_outer_fullscreen_navigation(
+                ctx,
+                fs_idx,
+                forward,
+                false,
+                native_toast,
+            )
+        {
+            return true;
+        }
+        if self.top_level_grid_view.smart_folder().is_some()
+            && (!sibling || self.smart_folder_book_navigation_available())
+        {
+            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+            return self.start_smart_folder_scope_nav(forward, true);
+        }
+        false
+    }
+
+    /// An unresolved origin-order request already owns its destination sequence. Admit
+    /// compatible presses before the generic sequence gate, without routing a new target.
+    pub(crate) fn list_origin_fullscreen_navigation_can_accumulate(&self, sibling: bool) -> bool {
+        ((!sibling || self.collection_sibling_navigation_origin_available())
+            && self
+                .top_level_grid_view
+                .collection_outer_navigation_available(true))
+            || ((!sibling || self.smart_folder_book_navigation_available())
+                && (self.staged_smart_fullscreen_ctrl_step_available()
+                    || matches!(
+                        self.inflight_fullscreen_folder_nav_mode(false),
+                        Some(super::FolderNavMode::SmartFolder { .. })
+                    )))
+    }
+
+    pub(crate) fn accumulate_list_origin_fullscreen_navigation(
+        &mut self,
+        forward: bool,
+        sibling: bool,
+    ) -> bool {
+        if (!sibling || self.collection_sibling_navigation_origin_available())
+            && self
+                .top_level_grid_view
+                .accumulate_collection_outer_navigation(true, forward)
+        {
+            return true;
+        }
+        if !sibling || self.smart_folder_book_navigation_available() {
+            if self.accumulate_staged_smart_fullscreen_ctrl_step(forward) {
+                return true;
+            }
+            if let Some(mode @ super::FolderNavMode::SmartFolder { .. }) =
+                self.inflight_fullscreen_folder_nav_mode(false)
+            {
+                // The same-kind branch of start_folder_nav only extends its existing worker.
+                if let Some(current) = self.effective_folder() {
+                    self.start_folder_nav(current, forward, mode);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn start_collection_outer_grid_navigation(
@@ -3019,6 +3268,7 @@ impl App {
             CollectionNavigationPending::AwaitingManualContinuation {
                 steps,
                 landing,
+                page_landing,
                 display_unit_step,
                 still_only,
                 wrap,
@@ -3041,6 +3291,7 @@ impl App {
                             CollectionNavigationPending::AwaitingManualContinuation {
                                 steps,
                                 landing,
+                                page_landing,
                                 display_unit_step,
                                 still_only,
                                 wrap,
@@ -3051,20 +3302,22 @@ impl App {
                     let forward = steps > 0;
                     let remaining = steps - if forward { 1 } else { -1 };
                     let started = if display_unit_step {
-                        self.start_collection_manual_display_unit_navigation(
+                        self.start_collection_manual_display_unit_navigation_with_landing(
                             ctx,
                             fs_idx,
                             if forward { 1 } else { -1 },
                             landing,
                             wrap,
+                            page_landing,
                         )
                     } else {
-                        self.start_collection_manual_navigation(
+                        self.start_collection_manual_navigation_with_landing(
                             ctx,
                             fs_idx,
                             if forward { 1 } else { -1 },
                             landing,
                             wrap,
+                            page_landing,
                         )
                     };
                     if started
@@ -3233,29 +3486,41 @@ impl App {
             }
             CollectionNavigationAction::OuterGrid { .. } => {
                 self.fullscreen_idx.is_none()
-                    && self
-                        .top_level_grid_view
-                        .collection_session()
-                        .filter(|session| {
-                            matches!(session.position, CollectionGridPosition::Root)
-                                && session.installed_items_generation == Some(self.items_generation)
-                        })
-                        .is_some_and(|session| {
-                            let selected = self.selected.and_then(|index| {
-                                session.prepared()?.entries.get(index).map(|entry| {
-                                    CollectionNavigationEntryIdentity {
-                                        entry_id: entry.entry_id,
-                                        source_key: entry.source_key.clone(),
-                                    }
-                                })
-                            });
-                            let requested = request
-                                .origin
-                                .anchor
-                                .as_ref()
-                                .map(|anchor| anchor.primary.clone());
-                            selected == requested
-                        })
+                    && match &request.origin.grid_source {
+                        CollectionNavigationGridSource::PhysicalSource(owner) => {
+                            request.origin.anchor.as_ref().is_some_and(|anchor| {
+                                anchor.primary.entry_id == owner.anchor.entry_id
+                                    && anchor.primary.source_key == owner.anchor.source_key
+                            }) && self.collection_grid_physical_load_owner_is_current(
+                                owner,
+                                &owner.target_path,
+                            )
+                        }
+                        CollectionNavigationGridSource::Root => self
+                            .top_level_grid_view
+                            .collection_session()
+                            .filter(|session| {
+                                matches!(session.position, CollectionGridPosition::Root)
+                                    && session.installed_items_generation
+                                        == Some(self.items_generation)
+                            })
+                            .is_some_and(|session| {
+                                let selected = self.selected.and_then(|index| {
+                                    session.prepared()?.entries.get(index).map(|entry| {
+                                        CollectionNavigationEntryIdentity {
+                                            entry_id: entry.entry_id,
+                                            source_key: entry.source_key.clone(),
+                                        }
+                                    })
+                                });
+                                let requested = request
+                                    .origin
+                                    .anchor
+                                    .as_ref()
+                                    .map(|anchor| anchor.primary.clone());
+                                selected == requested
+                            }),
+                    }
             }
         }
     }
@@ -3440,6 +3705,7 @@ impl App {
         prepared: Arc<CollectionPreparedSnapshot>,
         target: &CollectionPreparedNavigationTarget,
         preserve_active_media: bool,
+        before_install: impl FnOnce(&mut Self, &CollectionNavigationRequest),
     ) -> Option<CollectionNavigationRootLanding> {
         let return_to = request
             .navigation
@@ -3451,6 +3717,7 @@ impl App {
             target,
             preserve_active_media,
             return_to,
+            before_install,
         )
     }
 
@@ -3461,9 +3728,25 @@ impl App {
         target: &CollectionPreparedNavigationTarget,
         preserve_active_media: bool,
         return_to: Option<super::top_level_grid_view::TopLevelGridOrigin>,
+        before_install: impl FnOnce(&mut Self, &CollectionNavigationRequest),
     ) -> Option<CollectionNavigationRootLanding> {
-        let page_identity_index =
-            Arc::clone(&request.root_thumbnail_sources.as_ref()?.page_identity_index);
+        let owner = request.root_thumbnail_sources.as_ref()?;
+        let page_identity_index = Arc::clone(&owner.page_identity_index);
+        let prepared_thumbnail_source_identity = owner.identity();
+        let target_idx = prepared
+            .entries
+            .iter()
+            .position(|entry| entry.entry_id == target.entry_id)
+            .or_else(|| {
+                prepared
+                    .entries
+                    .iter()
+                    .position(|entry| entry.source_key == target.source_key)
+            })?;
+        // Keep root preparation refusals above this acceptance boundary. The
+        // caller can now retire its viewer immediately before root mutation.
+        // Neither this hook nor the immutable prepared root can change request.
+        before_install(self, request);
         let same_collection = self
             .top_level_grid_view
             .collection_session()
@@ -3476,11 +3759,6 @@ impl App {
                 return_to,
             );
         }
-        let prepared_thumbnail_source_identity = request
-            .root_thumbnail_sources
-            .as_deref()
-            .map(|owner| owner.identity())
-            .unwrap_or_default();
         // A linked detached viewer and the visible main Grid may intentionally share the same
         // mounted collection context. Moving between entries in an unchanged immutable root must
         // therefore move only the viewer cursor. Reinstalling the identical root bumps the Grid
@@ -3535,18 +3813,7 @@ impl App {
                             .position(|entry| entry.source_key == anchor.primary.source_key)
                     })
             });
-            let target_idx = installed
-                .prepared
-                .entries
-                .iter()
-                .position(|entry| entry.entry_id == target.entry_id)
-                .or_else(|| {
-                    installed
-                        .prepared
-                        .entries
-                        .iter()
-                        .position(|entry| entry.source_key == target.source_key)
-                })?;
+            // Identical immutable presentations preserve the prepared target index.
             if let Some(session) = self.top_level_grid_view.collection_session_mut() {
                 session.wanted_revision = session.wanted_revision.max(prepared.collection_revision);
             }
@@ -3584,16 +3851,6 @@ impl App {
                         .position(|entry| entry.source_key == anchor.primary.source_key)
                 })
         });
-        let target_idx = prepared
-            .entries
-            .iter()
-            .position(|entry| entry.entry_id == target.entry_id)
-            .or_else(|| {
-                prepared
-                    .entries
-                    .iter()
-                    .position(|entry| entry.source_key == target.source_key)
-            })?;
         let old_fs_idx = self.fullscreen_idx;
         let preserved_player = if preserve_active_media {
             old_fs_idx.and_then(|index| self.fs_cache.remove(&index))
@@ -3608,7 +3865,10 @@ impl App {
             (request.action.is_media_eof() && preserved_player.is_some())
                 .then_some(prepared.entries.len())
         });
-        let owner = request.root_thumbnail_sources.take()?;
+        let owner = request
+            .root_thumbnail_sources
+            .take()
+            .expect("root owner validated before acceptance");
         let (thumbnail_sources, reuse_key, page_edits, retained_page_edits) = (
             owner.take_delivery(),
             owner.reuse_key.clone(),
@@ -3759,6 +4019,9 @@ impl App {
             restore_intent,
             false,
             super::use_full_path_cache_keys_for_folder(&target.source_path),
+            TopLevelGridSurface::Collection(CollectionGridIdentity {
+                collection_id: request.origin.collection_id,
+            }),
         )?;
         let token = match self.prepare_visible_install(
             listing.source_path(),
@@ -3834,12 +4097,19 @@ impl App {
             }
             _ => unreachable!("native outer adoption has a prepared Collection destination"),
         };
-        self.adopt_main_list_navigation(prepared.adoption, |app| {
+        let boundary_plan = self.physical_main_list_boundary_plan(&prepared.token);
+        self.adopt_main_list_navigation(prepared.adoption, boundary_plan, |app, boundary| {
             if !matches!(request.action, CollectionNavigationAction::OuterGrid { .. }) {
+                app.notify_depth_slideshow_folder_nav_exit(request.action.resume_slideshow());
                 app.close_fullscreen_for_folder_nav_reopen();
             }
             app.install_collection_navigation_root_with_origin(
-                request, root, target, false, return_to,
+                request,
+                root,
+                target,
+                false,
+                return_to,
+                |_, _| {},
             )
             .expect("prepared immutable outer target cannot reject at install");
             app.commit_collection_grid_source_open(
@@ -3854,7 +4124,7 @@ impl App {
                 prepared.listing,
                 super::VisibleInstallAuthority::Ordinary,
                 restore_intent,
-                prepared.token,
+                prepared.token.with_install_boundary(boundary),
             )
         });
     }
@@ -3908,6 +4178,18 @@ impl App {
             self.finish_collection_navigation_request_without_target(ctx, &request);
             return;
         }
+        #[cfg(windows)]
+        if matches!(request.action, CollectionNavigationAction::Manual { .. })
+            && prepared
+                .entries
+                .iter()
+                .find(|entry| entry.entry_id == ready.target.entry_id)
+                .is_some_and(|entry| {
+                    !self.admit_manual_media_navigation_target(&entry.item, "collection_manual")
+                })
+        {
+            return;
+        }
         let loops_current_media = request
             .origin
             .anchor
@@ -3920,6 +4202,7 @@ impl App {
             {
                 player.seek(
                     0.0,
+                    crate::video::SeekPlayback::StartPlayback,
                     crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Loop),
                 );
                 player.set_playing_internal(true, crate::video::InternalContinuation::Loop);
@@ -4122,18 +4405,20 @@ impl App {
                     None,
                     restore_intent.clone(),
                     request.navigation.take(),
-            super::MainListRequestStage::Continuation,
-        );
+                    super::MainListRequestStage::Continuation,
+                    super::DirectoryScanRoute::MainWorker,
+                );
             match action {
                 CollectionNavigationAction::OuterFullscreen {
                     resume_slideshow, ..
                 } => match outcome {
                     FolderOpenOutcome::Loaded => {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
                             resume_slideshow,
                             history_trigger,
+                            super::ViewerOpenAdoption::ContextContinuation,
                         );
                     }
                     FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
@@ -4149,11 +4434,12 @@ impl App {
                 },
                 CollectionNavigationAction::Slideshow { .. } => match outcome {
                     FolderOpenOutcome::Loaded => {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
                             true,
                             history_trigger,
+                            super::ViewerOpenAdoption::ContextContinuation,
                         );
                     }
                     FolderOpenOutcome::Classifying | FolderOpenOutcome::ConversionDialogOpened => {
@@ -4174,12 +4460,6 @@ impl App {
             return;
         }
 
-        if is_outer_target
-            && request.navigation.is_none()
-            && !matches!(action, CollectionNavigationAction::OuterGrid { .. })
-        {
-            self.close_fullscreen_for_folder_nav_reopen();
-        }
         if self.settings.epub_file_handling_ignores_epub()
             && matches!(ready.target.resolved_kind, CollectionResolvedKind::Pdf)
             && ready
@@ -4239,6 +4519,15 @@ impl App {
                 Arc::clone(&prepared),
                 &ready.target,
                 !is_outer_target,
+                |app, request| {
+                    if is_outer_target
+                        && request.navigation.is_none()
+                        && !matches!(action, CollectionNavigationAction::OuterGrid { .. })
+                    {
+                        app.notify_depth_slideshow_folder_nav_exit(action.resume_slideshow());
+                        app.close_fullscreen_for_folder_nav_reopen();
+                    }
+                },
             ) else {
                 self.finish_collection_navigation_without_target(ctx, &action);
                 return;
@@ -4287,8 +4576,9 @@ impl App {
                             )
                         })
                         .unwrap_or(super::DeferredFsTarget::None),
-                    resume_to_last_page: self.settings.book_nav_resume.resumes(),
+                    resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
+                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     preserve_after_password_prompt: false,
                 });
                 self.install_collection_outer_physical_adoption(
@@ -4419,8 +4709,9 @@ impl App {
                             )
                         })
                         .unwrap_or(super::DeferredFsTarget::None),
-                    resume_to_last_page: self.settings.book_nav_resume.resumes(),
+                    resume_to_last_page: (self.settings.book_nav_resume.resumes()).into(),
                     from_explicit_open: false,
+                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     preserve_after_password_prompt: false,
                 });
             }
@@ -4435,11 +4726,12 @@ impl App {
                     resume_slideshow, ..
                 } => {
                     if matches!(outcome, FolderOpenOutcome::Loaded) && !deferred_pdf {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
                             resume_slideshow,
                             history_trigger,
+                            super::ViewerOpenAdoption::ContextContinuation,
                         );
                     } else if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened)
                         && self.epub_convert.is_none()
@@ -4455,11 +4747,12 @@ impl App {
                 }
                 CollectionNavigationAction::Slideshow { .. } => {
                     if matches!(outcome, FolderOpenOutcome::Loaded) && !deferred_pdf {
-                        let _ = self.reopen_fullscreen_after_folder_nav_load(
+                        let _ = self.reopen_fullscreen_after_folder_nav_load_with_adoption(
                             ctx,
                             restore_video_tile,
                             true,
                             history_trigger,
+                            super::ViewerOpenAdoption::ContextContinuation,
                         );
                     } else if matches!(outcome, FolderOpenOutcome::ConversionDialogOpened)
                         && self.epub_convert.is_none()
@@ -4501,24 +4794,20 @@ impl App {
         match action {
             CollectionNavigationAction::Manual {
                 landing,
+                page_landing,
                 queued_steps,
                 display_unit_step,
                 still_only,
                 wrap,
                 ..
             } => {
-                match landing {
-                    ManualMediaNavigationLanding::Fullscreen => {
-                        self.open_fullscreen_from_fs_navigation(ctx, target_idx, history_trigger)
-                    }
-                    #[cfg(windows)]
-                    ManualMediaNavigationLanding::NativeVideo => self
-                        .open_native_video_fullscreen_from_navigation(
-                            ctx,
-                            target_idx,
-                            history_trigger,
-                        ),
-                }
+                self.open_manual_media_navigation_target_with_landing(
+                    ctx,
+                    target_idx,
+                    landing,
+                    history_trigger,
+                    page_landing,
+                );
                 #[cfg(windows)]
                 let native_landing = matches!(landing, ManualMediaNavigationLanding::NativeVideo);
                 #[cfg(not(windows))]
@@ -4540,6 +4829,7 @@ impl App {
                                 CollectionNavigationPending::AwaitingManualContinuation {
                                     steps: queued_steps,
                                     landing,
+                                    page_landing,
                                     display_unit_step,
                                     still_only,
                                     wrap,
@@ -4826,11 +5116,22 @@ impl CollectionResolvedKindExt for CollectionResolvedKind {
 }
 
 #[cfg(test)]
+#[path = "collection_sibling_navigation_tests.rs"]
+mod sibling_navigation_tests;
+
+#[cfg(test)]
+mod depth_slideshow_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+
+    mod scroll_landing_tests {
+        include!("../ui_fullscreen/in_page_scroll/collection_scroll_tests.rs");
+    }
 
     fn cancellation_slideshow_request(
         app: &App,
@@ -4838,6 +5139,7 @@ mod tests {
     ) -> CollectionNavigationRequest {
         CollectionNavigationRequest {
             origin: CollectionNavigationOrigin {
+                grid_source: CollectionNavigationGridSource::Root,
                 context_id,
                 collection_id: CollectionId::new(),
                 surface_generation: app.top_level_grid_view.generation(),
@@ -5093,7 +5395,7 @@ mod tests {
         }
     }
 
-    fn write_single_page_zip(path: &std::path::Path, page: &str) {
+    pub(super) fn write_single_page_zip(path: &std::path::Path, page: &str) {
         let file = std::fs::File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file(page, zip::write::SimpleFileOptions::default())
@@ -5164,7 +5466,7 @@ mod tests {
                 app.poll_collection_ui(&ctx);
                 std::thread::sleep(Duration::from_millis(2));
             }
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             app.finish_page_identity_preparation_for_test();
             let saved = CollectionGridPhysicalRestore {
                 root: CollectionGridRestore {
@@ -5322,7 +5624,7 @@ mod tests {
             }
             std::fs::write(source.join("source.jpg"), b"source").unwrap();
             std::fs::write(target.join("target.jpg"), b"target").unwrap();
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             app.finish_page_identity_preparation_for_test();
             let generation = app.items_generation;
             let source_items = app
@@ -6051,14 +6353,16 @@ mod tests {
         });
     }
 
-    fn recv<T>(receiver: crossbeam_channel::Receiver<Result<T, CollectionStoreError>>) -> T {
+    pub(super) fn recv<T>(
+        receiver: crossbeam_channel::Receiver<Result<T, CollectionStoreError>>,
+    ) -> T {
         receiver
             .recv_timeout(Duration::from_secs(3))
             .expect("collection actor reply")
             .expect("collection actor operation")
     }
 
-    fn navigation_test_lease() -> crate::collection_store::CollectionReadLease {
+    pub(super) fn navigation_test_lease() -> crate::collection_store::CollectionReadLease {
         crate::collection_store::CollectionReadLease::new(
             crate::collection_store::CollectionReadScope::app_global("navigation-test"),
             Instant::now(),
@@ -6066,7 +6370,7 @@ mod tests {
         )
     }
 
-    fn start_ready_app(
+    pub(super) fn start_ready_app(
         db_path: &std::path::Path,
     ) -> (
         AppTestEnvForTest,
@@ -6091,7 +6395,9 @@ mod tests {
         (app, client)
     }
 
-    fn prepare_snapshot(snapshot: &CollectionSnapshot) -> Arc<CollectionPreparedSnapshot> {
+    pub(super) fn prepare_snapshot(
+        snapshot: &CollectionSnapshot,
+    ) -> Arc<CollectionPreparedSnapshot> {
         Arc::new(
             crate::collection_store::prepare_collection_snapshot(
                 snapshot,
@@ -6103,7 +6409,7 @@ mod tests {
         )
     }
 
-    fn prepared_thumbnail_sources(
+    pub(super) fn prepared_thumbnail_sources(
         sources: CollectionGridThumbnailSources,
     ) -> CollectionGridPreparedThumbnailDelivery {
         super::super::collection_grid::prepare_collection_grid_thumbnail_sources(
@@ -6113,7 +6419,7 @@ mod tests {
         .unwrap()
     }
 
-    fn navigation_sources(
+    pub(super) fn navigation_sources(
         app: &App,
         prepared: &CollectionPreparedSnapshot,
         sources: CollectionGridPreparedThumbnailDelivery,
@@ -6693,7 +6999,13 @@ mod tests {
                 page: 3,
             },
         )]);
+        let folder_pins: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin> =
+            folder_pins
+                .into_iter()
+                .map(|(key, source)| (key, source.into()))
+                .collect();
         let sources = prepared_thumbnail_sources(CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(None),
             folder_pin_map: folder_pins.clone(),
             video_folder_pin_seeds: Arc::clone(&seeds),
             video_sidecars: std::collections::HashMap::from([(
@@ -6857,6 +7169,7 @@ mod tests {
                 Arc::clone(&installed.prepared),
                 &target,
                 false,
+                |_, _| {}
             )
             .is_some()
         );
@@ -6920,6 +7233,7 @@ mod tests {
             vec![7; MAX_RETAINED_COLLECTION_PIN_BLOB_BYTES + 1],
         )]));
         let delivery = prepared_thumbnail_sources(CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(None),
             folder_pin_map: Default::default(),
             video_folder_pin_seeds: Default::default(),
             video_sidecars: std::collections::HashMap::new(),
@@ -6969,6 +7283,7 @@ mod tests {
                 queued_steps: 0,
                 display_unit_step: false,
                 landing: ManualMediaNavigationLanding::Fullscreen,
+                page_landing: None,
                 still_only: false,
                 wrap: false,
             },
@@ -7020,8 +7335,16 @@ mod tests {
         let index = Arc::clone(&app.page_identity_index);
         let target = prepared_target(&prepared.entries[0], CollectionResolvedKind::Image);
         assert!(
-            app.install_collection_navigation_root(&mut request, prepared, &target, false)
-                .is_none()
+            app.install_collection_navigation_root(
+                &mut request,
+                prepared,
+                &target,
+                false,
+                |_, _| {
+                    panic!("a rejected root must not retire its caller's viewer");
+                }
+            )
+            .is_none()
         );
         assert!(matches!(
             app.top_level_grid_view.surface(),
@@ -7044,6 +7367,154 @@ mod tests {
             source_path: entry.source_path.clone(),
             resolved_kind,
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn realmachine50_collection_physical_finish_continues_owning_context_without_parking() {
+        use crate::app::{DetachedSource, ViewerNavigationScope, ViewerPresentation};
+        use crate::grid_item::{GridItem, ThumbnailState};
+
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("continued-book");
+        std::fs::create_dir(&folder).unwrap();
+        let page = folder.join("page.jpg");
+        image::RgbImage::from_pixel(2, 3, image::Rgb([80, 90, 100]))
+            .save(&page)
+            .unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("continued-owner.db"));
+        let created = recv(client.create_collection("continued owner".into()).unwrap());
+        let snapshot = recv(
+            client
+                .add_batch(
+                    created.collection_id(),
+                    created.revision(),
+                    vec![
+                        crate::collection_store::CollectionRegistration::from_trusted_path(
+                            &folder,
+                            CollectionResolvedKind::Folder,
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap(),
+        )
+        .snapshot;
+        let prepared = prepare_snapshot(&snapshot);
+        let target = prepared_target(&prepared.entries[0], CollectionResolvedKind::Folder);
+        app.settings.detached_viewer_enabled = true;
+        app.settings.detached_viewer_open_images_in_window = true;
+        let ctx = egui::Context::default();
+        let sibling_window = 94_150;
+        let sibling = app.push_window_context_for_test(&ctx, sibling_window, |owner| {
+            owner.current_folder = Some(PathBuf::from("C:/fixture/unrelated"));
+            owner.items = vec![GridItem::Image(PathBuf::from(
+                "C:/fixture/unrelated/page.jpg",
+            ))];
+            owner.selected = Some(0);
+            owner.fullscreen_idx = Some(0);
+            owner.fs_nav_locked_gen = Some(owner.items_generation);
+        });
+        let sibling_before = app
+            .with_viewer_context(sibling, |owner| {
+                (
+                    owner.current_folder.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.selected,
+                    owner.fullscreen_idx,
+                    owner.fs_nav_locked_gen,
+                )
+            })
+            .unwrap();
+        let sibling_binding = app.viewer_context_window_binding_probe(sibling_window);
+        let active_window = 94_151;
+        let active =
+            app.build_active_context_for_test(Some(active_window), DetachedSource::Book, |owner| {
+                owner.navigation_scope = ViewerNavigationScope::DetachedPhysical;
+                owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                owner.detached_viewer_independent_active = true;
+                owner.top_level_grid_view.begin(
+                    TopLevelGridSurface::Collection(CollectionGridIdentity {
+                        collection_id: prepared.collection_id,
+                    }),
+                    None,
+                );
+                owner.apply_collection_grid_prepared(Arc::clone(&prepared), None);
+            });
+        let active_binding = app.viewer_context_window_binding_probe(active_window);
+        app.with_viewer_context(active, |owner| {
+            let origin = owner.collection_outer_navigation_origin(Some(0)).unwrap();
+            assert_eq!(origin.context_id, active);
+            let continuation = PreparedCollectionPhysicalNavigation {
+                request: CollectionNavigationRequest {
+                    origin,
+                    action: CollectionNavigationAction::OuterFullscreen {
+                        fs_idx: 0,
+                        forward: true,
+                        resume_slideshow: false,
+                        native_toast: false,
+                        queued_steps: 0,
+                    },
+                    root_thumbnail_sources: None,
+                    perf_started_at: None,
+                    lease: navigation_test_lease(),
+                    book_owner: None,
+                    navigation: None,
+                },
+                watch: client.subscribe().unwrap(),
+                root: Arc::clone(&prepared),
+                target,
+                restore_video_tile: false,
+            };
+            // The accepted physical installer has materialized its destination; this is
+            // its real post-hydration tail, while the original viewer still owns the open.
+            owner.current_folder = Some(folder.clone());
+            owner.items = vec![GridItem::Image(page.clone())];
+            owner.image_metas = vec![None];
+            owner.thumbnails = vec![ThumbnailState::Pending];
+            owner.selected = Some(0);
+            owner.fullscreen_idx = None;
+            owner.rebuild_visible_indices();
+            continuation.finish(owner, &ctx);
+            assert_eq!(owner.projected_viewer_context_id(), active);
+            assert_eq!(owner.active_detached_window_id(), Some(active_window));
+            assert_eq!(owner.fullscreen_idx, Some(0));
+            assert_eq!(owner.items[0], GridItem::Image(page.clone()));
+            assert_eq!(
+                owner.viewer_presentation,
+                ViewerPresentation::DetachedWindow
+            );
+            assert!(!owner.active_detached_window_is_closing());
+        })
+        .unwrap();
+        assert_eq!(app.active_viewer_context_id(), Some(active));
+        assert_eq!(
+            app.viewer_context_window_binding_probe(active_window),
+            active_binding
+        );
+        assert_eq!(
+            app.viewer_context_window_binding_probe(sibling_window),
+            sibling_binding
+        );
+        assert_eq!(app.detached_image_windows.len(), 1);
+        assert_eq!(app.detached_image_windows[0].id, sibling_window);
+        assert_eq!(
+            app.with_viewer_context(sibling, |owner| {
+                (
+                    owner.current_folder.clone(),
+                    owner.items.clone(),
+                    owner.items_generation,
+                    owner.selected,
+                    owner.fullscreen_idx,
+                    owner.fs_nav_locked_gen,
+                )
+            })
+            .unwrap(),
+            sibling_before
+        );
+        app.shutdown_collection_runtime_for_exit();
     }
 
     fn thumbnail_state_kinds(app: &App) -> Vec<&'static str> {
@@ -7195,6 +7666,7 @@ mod tests {
         app.collection_ui.set_read_phase_for_test(true);
         let ctx = egui::Context::default();
         let origin = CollectionNavigationOrigin {
+            grid_source: CollectionNavigationGridSource::Root,
             context_id: app.collection_grid_context_id(),
             collection_id,
             surface_generation: app.top_level_grid_view.generation(),
@@ -7418,6 +7890,7 @@ mod tests {
                 queued_steps: 0,
                 display_unit_step: false,
                 landing: ManualMediaNavigationLanding::Fullscreen,
+                page_landing: None,
                 still_only: false,
                 wrap: false,
             },
@@ -7431,6 +7904,9 @@ mod tests {
             &app,
             &prepared,
             prepared_thumbnail_sources(CollectionGridThumbnailSources {
+                cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(
+                    None,
+                ),
                 folder_pin_map: Default::default(),
                 video_folder_pin_seeds: Default::default(),
                 video_sidecars: std::collections::HashMap::from([(
@@ -7442,8 +7918,14 @@ mod tests {
         ));
 
         assert!(
-            app.install_collection_navigation_root(&mut request, prepared, &target, false)
-                .is_some()
+            app.install_collection_navigation_root(
+                &mut request,
+                prepared,
+                &target,
+                false,
+                |_, _| {}
+            )
+            .is_some()
         );
         assert_eq!(
             app.video_thumb_overrides.get("full-video-key"),
@@ -7516,7 +7998,13 @@ mod tests {
         let target = prepared_target(&prepared.entries[1], CollectionResolvedKind::Audio);
 
         let landing = app
-            .install_collection_navigation_root(&mut request, Arc::clone(&prepared), &target, false)
+            .install_collection_navigation_root(
+                &mut request,
+                Arc::clone(&prepared),
+                &target,
+                false,
+                |_, _| {},
+            )
             .expect("unchanged root landing");
 
         assert_eq!(landing.target_idx, 1);
@@ -7691,6 +8179,7 @@ mod tests {
         );
         let prepared = prepare_snapshot(&added.snapshot);
         let sources_a = CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(None),
             folder_pin_map: Default::default(),
             video_folder_pin_seeds: Default::default(),
             video_sidecars: std::collections::HashMap::from([(
@@ -7761,6 +8250,7 @@ mod tests {
                 Arc::clone(&prepared),
                 &target,
                 false,
+                |_, _| {}
             )
             .is_some()
         );
@@ -7772,6 +8262,7 @@ mod tests {
 
         std::fs::write(&sidecar_a, b"same-path-sidecar-updated").unwrap();
         let sidecar_changed = CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(None),
             folder_pin_map: Default::default(),
             video_folder_pin_seeds: Default::default(),
             video_sidecars: std::collections::HashMap::from([(
@@ -7796,6 +8287,7 @@ mod tests {
                 Arc::clone(&prepared),
                 &target,
                 false,
+                |_, _| {}
             )
             .is_some()
         );
@@ -7805,6 +8297,7 @@ mod tests {
         assert_eq!(app.video_thumb_overrides.get("video-key"), Some(&sidecar_a));
 
         let pin_changed = CollectionGridThumbnailSources {
+            cover_auto_crop_scope: crate::cover_auto_crop::CoverAutoCropScope::for_identity(None),
             folder_pin_map: Default::default(),
             video_folder_pin_seeds: Default::default(),
             video_sidecars: std::collections::HashMap::from([(
@@ -7818,8 +8311,14 @@ mod tests {
         request.root_thumbnail_sources =
             Some(navigation_sources(&app, &prepared, prepared_pin_changed));
         assert!(
-            app.install_collection_navigation_root(&mut request, prepared, &target, false)
-                .is_some()
+            app.install_collection_navigation_root(
+                &mut request,
+                prepared,
+                &target,
+                false,
+                |_, _| {}
+            )
+            .is_some()
         );
         assert!(app.items_generation > sidecar_generation);
         assert_ne!(pin_changed_identity, sidecar_changed_identity);
@@ -7902,7 +8401,13 @@ mod tests {
             .expect("mounted detached navigation origin");
         let target = prepared_target(&prepared.entries[1], CollectionResolvedKind::Audio);
         let landing = app
-            .install_collection_navigation_root(&mut request, Arc::clone(&prepared), &target, false)
+            .install_collection_navigation_root(
+                &mut request,
+                Arc::clone(&prepared),
+                &target,
+                false,
+                |_, _| {},
+            )
             .expect("detached navigation landing");
         app.fullscreen_idx = Some(landing.target_idx);
         let detached_generation = app.items_generation;
@@ -7989,6 +8494,7 @@ mod tests {
         let mut changed_entries = prepared.entries.to_vec();
         changed_entries[0].display_meta = Some((1234, 5678));
         let changed = Arc::new(CollectionPreparedSnapshot {
+            removable_missing: Arc::from([]),
             registered_total: prepared.registered_total,
             collection_id: prepared.collection_id,
             collection_revision: prepared.collection_revision,
@@ -8001,8 +8507,14 @@ mod tests {
         let target = prepared_target(&changed.entries[0], CollectionResolvedKind::Image);
 
         assert!(
-            app.install_collection_navigation_root(&mut request, changed, &target, false)
-                .is_some()
+            app.install_collection_navigation_root(
+                &mut request,
+                changed,
+                &target,
+                false,
+                |_, _| {}
+            )
+            .is_some()
         );
         assert!(app.items_generation > generation);
         assert!(!Arc::ptr_eq(&app.cancel_token, &old_cancel));
@@ -9222,6 +9734,7 @@ mod tests {
                         queued_steps: 0,
                         display_unit_step: true,
                         landing: ManualMediaNavigationLanding::Fullscreen,
+                        page_landing: None,
                         still_only: false,
                         wrap: true,
                     }
@@ -9261,6 +9774,7 @@ mod tests {
                 queued_steps: 0,
                 display_unit_step: true,
                 landing: ManualMediaNavigationLanding::Fullscreen,
+                page_landing: None,
                 still_only: true,
                 wrap,
             };
@@ -9300,6 +9814,7 @@ mod tests {
         let mut pending = CollectionNavigationPending::AwaitingManualContinuation {
             steps: 0,
             landing: ManualMediaNavigationLanding::Fullscreen,
+            page_landing: None,
             display_unit_step: true,
             still_only: true,
             wrap: false,
@@ -9406,6 +9921,7 @@ mod tests {
                 CollectionNavigationPending::AwaitingManualContinuation {
                     steps: 0,
                     landing: ManualMediaNavigationLanding::Fullscreen,
+                    page_landing: None,
                     display_unit_step: false,
                     still_only: false,
                     wrap: true,
@@ -9526,6 +10042,7 @@ mod tests {
                         CollectionNavigationPending::AwaitingManualContinuation {
                             steps: 3,
                             landing: ManualMediaNavigationLanding::NativeVideo,
+                            page_landing: None,
                             display_unit_step: false,
                             still_only: false,
                             wrap: previous_wrap,
@@ -9689,6 +10206,7 @@ mod tests {
                 };
                 let mut request = CollectionNavigationRequest {
                     origin: CollectionNavigationOrigin {
+                        grid_source: CollectionNavigationGridSource::Root,
                         context_id: app.collection_grid_context_id(),
                         collection_id,
                         surface_generation: app.top_level_grid_view.generation(),
@@ -9744,7 +10262,11 @@ mod tests {
                         if let Some(super::super::FsCacheEntry::Video { player, .. }) =
                             app.fs_cache.get(&0)
                         {
-                            player.seek(0.0, crate::video::SeekOrigin::User);
+                            player.seek(
+                                0.0,
+                                crate::video::SeekPlayback::PreserveIntent,
+                                crate::video::SeekOrigin::User,
+                            );
                         }
                     }
                     _ => {}
@@ -9994,6 +10516,7 @@ mod tests {
                 queued_steps: 0,
                 display_unit_step: false,
                 landing: ManualMediaNavigationLanding::Fullscreen,
+                page_landing: None,
                 still_only: false,
                 wrap: false,
             },
@@ -10105,7 +10628,10 @@ mod tests {
     #[test]
     fn intent_sequence_rejects_a_fullscreen_index_aba() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
-        let mut app = App::new_from_settings(crate::settings::Settings::default());
+        let mut app = App::from_settings_for_test(
+            crate::settings::Settings::default(),
+            crate::app::tests::AiRuntimeFixture::NotStarted,
+        );
         let collection_id = CollectionId::new();
         app.top_level_grid_view.begin(
             TopLevelGridSurface::Collection(CollectionGridIdentity { collection_id }),
@@ -10120,6 +10646,7 @@ mod tests {
             .advance_collection_navigation_sequence();
         let request = CollectionNavigationRequest {
             origin: CollectionNavigationOrigin {
+                grid_source: CollectionNavigationGridSource::Root,
                 context_id: app.collection_grid_context_id(),
                 collection_id,
                 surface_generation: app.top_level_grid_view.generation(),
@@ -10133,6 +10660,7 @@ mod tests {
                 queued_steps: 0,
                 display_unit_step: false,
                 landing: ManualMediaNavigationLanding::Fullscreen,
+                page_landing: None,
                 still_only: false,
                 wrap: false,
             },
@@ -10635,6 +11163,7 @@ mod tests {
             queued_steps: 0,
             display_unit_step: false,
             landing: ManualMediaNavigationLanding::Fullscreen,
+            page_landing: None,
             still_only: true,
             wrap: false,
         };

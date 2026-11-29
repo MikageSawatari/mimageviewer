@@ -1,5 +1,15 @@
 # 補正プリセット・AI キャッシュ設計
 
+## 色覚シミュレーションは表示だけ (§1.931)
+
+静止画のフィルタ欄に、全窓共通の「色覚シミュレーション (表示のみ)」を置く。
+型と程度は Settings に記憶し、ON/OFF は App の実行時状態だけに保持して起動時は必ず OFF にする。
+`AdjustParams`・プリセット・補正 DB・キャッシュ世代には入れない。
+補正や拡縮の後、surface を OS へ渡す直前だけ変換し、保存・書き出し・コピー・capture には含めない。
+環境設定 OK は live の型・程度を引き継ぎ、設定の持ち運び表では環境設定外の表示状態として除外する。
+色の区別の見え方は個人差があるため目安として扱う。
+仕様・実装と検証状況は [色覚シミュレーション設計書](cvd-simulation-plan.md) を参照。
+
 画像補正 (adjustment) と AI アップスケール/デノイズ/Inpaint は、複数レイヤーのキャッシュと優先順位の決定ロジックで
 成り立っている。「補正したら元に戻った」「AI 結果が一瞬消える」といった不具合は、ここの無効化ルールの間違いから起きる。
 
@@ -269,6 +279,15 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 ---
 
 ## 2. AdjustParams の中身
+
+`manga_upscale: Option<String>` は白黒漫画モデルの重ね方。`None` は使わないで倍率も持たず、
+`mono:auto` / `mono:2x` / `mono:4x` / `all:auto` / `all:2x` / `all:4x` の6通り。
+省略された既存JSONはNone、未知値は保持して使わない扱い。通常の `upscale_model` の値と一覧は変えない。
+スロット・お気に入り・標準・個別設定と変更項目の伝播では他の補正値と同じ扱い。
+パネルと全画面のキーは共通受付を通し、未導入なら取得画面を出すだけで値を変更しない。
+導入完了後も自動適用せず、再選択する。倍率は有効なときだけ表示し、高画質モードで選べる。
+使えないページの注記と実モデル名はworkerの `AiResultInfo` を表示し、保存設定から求め直さない。
+詳細は [MangaJaNai設計](mangajanai-925-plan.md) §5〜§6。
 
 `adjustment.rs::AdjustParams`:
 
@@ -875,6 +894,12 @@ SNS 分割、タッチ / ペン、リモートデスクトップ、ウィンド�
 
 ### 3.2 final pipeline の適用タイミング
 
+AI のタイル合成は request 内の blender が順に行う。TensorRT は最大 4 本の request 専用 raw buffer を
+推論スレッドと blender の間で循環させ、blender の 1 本の変換先を使い回す。DirectML の変換は従来どおり
+推論スレッドで行う。blend と最後の Color32 化だけは専用の共通 Rayon pool で行の帯を並列化する。
+本数は `max(1, min(4, 論理コア数 / 2))`、タイルの加算順・透過の再結合・後段の適用順は維持する。
+専用 pool の作成失敗はログと一度の通知で知らせ、同じ式を直列で続ける。UI に同期処理・待ちを追加しない。
+
 `App::ensure_final_composite_texture(ctx, idx)` が `edit_result_cache` を入力にして:
 
 1. 色調補正 (`apply_adjustments_fast`)
@@ -1019,6 +1044,10 @@ Ctrl+E とキャプチャ保存は、補正レイヤーが有効なページで�
 
 ## 4. キャッシュ無効化ルール (早見表)
 
+白黒漫画モデルの重ね方が有効な場合、導入状態の種別を共通color/AIハッシュと実体化指紋に含める。
+導入・削除予約で鍵が変わり、別contextを直接リセットしない。「使わない」の場合は導入状態を含めない。
+結果の実モデル名・注記はlive/LRU/PDF保持とともに保持し、再表示時も同じ情報を使う。
+
 **これを間違えると高確率でバグる**。変更する前に必ず以下を確認:
 
 | 変更された内容 | `edit_result_cache` | `final_ai_cache` / `final_composite_cache` | `thumb_adjust_tex` | pending |
@@ -1069,6 +1098,20 @@ session またぎの retained final AI は残す。
 `erase_result_cache` は
 下位入力として保持する。生成中または stale 中は下位入力を表示し、完了後に
 `local_adjust_cache` へ差し替える。
+
+### EPUB の明示 PDF 保存後の採用 (§1.761、段階 D R4)
+
+単発・一括で共通の保存 worker が、公開後のコピー直後に保存先 PDF の exact / `root::` scope の
+回転・補正・部分補正・消しゴム・隠蔽・注釈・切り取りの存在と確定角度を readonly で読み返す。
+マスク bitmap や注釈 JSON 本文は UI へ運ばず、report の存在集合・角度を open / reload 前に scope 置換する。
+非存在・0°の旧 owner 値は削除し、兄弟の scope と `root/` は保持する。回転は既存の
+`update_rotation_page_owner`、read-once の回転・注釈 cache と編集 preview は content-identity の
+scoped cache 失効を使う。caption の完了印は `apply_content_identity_store_mutations` で通知・表示失効する。
+親セルの `thumb_edit_preview_keys` は 7 family の存在と独立しているため、空の読み返し結果でも保存先 scope の preview を失効する。
+読み返しに失敗してもコピー自体で確定した caption の通知・表示失効は適用し、7 family の owner は変更しない。
+読返しが失敗した場合は owner の集合を変えず、ログと一部引継ぎ失敗の通知を出す。
+最後のコピー・読返し中に受信先が無くなった場合の RAM 反映遅れは、利用者判断により次回起動まで割り切る。
+順序制御用の新しい channel / epoch / 取消待ちは作らず、既存の全体 snapshot との競合は別件として残す。
 
 ### 4.0.1 補正レイヤー文書の所有権と保存
 
@@ -1455,6 +1498,11 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 
 ## 7. AI モジュールの構成
 
+`ai::upscale_selection` がMangaJaNaiの論理選択・受付・具体モデルの解決を一元化する。
+`mangajanai_addon` のGUI所有workerから受付時Snapshotを取得し、画素が必要な判定は色調補正後のworkerで行う。
+`ui_mangajanai` の選択部品は要求だけを返し、Appの共通受付が未導入なら取得画面へ渡す。
+`MangaSetup` は取得画面のownerだけを保持し、選択を保留・再実行しない。リモートは表示専用で、値の編集では保存値を保持する。
+
 `src/ai/` 以下:
 
 | ファイル | 役割 |
@@ -1465,9 +1513,17 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 | `denoise.rs` | 1x ノイズ除去 (タイル推論は upscale を流用) |
 | `ui_erase.rs` | MI-GAN によるマスク領域 inpaint (`InpaintMiGan` モデルを直接 `with_session` で呼び出し)。見開き中央ギャップ補完は精度不足で削除済み (タグ `v0.6.0-with-spread-inpaint` 参照) |
 | `classify.rs` | 画像種別分類 (ヒューリスティクス、Illustration/Comic/RealLife) |
+| `detect.rs` | 同梱 YuNet と BYO の Ultralytics detect / segment の前処理・推論・箱と輪郭パッチの読み取り。ツールを知らない検出層 |
+| `detector_catalog.rs` | worker 内の検出器一覧・json と ONNX のメタデータの検査。App 共通の一覧と、検出時の不変な要求に渡す情報 |
 
 `ModelKind` でモデルを識別。セッションは最初の推論時に遅延生成される。
 メモリ負荷が大きいので、不要になった ModelKind はセッションを drop する (runtime.rs)。
+
+自動検出（§1.914）は `ModelKind` を増やさず、同梱 YuNet と BYO を `AiRuntime` の外部モデル表で扱う。
+鍵はパス・ファイルサイズ・更新時刻、FIFO 最大 2 件、DirectML / CPU で TensorRT は登録しない。
+一覧読み取り専用の CPU・最適化なし Session は別に作って閉じ、表に入れない。図形と輪郭パッチの追加は
+消しゴム・隠蔽加工・補正レイヤーの既存の 1 編集へまとめ、該当ページだけの失効を使う。補正と表示の適用順は変えない。
+実装・未実施の検証は [自動検出計画 §23](auto-conceal-detection-plan.md) を参照。
 
 ---
 
@@ -1818,7 +1874,7 @@ OFF にすると **読み書き両方スキップ** (既存 `.dat` は削除し�
 - **手動 E2E**: フルスクリーン UI 経由での編集→フォルダ移動→復元までは
   [docs/e2e-smoke-test.md](e2e-smoke-test.md) を参照。
 
-統合テストは `cargo test --test sidecar_import` で 1 秒程度で走る。
+統合テストは `cargo test -p mimageviewer --test integration sidecar_import::` で 1 秒程度で走る。
 GUI 起動を含まないため CI でも実行可能。テストの多くは
 `AdjustmentDb::open_at` / `MaskDb::open_at` で一時 DB を作って隔離している
 (デフォルトの `open()` は `%APPDATA%` を使うのでテスト用途には不向き)。

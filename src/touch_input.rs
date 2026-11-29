@@ -77,6 +77,8 @@ pub(crate) struct TapZoneGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TouchSurfaceBehavior {
     Grid,
+    /// Same viewer gesture delivery, with page-side taps suppressed from contact start.
+    TransformedViewer,
     Viewer {
         accepts_pinch: bool,
         /// タップをページ送り / 中央タップとして解釈するか。
@@ -97,6 +99,7 @@ impl TouchSurfaceBehavior {
         matches!(
             self,
             Self::Grid
+                | Self::TransformedViewer
                 | Self::Viewer {
                     accepts_pinch: true,
                     ..
@@ -106,7 +109,7 @@ impl TouchSurfaceBehavior {
 
     fn uses_tap_zones(self) -> bool {
         match self {
-            Self::Grid => true,
+            Self::Grid | Self::TransformedViewer => true,
             Self::Viewer { tap_zones, .. } => tap_zones,
         }
     }
@@ -197,16 +200,18 @@ struct Contact {
     pos: Pos2,
     start_ms: u64,
     max_distance_sq: f32,
+    start_behavior: TouchSurfaceBehavior,
 }
 
 impl Contact {
-    fn new(sample: TouchSample) -> Self {
+    fn new(sample: TouchSample, start_behavior: TouchSurfaceBehavior) -> Self {
         Self {
             id: sample.id,
             start_pos: sample.pos,
             pos: sample.pos,
             start_ms: sample.now_ms,
             max_distance_sq: 0.0,
+            start_behavior,
         }
     }
 
@@ -218,8 +223,11 @@ impl Contact {
     }
 
     fn is_tap(self, now_ms: u64) -> bool {
+        self.is_stationary_press() && now_ms.saturating_sub(self.start_ms) <= TAP_MAX_DURATION_MS
+    }
+
+    fn is_stationary_press(self) -> bool {
         self.max_distance_sq <= TAP_MAX_DISTANCE_PT * TAP_MAX_DISTANCE_PT
-            && now_ms.saturating_sub(self.start_ms) <= TAP_MAX_DURATION_MS
     }
 }
 
@@ -368,7 +376,7 @@ impl TouchRecognizer {
         if self.contacts.iter().any(|contact| contact.id == sample.id) {
             return Vec::new();
         }
-        self.contacts.push(Contact::new(sample));
+        self.contacts.push(Contact::new(sample, geom.behavior));
 
         let mut commands = Vec::new();
         if self.contacts.len() >= PINCH_CONTACT_COUNT && geom.behavior.accepts_pinch() {
@@ -440,6 +448,21 @@ impl TouchRecognizer {
             })
     }
 
+    /// Input evidence for a parked owner's activation, independent of normal
+    /// tap distance and duration. This does not change owner, suppression, or
+    /// commands; the adapter must still prove exact transport.
+    pub(crate) fn accepts_single_contact_end(&self, sample: TouchSample) -> bool {
+        sample.phase == TouchPhase::End
+            && self.contacts.len() == 1
+            && matches!(
+                self.owner,
+                TouchOwner::Undecided
+                    | TouchOwner::WidgetPassthrough
+                    | TouchOwner::ViewerPointerPassthrough
+            )
+            && self.has_contact(sample.id)
+    }
+
     fn handle_end(&mut self, geom: &TapZoneGeometry, sample: TouchSample) -> Vec<TouchCommand> {
         let Some(index) = self
             .contacts
@@ -470,7 +493,8 @@ impl TouchRecognizer {
                         // double-click path. Re-tap open is a separate step.
                         self.owner = TouchOwner::WidgetPassthrough;
                     }
-                    TouchSurfaceBehavior::Viewer { .. } => {
+                    TouchSurfaceBehavior::Viewer { .. }
+                    | TouchSurfaceBehavior::TransformedViewer => {
                         match classify_tap(geom, contact.pos) {
                             TapZone::Center => {
                                 self.owner = TouchOwner::ViewerTapZone;
@@ -480,7 +504,10 @@ impl TouchRecognizer {
                             TapZone::PageSide { left } => {
                                 self.owner = TouchOwner::ViewerTapZone;
                                 self.suppress_primary = true;
-                                commands.push(TouchCommand::PageSide { left });
+                                if contact.start_behavior != TouchSurfaceBehavior::TransformedViewer
+                                {
+                                    commands.push(TouchCommand::PageSide { left });
+                                }
                             }
                             TapZone::Excluded => {
                                 // The press began on the viewer, so do not pass its
@@ -490,17 +517,21 @@ impl TouchRecognizer {
                         }
                     }
                 }
-            } else if contact.max_distance_sq > TAP_MAX_DISTANCE_PT * TAP_MAX_DISTANCE_PT {
+            } else if !contact.is_stationary_press() {
                 self.owner = match geom.behavior {
                     TouchSurfaceBehavior::Grid => TouchOwner::GridScroll,
-                    TouchSurfaceBehavior::Viewer { .. } => TouchOwner::ViewerPointerPassthrough,
+                    TouchSurfaceBehavior::Viewer { .. }
+                    | TouchSurfaceBehavior::TransformedViewer => {
+                        TouchOwner::ViewerPointerPassthrough
+                    }
                 };
             } else {
                 match geom.behavior {
                     TouchSurfaceBehavior::Grid => {
                         self.owner = TouchOwner::WidgetPassthrough;
                     }
-                    TouchSurfaceBehavior::Viewer { .. } => {
+                    TouchSurfaceBehavior::Viewer { .. }
+                    | TouchSurfaceBehavior::TransformedViewer => {
                         // A stationary long press is not a tap, but its synthetic
                         // primary release must not become a page command.
                         self.suppress_primary = true;
@@ -544,7 +575,7 @@ impl TouchRecognizer {
         contact: Contact,
     ) -> Vec<TouchCommand> {
         let delta = contact.pos - contact.start_pos;
-        let moved_beyond_tap = contact.max_distance_sq > TAP_MAX_DISTANCE_PT * TAP_MAX_DISTANCE_PT;
+        let moved_beyond_tap = !contact.is_stationary_press();
 
         if behavior == TouchSurfaceBehavior::Grid {
             if moved_beyond_tap {
@@ -658,6 +689,59 @@ mod tests {
             phase,
             now_ms,
         }
+    }
+
+    #[test]
+    fn plane_touch_page_side_is_bound_to_contact_start_and_chrome_stays_available() {
+        let normal = geom();
+        let plane = TapZoneGeometry {
+            behavior: TouchSurfaceBehavior::TransformedViewer,
+            ..geom()
+        };
+        for (start, end, expects_page) in [
+            (&normal, &plane, true),
+            (&plane, &normal, false),
+            (&plane, &plane, false),
+        ] {
+            let mut recognizer = TouchRecognizer::new();
+            recognizer.handle_sample(start, sample(1, 100., 400., TouchPhase::Start, 0));
+            let commands =
+                recognizer.handle_sample(end, sample(1, 100., 400., TouchPhase::End, 100));
+            assert_eq!(
+                commands.contains(&TouchCommand::PageSide { left: true }),
+                expects_page
+            );
+            assert!(recognizer.should_suppress_primary());
+        }
+        let mut recognizer = TouchRecognizer::new();
+        recognizer.handle_sample(&plane, sample(1, 500., 400., TouchPhase::Start, 0));
+        assert_eq!(
+            recognizer.handle_sample(&plane, sample(1, 500., 400., TouchPhase::End, 100)),
+            vec![TouchCommand::ToggleChrome]
+        );
+    }
+
+    #[test]
+    fn plane_touch_pinch_preserves_zoom_and_two_finger_pan_commands() {
+        let plane = TapZoneGeometry {
+            behavior: TouchSurfaceBehavior::TransformedViewer,
+            ..geom()
+        };
+        let mut recognizer = TouchRecognizer::new();
+        recognizer.handle_sample(&plane, sample(1, 100., 200., TouchPhase::Start, 0));
+        recognizer.handle_sample(&plane, sample(2, 110., 200., TouchPhase::Start, 1));
+        assert_eq!(
+            recognizer.handle_sample(&plane, sample(2, 120., 200., TouchPhase::Move, 2)),
+            vec![
+                TouchCommand::Zoom {
+                    factor: 2.,
+                    pivot: pos2(110., 200.)
+                },
+                TouchCommand::Pan {
+                    delta: vec2(5., 0.)
+                },
+            ]
+        );
     }
 
     #[test]

@@ -43,6 +43,10 @@ impl App {
     }
 
     pub(crate) fn request_rename_dialog(&mut self, target: PathBuf, target_is_file: bool) {
+        if let Some(reason) = crate::grid_item::structural_file_operation_path_refusal(&target) {
+            self.show_feedback_warning(reason.message("名前の変更"));
+            return;
+        }
         if self.rename_pending.is_some() {
             self.show_feedback_warning("名前の変更が完了するまでお待ちください".to_owned());
             return;
@@ -166,10 +170,27 @@ impl App {
         match pending.rx.try_recv() {
             Ok(Ok(outcome)) => {
                 self.clear_rename_dialog_state();
-                if outcome.aborted {
-                    self.show_feedback_toast("名前の変更をキャンセルしました".to_owned());
+                if let Some(notice) = outcome.operation.notice(true) {
+                    if outcome.operation.classification()
+                        == crate::shell_file_ops::ShellOperationClassification::Interrupted
+                    {
+                        self.show_feedback_toast(notice);
+                    } else {
+                        self.report_rename_worker_warning(&notice);
+                    }
                     return;
                 }
+                self.adopt_folder_order_rename(vec![crate::folder_order::FolderOrderRename::new(
+                    &outcome.target,
+                    &outcome.new_path,
+                    if pending.collection_scope
+                        == crate::collection_store::CollectionSourceMigrationScope::Tree
+                    {
+                        crate::folder_order::RenameScope::Tree
+                    } else {
+                        crate::folder_order::RenameScope::Exact
+                    },
+                )]);
                 // Keep all post-rename cleanup unchanged: each path-keyed
                 // subsystem must observe the same old -> new transition.
                 self.release_viewer_surfaces_for_removed_paths(
@@ -182,13 +203,23 @@ impl App {
                     &outcome.new_path,
                 );
                 self.rewrite_page_edit_presence_for_rename(&outcome.target, &outcome.new_path);
+                let cache_pairs = crate::rename_key_migration::converted_archive_cache_pairs(
+                    &self.rename_migration_data_dir(),
+                    &outcome.target,
+                    &outcome.new_path,
+                    pending.collection_scope
+                        == crate::collection_store::CollectionSourceMigrationScope::Tree,
+                    &outcome.converted_archive_rels,
+                );
+                self.rewrite_converted_archive_presence(&cache_pairs);
                 self.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(
                     &outcome.target,
                 ));
-                self.spawn_rename_key_migration(
+                self.spawn_rename_key_migration_with_converted_archives(
                     outcome.target.clone(),
                     outcome.new_path.clone(),
                     pending.collection_scope,
+                    outcome.converted_archive_rels,
                 );
                 let current_matches_parent = outcome.target.parent().is_some_and(|parent| {
                     self.current_folder
@@ -200,10 +231,14 @@ impl App {
                         .new_path
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .map(str::to_owned);
+                        .map(str::to_owned)
+                        .map(crate::app::AfterLoadSelection::Name);
                     self.pending_reload = true;
                 }
                 self.show_feedback_toast(rename_success_message(&outcome.new_path));
+                if outcome.converted_archive_enumeration_incomplete {
+                    self.show_feedback_warning("一部の設定を引き継げませんでした".to_owned());
+                }
             }
             Ok(Err(message)) => {
                 self.clear_rename_dialog_state();

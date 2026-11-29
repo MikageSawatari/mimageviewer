@@ -1,28 +1,256 @@
 # アーキテクチャ概観
 
+## 白黒漫画モデル (§1.925)
+
+`mangajanai_addon` はApp共通の追加モデルownerで、確認中・導入済み・未導入・削除予約の不変Snapshotを公開する。
+`ai::upscale_selection` が画素なしの受付とworkerでの具体化を持つ。UIはSnapshotと結果情報だけを読み、I/O・パス確認・画素走査をしない。
+`ui_mangajanai` は共通の選択部品・モデルと注記・クレジット、`ui_dialogs::mangajanai_addon::MangaSetup` は取得画面と開いたowner contextを持つ。
+取得画面の所有は選択要求の保留ではない。導入後の自動適用はせず、もう一度選ぶ。
+描画先は既存 `depth_dialog_owner_surface` の導出を共用し、独立viewerのmodal保護も深度モデルと同じ入口を使う。
+既存のviewport生成・切替・context mount・採用条件は変えない。詳細は [設計 §11](mangajanai-925-plan.md#11-実装の記録)。
+
+Windows のボタン入力は vendor egui-winit のプロセス共通時計・wndproc 呼出単位の証跡から egui の `EdgeTime` へ運ぶ。
+egui・一覧・ツリーは両端の入力時刻が分かる組だけ実入力の間隔を使い、処理待ちをクリックの時間へ混ぜない ([設計 §16](fullscreen-double-click-close-plan.md))。
+
+## マスクの自動検出（§1.914 段 2、実装・検証状況は §23）
+
+同梱 YuNet と利用者が置く Ultralytics detect / segment の ONNX を、消しゴム・隠蔽加工・補正レイヤーの共通ダイアログから使う。
+`ai::detector_catalog` は `<data_dir>\detectors\` の直下ファイルと 1 階層の `model.onnx`、任意の json を読む。
+一覧は App 共通の単一 owner に持ち、viewer context の bundle には入れない。専用 worker がランタイム準備を待ち、
+CPU・最適化なしの一時 Session でメタデータと入出力を読む。この Session は外部モデルの cache に入れない。
+App の `Box<MaskDetectState>` が共通の一覧と投影中の `Box<MaskDetectContextState>` を持つ。
+後者の待ち・設定窓・2 ツールの session だけを bundle と交換し、一覧は動かさない。保存する設定も
+`Settings.mask_detect` の Box に置き、App に増える inline は x64 で計 16 バイトとする。
+検出の待ちは viewer context ごとに 1 つだけ置き、`MaskDetectRequest` が開始時の対象・世代・画素を所有する。
+要求は使う検出器のパス・サイズ・更新時刻・形式・分類・閾値・入力サイズも複製し、一覧の再読込では変えない。
+`app/mask_detect.rs` の worker は選んだ検出器を順に実行し、BYO は要求のファイル identity を確認してから
+`AiRuntime` の外部モデル経路（DirectML / CPU、FIFO 最大 2 件、TensorRT なし）で推論する。
+UI は対象の一致を確かめ、箱の図形と輪郭パッチを各ツールの既存の Undo・保存・cache 失効経路へ 1 操作として渡す。
+補正レイヤーは `PageEditOwner` と開始時の文書も照合する。表示の合成順とマスクの永続データ形式は変えない。
+ダイアログは embedded を含む fullscreen の closure だけで描き、ROOT との二重描画を避ける。
+詳細と未実施の検証は [自動検出計画 §5〜§7・§9・§23](auto-conceal-detection-plan.md) を参照。
+
+## 操作のスクリプト（§1.363 段1〜5・§17・§1.927 段1）
+
+`operation_script` がサンドボックス、状態の写し、スロット・戻り値の解釈、操作の許可表と並びの検査を持つ。
+§17.2/17.3では画像の3D・スライドショーを手動の種別Aへ追加し、キーの各処理位置に残す純粋判定と
+既存トグル本体を共有する。新しい非同期ownerは作らない。6つの状態追加は入力面と再生器に応じたメモリ値だけ。
+App共通の `OperationScriptLoader` は、無効／読み込み中／使える／失敗を一つの値で保持し、viewer contextのbundleには含めない。
+段5と§17.5ではloader所有の遅延起動する単一FIFO workerへ、Load / Open / Reset / AI読み取り / AI書き込みを受け付け順に投入する。
+Loadは欠落時の雛形作成・本文読み込み・コンパイル・`slots()` 評価、Openは欠落時の作成とエディタ起動、
+Resetは既定本文への安全な置き換えを担う。Resetの後に投入したLoadが古い本文を読む競合を除く。
+ROOTは読み込み状態に関係なく受け口を毎フレームdrainする。通常のLoadは現在のLoading世代だけ採用する。
+AI書き込みは受付時に状態・世代を変えず、OFF以外では現世代を捕捉する。照合・コンパイル・slots評価・置き換えが
+成功した本文だけを別の結果種別AiWriteで同じ受け口へ返し、現世代かつReady / Failedなら採用する。
+Loading中の受付は先行Load結果の後に届く。拒否・失敗はloaderへ結果を送らず、状態も採用本文も変えない。
+後のReload / OFF / 再ONは世代を進め、古いAiWriteの採用を失効させる。OFF中は保存だけで有効化時のLoadが読む。
+OFFは世代を進め、workerと受け口を保持する。Open/Reset失敗は全状態でログと通知にする。
+UIはI/O・完了待ち・終了joinをせず、loader破棄で送り口を閉じる。受理済み要求は処理後に終わるが、プロセス終了時の完了は保証しない。
+コンパイル済みの値はヒープに保持し、`rhai/sync` によりASTをworkerから渡す。
+環境設定のOperationScriptページは、下書きの有効化と初回確認をOKで一緒に確定する唯一の書き手。
+ファイルボタンは即時投入し、再読み込みだけは確定済みenabledで可否を決める。状態はメモリからページへ写し、
+スロットの番号・label・関数名とon_eventの有無を示す。labelはここ及び右クリックのみで、操作カスタマイズ名は固定。
+設定転送・AI設定変更はこの2設定を対象外とする。
+段2aでは `app::operation_script_runtime` が入力面に基づく利用資格・在メモリの状態の写し・同期実行を所有し、
+`operation_script_grid` と画像の全画面の共用実行関数へ検査済みの操作を順に渡す。
+§18では既存のcontext・runtimeのlinked/purpose・窓のActive・表示先遷移から都度作る
+`ScriptViewerPlacement` と起動種別で、メインcontextに結び付いたF12画像窓のスロットだけを許す。
+viewer面のイベントはフレーム番号の消費前に止め、並行するメイン一覧の検出を保つ。
+App・bundle・detached runtimeの状態は増やさない。描画内要求はpass開始・収集時・実行時の表示先を照合する。
+通知は本文長・設定倍率と種類を保ち、発行時にviewerが開いていればviewerへ、閉じた後は一覧へ限定する。
+描画面と配送先は分け、スクリプトのviewer通知はnative配送とegui保持を両立する発行時の
+`FeedbackToastDelivery::MirrorViewer` を指定する。通常APIの `SurfaceDefault` は変えず、一覧通知はnativeへ渡さない。
+対象の型付き識別・チェック集合は呼出し内のローカル値として比較し、後処理の要る結果を既存の呼出し元へ返す。
+一覧の全入口と全画面の描画前の入口を接続している。段2bの描画内入口は、スロットと受信時の識別を
+所有passローカルの `FsScriptFrame` へ返し、メニューと表示設定の適用後に所有viewportのctxで実行する。
+結果は `FsKeyAction::merge_script_action` で既存の移動要求へ合流し、既存dispatcherで1回処理する。
+Closedは既に終了した結果としてdispatcherを通さず、Rebasedは番号だけ取り直す。
+保留wheelの適用順は維持し、保留と同じフレームのスクリプト要求・適用内のスクリプトは通知して拒否する。
+段3では `execute_video_key_action` が解決済みKeyActionの動画・音声操作を共有する。
+nativeは実行完了の受付可否だけを返し、eguiの動画・音楽は既存の `FsKeyAction` を返す。
+nativeのキー・Browserキー・マウス・リングはその場で実行し、音楽表示は描画の所有passの経路を保つ。
+native overlayの文字入力は保持済みの入力snapshotで判断し、動画の状態欄はplayerの保持値だけを読む。
+通常native動画の右クリックメニューの実行は設計担当の判断で段3から外し、共通モデルと選択後のスロット返却を保持する。
+ROOTにフォーカスがある全画面のキーは既存のROOT側予備経路で実行する。共有Contextの転送分岐は変更しない。
+段4では `operation_script_runtime::events` がmain専用のbaseline・ROOT frame番号・rolling実行上限をbundle外で所有する。
+一覧ROOT、egui viewerの所有pass、native ROOTでキーより前に1frame1回検出し、利用資格を満たす時だけ評価する。
+入れ物は表示項目のtyped identityから導出し、pageは段2bと共用するscalarとstrong composition Arcを比較する。
+段2bの要求照合はreader orderを含む従来のO(N)を保つ。イベントは全件検査済みAだけをslotと同じ実行関数へ渡し、
+同frameの再snapshotを基準にする。r12の方向/合わせ方は検出側のopenを含む回だけ許し、イベント集合を並び全体の事前検査へ渡す。
+段4は47fdcb264で関連253テスト成功（設計担当が実行）、独立実装レビュー3回目でACCEPT。既存release識別計測も実施済み。段5は実装済み。自動検証・独立実装レビュー・設計担当の検収と、event_execute費用の実測・実機は未確認。
+r13は再生/ループ/全シーク9操作をイベント不可にし、共用実行の同期保存は利用者の例外決定で保つ。
+`script/event_execute`が評価・検査・全操作と同frame取り直しの費用を記録する。後方3種の追加除外と残る動画4操作の監査は計画§16に記す。
+詳細は [設計](operation-script-plan.md)。
+
+## 魚眼ズームと写真の板の傾け (PlaneView)
+
+- `plane_view.rs`: レンズの設定型、ページ/slice anchor、純粋なホイール遷移、魚眼と遠近のCPU参照式、四元数の傾き、パン/レンズ/傾けの排他的なドラッグ所有型。
+- `app/plane_view.rs`: 共通の入口/継続照合、傾けの所有と最初の非ゼロ移動による入場、素材採用、描画snapshot、出力要求、表示所有者交代時のDepth/PlaneView退役。
+- `plane_view_wgpu.rs` / `plane_view_wgpu/export.rs`: 共通WGSL、format別pipeline、不変素材、callback別uniform、workerでのoffscreen描画とreadback。
+- `gpu_color_copy.rs`: DepthとPlaneView共用のblit/mip生成。context共通の可変素材slotは置かない。
+
+状態は既存 `FsExclusiveView` のvariant。detachedの配送とviewportは拡張せず、既存ownerの中で完結する。
+キャプチャ/コピー/書き出しの既存workerへ不変snapshotを渡し、GPU待機をUIへ持ち込まない。
+[正本と実装記録](fisheye-plane-view-plan.md)を参照。
+
+## ブラウザ閲覧の保存先のページ構成（§1.870）
+
+`browser_view_policy` は保存先の根と実フォルダの走査元情報だけで対象を判定する。
+既定の根は `run()` が UI / Remote reader の起動前に一度解決し、判定側は保持値だけを読む。
+実フォルダの保存キーは viewer context と snapshot の表示状態に属し、swap / fork で引き継ぐ。
+対象のページ構成は読み込み時に NON_BOOK とし、表示操作では保存行とお気に入り既定を変えない。
+Remote は検証 worker の実フォルダ情報を内部 queue で運び、UI 保存の振り分け前に断る。
+wire と永続形式、detached の述語・viewport・窓の寿命は変更しない。
+詳細は [採択設計と実装記録](browser-view-single-page-plan.md)。
+
+## ヘルプの「AI で調べる」（§1.894）
+
+`app/ask_ai` はヘルプのサブメニューを描く間だけ登録検出の結果を `try_recv` で採用し、
+5 秒間隔・実行中は重ねない条件で、AI 連携の窓と共通の検出 worker を始める。
+`external_links` は型付き `AiAppLink` の固定 URL（新しい会話と Codex の設定）も既存の外部リンク worker で開く。
+Web の AI は同じ worker で案内の文をコピーし、共通の App 受信口へ結果を送ってからページを開く。
+画像コピーと共有する書き込み手順が、OpenClipboard 後・EmptyClipboard 前に mIV と OS の世代を照合する。
+項目は登録済みのアプリの分だけ出し、1 つでもあれば Web の AI と始め方は出さない (利用者の決定)。
+関連の自動テストは通過、実行時の挙動は未確認 (サブ PC で確認予定)。
+詳細は [設計書](ask-ai-help-plan.md)。
+
+## AI による使い方案内と設定・お気に入りの変更（§1.843）
+
+`crates/mcp-server` はビルド時にマニュアルの本文を埋め込み、`search_help` / `get_help` を
+本体への接続なしで処理する。閲覧中の場所・設定値は `agent_ipc` から本体の UI 所有状態を読む。
+`agent_show_current_view` / `agent_allow_settings` は既定 OFF で、Read レベル以上と個別のチェックで許可する。
+`settings_transfer` の項目表を設定の取得・検査・変更行に共有し、`app/agent_settings` は
+表示専用の初期化を省いた下書きを既存の `apply_preferences_dialog` へ渡す。
+`app/agent_favorite` はフォルダの検査を worker に任せ、ダイアログと共有の `fav_add` の確定処理を通す。
+変更の応答は確定前に予算を検査し、通知と「AI による変更」に記録する。AI が外部ツールを起動する経路は持たない。
+`operation_customize_agent` は App に依存しない割り当ての投影・検査・bundle 更新を持ち、
+`app/agent_operations` は設定と共有する許可・受付を検査して `apply_operation_customize_bundle` へ渡す。
+キーとリングの対応表は `ring_shortcut::ring_bindings_for_key_action` を窓と共有する。
+画面名・表示名・同時に効く scope は keymap の `OPERATION_SCREENS` 一表で所有し、重なり判定と画面の投影が同じ表を読む。
+操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
+`agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
+`agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
+IPC 版は 9（`SoundChain` を追加、直前の版8の凍結fixtureを保持）。スタック用スクリプトの本文は、同じ設定許可の `stack_script` で読み書きする。
+本文の取得・検査は agent worker、AI の照合付き書き込みと環境設定の「既定に戻す」「スクリプトを開く」は
+`filename_stack_script` の単一 FIFO worker に集約する。ボタンは enqueue だけで、UI は I/O・完了待ち・監視を行わない。
+書き込みは本文全体の SHA-256 を照合し、変更行とログには本文を出さず行数だけを残す。
+表示中のスタックは再構成せず、開き直し・フォルダ再読込時に新しい本文を使う。
+操作スクリプトは同じ設定許可の `operation_script` で本文を読み書きするが、有効化と初回確認は利用者だけが行う。
+UIで受付とFIFO投入を一緒に行い、loader所有の列と結果採用規約を使う（上の操作スクリプト節）。
+応答のenabled・読み込み状態は受付時点の写しで、返したSHA-256の本文の採用結果ではない。
+`sound_effects` は同梱のエフェクト一覧を本体に接続せず返す。`sound_chain` は同じ設定許可で
+`agent_ipc/sound_chain` → UIでの受付 → `EffetuneController::submit_sound` → `CaptureQueue` の既存FIFOへ渡す。
+hostのGUI threadだけがロック・世代・同じロック内のundo・プリセットの番を所有する。
+状態の正本と保存先はmIV Soundの既存状態のまま。本体UIでbridge往復やプリセットI/Oを行わない。
+詳細は[設計と区切りごとの検証記録](mcp-guide-settings-plan.md)を参照。
+
+## 3Dスライドショーの準備と提示（§1.771）
+
+`app/depth_view.rs` が描画の素材を `DepthViewState.current_material` へ記録し、同じcontextの
+`DepthSettled` と照合して提示・失敗の事実を読む。`depth_parallax.rs` のNext枠は1件だけを所有し、
+完了先は既存LRU、途中の要求は送り先 / key / 未取消を照合して現ページへ引き継ぐ。
+`app/depth_progress.rs` は既存load / edit / final / AI / depthの実producerをread-onlyで分類し、
+未発行や終端を待たない。D3 Nextの有効条件は既存final_prepareへ集約し、独立の生成経路を作らない。
+所有描画の可視性を運ぶ `SlideshowTimerPass` で3Dの起算・送りを制御する。詳細は [設計](depth-slideshow-plan.md)。
+
+## ローカル文字起こし（T1 区切り3）
+
+VLM worker と同じ exe の ASR 役割が、whisper.cpp v1.9.5 を llama.cpp の ggml 上で使う。
+`ai::worker_transport` / `ai::worker_gpu` が実行ファイル・framing・起動・列挙を共有し、
+`ai::asr_worker` と既存の VLM client は独立したプロセスと状態を所有する。
+`asr_addon` は共通の `addon::ModelAddon` に ASR の index 契約と保存先を与える。
+Appの単一 `TranscriptJob` が受付とRunning/Stoppingを所有し、`transcript_job_worker` が
+FFmpegの逐次抽出・ASR pipeの並列送受信・後処理・署名再確認を伴う保存を実行する。
+`transcript.db` は1本1行の独立storeで、STORES経由の改名・削除・復元とmetadata転送に参加する。
+表示cacheの種類はstore descriptorで宣言し、確定した変更でApp共通の `TranscriptDisplayCache` を消す。
+単一readerがDB/署名を読み、世代照合後のArc区間を共通snapshotにまとめる。
+native動画の左3タブ、音楽ビューの左2タブは `transcript_panel` の全文折返し一覧を共有し、右には状態1行だけを出す。
+本文とjob案内は別に保持し、実再生のapplied trackから別trackを導く。panelのscroll/followは各sessionが所有する。
+抽出は自身のInputの `MediaTimeline` でメディア時刻0へそろえ、保存・強調・seekで同じ時刻を使う。
+表示側の原点変換や原点待ちは持たず、既存seekの範囲制限を共用する。
+MCP・検索は後続。
+[計画](local-asr-transcript-plan.md)、[区切り1](local-asr-t1-chunk1-report.md)、
+[区切り2](local-asr-t1-chunk2-report.md)、[区切り3](local-asr-t1-chunk3-report.md) を参照。
+
 ## 製本した本の管理順（§1.683）
 
 `book_order`が本棚直下の`mimageviewer.book-order.json`を読み、名前順または手動順を解決する。既存の本・設定の保存形式は維持する。`app/book_shelf`はApp共通のroot/選択epoch/表示revision付きsnapshotと型付き読込・保存・未保存phaseを所有し、番号・固定集合・追加先候補を同じrowsから導く。Remoteは共通reader/resolverで保存済み順を読む。順序読取異常は名前順＋書込停止で原本を保持する。閲覧contextのitems・cache・generation・channelは変更しない。[設計と検証](book-order-plan.md)。
 
-## コレクション一覧の永続サムネイル（§1.668、案C）
+## 一覧の永続サムネイルと保存先の所有（§1.668、§1.741）
 
-`thumb_loader/catalog_provider.rs` は既存generic poolの固定catalog/実親catalog providerを所有する。
-PC Collectionの元GridItemからdrive/UNC保持の実親scopeを固定し、workerの16 slot LRUで個別lookup/saveする。
+§1.800 S1 では通常一覧の `cache_map` は全行の写しでなく、保存・seed した行の控え。
+Fixed の未ヒットは worker が DB を引き、DB hit を控えに登録しない。合成一覧は準備済みの写しを使い、
+★一覧など未準備の合成一覧は従来の UI `load_all` と初期見本探索を維持する。
+ドライブ一覧も維持する。PDF/ZIP の親との対応は context 所有の Box を pool 要求へ渡し、
+保存後の worker が stamp を照合して親へ写す（[詳細](book-close-lag-800-plan.md#4s-案-s1-の設計-採用r9-の指摘を受けて-r10-で改訂2026-11-17)）。
+
+`thumb_loader/catalog_provider.rs` の `ThumbnailCatalogProvider` はpoolの固定catalogと
+`LazyCatalogs` を所有する。共通受付で `RequestCatalog` (Fixed / Parent / CollectionSourceParent)
+と `CatalogWork` のadmissionを一つに決め、workerが個別lookup/saveする。
+Collection元親と通常親の種類・path・cache dir・admission・RO/RWを区別し、poolごと合計16 slotのLRUを使う。
 lookupは既存DBをROで開くだけで、typedな保存targetがpolicy/実測で保存を選んだ後だけRWを開く。
-新namespaceのキャッシュだけを追加し、通常Folder/Smart/Search/Remoteの保存先と `collection.db` は変更しない。
-寿命は元フォルダ単位で、参照解除では消さない。接続/削除familyの詳細は [catalog設計](catalog-design.md)。
+PC Collection rootは§1.668のdrive/UNC保持namespaceとfull-path行を維持し、`collection.db` は変更しない。
+寿命は元フォルダ単位で、参照解除では消さない。
+
+§1.741では検索・★・履歴等の `MultiParent` 一覧にあるピンなしの画像・ZIP・PDF/EPUB表紙を、
+通常親catalogの通常キー/workerで確定したobserved stampで保存する。メモリは一覧自身の要求キー/要求stampを
+使い、メモリhitにはstatを足さない。親DB hitも同じメモリへ戻し、ParentのPDFメタ補完は保存targetのRWを使う。
+通常folder/ZIP/PDF内/Collection PhysicalSourceはFixed、folder行/pin/変換書庫/Stack/内部page/集約行は従来の保存先。
+音声・動画・Remoteは専用経路を維持する。
+
+Ctrl+G/Ctrl+Rは元一覧のpoolを借りず、`__search_results__` のpool/catalog/cache_mapを所有する。
+準備はCurrentかPrepare（置換元identity付き）を一つの契約とし、Everythingのfolder video-pin seedも
+検索ownerへcommitする。Readyでidentityを照合し、同じ検索内のrebuildではpoolを作り直さない。
+channel/queue/cancelとpool catalogの型は同じviewer contextで移譲・退役し、兄弟contextを失効させない。
+旧schema/hash/行は維持し、合成DBの旧行はメモリから読む。コピー/一括移行は行わず、新規生成・idle再生成だけを共有する。
+接続/削除familyは [catalog設計](catalog-design.md)、ownerと保存先の契約は [§1.741設計](search-thumb-parent-catalog-plan.md) を参照。
 
 ## 前回 GUI 終了の診断と現役AI失敗の通知（§1.482 段A〜D）
 
 `previous_run_diagnostics` は main 所有の終了状態と専用 writer を持ち、通常 GUI の first admission 後だけ開始する。`GuiRunSession` は single-instance guard を最終保存まで保持する。前回資料の読取り・活動中のAI/GPU checkpoint・置換保存・保持整理はworker、UIは不変な許可項目本文を非blockingで受け取る。panicの小sinkは今回参照の保存後に公開し、nativeはrun相関、device-lostは専用atomic latchからworkerで記録する。`ui_previous_run_notice`は本文の表示と明示コピーを担当する。現役DisplayのORT Failedは既存の結果採用/失敗key寿命で一度だけ所有contextへError feedbackを出し、固定分類と数値だけの詳細をhover・明示コピーへ渡す。通常/startupログと終了状態の保存後に、必要な制御エラーのnative通知を行う。設定DBへの項目追加・回復処理はない。採取・保存範囲と制約は [設計](ai-crash-655-investigation.md#確定設計-2026-10-30) を参照。
 
-## 通常フォルダ一覧の表示順ナビゲーション (§1.444)
+## 通常フォルダ・Everything・タグ結果一覧の表示順ナビゲーション (§1.444、§1.682、§1.802)
 
-`app/list_order_navigation` は、main の通常フォルダ一覧から本を開く受付時の本の行だけを
-`ListOrderSnapshot` として凍結する。`ViewerContextBundle` が列と取得元 context id を持ち、
-現在位置は表示中の論理 source から導く。fork の子には渡さず、promote 後の旧 main は id の照合で使えない。
+`app/list_order_navigation` は、main の通常フォルダ一覧、Everything Root、またはタグビューの結果そのものから本を開く受付時の本の行だけを
+`ListOrderSnapshot` として凍結する。`ViewerContextBundle` が 1 つの列・取得元 context id・
+`Folder` / `Everything { run }` / `Tag { run }` scope を持つ。Everything の run は accepted dataset、
+Tag の run は結果一覧を出す実行ごとの番号で、BS による結果再検索でも進む。結果から入ったフォルダ内では列を取り直さない。
+現在位置は通常フォルダなら表示中の論理 source、Everything なら `PhysicalChild.logical_source` の完全一致と
+現在の場所の所属確認で導く。一覧順の要求だけが移動先行を search origin に載せ、成功採用で検索側の帰路基準を揃える。
+Tag は `nav_stack.first()` の根の行との完全一致と、現在の場所がその行自身または Folder 行の配下であることから導く。
+降下の上限でも根を残し、成功採用時だけ帰路を移動先の行へ置き換える。結果へ BS で戻ると抜けてきた行を完全なパスで選ぶ。
+fork の子には渡さず、promote 後の旧 main は id の照合で使えない。
 `FolderNavMode::ListOrder` の行き先選択だけを worker に足し、停止判定・事前走査・採用・本の再表示は
-既存の Fullscreen フォルダナビゲーションと共有する。[仕様と検証](list-order-book-navigation-plan.md)。
+既存のフォルダナビゲーションと共有する。`fullscreen` により Grid / Fullscreen と同じ着地を選び、
+既存の `FsListOrderPrev/Next` は Fullscreen のまま。タグの本では Ctrl+↑↓ と Ctrl+PageUp/Down を一覧・全画面とも
+この結果順へ向け、結果一覧そのものでは移動しない。結果の根の行が無ければ物理順へ切り替えない。
+準備・採用待ち中の追加入力は拒否し、累積しない。[仕様と検証](list-order-book-navigation-plan.md)、
+[タグ結果順の受付・帰路](tag-view-result-order-navigation-802-plan.md)。
+検索中の場所ジャンプ（§1.688）は対象入口を型付き要求へ揃え、dispatch 時の admission 後、既存の
+`ExitTemporaryView` の成功採用境界で検索を終了する。[検索結果ナビゲーション設計](search-result-navigation-682-688-plan.md)。
+追補 §9・§10 はツールバーのお気に入り・ピン留め本、アドレス欄の Enter、利用者のフォルダペイン操作も
+成功時終了へそろえる。アドレス欄は dispatch 時、ペインは受付時に検索 owner を判定し、内部の pane scan は変更しない。
+検索外の経路は維持し、検索中の移動成功後は結果を復元せず、履歴 Back は検索前の場所へ戻る。
+追補 §11 は §9・§10 で残した例外を改訂し、メニューバー・キー・リング・ゲームパッド等の全お気に入り入口を
+ツールバーと同じ受付・成功時終了へそろえる。メニューバーの本棚も `LocationJumpTarget::BooksRoot` へ渡す。
+失敗・取消・stale では結果と選択を保つ。ペインの Enter は検索の有無によらずフォーカス所有に従い、一覧へ漏らさない。
+アドレス欄で移れる親もない場合は通知し、存在しない子から既存の親へ移る従来の解決は維持する。
+追補 §12 は保存済みの本・コレクションを開く入口も対象にする。追加先・管理順の番号/前後・固定ボタン・管理画面からの
+明示 open は、検索中なら移動先の成功採用で検索を終え、失敗・取消・stale は検索結果と選択を保持する。
+検索外の既存 open・待機/取消・番号解決・本棚順は維持する。検索結果の行から本やフォルダを開く操作は検索を継続する。
+ファイルメニュー/`GlobalOpenFolder` の「フォルダを開く」も、検索中だけ同じ成功時終了へ渡し、検索なしは旧 Direct を維持する。
+saved-group は source を `Plain(既存lease)` / `Search(受付時MainListNavigation)` の単一 owner とし、
+Search の surface proof/switch sequence を poll・ready・adopt まで照合する。Book は既存 prepared scan、Collection は
+既存 History prepare に同じ要求を渡し、既存の成功採用だけが検索を退役する。
+検索内の子から明示移動する要求は currentness 用の child route を保ち、成功採用時にだけ履歴記録用の検索前 route を導く。
+一致する return origin の保存 route を保ち、保存が空/無い場合だけ元 location の root へ正規化する。
+§12.3 改訂1 の所有境界修正では、検索中の `ExitTemporaryView` の成功採用で既存の出発 context 移譲を
+検索退役・facet/rows の採用より先に通す。移譲済みの事実は採用内の局所の型で installer へ渡し、
+非冪等な移譲を二重に呼ばない。source 履歴は移譲前に捕捉し、移譲後に旧 context の proof を再検証しない。
+Collection の採用直前 locked 検査と同じ binding の `NotNeeded`、検索なし/他 purpose の順序は維持する。
+App field・bundle field・registry 本体・detached 述語・viewport は変更しない。bundle 所有の Metadata / Everything 等は
+移譲先へ保持するが、App 共有の `favsearch` / `tag_view` owner が bundle に無い既存の欠けは今回未対応である。
+Smart root の `Direct(Navigation)` の既存順序は変更しない。実装・検証記録とこの範囲の詳細は設計書 §8.14・§12.3 を参照。
 
 ## 本のitems生成境界（§1.242 G1）
 
@@ -103,16 +331,41 @@ Everything ファイル名検索（§1.374、実装中・検証待ち）は `eve
 `TopLevelGridView::Search` に置く。`SearchSource`、排他的pending `SearchProducer`、
 accepted `SearchAccepted` / `EverythingPosition` がdraft・取得中・表示中の位置を区別する。
 `SearchPageEditPrepare` がimmutable datasetからsort/★/tag/編集情報を準備し、既存adoptionへ渡す。
-通常thumbnail・物理本open/back・F12 fork/park/promoteを利用し、検索専用の第二items/cache/worker群を作らない。
+通常thumbnailのpool lifecycle・物理本open/back・F12 fork/park/promoteを利用する。
+検索のthumbnail poolは§1.741の `__search_results__` ownerへ置き換え、別のitems/prepare機構を追加しない。
 Everything本体/SDK DLLは同梱せず、同PCで起動中の既定clientへ直接IPCする。
 IPCのHWND/send/pump/packetは検索ごとの`everything-ipc` runが一括所有し、検索prepare workerは
 完了event/取消eventで待つ。native sendが遅くても取消は先に返し、旧runは有限deadlineで自然退役する。
 [遅いsendと取消の契約](everything-search-plan.md#17-wm_copydataの遅い送信と取消2026-10-12)。
 raw10,000件・明示送信・完了後一括採用・mainの取消可能modalを使う。
-新設定field/DB/schema/検索履歴/Remote APIは追加せず、query/result一覧は永続化・診断ログへ保存しない。
+Everything 専用DB/schema/Remote APIは追加せず、result一覧は永続化しない。query/result一覧は診断ログへ保存しない。
+検索語の永続化は §1.756 の共通入力履歴に従う（下記）。
 PDF共有poolの失効は先行改修 `4510346f5` / master `c1e66f589` のviewer-context ownerを使う。
 最新実装の独立レビューと自動/実機検証の受入は未完了。
 [仕様・履歴・検証台帳](everything-search-plan.md#14-実装記録2026-10-12検証待ち)。
+
+## 検索入力履歴と履歴欄の所有（§1.756）
+
+`Settings.search_input_history` が `PinnedSearchKind` ごとに最近 20 件を持ち、常設欄と一時バーで共有する。
+保存可否は `save_search_input_history`（既定 true）。通常の settings.db 保存へ載せ、新しいファイル・I/O・workerは足さない。
+環境設定の OK は live の履歴を引き継ぎ、オフなら現行履歴を空にする。設定の持ち運びでは履歴本体を除外する。
+世代バックアップは復旧用途として維持し、消去前の語が残ることを公開文書へ明記する。
+
+`ui_history_field` は IME helper を通す TextEdit に▼を内蔵する共有部品で、検索欄とフォルダアドレス欄が使う。
+viewport ごとの単一 `HistoryPopupState` が owner・選択位置・描画 pass を所有し、egui Popup と状態を二重化しない。
+部品は一覧の表示と選択だけを扱い、保存・検索実行・フォルダ移動は各呼び出し側が所有する。
+未フォーカス欄の▼はAppの既存pending focus claimに接続し、部品内に別の予約は持たない。
+IME helperが予約を描画前の実フォーカスへ渡し、本体facadeが同じ入力ownerのphaseを更新する。
+明示的な確定では実フォーカスと同viewport/widgetの復帰契約をIME側で一緒に終了する。
+検索履歴の記録は共通 submit の受付と、App update の一箇所で直前 pass の検索入力フォーカスから判定する通常離脱だけ。
+非同期結果の到着や個々の欄の lost_focus では記録しない。ログ・Remote・MCPの出力境界には履歴を公開しない。
+詳細は [入力履歴の設計](search-input-history-plan.md)。
+
+§1.768 の単一行編集メニューは、IME と同じ Context pre-input 境界で捕捉した viewport / pass / retained popup ID を共用する。
+親の eligibility と対象メニューの claim は同じ snapshot を読み、helper 到達時の Memory や描画済み popup から所有者を再推測しない。
+既に開いていたメニューを Esc で閉じた場合だけ、履歴と共通の下位処理で egui/native の対応キーを claim する。
+同フレームに開いて閉じたメニューは親へ Esc を残し、次 pass へ所有状態を持ち越さない。
+App の pending field、worker、永続設定は追加しない。
 
 ## PDF render epochのviewer-context所有（§1.377）
 
@@ -155,10 +408,20 @@ sourceの種類採否と派生動画判定後、producer既存のsort／走査�
 同じViewerContextBundleで所有する。既存rescan workerで種類採否・同名除去・順序を投影して
 前回記録と比較し、一致なら一覧install・世代更新・install起因のthumbnail再要求を省く。
 採用時はcontext／exact source／一覧世代／投影条件／記録revisionを照合する。
+投影keyは行記録と決定的なgroup表示の条件を識別し、後段の表示投影であるfacetを含めない (§1.835)。
+facet変更をまたぐEqualは現表示を保持し、Differentの通常一覧採用は現在のfacetで表示集合を作る。
 forkはimmutableな行記録だけを継承し、購読・dirty・要求を共有しない。
 自動originは既存RefreshList intentからhydrationまで運び、sidecar取込だけを外す。
 明示GridReload／通常openは従来の取込とreloadを行う。
 契約と受入記録は [§1.375 R10](section375-operation-reconcile-plan.md)。
+
+長さ・AIモデル／生成ツールの絞り込みに必要なメタデータは、既存details-meta ownerが`items`全体を
+走査する。context所有の`listing_meta_scan_proof`は一覧世代・件数と、完了した長さ／AIの要件を保持し、
+一致する証明が満たす条件だけを適用する。停止は未証明要件の取得を止め、有効な証明を保持する。
+通常列の充足は全体証明と区別する。表示集合の拡大で新たな行の通常列が必要なら、既存rebuild内で検出し、
+停止とpendingの既存契約を守って予算付きAllRequirementsで補充する。追加の状態やownerは持たない。
+fork先は空、元contextはcacheと証明を保持し、所有分類・viewport経路は変えない。
+詳細は [§1.835設計](facet-projection-key-835-plan.md) と [長さ取得の契約](media-duration-sort-filter-plan.md#5-未取得の長さ)。
 
 
 検索索引の所有判定は `metadata_ownership`、metadata の構成変更は
@@ -403,6 +666,9 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `lib.rs` | アプリの単一 crate root。全モジュール宣言、logger / eframe 起動、worker サブコマンド分岐を所有し、unit test・integration test・実行ファイルで同じコンパイル結果を共有する |
 | `run_native_failure.rs` | `run_native` 復帰後の単一終了境界。watchdog休止、失敗分類・原因連鎖の記録、既存cleanup、terminal・flush後のnative通知を順序付ける。自動script実行のErrは通知を抑止し、main境界で診断保存後に終了記録とexit 2（確定済みの1 / 2は維持）へ接続する。scriptの結果は保持し、成功後のErrも終了コードでは失敗とする。詳細は [描画失敗の報告設計](render-init-failure-report-plan.md) |
 | `app.rs` | `App` 構造体と `eframe::App` 実装。非描画の`logic`と、root Uiを受ける`ui`へ状態遷移を接続する |
+| `folder_order.rs` / `folder_order/listing.rs` | `folder_order.db` の単一 FIFO actor、読込前の索引準備と追記専用の記録索引、全順と inventory の合成、移行元優先の改名、物理一覧の共通 eligibility / resolver / context 所有状態を持つ。Remote と Agent IPC の worker も共有 handle を使う |
+| `app/folder_manual_order.rs` | 手動／通常／リセット／保存の共通遷移、書込完了の context と revision 照合、手動適用時だけの投影キー拡張。状態は items と対で Box のまま viewer bundle と snapshot を移り、fork は独立した写しを持つ |
+| `app/folder_order_drag.rs` | サムネイル一覧の手動並べ替え。開始時の identity・可視選択・context・世代・revision・表示条件を固定し、変更時は取消す。挿入位置・挿入線・端数を保持する row 単位の外部スクロールを処理し、成功時は既存 sort refresh へ渡す。未確定操作は egui temporary data が所有し、App の inline field を増やさない |
 | `app/canvas_gesture.rs` | 補正・消しゴム・隠蔽 canvas の順序付き pointer transport。所有 viewport の press/move/release と frame 内の一度だけの消費を扱い、文書・Undo・保存は各編集 owner へ渡す（§1.679） |
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
 | `app/prepared_edit.rs` | 紙めくり§28段階BのNext編集準備。局所補正・隠蔽・final・注釈をCPU workerで作り、既存`final_effect_pending`のComputing／CpuReady／Registeringで一括公開まで所有する。新しい待機ownerを持たず、表示引取りと編集入口の取消を同じ境界へ集約する。実装・検証進行中、結果は`target/pageturn-1461/implementation-report-b.md` |
@@ -489,6 +755,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `ui_pinned_search.rs` / `app/pinned_search.rs` | 4種類の常設検索入力の幅・純粋描画と、既存検索への単一transaction・Esc router。結果/worker ownerは追加しない |
 | `ui_dialogs/smart_folder_editor.rs` | 名前だけのスマートフォルダ作成、現在の実フォルダ + facet 条件をルールとして追加する確認 UI、ルール / グループ化単位の管理 UI。場所 / AI / 画像色など保存対象外の条件を明示する。管理中のテキストはローカル draft に保持し、フォーカス離脱・選択変更・ダイアログ操作の確定境界でだけ Settings 保存と対応 worker / snapshot の無効化を行う。終了・トレイ退避の共通保存境界では有効 draft を Settings へ確定するが worker は開始せず、トレイ復帰時だけ遅延した副作用を1回適用する |
 | `ui_fullscreen.rs` | フルスクリーンビューポート (`show_viewport_immediate`)。描画テクスチャの優先順位はここで決定。見開きのcanonical `SpreadDisplayUnit`はpage列と形成理由（paired / 本当に相方がない / 横長境界 / 非ペア境界）を同じcache tokenで所有し、共通compositionだけが端の単ページ配置を解決する。paged、F12、連結読み、holdover、Remoteはtyped placementを消費し、縦横を再判定しない |
+| `ui_fullscreen/in_page_scroll.rs` | 通常のページ単位表示の方向・N/Zスクロール。context 所有 `FullscreenPageLayout` の描画済み単位・幾何入力・実効倍率を照合し、既存pan制約を通した候補だけを書く。新しい持ち越し要求は作らず、遅延ホイールも受付時に照合済みの印を保持する。詳細は [§1.474の設計](fullscreen-in-page-scroll-plan.md) |
 | `page_overview.rs` / `ui_page_overview.rs` | viewer所有のClosed／Open、実ページprojection、stamp、cursor／仮想行／RTLの純粋モデルと共通描画。描画はstamped commandを返し、I/Oやページ移動を実行しない |
 | `app/page_overview.rs` / `app/detached_page_overview.rs` / `ui_fullscreen/page_overview.rs` | 一覧の適格性、root／detached入力所有、passive投影、bounded前面需要、既存LatestSeek着地を接続する。入力stampと実際のactive ownerを別々に検証する |
 | `seek_ruler.rs` | 静止画 / 本のページ数と動画 / 音楽の duration から、トラック幅に収まる 1 / 2 / 5 系の目盛り位置と大小区分を生成する純ロジック。3 面の共通寸法・低コントラスト色も所有する |
@@ -498,7 +765,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `displayed_image_transform.rs` | identity に依存しない `DisplayedImageGeometry` が fit descriptor / scale limit / trim / 90 度・free rotation / 通常または Z の zoom-pan から paint・hit・UV rect、source↔screen 写像、total scale を一度に解決する。指定方式の `layout_full_image_rect` は A/O 由来の安定した fit 枠で、実 raster の縦横比丸めは枠内の contain と sampling へ閉じる。ページは `DisplayedImageTransform` が page idx を付け、類似候補はページへ偽装せず geometry を利用する。見開き端の単ページは `SingletonSpreadPlacement` と同じページ寸法の仮想 2-slot canvasをlayoutにだけ持ち、page/sourceを増やさず既存 4 方式・SpecifiedScale と Z を解く。`FullscreenPageLayout` は各 viewer の最後に描いた Single / Spread / Continuous の transform を paint 順で保持し、`ViewerContextBundle` とともに交換する。navigator・ルーペ・範囲コピーはその viewer の layout を参照する。見開き・連結読みの配置計算自体は `ui_fullscreen.rs` が担当する |
 | `vendor/egui` | egui 0.37.0の判定済みpointer release列、viewport別IME中断、寿命を持つ承認済み退役commandを所有。連続clickは上流の距離6points条件を採用する。実discard再pass直前の生成済みdeltaを、Contextに対応する既存backend rendererへ一度だけ移譲する。原本記録と差分は`vendor/upstream-provenance.json`とcrate内`PATCHES.md`を参照 |
 | `vendor/eframe` | eframe 0.37.0。非表示・最小化時のlogicとFull UI pass、surface描画を別判定にする。承認済み退役をpass外で完結し、immediate子を含むdeltaは既存共有rendererで描画またはresource消費する。`max_texture_side`同期など既存差分も保持。App/tray/detachedの終了判断は既存ownerへ残す。正式経路と回帰は[egui更新計画](egui-0.37-update-plan.md)と各`PATCHES.md`を参照 |
-| `vendor/egui-wgpu` | egui-wgpu 0.37.0 / wgpu 30のmanaged textureにopt-in GPU mipmapを追加するローカルパッチ。`TextureOptions::mipmap_mode`指定時だけ完全なmip chainを生成し、静止画の論理`TextureHandle` / cache構造は変えない。map化deltaの同一texture内順序を保持し、旧set/partial→submission→後発freeを完結させる。`Rgba8Unorm`生成器は比較callbackと360度パノラマにも共用。WindowsではPainterが全viewportのHWNDにdevice上限の外寸制約を所有し、初回取り付けと迂回resizeで実窓を補正・client寸法を再取得する。外寸制約はconfigureへ渡す物理client寸法をdeviceのmax_texture_dimension_2d以下に保つための保守的な設計で、再configure／Lost再作成も同じ不変条件に従う。device要求上限の既定8192は変更しない（§1.395）。上流license本文をcrate内に保持する |
+| `vendor/egui-wgpu` | §1.931 の `DisplayColorTransform` と `DisplayColorPass` を追加。本体 viewport と native 動画 overlay の最後で表示色だけを変換し、capture は変換前を読む ([設計と検証状況](cvd-simulation-plan.md))。egui-wgpu 0.37.0 / wgpu 30のmanaged textureにopt-in GPU mipmapを追加するローカルパッチ。`TextureOptions::mipmap_mode`指定時だけ完全なmip chainを生成し、静止画の論理`TextureHandle` / cache構造は変えない。map化deltaの同一texture内順序を保持し、旧set/partial→submission→後発freeを完結させる。`Rgba8Unorm`生成器は比較callbackと360度パノラマにも共用。WindowsではPainterが全viewportのHWNDにdevice上限の外寸制約を所有し、初回取り付けと迂回resizeで実窓を補正・client寸法を再取得する。外寸制約はconfigureへ渡す物理client寸法をdeviceのmax_texture_dimension_2d以下に保つための保守的な設計で、再configure／Lost再作成も同じ不変条件に従う。device要求上限の既定8192は変更しない（§1.395）。上流license本文をcrate内に保持する |
 | `ui_fullscreen/draw_icons.rs` | フルスクリーン上部バー / 動画 HUD のボタン・アイコン描画 helper、ファイル情報文字列 builder |
 | `export_dialog.rs` | Ctrl+E エクスポートのダイアログ状態・worker・ファイル名衝突回避。UI は source identity / 編集 snapshot / preset を固定し、元画像の decode、選択段までの合成、見開き結合、画像エンコード、メタデータ転記は worker が担当 |
 | `edited_clipboard_copy.rs` | 編集を反映した画像のコピー。Ctrl+E と同じ source / 編集 snapshot から、専用の焼き込み段までの合成・見開き結合・matte・CF_DIB 書き込みを worker で行う。App 全体の pending 1 本で置き換えを所有し、完了は結果 channel と ROOT repaint で通知する（常時 timer なし）。書き込みは共通 writer の mIV 世代と OS クリップボード世代で後のコピーを保護し、worker は編集 DB / sidecar へ書かない |
@@ -529,6 +796,8 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `video_thumb.rs` | 動画サムネイル取得 (Windows Shell API) |
 | `video/` | 動画インライン再生とリモート時計なし配信。`mod.rs` (VideoPlayer 公開 API) / `ffmpeg_loader.rs` (FFmpeg LGPL DLL が exe 同居しているか検証 — 展開は launcher が起動時に行い、ロードは Windows ローダが行う) / `decoder.rs` (avformat/avcodec/swscale デコード worker、`VideoDynamicState` で per-frame 状態を atomic 共有) / `audio.rs` (cpal/WASAPI 出力 + ring buffer + VST3 前段の time-stretch) / `clockless_transcode.rs` と `stream/session.rs` (再生時計から独立した H.264/AAC/fMP4 generation、App の共有 bridge と世代別 DSP 調停) / `audio_stretch.rs` (Signalsmith Stretch による pitch 維持の倍速音声処理) / `clock.rs` (AV マスタークロック)。FsCacheEntry::Video が VideoPlayer を所有し、remote headless player は metadata / thumbnail だけを提供する。`VideoInfo.dynamic` は decoder thread / native presenter thread / UI で共有し、右パネルの「フレーム表示」「デインターレース」を動的更新する |
 | `video/native_touch.rs` | presenter / HUD HWND が共有する薄い `WM_POINTER` アダプタ。HWND ごとの bounded stream ownership、client-pixel→points 共通変換、source typed event、共有 `TouchRecognizer` への入力、先頭接点の pointer emulation、chrome command 写像を担当する。HUD source は OS hit-test を正本として geometry 再分類を行わず widget passthrough に固定する |
+| `video/gpu_renderer/keyed_mutex.rs` | producer / presenter 共通の生 HRESULT 取得と分類。S_OK だけを keyed mutex の取得とし、正の WAIT_TIMEOUT / WAIT_ABANDONED は所有を与えない (§1.934)。コンパイル・テスト・独立レビュー・実機確認は未実施 |
+| `video/native_startup_timeline.rs` | `run_native_video_output` の既存 `run_started` から初回提示までの段別時間・待ち理由・既存 Present metrics を1回だけログ / perfへ出す (§1.916)。表示・待ち・窓の所有判断は行わない。コンパイル・テスト・独立レビュー・実機確認は未実施 |
 | `folder_tree.rs` | 深さ優先前順トラバーサル (Ctrl+↑↓ 用) |
 | `panorama.rs` / `panorama_wgpu.rs` | 360 度パノラマビュー (Phase 1 + 1.5 + 2a)。`panorama.rs` は state / GPano XMP 検出 / 解像度ゲート / settle policy / CPU bilinear sampler / `render_settle_overlay`、`panorama_wgpu.rs` は equirect WGSL シェーダ + 8K base アップロード + settle overlay の alpha blend pipeline。詳細は [`docs/panorama-360-view-plan.md`](panorama-360-view-plan.md) |
 
@@ -568,8 +837,9 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `ViewerContextBundle` (app.rs) | ビューア文脈の状態束。active detached (独立 / Book) と parked live 窓は bundle swap で mount/unmount する。現行仕様に pin はない。通常画像の always-new grid open も open 前に `DetachedPhysical` active bundle へ昇格し、main の検索・選択・スクロールから分離する。仮想一覧由来でも backing `items` は複製せず、通常フォルダは bundle-owned worker scan、ZIP/PDF は既存 enumerate worker で完全な物理一覧を構築し、対象 leaf を新しい物理 index へ解決する。folder-nav pending、PDF/ZIP enumerate、nav lock generation、遅延 nav intent、holdover texture、ページ寸法の generation 付き CPU cache も context-owned。thumb channel / cancel_token / ワーカーキュー / keep-range atomic の「ロード複合体」も per-context (v2.3.0、bundle Drop が worker pool を畳む)。swap前後のApp-global rating session差分は各context cacheへ同期するが、ownership交換自体はnavigationではないためfacet scope / suppressionを変更しない |
 | detached open request state (app.rs) | 通常画像のscan、ZIP/PDF enumerate、protected PDFのpassword request・session password・保存予約、明示leafの`Required` targetをbundle内に保持する。グリッドのFolderはmain-owned worker scanで「候補」を先に分類し、画像本と確定したcompleted scanだけをdetached contextへ移譲する。混在Folderはsession/runtimeを作らず通常main navigationへ戻す。password dialogはowner bundleをmountして再開する。空／error／必須target消失でviewportが未生成でも共通terminal closeがsession finishとwindow runtime削除を行う。実フォルダscan errorは空一覧と区別し、catalogへ適用しない |
 | `ViewerSession` (`app/viewer_session.rs`) | 退避中 bundle の表示先・同期 stamp・独立 detached 状態・window ID を一括所有する。現在表示中の session は当面 `App` の既存フィールドへマウントし、`swap_with_mounted` で5項目を同時交換する |
-| `DetachedWindowManager` (`app/detached_window_manager.rs`) | 窓ごとの HWND / placement / 状態遷移 (`Opening/Active/Parked/ParkedLive/Resuming/Closing`) と activation watcher を一元管理する。passive window は window collection / frozen 表示上の役割であり、runtime state 名ではない。`ViewerSession` の意味状態とは分離する |
-| `dwm_transitions.rs` | DWM トランジション抑止 + UI スレッド窓 snapshot (HWND を生成イベントの before/after 差分で同定 = rect 一致捕捉の全廃、BA-1 根治) + 仮想デスクトップ移動 |
+| `DetachedWindowManager` (`app/detached_window_manager.rs`) | 窓ごとの HWND / placement / 状態遷移 (`Opening/Active/Parked/ParkedLive/Resuming/Closing`) と activation intent を一元管理する。Parked静止画はcallbackの完結したclick/tap、non-clientは確定HWNDのnative input owner、mediaは既存native入力から離散要求を送り、rootの同じcommitで復帰する。level polling watcherは撤去。passive windowはwindow collection / frozen表示上の役割で、runtime state名ではない。`ViewerSession` の意味状態とは分離する |
+| `dwm_transitions.rs` | DWM トランジション抑止・窓状態の観測・仮想デスクトップ移動。入力 HWND の所有は決めない |
+| `eframe::native_window_input` / `key_input.rs` | backend の native allocation が root / child の HWND と viewport の唯一の正本。backend 所有 lease が key subclass・入力対応・未配送 native 入力を同期退役し、旧 WindowId の配送対応を撤去してから後継を公開する。App の detached host はこの対応を参照し、rect や列挙差分では同定しない |
 | `app/native_video.rs` | F12 host migration / source-swap / 動画→音声モード enter/exit など、native 動画 presenter と detached 窓の接続層 |
 
 ★固定の `snapshot`、評価 filter の一時解除 anchor、Ctrl+S / Ctrl+G 由来の synthetic
@@ -579,9 +849,32 @@ context は空から始める。snapshot が `items` を直接交換するとき
 `thumbnails` / `image_metas` と Details の order / prewarm / metadata pending も同じ generation
 境界で交換・失効・再構築する。
 
-BA-1 の不変条件は geometry 非依存の HWND 所有である。detached host 登録は registry 化済みだが、
-キー入力 subclass に rect 選択が残る具体的な仕様違反は
-[v2.8.1 detached 監査](review-v2.8.1/s2-detached.md) に記録されており、後続リワークへ引き継ぐ。
+BA-1 の不変条件は geometry 非依存の HWND 所有である。依頼50 Cでは、
+[v2.8.1 detached 監査](review-v2.8.1/s2-detached.md) で残っていた入力用 rect 選択も撤去する。
+Wgpu / Glow の生成・再生成・GC・終了を同じ native allocation lease へ接続し、
+logical viewport の RawInput / IME の保持とは寿命を分ける。immediate 生成の hook は
+App に再入せず共有入力 owner だけを変更する。仮想デスクトップ同期など入力以外の rect 利用は残る。
+App の host cache は backend lease の撤去で失効する Weak owner を参照し、同じ HWND 数値を再利用した別 allocation を区別する。
+
+依頼50 Aのclient復帰は、egui-winitが実際にraw inputを追加する時点のParked input ownerへ結び付く。
+Active時に蓄積した入力を新deferred callbackへ再所属させないため、opaqueなproof IDを非操作の
+`Event::PointerInputProvenance`としてStartと同じ列に置く。callbackのgesture ownerだけが同ID／scopeを照合し、
+完了したprimary click／long press／drag・単指touchをactivation intentへ送る。
+復帰操作は終端まで消費してページ送り／パンへ再配送しない。State再生成時の保留RawInput・IME終端は一括clearせず保持する。
+Windowsのegui-winit Stateは最後のCursorMovedの物理位置を保持し、CursorLeftではlogical位置だけを消す。
+同座標再入でwinitがCursorMovedを省略しても、CursorEnteredで現在の実効倍率へ戻す。
+新native allocationのStateは履歴なしで始まり、touchのlogical位置清掃や兄弟viewportと履歴を共有しない。
+Stateがforwardした実mouse押下は、CursorLeft後の位置なしUpでも
+`Event::PointerButtonReleased`で一度だけ終わる。古い座標のclickやhoverは作らず、
+eguiの保持・observer・callbackと各command ownerのrelease順序を同じraw終端へ揃える。
+releaseの位置資格はeguiのcanonical列に保持し、停止Response／drop／独自recognizerは
+その実点だけを使う。位置なし終端は保持清掃だけで、操作認可の例外はParked復帰に限る。
+受理済みdropと同frameの新heldは同一plugin内の別操作として扱い、互いの終端を流用しない。
+caption buttonは解放時のhitとOSの選択確定を同native ownerで扱い、途中のmotionでは取り消さない。
+vendorの入力診断Infoは専用の正確な2targetだけが製品の非同期通常sinkへ届く。
+logical targetはその窓のregistrationの終端／Manager dropで退役し、native allocationの再生成では維持する。
+既に egui に渡した synthetic Primary は通常入力境界で対象 button / widget の所有だけを一度取り消し、通常の click / drag 完了を発生させない。
+synthetic keyもlogical registration／key単位で終端権限を持ち、physical Downへの移譲後は旧repeat／Upで保持を再取得・解除しない。
 
 ### 補正 / 編集 / AI
 
@@ -602,7 +895,12 @@ BA-1 の不変条件は geometry 非依存の HWND 所有である。detached ho
 | `ai_caption_db.rs` | ローカル AI 説明文の保存基盤。作成ジョブの保存役が worker thread 上で `BEGIN IMMEDIATE` 後に入力署名を照合し、成功／失敗の上書き規則を適用する。DB trigger が全体 revision と索引反映待ちを管理し、STORES 経由の改名・削除・復元にも適用する。表示 worker は DB を作らない読み取り専用 open を使う。検索接続は後段 |
 | `caption_display_cache.rs` | bundle外の共有 `CaptionDisplayCache`、最大512件の保持と `epoch`／`gen`、専用の単一read-only SELECT＋画像署名／本の表紙照合workerを持つ。Appがroot pollと書き手・固定表紙の変更の採用点から接続する |
 | `app/book_cover.rs` | 本の AI 説明文用の表紙解決。既存の一覧計画・固定表紙・変換 cache 候補とサムネイルの2段の解決をworkerから呼び、読む位置・`cover_ref`・元ファイルの署名と世代leaseを返す。未変換・パスワード不足・動画の表紙を値で区別し、変換や入力画面は起動しない |
-| `vlm_addon.rs` / `vlm_addon_download.rs` | ローカル AI 説明文モデルの導入 (V1-3b)。固定配布一覧・安全な名前・分割と全体の SHA-256 を検証する。App の単一 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・連結・配置・削除は worker 上だけで行う |
+| `addon.rs` / `vlm_addon_download.rs` | VLM / 深度アドオン共通の schema・HTTP・分割結合・SHA-256・一時ファイルからの配置・取消・再開。`AddonKind` と App 所有の管理 owner が導入／取消／削除を完了通知まで排他にし、状態確認・HTTP・配置・削除は worker 上だけで行う |
+| `vlm_addon.rs` / `depth_addon.rs` | 種別ごとの配布契約。VLM の GGUF / model ID / 4 ファイル検証と互換 API を残し、深度は固定 ONNX / LICENSE / NOTICE を検証。深度保存先は `<data_dir>/addons/depth/` |
+| `depth_export.rs` / `depth_parallax_wgpu/export.rs` / `app/depth_export.rs` / `ui_depth_export.rs` | 3D写真のモーダル書き出し。操作 owner が表示素材・設定とRemote leaseを保持し、workerが画面と同じWGSLでGPU描画・読み戻し・GIF/APNG/映像だけのMP4出力を行う。進行通知で再描画し、一時ファイルは完了時だけ公開する |
+| `depth_estimation.rs` | 3D 写真の要求ごとの pending / cancel / reply と process 共通 worker。Condvar と最新 1 件の slot、context 別の supersession、共通 runtime の初期化待ち・固定 504² DA3 推論・要求元 viewport の repaint。段 A は viewer 状態未接続 |
+| `depth_preprocess.rs` | worker 専用の視差正規化・bicubic・guided filter・長辺比例の膨張とぼかし・中央値。R16Float 用 f16 を返し、ガンマ・焦点は描画側へ残す |
+| `ui_dialogs/depth_addon.rs` / `ui_dialogs/model_addon.rs` | App の導入状態 cache から深度の設定ページ・取得／削除 UI を描く。VLM とボタン・進捗を共用し、UI にファイル I/O を追加しない |
 | `ui_dialogs/vlm_addon.rs` | GPU 判定を必要時に一度だけ worker で実行し、設定ページへ cached view を渡す。初回の確認だけ modal、長い取得は modeless。取得成功時だけ操作時点の対象パスを作成ジョブへ一回渡す。設定からの導入だけではジョブを開始しない |
 | `mask_db.rs` | 消しゴムマスクの SQLite 永続化 (1bit/pixel deflate 圧縮 + ベクタオブジェクト JSON) |
 | `conceal_db.rs` | 隠蔽加工マスクの SQLite 永続化。`mask_db.rs` と同じビットマップ + ベクタ構造を使い、マスクスロットも管理 |
@@ -616,6 +914,12 @@ BA-1 の不変条件は geometry 非依存の HWND 所有である。detached ho
 | `png_metadata.rs` | PNG の tEXt/iTXt/zTXt に埋め込まれた AI メタデータ読み取り |
 | `exif_reader.rs` | EXIF 読み取り (rexif)。構造タグの抑止と Exif 2.3x 拡張タグの日本語名マップを持つ |
 | `xmp_reader.rs` | XMP 読み取り (quick-xml)。`xtw:*` 名前空間のツイート情報を抽出し「XMP ツイート情報」パネルに表示 |
+
+アップスケールの CPU 側は、request ごとの blender が TRT 出力の変換とタイル合成を順に行う。
+raw buffer は request 内で最大 4 本を循環させ、DML fallback では未使用分を退役する。DirectML は借用した
+ORT 出力から推論スレッドで変換する既存経路を維持する。blend / finalize の排他的な行の帯だけを
+遅延作成する共通 AI 用 Rayon pool (`max(1, min(4, 論理コア数 / 2))` 本) へ渡し、タイルの加算順は保つ。
+詳細は [§1.926 の実装記録](upscale-speed-926-plan.md#stage1-implementation)。
 
 #### ローカル AI 説明文の作成ジョブ (V1-3c / V1-4b)
 
@@ -680,6 +984,29 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 
 ### UI オーバーレイ / ダイアログ
 
+画像の結合 (§1.904) は `image_combine/` の options / layout / label / render / worker / store と、
+`ui_dialogs/image_combine.rs` (設定欄・プリセット・やり直しは子モジュール) を使う。
+App は `image_combine: Box<ImageCombineState>` の1ポインタを持ち、session・要求番号・索引・Tools メニューの判定用 snapshot
+(テスト時の作業量カウンタも含む) をその中にまとめる。`image_combine.session` が
+ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き出し以外は共通モーダルと document-open admission の両方へ登録する。
+専用スレッド1本が batch の編集snapshotを下見から出力まで保持し、共通 `ExportPending` へ Step / Completed / 終端を送る。
+`ExportOrigin::Combine` の終端・切断・完了後の閉じるは同じ finish handlerへ入り、sessionのtakeで1回だけ採用する。
+保存通知の OpenInViewer は既存の明示パス activation へ渡す。前回値とプリセットは Settings 内にあり、
+構成は worker が `combine.db` へ保存し、画像・フォルダ側サイドカー・設定の持ち運び・メタ情報転送には入れない。
+各元画像の `composition_identity` 欄は必須とし、変換キャッシュのパスとは別に論理的な出力権限の識別子を保持する。
+欄が欠けた構成は読み込まず、理由を通知してログに残し、DB の行は保持する。
+元画像ごとの `annotation_space` は実際に使った snapshot の注釈座標基準を保存し、再読込で同じ基準を使う。
+記録がなく正確に基準を得られない注釈付きベクター PDF は対象ごとの読込失敗にし、推定した寸法で合成しない。
+`image_combine.index` は構成のある出力キーだけを持つ。書き出し完了・構成なしの再確認・STORES の変更確定後に
+全件を非同期で読み直し、最新世代だけを採用する。右クリックのやり直し可否はこの索引から I/O なしで決める。
+改名・移動は出力キーだけを引き継ぎ、削除は行を消す。構成内の元画像の絶対パスは変更しない。
+やり直しは worker が構成と元画像の有無を読み、既存の編集snapshot規則で下見へ渡す。置き換えは形式・場所・名前を
+元の出力へ固定し、元画像を上書きしない保護を経て書く。
+メニューの可否は借用した選択とスタックの索引から101件で打ち切って数え、メニューの所有者に保持する。
+対象キュー・ページキー・メンバーのパスは受付後に作る。操作の出力が監視によって先に一覧へ入った場合も、
+共有のEqual再走査が一覧の所有条件を確認して既存の操作後選択ヘルパーへ渡す。
+
+
 | モジュール | 役割 |
 | --- | --- |
 | `ui_adjustment_panel.rs` | 画像フルスクリーン左パネル。`画像補正 / 表示トリム / ブックマーク` の 3 タブを持つ。画像補正はプリセット切替・AI 設定・保存スロットを扱い、ヘッダーの 消しゴム / 補正レイヤー / 隠蔽加工 / 切り取り アイコンからそれぞれ `×` 付き独立左パネルを開く。ブックマークは現在の本のサムネイル一覧、ページ移動、DB 行削除を扱う。エクスポートアイコンは `Ctrl+E` と同じダイアログへ合流する。補正レイヤーは `local_adjust_lab` と同じ左パネル + 右ツールパネル構成で、効果 UI、マスク編集、U²-Netp 被写体生成、クラシック領域分割生成を UI thread 外の worker 経由で扱う |
@@ -706,11 +1033,14 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 | モジュール | 役割 |
 | --- | --- |
 | `search_query.rs` | 検索クエリのトークナイザ + マッチャ (AND / OR / NOT / `"..."` フレーズ、`MatchMode`)。Ctrl+S/F/G共通、Everythingは通さない |
+| `search_request.rs` | 既存検索欄の渡し先と文字列、項目の名前生成、入力欄 id に結び付いた全選択の一時印。新しい永続データは持たない |
+| `app/search_request.rs` | 一覧の「名前で検索」と3つの Grid KeyAction の共通受付・入力受け渡し。既存セッションを開き、Enterまで検索を実行しない |
 | `search_norm.rs` | `normalize_for_match` — ingest / クエリ / post-filter で共有する唯一の正規化関数 (lowercase) |
 | `search_index_db.rs` | Ctrl+S 用 `search_index.db` (お気に入り配下のフォルダ / ZIP / PDF / 動画名) |
 | `fts_index.rs` | Tantivy 0.26 ラッパ。`IndexDoc` / `Fields` / `QueryFilters` / `build_bigram_and_query` / `search_page`。bigram tokenizer + lower_caser |
 | `fts_meta.rs` | `fts_meta.db` (SQLite) ラッパ。ファイル単位の管理メタ (path / mtime / size / status=Ok\|Failed / index_generation)。検索原文は持たない (Tantivy STORED に集約) |
-| `ingest_text.rs` | `PerSourceText` (filename / exif / xmp_tweet / png_prompt / pdf_meta / video_meta / sidecar、旧 tags は移行専用) のビルダー |
+| `ingest_text.rs` | `PerSourceText` (filename / exif / xmp_tweet / png_prompt / pdf_meta / video_meta / sidecar / ai_caption / transcript、旧 tags は移行専用) のビルダー |
+| `derived_text.rs` | `STORES` に登録した索引用の派生テキスト（AI 説明文・文字起こし）の読取、範囲内の反映待ちと revision 一致による確認を共用する。既存の索引 worker 上で使う |
 | `ingest_worker.rs` | メタ抽出 + Tantivy buffer + バッチ commit + commit 成功フレームでのみ SQLite を更新 (Tantivy First 書き込み順序) |
 | `indexer_manager.rs` | 全お気に入りの `SupervisorHandle` 統括。アイテム索引または別バージョン索引が有効なお気に入りごとに 1 本だけ立て、Ctrl+G ワーカー spawn、App drop 時の停止を担う |
 | `indexer_supervisor.rs` | お気に入り単位の共有 supervisor。初期メタ走査 + FsWatcher + ingest を担い、同じ watcher の変更通知を別バージョン索引の差分照合にも渡す |
@@ -732,6 +1062,12 @@ detachedは既存の共通パネルを使い、述語・viewport・bundleの交�
 | `xmp_writer.rs` | XMP ratingなど現役metadataの書換 helper。旧XMPタグの自動seedと手動移行は廃止済み |
 
 ### その他
+
+`crates/capture-file` (`mimageviewer-capture-file`) は取り込みのファイル名・日時と月・
+出どころ URL・Mark of the Web を共有する軽量部品 (§1.818 段階1)。画像デコード・
+clipboard API・egui・本体 crate に依存せず、PNG 保存と HTML 取り込みが同じ規則を使う。
+ブラウザ連携の保存先と管理フォルダの重複判定も同部品に置き、設定画面の保存先操作・登録・中継 exe が共用する。
+MOTW 書込みと保存先の祖先解決は worker 上でのみ行い、既存の保存形式・公開処理は変えない。
 
 | モジュール | 役割 |
 | --- | --- |
@@ -799,7 +1135,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `<本棚ルート>/mimageviewer.book-order.json` | 本棚ごとのName/Manualと直下フォルダ名順。UTF-8 JSON version1、16MiB上限。欠落は名前順として読み替え、読むだけでは書かない。不正/未知版は名前順＋順序書込停止で原本を維持。設定DB・既存本の形式は変更しない | `book_order.rs`（製本workerと即時順保存worker） |
 | `Settings.keymap` / `keymap.ini.default` | キーボード割り当て設定。GUI 編集の正本は `settings.db` 内の `Settings.keymap`。旧 `keymap.ini` が残っている環境では初回起動時に読み込み、同じ内容を `Settings.keymap` へ移してから `keymap.ini.imported*.bak` へリネームする。以後 `keymap.ini` は通常読み込み対象外。`keymap.ini.default` は現在バージョンの Action 名と既定キーを確認する参照ファイルとして更新される。競合は拒否せず warning として扱う | `keymap.rs` + `settings.rs` |
 | 利用者指定の `preferences.mivprefs.json` (推奨名) | 現在の確定済み環境設定の移行可能な項目だけを持つ UTF-8 JSON、format_version=1。data-dir 外にも保存可。正本 DB・全設定バックアップではなく、利用データ・パス・接続・操作カスタマイズは含めない。設定の復元画面から取り込み、検証成功後に draft へ反映し既存 OK で保存 | `settings_transfer.rs` + `ui_dialogs/settings_restore.rs` + `ui_dialogs/preferences.rs` |
-| `catalog.db` | フォルダ単位のサムネイル WebP キャッシュ (BLOB) + PDF メタデータ + ZIP / 画像のみフォルダのページ数 cache + 動画・音声の `video_meta`。ページ数・メディア情報の取得は既存詳細遅延 worker が `GlobalIoSemaphore` 配下で行い、cache 障害時は表示自体を失敗させず元ファイルから再取得する | `catalog.rs` + `app/metadata_ops.rs` |
+| `catalog.db` | フォルダ単位のサムネイル WebP キャッシュ (BLOB) + PDF メタデータ + ZIP / 画像のみフォルダのページ数 cache + 動画・音声の `video_meta`。ページ数・メディア情報の取得は既存詳細遅延 worker が `GlobalIoSemaphore` 配下で行い、cache 障害時は表示自体を失敗させず元ファイルから再取得する。§1.883 のページ数バッジも同経路・同じメモリ値を共有し、ZipDir だけは ZipTree が所有する事前集計値を直接読む | `catalog.rs` + `app/metadata_ops.rs` |
 | `video_tile_thumbs.db` | 動画タイル / resume サムネイルの WebP と、粗い全尺波形の量子化 chunk。新しい波形 chunk は stream index を含む追加テーブルへ保存し、既定トラックだけ旧テーブルを互換読みする。path、stream index、動画 mtime / size、bin 幅・総 bin 数、format version の完全一致時だけ再利用し、窓解析と raster は保存しない。サムネイルキャッシュ管理のファイル単位・フォルダ単位・全件削除を共有する | `video/tile_thumb_cache.rs` + `video/seek_strip_wave.rs` |
 | `content_identity.db` | 物理ファイルの size / 先頭 64 KiB hash / 全体 hash と、復元元か検出 cache だけかを表す `has_restorable_content`、復元辞退組を保持する。schema は `PRAGMA user_version` の単一入口で作成 / upgrade し、unversioned A1 行へ列を足す migration の default は復元元を表す `1`。期待 schema を用意できない session は typed `Unusable` とし、空台帳として処理を続けない | `content_identity.rs` + `app/content_identity_detection.rs` |
 | `auto_aspect_cache.db` | Auto サムネイル比率のフォルダ別前回確定値と、UUID table に置く Collection root 別前回確定値。後続の実統計は既存ゲート (streak/cooldown 等) に従って補正する。Collection の DB I/O は単一 actor に限定し、prepare worker が最大 100 ms 待つ optional Get、UI はメモリ値だけを扱う。サムネイルキャッシュ管理の全件・期限整理は両 table を対象にする | `auto_aspect_cache.rs` + `app.rs` |
@@ -808,6 +1144,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `rating.db` | レーティング (★1〜5、0 は未登録)。ページ単位 (画像/ZIP 内画像/PDF ページ) とコンテナ (フォルダ/ZIP/PDF 本体) を同一テーブルに格納。キー形式の違い (`::` の有無) で区別 | `rating_db.rs` |
 | `ai_caption.db`（未リリース） | schema 1。物理項目キーごとの説明文・画像内の文字・検索語・入力署名を保存。rollback journal、trigger による全体 revision と削除記録。STORES は Follow／ページコピーなし、ページ追加先は作成前に初期化。説明文だけでは内容同一性の台帳を作らず、既存台帳のある項目だけ復元に便乗する | `ai_caption_db.rs` |
 | `addons/vlm/` | 利用者の明示操作で取得するモデル。固定 GitHub Releases の一覧と分割・全体hashを検証し、`packs/<model_id>/`、`INSTALL_OK`、`active.json` で導入を管理する。モデル削除では `ai_caption.db` を消さない | `vlm_addon.rs` / `vlm_addon_download.rs` |
+| `addons/depth/` | 3D 写真用モデル (fp16 DA3 Mono-Large、固定 504²) と LICENSE / NOTICE。VLM と同じ検証・配置契約で導入し、本体に重みを内包しない | `addon.rs` / `depth_addon.rs` |
 | `vlm/workers/<hash>/mimageviewer-vlm.exe` | 通常版の内容別展開先。背景threadで配置する。portable はexe隣の同梱workerを使う。モデルの重みは本体へ内包しない | `ai/vlm_worker_extract.rs` |
 | `search_index.db` | Ctrl+S 用。お気に入り配下のフォルダ/ZIP/PDF/動画名索引 | `search_index_db.rs` |
 | `fts_index/` | Ctrl+G 用 Tantivy index (複数 segment + meta.json)。bigram 候補絞り込み。旧 `tags` STORED は tags.db 移行専用 | `fts_index.rs` → `ingest_worker.rs` |
@@ -818,6 +1155,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `local_adjust.db` | 補正レイヤーのページ単位 JSON。中央 DB が authoritative で、`mimageviewer.dat` の `local_adjust_layers` はフォルダ移動時の復元用バックアップ | `local_adjust_db.rs` + `sidecar.rs` |
 | `export_crop.db` | 最後段 crop のページ単位矩形と、その座標を作成した基準ラスタ寸法 (`source_width` / `source_height`)。中央 DB が authoritative で、`mimageviewer.dat` の `export_crop` は同じ自己記述設定を持つフォルダ移動時の復元用バックアップ | `export_crop.rs` + `sidecar.rs` |
 | `view_trim.db` | 表示専用トリム。`view_trim_books` に本ごとの基本適用モード / 本全体設定、`view_trim_pages` にページ個別設定を JSON で保存する。手動設定では enabled なページ行そのものが永続する「このページ」選択を表し、ページ表示時に本全体より優先される。出力用 crop とは独立し、コピー / 保存 / Ctrl+E には焼き込まない | `view_trim_db.rs` + `ui_view_trim.rs` |
+| `combine.db` | 結合出力の正規化パスをキーに、設定・元画像の絶対パス・順序・ラベルを JSON で保持する。画像には埋め込まず、出力キーの改名・移動・削除は STORES で追従する。元画像のパスは引き継がない | `image_combine/store.rs` + `image_combine/worker.rs` |
 | `comic.db` | Ctrl+T テキスト注釈のページ単位 JSON。吹き出し・テキスト・ウィンドウ・スタンプ配置の正本で、ユーザー画像スタンプは配置先の注釈に `Embedded` として埋め込む | `comic_db.rs` + `ui_text.rs` + `sidecar.rs` |
 | `comic_user_stamps.db` | Ctrl+T スタンプピッカーのユーザー画像履歴。配置時の長辺 1024px 上限 PNG を再利用用 MRU として保持する。履歴から選んでも配置先には `Embedded` をコピーするため、履歴削除は既存注釈に影響しない | `comic_user_stamps.rs` + `ui_text.rs` |
 | `spread.db` | フォルダ別表示モード (ページ構成、連結方式、綴じ方向、末尾表紙補助、見開き端の単ページ配置) | `spread_db.rs` |
@@ -825,6 +1163,7 @@ ui_fullscreen.rs / ui_main.rs が「表示用テクスチャ」を選んで描�
 | `book_composition.db`（§1.242 G2、未リリース） | `book_compositions(book_key PRIMARY KEY, revision, schema_version, composition_json)`、schema 2。一行のJSONに検証domainと方向・表紙・順序・hidden・overrideを持つ。未公開旧units移行なし。KeepDrive共有BookScopeKey、local revision、単一writer・immutable snapshot・worker-only maintenance。新storeのmigrationなし。未知/破損は原本保持・書込停止。STORESのrename/purge/copy/probe/cleanup、内容ID Edit観測、明示metadata v11専用family、確認済み完全resetへ登録。Folder sidecarはG4F | `book_composition/{store,service}.rs` |
 | `book_resume.db` | コンテナpathとraw items indexで位置を復元。記録時のHUD読み順ordinal/totalをnullable列に保存し、通常Folder/ZIP/PDF一覧の下端メーターに常に左から右へ表示。旧2列DBへのALTERと一覧全行読込は既存writerで実行。App共通メモリmapを記録受付時にも更新し、描画はmap参照のみ。動画/音声の同じ帯は既存video_resume_positionsと取得済みvideo_metaを読み、別の位置map/DB列は作らない。Remoteは補助列NULL (IPC不変) | `book_resume_db.rs`, `app/book_resume_meter.rs`, [設計・割り切り](book-resume-meter-plan.md) |
 | `reading_history.db` | ユーザー操作で開いた画像フォルダ / ZIP / PDF / 変換アーカイブと動画・音声ファイルの MRU。既存 kind 文字列を維持し、`video` / `audio` と専用の `media_position_ms` / `media_duration_ms` を追加する。未知 kind は行ごと読み飛ばす。保持件数は 1..=1000 | `reading_history_db.rs` + `App::record_reading_history` |
+| `folder_order.db` | フォルダ手動順の項目位置とフォルダ単位の active / revision。KeepDrive、schema 1。専用 actor が読取・保存・有効切替・リセット・改名を直列化する。PC の各一覧 producer と Remote / Agent IPC は worker から同じ handle で読む。STORES は削除 purge のみで、汎用改名・管理本保守・複写・孤児整理から除外 | `folder_order.rs`、[設計](folder-manual-order-plan.md) |
 | `folder_thumb_pins.db` | 親コンテナ (Folder/ZipFile/PdfFile/ConvertibleArchive) の代表サムネ手動ピン。container_key 主キー (= normalize_keep_drive 済みパス) で 1 行 1 コンテナ、source は kind + container 相対 rel + (zipentry の) entry / (pdfpage の) page。`apply_folder_thumb_pin` と変換アーカイブの `archivethumb:*#pin:*` が cache key suffix `#pin:{source_id}` で identity を表現し、cascade 時は途中コンテナを含む経路 hash を source_id に加える | `folder_thumb_pins.rs` |
 | `edit_preview_cache.db` | 非破壊編集結果を一覧へ戻す派生 preview の対応表 / LRU。page source の mtime + size と親代表用 container size、crop 後の一覧寸法を保持する。§1.165 B1 は released v6 を維持し nullable `source_coverage_json`／`layout_dims_json` / `metadata_content_hash` を加法追加する。旧行/WebP を残し、新生成は実 pixel bounds と正規座標/raster 寸法、独立したPDF page-box寸法を同じ upsert で保存する。WebP 本体は `edit_preview_cache/` 配下で、各 row が item-key hash directory の下地 + 注釈 layer を単独所有する | `edit_preview_cache.rs` + `source_coverage.rs` |
 | `video_pins.db` | ユーザーがフルスクリーン HUD で指定した動画フレームの抽出 WebP。`(path, pin_pts_secs, thumb_webp, thumb_pts_secs)`。folder thumb pin の source が動画のときは `seed_folder_video_pin_thumbs` が起動時にこの WebP を catalog にミラー seed する。左ジャンプパネルのピン行もこの WebP を再利用する | `video_pins.rs` |
@@ -1126,3 +1465,43 @@ App の発行境界で寿命とnative fadeを確定して、既存 toast state �
 libavif / dav1d / libyuv をリンクする。safe Rust APIが予算検査・RGBA8確保・表示変換と
 画素を確保しない寸法解析を所有し、core / Remote / EPUBで共用する。`avif_decoder` は本体のperf/ログ層。`image_decode` は形式選択と WIC 接続、使用デコーダと向き状態を共有する。
 worker・queue・context owner・永続 schema は追加しない。
+
+## App の低頻度状態の保持
+
+`App` のインライン領域は `app::tests::history_transition_storage_keeps_app_stack_footprint_bounded` で上限110,000バイトを保つ。大きな低頻度状態は、描画や入力の hot な状態と混ぜず、既存ownerのままヒープに置く。
+`export_dialog` と `book_reorder` はダイアログを開くときだけ `Option<Box<...>>` を作り、描画中の take／再挿入では同じBoxを保持する。書き出しは検証を通った開始時にだけ中身をworker要求へ移す。
+`settings_restore_state` はApp生成時に一度だけBoxを確保する。非表示中の完了poll・取消・終了処理は維持し、状態のリセットはBoxの中身へ代入する。毎フレームの再確保や初期化の先送りは行わない。
+
+## ブラウザ連携の登録（§1.818 段階7）
+
+`browser_integration` は App の process-global owner。viewer context に載せず、起動時の準備・登録・解除・保存先変更を一件ずつ worker へ渡す。
+UI は利用不可／準備中／利用可能／処理中の snapshot と、解決済み保存先だけを描く。完了は root update の早期 return より前に回収し、設定画面の閉鎖と独立させる。
+登録世代を完成して固定 manifest を原子的に置換し、Chrome／Edge の HKCU に同じ manifest を登録する。掃除は exe の削除が通った世代だけ。reparse point はたどらない。
+新規2設定の永続化は worker の2キー transaction。登録成功後に root の live 値・開いている設定 draft を合わせ、その後保存する。全体保存の `SAVE_GENERATION` は進めず、初回バックアップの claim と書込は従来の全体保存と共通の write gate で直列化する。
+場所▼は main 専用の capture 行 renderer へ clipboard → browser の順で追加し、Remote の共有列挙は変えない。
+
+登録を変更する資格（通常版・既定 data dir・明示 `--data-dir` なし・確認済み launcher）も worker で検査する。
+利用不可の profile は既存登録へ触れない。Settings の2項目が正本で、管理フォルダの
+`config.json`（`v`・launcher 絶対パス・保存先基底）はその投影。保存画像と管理世代の寿命を分ける。
+
+## ブラウザからの表示要求と中継 exe（§1.818 段階2〜6）
+
+`app/external_open.rs` の `ViewerOpenRequest` が相関 ID と `Preferences` / `BrowserOverlay` の意図を持ち、
+`ExplicitOpenPath`・startup/navigation owner・既存 `ViewerOpenAdoption` を通して表示確定まで運ぶ。
+明示選択は sidecar/composition 復元中も同じ要求が所有し、履歴のスクロール等の復元は維持する。
+`app/browser_presentation.rs` は生成値 `DetachedWindowSeed` を既存の linked/loading/materialized 経路へ渡す。
+用途 `Normal` / `BrowserView` は `DetachedWindowRuntime` の生成時に固定し、placement の新しい保存先は作らない。
+終了開始前に `DetachedCloseOwner` が lease・用途・理由を捕捉するため、runtime 削除後も保存と focus を同じ値から決める。
+BrowserView は位置を保存せず、利用者終了ではメインへ focus しない。F12 は対象 lease の用途で共通入口が拒否する。
+
+`crates/browser-view-ipc` は GUI・設定・デコードに依存しない CLI / framing / Windows transport の共有部品。
+launcher と core の二重起動競合の両方で専用経路を使い、`single_instance/browser_view.rs` が
+既存 activation channel へ要求を渡す。pipe の応答は版照合と channel 配送までで、App の受理結果ではない。
+通常の activation event は立てず、版不一致等で通常経路へ fallback しない。
+
+`crates/browser-host` の `mimageviewer-browser-host.exe` は一回の native message を受ける別プロセス。
+許可した拡張 origin・上限・URL・画像形式・保存先を検査し、共有 capture-file の名前と MOTW で保存して
+launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡す。ネットワーク取得も GUI も持たない。
+登録世代は通常 runtime の掃除から独立する。ブラウザ拡張は別ブランチで実装済み・このブランチには未統合、ストアは未公開であり、
+中継 exe の成功は表示の成功を保証しない。[仕様](spec.md#812-ブラウザ連携1818) と
+[実装・検証状況](browser-to-miv-impl-plan.md) を参照。

@@ -228,6 +228,8 @@ metadata_transfer は 2 と 4 が同時に存在するとエラーにする (imp
 > `C:\a\x.rar` と `D:\a\x.rar` は同じキャッシュ ZIP を指す。別ドライブの同一相対パスへコピーした
 > 場合、3 / 4 のキーは元から一致していてコピーが no-op になる。**正しい挙動だがテストで明示する。**
 
+mIV の中での改名・移動でも、同じ予測で 3 / 4 の面を移す ([converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md)、§1.886)。
+
 同じ理由で `book_resume` / `spread` / `view_trim_books` も drive-stripped キー
 (`StoreKeyNormalization::DriveStripped`) なので、ストアごとの正規化は `STORES` 表の
 `normalization` に従うこと。自前で正規化を選ばない。
@@ -268,7 +270,8 @@ metadata_transfer は 2 と 4 が同時に存在するとエラーにする (imp
 編集内容の復元
 
 このフォルダに、以前編集したファイルと内容が同じファイルが 3 件あります。
-編集内容 (補正・消しゴム・モザイク・注釈・トリミング・★・タグ) を複製しますか?
+編集内容 (補正・消しゴム・モザイク・注釈・トリミング・回転・★・タグ・AI 説明文) と、
+本の読書位置・見開き・本の構成・代表サムネを複製しますか?
 
 1 件、複数のコピー元があります。コピー元を選択してください。
 
@@ -294,6 +297,10 @@ metadata_transfer は 2 と 4 が同時に存在するとエラーにする (imp
 - 複数候補の行は候補数を明示し、選択欄自体に現在のコピー元パスと移動 / コピーの別を
   表示する。候補を切り替えると、その行の実際の復元元も同じ選択へ切り替わる。
 - 復元範囲は一括 (項目別チェックボックスは持たない)。
+- 説明文に並べる項目は、復元が実際に写す `rename_key_migration::STORES` の unique 表に合わせる
+  (§1.875、2026-11-23)。閲覧履歴と編集プレビューのキャッシュも写すが、説明文には出さない
+  (閲覧履歴は記録、キャッシュは内部データ)。動画・音声だけの表 (動画ピン・見終わり・文字起こし) は
+  復元の対象外の種類なので並べない。
 
 ### 6.2 「もう聞かない」の粒度 (決定)
 
@@ -354,6 +361,11 @@ INSERT OR IGNORE INTO t (c1, c2, ...) SELECT ?new, c2, ... FROM t WHERE c1 = ?ol
 ```
 
 - `INSERT OR IGNORE` が「復元先に既存があれば既存優先」を自然に満たす。
+- 本の読書位置 (`book_resume`) は、実際に複製した宛先行の `page_identity` も同じ transaction で
+  新パスへ書き換える。Image の path / Archive・Document の container には、その行を複製した
+  復元候補の元パス・予測 cache ZIP の mapping だけを一度適用する。同じ元から複数の宛先へ
+  復元する場合も他の宛先の mapping を使わず、entry 名・文書内ページ番号・`page` 列は変えない。
+  複製元と既存優先の宛先行は触らず、既に不一致の保存行の修復や読取時の代用は行わない。
 - prefix コピーは `move_prefix` と同じく **LIKE ではなく `substr` 等値**で列挙する
   (path 中の `%` / `_` を誤爆させない)。長さ引数は SQLite では文字数なので `chars().count()`。
 - **`rating.db` の `source_path` 列は導出値**。`migrate_store`

@@ -23,6 +23,9 @@ impl App {
     /// Typed lifecycle owner が発行した terminal event を表示 model へ転写する。
     /// retry policy と worker state は owner が保持し、UI notice は起動可否の正本にしない。
     pub(crate) fn poll_trt_worker_notice(&mut self) {
+        if let Some(message) = crate::ai::upscale::take_cpu_parallelization_warning() {
+            self.show_feedback_result(message.to_owned(), crate::feedback::FeedbackKind::Warning);
+        }
         if let Some(notice) = self.ai_runtime_init.trt_worker_lifecycle().take_notice() {
             self.trt_worker_notice = Some(notice);
         }

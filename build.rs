@@ -1,7 +1,12 @@
+#[path = "crates/launcher/src/build_output_paths.rs"]
+mod build_output_paths;
 #[path = "config/miv-sound.rs"]
 mod miv_sound_config;
+#[path = "build/still_image_shaders.rs"]
+mod still_image_shaders;
 
 fn main() {
+    println!("cargo:rerun-if-changed=crates/launcher/src/build_output_paths.rs");
     println!("cargo:rerun-if-changed=config/miv-sound.rs");
     println!("cargo:rerun-if-env-changed=MIV_SOUND_CANDIDATE");
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -15,7 +20,11 @@ fn main() {
             "Invalid mIV Sound candidate ID"
         );
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let profile = out.ancestors().nth(3).and_then(|p| p.file_name()).unwrap();
+        let profile_dir = build_output_paths::profile_dir_from_out_dir(&out, "mimageviewer")
+            .unwrap_or_else(|error| {
+                panic!("Cannot resolve candidate profile from OUT_DIR: {error}")
+            });
+        let profile = profile_dir.file_name().unwrap();
         assert!(
             profile == "debug" || profile == "dev-runtime",
             "Candidate inputs are only for development verification; release requires approval"
@@ -108,6 +117,7 @@ fn main() {
     generate_video_nis_hlsl(fxc.as_deref());
     compile_video_presenter_shaders(fxc.as_deref());
     generate_video_anime4k_shaders(fxc.as_deref());
+    still_image_shaders::generate(fxc.as_deref());
 
     // 先に vendor ファイルの存在チェックをして、cryptic な include_bytes! エラーに
     // 代わって復旧手順付きの明確なメッセージを出す。
@@ -308,6 +318,10 @@ fn generate_video_nis_hlsl(fxc: Option<&std::path::Path>) {
 /// (backlog §1.122)。
 fn compile_video_presenter_shaders(fxc: Option<&std::path::Path>) {
     const SHADERS: &[(&str, &[(&str, &str)])] = &[
+        (
+            "src/video/native_presenter/shaders/video_cvd.hlsl",
+            &[("vs_main", "vs_5_0"), ("ps_main", "ps_5_0")],
+        ),
         (
             "src/video/native_presenter/shaders/video_grade.hlsl",
             &[("vs_main", "vs_5_0"), ("ps_main", "ps_5_0")],
@@ -768,6 +782,14 @@ fn check_vendor_files() {
         (
             "vendor/models/migan.onnx",
             "インストール済み環境の %APPDATA%\\mimageviewer\\models\\ からコピー",
+        ),
+        (
+            "vendor/models/face_detection_yunet_2026may.onnx",
+            "bash scripts/bootstrap-vendor.sh で取得 (SHA-256 検証付き)",
+        ),
+        (
+            "YUNET-LICENSE.txt",
+            "リポジトリの YuNet MIT ライセンス本文を復元",
         ),
     ];
 

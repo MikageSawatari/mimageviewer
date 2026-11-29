@@ -158,7 +158,7 @@ fn page_from_source(
 fn entry(label: &str, suffix: u8) -> ExportEntry {
     ExportEntry {
         label: label.to_string(),
-        suffix,
+        suffix: suffix.to_string(),
         conceal_preset: None,
         crop_override: None,
     }
@@ -226,6 +226,7 @@ fn staged_edits(stage: BakeStage) -> BakedEditSnapshot {
     edits.ai = Some(BookAiSnapshot {
         run: Box::new(|image, _| {
             Ok(BookAiResult {
+    info: Default::default(),
                 image: egui::ColorImage::filled(
                     [image.size[0] * 2, image.size[1] * 2],
                     egui::Color32::from_rgb(20, 180, 70),
@@ -366,7 +367,7 @@ fn conceal_presets_replace_only_the_current_conceal_setting() {
         entry("current", 0),
         ExportEntry {
             label: "preset".to_string(),
-            suffix: 1,
+            suffix: "1".to_string(),
             conceal_preset: Some(alternate.clone()),
             crop_override: None,
         },
@@ -397,7 +398,7 @@ fn conceal_presets_replace_only_the_current_conceal_setting() {
         ExportComposite::Single(page(&source, edits(BakeStage::Edits), [2, 1])),
         vec![ExportEntry {
             label: "preset".to_string(),
-            suffix: 1,
+            suffix: "1".to_string(),
             conceal_preset: Some(alternate),
             crop_override: None,
         }],
@@ -419,6 +420,7 @@ fn sns_frames_are_scaled_against_the_actual_composed_dimensions() {
     snapshot.ai = Some(BookAiSnapshot {
         run: Box::new(|_, _| {
             Ok(BookAiResult {
+    info: Default::default(),
                 image: egui::ColorImage::filled([10, 4], egui::Color32::from_rgb(40, 80, 120)),
                 used_upscale: true,
             })
@@ -443,7 +445,7 @@ fn sns_frames_are_scaled_against_the_actual_composed_dimensions() {
         .enumerate()
         .map(|(index, crop)| ExportEntry {
             label: format!("frame {index}"),
-            suffix: (index + 1) as u8,
+            suffix: (index + 1).to_string(),
             conceal_preset: None,
             crop_override: Some((crop, [5, 2])),
         })
@@ -560,7 +562,7 @@ fn spread_conceal_is_composed_independently_for_each_page() {
     black.conceal_type = mimageviewer::conceal::ConcealType::BlackFill;
     let preset_entry = ExportEntry {
         label: "black".to_string(),
-        suffix: 1,
+        suffix: "1".to_string(),
         conceal_preset: Some(black),
         crop_override: None,
     };
@@ -865,7 +867,7 @@ fn session_basename_reserves_every_selected_suffix() {
     std::fs::write(temp.path().join("batch_2.png"), b"existing").unwrap();
 
     assert_eq!(
-        resolve_session_basename(temp.path(), "batch", "png", &[0, 1, 2]).unwrap(),
+        resolve_session_basename(temp.path(), "batch", "png", &["0", "1", "2"]).unwrap(),
         "batch_0001"
     );
 }
@@ -894,7 +896,7 @@ fn batch_item(
 }
 
 #[test]
-fn batch_export_still_uses_the_shared_composite_writer() {
+fn batch_export_still_uses_the_shared_saved_edit_compositor() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source.png");
     let output = temp.path().join("output");
@@ -902,9 +904,12 @@ fn batch_export_still_uses_the_shared_composite_writer() {
 
     let pending = mimageviewer::export_batch::spawn_batch_export_worker(
         mimageviewer::export_batch::BatchExportRequest {
-            output_dir: output.clone(),
-            template: "<dirname>_<filename>".to_string(),
-            scale: ExportScale::Half,
+            options: mimageviewer::export_batch::BatchExportOptions::from_legacy(
+                output.clone(),
+                "<dirname>_<filename>".into(),
+                mimageviewer::capture::CaptureFormat::Png,
+                ExportScale::Half,
+            ),
             items: vec![
                 batch_item(&source, "page", mimageviewer::capture::CaptureFormat::Png),
                 batch_item(&source, "page", mimageviewer::capture::CaptureFormat::Png),
@@ -939,9 +944,12 @@ fn batch_export_keeps_going_after_a_missing_source() {
 
     let pending = mimageviewer::export_batch::spawn_batch_export_worker(
         mimageviewer::export_batch::BatchExportRequest {
-            output_dir: output.clone(),
-            template: "<filename>".to_string(),
-            scale: ExportScale::Full,
+            options: mimageviewer::export_batch::BatchExportOptions::from_legacy(
+                output.clone(),
+                "<filename>".into(),
+                mimageviewer::capture::CaptureFormat::Jpeg85,
+                ExportScale::Full,
+            ),
             items: vec![
                 batch_item(
                     &missing,
@@ -967,4 +975,261 @@ fn batch_export_keeps_going_after_a_missing_source() {
     assert_eq!(failed(&events), 1);
     assert!(output.join("source.jpg").exists());
     assert!(!output.join("missing.jpg").exists());
+}
+
+fn thumbnail_jpeg(with_xmp: bool) -> Vec<u8> {
+    fn put_entry(t: &mut [u8], pos: usize, tag: u16, kind: u16, count: u32, value: u32) {
+        t[pos..pos + 2].copy_from_slice(&tag.to_le_bytes());
+        t[pos + 2..pos + 4].copy_from_slice(&kind.to_le_bytes());
+        t[pos + 4..pos + 8].copy_from_slice(&count.to_le_bytes());
+        t[pos + 8..pos + 12].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut t = vec![0; 94];
+    t[..8].copy_from_slice(b"II*\0\x08\0\0\0");
+    t[8..10].copy_from_slice(&2u16.to_le_bytes());
+    put_entry(&mut t, 10, 0x0112, 3, 1, 1);
+    put_entry(&mut t, 22, 0x8769, 4, 1, 38);
+    t[34..38].copy_from_slice(&56u32.to_le_bytes());
+    t[38..40].copy_from_slice(&1u16.to_le_bytes());
+    put_entry(&mut t, 40, 0x927c, 7, 4, 0x12345678);
+    t[56..58].copy_from_slice(&2u16.to_le_bytes());
+    put_entry(&mut t, 58, 0x0201, 4, 1, 86);
+    put_entry(&mut t, 70, 0x0202, 4, 1, 8);
+    t[86..].copy_from_slice(b"OLDIMAGE");
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend(t);
+    let mut jpeg = jpeg_with_app1(&payload);
+    if with_xmp {
+        let payload = b"http://ns.adobe.com/xap/1.0/\0<x xmlns:xmpGImg='http://ns.adobe.com/xap/1.0/g/img/'/>";
+        let mut segment = vec![0xff, 0xe1];
+        segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(payload);
+        jpeg.splice(2..2, segment);
+    }
+    jpeg
+}
+
+fn assert_jpeg_thumbnail_removed(path: &std::path::Path) {
+    let bytes = std::fs::read(path).unwrap();
+    let start = bytes.windows(6).position(|b| b == b"Exif\0\0").unwrap() + 6;
+    assert_eq!(&bytes[start + 34..start + 38], &[0; 4]);
+    assert_eq!(&bytes[start + 86..start + 94], &[0; 8]);
+}
+
+fn single_jpeg_request(
+    source: &std::path::Path,
+    output: &std::path::Path,
+    basename: &str,
+) -> ExportRequest {
+    let mut export = request(
+        source,
+        output,
+        basename,
+        ExportComposite::Single(page(source, edits(BakeStage::Edits), [4, 4])),
+        vec![entry("current", 0)],
+    );
+    export.original_format = SrcFormat::Jpeg;
+    export.output_format = ExportFormat::Jpeg95;
+    export.include_metadata = true;
+    export
+}
+
+#[test]
+fn single_export_worker_preserves_rgb_icc_app2_when_metadata_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("icc.jpg");
+    let mut icc = vec![0; 128];
+    icc[16..20].copy_from_slice(b"RGB ");
+    let mut segment = b"\xff\xe2\0\0ICC_PROFILE\0\x01\x01".to_vec();
+    segment.extend_from_slice(&icc);
+    let length = (segment.len() - 2) as u16;
+    segment[2..4].copy_from_slice(&length.to_be_bytes());
+    let mut jpeg = jpeg_with_app1(&orientation_exif_payload(1));
+    jpeg.splice(2..2, segment.clone());
+    std::fs::write(&source, jpeg).unwrap();
+
+    for include_metadata in [true, false] {
+        let basename = if include_metadata {
+            "with-icc"
+        } else {
+            "no-icc"
+        };
+        let mut export = single_jpeg_request(&source, temp.path(), basename);
+        export.include_metadata = include_metadata;
+        let events = collect(spawn_export_worker(export).unwrap());
+        assert_eq!(completed(&events), 1, "{events:?}");
+        assert_eq!(failed(&events), 0, "{events:?}");
+        let output = std::fs::read(temp.path().join(format!("{basename}_0.jpg"))).unwrap();
+        let mut app2 = Vec::new();
+        let mut position = 2;
+        while position + 4 <= output.len() {
+            assert_eq!(output[position], 0xff);
+            let marker = output[position + 1];
+            if marker == 0xda || marker == 0xd9 {
+                break;
+            }
+            let length = u16::from_be_bytes([output[position + 2], output[position + 3]]) as usize;
+            assert!(length >= 2 && position + 2 + length <= output.len());
+            if marker == 0xe2 {
+                app2.push(output[position..position + 2 + length].to_vec());
+            }
+            position += 2 + length;
+        }
+        let expected = if include_metadata {
+            vec![segment.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(app2, expected);
+    }
+}
+
+#[test]
+fn single_export_thumbnail_notice_follows_completed_and_removes_ifd1() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.jpg");
+    std::fs::write(&source, thumbnail_jpeg(true)).unwrap();
+    let events =
+        collect(spawn_export_worker(single_jpeg_request(&source, temp.path(), "notice")).unwrap());
+    assert_eq!(completed(&events), 1);
+    let index = events
+        .iter()
+        .position(|e| matches!(e, ExportEvent::Completed(_)))
+        .unwrap();
+    let ExportEvent::Completed(success) = &events[index] else {
+        unreachable!()
+    };
+    let ExportEvent::ThumbnailNotice { kinds, path, label } = &events[index + 1] else {
+        panic!("notice must follow Completed: {events:?}");
+    };
+    assert_eq!(path, &success.path);
+    assert_eq!(label, &success.label);
+    assert!(kinds.xmp);
+    assert!(!kinds.maker_note && !kinds.exif_uninspectable);
+    assert_jpeg_thumbnail_removed(path);
+}
+
+#[test]
+fn single_export_maker_note_uses_snapshot_and_per_entry_sns_crop() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.jpg");
+    std::fs::write(&source, thumbnail_jpeg(false)).unwrap();
+    let mut export = single_jpeg_request(&source, temp.path(), "conceal");
+    let ExportComposite::Single(page) = &mut export.composite else {
+        unreachable!()
+    };
+    let mut preset = mimageviewer::conceal::ConcealPreset::default();
+    preset.conceal_type = mimageviewer::conceal::ConcealType::BlackFill;
+    page.edits.conceal = Some(BookConcealSnapshot {
+        mask: BookMaskSnapshot {
+            bitmap: vec![true; 16],
+            shapes: vec![],
+            size: [4, 4],
+        },
+        preset: preset.clone(),
+    });
+    page.has_conceal_mask = true;
+    export.entries.push(ExportEntry {
+        conceal_preset: Some(preset),
+        ..entry("preset", 1)
+    });
+    let events = collect(spawn_export_worker(export).unwrap());
+    assert_eq!(completed(&events), 2);
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ExportEvent::ThumbnailNotice { kinds, path, .. } => Some((kinds, path)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 2);
+    for (kinds, path) in notices {
+        assert!(kinds.maker_note && !kinds.xmp);
+        assert_jpeg_thumbnail_removed(path);
+    }
+
+    let mut export = single_jpeg_request(&source, temp.path(), "sns");
+    let mut cropped = entry("SNS", 1);
+    cropped.crop_override = Some((
+        mimageviewer::export_crop::CropRect {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 2.0,
+            max_y: 4.0,
+        },
+        [4, 4],
+    ));
+    // A preset without a snapshot mask is not itself a hidden-edit condition.
+    export.entries[0].conceal_preset = Some(Default::default());
+    export.entries.push(cropped);
+    let events = collect(spawn_export_worker(export).unwrap());
+    assert_eq!(completed(&events), 2);
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ExportEvent::ThumbnailNotice { kinds, label, .. } => Some((kinds, label)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].0.maker_note);
+    assert_eq!(notices[0].1, "SNS");
+}
+
+#[test]
+fn single_export_zip_thumbnail_cleanup_and_notice_use_entry_bytes() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let zip_path = temp.path().join("source.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    zip.start_file("image.jpg", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&thumbnail_jpeg(true)).unwrap();
+    zip.finish().unwrap();
+    let mut export = single_jpeg_request(&zip_path, temp.path(), "zip-thumbnail");
+    export.source = ExportSource::ZipEntry {
+        zip_path: zip_path.clone(),
+        entry_name: "image.jpg".into(),
+    };
+    export.composite = ExportComposite::Single(page_from_source(
+        CompositeSource::ZipEntry {
+            zip_path,
+            entry_name: "image.jpg".into(),
+        },
+        edits(BakeStage::Edits),
+        [4, 4],
+    ));
+    let events = collect(spawn_export_worker(export).unwrap());
+    assert_eq!(completed(&events), 1);
+    assert!(events.windows(2).any(|pair| matches!(
+        (&pair[0], &pair[1]),
+        (ExportEvent::Completed(_), ExportEvent::ThumbnailNotice { kinds, .. }) if kinds.xmp
+    )));
+    assert_jpeg_thumbnail_removed(&temp.path().join("zip-thumbnail_0.jpg"));
+}
+
+#[test]
+fn single_export_disabled_metadata_and_format_conversion_emit_no_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.jpg");
+    std::fs::write(&source, thumbnail_jpeg(true)).unwrap();
+    for convert in [false, true] {
+        let mut export = single_jpeg_request(
+            &source,
+            temp.path(),
+            if convert { "converted" } else { "off" },
+        );
+        if convert {
+            export.output_format = ExportFormat::Png;
+        } else {
+            export.include_metadata = false;
+        }
+        let events = collect(spawn_export_worker(export).unwrap());
+        assert_eq!(completed(&events), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ExportEvent::ThumbnailNotice { .. }))
+        );
+    }
 }

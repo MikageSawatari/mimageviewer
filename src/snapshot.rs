@@ -487,6 +487,7 @@ impl Default for FilterState {
 /// The shift owner uses the saved book/row basis, rather than the extracted subset basis.
 #[derive(Debug, PartialEq)]
 pub(crate) struct SnapshotViewingState {
+    pub spread_presentation_source: crate::app::SpreadPresentationSource,
     pub mode: crate::settings::SpreadMode,
     pub direction: crate::settings::ReadingDirection,
     pub flow: crate::settings::ReadingFlow,
@@ -500,6 +501,7 @@ pub(crate) struct SnapshotViewingState {
 impl Clone for SnapshotViewingState {
     fn clone(&self) -> Self {
         Self {
+            spread_presentation_source: self.spread_presentation_source.clone(),
             mode: self.mode,
             direction: self.direction,
             flow: self.flow,
@@ -548,6 +550,8 @@ pub struct SnapshotState {
     // ── 退避 state (= snapshot OFF 時に復元) ──
     /// snapshot ON 時点の `App.items` (= 通常フォルダの GridItem 一覧)
     pub saved_items: Vec<crate::grid_item::GridItem>,
+    /// The retained physical order belongs to saved_items, not the fixed subset.
+    pub(crate) saved_folder_order: Box<crate::folder_order::FolderOrderState>,
     pub(crate) saved_viewing_state: SnapshotViewingState,
     pub(crate) saved_projection_recipe: crate::app::book_materialization::ProjectionRecipe,
     /// Immutable prepared identities stay paired with the saved basis rows.
@@ -555,6 +559,7 @@ pub struct SnapshotState {
         std::sync::Arc<crate::app::file_type_resume::PreparedPageIdentityIndex>,
     /// snapshot ON 時点の `App.thumbnails` (= GPU texture 状態含む)
     pub saved_thumbnails: Vec<crate::grid_item::ThumbnailState>,
+    pub(crate) saved_converted_archive_sources: crate::app::ConvertedArchiveSources,
     /// snapshot ON 時点の `App.image_metas`。
     /// `saved_items` と位置対応するため、解除時は必ず同時に書き戻す。
     pub saved_image_metas: Vec<Option<(i64, i64)>>,
@@ -582,6 +587,7 @@ pub struct SnapshotState {
     /// 同上、サムネイル状態 (= GPU texture 含む、ロード済みフォルダ代表サムネ保持)。
     /// 子フォルダから BS で戻った際にサムネが Pending に戻らないために必要。
     pub list_view_thumbnails: Vec<crate::grid_item::ThumbnailState>,
+    pub(crate) list_view_converted_archive_sources: crate::app::ConvertedArchiveSources,
     /// 同上、`list_view_items` と位置対応する画像 metadata。
     pub list_view_image_metas: Vec<Option<(i64, i64)>>,
     pub(crate) list_view_page_identity_index:

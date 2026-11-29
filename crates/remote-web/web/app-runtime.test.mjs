@@ -185,6 +185,7 @@ const {
   isStreamMediaKind,
   loadFolder,
   renderFolder,
+  showContainer,
   setViewerRating,
   requestSpreadMode,
   normalizeRemoteAdjustmentValues,
@@ -1322,12 +1323,21 @@ test("container opening resumes the matching page and otherwise falls back safel
   }), -1);
   for (const resumeRefusal of ["saved_page_unavailable", "legacy_position_unverified"]) {
     assert.equal(containerInitialImageIndex({
-      openMode: "resume_page",
+      openMode: "grid",
       resumePage: null,
       resumeRefusal,
       images,
     }), -1);
     assert.match(containerResumeRefusalNotice(resumeRefusal), /一覧からページを選んでください/);
+    for (const openMode of ["first_page", "resume_page"]) {
+      assert.equal(containerInitialImageIndex({
+        openMode,
+        resumePage: null,
+        resumeRefusal,
+        images,
+      }), 0, "the server's inner-book Page decision owns refusal fallback");
+      assert.match(containerResumeRefusalNotice(resumeRefusal, openMode), /先頭ページから表示します/);
+    }
   }
   assert.equal(containerResumeRefusalNotice(null), "");
 });
@@ -1446,6 +1456,42 @@ test("adjustment tabs keep shared actions outside and preserve range pointer han
       assert.ok(input.listeners.has("pointermove"));
       assert.ok(input.listeners.has("pointerup"));
     }
+  }
+});
+
+test("MangaJaNai planned label refreshes from server state on adjustment reload", async () => {
+  const panel = new ViewerAdjustmentPanel();
+  panel.currentTarget = () => ({ address: TEST_PAGE_ADDRESS, identity: "mangajanai-reload" });
+  const originalFetch = globalThis.fetch;
+  let label = "白黒漫画モデル: モノクロのページだけ / 自動 (適用予定)";
+  let enabled = true;
+  let reloads = 0;
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(JSON.parse(options.body).kind, "get_adjustment_state");
+    reloads += 1;
+    return new Response(JSON.stringify({ adjustment_state: {
+      selected_scope: "standard",
+      standard_available: true,
+      effective_values: {},
+      effective_ai_enabled: enabled,
+      read_only: { manga_overlay_label: label },
+    } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    label = "白黒漫画モデル: すべてのページ / 2 倍 (適用予定)";
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    label = null;
+    enabled = false;
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, "この設定では、表示時に AI 処理を行いません。");
+    assert.equal(reloads, 4);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -4822,6 +4868,177 @@ test("visibility resume refusals remain on the grid with a visible selection not
   }
 });
 
+test("inner resume refusal opens the server's first visible composed page with a viewer notice", async () => {
+  const previousFetch = globalThis.fetch;
+  const previousHistory = globalThis.history;
+  const previousDocumentElement = document.documentElement;
+  const originalNotice = ImageViewer.prototype.showBoundaryMessage;
+  let viewer = null;
+  let reason = "saved_page_unavailable";
+  const address = { path: testPath("inner-refused.zip"), subresource: { kind: "zip_directory", prefix: "A/" } };
+  const entries = ["03.jpg", "01.jpg"].map((name) => ({
+    kind: "image", name,
+    address: { path: address.path, subresource: { kind: "zip_entry", entry_name: `A/${name}` } },
+  }));
+  document.documentElement = {};
+  globalThis.history = {
+    state: {},
+    replaceState(value) { this.state = value; },
+    pushState(value) { this.state = value; },
+  };
+  globalThis.fetch = async (input) => {
+    if (new URL(input, testLocation.origin).pathname === "/api/container") {
+      return Response.json({
+        kind: "zip", effective_address: address,
+        entries, image_count: 2, composition_managed: true,
+        resume_page: null, resume_refusal: reason, open_mode: "first_page",
+        page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+      });
+    }
+    // Keep page loading pending: the initial route and visible notice are already synchronous.
+    return new Promise(() => {});
+  };
+  ImageViewer.prototype.showBoundaryMessage = function(message) {
+    viewer = this;
+    originalNotice.call(this, message);
+  };
+  try {
+    for (reason of ["saved_page_unavailable", "legacy_position_unverified"]) {
+      history.state = {};
+      await showContainer(address);
+      const snapshot = containerRuntimeStateForTest();
+      assert.equal(snapshot.imageIndex, 0);
+      assert.equal(snapshot.pageGroupIndex, 0);
+      assert.equal(snapshot.container.openMode, "first_page");
+      assert.equal(viewer.boundaryMessage.hidden, false);
+      assert.equal(viewer.boundaryMessage.textContent, containerResumeRefusalNotice(reason, "first_page"));
+      assert.match(viewer.boundaryMessage.textContent, /先頭ページから表示します/);
+      assert.equal(history.state.autoOpenedContainer, true);
+      cleanupVideoViewerForTest(viewer);
+      viewer = null;
+    }
+  } finally {
+    if (viewer) cleanupVideoViewerForTest(viewer);
+    ImageViewer.prototype.showBoundaryMessage = originalNotice;
+    globalThis.fetch = previousFetch;
+    globalThis.history = previousHistory;
+    document.documentElement = previousDocumentElement;
+  }
+});
+
+test("reading progress retains requested raw scope when the visible ZIP level collapses", async () => {
+  // Give this lifecycle fixture its own progress/session/container owners. Other
+  // runtime tests must not inherit an emitted batch or cancelled page demand.
+  const runtime = await import("./app.js?reading-progress-raw-scope");
+  const previousFetch = globalThis.fetch;
+  const previousHistory = globalThis.history;
+  const previousDocumentElement = document.documentElement;
+  const previousVisibility = document.visibilityState;
+  const previousFocus = FakeElement.prototype.focus;
+  const originalLoadGroup = runtime.ImageViewer.prototype.loadGroup;
+  let viewer = null;
+  const path = testPath("progress-raw-scope.zip");
+  const effectiveAddress = { path, subresource: { kind: "zip_directory", prefix: "Chapter/Pages/" } };
+  const requestedAddresses = [
+    { path, subresource: { kind: "zip_directory", prefix: "Chapter/" } },
+    { path, subresource: { kind: "file" } },
+  ];
+  const pageAddress = { path, subresource: { kind: "zip_entry", entry_name: "Chapter/Pages/03.jpg" } };
+  const entries = ["03.jpg", "01.jpg"].map((name) => ({
+    kind: "image", name,
+    address: { path, subresource: { kind: "zip_entry", entry_name: `Chapter/Pages/${name}` } },
+  }));
+  const writes = [];
+  const renderedContexts = [];
+  document.documentElement = {};
+  document.visibilityState = "hidden";
+  FakeElement.prototype.focus = () => {};
+  globalThis.history = {
+    state: {},
+    replaceState(value) { this.state = value; },
+    pushState(value) { this.state = value; },
+  };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input, testLocation.origin);
+    if (url.pathname === "/api/container") return Response.json({
+      kind: "zip", effective_address: effectiveAddress,
+      entries, image_count: entries.length, composition_managed: true,
+      open_mode: "first_page",
+      page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    });
+    if (url.pathname === "/api/page") return new Promise((_resolve, reject) => {
+      const cancel = () => reject(new DOMException("test page cancelled", "AbortError"));
+      if (init.signal?.aborted) cancel();
+      else init.signal?.addEventListener("abort", cancel, { once: true });
+    });
+    if (url.pathname === "/api/write") {
+      const body = JSON.parse(init.body);
+      if (body.kind === "record_reading_progress") {
+        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "75",
+          "a collapsed-root progress POST attests the raw-context contract");
+        const paths = url.searchParams.getAll("path");
+        const expandAddress = ({ path_query_index, ...address }) => {
+          assert.ok(Number.isInteger(path_query_index) && path_query_index < paths.length);
+          return { ...address, path: paths[path_query_index] };
+        };
+        writes.push({ ...body,
+          address: expandAddress(body.address),
+          context_address: expandAddress(body.context_address),
+        });
+      }
+      return Response.json({ applied: true });
+    }
+    return Response.json({});
+  };
+  runtime.ImageViewer.prototype.loadGroup = async function(group) {
+    viewer = this;
+    renderedContexts.push(...group.pages.map((page) => page.request.renderContext));
+    // Control only the image-loader completion. The route, position settlement,
+    // progress batching and wire producer all execute through their real handlers.
+    return { outcome: ViewerGroupLoadOutcome.APPLIED };
+  };
+  try {
+    runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+    for (const [index, requestedAddress] of requestedAddresses.entries()) {
+      history.state = {};
+      await runtime.showContainer(requestedAddress);
+      for (let turn = 0; turn < 100 && writes.length <= index; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.equal(writes.length, index + 1, "each requested book scope owns a separate progress batch");
+      assert.deepEqual(writes[index].context_address, requestedAddress);
+      assert.deepEqual(writes[index].address, pageAddress);
+      assert.equal(writes[index].page_index, 0);
+      assert.equal(writes[index].page_number, 1);
+      assert.equal(writes[index].page_count, 2);
+      const snapshot = runtime.containerRuntimeStateForTest();
+      assert.deepEqual(snapshot.container.requestedAddress, requestedAddress);
+      assert.deepEqual(snapshot.container.address, effectiveAddress);
+      assert.equal(snapshot.position.displayed.groupIndex, 0);
+      runtime.cleanupVideoViewerForTest(viewer);
+      viewer = null;
+    }
+    assert.ok(renderedContexts.length > 0);
+    assert.ok(renderedContexts.every((context) =>
+      remoteAddressIdentity(context.context_address) === remoteAddressIdentity(effectiveAddress)),
+    "page rendering retains its effective visible context");
+  } finally {
+    if (viewer) runtime.cleanupVideoViewerForTest(viewer);
+    runtime.applyRemoteSessionId("", () => {});
+    runtime.applyContainerData({ path, subresource: { kind: "file" } }, { entries: [], page_groups: [] }, false);
+    // Finish the progress POST and cancellation callbacks with this fixture's
+    // fetch still installed; the isolated owner cannot later publish into tests.
+    for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    runtime.ImageViewer.prototype.loadGroup = originalLoadGroup;
+    if (previousFocus) FakeElement.prototype.focus = previousFocus;
+    else delete FakeElement.prototype.focus;
+    globalThis.fetch = previousFetch;
+    globalThis.history = previousHistory;
+    document.documentElement = previousDocumentElement;
+    document.visibilityState = previousVisibility;
+  }
+});
+
 test("archive visibility notices are visible in aggregate grid and in-book bookmarks", () => {
   const noticeText = "古い変換キャッシュのため表示できない項目があります。本を開くか、キャッシュを作り直すと表示されます。";
   const previousHistory = globalThis.history;
@@ -5928,7 +6145,7 @@ test("G1 Remote return adoption restores the book response after temporary A2 sp
   assert.deepEqual(after.pageGroups,before.pageGroups);
 });
 
-test("horizontal button labels follow configured mode across container and collection updates", () => {
+test("horizontal button labels follow configured mode and reading direction across container and collection updates", () => {
   const originalHistory = globalThis.history;
   globalThis.history = { state: {}, replaceState() {} };
   const address = { path: testPath("horizontal-input"), subresource: { kind: "file" } };
@@ -5943,10 +6160,13 @@ test("horizontal button labels follow configured mode across container and colle
   };
   try {
     for (const kind of ["container", "collection"]) {
-      for (const [configuredMode, expectedRtl] of [["rtl", true], ["single", false], ["rtl_cover", true]]) {
+      for (const [configuredMode, direction, expectedRtl] of [
+        ["rtl", "rtl", true], ["single", "rtl", true], ["single", "ltr", false],
+        ["rtl_cover", "rtl", true], ["ltr", "rtl", false],
+      ]) {
         const data = {
           entries, image_count: entries.length,
-          configured_spread_mode: configuredMode, effective_spread_mode: "single", reading_direction: "rtl",
+          configured_spread_mode: configuredMode, effective_spread_mode: "single", reading_direction: direction,
           page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
         };
         if (kind === "container") applyContainerData(address, data, true);
@@ -5955,7 +6175,7 @@ test("horizontal button labels follow configured mode across container and colle
         viewer.syncPagePositionFeedback();
         assert.deepEqual(labels.left, ["aria-label", expectedRtl ? "次の画像" : "前の画像"], kind);
         assert.deepEqual(labels.right, ["aria-label", expectedRtl ? "前の画像" : "次の画像"], kind);
-        assert.equal(viewerPagePresentationForTest().seekState.direction, "rtl", kind);
+        assert.equal(viewerPagePresentationForTest().seekState.direction, direction, kind);
       }
     }
   } finally {
@@ -5994,7 +6214,7 @@ for (const [selectedMode, expectedMode] of [["ltr", "rtl"], ["split_ltr", "split
       assert.equal(requestSpreadMode(selectedMode, true), true);
       // No response can have arrived: the write is still behind responseGate.
       const snapshot = containerRuntimeStateForTest();
-      const rtl = inputAdvancesRightToLeft(snapshot.spreadMode);
+      const rtl = inputAdvancesRightToLeft(snapshot.spreadMode, snapshot.readingDirection);
       assert.equal(commandFromKey({ key: "ArrowRight", rtl }, "viewer").name, CommandName.PREV_PAGE);
       assert.equal(viewerTapCommand(290, 300, rtl).name, CommandName.PREV_PAGE);
       assert.equal(viewerPageButtonState("right", rtl).commandName, CommandName.PREV_PAGE);

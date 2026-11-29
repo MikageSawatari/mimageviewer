@@ -2331,7 +2331,7 @@ mod local_adjust_segmentation_tests {
     }
 }
 
-fn effective_local_mask_edit_target(
+pub(crate) fn effective_local_mask_edit_target(
     layer: &local_adjust_core::LocalAdjustmentLayer,
     selected: LocalAdjustMaskEditTarget,
 ) -> Option<LocalAdjustMaskEditTarget> {
@@ -3992,6 +3992,18 @@ mod local_adjust_fold_audit {
     }
 }
 
+pub(crate) fn mask_detect_local_target_size(
+    layer: &local_adjust_core::LocalAdjustmentLayer,
+    target: LocalAdjustMaskEditTarget,
+) -> Option<[usize; 2]> {
+    if target == LocalAdjustMaskEditTarget::Base {
+        if let local_adjust_core::LocalMask::Raster(mask) = &layer.mask {
+            return Some([mask.width, mask.height]);
+        }
+    }
+    local_adjust_target_raster_vector_mask_ref(layer, target).map(|mask| [mask.width, mask.height])
+}
+
 fn local_adjust_target_raster_vector_mask_ref(
     layer: &local_adjust_core::LocalAdjustmentLayer,
     target: LocalAdjustMaskEditTarget,
@@ -4746,15 +4758,25 @@ fn draw_local_manual_mask_tool_panel(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for &(tool, label) in row {
-                if local_adjust_panel_toggle_button(
+                let response = local_adjust_panel_toggle_button(
                     ui,
                     label,
                     *mask_tool == tool,
                     Some(btn_size),
                     false,
-                )
-                .clicked()
-                {
+                );
+                #[cfg(test)]
+                if tool == LocalAdjustMaskTool::Brush {
+                    // Response::clicked may lock its Context; snapshot before data_mut.
+                    let test_response = (response.id, response.rect, response.clicked());
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("mask_detect_local_brush_rect"),
+                            test_response,
+                        )
+                    });
+                }
+                if response.clicked() {
                     *mask_tool = tool;
                 }
             }
@@ -10413,6 +10435,44 @@ fn draw_colorize_settings(
     (changed, dragging, settings_changed)
 }
 
+/// Display proofing lives outside AdjustParams and its page-edit result.
+fn draw_cvd_sim_controls(
+    ui: &mut egui::Ui,
+    cvd_sim_enabled: &mut bool,
+    cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
+    cvd_sim_severity_percent: &mut u8,
+) -> bool {
+    ui.label(egui::RichText::new("色覚シミュレーション (表示のみ)").size(SECTION_FONT));
+    ui.checkbox(cvd_sim_enabled, "有効にする");
+    let before_kind = *cvd_sim_kind;
+    let kind_response = egui::ComboBox::from_id_salt("cvd_sim_kind")
+        .selected_text(cvd_sim_kind.label())
+        .show_ui(ui, |ui| {
+            for kind in crate::cvd_sim::CvdSimKind::ALL {
+                ui.selectable_value(cvd_sim_kind, kind, kind.label());
+            }
+        });
+    crate::ui_helpers::set_accessibility_label(&kind_response.response, "色覚シミュレーションの型");
+    let mut settings_changed = before_kind != *cvd_sim_kind;
+    let severity = ui.add_enabled(
+        *cvd_sim_kind != crate::cvd_sim::CvdSimKind::Achromat,
+        egui::Slider::new(cvd_sim_severity_percent, 10..=100)
+            .step_by(10.0)
+            .text("程度")
+            .suffix("%"),
+    );
+    // Persist the final drag value through the existing settings save boundary.
+    settings_changed |= severity.drag_stopped() || (severity.changed() && !severity.dragged());
+    ui.label(
+        egui::RichText::new(
+            "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です",
+        )
+        .size(SECTION_FONT - 1.0)
+        .weak(),
+    );
+    settings_changed
+}
+
 /// スライダー UI (純関数)。ai_denoise_disabled_limit / ai_upscale_disabled_limit が
 /// Some なら画像サイズ上限により AI 機能が無効になる旨を表示する。
 fn draw_sliders(
@@ -10423,10 +10483,15 @@ fn draw_sliders(
     creative_luts: &[crate::creative_lut::CreativeLutEntry],
     creative_lut_library: &crate::creative_lut::CreativeLutLibrary,
     downscale_smoothing_percent: &mut u32,
+    cvd_sim_enabled: &mut bool,
+    cvd_sim_kind: &mut crate::cvd_sim::CvdSimKind,
+    cvd_sim_severity_percent: &mut u8,
     ai_feature_mode: crate::settings::AiFeatureMode,
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
+    manga_request: &mut Option<Option<crate::ai::upscale_selection::MangaOverlay>>,
+    manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10736,41 +10801,19 @@ fn draw_sliders(
                 .italics(),
             );
         }
-        let upscale_items = crate::adjustment::upscale_menu_items_for_mode(ai_feature_mode);
         let current_upscale_blocked = match params.upscale_model_kind() {
             None => false,
-            Some(None) => matches!(ai_feature_mode, crate::settings::AiFeatureMode::Disabled),
+            Some(None) => ai_feature_mode == crate::settings::AiFeatureMode::Disabled,
             Some(Some(kind)) => !ai_feature_mode.allows_upscale_model(kind),
         };
-        if current_upscale_blocked {
-            ui.label(
-                egui::RichText::new(format!(
-                    "（現在の選択「{}」は {} モードでは実行されません）",
-                    crate::adjustment::upscale_model_label(params.upscale_model.as_deref()),
-                    ai_feature_mode.label()
-                ))
-                .size(SECTION_FONT - 1.0)
-                .weak()
-                .italics(),
-            );
-        }
-        for (label, val) in &upscale_items {
-            let is_sel = match (val, params.upscale_model.as_deref()) {
-                (None, None) => true,
-                (Some(a), Some(b)) => *a == b,
-                _ => false,
-            };
-            if ui
-                .radio(
-                    is_sel,
-                    egui::RichText::new(*label).color(ui.visuals().text_color()),
-                )
-                .clicked()
-            {
-                params.upscale_model = val.map(|s| s.to_string());
-                changed = true;
-            }
-        }
+        changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+
+        *manga_request = crate::ui_mangajanai::draw_controls(
+            ui,
+            params.manga_overlay(),
+            ai_feature_mode,
+            manga_result,
+        );
 
         // ── シャープ化 (最終表示段スマートシャープ、サムネ非反映) ──
         ui.add_space(12.0);
@@ -10889,6 +10932,13 @@ fn draw_sliders(
                 .size(SECTION_FONT - 1.0)
                 .weak(),
         );
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        settings_changed |=
+            draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
+        // Proofing never owns an image-adjustment drag or undo boundary.
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -11229,6 +11279,154 @@ fn draw_image_creative_lut_combo(
 #[cfg(test)]
 mod creative_lut_ui_tests {
     use super::*;
+
+    #[derive(Default)]
+    struct CvdLargeLutPopupProbe {
+        popup: Option<egui::Rect>,
+        indicator: Option<egui::Rect>,
+        label_rows: Vec<usize>,
+    }
+
+    struct CvdLargeLutPopupProbePlugin(std::sync::Arc<std::sync::Mutex<CvdLargeLutPopupProbe>>);
+
+    impl egui::plugin::Plugin for CvdLargeLutPopupProbePlugin {
+        fn debug_name(&self) -> &'static str {
+            "cvd_large_creative_lut_popup_probe"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            let ctx = ui.ctx();
+            let mut layout = crate::cvd_sim::current_indicator_layout(ctx);
+            crate::cvd_sim::collect_floating_indicator_obstacles(ctx, &mut layout);
+            let mut probe = self.0.lock().unwrap();
+            probe.popup = layout
+                .obstacles
+                .into_iter()
+                .max_by(|a, b| a.area().total_cmp(&b.area()));
+            probe.indicator = crate::cvd_sim::painted_indicator_rect(ctx);
+            let layer =
+                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("miv_cvd_sim_indicator"));
+            probe.label_rows = ctx.graphics(|graphics| {
+                graphics
+                    .get(layer)
+                    .map(|list| {
+                        list.all_entries()
+                            .filter_map(|shape| {
+                                if let egui::Shape::Text(text) = &shape.shape {
+                                    Some(text.galley.rows.len())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+        }
+    }
+
+    #[test]
+    fn cvd_indicator_avoids_real_creative_lut_popup_larger_than_half_the_viewport() {
+        use egui_kittest::kittest::Queryable;
+        let creative_luts: Vec<_> = (0..60)
+            .map(|index| crate::creative_lut::CreativeLutEntry {
+                id: uuid::Uuid::from_u128(index + 1),
+                name: format!(
+                    "LUT {index:02} {}",
+                    "Long descriptive colour preset name ".repeat(8)
+                ),
+                path: std::path::PathBuf::from("fixture.cube"),
+                builtin: None,
+            })
+            .collect();
+        let probe = std::sync::Arc::new(std::sync::Mutex::new(CvdLargeLutPopupProbe::default()));
+        let probe_for_ui = std::sync::Arc::clone(&probe);
+        let mut fonts_ready = false;
+        let mut selected = None;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(640.0, 480.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = &root_ui.ctx().clone();
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        ctx.add_plugin(crate::app::CvdSimIndicatorPlugin);
+                        ctx.add_plugin(CvdLargeLutPopupProbePlugin(std::sync::Arc::clone(
+                            &probe_for_ui,
+                        )));
+                        ctx.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("miv_cvd_sim_state"),
+                                (true, crate::cvd_sim::CvdSimKind::Deutan, 50_u8),
+                            )
+                        });
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root_ui, |ui| {
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(20.0, 30.0),
+                                    egui::vec2(300.0, 30.0),
+                                ),
+                            ));
+                            // The actual product ComboBox owner, with no test layout publisher.
+                            draw_image_creative_lut_combo(
+                                &mut child,
+                                &mut selected,
+                                &creative_luts,
+                            );
+                        });
+                });
+            });
+        harness.run();
+        {
+            let probe = probe.lock().unwrap();
+            assert!(
+                probe.indicator.is_some(),
+                "the ordinary surface draws the label"
+            );
+            assert_eq!(probe.label_rows, vec![1]);
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Creative LUT")
+            .click();
+        harness.run();
+        let viewport = harness.ctx.content_rect();
+        let probe = probe.lock().unwrap();
+        let popup = probe
+            .popup
+            .expect("the real ComboBox popup is painted and collected");
+        assert!(
+            popup.intersect(viewport).area() >= viewport.area() * 0.5,
+            "{popup:?} {viewport:?}"
+        );
+        let old = crate::cvd_sim::indicator_rect(
+            viewport,
+            &[],
+            crate::cvd_sim::indicator_label_size(
+                &harness.ctx,
+                &crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Deutan, 50),
+            ),
+        )
+        .unwrap();
+        assert!(
+            old.intersects(popup),
+            "the unprotected corner overlaps the actual large popup"
+        );
+        if let Some(indicator) = probe.indicator {
+            assert!(!indicator.intersects(popup));
+            assert_eq!(probe.label_rows, vec![1]);
+        } else {
+            assert!(
+                probe.label_rows.is_empty(),
+                "no label is painted when it cannot fit"
+            );
+        }
+    }
 
     #[test]
     fn image_creative_lut_popup_is_dark_and_shows_builtin_presets_in_light_app() {
@@ -11620,10 +11818,11 @@ impl App {
     /// この境界で揃える。終了時の状態が次回起動へ漏れないよう、元画像比較は OFF、
     /// マスク表示は ON から始める。
     pub(crate) fn enter_local_adjust_mode(&mut self, ctx: &egui::Context) {
-        if self
-            .fullscreen_idx
-            .is_some_and(|fs_idx| !self.fullscreen_edit_mode_entry_allowed(fs_idx))
-        {
+        let entry_allowed = match self.fullscreen_idx {
+            Some(fs_idx) => self.fullscreen_edit_mode_entry_allowed(fs_idx),
+            None => self.page_edit_mode_navigation_entry_allowed(),
+        };
+        if !entry_allowed {
             return;
         }
         // 他の 4 ツールと同じく、編集する 1 ページを単独で表示してから始める。
@@ -11655,6 +11854,7 @@ impl App {
             }
         }
         self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
+        self.stop_projected_slideshow_playback();
         self.local_adjust_mode = true;
         self.local_adjust_show_source = false;
         self.local_adjust_show_mask = true;
@@ -12986,7 +13186,39 @@ impl App {
         transform: &DisplayedImageTransform,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) {
-        if self.book_structural_op.is_some() {
+        if self.local_adjust_mask_input_blocked() {
+            // Disabled transport still delivers its terminal Cancel. In particular, a
+            // dialog opened from the other panel must not leave a brush gesture alive.
+            if let Some(idx) = self.current_local_adjust_edit_idx() {
+                let layer = self.selected_local_adjust_layer_idx(idx).unwrap_or(0);
+                let scope = self.canvas_gesture_scope(
+                    idx,
+                    crate::app::canvas_gesture::CanvasTool::Local(
+                        layer,
+                        self.local_adjust_mask_edit_target,
+                        self.local_adjust_mask_tool,
+                    ),
+                );
+                for input in crate::app::canvas_gesture::canvas_pointer_inputs(
+                    ctx,
+                    scope,
+                    overflow_pointer_input,
+                    false,
+                    |_| false,
+                ) {
+                    self.dispatch_canvas_gesture_input(
+                        ctx,
+                        input,
+                        |_, _| {},
+                        |app| {
+                            app.commit_local_adjust_pending_edits();
+                            app.local_adjust_mask_lasso_points.clear();
+                            app.local_adjust_mask_shape_drag_start = None;
+                            app.local_adjust_mask_shape_drag_end = None;
+                        },
+                    );
+                }
+            }
             return;
         }
         let primary_allowed = !overflow_pointer_input.owns(egui::PointerButton::Primary);
@@ -13049,7 +13281,7 @@ impl App {
             ctx,
             scope,
             overflow_pointer_input,
-            !self.fs_primary_suppression.is_active(),
+            !self.local_adjust_mask_input_blocked() && !self.fs_primary_suppression.is_active(),
             |pos| !panel.contains(pos) && !tools.contains(pos),
         );
         for input in inputs {
@@ -13073,6 +13305,72 @@ impl App {
                 },
             );
         }
+    }
+
+    pub(crate) fn apply_mask_detect_to_local_adjust(
+        &mut self,
+        owner: &crate::app::PageEditOwner,
+        document: &local_adjust_core::LocalAdjustmentLayers,
+        layer_idx: usize,
+        edit_target: LocalAdjustMaskEditTarget,
+        size: [usize; 2],
+        shapes: Vec<crate::mask_db::Shape>,
+        patches: &[crate::ai::detect::MaskPatch],
+    ) {
+        let before = self.local_page_edit_document_for_producer(owner, document);
+        let mut after = before.clone();
+        let Some(layer) = Arc::make_mut(&mut after).get_mut(layer_idx) else {
+            return;
+        };
+        let Some(prepared) = local_adjust_prepare_target_raster_vector_mask(
+            layer,
+            edit_target,
+            (size[0], size[1]),
+            true,
+        ) else {
+            return;
+        };
+        if !patches.is_empty() {
+            let alpha = prepared.mask.alpha_mut();
+            Self::apply_detect_mask_patches(patches, size, |index| alpha[index] = 1.0);
+        }
+        for shape in shapes {
+            let shape = match shape {
+                crate::mask_db::Shape::Rect {
+                    center,
+                    half_w,
+                    half_h,
+                    ..
+                } => local_adjust_core::MaskShape::Rect {
+                    op: local_adjust_core::ShapeOp::Add,
+                    center: [center.0, center.1],
+                    half_w,
+                    half_h,
+                    rotation_rad: 0.0,
+                },
+                crate::mask_db::Shape::Ellipse { center, rx, ry, .. } => {
+                    local_adjust_core::MaskShape::Ellipse {
+                        op: local_adjust_core::ShapeOp::Add,
+                        center: [center.0, center.1],
+                        rx,
+                        ry,
+                        rotation_rad: 0.0,
+                    }
+                }
+                _ => unreachable!("detections contain boxes only"),
+            };
+            prepared.mask.shapes.push(shape);
+        }
+        self.local_adjust_selected_shape = None;
+        self.set_local_adjust_layers_for_target_with_undo(
+            &owner.target,
+            before,
+            after,
+            "自動検出".into(),
+        );
+        // Like a hand-drawn shape or bucket fill, reveal the adopted mask edit.
+        // The request owner calls this only after validating a nonempty result.
+        self.local_adjust_show_mask = true;
     }
 
     fn finish_local_adjust_canvas_gesture(
@@ -14651,7 +14949,7 @@ impl App {
         clear_layers: bool,
         effect_requests: LocalEffectPanelRequests,
     ) {
-        if self.book_structural_op.is_some() {
+        if self.local_adjust_mask_input_blocked() {
             return;
         }
         let changes_document = add_layer_mask.is_some()
@@ -14919,7 +15217,7 @@ impl App {
     }
 
     fn choose_local_adjust_cube_lut_for_layer(&mut self, fs_idx: usize, layer_idx: usize) {
-        if self.book_structural_op.is_some() {
+        if self.local_adjust_mask_input_blocked() {
             return;
         }
         if self.local_adjust_lut_pending.is_some() {
@@ -15720,14 +16018,22 @@ impl App {
         let mut effect_requests = LocalEffectPanelRequests::default();
         let mut bitmap_mask_op = None;
 
-        egui::Area::new(egui::Id::unique("local_adjust_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_panel"))
             .fixed_pos(panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
-                if self.book_structural_op.is_some() {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
+                if self.local_adjust_mask_input_blocked() {
                     ui.disable();
                 }
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("mask_detect_local_left_panel_enabled"),
+                        ui.is_enabled(),
+                    )
+                });
                 ui.interact(
                     sink_rect,
                     egui::Id::unique("local_adjust_panel_click_sink"),
@@ -15900,15 +16206,23 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
-        egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("local_adjust_tool_panel"))
             .fixed_pos(tool_panel_pos)
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
-                if self.book_structural_op.is_some() {
+                if self.local_adjust_mask_input_blocked() {
                     ui.disable();
                 }
+                #[cfg(test)]
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("mask_detect_local_right_panel_enabled"),
+                        ui.is_enabled(),
+                    )
+                });
                 ui.interact(
                     tool_sink_rect,
                     egui::Id::unique("local_adjust_tool_panel_click_sink"),
@@ -15940,6 +16254,28 @@ impl App {
                                 ui.set_min_width(LOCAL_ADJUST_TOOL_PANEL_W);
                                 ui.set_max_width(LOCAL_ADJUST_TOOL_PANEL_W);
                                 if let Some(layer) = layers.get(selected_layer) {
+                                    let detect = ui.add_enabled(
+                                        self.mask_detect_available(
+                                            crate::app::MaskDetectTool::LocalAdjust,
+                                        ),
+                                        egui::Button::new("自動検出…"),
+                                    );
+                                    #[cfg(test)]
+                                    {
+                                        let test_response =
+                                            (detect.id, detect.rect, detect.clicked());
+                                        ctx.data_mut(|data| {
+                                            data.insert_temp(
+                                                egui::Id::unique("mask_detect_local_start_rect"),
+                                                test_response,
+                                            )
+                                        });
+                                    }
+                                    if detect.clicked() {
+                                        self.open_mask_detect_dialog(
+                                            crate::app::MaskDetectTool::LocalAdjust,
+                                        );
+                                    }
                                     draw_selected_local_adjust_layer_editor(
                                         ui,
                                         selected_layer,
@@ -15989,6 +16325,7 @@ impl App {
                             });
                     });
             });
+        crate::cvd_sim::exclude_indicator_right_panel(ctx, cvd_panel.response.rect);
 
         self.draw_local_adjust_add_layer_dialog(ctx, image_dims, &mut add_layer_mask);
         self.draw_local_adjust_change_mask_dialog(
@@ -16005,14 +16342,9 @@ impl App {
         );
 
         if close_clicked {
-            self.cancel_original_material_entry_intents(None);
-            self.cache_current_edit_preview_if_ready();
-            self.local_adjust_mode = false;
-            self.fold_local_adjust_edit_state();
-            self.local_adjust_repair_point_pick_active = None;
-            self.local_adjust_add_layer_dialog_open = false;
-            self.local_adjust_change_mask_dialog_open = false;
-            self.local_adjust_effect_picker_dialog_open = false;
+            self.exit_local_adjust_mode(
+                crate::app::page_edit_item_change::LocalAdjustmentExitPreview::CacheCurrent,
+            );
         }
         self.local_adjust_effect_query = effect_query;
         self.local_adjust_mask_edit_target = mask_edit_target;
@@ -16145,6 +16477,9 @@ impl App {
         self.local_adjust_repair_point_pick_active = None;
         self.local_adjust_selective_color_pick_active = false;
 
+        // This switches spread sides while keeping the tool open, so the ordinary
+        // exit helper is not involved; the outgoing page's detection must end here.
+        self.cancel_mask_detect_for_tool(crate::app::MaskDetectTool::LocalAdjust);
         self.enter_page_edit_single_view(new_idx);
     }
 
@@ -16614,6 +16949,11 @@ impl App {
         image_dims: Option<(u32, u32)>,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) {
+        let cvd_sim_before = (
+            self.cvd_sim.enabled,
+            self.settings.cvd_sim_kind,
+            self.settings.cvd_sim_severity_percent,
+        );
         // フルスクリーン対象のページ idx
         let Some(fs_root_idx) = self.fullscreen_idx else {
             return;
@@ -16638,6 +16978,7 @@ impl App {
             self.adjust_scope_selection_idx = Some(fs_idx);
         }
 
+        crate::cvd_sim::exclude_indicator_left_panel(ui.ctx(), panel_rect);
         let painter = ui.painter_at(panel_rect);
         painter.rect_filled(
             panel_rect,
@@ -17154,6 +17495,12 @@ impl App {
         let anime_upscale_disabled_limit =
             self.anime_upscale_limit_warning(fs_idx, body_child.ctx().pixels_per_point());
 
+        let mut manga_request = None;
+        let manga_result =
+            match self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)) {
+                crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
+                _ => None,
+            };
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17322,10 +17669,15 @@ impl App {
                             &self.settings.creative_luts,
                             &self.creative_lut_library,
                             &mut self.settings.downscale_smoothing_percent,
+                            &mut self.cvd_sim.enabled,
+                            &mut self.settings.cvd_sim_kind,
+                            &mut self.settings.cvd_sim_severity_percent,
                             self.settings.ai_feature_mode,
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
                             anime_upscale_disabled_limit,
+                            &mut manga_request,
+                            manga_result,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17416,7 +17768,23 @@ impl App {
                     .inner
             },
         );
-        let (changed, is_dragging, settings_changed) = scroll_output.inner;
+        let (mut changed, is_dragging, settings_changed) = scroll_output.inner;
+        if cvd_sim_before
+            != (
+                self.cvd_sim.enabled,
+                self.settings.cvd_sim_kind,
+                self.settings.cvd_sim_severity_percent,
+            )
+        {
+            self.sync_cvd_sim_display(ui.ctx());
+            self.show_feedback_toast(self.cvd_sim_status_label());
+        }
+        if let Some(value) = manga_request {
+            if self.admit_manga_overlay(ui.ctx(), value) {
+                edit_params.manga_upscale = value.map(|v| v.as_str().to_owned());
+                changed = true;
+            }
+        }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。
         if should_save_settings(settings_changed, is_dragging) {
@@ -17791,3 +18159,204 @@ mod picker_width_1725_tests;
 #[cfg(test)]
 #[path = "ui_adjustment_panel/picker_layout_1727_tests.rs"]
 mod picker_layout_1727_tests;
+
+#[cfg(test)]
+mod cvd_sim_ui_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn panel_harness() -> egui_kittest::Harness<'static, crate::app::AppTestEnvForTest> {
+        let mut app = crate::app::setup_app_for_test();
+        let page = app.tmp.path().join("cvd-panel-page.png");
+        app.items = vec![crate::grid_item::GridItem::Image(page)];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        app.settings.fullscreen_left_panel_tab =
+            crate::settings::FullscreenLeftPanelTab::Adjustment;
+        app.settings.adjustment_settings_tab = crate::settings::AdjustmentSettingsTab::PostFilter;
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |root_ui, app| {
+                    crate::test_ui::full_viewport_ui(root_ui, |ui| {
+                        app.draw_adjustment_panel(
+                            ui,
+                            egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(LEFT_PANEL_WIDTH, 614.0 - LEFT_PANEL_BOTTOM_MARGIN),
+                            ),
+                            Some((100, 100)),
+                            Default::default(),
+                        );
+                    });
+                },
+                app,
+            )
+    }
+
+    #[test]
+    fn cvd_sim_filter_panel_controls_remain_reachable_at_1093_by_614_without_page_edits() {
+        let mut harness = panel_harness();
+        harness.run_steps(3);
+        let preset = harness.state().settings.global_preset.clone();
+        let bounds = egui::Rect::from_min_max(
+            egui::pos2(0.0, HEADER_H),
+            egui::pos2(LEFT_PANEL_WIDTH, 614.0 - LEFT_PANEL_BOTTOM_MARGIN),
+        );
+        harness.get_by_label("有効にする").scroll_to_me();
+        harness.run_steps(4);
+        assert!(bounds.contains_rect(harness.get_by_label("有効にする").rect()));
+        harness.get_by_label("有効にする").click();
+        harness.run_steps(3);
+        assert!(harness.state().cvd_sim.enabled);
+        // The accessible name distinguishes this control from the Creative LUT selector.
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
+            .scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(
+                harness
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "色覚シミュレーションの型"
+                    )
+                    .rect()
+            )
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("3 型").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.cvd_sim_kind,
+            crate::cvd_sim::CvdSimKind::Tritan
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+            .scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                    .rect()
+            )
+        );
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let slider = harness
+            .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+            .rect();
+        let start = slider.center();
+        let end = egui::pos2(slider.left() + slider.width() * 0.3, slider.center().y);
+        harness.hover_at(start);
+        harness.run_steps(2);
+        harness.drag_at(start);
+        harness.run_steps(2);
+        harness.hover_at(end);
+        harness.run_steps(3);
+        assert!(!harness.state().adjustment_dragging);
+        assert!(harness.state().adjustment_drag_session.is_none());
+        assert!(harness.state().adjustment_standard_drag_session.is_none());
+        harness.drop_at(end);
+        harness.run_steps(3);
+        let severity = harness.state().settings.cvd_sim_severity_percent;
+        assert!(
+            (10..100).contains(&severity) && severity % 10 == 0,
+            "slider was not adjusted: {severity}"
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
+            .scroll_to_me();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "色覚シミュレーションの型")
+            .click();
+        harness.run_steps(2);
+        harness.get_by_label("1 色覚").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().settings.cvd_sim_kind,
+            crate::cvd_sim::CvdSimKind::Achromat
+        );
+        assert!(
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, "程度")
+                .accesskit_node()
+                .is_disabled()
+        );
+        let description =
+            "保存・書き出し・コピーには含まれません。見え方には個人差があり、目安です";
+        harness.get_by_label(description).scroll_to_me();
+        harness.run_steps(4);
+        assert!(bounds.contains_rect(harness.get_by_label(description).rect()));
+        harness.get_by_label("すべてリセット").scroll_to_me();
+        harness.run_steps(4);
+        assert!(
+            bounds.contains_rect(harness.get_by_label("すべてリセット").rect()),
+            "existing controls after the added section must remain reachable"
+        );
+        assert_eq!(harness.state().settings.global_preset, preset);
+        assert!(!harness.state().adjustment_page_params.contains_key(&0));
+    }
+
+    mod gpu_tests {
+        use super::*;
+
+        #[test]
+        fn cvd_sim_controls_dark_snapshot() {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(|ctx| {
+                    crate::ui_fonts::configure_fonts(ctx);
+                    crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                })
+                .with_size(egui::vec2(292.0, 260.0))
+                .build_ui_state(
+                    |root_ui, state| {
+                        crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                            egui::CentralPanel::default()
+                                .frame(
+                                    // Same dark fill as the fixed-dark adjustment panel.
+                                    egui::Frame::new().inner_margin(10.0).fill(
+                                        egui::Color32::from_rgba_unmultiplied(24, 24, 26, 245),
+                                    ),
+                                )
+                                .show(root_ui, |ui| {
+                                    crate::os_theme::apply_dark_ui(ui);
+                                    draw_cvd_sim_controls(
+                                        ui,
+                                        &mut state.0,
+                                        &mut state.1,
+                                        &mut state.2,
+                                    );
+                                });
+                        });
+                    },
+                    (true, crate::cvd_sim::CvdSimKind::Deutan, 100u8),
+                );
+            harness.run_steps(3);
+            assert_eq!(
+                harness
+                    .get_by_role_and_label(
+                        egui::accesskit::Role::ComboBox,
+                        "色覚シミュレーションの型"
+                    )
+                    .accesskit_node()
+                    .value()
+                    .as_deref(),
+                Some("2 型"),
+            );
+            harness.snapshot("cvd_sim_controls_dark");
+        }
+    }
+}

@@ -1,5 +1,367 @@
 mod physical;
 
+#[cfg(all(test, windows))]
+mod page_edit_920_tests {
+    use super::*;
+
+    fn linked_editing_app() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().to_owned();
+        app.items = vec![
+            GridItem::Image(root.join("old.png")),
+            GridItem::Image(root.join("new.png")),
+        ];
+        app.visible_indices = vec![0, 1];
+        app.details_order = vec![0, 1];
+        app.selected = Some(0);
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = super::super::ViewerPresentation::DetachedWindow;
+        app.detached_viewer_independent_active = false;
+        app.main_hwnd = Some(1);
+        app.settings.gamepad_enabled = true;
+        app.conceal_mode = true;
+        app
+    }
+
+    fn poll(app: &mut App, ctx: &egui::Context) -> GamepadDispatchOutcome {
+        let mut outcome = None;
+        ctx.run_pass(Default::default(), |ctx| {
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            outcome = Some(app.dispatch_gamepad_batch_with_admission(ctx, batch, |_, _| true));
+        })
+        .drop_without_applying_deltas();
+        outcome.unwrap()
+    }
+
+    #[test]
+    fn page_edit_920_gamepad_rejected_holds_never_fire_after_editing_ends() {
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        for button in [
+            PadButton::South,
+            PadButton::West,
+            PadButton::North,
+            PadButton::DPadRight,
+        ] {
+            let mut app = linked_editing_app();
+            let ctx = egui::Context::default();
+            assert!(!app.gamepad_targets_viewer());
+            app.gamepad.push_for_test(PadEvent::ButtonPressed(button));
+            let rejected = poll(&mut app, &ctx);
+            assert!(!rejected.dispatch_allowed, "{button:?}");
+            assert_eq!(app.selected, Some(0));
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.feedback_toasts_for_test.len(), 1);
+            poll(&mut app, &ctx);
+            assert_eq!(
+                app.feedback_toasts_for_test.len(),
+                1,
+                "a held poll is not a new refusal"
+            );
+            app.conceal_mode = false;
+            assert!(!app.gamepad.state.due_button_repeat(
+                button,
+                Instant::now() + Duration::from_secs(2),
+                BUTTON_REPEAT_INTERVAL
+            ));
+            poll(&mut app, &ctx);
+            app.gamepad.push_for_test(PadEvent::ButtonReleased(button));
+            poll(&mut app, &ctx);
+            assert_eq!(app.selected, Some(0));
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.ring_picker.is_none());
+            assert!(!app.settings.folder_tree_pane_visible);
+            app.gamepad
+                .push_for_test(PadEvent::ButtonPressed(PadButton::DPadRight));
+            poll(&mut app, &ctx);
+            assert_eq!(
+                app.selected,
+                Some(1),
+                "fresh input works after neutral/release: {button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn page_edit_920_gamepad_blocked_trigger_waits_for_neutral_and_grid_ring_has_no_exception() {
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let mut app = linked_editing_app();
+        let ctx = egui::Context::default();
+        app.last_cell_h = 100.;
+        app.gamepad
+            .push_for_test(PadEvent::AxisChanged(PadAxis::RightTrigger, 0.9));
+        assert!(!poll(&mut app, &ctx).dispatch_allowed);
+        let offset = app.grid_scroll.offset();
+        app.conceal_mode = false;
+        poll(&mut app, &ctx);
+        assert_eq!(app.grid_scroll.offset(), offset);
+        assert!(app.gamepad.state.directional_neutral_required());
+        app.gamepad
+            .push_for_test(PadEvent::AxisChanged(PadAxis::RightTrigger, 0.));
+        poll(&mut app, &ctx);
+        assert!(!app.gamepad.state.directional_neutral_required());
+        app.conceal_mode = true;
+        for action in [
+            RingActionId::OpenPreferences,
+            RingActionId::OpenBook1,
+            RingActionId::ScriptSlot1,
+        ] {
+            assert!(
+                app.apply_ring_action(&ctx, RingShortcutContext::Grid, action, "page-edit-920")
+                    .is_none()
+            );
+        }
+        assert!(!app.show_preferences);
+        assert!(app.saved_group_open_request_id_for_test().is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
+}
+
+#[cfg(test)]
+mod positionless_release_tests {
+    use super::*;
+
+    fn pointer_frame(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnMut()) {
+        let mut f = f;
+        ctx.run_pass(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |_| f(),
+        )
+        .drop_without_applying_deltas();
+    }
+
+    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn realmachine55_positionless_release_never_finishes_middle_short_click() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let pos = egui::pos2(40.0, 50.0);
+        let middle = egui::PointerButton::Middle;
+        pointer_frame(&ctx, vec![button(pos, middle, true)], || {
+            assert!(!app.update_mouse_middle_short_click(
+                &ctx,
+                true,
+                super::super::ActionSurface::MainWindow
+            ));
+        });
+        pointer_frame(
+            &ctx,
+            vec![egui::Event::PointerButtonReleased {
+                button: middle,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            || {
+                assert!(!app.update_mouse_middle_short_click(
+                    &ctx,
+                    true,
+                    super::super::ActionSurface::MainWindow
+                ));
+                assert!(app.mouse_middle_click_start.is_none());
+            },
+        );
+        pointer_frame(&ctx, vec![button(pos, middle, true)], || {
+            assert!(!app.update_mouse_middle_short_click(
+                &ctx,
+                true,
+                super::super::ActionSurface::MainWindow
+            ));
+        });
+        pointer_frame(&ctx, vec![button(pos, middle, false)], || {
+            assert!(app.update_mouse_middle_short_click(
+                &ctx,
+                true,
+                super::super::ActionSurface::MainWindow
+            ));
+        });
+    }
+
+    #[test]
+    fn middle_short_click_same_pass_keeps_legacy_admission_without_exclusion() {
+        for allow_start in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let pos = egui::pos2(40., 50.);
+            pointer_frame(
+                &ctx,
+                vec![
+                    button(pos, egui::PointerButton::Middle, true),
+                    button(pos, egui::PointerButton::Middle, false),
+                ],
+                || {
+                    assert_eq!(
+                        app.update_mouse_middle_short_click(
+                            &ctx,
+                            allow_start,
+                            super::super::ActionSurface::MainWindow,
+                        ),
+                        allow_start
+                    );
+                    assert!(app.mouse_middle_click_start.is_none());
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn depth_middle_short_click_mixed_same_pass_filters_each_pressed_position() {
+        let excluded = egui::Rect::from_min_max(egui::pos2(20., 20.), egui::pos2(80., 80.));
+        let panel = egui::pos2(40., 50.);
+        let canvas = egui::pos2(240., 50.);
+        for first_on_panel in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let first = if first_on_panel { panel } else { canvas };
+            let second = if first_on_panel { canvas } else { panel };
+            pointer_frame(
+                &ctx,
+                vec![
+                    button(first, egui::PointerButton::Middle, true),
+                    button(first, egui::PointerButton::Middle, false),
+                    button(second, egui::PointerButton::Middle, true),
+                ],
+                || {
+                    assert_eq!(
+                        app.update_mouse_middle_short_click_with_release(
+                            &ctx,
+                            true,
+                            super::super::ActionSurface::Viewer,
+                            true,
+                            Some(excluded),
+                        ),
+                        !first_on_panel
+                    );
+                    assert_eq!(
+                        app.mouse_middle_click_start
+                            .as_ref()
+                            .map(|click| click.start),
+                        first_on_panel.then_some(second)
+                    );
+                },
+            );
+            pointer_frame(
+                &ctx,
+                vec![button(second, egui::PointerButton::Middle, false)],
+                || {
+                    assert_eq!(
+                        app.update_mouse_middle_short_click_with_release(
+                            &ctx,
+                            true,
+                            super::super::ActionSurface::Viewer,
+                            true,
+                            Some(excluded),
+                        ),
+                        first_on_panel
+                    );
+                    assert!(app.mouse_middle_click_start.is_none());
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn realmachine55_positionless_release_preserves_fresh_middle_down_same_frame() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let first = egui::pos2(40.0, 50.0);
+        let next = egui::pos2(240.0, 50.0);
+        let middle = egui::PointerButton::Middle;
+        pointer_frame(&ctx, vec![button(first, middle, true)], || {
+            assert!(!app.update_mouse_middle_short_click(
+                &ctx,
+                true,
+                super::super::ActionSurface::MainWindow
+            ));
+        });
+        pointer_frame(
+            &ctx,
+            vec![
+                egui::Event::PointerButtonReleased {
+                    button: middle,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                button(next, middle, true),
+            ],
+            || {
+                assert!(!app.update_mouse_middle_short_click(
+                    &ctx,
+                    true,
+                    super::super::ActionSurface::MainWindow
+                ));
+                assert_eq!(
+                    app.mouse_middle_click_start
+                        .as_ref()
+                        .map(|state| state.start),
+                    Some(next)
+                );
+            },
+        );
+        pointer_frame(&ctx, vec![button(next, middle, false)], || {
+            assert!(app.update_mouse_middle_short_click(
+                &ctx,
+                true,
+                super::super::ActionSurface::MainWindow
+            ));
+        });
+    }
+
+    #[test]
+    fn realmachine55_positionless_release_cancels_right_flick_and_gesture_without_short_tap() {
+        for gesture in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let pos = egui::pos2(40.0, 50.0);
+            let secondary = egui::PointerButton::Secondary;
+            let owner = RightDragOwner::Root;
+            pointer_frame(&ctx, vec![button(pos, secondary, true)], || {});
+            if gesture {
+                app.mouse_gesture = Some(MouseGestureState::new(
+                    owner,
+                    RightDragContext::Grid,
+                    Instant::now(),
+                    pos,
+                ));
+            } else {
+                app.mouse_ring_flick = Some(MouseFlickState::new(
+                    owner,
+                    RingShortcutContext::Grid,
+                    Instant::now(),
+                    pos,
+                ));
+            }
+            pointer_frame(
+                &ctx,
+                vec![egui::Event::PointerButtonReleased {
+                    button: secondary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                || {
+                    let outcome = if gesture {
+                        app.update_mouse_gesture(&ctx, owner, RightDragContext::Grid)
+                    } else {
+                        app.update_mouse_ring_flick(&ctx, owner, RingShortcutContext::Grid)
+                    };
+                    assert!(!matches!(
+                        outcome,
+                        MouseFlickOutcome::ShortTap | MouseFlickOutcome::Fired
+                    ));
+                    assert!(app.mouse_gesture.is_none());
+                    assert!(app.mouse_ring_flick.is_none());
+                },
+            );
+        }
+    }
+}
+
 pub(crate) use physical::GamepadPhysicalInput;
 use physical::{PadPhysicalEvent, PadPhysicalHandoff};
 
@@ -11,8 +373,8 @@ use eframe::egui;
 #[cfg(windows)]
 use super::ViewerPresentation;
 use super::{
-    App, ContainerRatingTarget, FolderNavMode, GridContainerOpenMode, GridCursorDirection,
-    GridCursorMove, GridScrollIntent, ReadingHistoryEntrance, grid_cursor_nav_target_pos,
+    App, ContainerRatingTarget, FolderNavMode, FolderSortChoice, GridContainerOpenMode,
+    GridCursorDirection, GridCursorMove, GridScrollIntent, grid_cursor_nav_target_pos,
 };
 use crate::adjustment::{POST_FILTER_GROUPS, PostFilter};
 use crate::folder_pane::{FolderPaneCommand, FolderPaneTreeKey};
@@ -34,6 +396,7 @@ use crate::ring_shortcut::{
     RingPickerState, RingShortcutContext, format_mouse_gesture_pattern, mouse_flick_guide_delay,
     mouse_flick_menu_delay, mouse_gesture_direction_from_delta,
 };
+use crate::ui_main::LocationJumpTarget;
 
 #[cfg(test)]
 mod overview_guide_snapshots;
@@ -131,6 +494,8 @@ mod overview_viewer_chrome_tests {
     }
 
     fn fixture(mode: Mode, test: impl FnOnce(&mut App, &egui::Context)) {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let ctx = egui::Context::default();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
@@ -206,6 +571,38 @@ mod overview_viewer_chrome_tests {
             },
         ));
         (output, area)
+    }
+
+    #[test]
+    fn saved_group_ring_actions_do_not_execute_in_page_overview() {
+        fixture(Mode::Fullscreen, |app, ctx| {
+            let original_idx = app.fullscreen_idx;
+            assert!(app.page_overview.session().is_some());
+            let actions: Vec<_> =
+                RingActionId::available_for_context(RingShortcutContext::ImageFullscreen)
+                    .into_iter()
+                    .filter(|action| action.saved_group_key_action().is_some())
+                    .collect();
+            assert_eq!(actions.len(), 44);
+            for action in actions {
+                assert!(
+                    app.apply_ring_action(
+                        ctx,
+                        RingShortcutContext::ImageFullscreen,
+                        action.clone(),
+                        "saved-group-overview-test"
+                    )
+                    .is_none(),
+                    "{action:?}"
+                );
+                assert_eq!(app.fullscreen_idx, original_idx, "{action:?}");
+                assert!(app.page_overview.session().is_some(), "{action:?}");
+                assert!(
+                    app.saved_group_open_request_id_for_test().is_none(),
+                    "{action:?}"
+                );
+            }
+        });
     }
 
     fn gamepad_frame(app: &mut App, ctx: &egui::Context, events: &[PadEvent]) -> egui::FullOutput {
@@ -1777,7 +2174,8 @@ const RING_STICK_HYSTERESIS_DEGREES: f32 = 8.0;
 // Keep commands that leave the view or control the window available during a
 // stale aggregate refresh. An unrecognized/new action is item-owned by default.
 fn grid_ring_action_allowed_during_refresh(action: &RingActionId) -> bool {
-    action.favorite_slot_number().is_some()
+    action.saved_group_key_action().is_some()
+        || action.favorite_slot_number().is_some()
         || action.drive_letter().is_some()
         || action.location_rating_stars().is_some()
         || matches!(
@@ -1792,6 +2190,8 @@ fn grid_ring_action_allowed_during_refresh(action: &RingActionId) -> bool {
                 | RingActionId::OpenPreferences
                 | RingActionId::OpenOperationCustomize
                 | RingActionId::ClearRecentFolders
+                | RingActionId::ClearSearchInputHistory
+                | RingActionId::ClearReadingHistory
                 | RingActionId::ClearQuickFolderSlots
                 | RingActionId::CycleFavorite
                 | RingActionId::OpenLocationDriveList
@@ -1833,7 +2233,7 @@ fn grid_ring_action_allowed_during_refresh(action: &RingActionId) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum GridSelectionEdge {
+pub(crate) enum GridSelectionEdge {
     First,
     Last,
 }
@@ -1912,6 +2312,8 @@ fn ring_location_action_for_key_action(action: KeyAction) -> Option<RingActionId
 fn ring_history_clear_action_for_key_action(action: KeyAction) -> Option<RingActionId> {
     Some(match action {
         KeyAction::GridClearRecentFolders => RingActionId::ClearRecentFolders,
+        KeyAction::GridClearSearchInputHistory => RingActionId::ClearSearchInputHistory,
+        KeyAction::GridClearReadingHistory => RingActionId::ClearReadingHistory,
         KeyAction::GridClearQuickFolderSlots => RingActionId::ClearQuickFolderSlots,
         _ => return None,
     })
@@ -2482,6 +2884,16 @@ fn draw_mouse_gesture_guide_row(
 pub(crate) struct MouseButtonDispatchResult {
     pub(crate) navigation: Option<AddressBarNav>,
     pub(crate) dispatched_action: Option<RingActionId>,
+    /// Draw-owned fullscreen input returns the request to its key/render owner.
+    pub(crate) script_slot: Option<u8>,
+}
+
+/// Whether the caller can finish a fullscreen key result before drawing starts.
+/// Draw-owned requests are connected separately in stage 2b.
+#[derive(Clone, Copy)]
+enum RingScriptPhase {
+    DrawOwned,
+    BeforeRender,
 }
 
 impl App {
@@ -2931,15 +3343,52 @@ impl App {
             return MouseFlickOutcome::None;
         }
 
-        let fallback_pos = existing.current_pos;
-        let (secondary_down, secondary_released, pointer_pos) = ctx.input(|i| {
+        let events = ctx.input(|input| input.pointer.button_events().collect::<Vec<_>>());
+        let mut outcome = MouseFlickOutcome::None;
+        for event in events {
+            match event {
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    ..
+                }
+                | egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: None,
+                } => {
+                    self.cancel_right_drag_for_owner(owner);
+                    self.clear_native_video_ring_guide_overlay(ctx);
+                }
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    pos,
+                } => {
+                    self.start_mouse_ring_flick(ctx, owner, context, pos, None);
+                }
+                egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: Some(pos),
+                } => {
+                    let recognition =
+                        self.update_mouse_ring_flick_at(ctx, owner, context, pos, false, true);
+                    let next = self.dispatch_right_drag_recognition(ctx, owner, recognition);
+                    if next != MouseFlickOutcome::None {
+                        outcome = next;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(flick) = self
+            .mouse_ring_flick
+            .as_ref()
+            .filter(|flick| flick.owner == owner && flick.context == context)
+        else {
+            return outcome;
+        };
+        let (secondary_down, pointer_pos) = ctx.input(|input| {
             (
-                i.pointer.secondary_down(),
-                i.pointer.secondary_released(),
-                i.pointer
-                    .interact_pos()
-                    .or_else(|| i.pointer.latest_pos())
-                    .unwrap_or(fallback_pos),
+                input.pointer.secondary_down(),
+                input.pointer.interact_pos().unwrap_or(flick.current_pos),
             )
         });
         let recognition = self.update_mouse_ring_flick_at(
@@ -2948,9 +3397,14 @@ impl App {
             context,
             pointer_pos,
             secondary_down,
-            secondary_released,
+            false,
         );
-        self.dispatch_right_drag_recognition(ctx, owner, recognition)
+        let next = self.dispatch_right_drag_recognition(ctx, owner, recognition);
+        if next == MouseFlickOutcome::None {
+            outcome
+        } else {
+            next
+        }
     }
 
     pub(crate) fn update_native_mouse_ring_flick(
@@ -3136,25 +3590,66 @@ impl App {
             // alive until that surface updates or closes.
             return MouseFlickOutcome::None;
         }
-        let fallback_pos = existing.current_pos;
-        let (secondary_down, secondary_released, pointer_pos) = ctx.input(|i| {
+        let events = ctx.input(|input| input.pointer.button_events().collect::<Vec<_>>());
+        let mut outcome = MouseFlickOutcome::None;
+        for event in events {
+            match event {
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    ..
+                }
+                | egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: None,
+                } => {
+                    self.cancel_right_drag_for_owner(owner);
+                    self.clear_native_video_mouse_gesture_overlay(ctx);
+                }
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Secondary,
+                    pos,
+                } => {
+                    self.start_mouse_gesture(ctx, owner, context, pos, None);
+                }
+                egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Secondary,
+                    pos: Some(pos),
+                } => {
+                    let next =
+                        self.update_mouse_gesture_with_pos(ctx, owner, context, pos, false, true);
+                    if next != MouseFlickOutcome::None {
+                        outcome = next;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(gesture) = self
+            .mouse_gesture
+            .as_ref()
+            .filter(|gesture| gesture.owner == owner && gesture.context == context)
+        else {
+            return outcome;
+        };
+        let (secondary_down, pointer_pos) = ctx.input(|input| {
             (
-                i.pointer.secondary_down(),
-                i.pointer.secondary_released(),
-                i.pointer
-                    .interact_pos()
-                    .or_else(|| i.pointer.latest_pos())
-                    .unwrap_or(fallback_pos),
+                input.pointer.secondary_down(),
+                input.pointer.interact_pos().unwrap_or(gesture.current_pos),
             )
         });
-        self.update_mouse_gesture_with_pos(
+        let next = self.update_mouse_gesture_with_pos(
             ctx,
             owner,
             context,
             pointer_pos,
             secondary_down,
-            secondary_released,
-        )
+            false,
+        );
+        if next == MouseFlickOutcome::None {
+            outcome
+        } else {
+            next
+        }
     }
 
     pub(crate) fn update_native_mouse_gesture(
@@ -3499,6 +3994,50 @@ impl App {
         ctx: &egui::Context,
         command: RightDragCommand,
     ) -> Option<AddressBarNav> {
+        self.execute_right_drag_command_in_phase(
+            ctx,
+            command,
+            RingScriptPhase::DrawOwned,
+            &mut None,
+        )
+    }
+
+    /// The render owner executes viewer scripts only after its final UI has closed.
+    pub(crate) fn execute_right_drag_command_for_fullscreen_render(
+        &mut self,
+        ctx: &egui::Context,
+        command: RightDragCommand,
+    ) -> (Option<AddressBarNav>, Option<u8>) {
+        let mut slot = None;
+        let nav = self.execute_right_drag_command_in_phase(
+            ctx,
+            command,
+            RingScriptPhase::DrawOwned,
+            &mut slot,
+        );
+        (nav, slot)
+    }
+
+    pub(crate) fn execute_right_drag_command_before_fullscreen_render(
+        &mut self,
+        ctx: &egui::Context,
+        command: RightDragCommand,
+    ) -> Option<AddressBarNav> {
+        self.execute_right_drag_command_in_phase(
+            ctx,
+            command,
+            RingScriptPhase::BeforeRender,
+            &mut None,
+        )
+    }
+
+    fn execute_right_drag_command_in_phase(
+        &mut self,
+        ctx: &egui::Context,
+        command: RightDragCommand,
+        phase: RingScriptPhase,
+        script_slot: &mut Option<u8>,
+    ) -> Option<AddressBarNav> {
         match command {
             RightDragCommand::RingShortcut {
                 context,
@@ -3517,7 +4056,14 @@ impl App {
                     self.show_feedback_toast(format!("[{}: なし]", direction.label()));
                     return None;
                 }
-                self.apply_ring_action(ctx, context, action, source)
+                self.apply_right_drag_action_in_phase(
+                    ctx,
+                    context,
+                    action,
+                    source,
+                    phase,
+                    script_slot,
+                )
             }
             RightDragCommand::MouseGesture {
                 context,
@@ -3545,7 +4091,14 @@ impl App {
                         self.ring_runtime_label(action_context, &action)
                     ));
                 }
-                self.apply_ring_action(ctx, action_context, action, "mouse-gesture")
+                self.apply_right_drag_action_in_phase(
+                    ctx,
+                    action_context,
+                    action,
+                    "mouse-gesture",
+                    phase,
+                    script_slot,
+                )
             }
             RightDragCommand::ViewerShortRightClick { context, pos } => {
                 if self.page_overview.session().is_some() {
@@ -3857,7 +4410,15 @@ impl App {
             RingPickerRowId::GridSortOrder => match picker.grid_sort_target {
                 RingPickerGridSortTarget::Locked(reason) => reason.short_label().to_string(),
                 RingPickerGridSortTarget::Global | RingPickerGridSortTarget::Collection(_) => {
-                    picker.sort_order.label().to_string()
+                    match picker.grid_sort_choice {
+                        FolderSortChoice::Manual => "手動順 (このフォルダ)".to_string(),
+                        FolderSortChoice::Standard(order) => self
+                            .listing_sort_capabilities()
+                            .sort_locked_reason
+                            .map(|reason| reason.short_label())
+                            .unwrap_or_else(|| order.label())
+                            .to_string(),
+                    }
                 }
             },
             RingPickerRowId::GridThumbAspect => {
@@ -4115,8 +4676,28 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         batch: GamepadFrameBatch,
-        admission: impl FnOnce(&Self, &egui::Context) -> bool,
+        admission: impl Fn(&Self, &egui::Context) -> bool,
     ) -> GamepadDispatchOutcome {
+        // The grid barrier is semantic admission, including headless/fake input.
+        // Keep receipt delivery below so rejected holds are retired before editing ends.
+        let base_admission = admission;
+        let admission = |app: &Self, ctx: &egui::Context| {
+            base_admission(app, ctx)
+                && (app.gamepad_targets_viewer()
+                    || !app.detached_viewer_editing_blocks_grid_input())
+        };
+        let editing_blocks_grid =
+            !self.gamepad_targets_viewer() && self.detached_viewer_editing_blocks_grid_input();
+        if editing_blocks_grid
+            && batch.delivery == PadBatchDelivery::Fresh
+            && batch.events.iter().any(|event| match event {
+                PadBatchEvent::Action(action) => action.kind == PadActionKind::Press,
+                PadBatchEvent::AxesChanged(_) => batch.analog_operation,
+                PadBatchEvent::SessionEnded => false,
+            })
+        {
+            self.notify_detached_viewer_editing_grid_input_blocked(ctx);
+        }
         let operations = if self.page_turn_operation_tracking_needed() {
             batch.presentation_operations()
         } else {
@@ -4175,7 +4756,10 @@ impl App {
                 self.page_overview.session().is_some() && self.gamepad_targets_viewer();
             let analog_ordinal = events.len() as u32;
             for event in events {
-                if self.gamepad_targets_viewer() {
+                // A preceding action can open a modal in this same batch. Keep
+                // delivering physical facts, but recheck ownership for every semantic action.
+                let event_allowed = admission(self, ctx);
+                if event_allowed && self.gamepad_targets_viewer() {
                     self.service_final_prepare_before_lookup(ctx);
                 }
                 match event {
@@ -4189,7 +4773,7 @@ impl App {
                         if action.kind == PadActionKind::Press {
                             self.gamepad.state.deliver_button_edge(action.button, true);
                         }
-                        if nav.is_none() {
+                        if event_allowed && nav.is_none() {
                             if let Some(next_nav) = self
                                 .dispatch_gamepad_batch_button_with_operation(
                                     ctx,
@@ -4209,6 +4793,16 @@ impl App {
                         }
                     }
                 }
+            }
+            if !admission(self, ctx) {
+                self.reset_gamepad_continuous_steps(now);
+                self.gamepad.state.suppress_pending_actions();
+                return GamepadDispatchOutcome {
+                    nav,
+                    dispatched,
+                    dispatch_allowed: false,
+                    saw_input_event,
+                };
             }
             // A neutral poll is not input. Preserve the sampled analog fact;
             // merely entering the analog handler must not cancel a page turn.
@@ -4258,6 +4852,9 @@ impl App {
             self.reset_gamepad_continuous_steps(now);
             // ブロック中に押されたボタンが解除後に遅れて発火しないよう抑止する。
             self.gamepad.state.suppress_pending_actions();
+            if editing_blocks_grid {
+                self.gamepad.state.require_grid_navigation_neutral();
+            }
         }
 
         GamepadDispatchOutcome {
@@ -4386,7 +4983,12 @@ impl App {
     }
 
     fn gamepad_dispatch_allowed(&self, ctx: &egui::Context) -> bool {
-        if self.sidecar_restore_active() || self.remote_session_blocks_local_control() {
+        // Keyboard ownership is cached for the pass. A modal opened by an
+        // earlier action in this batch must be observed from current App state.
+        if self.sidecar_restore_active()
+            || self.common_modal_dialog_open()
+            || self.remote_session_blocks_local_control()
+        {
             return false;
         }
         // gilrs はグローバル入力 (ウィンドウフォーカス非依存) なので、mIV が前面に
@@ -4692,6 +5294,9 @@ impl App {
     fn gamepad_directional_neutral(&self) -> bool {
         !self.gamepad.state.dpad_direction_down()
             && stick_pair(&self.gamepad.state, PadAxis::LeftX, PadAxis::LeftY).length_sq() == 0.0
+            && (!self.gamepad.state.grid_navigation_neutral_required()
+                || (self.gamepad.state.trigger_value(true) <= TRIGGER_THRESHOLD
+                    && self.gamepad.state.trigger_value(false) <= TRIGGER_THRESHOLD))
     }
 
     fn consume_gamepad_directional_neutral_gate(&mut self, now: Instant) -> bool {
@@ -4725,7 +5330,8 @@ impl App {
     }
 
     fn dispatch_gamepad_grid_analog(&mut self, now: Instant) -> bool {
-        if !self.grid_item_input_allowed() {
+        let block = self.grid_item_input_block();
+        if block.is_some_and(|block| !block.item_independent_controls_allowed()) {
             self.reset_gamepad_continuous_steps(now);
             return false;
         }
@@ -4748,6 +5354,10 @@ impl App {
                 .trigger_step_due(false, now, Duration::from_millis(70));
             let _ = self.gamepad.state.analog_dt(stick_active, now);
             return changed;
+        }
+        if block.is_some() {
+            self.reset_gamepad_continuous_steps(now);
+            return false;
         }
         if self
             .gamepad
@@ -4952,7 +5562,11 @@ impl App {
 
     fn open_gamepad_ring_picker(&mut self, ctx: &egui::Context) {
         let context = self.current_ring_shortcut_context();
-        if context == RingShortcutContext::Grid && !self.grid_item_input_allowed() {
+        if context == RingShortcutContext::Grid
+            && self
+                .grid_item_input_block()
+                .is_some_and(|block| !block.item_independent_controls_allowed())
+        {
             return;
         }
         let mut picker = self.build_ring_picker_state(context);
@@ -4998,6 +5612,13 @@ impl App {
                     .map(RingPickerGridSortTarget::Locked)
                     .unwrap_or(RingPickerGridSortTarget::Collection(target)),
                 Some(Err(reason)) => RingPickerGridSortTarget::Locked(reason),
+                None if self
+                    .listing_sort_capabilities()
+                    .manual_order_disabled_reason
+                    .is_none() =>
+                {
+                    RingPickerGridSortTarget::Global
+                }
                 None => self
                     .grid_sort_lock_reason()
                     .map(RingPickerGridSortTarget::Locked)
@@ -5021,6 +5642,15 @@ impl App {
             RingPickerGridSortTarget::Global | RingPickerGridSortTarget::Locked(_) => {
                 self.settings.sort_order
             }
+        };
+        let sort_order = self.effective_listing_sort_order(sort_order);
+        let grid_sort_choice = if context == RingShortcutContext::Grid
+            && matches!(grid_sort_target, RingPickerGridSortTarget::Global)
+            && self.folder_manual_order_applied()
+        {
+            FolderSortChoice::Manual
+        } else {
+            FolderSortChoice::Standard(sort_order)
         };
         let thumb_aspect_auto = self.settings.thumb_aspect_auto;
         let thumb_aspect = self.settings.thumb_aspect;
@@ -5069,7 +5699,7 @@ impl App {
         );
         let original = RingPickerOriginalState {
             grid_cols,
-            sort_order,
+            grid_sort_choice,
             thumb_aspect_auto,
             thumb_aspect,
             item_rating_records,
@@ -5101,7 +5731,7 @@ impl App {
             x_close_armed: false,
             drill: None,
             grid_cols,
-            sort_order,
+            grid_sort_choice,
             thumb_aspect_auto,
             thumb_aspect,
             item_rating,
@@ -5352,7 +5982,11 @@ impl App {
         self.clear_native_video_picker_overlay(ctx);
         self.gamepad.state.require_directional_neutral();
         if let Some(player) = self.fs_video_player(fs_idx) {
-            player.seek(marker.pts, crate::video::SeekOrigin::User);
+            player.seek(
+                marker.pts,
+                crate::video::SeekPlayback::PreserveIntent,
+                crate::video::SeekOrigin::User,
+            );
         }
         #[cfg(windows)]
         {
@@ -5479,7 +6113,10 @@ impl App {
         self.sync_native_video_favorite_picker_overlay(ctx);
     }
 
-    fn confirm_gamepad_favorite_picker(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+    pub(super) fn confirm_gamepad_favorite_picker(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<AddressBarNav> {
         let picker = self.gamepad_favorite_picker.as_ref()?;
         let tab = picker.tab;
         let selected = picker.active_cursor().selected;
@@ -5514,10 +6151,7 @@ impl App {
                 Some(&format!("path={}", target.display())),
             );
             ctx.request_repaint();
-            return Some(AddressBarNav::Direct(
-                target,
-                crate::app::StartupListIntent::ExplicitList,
-            ));
+            return Some(AddressBarNav::WorkerFavorite(target));
         }
         if let Some(definition_id) = smart_folder_target {
             self.bump_input_seq(
@@ -5595,7 +6229,10 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn confirm_gamepad_location_picker(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+    pub(super) fn confirm_gamepad_location_picker(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<AddressBarNav> {
         let selected = self
             .gamepad_location_picker
             .as_ref()
@@ -5614,30 +6251,23 @@ impl App {
             return None;
         };
         let nav = match nav {
-            GamepadLocationNav::DriveList => AddressBarNav::DriveList(None),
-            GamepadLocationNav::ReadingHistory => {
-                AddressBarNav::ReadingHistory(ReadingHistoryEntrance::Menu)
-            }
+            GamepadLocationNav::DriveList => LocationJumpTarget::DriveList,
+            GamepadLocationNav::ReadingHistory => LocationJumpTarget::ReadingHistory,
             GamepadLocationNav::Bookmarks => {
                 self.open_bookmark_browser();
                 return None;
             }
-            GamepadLocationNav::RatingView(stars) => {
-                self.bump_input_seq("gamepad_rating_view", Some(&stars.to_string()));
-                self.enter_rating_view(stars);
-                return None;
-            }
-            GamepadLocationNav::BooksRoot => AddressBarNav::BooksRoot,
+            GamepadLocationNav::RatingView(stars) => LocationJumpTarget::Rating(stars),
+            GamepadLocationNav::BooksRoot => LocationJumpTarget::BooksRoot,
             GamepadLocationNav::Direct(path) => {
                 let Some(resolved) = crate::folder_tree::resolve_openable_path(&path) else {
                     self.show_feedback_warning(format!("場所が見つかりません: {}", path.display()));
                     return None;
                 };
-                AddressBarNav::Direct(resolved, crate::app::StartupListIntent::ExplicitList)
+                LocationJumpTarget::Physical(resolved)
             }
         };
-        self.bump_input_seq("gamepad_location_nav", Some(&format!("{nav:?}")));
-        Some(nav)
+        self.location_jump_nav(ctx, nav, "gamepad_location_nav")
     }
 
     fn ring_picker_is_stale(&self) -> bool {
@@ -5733,8 +6363,29 @@ impl App {
         }
     }
 
+    fn picker_item_rating_input_allowed(&self, context: RingShortcutContext) -> bool {
+        match context {
+            RingShortcutContext::Grid => self.grid_item_input_allowed(),
+            RingShortcutContext::ImageFullscreen | RingShortcutContext::VideoFullscreen => {
+                !self.view_order_refresh_scan_pending()
+            }
+        }
+    }
+
     fn change_ring_picker_value(&mut self, ctx: &egui::Context, row: RingPickerRowId, delta: i32) {
+        if row == RingPickerRowId::FitMode && self.fs_exclusive_view.is_depth() {
+            return;
+        }
+        if row == RingPickerRowId::ItemRating
+            && self
+                .ring_picker
+                .as_ref()
+                .is_some_and(|picker| !self.picker_item_rating_input_allowed(picker.context))
+        {
+            return;
+        }
         let ai_mode = self.settings.ai_feature_mode;
+        let sort_capabilities = self.listing_sort_capabilities();
         let Some(picker) = self.ring_picker.as_mut() else {
             return;
         };
@@ -5760,7 +6411,18 @@ impl App {
                 } else {
                     SortOrder::all()
                 };
-                picker.sort_order = cycle_value(options, picker.sort_order, delta);
+                let mut options = options
+                    .iter()
+                    .copied()
+                    .filter(|order| sort_capabilities.disabled_reason(*order).is_none())
+                    .map(FolderSortChoice::Standard)
+                    .collect::<Vec<_>>();
+                if matches!(picker.grid_sort_target, RingPickerGridSortTarget::Global)
+                    && sort_capabilities.manual_order_disabled_reason.is_none()
+                {
+                    options.push(FolderSortChoice::Manual);
+                }
+                picker.grid_sort_choice = cycle_value(&options, picker.grid_sort_choice, delta);
                 mark_picker_dirty(picker, row);
             }
             RingPickerRowId::GridThumbAspect => {
@@ -5875,7 +6537,9 @@ impl App {
     }
 
     fn preview_grid_picker_row(&mut self, picker: &RingPickerState, row: RingPickerRowId) {
-        if !self.grid_item_input_allowed() {
+        if self.grid_item_input_block().is_some_and(|block| {
+            !block.item_independent_controls_allowed() || row == RingPickerRowId::ItemRating
+        }) {
             return;
         }
         match row {
@@ -5887,9 +6551,9 @@ impl App {
             }
             RingPickerRowId::GridSortOrder
                 if matches!(picker.grid_sort_target, RingPickerGridSortTarget::Global)
-                    && self.settings.sort_order != picker.sort_order =>
+                    && self.grid_picker_sort_choice_changed(picker.grid_sort_choice) =>
             {
-                self.apply_grid_picker_sort_order(picker.sort_order);
+                self.apply_grid_picker_sort_choice(picker.grid_sort_choice);
             }
             RingPickerRowId::GridThumbAspect
                 if self.settings.thumb_aspect_auto != picker.thumb_aspect_auto
@@ -5935,7 +6599,7 @@ impl App {
             {
                 self.set_reading_direction_for_fullscreen(ctx, fs_idx, picker.reading_direction);
             }
-            RingPickerRowId::FitMode if layout_supported => {
+            RingPickerRowId::FitMode if layout_supported && !self.fs_exclusive_view.is_depth() => {
                 let fit = picker.fit_mode.effective_for_flow(self.reading_flow);
                 if self
                     .settings
@@ -6133,12 +6797,16 @@ impl App {
 
     fn enter_ring_picker_list_for_current_row(&mut self, ctx: &egui::Context) -> bool {
         let ai_mode = self.settings.ai_feature_mode;
+        let depth_active = self.fs_exclusive_view.is_depth();
         let Some(picker) = self.ring_picker.as_mut() else {
             return false;
         };
         let Some(&row) = picker_rows_for_context(picker.context).get(picker.current_row()) else {
             return false;
         };
+        if row == RingPickerRowId::FitMode && depth_active {
+            return false;
+        }
         let list = if row == RingPickerRowId::PostFilter {
             PickerListState {
                 mode: PickerListMode::PostFilterGroup,
@@ -6252,6 +6920,17 @@ impl App {
         row: RingPickerRowId,
         index: usize,
     ) {
+        if row == RingPickerRowId::FitMode && self.fs_exclusive_view.is_depth() {
+            return;
+        }
+        if row == RingPickerRowId::ItemRating
+            && self
+                .ring_picker
+                .as_ref()
+                .is_some_and(|picker| !self.picker_item_rating_input_allowed(picker.context))
+        {
+            return;
+        }
         let ai_mode = self.settings.ai_feature_mode;
         let mut changed = false;
         if let Some(picker) = self.ring_picker.as_mut() {
@@ -6445,7 +7124,7 @@ impl App {
         let _ = ctx;
     }
 
-    fn clear_native_video_ring_guide_overlay(&mut self, ctx: &egui::Context) {
+    pub(crate) fn clear_native_video_ring_guide_overlay(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
             self.set_native_video_ring_guide_overlay(None);
@@ -6477,7 +7156,7 @@ impl App {
         let _ = ctx;
     }
 
-    fn clear_native_video_mouse_gesture_overlay(&mut self, ctx: &egui::Context) {
+    pub(crate) fn clear_native_video_mouse_gesture_overlay(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
             self.set_native_video_ring_picker_overlay(None);
@@ -6977,7 +7656,10 @@ impl App {
         Option<(crate::ring_shortcut::RingPickerContainerTarget, u8, u8)>,
     ) {
         let item_rating_dirty = picker.dirty_rows.contains(&RingPickerRowId::ItemRating);
-        if item_rating_dirty {
+        // A pre-wait preview may already have durable receipts. Preserve its dirty
+        // row and Undo bookkeeping below, but never submit a new Grid item write
+        // while the shared gate blocks it (including a physical session's terminal).
+        if item_rating_dirty && self.picker_item_rating_input_allowed(picker.context) {
             let (_, error) = self.apply_picker_item_rating_targets(picker, picker.item_rating);
             if let Some(error) = error {
                 self.report_rating_write_error(&error);
@@ -7208,17 +7890,19 @@ impl App {
         if picker.dirty_rows.contains(&RingPickerRowId::GridSortOrder) {
             match picker.grid_sort_target {
                 RingPickerGridSortTarget::Global
-                    if self.settings.sort_order != picker.sort_order =>
+                    if self.grid_picker_sort_choice_changed(picker.grid_sort_choice) =>
                 {
-                    self.apply_grid_picker_sort_order(picker.sort_order);
+                    self.apply_grid_picker_sort_choice(picker.grid_sort_choice);
                 }
                 RingPickerGridSortTarget::Collection(target) => {
-                    self.request_collection_grid_set_order(
-                        target,
-                        crate::collection_store::CollectionOrderMode::Standard,
-                        picker.sort_order,
-                        crate::app::collection_grid::CollectionGridSetOrderRoute::StandardControl,
-                    );
+                    if let FolderSortChoice::Standard(sort_order) = picker.grid_sort_choice {
+                        self.request_collection_grid_set_order(
+                            target,
+                            crate::collection_store::CollectionOrderMode::Standard,
+                            sort_order,
+                            crate::app::collection_grid::CollectionGridSetOrderRoute::StandardControl,
+                        );
+                    }
                 }
                 RingPickerGridSortTarget::Global | RingPickerGridSortTarget::Locked(_) => {}
             }
@@ -7237,14 +7921,38 @@ impl App {
         }
     }
 
-    fn apply_grid_picker_sort_order(&mut self, sort_order: SortOrder) {
-        if self.settings.sort_order == sort_order {
+    fn grid_picker_sort_choice_changed(&self, choice: FolderSortChoice) -> bool {
+        match choice {
+            FolderSortChoice::Manual => !self.folder_manual_order_applied(),
+            FolderSortChoice::Standard(order) => {
+                self.settings.sort_order != order || self.folder_order.manual_active()
+            }
+        }
+    }
+
+    fn apply_grid_picker_sort_choice(&mut self, choice: FolderSortChoice) {
+        let capabilities = self.listing_sort_capabilities();
+        let disabled = match choice {
+            FolderSortChoice::Standard(order) => capabilities.disabled_reason(order),
+            FolderSortChoice::Manual => capabilities.manual_order_disabled_reason,
+        };
+        if disabled.is_some() {
             return;
         }
-        self.settings.sort_order = sort_order;
-        self.settings.save();
-        self.apply_sort_change_reload();
-        self.grid_scroll.set_reveal_requested(true);
+        let retry_lazy = matches!(choice, FolderSortChoice::Standard(order)
+            if order.lazy_metric().is_some());
+        if !self.grid_picker_sort_choice_changed(choice) && !retry_lazy {
+            return;
+        }
+        let before_order = self.settings.sort_order;
+        let changed = self.select_folder_sort(choice);
+        if matches!(choice, FolderSortChoice::Standard(_)) && (changed || retry_lazy) {
+            if self.settings.sort_order != before_order {
+                self.settings.save();
+            }
+            self.apply_sort_change_reload();
+            self.grid_scroll.set_reveal_requested(true);
+        }
     }
 
     fn apply_picker_thumb_aspect(&mut self, auto: bool, aspect: ThumbAspect) {
@@ -7297,6 +8005,7 @@ impl App {
             }
             let fit = picker.fit_mode.effective_for_flow(self.reading_flow);
             if picker.dirty_rows.contains(&RingPickerRowId::FitMode)
+                && !self.fs_exclusive_view.is_depth()
                 && self
                     .settings
                     .fullscreen_fit_mode
@@ -7474,7 +8183,17 @@ impl App {
         direction: RingDirection,
     ) -> Option<AddressBarNav> {
         let context = self.current_ring_shortcut_context();
-        self.trigger_ring_shortcut_action(ctx, context, direction, "gamepad-ring")
+        let command = self.right_drag_ring_command(context, direction, "gamepad-ring");
+        self.execute_right_drag_command_before_fullscreen_render(ctx, command)
+    }
+
+    #[cfg(test)]
+    pub(super) fn trigger_gamepad_ring_action_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        direction: RingDirection,
+    ) -> Option<AddressBarNav> {
+        self.trigger_gamepad_ring_action(ctx, direction)
     }
 
     pub(crate) fn trigger_ring_shortcut_action(
@@ -7521,7 +8240,18 @@ impl App {
         surface: crate::app::ActionSurface,
         source: &'static str,
     ) -> Option<AddressBarNav> {
-        self.apply_mouse_button(
+        self.apply_mouse_back_forward_button_with_repeat(ctx, forward, surface, source, false)
+    }
+
+    pub(crate) fn apply_mouse_back_forward_button_with_repeat(
+        &mut self,
+        ctx: &egui::Context,
+        forward: bool,
+        surface: crate::app::ActionSurface,
+        source: &'static str,
+        repeat: bool,
+    ) -> Option<AddressBarNav> {
+        self.dispatch_mouse_button_with_repeat(
             ctx,
             if forward {
                 MouseButtonSlot::Forward
@@ -7530,7 +8260,9 @@ impl App {
             },
             surface,
             source,
+            repeat,
         )
+        .navigation
     }
 
     pub(crate) fn update_mouse_middle_short_click(
@@ -7539,7 +8271,7 @@ impl App {
         allow_start: bool,
         surface: crate::app::ActionSurface,
     ) -> bool {
-        self.update_mouse_middle_short_click_with_release(ctx, allow_start, surface, true)
+        self.update_mouse_middle_short_click_with_release(ctx, allow_start, surface, true, None)
     }
 
     pub(crate) fn cancel_mouse_middle_short_click(&mut self) {
@@ -7552,20 +8284,61 @@ impl App {
         allow_start: bool,
         surface: crate::app::ActionSurface,
         allow_release: bool,
+        excluded_start_rect: Option<egui::Rect>,
     ) -> bool {
-        let sample = ctx.input(|i| MouseMiddleInputSample {
-            is_down: i.pointer.button_down(egui::PointerButton::Middle),
-            is_pressed: i.pointer.button_pressed(egui::PointerButton::Middle),
-            is_released: allow_release && i.pointer.button_released(egui::PointerButton::Middle),
-            current_pos: i.pointer.interact_pos(),
+        let events = ctx.input(|input| input.pointer.button_events().collect::<Vec<_>>());
+        let now = Instant::now();
+        let mut clicked = false;
+        for event in events {
+            let sample = match event {
+                egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Middle,
+                    pos,
+                } => MouseMiddleInputSample {
+                    is_down: true,
+                    is_pressed: true,
+                    is_released: false,
+                    current_pos: Some(pos),
+                },
+                egui::PointerButtonEvent::Released {
+                    button: egui::PointerButton::Middle,
+                    pos,
+                } => MouseMiddleInputSample {
+                    is_down: false,
+                    is_pressed: false,
+                    is_released: allow_release && pos.is_some(),
+                    current_pos: pos,
+                },
+                _ => continue,
+            };
+            clicked |= update_mouse_middle_click_state(
+                &mut self.mouse_middle_click_start,
+                sample,
+                surface,
+                // A terminal release clears PointerState::press_origin. Keep
+                // admission attached to each physical press in this sequence.
+                allow_start
+                    && !(sample.is_pressed
+                        && sample.current_pos.is_some_and(|pos| {
+                            excluded_start_rect.is_some_and(|rect| rect.contains(pos))
+                        })),
+                now,
+            );
+        }
+        let sample = ctx.input(|input| MouseMiddleInputSample {
+            is_down: input.pointer.button_down(egui::PointerButton::Middle),
+            is_pressed: false,
+            is_released: false,
+            current_pos: input.pointer.interact_pos(),
         });
-        update_mouse_middle_click_state(
-            &mut self.mouse_middle_click_start,
-            sample,
-            surface,
-            allow_start,
-            Instant::now(),
-        )
+        clicked
+            | update_mouse_middle_click_state(
+                &mut self.mouse_middle_click_start,
+                sample,
+                surface,
+                allow_start,
+                now,
+            )
     }
 
     pub(crate) fn apply_mouse_button(
@@ -7589,6 +8362,19 @@ impl App {
         surface: crate::app::ActionSurface,
         source: &'static str,
     ) -> MouseButtonDispatchResult {
+        self.dispatch_mouse_button_with_repeat(ctx, slot, surface, source, false)
+    }
+
+    /// Browser-key repeats keep their normal assignment behavior, but may not
+    /// start a script. Resolve the assignment before applying that distinction.
+    pub(crate) fn dispatch_mouse_button_with_repeat(
+        &mut self,
+        ctx: &egui::Context,
+        slot: MouseButtonSlot,
+        surface: crate::app::ActionSurface,
+        source: &'static str,
+        repeat: bool,
+    ) -> MouseButtonDispatchResult {
         self.note_input_surface(surface);
         let context = self.ring_shortcut_context_for_surface(surface);
         let action = self
@@ -7596,6 +8382,9 @@ impl App {
             .ring_shortcuts
             .mouse_button_profile(context)
             .action(slot);
+        if repeat && action.script_slot_key_action().is_some() {
+            return MouseButtonDispatchResult::default();
+        }
         if !action.is_valid_for_mouse_button_context(context) {
             crate::logger::log(format!(
                 "[input-nav] source={source} ignored invalid mouse button action={} context={context:?}",
@@ -7622,9 +8411,15 @@ impl App {
             action.as_str()
         ));
         let dispatched_action = action.clone();
+        let script_slot = (context != RingShortcutContext::Grid
+            && !self.operation_script_uses_native_video())
+        .then(|| action.script_slot_key_action())
+        .flatten()
+        .and_then(super::operation_script_runtime::script_slot_number);
         MouseButtonDispatchResult {
             navigation: self.apply_ring_action(ctx, context, action, source),
             dispatched_action: Some(dispatched_action),
+            script_slot,
         }
     }
 
@@ -7655,20 +8450,6 @@ impl App {
         Some(nav)
     }
 
-    fn location_navigation_blocked(&mut self) -> bool {
-        if self.is_snapshot_active() {
-            self.show_feedback_warning(
-                "スナップショット中は他のフォルダに移動できません".to_string(),
-            );
-            return true;
-        }
-        if self.global_search.active || self.favsearch.active || self.tag_view.active {
-            self.show_feedback_warning("検索中は場所ジャンプを使用できません".to_string());
-            return true;
-        }
-        false
-    }
-
     fn apply_ring_favorite_slot(
         &mut self,
         ctx: &egui::Context,
@@ -7695,110 +8476,7 @@ impl App {
         }
         self.bump_input_seq(source, Some(&format!("favorite_slot={slot}")));
         ctx.request_repaint();
-        Some(AddressBarNav::Direct(
-            target,
-            crate::app::StartupListIntent::ExplicitList,
-        ))
-    }
-
-    fn apply_ring_drive_letter(
-        &mut self,
-        letter: char,
-        source: &'static str,
-    ) -> Option<AddressBarNav> {
-        if self.location_navigation_blocked() {
-            return None;
-        }
-        let path = super::drive_root_path_for_letter(letter)?;
-        let Some(resolved) = crate::folder_tree::resolve_openable_path(&path) else {
-            self.show_feedback_warning(format!("ドライブが見つかりません: {}", path.display()));
-            return None;
-        };
-        if self.projected_viewer_session_open() {
-            self.close_fullscreen();
-        }
-        self.bump_input_seq(source, Some(&format!("drive={}", path.display())));
-        Some(AddressBarNav::Direct(
-            resolved,
-            crate::app::StartupListIntent::ExplicitList,
-        ))
-    }
-
-    fn apply_current_drive_root(&mut self, source: &'static str) -> Option<AddressBarNav> {
-        if self.location_navigation_blocked() {
-            return None;
-        }
-        let Some(path) = self.current_location_root() else {
-            self.show_feedback_warning("現在位置のルートディレクトリが見つかりません".to_string());
-            return None;
-        };
-        let Some(resolved) = crate::folder_tree::resolve_openable_path(&path) else {
-            self.show_feedback_warning(format!(
-                "ルートディレクトリが見つかりません: {}",
-                path.display()
-            ));
-            return None;
-        };
-        if self.projected_viewer_session_open() {
-            self.close_fullscreen();
-        }
-        self.bump_input_seq(
-            source,
-            Some(&format!("current_drive_root={}", path.display())),
-        );
-        Some(AddressBarNav::Direct(
-            resolved,
-            crate::app::StartupListIntent::ExplicitList,
-        ))
-    }
-
-    fn apply_switch_drive_letter(
-        &mut self,
-        letter: char,
-        source: &'static str,
-    ) -> Option<AddressBarNav> {
-        if self.location_navigation_blocked() {
-            return None;
-        }
-        let root = super::drive_root_path_for_letter(letter)?;
-        let drive_key = super::drive_current_key_for_letter(letter)?;
-        let remembered = self.active_drive_current_dir(letter);
-        let remembered_resolved = remembered.as_ref().and_then(|path| {
-            let resolved = crate::folder_tree::resolve_openable_path(path)?;
-            (super::drive_current_key_for_path(&resolved) == Some(drive_key.clone()))
-                .then_some(resolved)
-        });
-        let target = if let Some(path) = remembered_resolved {
-            path
-        } else {
-            if let Some(path) = remembered.as_ref() {
-                self.show_feedback_warning(format!(
-                    "{} の最後の場所が見つかりません。ルートへ移動します: {}",
-                    drive_key,
-                    path.display()
-                ));
-            }
-            let Some(resolved_root) = crate::folder_tree::resolve_openable_path(&root) else {
-                self.show_feedback_warning(format!("ドライブが見つかりません: {}", root.display()));
-                return None;
-            };
-            resolved_root
-        };
-        if self.projected_viewer_session_open() {
-            self.close_fullscreen();
-        }
-        self.bump_input_seq(
-            source,
-            Some(&format!(
-                "switch_drive={} target={}",
-                drive_key,
-                target.display()
-            )),
-        );
-        Some(AddressBarNav::Direct(
-            target,
-            crate::app::StartupListIntent::ExplicitList,
-        ))
+        Some(AddressBarNav::WorkerFavorite(target))
     }
 
     fn apply_ring_location_action(
@@ -7807,37 +8485,28 @@ impl App {
         action: &RingActionId,
         source: &'static str,
     ) -> Option<AddressBarNav> {
-        if self.location_navigation_blocked() {
+        if self.location_jump_snapshot_blocked() {
             return None;
         }
-        if let Some(stars) = action.location_rating_stars() {
-            self.bump_input_seq(source, Some(&format!("rating_view={stars}")));
-            self.enter_rating_view(stars);
-            return None;
-        }
-        let nav = match action {
-            RingActionId::OpenLocationDriveList => AddressBarNav::DriveList(None),
-            RingActionId::OpenLocationReadingHistory => {
-                AddressBarNav::ReadingHistory(ReadingHistoryEntrance::Menu)
+        let target = if let Some(stars) = action.location_rating_stars() {
+            LocationJumpTarget::Rating(stars)
+        } else {
+            match action {
+                RingActionId::OpenLocationDriveList => LocationJumpTarget::DriveList,
+                RingActionId::OpenLocationReadingHistory => LocationJumpTarget::ReadingHistory,
+                RingActionId::OpenLocationBooksRoot => LocationJumpTarget::BooksRoot,
+                RingActionId::OpenLocationDesktop => {
+                    self.quick_location_target(crate::known_folders::desktop_dir(), "デスクトップ")?
+                }
+                RingActionId::OpenLocationPictures => {
+                    self.quick_location_target(crate::known_folders::pictures_dir(), "ピクチャ")?
+                }
+                RingActionId::OpenLocationDownloads => self
+                    .quick_location_target(crate::known_folders::downloads_dir(), "ダウンロード")?,
+                _ => return None,
             }
-            RingActionId::OpenLocationBooksRoot => AddressBarNav::BooksRoot,
-            RingActionId::OpenLocationDesktop => {
-                self.quick_location_nav(crate::known_folders::desktop_dir(), "デスクトップ")?
-            }
-            RingActionId::OpenLocationPictures => {
-                self.quick_location_nav(crate::known_folders::pictures_dir(), "ピクチャ")?
-            }
-            RingActionId::OpenLocationDownloads => {
-                self.quick_location_nav(crate::known_folders::downloads_dir(), "ダウンロード")?
-            }
-            _ => return None,
         };
-        if self.projected_viewer_session_open() {
-            self.close_fullscreen();
-        }
-        self.bump_input_seq(source, Some(&format!("{nav:?}")));
-        ctx.request_repaint();
-        Some(nav)
+        self.location_jump_nav(ctx, target, source)
     }
 
     pub(crate) fn apply_location_navigation_key_action(
@@ -7850,13 +8519,13 @@ impl App {
             return self.apply_ring_favorite_slot(ctx, slot, source);
         }
         if let Some(letter) = action.drive_letter() {
-            return self.apply_ring_drive_letter(letter, source);
+            return self.apply_ring_drive_letter(ctx, letter, source);
         }
         if action == KeyAction::GridOpenCurrentDriveRoot {
-            return self.apply_current_drive_root(source);
+            return self.apply_current_drive_root(ctx, source);
         }
         if let Some(letter) = action.switch_drive_letter() {
-            return self.apply_switch_drive_letter(letter, source);
+            return self.apply_switch_drive_letter(ctx, letter, source);
         }
         if let Some(ring_action) = ring_location_action_for_key_action(action) {
             return self.apply_ring_location_action(ctx, &ring_action, source);
@@ -7868,9 +8537,13 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_pinned_tag_key_action(&mut self, action: KeyAction, source: &'static str) {
+    pub(crate) fn apply_pinned_tag_key_action(
+        &mut self,
+        action: KeyAction,
+        source: &'static str,
+    ) -> bool {
         let Some(slot) = action.pinned_tag_slot_number() else {
-            return;
+            return false;
         };
         let Some(name) = self
             .settings
@@ -7881,7 +8554,7 @@ impl App {
             .map(|tag| tag.name.clone())
         else {
             self.show_feedback_warning(format!("ピン留めタグ {slot} は未登録です"));
-            return;
+            return false;
         };
         self.bump_input_seq(source, Some(&format!("pinned_tag_slot={slot}")));
         // ピン留めタグ KeyAction は Grid コンテキスト専用 (keymap テストで固定) なので
@@ -7896,9 +8569,10 @@ impl App {
             .is_empty()
         {
             self.show_feedback_warning("[タグ対象なし]".to_string());
-            return;
+            return false;
         }
         self.request_tag_toggle_for_selection(&name, crate::app::ActionSurface::MainWindow);
+        true
     }
 
     pub(crate) fn apply_history_clear_key_action(
@@ -7940,11 +8614,11 @@ impl App {
         self.apply_ring_favorite_slot(ctx, next + 1, source)
     }
 
-    fn quick_location_nav(
+    fn quick_location_target(
         &mut self,
         path: Option<std::path::PathBuf>,
         label: &'static str,
-    ) -> Option<AddressBarNav> {
+    ) -> Option<LocationJumpTarget> {
         let Some(path) = path else {
             self.show_feedback_warning(format!("{label} が見つかりません"));
             return None;
@@ -7953,10 +8627,7 @@ impl App {
             self.show_feedback_warning(format!("場所が見つかりません: {}", path.display()));
             return None;
         };
-        Some(AddressBarNav::Direct(
-            resolved,
-            crate::app::StartupListIntent::ExplicitList,
-        ))
+        Some(LocationJumpTarget::Physical(resolved))
     }
 
     fn apply_tree_folder_nav(&mut self, ctx: &egui::Context, forward: bool, source: &'static str) {
@@ -7974,11 +8645,16 @@ impl App {
             ) {
                 return;
             }
-            self.handle_grid_tree_folder_nav(forward, source);
+            self.handle_grid_tree_folder_nav(ctx, forward, source);
         }
     }
 
-    fn handle_grid_tree_folder_nav(&mut self, forward: bool, source: &'static str) {
+    fn handle_grid_tree_folder_nav(
+        &mut self,
+        ctx: &egui::Context,
+        forward: bool,
+        source: &'static str,
+    ) {
         self.bump_input_seq(
             source,
             Some(if forward { "tree_forward" } else { "tree_back" }),
@@ -7987,7 +8663,6 @@ impl App {
         let in_favsearch = self.favsearch.active;
         let in_global_search = self.global_search.active;
         let in_global_search_drilled = in_global_search && self.global_search.drill.is_some();
-        let in_tag_view = self.tag_view.active;
 
         if self.is_snapshot_active() {
             let _ = self.snapshot_navigate_grid(forward);
@@ -7998,12 +8673,11 @@ impl App {
             self.cancel_pending_folder_nav();
         } else if in_favsearch {
             self.favsearch_ctrl_nav(forward);
-        } else if in_tag_view {
-            self.cancel_pending_folder_nav();
+        } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
         } else if self.items_are_subfolder_expansion_view {
             self.cancel_pending_folder_nav();
         } else if self.zip_nav_handle_ctrl_updown(forward) {
-        } else if self.start_smart_folder_scope_nav(forward, false) {
+        } else if self.start_list_origin_grid_navigation(ctx, forward, false) {
         } else if let Some(cur) = self.effective_folder() {
             self.start_folder_nav(cur, forward, FolderNavMode::Grid);
         }
@@ -8047,12 +8721,13 @@ impl App {
             );
             if self.is_snapshot_active() {
                 let _ = self.snapshot_navigate_grid_page(forward);
-            } else if self.global_search.active || self.favsearch.active || self.tag_view.active {
-            } else if self.show_search_bar
-                || self.items_are_subfolder_expansion_view
-                || self.items_are_smart_folder_view
-            {
+            } else if self.global_search.active || self.favsearch.active {
+            } else if self.show_search_bar {
                 self.cancel_pending_folder_nav();
+            } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
+            } else if self.items_are_subfolder_expansion_view || self.items_are_smart_folder_view {
+                self.cancel_pending_folder_nav();
+            } else if self.start_list_origin_grid_navigation(ctx, forward, true) {
             } else if let Some(cur) = self.effective_folder() {
                 self.start_folder_nav(cur, forward, FolderNavMode::SiblingGrid);
             }
@@ -8086,6 +8761,56 @@ impl App {
         action: RingActionId,
         source: &'static str,
     ) -> Option<AddressBarNav> {
+        self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::DrawOwned)
+    }
+
+    pub(crate) fn apply_ring_action_before_fullscreen_render(
+        &mut self,
+        ctx: &egui::Context,
+        context: RingShortcutContext,
+        action: RingActionId,
+        source: &'static str,
+    ) -> Option<AddressBarNav> {
+        self.apply_ring_action_in_phase(ctx, context, action, source, RingScriptPhase::BeforeRender)
+    }
+
+    fn apply_ring_action_in_phase(
+        &mut self,
+        ctx: &egui::Context,
+        context: RingShortcutContext,
+        action: RingActionId,
+        source: &'static str,
+        phase: RingScriptPhase,
+    ) -> Option<AddressBarNav> {
+        if context == RingShortcutContext::Grid && self.detached_viewer_editing_blocks_grid_input()
+        {
+            self.notify_detached_viewer_editing_grid_input_blocked(ctx);
+            return None;
+        }
+        if let Some(key) = action.script_slot_key_action() {
+            let slot = super::operation_script_runtime::script_slot_number(key)?;
+            return self.apply_ring_script_slot(ctx, context, slot, phase);
+        }
+        // These alternate input routes share Depth's fullscreen restrictions.
+        // Panorama keeps its released ring behavior; its key restrictions remain separate.
+        if context == RingShortcutContext::ImageFullscreen
+            && self.fullscreen_idx.is_some_and(|idx| {
+                self.fs_exclusive_view_active(idx)
+                    == Some(crate::fs_exclusive_view::ExclusiveViewKind::Depth)
+            })
+        {
+            match &action {
+                RingActionId::ImageToggleMetadata => {
+                    self.toggle_depth_panel();
+                    ctx.request_repaint();
+                    return None;
+                }
+                RingActionId::ImageZoomMode
+                | RingActionId::ImagePixelGrid
+                | RingActionId::ImageComparePin => return None,
+                _ => {}
+            }
+        }
         if self.page_overview.session().is_some() && context == RingShortcutContext::ImageFullscreen
         {
             if self.page_overview_ring_action_executable(context, &action)
@@ -8101,11 +8826,41 @@ impl App {
         {
             return None;
         }
+        if let Some(key_action) = action.saved_group_key_action() {
+            // Admission must precede close. The lease is only a check here;
+            // apply_saved_group_key_action reacquires the post-close grid source.
+            self.saved_group_open_source_if_allowed(key_action)?;
+            if self.projected_viewer_session_open() {
+                #[cfg(windows)]
+                let close_failed = match self.close_fullscreen_to_completion(ctx) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        crate::logger::log(format!(
+                            "[saved-group] fullscreen close failed: {error:?}"
+                        ));
+                        true
+                    }
+                };
+                #[cfg(not(windows))]
+                let close_failed = {
+                    self.close_fullscreen();
+                    false
+                };
+                if close_failed || self.projected_viewer_session_open() {
+                    crate::logger::log("[saved-group] fullscreen remained open; request rejected");
+                    self.show_feedback_warning(
+                        "全画面を閉じられなかったため開けませんでした".into(),
+                    );
+                    return None;
+                }
+            }
+            return self.apply_saved_group_key_action(ctx, key_action);
+        }
         if let Some(slot) = action.favorite_slot_number() {
             return self.apply_ring_favorite_slot(ctx, slot, source);
         }
         if let Some(letter) = action.drive_letter() {
-            return self.apply_ring_drive_letter(letter, source);
+            return self.apply_ring_drive_letter(ctx, letter, source);
         }
         if action.location_rating_stars().is_some()
             || matches!(
@@ -8123,6 +8878,27 @@ impl App {
 
         match action {
             RingActionId::None | RingActionId::Unknown(_) => None,
+            // Script slots are routed above, before ordinary ring action dispatch.
+            RingActionId::ScriptSlot1
+            | RingActionId::ScriptSlot2
+            | RingActionId::ScriptSlot3
+            | RingActionId::ScriptSlot4
+            | RingActionId::ScriptSlot5
+            | RingActionId::ScriptSlot6
+            | RingActionId::ScriptSlot7
+            | RingActionId::ScriptSlot8
+            | RingActionId::ScriptSlot9
+            | RingActionId::ScriptSlot10
+            | RingActionId::ScriptSlot11
+            | RingActionId::ScriptSlot12
+            | RingActionId::ScriptSlot13
+            | RingActionId::ScriptSlot14
+            | RingActionId::ScriptSlot15
+            | RingActionId::ScriptSlot16
+            | RingActionId::ScriptSlot17
+            | RingActionId::ScriptSlot18
+            | RingActionId::ScriptSlot19
+            | RingActionId::ScriptSlot20 => None,
             action @ (RingActionId::CopyFiles
             | RingActionId::ImageCopyPath
             | RingActionId::ImageCopyFileName
@@ -8228,6 +9004,14 @@ impl App {
                 self.show_operation_customize = true;
                 None
             }
+            RingActionId::ClearSearchInputHistory if context == RingShortcutContext::Grid => {
+                self.execute_clear_search_input_history();
+                None
+            }
+            RingActionId::ClearReadingHistory if context == RingShortcutContext::Grid => {
+                self.request_clear_reading_history();
+                None
+            }
             RingActionId::ClearRecentFolders if context == RingShortcutContext::Grid => {
                 self.execute_clear_recent_folders();
                 None
@@ -8255,7 +9039,7 @@ impl App {
             }
             RingActionId::GridSelectAll if context == RingShortcutContext::Grid => {
                 for &idx in &self.visible_indices {
-                    if self.items.get(idx).is_some_and(|it| it.is_checkable()) {
+                    if self.grid_item_can_be_checked(idx) {
                         self.checked.insert(idx);
                     }
                 }
@@ -8431,6 +9215,17 @@ impl App {
                 self.apply_ring_image_spread_shift(ctx, 1, source);
                 None
             }
+            RingActionId::ImageSpreadStepPrev | RingActionId::ImageSpreadStepNext
+                if context == RingShortcutContext::ImageFullscreen =>
+            {
+                let dir = if action == RingActionId::ImageSpreadStepNext {
+                    1
+                } else {
+                    -1
+                };
+                self.apply_ring_image_spread_step(ctx, dir, source);
+                None
+            }
             RingActionId::ImageRotateLeft if context == RingShortcutContext::ImageFullscreen => {
                 if let Some(fs_idx) = self.fullscreen_idx {
                     if self.current_fullscreen_spread_is_double(fs_idx) {
@@ -8534,8 +9329,11 @@ impl App {
                         if let Some(crate::fs_animation::FsCacheEntry::Video { player, .. }) =
                             self.fs_cache.get(&fs_idx)
                         {
-                            let _ =
-                                player.seek_relative(delta_secs, crate::video::SeekOrigin::User);
+                            let _ = player.seek_relative(
+                                delta_secs,
+                                crate::video::SeekPlayback::PreserveIntent,
+                                crate::video::SeekOrigin::User,
+                            );
                         }
                     }
                 }
@@ -8630,6 +9428,78 @@ impl App {
         }
     }
 
+    fn apply_ring_script_slot(
+        &mut self,
+        ctx: &egui::Context,
+        context: RingShortcutContext,
+        slot: u8,
+        phase: RingScriptPhase,
+    ) -> Option<AddressBarNav> {
+        use super::operation_script_runtime::{ScriptInputSurface, ScriptRunResult};
+        match context {
+            RingShortcutContext::Grid => {
+                match self.run_script_slot(ctx, slot, ScriptInputSurface::Grid, false) {
+                    ScriptRunResult::Grid { nav, .. } => nav,
+                    _ => None,
+                }
+            }
+            RingShortcutContext::ImageFullscreen => {
+                if matches!(phase, RingScriptPhase::DrawOwned) {
+                    // Stage 2b returns the request to the draw owner. Never run
+                    // through the pre-render finisher from inside its render pass.
+                    return None;
+                }
+                let fs_idx = self.fullscreen_idx?;
+                let mut action = crate::ui_fullscreen::FsKeyAction::default();
+                let feedback =
+                    self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
+                self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                self.notify_fullscreen_script_feedback(feedback);
+                None
+            }
+            RingShortcutContext::VideoFullscreen => {
+                if self.operation_script_uses_native_video() {
+                    // Native operations finish here, including their ordinary
+                    // navigation/close handling. Do not also return a draw request.
+                    self.run_script_slot(ctx, slot, ScriptInputSurface::Viewer, false);
+                    return None;
+                }
+                if matches!(phase, RingScriptPhase::DrawOwned) {
+                    return None;
+                }
+                let fs_idx = self.fullscreen_idx?;
+                let mut action = crate::ui_fullscreen::FsKeyAction::default();
+                let feedback =
+                    self.run_fullscreen_script_slot_for_action(ctx, slot, &mut action, &mut None);
+                self.finish_fullscreen_key_action(ctx, fs_idx, action);
+                self.notify_fullscreen_script_feedback(feedback);
+                None
+            }
+        }
+    }
+
+    fn apply_right_drag_action_in_phase(
+        &mut self,
+        ctx: &egui::Context,
+        context: RingShortcutContext,
+        action: RingActionId,
+        source: &'static str,
+        phase: RingScriptPhase,
+        script_slot: &mut Option<u8>,
+    ) -> Option<AddressBarNav> {
+        if matches!(phase, RingScriptPhase::DrawOwned)
+            && context != RingShortcutContext::Grid
+            && !self.operation_script_uses_native_video()
+            && let Some(slot) = action
+                .script_slot_key_action()
+                .and_then(super::operation_script_runtime::script_slot_number)
+        {
+            *script_slot = Some(slot);
+            return None;
+        }
+        self.apply_ring_action_in_phase(ctx, context, action, source, phase)
+    }
+
     fn apply_ring_grid_column_count(&mut self, cols: usize) {
         self.set_grid_view_mode(crate::settings::GridViewMode::Thumbnail);
         if cols != self.settings.grid_cols {
@@ -8669,17 +9539,13 @@ impl App {
         match context {
             RingShortcutContext::ImageFullscreen => {
                 let detached = self.viewer_session_is_detached();
-                self.handle_fullscreen_close_request();
-                if !detached {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    #[cfg(windows)]
-                    self.observe_viewport_presentation_command(
-                        ctx.viewport_id(),
-                        crate::presentation_observer::WindowAction::Focus,
-                        "gamepad::apply_ring_close_fullscreen",
-                        "viewport_command=Focus",
-                    );
-                }
+                let outcome = self.handle_fullscreen_close_request();
+                self.route_fullscreen_close_entry_focus(
+                    ctx,
+                    outcome,
+                    !detached,
+                    "gamepad::apply_ring_close_fullscreen",
+                );
                 ctx.request_repaint();
             }
             RingShortcutContext::VideoFullscreen => {
@@ -8707,7 +9573,7 @@ impl App {
         request_ring_overlay_repaint(ctx);
     }
 
-    fn move_grid_selection_to_edge(
+    pub(crate) fn move_grid_selection_to_edge(
         &mut self,
         ctx: &egui::Context,
         edge: GridSelectionEdge,
@@ -8795,10 +9661,43 @@ impl App {
     }
 
     fn visual_spread_shift_dir(&self, right: bool) -> i32 {
-        let rtl = self.spread_mode.advances_right_to_left();
+        let rtl = self.input_advances_right_to_left();
         match (right, rtl) {
             (true, false) | (false, true) => 1,
             (true, true) | (false, false) => -1,
+        }
+    }
+
+    fn apply_ring_image_spread_step(
+        &mut self,
+        ctx: &egui::Context,
+        dir: i32,
+        source: &'static str,
+    ) {
+        let Some(fs_idx) = self.fullscreen_idx else {
+            return;
+        };
+        let mut action = crate::ui_fullscreen::FsKeyAction::default();
+        self.queue_spread_step_action_for_frame(
+            ctx,
+            fs_idx,
+            dir,
+            &mut action,
+            self.gamepad_operation_for_navigation(ctx),
+        );
+        if !action.page_nav.is_none() || action.jump_to.is_some() {
+            self.bump_input_seq(source, Some(&format!("spread_step_dir={dir}")));
+            self.handle_fs_navigation(
+                ctx,
+                false,
+                false,
+                None,
+                None,
+                None,
+                action.page_nav,
+                action.jump_to,
+                fs_idx,
+            );
         }
     }
 
@@ -9195,7 +10094,7 @@ impl App {
                 PadDir::Up | PadDir::Down | PadDir::Left | PadDir::Right => {}
             }
         }
-        let rtl = self.spread_mode.advances_right_to_left();
+        let rtl = self.input_advances_right_to_left();
         let base_delta = match dir {
             PadDir::Right if !rtl => 1,
             PadDir::Right => -1,
@@ -9231,7 +10130,7 @@ impl App {
     }
 
     fn handle_gamepad_spread_nudge(&mut self, ctx: &egui::Context, fs_idx: usize, dir: PadDir) {
-        let rtl = self.spread_mode.advances_right_to_left();
+        let rtl = self.input_advances_right_to_left();
         let nudge_dir = match dir {
             PadDir::Right if !rtl => Some(1),
             PadDir::Right => Some(-1),
@@ -9355,7 +10254,7 @@ impl App {
         }
         let current = self
             .fs_video_player(fs_idx)
-            .map(|player| player.position())
+            .map(|player| player.user_seek_base_secs())
             .unwrap_or(0.0);
         let selected = markers
             .iter()
@@ -9379,10 +10278,6 @@ impl App {
             self.show_feedback_warning(
                 "スナップショット中は他のフォルダに移動できません".to_string(),
             );
-            return;
-        }
-        if self.global_search.active || self.favsearch.active || self.tag_view.active {
-            self.show_feedback_warning("検索中は場所リストを開けません".to_string());
             return;
         }
         let rating_counts = self.rating_counts();
@@ -9548,12 +10443,12 @@ impl App {
             self.cancel_pending_folder_nav();
         } else if in_favsearch {
             self.favsearch_ctrl_nav(forward);
+        } else if self.route_tag_view_grid_book_navigation(ctx, forward) {
         } else if self.items_are_subfolder_expansion_view {
             self.cancel_pending_folder_nav();
         } else if self.zip_nav_handle_ctrl_updown(forward) {
             // ネスト ZIP 内: ツリーを DFS で前後のノードへ (#4 改)。端では false → 下で ZIP を抜ける。
-        } else if self.start_collection_outer_grid_navigation(ctx, forward) {
-        } else if self.start_smart_folder_scope_nav(forward, false) {
+        } else if self.start_list_origin_grid_navigation(ctx, forward, false) {
         } else if let Some(cur) = self.effective_folder() {
             self.start_folder_nav(cur, forward, FolderNavMode::Grid);
         }
@@ -9569,7 +10464,7 @@ impl App {
             {
                 self.request_folder_tree_pane_close();
                 // worker scan 経由で開く (UI スレッドの read_dir ブロック回避)。
-                self.start_folder_pane_open(path);
+                self.start_user_folder_pane_open(path);
                 return None;
             }
             return None;
@@ -9585,6 +10480,10 @@ impl App {
             return None;
         }
         if !self.guard_reading_history_open(idx) {
+            return None;
+        }
+        if self.activate_main_zipdir(idx, ctx) != crate::app::ZipDirActivationOutcome::NotApplicable
+        {
             return None;
         }
         self.capture_main_list_restore_cursor();
@@ -9608,13 +10507,6 @@ impl App {
                     crate::app::StartupListIntent::container_open(auto_fullscreen),
                 ) {
                     return None;
-                }
-                if !crate::folder_tree::is_virtual_folder(&p) {
-                    self.note_reading_history_open(idx);
-                    self.maybe_suppress_rating_filter_for_opened_container(idx);
-                    if auto_fullscreen {
-                        self.pending_auto_fs_open = true;
-                    }
                 }
                 Some(self.grid_physical_navigation(idx, p, auto_fullscreen))
             }
@@ -9675,11 +10567,9 @@ impl App {
                 self.open_rating_view_zipdir(zip_path, dir_prefix);
                 None
             }
-            // ネスト ZIP ツリーの子コンテナへ降りる (Phase 3)。
-            Some(GridItem::ZipDir { dir_prefix, .. }) => {
-                // ★付きの本を絞り込み中に開くと中身が空表示になるのを防ぐ (Codex P2)。
-                self.maybe_suppress_rating_filter_for_opened_zip_book(idx);
-                self.zip_nav_enter(&dir_prefix);
+            // ZipDir activation はキーボード・マウスと同じ入口で意図を決める。
+            Some(GridItem::ZipDir { .. }) => {
+                // Main activation was consumed before the generic detached router.
                 None
             }
             // ファイル名スタック (v2.0.0): 集約グリッドのセルは上の stack_try_open_from_grid で
@@ -10977,6 +11867,30 @@ mod manual_nav_wrap_input_tests {
     use super::*;
     use crate::ui_fullscreen::page_turn_submission_tests::{frame, ready_app};
 
+    fn single_rtl_pad_direction(dir: PadDir, expected: usize) {
+        let ctx = egui::Context::default();
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        app.settings.page_turn_animation_enabled = false;
+        app.reading_direction = crate::settings::ReadingDirection::Rtl;
+        app.fullscreen_idx = Some(1);
+        app.selected = Some(1);
+        assert_eq!(app.dpad_route(), DpadRoute::Still(1));
+        frame(&ctx, |_, ctx| {
+            app.handle_gamepad_direction(ctx, dir, false);
+        });
+        assert_eq!(app.fullscreen_idx, Some(expected));
+    }
+
+    #[test]
+    fn single_rtl_pad_right_goes_to_previous_page() {
+        single_rtl_pad_direction(PadDir::Right, 0);
+    }
+
+    #[test]
+    fn single_rtl_pad_left_goes_to_next_page() {
+        single_rtl_pad_direction(PadDir::Left, 2);
+    }
+
     #[test]
     fn manual_nav_wrap_gamepad_and_assigned_mouse_page_steps_land_at_the_same_endpoint() {
         for wrap in [false, true] {
@@ -11086,6 +12000,247 @@ mod tests {
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
 
+    #[test]
+    fn location_jump_key_ring_and_gamepad_picker_transport_targets_during_search() {
+        use crate::keymap::KeyAction;
+        use crate::ring_shortcut::{
+            GamepadLocationEntry, GamepadLocationNav, GamepadLocationPickerState, MouseButtonSlot,
+            RingActionId, RingDirection, RingShortcutContext,
+        };
+        use crate::ui_main::{AddressBarNav, LocationJumpTarget};
+        let ctx = egui::Context::default();
+        for kind in 0..4 {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            match kind {
+                0 => {
+                    app.global_search.active = true;
+                }
+                1 => {
+                    app.current_folder = Some(app.tmp.path().join("pre-search"));
+                    let row = app.tmp.path().join("result.zip");
+                    crate::global_search_ui::adopt_everything_for_test(
+                        &mut app,
+                        &ctx,
+                        "location-transport",
+                        crate::global_search_ui::everything_dataset_for_test(vec![
+                            crate::grid_item::GridItem::ZipFile(row),
+                        ]),
+                    );
+                    assert!(matches!(
+                        app.global_search.accepted,
+                        crate::global_search_ui::SearchAccepted::Everything { .. }
+                    ));
+                }
+                2 => app.favsearch.active = true,
+                _ => app.tag_view.active = true,
+            }
+            let nav = app.apply_location_navigation_key_action(
+                &ctx,
+                KeyAction::GridOpenLocationDriveList,
+                "test",
+            );
+            assert!(matches!(
+                nav,
+                Some(AddressBarNav::LocationJump(LocationJumpTarget::DriveList))
+            ));
+            let nav = app.apply_ring_action(
+                &ctx,
+                RingShortcutContext::Grid,
+                RingActionId::OpenLocationRating3,
+                "test",
+            );
+            assert!(matches!(
+                nav,
+                Some(AddressBarNav::LocationJump(LocationJumpTarget::Rating(3)))
+            ));
+            assert!(
+                app.rating_view_pending.is_none(),
+                "input must not start rating before dispatch"
+            );
+            app.settings.ring_shortcuts.mouse_buttons_grid.back =
+                RingActionId::OpenLocationDriveList;
+            let mouse = app.dispatch_mouse_button(
+                &ctx,
+                MouseButtonSlot::Back,
+                crate::app::ActionSurface::MainWindow,
+                "test-mouse",
+            );
+            assert!(matches!(
+                mouse.navigation,
+                Some(AddressBarNav::LocationJump(LocationJumpTarget::DriveList))
+            ));
+            app.settings
+                .ring_shortcuts
+                .profile_mut(RingShortcutContext::Grid)
+                .slots[RingDirection::Up.slot_index()] = RingActionId::OpenLocationBooksRoot;
+            let ring = app.trigger_gamepad_ring_action(&ctx, RingDirection::Up);
+            assert!(matches!(
+                ring,
+                Some(AddressBarNav::LocationJump(LocationJumpTarget::BooksRoot))
+            ));
+            app.open_gamepad_location_picker(&ctx);
+            assert!(app.gamepad_location_picker.is_some());
+            app.gamepad_location_picker = Some(GamepadLocationPickerState {
+                selected: 0,
+                scroll_top: 0,
+                entries: vec![GamepadLocationEntry {
+                    label: "test".into(),
+                    value: String::new(),
+                    nav: GamepadLocationNav::ReadingHistory,
+                }],
+            });
+            let nav = app.confirm_gamepad_location_picker(&ctx);
+            assert!(matches!(
+                nav,
+                Some(AddressBarNav::LocationJump(
+                    LocationJumpTarget::ReadingHistory
+                ))
+            ));
+            assert!(!app.items_are_reading_history_view);
+        }
+    }
+
+    #[test]
+    fn location_jump_plain_inputs_use_same_transport_and_favorites_defer_search_decision() {
+        use crate::ui_main::{AddressBarNav, LocationJumpTarget};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let nav = app.apply_location_navigation_key_action(
+            &ctx,
+            crate::keymap::KeyAction::GridOpenLocationDriveList,
+            "test",
+        );
+        assert!(matches!(
+            nav,
+            Some(AddressBarNav::LocationJump(LocationJumpTarget::DriveList))
+        ));
+        let target = app.tmp.path().join("favorite");
+        std::fs::create_dir(&target).unwrap();
+        app.settings
+            .favorites
+            .push(crate::settings::FavoriteEntry::new(
+                "test".into(),
+                target.clone(),
+            ));
+        app.global_search.active = true;
+        let nav = app.apply_ring_favorite_slot(&ctx, 1, "test");
+        assert!(matches!(nav, Some(AddressBarNav::WorkerFavorite(path)) if path == target));
+        assert!(app.global_search.active);
+    }
+
+    #[test]
+    fn saved_group_ring_book_request_is_allowed_during_grid_refresh() {
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        use std::sync::Arc;
+        let mut app = crate::app::setup_app_for_test();
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx: receiver,
+            intent: crate::books::BookOpIntent::List { navigation: None },
+            shelf_scope: None,
+        });
+        let view = Arc::new(crate::filename_stack::StackView::build(
+            Default::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            app.settings.stack_separator,
+            app.settings.sort_order,
+        ));
+        app.stack_view = Some(Arc::clone(&view));
+        app.stack_return_state =
+            Some(crate::filename_stack_ui::StackReturnState::Refreshing { view });
+        assert!(!app.grid_item_input_allowed());
+        for action in RingActionId::available_for_context(RingShortcutContext::Grid)
+            .iter()
+            .filter(|action| action.saved_group_key_action().is_some())
+        {
+            assert!(
+                super::grid_ring_action_allowed_during_refresh(action),
+                "{action:?}"
+            );
+        }
+        let nav = app.apply_ring_action(
+            &egui::Context::default(),
+            RingShortcutContext::Grid,
+            RingActionId::OpenBook1,
+            "saved-group-ring-test",
+        );
+        assert!(nav.is_none());
+        assert!(app.saved_group_open_request_id_for_test().is_some());
+        assert!(app.saved_group_open_modal_visible());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gamepad_batch_stops_semantics_after_any_modal_but_delivers_releases() {
+        use crate::gamepad::{PadButton, PadEvent};
+        use crate::ring_shortcut::{RingActionId, RingDirection, RingShortcutContext};
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        for action in [RingActionId::OpenBook1, RingActionId::OpenPreferences] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            let folder = app.tmp.path().join("parent").join("child");
+            std::fs::create_dir_all(&folder).unwrap();
+            app.current_folder = Some(folder.clone());
+            app.settings.gamepad_enabled = true;
+            app.settings
+                .ring_shortcuts
+                .profile_mut(RingShortcutContext::Grid)
+                .slots[RingDirection::Up.slot_index()] = action.clone();
+            let (_sender, receiver) = std::sync::mpsc::channel();
+            app.book_op_pending = Some(crate::books::BookOpPending {
+                rx: receiver,
+                intent: crate::books::BookOpIntent::List { navigation: None },
+                shelf_scope: None,
+            });
+            for event in [
+                PadEvent::ButtonPressed(PadButton::West),
+                PadEvent::ButtonPressed(PadButton::DPadUp),
+                PadEvent::ButtonReleased(PadButton::West),
+                PadEvent::ButtonReleased(PadButton::DPadUp),
+                PadEvent::ButtonPressed(PadButton::East),
+                PadEvent::ButtonReleased(PadButton::East),
+            ] {
+                app.gamepad.push_for_test(event);
+            }
+            let mut outcome = None;
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                let owner = app.keyboard_owner_for_pass(ctx);
+                assert!(!owner.blocks_legacy_main_shortcuts());
+                let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+                outcome = Some(app.dispatch_gamepad_batch(ctx, batch));
+                // The owner remains cached even though the real modal opened.
+                assert_eq!(app.keyboard_owner_for_pass(ctx), owner);
+            })
+            .drop_without_applying_deltas();
+            let outcome = outcome.unwrap();
+            assert!(app.common_modal_dialog_open(), "{action:?}");
+            assert!(
+                outcome.nav.is_none(),
+                "B must not navigate after {action:?}"
+            );
+            assert!(!outcome.dispatch_allowed);
+            assert!(app.folder_nav_pending.is_none());
+            assert_eq!(app.current_folder.as_ref(), Some(&folder));
+            for button in [PadButton::West, PadButton::East, PadButton::DPadUp] {
+                assert!(
+                    !app.gamepad.state.delivered_button_down(button),
+                    "{button:?}"
+                );
+            }
+            if action == RingActionId::OpenBook1 {
+                assert!(app.saved_group_open_modal_visible());
+            }
+            app.cancel_saved_group_open_for_other_nav();
+            app.show_preferences = false;
+            assert!(
+                app.handle_gamepad_back(&ctx).is_some(),
+                "B is otherwise executable"
+            );
+        }
+    }
+
     fn list_order_gamepad_fixture() -> crate::app::tests::phase_c_support::AppTestEnv {
         use crate::app::top_level_grid_view::TopLevelGridSurface;
         use crate::grid_item::{GridItem, ThumbnailState};
@@ -11146,8 +12301,8 @@ mod tests {
         let nav = app.handle_gamepad_grid_accept(&egui::Context::default());
         assert!(matches!(
             nav,
-            Some(crate::ui_main::AddressBarNav::Direct(path, _))
-                if path == folder.join("folder-book")
+            Some(crate::ui_main::AddressBarNav::GridFolder(intent))
+                if intent.path == folder.join("folder-book")
         ));
         assert_eq!(app.current_folder.as_ref(), Some(&folder));
         assert_list_order_gamepad_replaced_stale_snapshot(&app, &stale);
@@ -11741,11 +12896,11 @@ mod tests {
                             },
                         )
                         .unwrap();
-                    let crate::ui_main::AddressBarNav::Direct(path, intent) = nav else {
-                        panic!("favorite confirmation must produce a direct navigation");
+                    let crate::ui_main::AddressBarNav::WorkerFavorite(path) = nav else {
+                        panic!("favorite confirmation must produce a favorite navigation");
                     };
                     assert!(app.gamepad_favorite_picker.is_none());
-                    (path, intent)
+                    (path, crate::app::StartupListIntent::ExplicitList)
                 },
             );
         }
@@ -11759,10 +12914,16 @@ mod tests {
         app.bookmark_view_sort =
             crate::bookmark_browser::BookmarkViewSort::Normal(crate::settings::SortOrder::DateDesc);
         let picker = app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid);
-        assert_eq!(picker.sort_order, crate::settings::SortOrder::DateDesc);
+        assert_eq!(
+            picker.grid_sort_choice,
+            FolderSortChoice::Standard(crate::settings::SortOrder::DateDesc)
+        );
         app.bookmark_view_sort = crate::bookmark_browser::BookmarkViewSort::CreatedAtDesc;
         let picker = app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid);
-        assert_eq!(picker.sort_order, crate::settings::SortOrder::FileName);
+        assert_eq!(
+            picker.grid_sort_choice,
+            FolderSortChoice::Standard(crate::settings::SortOrder::FileName)
+        );
     }
 
     #[test]
@@ -11774,7 +12935,67 @@ mod tests {
         );
         assert_eq!(
             super::cycle_value(SortOrder::all(), SortOrder::SizeDesc, 1),
-            SortOrder::RatingAsc
+            SortOrder::DurationAsc
+        );
+    }
+
+    #[test]
+    fn duration_762_picker_selected_duration_uses_worker_reload() {
+        use crate::settings::SortOrder;
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let folder = app.tmp.path().join("picker-duration");
+        std::fs::create_dir(&folder).unwrap();
+        app.current_folder = Some(folder);
+        app.settings.sort_order = SortOrder::DurationAsc;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::DurationAsc));
+        let pending = app
+            .folder_pane_open_pending
+            .as_ref()
+            .expect("duration worker reload");
+        pending
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn page_count_picker_selected_page_count_uses_worker_reload() {
+        use crate::settings::SortOrder;
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let folder = app.tmp.path().join("picker-page-count");
+        std::fs::create_dir(&folder).unwrap();
+        app.current_folder = Some(folder);
+        app.settings.sort_order = SortOrder::PageCountAsc;
+        app.apply_grid_picker_sort_choice(FolderSortChoice::Standard(SortOrder::PageCountAsc));
+        let pending = app
+            .folder_pane_open_pending
+            .as_ref()
+            .expect("page count worker reload");
+        pending
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn aggregate_picker_cycle_skips_duration_in_both_directions() {
+        use crate::settings::SortOrder;
+        let mut app = crate::app::setup_app_for_test();
+        app.top_level_grid_view.replace_surface(
+            super::super::top_level_grid_view::TopLevelGridSurface::SubfolderExpansion,
+        );
+        app.items_are_subfolder_expansion_view = true;
+        app.settings.sort_order = SortOrder::SizeDesc;
+        app.ring_picker =
+            Some(app.build_ring_picker_state(crate::ring_shortcut::RingShortcutContext::Grid));
+        let ctx = egui::Context::default();
+        app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, 1);
+        assert_eq!(
+            app.ring_picker.as_ref().unwrap().grid_sort_choice,
+            FolderSortChoice::Standard(SortOrder::RatingAsc)
+        );
+        app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, -1);
+        assert_eq!(
+            app.ring_picker.as_ref().unwrap().grid_sort_choice,
+            FolderSortChoice::Standard(SortOrder::SizeDesc)
         );
     }
     use super::{
@@ -11790,6 +13011,7 @@ mod tests {
         update_mouse_middle_click_state, video_seek_ring_action,
     };
     use crate::adjustment::PostFilter;
+    use crate::app::FolderSortChoice;
 
     #[test]
     fn multi_item_ring_rating_publishes_once() {
@@ -11895,7 +13117,7 @@ mod tests {
         let mut app = crate::app::setup_app_for_test();
         let folder = app.tmp.path().join("ring-modal-source");
         std::fs::create_dir(&folder).unwrap();
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         app.active_quick_folder_slot = None;
         let back = app.tmp.path().join("ring-modal-back");
         std::fs::create_dir(&back).unwrap();
@@ -12383,8 +13605,11 @@ mod tests {
             RingPickerGridSortTarget::Collection(target) => target,
             target => panic!("collection target was not captured: {target:?}"),
         };
-        assert_eq!(picker.sort_order, captured.standard_sort);
-        picker.sort_order = SortOrder::SizeDesc;
+        assert_eq!(
+            picker.grid_sort_choice,
+            FolderSortChoice::Standard(captured.standard_sort)
+        );
+        picker.grid_sort_choice = FolderSortChoice::Standard(SortOrder::SizeDesc);
         mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
         app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
         assert_eq!(app.settings.sort_order, SortOrder::DateDesc);
@@ -12423,18 +13648,18 @@ mod tests {
             locked.grid_sort_target,
             RingPickerGridSortTarget::Locked(crate::app::GridSortLockReason::DetailsHeaderSort)
         );
-        let locked_sort = locked.sort_order;
+        let locked_sort = locked.grid_sort_choice;
         app.ring_picker = Some(locked);
         app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, 1);
         let locked = app.ring_picker.as_ref().unwrap();
-        assert_eq!(locked.sort_order, locked_sort);
+        assert_eq!(locked.grid_sort_choice, locked_sort);
         assert!(!locked.dirty_rows.contains(&RingPickerRowId::GridSortOrder));
         app.finish_gamepad_input_for_sidecar_restore(&ctx);
         assert!(app.ring_picker.is_none());
 
         app.settings.details_sort_key = DetailsSortKey::Toolbar;
         let mut stale = app.build_ring_picker_state(RingShortcutContext::Grid);
-        stale.sort_order = SortOrder::FileName;
+        stale.grid_sort_choice = FolderSortChoice::Standard(SortOrder::FileName);
         mark_picker_dirty(&mut stale, RingPickerRowId::GridSortOrder);
         let external = client
             .set_order(
@@ -12477,7 +13702,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let mut stale = app.build_ring_picker_state(RingShortcutContext::Grid);
-        stale.sort_order = SortOrder::FileName;
+        stale.grid_sort_choice = FolderSortChoice::Standard(SortOrder::FileName);
         mark_picker_dirty(&mut stale, RingPickerRowId::GridSortOrder);
         app.ring_picker = Some(stale);
         let session = app.top_level_grid_view.collection_session_mut().unwrap();
@@ -12504,6 +13729,134 @@ mod tests {
         app.shutdown_collection_runtime_for_exit();
     }
 
+    fn folder_manual_picker_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.tag_sidecar_backup_enabled = false;
+        app.settings.auto_fullscreen_image_folders = false;
+        app.settings.sort_order = crate::settings::SortOrder::FileName;
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+        app.active_quick_folder_slot = None;
+        let folder = app.tmp.path().join("manual-picker");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(folder.join(name), b"fixture").unwrap();
+        }
+        app.load_folder(folder);
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.folder_manual_order_eligible());
+        app
+    }
+
+    #[test]
+    fn folder_manual_ring_cycle_enters_manual_and_commit_does_not_refresh_twice() {
+        let mut app = folder_manual_picker_fixture();
+        let ctx = egui::Context::default();
+        let revision = app.folder_order.order_revision;
+        app.ring_picker = Some(app.build_ring_picker_state(RingShortcutContext::Grid));
+        app.change_ring_picker_value(&ctx, RingPickerRowId::GridSortOrder, -1);
+        let picker = app.ring_picker.take().unwrap();
+        assert_eq!(picker.grid_sort_choice, FolderSortChoice::Manual);
+        assert!(app.folder_manual_order_applied());
+        assert_eq!(
+            app.settings.sort_order,
+            crate::settings::SortOrder::FileName
+        );
+        assert_eq!(app.folder_order.order_revision, revision + 1);
+        assert!(app.folder_order.record.is_none());
+        let cancel = app
+            .folder_pane_open_pending
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        app.apply_grid_picker_state(picker);
+        assert_eq!(app.folder_order.order_revision, revision + 1);
+        assert!(std::sync::Arc::ptr_eq(
+            &cancel,
+            &app.folder_pane_open_pending.as_ref().unwrap().cancel,
+        ));
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let reopened = app.build_ring_picker_state(RingShortcutContext::Grid);
+        assert_eq!(reopened.grid_sort_choice, FolderSortChoice::Manual);
+        assert_eq!(
+            app.picker_value_text(&reopened, RingPickerRowId::GridSortOrder),
+            "手動順 (このフォルダ)",
+        );
+    }
+
+    #[test]
+    fn folder_manual_ring_same_standard_sort_leaves_manual_from_preview_and_commit() {
+        for (preview, stack_active) in [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let mut app = folder_manual_picker_fixture();
+            app.folder_order.enter_manual();
+            app.stack_mode_requested = stack_active;
+            assert_eq!(app.folder_manual_order_applied(), !stack_active);
+            let revision = app.folder_order.order_revision;
+            let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+            picker.grid_sort_choice = FolderSortChoice::Standard(app.settings.sort_order);
+            mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+            if preview {
+                app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+            } else {
+                app.apply_grid_picker_state(picker);
+            }
+            assert!(!app.folder_order.manual_active());
+            assert_eq!(app.folder_order.order_revision, revision + 1);
+            assert_eq!(
+                app.settings.sort_order,
+                crate::settings::SortOrder::FileName
+            );
+            assert_eq!(app.stack_mode_requested, stack_active);
+            assert!(app.folder_pane_open_pending.is_some());
+        }
+    }
+
+    #[test]
+    fn folder_manual_ring_remains_selectable_beneath_details_header_order() {
+        let mut app = folder_manual_picker_fixture();
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+        app.settings.details_sort_key = crate::settings::DetailsSortKey::Name;
+        let picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+        assert_eq!(
+            picker.grid_sort_target,
+            crate::ring_shortcut::RingPickerGridSortTarget::Global
+        );
+        app.ring_picker = Some(picker);
+        app.change_ring_picker_value(&egui::Context::default(), RingPickerRowId::GridSortOrder, 1);
+        assert_eq!(
+            app.ring_picker.as_ref().unwrap().grid_sort_choice,
+            FolderSortChoice::Manual
+        );
+        assert!(app.folder_manual_order_applied());
+        assert_eq!(
+            app.settings.details_sort_key,
+            crate::settings::DetailsSortKey::Name
+        );
+    }
+
+    #[test]
+    fn folder_manual_ring_rejects_ineligible_manual_choice() {
+        let mut app = crate::app::setup_app_for_test();
+        assert!(
+            app.listing_sort_capabilities()
+                .manual_order_disabled_reason
+                .is_some()
+        );
+        let revision = app.folder_order.order_revision;
+        let order = app.settings.sort_order;
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
+        picker.grid_sort_choice = FolderSortChoice::Manual;
+        mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
+        app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
+        app.apply_grid_picker_state(picker);
+        assert!(!app.folder_order.manual_active());
+        assert_eq!(app.folder_order.order_revision, revision);
+        assert_eq!(app.settings.sort_order, order);
+        assert!(app.folder_pane_open_pending.is_none());
+    }
+
     #[test]
     fn global_ring_sort_keeps_live_preview() {
         use crate::ring_shortcut::RingPickerGridSortTarget;
@@ -12513,7 +13866,7 @@ mod tests {
         app.settings.sort_order = SortOrder::FileName;
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         assert_eq!(picker.grid_sort_target, RingPickerGridSortTarget::Global);
-        picker.sort_order = SortOrder::DateDesc;
+        picker.grid_sort_choice = FolderSortChoice::Standard(SortOrder::DateDesc);
         mark_picker_dirty(&mut picker, RingPickerRowId::GridSortOrder);
 
         app.preview_grid_picker_row(&picker, RingPickerRowId::GridSortOrder);
@@ -13110,6 +14463,37 @@ mod next_input_tests {
     use crate::ui_dialogs::file_organize::FileOrganizeRequest;
 
     #[test]
+    fn depth_fit_picker_row_rejects_preview_value_list_and_commit() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Image(app.tmp.path().join("depth-fit.jpg"))];
+        app.fullscreen_idx = Some(0);
+        app.settings.fullscreen_fit_mode = FullscreenFitMode::Page;
+        app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+            crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+        ));
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
+        picker.row = picker_rows_for_context(picker.context)
+            .iter()
+            .position(|row| *row == RingPickerRowId::FitMode)
+            .unwrap();
+        app.ring_picker = Some(picker.clone());
+        app.change_ring_picker_value(&ctx, RingPickerRowId::FitMode, 1);
+        app.set_ring_picker_row_value_selection(&ctx, RingPickerRowId::FitMode, 1);
+        assert!(!app.enter_ring_picker_list_for_current_row(&ctx));
+        assert_eq!(
+            app.ring_picker.as_ref().unwrap().fit_mode,
+            FullscreenFitMode::Page
+        );
+        picker.fit_mode = FullscreenFitMode::Width;
+        picker.dirty_rows.push(RingPickerRowId::FitMode);
+        app.preview_image_picker_row(&ctx, 0, &picker, RingPickerRowId::FitMode);
+        assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);
+        app.apply_image_picker_state(&ctx, 0, picker);
+        assert_eq!(app.settings.fullscreen_fit_mode, FullscreenFitMode::Page);
+    }
+
+    #[test]
     fn page_turn_first_gamepad_navigation_skip_keeps_the_dispatched_id() {
         #[cfg(windows)]
         let _serial = crate::key_input::lock_test_input();
@@ -13212,7 +14596,8 @@ mod next_input_tests {
             let mut app = ready_app(&ctx, SpreadMode::Single);
             seed_leaf(&ctx, &mut app);
             if !enabled {
-                app.adopt_page_turn_animation_settings(false, 600);
+                let style = app.settings.page_turn_animation_style;
+                app.adopt_page_turn_animation_settings(false, 600, style);
             }
             let batch = next_pad_operation_batch();
             let actions = [
@@ -14338,5 +15723,432 @@ mod physical_boundary_tests {
         .unwrap();
         assert!(app.final_effect_pending.contains_key(&main_key));
         assert!(app.final_composite_cache.get(&main_key).is_none());
+    }
+}
+#[cfg(test)]
+#[path = "spread_step_input_tests.rs"]
+mod spread_step_input_tests;
+
+#[cfg(test)]
+mod script_slot_assignment_stage_tests {
+    use super::*;
+
+    fn install_script(app: &mut App, operation: &str) {
+        app.settings.operation_script_enabled = true;
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(&format!(
+                "fn slots() {{ [#{{slot:1,label:\"test\",run:\"run\"}}] }} fn run(s) {{ [\"{operation}\"] }}"
+            )).unwrap(),
+        ));
+    }
+
+    #[cfg(windows)]
+    fn media_script_app(music: bool) -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let path = std::path::PathBuf::from(if music {
+            r"C:\script-ring\audio.mp3"
+        } else {
+            r"C:\script-ring\video.mp4"
+        });
+        app.items = vec![if music {
+            crate::grid_item::GridItem::Audio(path.clone())
+        } else {
+            crate::grid_item::GridItem::Video(path.clone())
+        }];
+        app.visible_indices = vec![0];
+        app.current_folder = Some(r"C:\script-ring".into());
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        app.video_session_muted = false;
+        app.fs_cache.insert(
+            0,
+            crate::fs_animation::FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(path),
+                ),
+                load_seq: 0,
+            },
+        );
+        install_script(&mut app, "VideoMute");
+        app
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_native_media_mouse_runs_once_and_returns_no_draw_request() {
+        let ctx = egui::Context::default();
+        for slot in [
+            MouseButtonSlot::Back,
+            MouseButtonSlot::Forward,
+            MouseButtonSlot::Middle,
+        ] {
+            let mut app = media_script_app(false);
+            let profile = &mut app.settings.ring_shortcuts.mouse_buttons_video;
+            match slot {
+                MouseButtonSlot::Back => profile.back = RingActionId::ScriptSlot1,
+                MouseButtonSlot::Forward => profile.forward = RingActionId::ScriptSlot1,
+                MouseButtonSlot::Middle => profile.middle = RingActionId::ScriptSlot1,
+            }
+            for repeat in [false, true] {
+                let result = app.dispatch_mouse_button_with_repeat(
+                    &ctx,
+                    slot,
+                    crate::app::ActionSurface::Viewer,
+                    "script-native-mouse-test",
+                    repeat,
+                );
+                assert!(result.navigation.is_none());
+                assert!(result.script_slot.is_none());
+                assert_eq!(
+                    result.dispatched_action,
+                    (!repeat).then_some(RingActionId::ScriptSlot1)
+                );
+                assert!(
+                    app.video_session_muted,
+                    "initial runs once, repeat does not toggle again"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_media_ring_native_completes_and_music_keeps_draw_ownership() {
+        let ctx = egui::Context::default();
+        for music in [false, true] {
+            for gesture in [false, true] {
+                let mut app = media_script_app(music);
+                let command = if gesture {
+                    RightDragCommand::MouseGesture {
+                        context: RightDragContext::VideoFullscreen,
+                        action: RingActionId::ScriptSlot1,
+                        pattern_label: "→".into(),
+                        show_result_toast: false,
+                    }
+                } else {
+                    RightDragCommand::RingShortcut {
+                        context: RingShortcutContext::VideoFullscreen,
+                        action: RingActionId::ScriptSlot1,
+                        direction: RingDirection::Up,
+                        source: "script-media-ring-test",
+                    }
+                };
+                let (nav, slot) =
+                    app.execute_right_drag_command_for_fullscreen_render(&ctx, command);
+                assert!(nav.is_none());
+                assert_eq!(slot, music.then_some(1));
+                assert_eq!(app.video_session_muted, !music);
+                if music {
+                    app.apply_ring_action_before_fullscreen_render(
+                        &ctx,
+                        RingShortcutContext::VideoFullscreen,
+                        RingActionId::ScriptSlot1,
+                        "script-music-pre-render-test",
+                    );
+                    assert!(app.video_session_muted);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn browser_mouse_grid_script_assignment_rejects_only_repeat_press() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.items = (0..3)
+            .map(|i| crate::grid_item::GridItem::Image(format!("C:/browser-repeat/{i}.png").into()))
+            .collect();
+        app.visible_indices = vec![0, 1, 2];
+        app.current_folder = Some("C:/browser-repeat".into());
+        install_script(&mut app, "GridMoveLast");
+        app.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::ScriptSlot1;
+        app.settings.ring_shortcuts.mouse_buttons_grid.forward = RingActionId::ScriptSlot1;
+
+        for slot in [MouseButtonSlot::Back, MouseButtonSlot::Forward] {
+            for repeat in [true, false, true] {
+                app.selected = Some(1);
+                let result = app.dispatch_mouse_button_with_repeat(
+                    &ctx,
+                    slot,
+                    crate::app::ActionSurface::MainWindow,
+                    "browser-grid-script-repeat-test",
+                    repeat,
+                );
+                assert!(result.navigation.is_none());
+                assert_eq!(
+                    result.dispatched_action,
+                    (!repeat).then_some(RingActionId::ScriptSlot1)
+                );
+                assert_eq!(app.selected, Some(if repeat { 1 } else { 2 }));
+            }
+        }
+        app.selected = Some(1);
+        app.apply_ring_action(
+            &ctx,
+            RingShortcutContext::Grid,
+            RingActionId::ScriptSlot1,
+            "browser-grid-script-ring-test",
+        );
+        assert_eq!(app.selected, Some(2), "ring input remains an initial press");
+    }
+
+    #[test]
+    fn browser_mouse_grid_normal_assignment_keeps_repeat_navigation() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::OpenLocationDriveList;
+        app.settings.ring_shortcuts.mouse_buttons_grid.forward =
+            RingActionId::OpenLocationDriveList;
+        for forward in [false, true] {
+            for repeat in [false, true] {
+                let nav = app.apply_mouse_back_forward_button_with_repeat(
+                    &ctx,
+                    forward,
+                    crate::app::ActionSurface::MainWindow,
+                    "browser-grid-normal-repeat-test",
+                    repeat,
+                );
+                assert!(matches!(
+                    nav,
+                    Some(AddressBarNav::LocationJump(
+                        crate::ui_main::LocationJumpTarget::DriveList
+                    ))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn browser_mouse_fullscreen_script_repeat_does_not_return_a_request() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+            &ctx,
+            crate::settings::SpreadMode::Single,
+        );
+        install_script(&mut app, "FsClose");
+        app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ScriptSlot1;
+        app.settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ScriptSlot1;
+        for slot in [MouseButtonSlot::Back, MouseButtonSlot::Forward] {
+            for repeat in [true, false] {
+                let result = app.dispatch_mouse_button_with_repeat(
+                    &ctx,
+                    slot,
+                    crate::app::ActionSurface::Viewer,
+                    "browser-image-script-repeat-test",
+                    repeat,
+                );
+                assert_eq!(result.script_slot, (!repeat).then_some(1));
+                assert_eq!(
+                    result.dispatched_action,
+                    (!repeat).then_some(RingActionId::ScriptSlot1)
+                );
+                assert_eq!(app.fullscreen_idx, Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn script_image_ring_draw_owned_path_does_not_execute_but_pre_render_finishes_close() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+            &ctx,
+            crate::settings::SpreadMode::Single,
+        );
+        install_script(&mut app, "FsClose");
+        let original = app.fullscreen_idx;
+        assert!(original.is_some());
+        assert!(
+            app.apply_ring_action(
+                &ctx,
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::ScriptSlot1,
+                "script-draw-owned-test"
+            )
+            .is_none()
+        );
+        assert_eq!(
+            app.fullscreen_idx, original,
+            "stage 2b must own the draw request"
+        );
+        assert!(
+            app.apply_ring_action_before_fullscreen_render(
+                &ctx,
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::ScriptSlot1,
+                "script-before-render-test"
+            )
+            .is_none()
+        );
+        assert_eq!(app.fullscreen_idx, None);
+    }
+
+    #[test]
+    fn script_image_gamepad_ring_uses_the_pre_render_finisher() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+            &ctx,
+            crate::settings::SpreadMode::Single,
+        );
+        install_script(&mut app, "FsClose");
+        app.note_input_surface(crate::app::ActionSurface::Viewer);
+        app.settings
+            .ring_shortcuts
+            .profile_mut(RingShortcutContext::ImageFullscreen)
+            .slots[RingDirection::Up.slot_index()] = RingActionId::ScriptSlot1;
+        assert!(
+            app.trigger_gamepad_ring_action_for_test(&ctx, RingDirection::Up)
+                .is_none()
+        );
+        assert_eq!(app.fullscreen_idx, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_linked_gamepad_ring_keeps_viewer_and_main_list_destinations_separate() {
+        let _serial = crate::key_input::lock_test_input();
+        for surface in [
+            crate::app::ActionSurface::Viewer,
+            crate::app::ActionSurface::MainWindow,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            assert_eq!(
+                app.script_viewer_placement(),
+                crate::app::operation_script_runtime::ScriptViewerPlacement::LinkedDetachedAtRest
+            );
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+                crate::operation_script::CompiledOperationScript::compile(
+                    r#"fn slots() { [#{slot:1,label:"pad",run:"entry"}] }
+                    fn entry(s) { if s.context == "fs_image" { ["FsPageNext"] } else { ["GridToggleDetailsView"] } }"#
+                ).unwrap(),
+            ));
+            for context in [
+                RingShortcutContext::ImageFullscreen,
+                RingShortcutContext::Grid,
+            ] {
+                app.settings.ring_shortcuts.profile_mut(context).slots
+                    [RingDirection::Up.slot_index()] = RingActionId::ScriptSlot1;
+            }
+            app.note_input_surface(surface);
+            let grid_mode = app.settings.grid_view_mode;
+            let sibling = app.page_turn_destination();
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                assert!(
+                    app.trigger_gamepad_ring_action_for_test(ctx, RingDirection::Up)
+                        .is_none()
+                );
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                app.fullscreen_idx,
+                Some(if surface == crate::app::ActionSurface::Viewer {
+                    1
+                } else {
+                    0
+                })
+            );
+            assert_eq!(
+                app.settings.grid_view_mode != grid_mode,
+                surface == crate::app::ActionSurface::MainWindow
+            );
+            assert_eq!(app.page_turn_destination(), sibling);
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_linked_pre_render_close_notice_is_published_on_returned_list() {
+        let _serial = crate::key_input::lock_test_input();
+        for operation in ["FsClose", "FsBackToList"] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+                &ctx,
+                crate::settings::SpreadMode::Single,
+            );
+            app.settings.page_turn_animation_enabled = false;
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+            app.settings.operation_script_enabled = true;
+            app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+                crate::operation_script::CompiledOperationScript::compile(&format!(
+                    r#"fn slots() {{ [#{{slot:1,label:"pad",run:"entry"}}] }} fn entry(s) {{ #{{run:["{operation}"],notice:"pad returned"}} }}"#
+                )).unwrap(),
+            ));
+            ctx.run_pass(egui::RawInput::default(), |ctx| {
+                assert!(
+                    app.apply_ring_action_before_fullscreen_render(
+                        ctx,
+                        RingShortcutContext::ImageFullscreen,
+                        RingActionId::ScriptSlot1,
+                        "script-linked-close-test"
+                    )
+                    .is_none()
+                );
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(app.fullscreen_idx, None);
+            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "pad returned");
+            assert_eq!(
+                app.fs_feedback_toast_surface,
+                Some(crate::app::ActionSurface::MainWindow)
+            );
+            crate::key_input::clear_test_frame();
+        }
+    }
+
+    #[test]
+    fn script_image_mouse_dispatch_returns_slot_without_running_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::page_turn_submission_tests::ready_app(
+            &ctx,
+            crate::settings::SpreadMode::Single,
+        );
+        install_script(&mut app, "FsClose");
+        app.settings
+            .ring_shortcuts
+            .mouse_button_profile_mut(RingShortcutContext::ImageFullscreen)
+            .back = RingActionId::ScriptSlot1;
+        let result = app.dispatch_mouse_button(
+            &ctx,
+            MouseButtonSlot::Back,
+            crate::app::ActionSurface::Viewer,
+            "script-image-mouse-request-test",
+        );
+        assert!(result.navigation.is_none());
+        assert_eq!(result.script_slot, Some(1));
+        assert_eq!(result.dispatched_action, Some(RingActionId::ScriptSlot1));
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
+
+    #[test]
+    fn script_slot_ring_actions_are_noops_while_scripts_are_disabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let settings = serde_json::to_value(&app.settings).unwrap();
+        let selected = app.selected;
+        let fullscreen_idx = app.fullscreen_idx;
+        for &context in RingShortcutContext::all() {
+            let actions = RingActionId::available_for_context(context)
+                .into_iter()
+                .filter(|action| action.script_slot_key_action().is_some());
+            for action in actions {
+                assert!(
+                    app.apply_ring_action(&ctx, context, action, "script-slot-assignment-test")
+                        .is_none()
+                );
+                assert_eq!(app.selected, selected);
+                assert_eq!(app.fullscreen_idx, fullscreen_idx);
+                assert!(app.saved_group_open_request_id_for_test().is_none());
+                assert_eq!(serde_json::to_value(&app.settings).unwrap(), settings);
+            }
+        }
     }
 }

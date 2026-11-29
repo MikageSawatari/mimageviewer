@@ -16,11 +16,14 @@
 | 自動操作用の使い捨て環境を準備 | `.\scripts\prepare-portable-smoke.ps1 -TestScript` | 診断portableを別出力先でbuildし、固定sandboxへ配置。起動はしない |
 | 了承済みのリリース前実アプリ検証 | `.\scripts\ui-smoke.ps1 -Scenario <対象> -InteractiveApproved` | [実行確認](interactive-release-verification.md)後だけ。通常の開発反復・test-fullへ自動連結しない |
 | 毎リリースのidle／perf正規確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -InteractiveApproved` | 2026-10-11採用。利用者がPowerShellで実行。隔離seed＋5 idle＋cached／uncached perf、全結果は `target/ui-smoke/runs/<run-id>/` |
+| サブPCでbuildせずidle／perf確認 | `.\scripts\ui-smoke.ps1 -Scenario ReleaseChecks -FromKit -InteractiveApproved` | 2026-11-21決定。メインPCで検証済みキットを作成してローカルへコピー。Python 3.10以上、git／cargo不要。[作成・環境確認・結果受け取り](release-check-automation-plan.md#relcheck-subpc-kit) |
 | リリース前の自動テスト一式 | `.\scripts\test-full.ps1` | nextestでworkspace 全体 + テストを持つ補助 bin + 除外された vendor 4 crate の lib test、cargo testでworkspace doctest |
 | 承認済みの standalone eframe窓試験 | `.\scripts\test-live-windows.ps1 -InteractiveApproved` | 利用者が隔離 desktop/session で実行する ignored live 試験1件。自動 gate には接続しない |
 | 配布成果物を生成 | `.\scripts\build-dist.ps1` | 全体テスト、clean、release、installer、portable |
 
 ReleaseChecksは非対話テストではなく、desktopを使う了承済み検証枠で実行する。
+次回から公開前の正規計測はサブPCのキット経路で行う。以下のbuild／PATH FFmpegの説明はrepository経路のもの。
+kitモードは同梱FFmpegを使い、`-SkipBuild` の有無によらずbuildせず、全ファイルとソース指紋記録を照合する。
 他アプリ窓を最小化し、build待ちを含め終了までPCに触れない。seed込み約5〜8分＋初回build、
 FFmpeg CLIがPATHに必要。同一ソースの診断artifactが検証できる場合だけ `-SkipBuild` を追加する。
 `prepare-portable-smoke.ps1 -TestScript` は事前buildのみで起動しない。
@@ -32,8 +35,25 @@ fallback／診断として残す。[正規手順と採用証跡](release-check-a
 テスト名フィルタは実行するテストを絞るだけで、Cargo がコンパイルする target の種類は
 減らさない。反復を短くしたい場合は `--lib`、`--bin`、`--test` も指定して target を絞る。
 本体の全モジュールとアプリ固有テストは `--lib`、`tests/<name>.rs` は
-`--test <name>` を使う。`mimageviewer-core` bin は `mimageviewer::run()` を呼ぶだけなので、
+`--test integration <name>::` を使う。`mimageviewer-core` bin は `mimageviewer::run()` を呼ぶだけなので、
 通常は bin 単独のテストを選ぶ必要はない。
+
+本体の統合テストは `tests/integration.rs` にまとめている (§1.908)。過去の文書にある
+`cargo test -p mimageviewer --test <name>` は
+`cargo test -p mimageviewer --test integration <name>::` と読み替える
+(package 指定のない旧コマンドも同様)。**integration 全体は nextest で流し、cargo test は
+モジュールで絞る**。絞らないと、以前は別ファイルだったテストが同じプロセスに入り、
+プロセス単位のロガーや data_dir の初期化が競合し得る。全体は `test-full.ps1`、
+integration だけなら `cargo nextest run -p mimageviewer --test integration` を使う。
+別 crate の `crates/*/tests/` と vendor の target 名は変わらない。
+理由と制約は [テストのビルドメモリ対策 §2.1](test-build-memory-plan.md#21-1908-統合テストを-1-つのテスト-crate-にまとめる) を参照。
+
+MCP の同梱ヘルプ (§1.843 A) は `htdocs/mimageviewer/manual/*.html` と
+`manual/sound/*.html` (`changelog.html` を除く) からビルド時に生成する。
+この HTML の変更も `test-focused.ps1` は `mimageviewer-mcp` の対象に選ぶ。
+本文の抽出・検索・取得・応答予算の検査は同 crate の `help::tests`、本体への接続を使わない
+各 MCP 版の検査は `tests::help_transport_tests`。成功記録のソース ID と診断 portable の
+fingerprint も同梱 HTML を含むので、ヘルプだけを変更した場合も古い成果物を再利用しない。
 
 `test-script`のApp連携やnative診断の回帰はfeatureなしの全体gateだけでは実行されない。
 この領域を変更した場合は、対象テストを上記feature付きで追加実行する。backendの実Window
@@ -74,10 +94,10 @@ release 出力は `<repo>\target\release` に固定する。`build-release.ps1` 
 `--no-default-features`、`--locked`、`--frozen`、`--offline`、`-v` / `--verbose`、`-j <n>` / `--jobs <n>`。
 各 build は `--message-format=json-render-diagnostics` を使い、`compiler-artifact.executable` が
 固定出力と一致しなければ署名/次の build/内包へ進めない。環境変数・利用者の Cargo 設定もこの照合で検出する。
-launcher と MCP については、その build が書く exe と image path が完全一致する process だけを
-停止/拒否の対象にする。インストール先の AI 連携と path 不明の process はこの2名の対象外。
+launcher と MCP、browser-host については、その build が書く exe と image path が完全一致する process だけを
+停止/拒否の対象にする。インストール先の AI 連携と path 不明の process はこの3名の対象外。
 
-workspace 全体/launcher のテストは、埋込入力5本を先に作る必要がある:
+workspace 全体/launcher のテストは、埋込入力6本を先に作る必要がある:
 
 ```powershell
 cargo build --release --bin mimageviewer-core
@@ -85,9 +105,10 @@ cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --feature
 cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf
 cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp
 cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo
+cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host
 ```
 
-release wrapper は core → remote → EPUB worker → MCP → editor → launcher の順でビルドする。
+release wrapper は core → remote → EPUB worker → MCP → editor → browser-host → launcher の順でビルドする。
 
 同経路では `test-full.ps1 -SuppressCrashDialogs` を子プロセス内で適用する。
 Windowsのクラッシュダイアログだけをそのプロセスで抑え、元のerror modeを終了時に復元する。
@@ -99,6 +120,47 @@ Windowsのクラッシュダイアログだけをそのプロセスで抑え、�
 PID だけの固定名を使わず、原則 `tempfile::TempDir` をテストの接続・worker より長く所有する。
 プロセス共有の既定 data_dir だけは終了フックで回収する。
 所有・終了順と PID 使用箇所の監査記録は [テスト用一時領域](test-tempdir-ownership.md) を参照。
+
+### App fixture の入力所有（§1.814）
+
+Windows の `phase_c_support::setup_app_with_options` と履歴の `setup_with_ai_runtime` は、
+data-dir lock より先に `lock_test_input()` を取得する。戻り値の `AppTestEnv` / `CaseEnv` は
+入力 guard を最後のフィールドに持ち、App、AI 後処理、override、TempDir、data-dir lock の後で解放する。
+fixture に `Drop` は実装せず、既存の App の部分 move・設定再読込でも残りのフィールドが lease を保持する。
+
+同じスレッドの入力 guard は一つの scope を共有する。明示 guard が fixture 作成の前後どちらにあっても
+実 mutex を取り直さず、synthetic / frame 状態も reset しない。最後の guard の破棄だけが reset・解放する。
+App を駆動する子スレッドはその中で fixture を生成する。入力 guard はスレッドを移動できず、
+親が保持したまま子の取得・終了を待つことはできない。fixture を使わない入力テストは従来どおり
+自分で guard を保持する。物理キー入口の未取得 panic は維持し、実キーボードへは戻さない。
+
+### App fixture の AI ランタイム（§1.817）
+
+`AppTestConfig.ai_runtime` は既定値を持たず、`AiRuntimeFixture::NotStarted` / `Start` を
+必ず選ぶ。共通の `setup_app()` と履歴 fixture の `setup()` は `NotStarted` を選び、
+構築直後の同じ owner を Dormant から説明付き Failed へ変える。owner の Arc と、constructor で
+設定した TensorRT lifecycle は保持する。Dormant 以外への適用は fixture の順序違反として panic する。
+
+実際の runtime / 推論を必要とするテストだけ `setup_app_with_ai_runtime(AiRuntimeFixture::Start)`
+または履歴 fixture の `setup_with_ai_runtime` を使う。`Start` は初期化を前倒しせず、通常の最初の
+Full frame / AI producer から開始する。片付けは App → AI 初期化の terminal 待ち → epoch / override →
+TempDir → 共有 lock の順。Initializing の場合は資源を保持したまま、既存 Condvar で期限なしに
+Ready / Failed を待つ。ハングは nextest の process 単位の timeout（既定60秒×5）で process ごと
+打ち切り、初期化中の TempDir を unwind で削除しない。製品の App drop は初期化 thread を join しないまま維持する。
+
+設定の再読込では `replace_app_from_settings(settings, fixture)` を使う。先に `drop(env.app)` して
+保存済みデータを編集するテストは、部分 move を保ったまま
+`env.app = env.ai_runtime_cleanup.app_from_settings_after_drop(settings, fixture)` で再構築する。
+両方とも旧 owner の待機を保持し、新しい App の owner へ片付けの対象を更新する。
+App 単体の設定読込 helper も policy の引数は必須とし、`Start` の場合は必ず env の待機 lease と組にする。
+
+`app::tests::ai_runtime_fixture` は初回 Full の非初期化、待機内 hook で解放する合成 initializer の
+片付け、再生成時の owner とソース走査を検査する。コメント・文字列を除き、App constructor の
+参照、Self 経由、UFCS、型別名・import alias を検出する。test helper 2か所、製品の constructor
+連鎖と既存の非生成表記だけを正確な path / anchor / 件数で許可し、新しい参照と古い例外を失敗にする。
+補助の監査の限界: マクロ展開、型推論による `let app: App = Default::default();`、別 crate からの呼出し等は
+解析しない。Rust の名前解決を行う検査ではなく、コードレビューを補助する。
+背景: 2026-11-20 の本体 lib 全件の最中の PC の停止で、AI 初期化の DLL の読み込みと TempDir の削除の重なりが第一候補になった (原因は実証していない。経緯は §1.817 の報告)。
 
 ### 長い経過時間を扱う collection テスト
 
@@ -144,15 +206,81 @@ OS／別threadの到達を待つ期限は従来の20秒とし、未到達は失�
 - 全体gate・feature固有テスト・実機検証用buildの要件は既存のまま。検証済み範囲と
   未検証範囲を分けて報告し、実アプリ操作は明示了承を得た検証枠でのみ実施する。
 
+## テストの段階分け (2026-11-20 利用者決定)
+
+並行して開発するブランチが多いので、本体 lib 全件 (12 並列で 1 回 20〜30 分、全件ロックを占有) を
+ブランチごとに流さない。全件は master への取り込みの後とリリース前に寄せる。利用者の言葉:
+「テストを分類し、開発した機能に関係しそうな部分だけを部分的にテストするようにはできないでしょうか。
+リリース前に、全体のテストを実行する形にします」(案を示したうえで「この案で入れる」)。
+
+| 段階 | 流すテスト | 担当 |
+| --- | --- | --- |
+| ① ブランチ (開発中・master へ入れる前) | 変えたモジュールのテスト + 足したテスト + 指示書が名指しした関連テスト | 各ブランチの担当 |
+| ② master へ取り込んだ後 | 本体 lib 全件を 1 回 (数本まとめて取り込んだ区切りで 1 回でよい) | 統括 |
+| ③ リリース前 | `test-full.ps1` と `test-lib-full.ps1 -Features test-script` (従来どおり) | 統括 |
+
+- ①の範囲は、統括が指示書に書く (機能の入口・状態の producer / consumer・同じ型の入口のテストの filter)。
+  `test-focused.ps1` の自動の選択は補助として使い、`src/app.rs` などで exit 2 (広域) になっても、
+  それだけを理由に lib 全件へ広げない。指示書の filter と、ほかに変えたモジュールのテストを流す。
+- ①でも lib 全件を流す例外: App の状態の持ち方・非同期の完了や取り消し・複数ウィンドウ / viewport・
+  vendor の egui / eframe / wgpu・テストの共通基盤 (`tests/support`、App の test fixture) など、
+  共有の土台を変えるブランチ。迷ったら統括が決める。
+- ②で落ちたら、マージコミットごとに流し直して原因のブランチを絞り、そのブランチの担当へ返す。
+  ②が通るまで、次の取り込みの区切りを重ねない。
+- 代わりに失うもの: 退行がブランチではなく master で見つかり、切り分けの手間が増える。
+  リリース前の全件 (③) は残るので、出荷物の検査範囲は変わらない。
+- 経緯: 2026-11 は 6〜7 本の開発が並行し、各ブランチの取り込み前の lib 全件が全件ロックの順番待ちを作っていた。
+  以前は §1.680 (修正を重ねたブランチで関連 filter だけでは退行を見逃した) を受けて、取り込み前に
+  ブランチごとに全件を流していた。その役割は②が担う。
+
 ## 軽量化している範囲
 
 ### nextest と成功台帳
+
+`test-focused.ps1` / `test-lib-full.ps1` / `test-full.ps1` は、共通の
+`Invoke-MivViewerContextAudit` で次の2コマンドを順に実行する (§1.869)。
+
+```powershell
+cargo test --locked -p viewer_context_audit
+cargo run --locked -p viewer_context_audit
+```
+
+前段が失敗したら後段へ進まず、`[viewer-context-audit] FAIL:` と失敗したコマンドの出力を表示する。
+成功時は監査全体のPASSを1行で表示する。監査を省略するswitchは設けない。
+focusedは選択テストの実行前だけでなく、広域／未対応の変更でexit 2を返す前にも監査する。
+`-PlanOnly` は監査の予定を表示して実行せず、変更パスが無い場合も監査しない。
+lib全件は台帳HITの判定前に毎回監査し、失敗した実行はHIT・成功台帳の記録へ進まない。
+full gateは監査を1段として実行する。lib全件とfull gateは監査の非ゼロ終了をそのまま返す。
+
+`test-focused.ps1` の終了コード:
+
+| コード | 意味 |
+| --- | --- |
+| 0 | 選択テスト成功、または通常選択の `-PlanOnly` |
+| 2 | 広域／未対応入力（実行時は監査成功後、`-PlanOnly` は監査せず返す）、または例外による準備・実行失敗 |
+| 4 | 変更パス・テスト選択なし、filterの0件一致、またはJUnitの件数・失敗検査で不成立 |
+| 5 | viewer context監査失敗（監査内部の終了コードによらず固定） |
+| その他の非ゼロ | 選択テストを実行したnextest等の終了コードをそのまま返す |
 
 初回だけ `cargo install cargo-nextest --locked` を利用者が実行する（0.9.143以上、導入確認は
 `cargo nextest --version`）。通常の反復は `.\scripts\test-focused.ps1 -Base HEAD`、
 本体lib全件は `.\scripts\test-lib-full.ps1` を使い、上の「結果の再利用」に従う。
 nextestは1テスト1プロセスでAppのprocess-global lockを分離する。
 `.config/nextest.toml` はCPU数並列・retryなし・60秒ごとの警告と300秒での打ち切りを使う。
+実 GPU device / GPU 実行 session を作るテストは `gpu` test-group（同時2プロセス）で制限する。
+DXGI / VRAM / SM の情報照会だけ、wgpu Instance 作成だけのテストは対象外とする。
+同時 device / session 作成と PC 停止の関係は未確認の仮説であり、原因確定を意味しない。
+新しい GPU helper とそのテストは原則 `gpu_tests` サブモジュールへ置く（filter が自動で拾う）。
+製品側の device / session 作成点にも `#[cfg(test)]` 限定で `assert_gpu_test_group()` を置く。
+テスト専用入口も検査する。nextest 上で `gpu` 以外から到達すると、設定への追加を促して
+生成前にテストプロセスを非ゼロ終了させ、background workerのpanic握り潰しも防ぐ。
+既存 helper の新しい呼び出し元も所属を確認する。スナップショット等の旧4統合テストは
+`integration` binary 内の対応する4モジュールのprefixで選び、混在するCPUテストも含める。
+通常の `cargo test` では入口検査を行わない。
+`cfg(test)` はdependencyへ伝播しないため、別integration / 別crateから通常libを呼ぶGPU経路は、
+そのテストの所属または自crate側の検査でも覆う。製品ビルドの動作は変えない。
+group 内だけの実行では group 外の呼び出し漏れは検証できず、取り込み後の全件実行で検出する。
+経路別の対象・継承・一覧照合と時間見積もりは [GPU test-group](gpu-test-groups.md) を参照。
 workspaceの全package・補助bin・integrationと、standalone vendorのegui／egui-winit／egui-wgpu／
 eframe（wgpu・glow）の5実行を棚卸しし、成功実行で60秒を超えた12件は120秒ごとの警告・600秒で打ち切る。
 本体libだけの「最長約60秒」を全体の根拠にはしない。workspaceのLibRaw検査174.018秒、
@@ -209,17 +337,23 @@ nextest対象外のworkspace doctestは同じfeatureで別段の `cargo test --d
   上記以外のignored入力は検知しない。その条件が変わったときは `-Force`。
   判読できない入力や入れ子Git repositoryがあれば再利用を止め、通常実行する。
 - focusedはHEAD（または`-Base <commit>`）と作業ツリーの差分＋未追跡ファイルから選ぶ。
-  `src/foo/bar.rs`→`test(~foo::bar::)`、`mod.rs`は親module、`tests/name.rs`はそのintegration target、
+  `src/foo/bar.rs`→`test(~foo::bar::)`、`mod.rs`は親module、ルートpackageの `tests/name.rs` は
+  `--test integration` + `test(/^name::/)`、
   他workspace crateはそのpackage全target。`-Path src/foo.rs`で明示選択、`-PlanOnly`で実行前の確認も可能。
-  `lib.rs` / `app.rs` / `src/app/tests.rs`、Cargo/build/runner設定、vendor、共通test support・snapshotは
+  `lib.rs` / `app.rs` / `src/app/tests.rs`、Cargo/build/runner設定、vendor、
+  `tests/integration.rs`・`tests/common/`・`tests/support/`・`tests/snapshots/` は
   広域として扱う。それ以外も`testdata/**`、`scripts/**`、workspace外patch crate、文書など、
-  対応付けできない変更が1つでもあれば全該当パスを表示し、部分実行せずexit 2で
+  対応付けできない変更が1つでもあれば全該当パスを表示し、focusedの部分実行をせず、監査成功後にexit 2で
   `test-lib-full.ps1`と必要な専用検査を案内する。自動で全件へ拡大しない。
   変更パスなし・対応したfilterの0件一致はexit 4。
   module aliasや他crateへの影響を完全には推定しないため、表示された選択と追加featureを担当者が確認する。
 
 道具の回帰確認は `powershell -NoProfile -File scripts/test-test-tools.ps1`。
 使い捨て小規模crateで本物のGit/nextestを使い、台帳hit/miss・差分・失敗・0件・選択を検査する。
+同fixtureの監査用crateで、focusedの通常／広域の監査失敗exit 5、PlanOnlyの未実行、
+台帳HIT前の監査と監査失敗時の台帳非記録も検査する。
+`powershell -NoProfile -File scripts/test-test-tools.ps1 -AuditOnly` はlauncherをmockし、
+監査のコマンド・順序・失敗後の打ち切り・起動例外だけをCargoなしで検査する。
 実子processの末尾改行なし・LF・CRLF・stdout/stderr交互出力・複数buffer分の出力を、
 従来のReadToEndAsync経路と逐次経路の戻り値・disk logで照合する。
 終了前のSLOW行と改行前の部分出力が両logへflushされることも通知で検査する。
@@ -230,6 +364,145 @@ fixtureとログは残し、約1.4 GBの空き容量が必要。実画像59.1 GB
 ツールの導入・commit・アプリ起動・通常設定へのアクセスは行わない。
 仕様根拠: [nextest JUnit](https://nexte.st/docs/machine-readable/junit/)、
 [filterset](https://nexte.st/docs/filtersets/reference/)。
+
+### 1字ずつ入力するテスト（§1.832）
+
+共通の道具は `src/app/tests/typing/` に置く。テスト名はすべて `typing_` で始める。
+`eframe::HeadlessEpiIntegration` で本物の `App::logic` と `App::ui` を動かし、
+App のフレーム内の処理順をテストへ書き写さない。GPUや実ウィンドウは作らない。
+App は既存の `setup_app` fixture で作り、worker・一時領域・入力leaseの寿命を任せる。
+テスト自身が物理キーの状態を読んだり、別の入力leaseを取ったりしない。
+元の画像一覧は `load_folder` で開き、対象の行が採用され、準備中のownerが終わったことを
+期限付きの述語で確認してから欄を開く。`items` などの配列だけを手で差し替えて、
+一覧の所有・識別情報が揃わない状態から開くことはしない。
+検索系はCtrl+F/G/S/T/Rのpress／releaseをRawInputへ送り、実際のキー処理で開く。
+開くためのpressだけは、その操作のKeyActionが記録されることを要求する。
+文字入力中の記録が空であるという検査には例外を足さない。
+
+`Harness::type_text` は英字の Key press と1文字の Text を同じフレームへ送り、次の
+フレームで release を送る。かななどの Text に Key は付けない。`compose_ime` は
+Enabled、複数の Preedit、Commit、Disabled を別フレームへ送る。Windows の IME が
+処理済みの Process press は送らない。各段で、フォーカス・有効状態・App の下書き・
+TextEdit のカーソル範囲・IME の所有・ショートカットへの漏れを検査する。
+欄を開いた更新をフレーム0として、描画・有効状態・フォーカス・保存されたカーソル範囲の
+4条件を毎フレーム記録する。準備フレーム数は `mod.rs` の欄ごとの定数で指定し、
+その時点から4条件をすべて必須にする。カーソル範囲が無くてもよいという例外は設けない。
+入力後はキーのreleaseや結果待ちを含む毎フレームで同じ検査を行う。
+定数は共有runnerの実測で4条件がすべて初めて成り立つフレームに合わせる。
+2026-11-21の測定では、Ctrl+F/G/Sの一時バーとCtrl+Tは1、固定欄は2、
+Everythingは一時バー0・固定欄1、アドレス／履歴は2、タグの候補は1、
+コレクション作成名と両スマートフォルダ編集欄は2だった。
+固定欄はフォーカス要求を描画後に受け渡し、フォーカスが1、カーソル範囲が2で現れる。
+IME helperが `TextEdit::show` 後にフォーカスを要求し、TextEditがフォーカスのある描画で
+カーソルを保存する経路による。一時バーより1フレーム遅く、準備後は安定している。
+Everythingは製品側でカーソル範囲を保存するため別の値になる。根拠のソース位置と実測値は
+`mod.rs` の定数のコメントに置く。
+クリックのreleaseやアドレスの空欄化は準備後の入力操作として続け、その間も4条件を必須にする。
+これらの操作を終えるまでのフレーム数を準備フレーム数には使わない。
+
+```powershell
+cargo nextest run -p mimageviewer --lib --no-capture -E 'test(/(^|::)typing_opening_readiness_measurement$/)'
+```
+
+この測定は16種類の欄をそれぞれ新しいfixtureで開き、フレーム0〜9を出力する。
+準備が整うまで回す待ちではない。通常テストも、決めたフレームで条件を満たさなければ失敗する。
+測定テストは定数と「4条件がすべて初めて成り立つフレーム」の一致、およびそこから9までの
+全フレームで4条件が保たれることを検査する。値が変わったら欄名・定数・実測フレーム・
+条件が落ちたフレームを出して失敗する。測定中の入力手順は定数に依存させない。
+記録の `backend_frame` は1始まりの更新回数、`pass` はeguiの0始まりの累積pass番号である。
+再描画があれば1更新に複数passを含むため、両者の数字だけを比較して描画漏れとは判断しない。
+固定欄には、フォーカス要求の発行・描画直前・描画直後を読むテスト専用の記録も置く。
+有効状態と矩形はhelperが受け取ったResponseをそのpass中に記録する。
+egui 0.37はend-passでwidget表を入れ替えるため、フレーム終了後の `read_response` は
+古いpassの値を先に拾う場合がある。1フレーム内の再描画もすべて記録し、文字入力中に
+無効で描かれたpassを後の有効なpassで隠さない。診断には描画時の値とchromeの停止理由も残す。
+egui 0.37 の内部 `cursor_purpose` は非公開なので、未確定文字を含む下書き、保存された
+変換範囲と共有IME状態を検査する。カーソル状態は書き換えない。
+
+欄ごとの差は adapter に置く。入力ごとに処理する欄では、テスト専用の記録で
+「この入力の処理が始まった」と「その結果が採用された」の両方を検査する。
+0件も採用結果として数える。Ctrl+G の最小長未満の語は、0件とは区別して
+拒否通知を受けただけでは完了にせず、同じ語の一覧投影が採用されるまで検査する。
+実際の準備済み投影をテスト用の保留口で止め、通知だけでは待ちが終わらないことも検査する。
+待ちの成功条件は述語で、壁時計の期限は
+10秒。1msの待機は空回りを避けるためだけに使う。eframe は `RawInput.time` を
+実時間で上書きし、Ctrl+G も `Instant` で300ms待つので、時刻の早送りはしない。
+Commit が最後の Preedit と同じ文字列なら、新しいworkerの開始を要求せず、直前の結果が
+今も採用されていることを確認する。
+
+| 欄 | 入力データと検査 |
+| --- | --- |
+| Ctrl+F 固定欄／一時バー | 空欄から `alp`、`rzz`、IME。Enter送信なので入力中の欄と未送信状態を検査 |
+| Ctrl+G 固定欄／一時バー | PNGの名前を実FTS索引へ登録。`a`／`al`は拒否、`alp`は2件、`rzz`は0件。IMEも検査 |
+| Ctrl+S 固定欄／一時バー | 一時お気に入り配下の索引。`alp`は各途中入力でも2件、`rzz`は0件。IMEも検査 |
+| Ctrl+T | 元の一覧とは別のフォルダの画像とタグを実tags.dbに登録。同じASCII入力とIMEで、結果一覧の採用まで検査 |
+| Everything 固定欄／一時バー | ASCIIとIME。Enter／検索ボタンだけがIPCを始めるため、入力中は欄と未送信状態を検査 |
+| アドレス／履歴 helper | ASCIIとIME、履歴を開いてからの入力。自動補完はなく、入力すると明示的な履歴リストを閉じる |
+| タグを付ける画面 | 登録タグ `alpha`／`alpine`／`かな本`／`koi`。候補更新の開始と採用を検査 |
+| ファセットの名前フィルタ | 同じ4画像を `alp`／`rzz` で絞り、150msのdebounce後の適用と正規化cache workerの採用を検査。IMEの各preeditでは実際の期限を越えても適用せず期限を更新すること、Commit後に採用することを検査 |
+| ファセットのタグ候補 | 実tags.dbへ同じ4タグを登録。タグメニューを実際にクリックして開き、`alp`／`rzz`／IMEごとのprefix検索とcache更新を検査 |
+| コレクション | 絞り込み欄はない。作成名の欄を軽く検査。改名と名前モーダルは確定時だけ処理するため理由付き除外 |
+| スマートフォルダ | ルール追加／管理の「名前に含む」。下書きと条件の説明だけを更新し、件数プレビュー検索はしないため軽い検査 |
+
+ASCIIは3文字、IMEは `k` → `か` → `かな` → 確定。IMEの各途中入力にも候補を用意する。
+通常入力には既定の単一キー操作である L／P／R を含め、その既定割り当ても検査する。
+アドレスとタグ候補には、IMEを使わずTextだけで `かな本` を1字ずつ送るケースもある。
+
+ショートカットの記録は `key_debug::record_pressed_action`／`record_consumed_action` の
+ログ有効判定より前に置く。通常のpressed／consume、first-action、rating、回数付き入力、
+ページ送り、編集履歴、native key queue／動画の判定がここを通る。
+専用履歴キー・操作ヘルプ・nativeのparts判定・test-script注入は `keymap.rs` の
+テスト専用hookで補う。記録はテスト単位のthread-localで、通常テストでは無効。
+診断専用のpeek、押下判定をしないchord解決、固定キー、KeyHold／ModifierHoldは記録対象外。
+これらのテストはRawInputの入口を検査し、実Win32イベントの配送そのものは検査しない。
+
+Ctrl+S／Ctrl+T の7本は現在ignoreなしで通常実行する。
+修正前の土台では7本とも最初の非空結果採用で赤を確認した。修正を含むmasterのmerge後、
+ignoreを解除してtyping_全40本と関連708本が成功した（共有runnerでの当時の検証記録）。
+0件の2本には、別fixtureの「結果あり」の対照ケースを先に入れている。0件だけでは旧不具合が
+起きなかったため、この対照も保持し、現在は非空結果・0件の両方が成功することを確認する。
+他の欄で赤が出たら、テストの誤りか製品の不具合かを切り分ける。製品の不具合なら、
+この作業では製品を直さず、経路を記録して指定の「未修正の赤」というignore理由を付ける。
+
+`inventory.rs` の `INPUT_TESTS` と `EXEMPTIONS` は、`ime_focus` の4つの1行欄helperの
+呼び出しを全件分類する。呼び出しから6行の中の固有anchorと件数を照合し、重複・未登録・
+古い項目・存在しないテスト名を失敗にする。コメントや文字列内のコード例は除き、
+修飾付き・素の名前のimport・grouped import・複数段のalias・super経由の呼び出しも拾う。
+
+`test-focused.ps1` は通常の選択に加えて、
+`-p mimageviewer --lib -E 'test(/(^|::)typing_/)'` を選ぶ。
+書式は [nextestのfilterset仕様](https://nexte.st/docs/filtersets/reference/) に従う。
+対象は `test-tools-common.ps1` の `MivTypingProductPaths` 配列の描画・入力・結果採用ファイル、
+IME／キー入力の土台、`src/app/tests/typing/` 以下、`crates/egui-ime/` 以下、
+および変更されたRustファイルにhelper呼び出しかimportがある場合。
+新しい欄を足すときは同じ配列も更新する。広域判定とexit codeは変えず、
+`src/app.rs` などが含まれれば、viewer context監査の成功後に従来どおりexit 2で
+focusedの実行を止める（`-PlanOnly` は監査を実行せずexit 2）。
+
+### テスト前の FFmpeg DLL 配置
+
+新しい worktree・`cargo clean` 後・`cargo test` を直接打つ前には、次を1回実行する。
+`vendor/ffmpeg/bin` の必須6 DLLを Cargo の base output directory (`target/debug/`) へ
+実体コピーする。同じ内容なら書き直さず、不足時はセットアップ案内付きで停止する。
+
+```powershell
+.\scripts\setup-test-dlls.ps1
+# 別 profile のテストでは、その Cargo profile 名を指定する。
+.\scripts\setup-test-dlls.ps1 -CargoProfile dev-runtime
+```
+
+`test` / `dev` は `debug`、`bench` は `release`、他は同名の出力先になる。
+出力 root は `cargo metadata --no-deps --format-version 1` の `target_directory` を使う。
+明示する場合は `-TargetDir <path>` を指定できる。テストは target triple を指定せずに流す前提で、
+`--target` / `CARGO_BUILD_TARGET` を付けた場合の `target/<triple>/<profile>/` には置かない
+(リリース側の `build-output-safety.ps1` も `CARGO_BUILD_TARGET` を拒否している)。
+`test-lib-full.ps1` / `test-focused.ps1` / `test-full.ps1` / `build-dev.ps1` は自分で呼ぶ
+(`test-focused.ps1 -PlanOnly` はコピーしない)。
+
+Cargo 1.100 ではテスト実行体が `target/debug/deps/` から
+`target/debug/build/<package>/<hash>/out/` へ移った。`deps/` に置く従来の方法では
+実行体の隣にならず、`cargo test` の DLL 解決には効かない。Cargo と nextest が PATH に
+加える base output directory に配置する。スクリプトは `deps/` の既存ファイルに触れない。
 
 ### ビルドキャッシュの容量管理
 
@@ -250,8 +523,8 @@ fixtureとログは残し、約1.4 GBの空き容量が必要。実画像59.1 GB
 `target-portable-test-script`、調査用の入れ子 cargo 出力 3 つ (`codex-v330-p1/debug`、
 `section243-focused-20260915/debug`、`v370-work/debug`)、`mimageviewer-musicvideo` と
 `mimageviewer-xpost` の `target`、統合済み worktree `mimageviewer-dupe` 一式。reparse point は 0 件。
-`dev-runtime`・`release`・検証記録は保持した。`target/debug` を消すとテスト実行体の隣の
-FFmpeg DLL も消えるので、`vendor/ffmpeg/bin/*.dll` を `target/debug/deps/` へ置き直す。
+`dev-runtime`・`release`・検証記録は保持した。`target/debug` を消すとテスト用の
+FFmpeg DLL も消えるので、`.\scripts\setup-test-dlls.ps1` で置き直す (上の配置手順を参照)。
 
 ### dev / test プロファイル
 
@@ -266,7 +539,7 @@ test profile は dev を継承するので、設定は `[profile.dev]` だけに
 
 ### 実アプリの開発ビルド
 
-`build-dev.ps1` は次の条件で core → remote service → EPUB worker → MCP adapter → music-video editor をビルドする。
+`build-dev.ps1` は次の条件で core → remote service → EPUB worker → MCP adapter → music-video editor → browser-host をビルドする。
 
 - `dev-runtime` profile: `opt-level = 2`、LTO なし、codegen unit 64、incremental 有効
 - 通常 feature set（`portable` は付けない）: 設定・キャッシュ・ログの既定保存先は
@@ -274,14 +547,14 @@ test profile は dev を継承するので、設定は `[profile.dev]` だけに
 - launcher を省略して直接起動できるよう、FFmpeg DLL だけを exe の隣へ配置。他の
   DLL・worker・AI model は通常版と同じ埋め込み・展開経路を使う
 - 出力: `target\dev-runtime\mimageviewer-core.exe`
-  と `mimageviewer-remote.exe` / `mimageviewer-epub-pdf.exe` / `mimageviewer-mcp.exe` / `mimageviewer-musicvideo.exe`。
+  と `mimageviewer-remote.exe` / `mimageviewer-epub-pdf.exe` / `mimageviewer-mcp.exe` / `mimageviewer-musicvideo.exe` / `mimageviewer-browser-host.exe`。
   MCP は1dの登録先として core と同じフォルダに必要。
 - Cargo の `dev-runtime` はビルド時間短縮用の最適化profileであり、アプリのデータprofileを
   切り替えるものではない
 
 スクリプトは必要な FFmpeg DLL を変更時だけ出力先へコピーし、成果物を起動しない。
 実行中のアプリを停止できない場合は `.\scripts\build-dev.ps1 -PreserveRuntime` を使う。
-出力先と同じ絶対パスの core / remote / EPUB worker / MCP が実行中なら、停止せずエラーで終了する。
+出力先と同じ絶対パスの core / remote / EPUB worker / MCP / browser-host が実行中なら、停止せずエラーで終了する。
 この指定を省略した場合は、従来どおり同じ出力先のプロセスを停止してからビルドする。
 停止分岐の回帰は `scripts/test-build-dev-safety.ps1` で実プロセスを操作せず確認できる。
 エディタはこの停止対象に含めず、出力先のエディタが稼働中なら `-PreserveRuntime` の有無にかかわらず、保存・終了を求めて中止する。
@@ -357,7 +630,7 @@ cargo run --release --features dev-tools --bin bench_search -- --docs 50000
 ## リリースゲート
 
 `test-full.ps1` の前提: launcher の build.rs は `target/release/` に core、remote、
-EPUB worker、MCP adapter、音楽ビデオエディタの release exe が揃っていることを要求する。
+EPUB worker、MCP adapter、音楽ビデオエディタ、browser-host の release exe が揃っていることを要求する。
 新しい clone や clean 後は `.\scripts\build-release.ps1 -PreserveRuntime`、または次の順で準備する。
 
 ```powershell
@@ -366,12 +639,13 @@ cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --feature
 cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf
 cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp
 cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo
+cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host
 ```
 
-launcher はこの 5 本の後にビルドする。`musicvideo-editor` は workspace 全体テストに含まれる。
-launcher の内包元は Cargo の `OUT_DIR` の profile と同じ出力 tree の `release` を導く。debug-profile テストも release 5 本を前提とし、`[env] CARGO_TARGET_DIR` による子プロセスの環境変更では内包元を変えない。想定外の `OUT_DIR` は fallback せず失敗し、`build.build-dir` による出力先の分離は wrapper が開始前に拒否する。
+launcher はこの 6 本の後にビルドする。`musicvideo-editor` は workspace 全体テストに含まれる。
+launcher の内包元は Cargo の `OUT_DIR` の profile と同じ出力 tree の `release` を導く。debug-profile テストも release 6 本を前提とし、`[env] CARGO_TARGET_DIR` による子プロセスの環境変更では内包元を変えない。想定外の `OUT_DIR` は fallback せず失敗し、`build.build-dir` による出力先の分離は wrapper が開始前に拒否する。
 build-release／build-dist／build-portable／build-dev は開始前に実際の Cargo 実行場所・環境で `cargo metadata --format-version 1 --no-deps --offline` の `target_directory` と `build_directory` を固定出力先と照合し、不一致と `CARGO_BUILD_TARGET` を `-PreserveRuntime` に関係なく拒否する（`build_directory` 未出力時は `target_directory` と同じ扱い、portable 自身の固定 `--target-dir` は維持、設定ファイルの `build.target` は検査対象外）。
-配布は test-full → clean → core → remote → EPUB worker → MCP → editor → launcher → installer → portable。
+配布は test-full → clean → core → remote → EPUB worker → MCP → editor → browser-host → launcher → installer → portable。
 エディタは全 build スクリプトで自動終了しない。出力先が使用中なら、保存・終了後に再実行する。
 portable の配布フォルダ置換は `-SkipBuild` / `-KeepRunning` でも同じ保護対象となる。
 
@@ -409,7 +683,15 @@ runner自体は `powershell -NoProfile -File scripts/test-live-windows-runner.ps
 
 ### 自動 gate の実行内容
 
-`test-full.ps1` はnextestの存在を確認してから次のコマンドを順に実行する。
+ビルドの同時数はスクリプト内で上限 **8** に制限する (§1.910)。呼び出し側の
+`CARGO_BUILD_JOBS` が 8 以下の正の整数ならその小さい値を優先し、未設定・上限超過・
+不正な値は 8 にする。不正な値の置き換えと実際に使う値を `[test-full]` の行に表示し、
+終了時は成功・失敗とも元の環境変数へ戻す (未設定なら未設定)。テストの実行並列数は変更しない。
+`build-dist.ps1` が別プロセスで呼ぶ全体テストにも効くため、手動で上限を付ける必要はない。
+release のビルドと、本体 lib だけを対象にする `test-lib-full.ps1` には上限を追加しない。
+根拠は [テストのビルドメモリ対策 §2.3・§3](test-build-memory-plan.md#23-1910-ビルドの同時数の上限) を参照。
+
+`test-full.ps1` はnextestの存在を確認してから、上記のviewer context監査と次のコマンドを順に実行する。
 未導入なら `cargo install cargo-nextest --locked` を案内して非ゼロ終了し、cargo testへ代替しない。
 各段のexit codeを検査し、失敗した段より後は実行しない。nextest各段には共通で
 `--profile default --ignore-default-filter --run-ignored default --retries 0 --no-fail-fast --no-tests fail`

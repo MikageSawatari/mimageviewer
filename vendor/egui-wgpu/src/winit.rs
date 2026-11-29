@@ -43,6 +43,7 @@ pub struct Painter {
     // Per viewport/window:
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
+    display_color_passes: ViewportIdMap<crate::DisplayColorPass>,
     surfaces: ViewportIdMap<SurfaceState>,
 }
 
@@ -255,6 +256,7 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+            display_color_passes: Default::default(),
         }
     }
 
@@ -390,6 +392,7 @@ impl Painter {
         let Some(old_state) = self.surfaces.remove(&viewport_id) else {
             return Ok(());
         };
+        release_display_color_pass(&self.context, &mut self.display_color_passes, viewport_id);
 
         // DXGI allows only one flip-model swap chain per HWND. End the old surface before
         // configuring its replacement; keep only the already validated size/owner values.
@@ -500,6 +503,7 @@ impl Painter {
     }
 
     fn remove_viewport(&mut self, viewport_id: ViewportId) {
+        release_display_color_pass(&self.context, &mut self.display_color_passes, viewport_id);
         // Windows size constraints deliberately survive surface removal. The same HWND and
         // Painter use a fixed device limit; value-only subclass refdata lives until NCDESTROY.
         remove_viewport_resources(
@@ -965,6 +969,9 @@ impl Painter {
         let observe = self.config.startup_diagnostics.is_some()
             && self.startup_present.observes(viewport_id, startup_tag);
         let capture = !capture_data.is_empty();
+        if crate::display_color_transform(&self.context).is_none() {
+            release_display_color_passes(&self.context, &mut self.display_color_passes, |_| true);
+        }
         if capture && crate::atlas_diag::capture_probe_active() {
             crate::atlas_diag::log_line(format!(
                 "[capture-probe] wgpu_capture_begin viewport={viewport_id:?} requests={}",
@@ -979,6 +986,10 @@ impl Painter {
             PaintOutcome::RenderStateAbsent,
         );
         let mut vsync_sec = 0.0;
+        // mIV §1.827: ROOT paint stage diagnostics (off unless the app's perf log is on).
+        let mut diag_clock = (viewport_id == ViewportId::ROOT
+            && crate::frame_diag::root_pass_active())
+        .then(|| crate::frame_diag::PaintClock::start(clipped_primitives, textures_delta));
 
         // If the previous frame produced `CurrentSurfaceTexture::Lost`, the action match
         // below set `needs_recreate`. Recreate the surface now, before re-borrowing
@@ -1011,6 +1022,9 @@ impl Painter {
         let Some(mut delivery) = delivery else {
             return vsync_sec;
         };
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.textures_ms = clock.lap();
+        }
         let render_state = delivery.render_state;
         probe.outcome = PaintOutcome::SurfaceAbsent;
 
@@ -1053,6 +1067,9 @@ impl Painter {
 
         // update_buffers may have queued new writes after the last mipmap submission.
         delivery.queue_needs_submit = true;
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.buffers_ms = clock.lap();
+        }
         if observe {
             self.config.startup_end(StartupGpuStage::Buffers, true);
         }
@@ -1088,6 +1105,9 @@ impl Painter {
             vsync_sec += start.elapsed().as_secs_f32();
             output_frame
         };
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.acquire_ms = clock.lap();
+        }
 
         // `None` when there is no frame to present to. A capture is rendered to its own
         // texture and copied back to the cpu, so it is served even then — that is how a hidden
@@ -1133,125 +1153,50 @@ impl Painter {
         if observe {
             self.config.startup_begin(StartupGpuStage::Encode);
         }
-        let mut capture_buffer = None;
-        {
-            let renderer = render_state.renderer.read();
-
-            let target_texture = if capture {
-                // The frame we would have presented decides the capture, when there is one.
-                // Without it we have only the surface we configured, which is the same thing
-                // as long as no resize is in flight.
-                let (size, format) = match &output_frame {
-                    Some(output_frame) => {
-                        (output_frame.texture.size(), output_frame.texture.format())
-                    }
-                    None => (
-                        wgpu::Extent3d {
-                            width: surface_state.width,
-                            height: surface_state.height,
-                            depth_or_array_layers: 1,
-                        },
-                        render_state.target_format,
-                    ),
-                };
-                if size.width == 0 || size.height == 0 {
-                    log::warn!("Cannot capture a screenshot of a zero-sized surface");
-                    probe.outcome = PaintOutcome::CaptureZeroSized;
-                    return vsync_sec;
-                }
-
-                let capture_state = self
-                    .screen_capture_state
-                    .get_or_insert_with(|| CaptureState::new(&render_state.device, size, format));
-                capture_state.update(&render_state.device, size);
-
-                &capture_state.texture
-            } else if let Some(output_frame) = &output_frame {
-                &output_frame.texture
-            } else {
-                // Unreachable: without a frame to present to, and with nothing to capture,
-                // we returned above.
-                return vsync_sec;
-            };
-            let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-            let (view, resolve_target) = (self.options.msaa_samples > 1)
-                .then_some(self.msaa_texture_view.get(&viewport_id))
-                .flatten()
-                .map_or((&target_view, None), |texture_view| {
-                    (texture_view, Some(&target_view))
-                });
-
-            let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui_render"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: self.depth_texture_view.get(&viewport_id).map(|view| {
-                    wgpu::RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: self
-                            .options
-                            .depth_stencil_format
-                            .is_some_and(|depth_stencil_format| {
-                                depth_stencil_format.has_depth_aspect()
-                            })
-                            .then_some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
-                                // It is very unlikely that the depth buffer is needed after egui finished rendering
-                                // so no need to store it. (this can improve performance on tiling GPUs like mobile chips or Apple Silicon)
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                        stencil_ops: self
-                            .options
-                            .depth_stencil_format
-                            .is_some_and(|depth_stencil_format| {
-                                depth_stencil_format.has_stencil_aspect()
-                            })
-                            .then_some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(0),
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                    }
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            // Forgetting the pass' lifetime means that we are no longer compile-time protected from
-            // runtime errors caused by accessing the parent encoder before the render pass is dropped.
-            // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
-            renderer.render(
-                &mut render_pass.forget_lifetime(),
-                clipped_primitives,
-                &screen_descriptor,
-            );
-
-            if capture && let Some(capture_state) = &mut self.screen_capture_state {
-                capture_buffer = Some(capture_state.copy_textures(
-                    &render_state.device,
-                    output_frame.as_ref(),
-                    &mut encoder,
-                ));
-            }
+        let (size, format) = output_frame.as_ref().map_or(
+            (
+                wgpu::Extent3d {
+                    width: surface_state.width,
+                    height: surface_state.height,
+                    depth_or_array_layers: 1,
+                },
+                render_state.target_format,
+            ),
+            |frame| (frame.texture.size(), frame.texture.format()),
+        );
+        if size.width == 0 || size.height == 0 {
+            log::warn!("Cannot render a zero-sized surface");
+            probe.outcome = PaintOutcome::CaptureZeroSized;
+            return vsync_sec;
         }
+        let capture_buffer = encode_painter_frame(
+            &self.context,
+            &mut self.display_color_passes,
+            &mut self.screen_capture_state,
+            &mut encoder,
+            PainterFrame {
+                viewport: viewport_id,
+                render_state,
+                size,
+                format,
+                output: output_frame.as_ref().map(|frame| &frame.texture),
+                options: self.options,
+                msaa_view: self.msaa_texture_view.get(&viewport_id),
+                depth_view: self.depth_texture_view.get(&viewport_id),
+                clear_color,
+                clipped_primitives,
+                screen_descriptor: &screen_descriptor,
+                capture,
+            },
+        );
 
         let encoded = {
             profiling::scope!("CommandEncoder::finish");
             encoder.finish()
         };
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.encode_ms = clock.lap();
+        }
 
         if observe {
             self.config.startup_end(StartupGpuStage::Encode, true);
@@ -1270,6 +1215,9 @@ impl Painter {
             }
             vsync_sec += start.elapsed().as_secs_f32();
         };
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.submit_ms = clock.lap();
+        }
 
         probe.outcome = if output_frame.is_some() {
             PaintOutcome::Submitted
@@ -1278,47 +1226,66 @@ impl Painter {
         };
         // Complete frees after the real submission; early exits use the same owner.
         drop(delivery);
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.release_ms = clock.lap();
+        }
 
-        if let Some(capture_buffer) = capture_buffer
-            && let Some(screen_capture_state) = &mut self.screen_capture_state
-        {
+        if let Some((capture_buffer, capture_texture)) = capture_buffer {
             if crate::atlas_diag::capture_probe_active() {
                 crate::atlas_diag::log_line(format!(
                     "[capture-probe] wgpu_capture_readback_queued viewport={viewport_id:?}"
                 ));
             }
-            screen_capture_state.read_screen_rgba_in_viewport(
+            CaptureState::read_texture_rgba_with_viewport(
+                &capture_texture,
                 capture_buffer,
                 capture_data,
-                viewport_id,
+                Some(viewport_id),
             );
         }
 
-        if let Some(output_frame) = output_frame {
-            if let Some(window) = window {
-                window.pre_present_notify();
-            }
-
-            profiling::scope!("present");
-            // wgpu doesn't document where vsync can happen. Maybe here?
-            let start = web_time::Instant::now();
-            if observe {
-                self.config.startup_begin(StartupGpuStage::Present);
-            }
-            render_state.queue.present(output_frame);
-            if observe {
-                self.config.startup_end(StartupGpuStage::Present, true);
-                if let Some(event) = self.startup_present.returned(viewport_id, startup_tag) {
-                    self.config.startup_event(event);
+        let presented = complete_painter_presentation(
+            &self.context,
+            viewport_id,
+            output_frame,
+            |output_frame| {
+                if let Some(window) = window {
+                    window.pre_present_notify();
                 }
-            }
+
+                profiling::scope!("present");
+                // wgpu doesn't document where vsync can happen. Maybe here?
+                let start = web_time::Instant::now();
+                if observe {
+                    self.config.startup_begin(StartupGpuStage::Present);
+                }
+                render_state.queue.present(output_frame);
+                start
+            },
+            |_| {
+                if observe {
+                    self.config.startup_end(StartupGpuStage::Present, true);
+                    if let Some(event) = self.startup_present.returned(viewport_id, startup_tag) {
+                        self.config.startup_event(event);
+                    }
+                }
+            },
+        );
+        if let Some(start) = presented {
             vsync_sec += start.elapsed().as_secs_f32();
+        }
+        if let Some(clock) = &mut diag_clock {
+            clock.stages.present_ms = clock.lap();
+            clock.stages.presented = presented.is_some();
         }
 
         vsync_sec
     }
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
+        release_display_color_passes(&self.context, &mut self.display_color_passes, |id| {
+            !active_viewports.contains(&id)
+        });
         self.surfaces.retain(|id, _| active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
@@ -1480,6 +1447,332 @@ fn submission_counts() -> SubmissionCounts {
     SUBMISSION_COUNTS.with(std::cell::Cell::get)
 }
 
+/// Final presentation boundary, shared by real surface frames and offscreen painter tests.
+/// The caller has already submitted commands and completed texture frees. Only a returned
+/// present call publishes the pass number; capture-only work invokes neither callback.
+fn complete_painter_presentation<T, R>(
+    context: &Context,
+    viewport: ViewportId,
+    frame: Option<T>,
+    present: impl FnOnce(T) -> R,
+    completed: impl FnOnce(&R),
+) -> Option<R> {
+    let presented = crate::presented_pass::present_if_available(context, viewport, frame, present)?;
+    completed(&presented);
+    Some(presented)
+}
+
+/// The painter encode phase, independent of surface acquisition and presentation.
+/// Tests use ordinary offscreen textures for the surface slot; production passes the
+/// acquired surface texture. Texture-delivery submission remains owned by the caller.
+struct PainterFrame<'a> {
+    viewport: ViewportId,
+    render_state: &'a RenderState,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    output: Option<&'a wgpu::Texture>,
+    options: RendererOptions,
+    msaa_view: Option<&'a wgpu::TextureView>,
+    depth_view: Option<&'a wgpu::TextureView>,
+    clear_color: [f32; 4],
+    clipped_primitives: &'a [epaint::ClippedPrimitive],
+    screen_descriptor: &'a renderer::ScreenDescriptor,
+    capture: bool,
+}
+
+fn encode_painter_frame(
+    context: &Context,
+    passes: &mut ViewportIdMap<crate::DisplayColorPass>,
+    screen_capture_state: &mut Option<CaptureState>,
+    encoder: &mut wgpu::CommandEncoder,
+    frame: PainterFrame<'_>,
+) -> Option<(wgpu::Buffer, wgpu::Texture)> {
+    let viewport_id = frame.viewport;
+    let render_state = frame.render_state;
+    let mut display_transform = crate::display_color_transform(context);
+    if display_transform.is_none() {
+        release_display_color_passes(context, passes, |_| true);
+    } else if let Err(error) = prepare_display_color_pass(
+        context,
+        passes,
+        viewport_id,
+        &render_state.device,
+        frame.size,
+        frame.format,
+    ) {
+        log::error!("Display color pass failed for {viewport_id:?}: {error}");
+        release_display_color_pass(context, passes, viewport_id);
+        crate::mark_display_color_failure(context);
+        display_transform = None;
+    }
+    let mut capture_buffer = None;
+    let mut encode_ms = None;
+    {
+        let renderer = render_state.renderer.read();
+        let target_texture = if display_transform.is_some() {
+            passes[&viewport_id].texture()
+        } else if frame.capture {
+            if screen_capture_state
+                .as_ref()
+                .is_some_and(|state| state.texture.format() != frame.format)
+            {
+                *screen_capture_state = None;
+            }
+            let capture_state = screen_capture_state.get_or_insert_with(|| {
+                CaptureState::new(&render_state.device, frame.size, frame.format)
+            });
+            capture_state.update(&render_state.device, frame.size);
+            &capture_state.texture
+        } else {
+            frame.output?
+        };
+        let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let (view, resolve_target) = (frame.options.msaa_samples > 1)
+            .then_some(frame.msaa_view)
+            .flatten()
+            .map_or((&target_view, None), |texture_view| {
+                (texture_view, Some(&target_view))
+            });
+
+        let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("egui_render"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: frame.clear_color[0] as f64,
+                        g: frame.clear_color[1] as f64,
+                        b: frame.clear_color[2] as f64,
+                        a: frame.clear_color[3] as f64,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: frame.depth_view.map(|view| {
+                wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: frame
+                        .options
+                        .depth_stencil_format
+                        .is_some_and(|depth_stencil_format| depth_stencil_format.has_depth_aspect())
+                        .then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            // It is very unlikely that the depth buffer is needed after egui finished rendering
+                            // so no need to store it. (this can improve performance on tiling GPUs like mobile chips or Apple Silicon)
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                    stencil_ops: frame
+                        .options
+                        .depth_stencil_format
+                        .is_some_and(|depth_stencil_format| {
+                            depth_stencil_format.has_stencil_aspect()
+                        })
+                        .then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                }
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        // Forgetting the pass' lifetime means that we are no longer compile-time protected from
+        // runtime errors caused by accessing the parent encoder before the render pass is dropped.
+        // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
+        renderer.render(
+            &mut render_pass.forget_lifetime(),
+            frame.clipped_primitives,
+            frame.screen_descriptor,
+        );
+
+        if let Some(transform) = display_transform {
+            let pass = &passes[&viewport_id];
+            let target = frame
+                .output
+                .map(|texture| texture.create_view(&Default::default()));
+            (capture_buffer, encode_ms) = encode_display_color_frame(
+                pass,
+                &render_state.device,
+                &render_state.queue,
+                encoder,
+                target.as_ref(),
+                transform,
+                frame.capture,
+            );
+        } else if frame.capture {
+            let capture_state = screen_capture_state
+                .as_ref()
+                .expect("capture target prepared");
+            capture_buffer = Some((
+                CaptureState::copy_texture_to_buffer(
+                    &render_state.device,
+                    &capture_state.texture,
+                    encoder,
+                ),
+                capture_state.texture.clone(),
+            ));
+            if let Some(output) = frame.output {
+                capture_state.blit(encoder, &output.create_view(&Default::default()));
+            }
+        }
+    }
+    if let Some(cpu_ms) = encode_ms {
+        emit_display_color_event(
+            context,
+            passes,
+            crate::DisplayColorEventKind::Encoded,
+            viewport_id,
+            frame.size,
+            cpu_ms,
+            false,
+        );
+    }
+    capture_buffer
+}
+
+fn prepare_display_color_pass(
+    context: &Context,
+    passes: &mut ViewportIdMap<crate::DisplayColorPass>,
+    viewport: ViewportId,
+    device: &wgpu::Device,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+) -> Result<(), String> {
+    if passes
+        .get(&viewport)
+        .is_some_and(|pass| pass.texture().format() != format)
+    {
+        release_display_color_pass(context, passes, viewport);
+    }
+    let old_size = passes.get(&viewport).map(|pass| pass.texture().size());
+    if let Some(pass) = passes.get_mut(&viewport) {
+        pass.update(device, size)?;
+    } else {
+        passes.insert(
+            viewport,
+            crate::DisplayColorPass::new(device, size, format)?,
+        );
+    }
+    if old_size != Some(size) {
+        if let Some(old_size) = old_size {
+            // The new texture already replaced the old one. Publish the logical release
+            // before its allocation, without exposing or retaining either texture handle.
+            emit_display_color_event(
+                context,
+                passes,
+                crate::DisplayColorEventKind::Released,
+                viewport,
+                old_size,
+                0.0,
+                true,
+            );
+        }
+        emit_display_color_event(
+            context,
+            passes,
+            crate::DisplayColorEventKind::Allocated,
+            viewport,
+            size,
+            0.0,
+            false,
+        );
+    }
+    Ok(())
+}
+
+fn release_display_color_pass(
+    context: &Context,
+    passes: &mut ViewportIdMap<crate::DisplayColorPass>,
+    viewport: ViewportId,
+) {
+    if let Some(pass) = passes.remove(&viewport) {
+        let size = pass.texture().size();
+        drop(pass);
+        emit_display_color_event(
+            context,
+            passes,
+            crate::DisplayColorEventKind::Released,
+            viewport,
+            size,
+            0.0,
+            false,
+        );
+    }
+}
+
+fn release_display_color_passes(
+    context: &Context,
+    passes: &mut ViewportIdMap<crate::DisplayColorPass>,
+    remove: impl Fn(ViewportId) -> bool,
+) {
+    let ids: Vec<_> = passes.keys().copied().filter(|id| remove(*id)).collect();
+    for id in ids {
+        release_display_color_pass(context, passes, id);
+    }
+}
+
+fn emit_display_color_event(
+    context: &Context,
+    passes: &ViewportIdMap<crate::DisplayColorPass>,
+    kind: crate::DisplayColorEventKind,
+    viewport: ViewportId,
+    size: wgpu::Extent3d,
+    cpu_ms: f64,
+    exclude_replacement: bool,
+) {
+    if let Some(observer) = crate::display_color::display_color_observer(context) {
+        let mut count = passes.len();
+        let mut bytes: u64 = passes
+            .values()
+            .map(|pass| u64::from(pass.texture().width()) * u64::from(pass.texture().height()) * 4)
+            .sum();
+        if exclude_replacement && let Some(replacement) = passes.get(&viewport) {
+            count -= 1;
+            bytes -= u64::from(replacement.texture().width())
+                * u64::from(replacement.texture().height())
+                * 4;
+        }
+        observer(crate::DisplayColorEvent {
+            kind,
+            viewport,
+            size_in_pixels: [size.width, size.height],
+            intermediate_count: count,
+            intermediate_bytes: bytes,
+            cpu_ms,
+        });
+    }
+}
+
+// Shared painter boundary: capture always reads the original, and a missing surface only
+// suppresses proofing/presentation, never a requested capture.
+fn encode_display_color_frame(
+    pass: &crate::DisplayColorPass,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    target: Option<&wgpu::TextureView>,
+    transform: crate::DisplayColorTransform,
+    capture: bool,
+) -> (Option<(wgpu::Buffer, wgpu::Texture)>, Option<f64>) {
+    let readback = capture.then(|| {
+        (
+            CaptureState::copy_texture_to_buffer(device, pass.texture(), encoder),
+            pass.texture().clone(),
+        )
+    });
+    let cpu_ms = target.map(|target| {
+        let start = web_time::Instant::now();
+        pass.render(queue, encoder, target, transform);
+        start.elapsed().as_secs_f64() * 1000.0
+    });
+    (readback, cpu_ms)
+}
+
 fn remove_viewport_resources<S, D, M>(
     viewport_id: ViewportId,
     surfaces: &mut ViewportIdMap<S>,
@@ -1494,6 +1787,426 @@ fn remove_viewport_resources<S, D, M>(
 #[cfg(test)]
 #[path = "winit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use epaint::{Color32, ColorImage, ImageDelta, TextureId, textures::TextureOptions};
+    use std::{
+        sync::{Mutex, mpsc},
+        time::Duration,
+    };
+
+    // No window or application profile: the production painter encode phase receives
+    // a regular offscreen texture in the acquired-surface slot.
+    fn headless_painter(samples: u32, format: wgpu::TextureFormat) -> Painter {
+        crate::test_gpu_group::assert_gpu_test_group();
+        let mut config = WgpuConfiguration::default();
+        let crate::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+            unreachable!()
+        };
+        setup.instance_descriptor.backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::PRIMARY
+        };
+        let options = RendererOptions {
+            msaa_samples: samples,
+            dithering: false,
+            ..Default::default()
+        };
+        let mut painter = pollster::block_on(Painter::new(
+            Context::default(),
+            config.clone(),
+            true,
+            options,
+        ));
+        let mut state = pollster::block_on(RenderState::create(
+            &config,
+            &painter.instance,
+            None,
+            options,
+        ))
+        .expect("headless painter device required");
+        state.target_format = format;
+        state.renderer = Arc::new(epaint::mutex::RwLock::new(crate::Renderer::new(
+            &state.device,
+            format,
+            options,
+        )));
+        painter.render_state = Some(state);
+        painter
+    }
+
+    fn read_buffers(
+        state: &RenderState,
+        encoder: wgpu::CommandEncoder,
+        buffers: Vec<(wgpu::Buffer, wgpu::Texture)>,
+    ) -> Vec<Arc<ColorImage>> {
+        let submission = state.queue.submit([encoder.finish()]);
+        let (tx, rx) = mpsc::channel();
+        let count = buffers.len();
+        for (index, (buffer, texture)) in buffers.into_iter().enumerate() {
+            let tx = tx.clone();
+            CaptureState::read_texture_rgba_with_viewport(
+                &texture,
+                buffer,
+                vec![egui::ScreenshotCallback::new(move |image| {
+                    tx.send((index, image)).unwrap();
+                })],
+                Some(ViewportId::ROOT),
+            );
+        }
+        state
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .expect("painter readback completes");
+        let mut images = vec![None; count];
+        for _ in 0..count {
+            let (index, image) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            images[index] = Some(image);
+        }
+        images.into_iter().map(Option::unwrap).collect()
+    }
+
+    /// Draw an actual egui texture quad through the same final encode function used
+    /// by Painter, then traverse its presentation boundary with an offscreen frame.
+    /// Returned images are capture first (if requested), then surface.
+    fn draw_frame(painter: &mut Painter, capture: bool, surface: bool) -> Vec<Arc<ColorImage>> {
+        draw_frame_with_present(painter, capture, surface, |_| {})
+    }
+
+    fn draw_frame_with_present(
+        painter: &mut Painter,
+        capture: bool,
+        surface: bool,
+        present: impl FnOnce(wgpu::Texture),
+    ) -> Vec<Arc<ColorImage>> {
+        let state = painter.render_state().unwrap();
+        let size = wgpu::Extent3d {
+            width: 5,
+            height: 3,
+            depth_or_array_layers: 1,
+        };
+        let id = TextureId::Managed(0);
+        state.renderer.write().update_texture(
+            &state.device,
+            &state.queue,
+            id,
+            &ImageDelta::full(
+                ColorImage::filled([1, 1], Color32::from_rgb(230, 90, 25)),
+                TextureOptions::NEAREST,
+            ),
+        );
+        let rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size.width as f32, size.height as f32),
+        );
+        let mut mesh = epaint::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(
+            rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        let jobs = [epaint::ClippedPrimitive {
+            clip_rect: rect,
+            primitive: epaint::Primitive::Mesh(mesh),
+        }];
+        let screen = renderer::ScreenDescriptor {
+            size_in_pixels: [size.width, size.height],
+            pixels_per_point: 1.0,
+        };
+        let target = surface.then(|| CaptureState::new(&state.device, size, state.target_format));
+        if painter.options.msaa_samples > 1 {
+            let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("painter proofing MSAA regression"),
+                size,
+                mip_level_count: 1,
+                sample_count: painter.options.msaa_samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: state.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            painter
+                .msaa_texture_view
+                .insert(ViewportId::ROOT, texture.create_view(&Default::default()));
+        }
+        let mut encoder = state.device.create_command_encoder(&Default::default());
+        let commands = state.renderer.write().update_buffers(
+            &state.device,
+            &state.queue,
+            &mut encoder,
+            &jobs,
+            &screen,
+        );
+        assert!(commands.is_empty());
+        let captured = encode_painter_frame(
+            &painter.context,
+            &mut painter.display_color_passes,
+            &mut painter.screen_capture_state,
+            &mut encoder,
+            PainterFrame {
+                viewport: ViewportId::ROOT,
+                render_state: &state,
+                size,
+                format: state.target_format,
+                output: target.as_ref().map(|capture| &capture.texture),
+                options: painter.options,
+                msaa_view: painter.msaa_texture_view.get(&ViewportId::ROOT),
+                depth_view: None,
+                clear_color: [0.0; 4],
+                clipped_primitives: &jobs,
+                screen_descriptor: &screen,
+                capture,
+            },
+        );
+        let mut buffers: Vec<_> = captured.into_iter().collect();
+        if let Some(target) = &target {
+            buffers.push((
+                CaptureState::copy_texture_to_buffer(&state.device, &target.texture, &mut encoder),
+                target.texture.clone(),
+            ));
+        }
+        let images = read_buffers(&state, encoder, buffers);
+        let _ = complete_painter_presentation(
+            &painter.context,
+            ViewportId::ROOT,
+            target.map(|target| target.texture),
+            present,
+            |_| {},
+        );
+        images
+    }
+
+    fn gray_transform() -> crate::DisplayColorTransform {
+        crate::DisplayColorTransform {
+            m1: [[0.2126, 0.7152, 0.0722]; 3],
+            m2: [[0.2126, 0.7152, 0.0722]; 3],
+            n: [0.0; 3],
+        }
+    }
+
+    fn assert_original(image: &ColorImage) {
+        assert_eq!(image.size, [5, 3]);
+        for pixel in &image.pixels {
+            for (actual, expected) in pixel.to_array().into_iter().zip([230_u8, 90, 25, 255]) {
+                assert!(actual.abs_diff(expected) <= 1, "original pixel {pixel:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn display_color_painter_capture_precedes_transform_and_off_preserves_pixels_with_msaa() {
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ] {
+            for samples in [1, 4] {
+                let mut painter = headless_painter(samples, format);
+                let events = Arc::new(Mutex::new(Vec::new()));
+                let saved = events.clone();
+                let ctx = painter.context.clone();
+                crate::install_display_color_observer(
+                    &painter.context,
+                    Arc::new(move |event| {
+                        // A Context read here verifies callback invocation follows lock release.
+                        let _ = crate::display_color_transform(&ctx);
+                        saved.lock().unwrap().push(event);
+                    }),
+                );
+                // OFF: direct presentation and the original capture+blit path agree.
+                let baseline = draw_frame(&mut painter, false, true);
+                assert_original(&baseline[0]);
+                let off = draw_frame(&mut painter, true, true);
+                assert_original(&off[0]);
+                assert_eq!(off[0].pixels, off[1].pixels);
+                assert_eq!(off[1].pixels, baseline[0].pixels);
+                painter.screen_capture_state = None;
+                crate::set_display_color_transform(&painter.context, Some(gray_transform()));
+                let on = draw_frame(&mut painter, true, true);
+                assert_original(&on[0]);
+                assert_eq!(on[0].pixels, off[0].pixels);
+                for pixel in &on[1].pixels {
+                    assert!(
+                        pixel.r().abs_diff(pixel.g()) <= 1 && pixel.g().abs_diff(pixel.b()) <= 1
+                    );
+                    assert_ne!(*pixel, Color32::from_rgb(230, 90, 25));
+                    assert_eq!(pixel.a(), 255);
+                }
+                assert!(
+                    painter.screen_capture_state.is_none(),
+                    "ON capture uses the proofing intermediate"
+                );
+                assert_eq!(painter.display_color_passes.len(), 1);
+                let encoded = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .find(|event| event.kind == crate::DisplayColorEventKind::Encoded)
+                    .expect("color encode event");
+                assert!(encoded.cpu_ms >= 0.0 && encoded.cpu_ms.is_finite());
+                assert_eq!(
+                    (
+                        encoded.intermediate_count,
+                        encoded.intermediate_bytes,
+                        encoded.size_in_pixels
+                    ),
+                    (1, 60, [5, 3])
+                );
+                crate::set_display_color_transform(&painter.context, None);
+                let restored = draw_frame(&mut painter, false, true);
+                assert_eq!(restored[0].pixels, baseline[0].pixels);
+                assert!(painter.display_color_passes.is_empty());
+                assert!(
+                    events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|event| event.kind == crate::DisplayColorEventKind::Released
+                            && event.intermediate_count == 0
+                            && event.intermediate_bytes == 0)
+                );
+                // Break the test callback's temporary Context -> observer -> Context cycle.
+                crate::install_display_color_observer(&painter.context, Arc::new(|_| {}));
+            }
+        }
+    }
+
+    #[test]
+    fn display_color_painter_capture_without_surface_does_not_advance_presented_pass() {
+        let mut painter = headless_painter(1, wgpu::TextureFormat::Rgba8Unorm);
+        let ctx = painter.context.clone();
+        let present_calls = std::cell::Cell::new(0);
+        for transform in [Some(gray_transform()), None] {
+            crate::set_display_color_transform(&ctx, transform);
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            let before = crate::last_presented_pass(&ctx, ViewportId::ROOT);
+            let current = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+            assert_ne!(before, Some(current));
+            // The same painter boundary receives Some(offscreen frame), calls present,
+            // and publishes this pass only after that callback has returned.
+            let shown_images = draw_frame_with_present(&mut painter, true, true, |frame| {
+                assert_eq!(frame.size().width, 5);
+                assert_eq!(crate::last_presented_pass(&ctx, ViewportId::ROOT), before);
+                present_calls.set(present_calls.get() + 1);
+            });
+            assert_original(&shown_images[0]);
+            assert_eq!(
+                crate::last_presented_pass(&ctx, ViewportId::ROOT),
+                Some(current)
+            );
+            let shown = crate::last_presented_pass(&ctx, ViewportId::ROOT);
+            let calls_before_capture = present_calls.get();
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+            assert_ne!(shown, Some(ctx.cumulative_pass_nr_for(ViewportId::ROOT)));
+            // None reaches the identical boundary after encoding and submission, but
+            // neither presenting nor publishing a newer pass is permitted.
+            let images = draw_frame_with_present(&mut painter, true, false, |_| {
+                present_calls.set(present_calls.get() + 1);
+                panic!("capture-only work must not call present");
+            });
+            assert_eq!(images.len(), 1);
+            assert_original(&images[0]);
+            assert_eq!(present_calls.get(), calls_before_capture);
+            assert_eq!(crate::last_presented_pass(&ctx, ViewportId::ROOT), shown);
+        }
+        assert_eq!(present_calls.get(), 2);
+    }
+
+    #[test]
+    fn display_color_painter_resources_follow_viewport_resize_removal_gc_and_off() {
+        let mut painter = headless_painter(1, wgpu::TextureFormat::Rgba8Unorm);
+        let state = painter.render_state().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let saved = events.clone();
+        crate::install_display_color_observer(
+            &painter.context,
+            Arc::new(move |event| saved.lock().unwrap().push(event)),
+        );
+        let target = ViewportId::from_hash_of("proofing removed viewport");
+        let sibling = ViewportId::from_hash_of("proofing retained viewport");
+        let size = wgpu::Extent3d {
+            width: 2,
+            height: 3,
+            depth_or_array_layers: 1,
+        };
+        for unsafe_api in [false, true] {
+            for viewport in [ViewportId::ROOT, target, sibling] {
+                prepare_display_color_pass(
+                    &painter.context,
+                    &mut painter.display_color_passes,
+                    viewport,
+                    &state.device,
+                    size,
+                    state.target_format,
+                )
+                .unwrap();
+            }
+            if unsafe_api {
+                // No window handle is attached or borrowed in the None branch.
+                unsafe { pollster::block_on(painter.set_window_unsafe(target, None)) }.unwrap();
+            } else {
+                pollster::block_on(painter.set_window(target, None)).unwrap();
+            }
+            assert!(!painter.display_color_passes.contains_key(&target));
+            assert!(painter.display_color_passes.contains_key(&sibling));
+            assert!(painter.display_color_passes.contains_key(&ViewportId::ROOT));
+        }
+        let bigger = wgpu::Extent3d { width: 4, ..size };
+        prepare_display_color_pass(
+            &painter.context,
+            &mut painter.display_color_passes,
+            sibling,
+            &state.device,
+            bigger,
+            state.target_format,
+        )
+        .unwrap();
+        assert_eq!(
+            painter.display_color_passes[&sibling].texture().size(),
+            bigger
+        );
+        let last = *events.lock().unwrap().last().unwrap();
+        assert_eq!((last.intermediate_count, last.intermediate_bytes), (2, 72));
+        let mut active = ViewportIdSet::default();
+        active.insert(sibling);
+        painter.gc_viewports(&active);
+        assert_eq!(painter.display_color_passes.len(), 1);
+        assert_eq!(
+            events.lock().unwrap().last().unwrap().intermediate_bytes,
+            48
+        );
+        // OFF retires all intermediates even when no surface/paint can be acquired.
+        crate::set_display_color_transform(&painter.context, None);
+        painter.paint_and_update_textures_impl(
+            sibling,
+            1.0,
+            [0.0; 4],
+            &[],
+            &mut Default::default(),
+            vec![],
+            None,
+            None,
+        );
+        assert!(painter.display_color_passes.is_empty());
+        let final_event = *events.lock().unwrap().last().unwrap();
+        assert_eq!(final_event.kind, crate::DisplayColorEventKind::Released);
+        assert_eq!(
+            (
+                final_event.intermediate_count,
+                final_event.intermediate_bytes
+            ),
+            (0, 0)
+        );
+    }
+}
 
 /// Diagnostic classification only; resource completion belongs exclusively to TextureDelivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

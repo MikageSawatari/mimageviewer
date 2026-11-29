@@ -12,6 +12,7 @@
 //! - Drill-down view (1 階層降りた先の絞り込み表示) は本モジュールには含まず、
 //!   後続コミットで追加予定 (docs §10.3 の [3] 絞り込みビュー)
 
+use crate::app::listing_sort::{without_lazy_metric_order, without_lazy_metric_request};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +32,8 @@ use crate::indexer_manager::SearchHandle;
 
 mod everything;
 #[cfg(test)]
+mod thumbnail_owner_tests;
+#[cfg(test)]
 pub(crate) use everything::tests::{
     adopt as adopt_everything_for_test,
     assert_return_only as assert_everything_return_only_for_test,
@@ -40,30 +43,137 @@ use everything::{SearchMetadataInstall, SearchMetadataResources};
 
 impl SearchMetadataResources {
     fn for_app(app: &App) -> Self {
-        Self {
-            thumbnail_init: app
-                .reload_queue
-                .is_none()
-                .then(|| SearchThumbnailInitRequest {
+        let identity = app.thumbnail_pool_identity();
+        let thumbnail_owner = if matches!(
+            &app.thumbnail_pool_catalog,
+            crate::app::ThumbnailPoolCatalog::View(path)
+                if *path == crate::app::search_results_synthetic_path()
+        ) && let Some(identity) = identity.as_ref()
+        {
+            SearchThumbnailOwner::Current {
+                identity: Arc::clone(identity),
+                resources: everything::metadata::FolderThumbnailResources {
+                    cache: Arc::clone(
+                        app.current_color_cache_map
+                            .as_ref()
+                            .expect("installed search pool owns its thumbnail memory"),
+                    ),
+                    catalog: app.current_color_catalog.clone(),
                     catalog_work: crate::catalog::CatalogWork::default(),
                     sort: app.settings.folder_thumb_sort,
                     depth: app.settings.folder_thumb_depth,
-                }),
+                },
+            }
+        } else {
+            SearchThumbnailOwner::Prepare {
+                request: SearchThumbnailInitRequest {
+                    catalog_work: crate::catalog::CatalogWork::default(),
+                    sort: app.settings.folder_thumb_sort,
+                    depth: app.settings.folder_thumb_depth,
+                },
+                replaced: identity,
+            }
+        };
+        Self {
+            thumbnail_owner,
+            archive_cache_db: app.archive_cache_db.clone(),
             pin_db: app.folder_thumb_pin_db.clone(),
             tags_db_path: app.tags_db.as_ref().map(|db| db.read_path().to_path_buf()),
             video_pins: app.video_pin_db.as_ref().and_then(|db| db.read_source()),
-            folder_thumbnails: app
-                .current_color_cache_map
-                .as_ref()
-                .zip(app.current_color_catalog.as_ref())
-                .map(
-                    |(cache, catalog)| everything::metadata::FolderThumbnailResources {
-                        cache: Arc::clone(cache),
-                        catalog: Arc::clone(catalog),
-                        sort: app.settings.folder_thumb_sort,
-                        depth: app.settings.folder_thumb_depth,
-                    },
-                ),
+        }
+    }
+}
+
+/// Captures either the search pool, or the owner that a new search pool replaces.
+/// Prepare deliberately contains no resources belonging to the outgoing list.
+#[derive(Clone)]
+pub(crate) enum SearchThumbnailOwner {
+    Current {
+        identity: Arc<AtomicBool>,
+        resources: everything::metadata::FolderThumbnailResources,
+    },
+    Prepare {
+        request: SearchThumbnailInitRequest,
+        replaced: Option<Arc<AtomicBool>>,
+    },
+}
+
+impl Default for SearchThumbnailOwner {
+    fn default() -> Self {
+        Self::Prepare {
+            request: SearchThumbnailInitRequest {
+                catalog_work: crate::catalog::CatalogWork::default(),
+                sort: Default::default(),
+                depth: 0,
+            },
+            replaced: None,
+        }
+    }
+}
+
+impl SearchThumbnailOwner {
+    fn is_current(&self, current: &Self) -> bool {
+        match (self, current) {
+            (
+                Self::Current {
+                    identity,
+                    resources,
+                },
+                Self::Current {
+                    identity: now,
+                    resources: now_resources,
+                },
+            ) => {
+                Arc::ptr_eq(identity, now)
+                    && resources.identity() == now_resources.identity()
+                    && resources.catalog_work.identity() == now_resources.catalog_work.identity()
+            }
+            (
+                Self::Prepare { request, replaced },
+                Self::Prepare {
+                    request: now_request,
+                    replaced: now,
+                },
+            ) => {
+                let same_owner = match (replaced, now) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                same_owner
+                    && request.sort == now_request.sort
+                    && request.depth == now_request.depth
+                    && request.catalog_work.identity() == now_request.catalog_work.identity()
+            }
+            _ => false,
+        }
+    }
+
+    fn folder_resources(&self) -> Option<&everything::metadata::FolderThumbnailResources> {
+        match self {
+            Self::Current { resources, .. } => Some(resources),
+            Self::Prepare { .. } => None,
+        }
+    }
+
+    fn prepare(&self) -> Option<PreparedSearchThumbnails> {
+        match self {
+            Self::Current { .. } => None,
+            Self::Prepare { request, .. } => Some(request.prepare()),
+        }
+    }
+
+    fn prepared_folder_resources(
+        &self,
+        prepared: Option<&PreparedSearchThumbnails>,
+    ) -> Option<everything::metadata::FolderThumbnailResources> {
+        match self {
+            Self::Current { .. } => self.folder_resources().cloned(),
+            Self::Prepare { request, .. } => Some(prepared?.folder_resources(
+                request.sort,
+                request.depth,
+                request.catalog_work.clone(),
+            )),
         }
     }
 }
@@ -81,16 +191,7 @@ struct PreparedSearchThumbnails {
 }
 
 impl SearchThumbnailInitRequest {
-    fn prepare(
-        &self,
-        existing: Option<&everything::metadata::FolderThumbnailResources>,
-    ) -> PreparedSearchThumbnails {
-        if let Some(existing) = existing {
-            return PreparedSearchThumbnails {
-                cache: Arc::clone(&existing.cache),
-                catalog: Some(Arc::clone(&existing.catalog)),
-            };
-        }
+    fn prepare(&self) -> PreparedSearchThumbnails {
         // Use the same admitted catalog open / load as other aggregate preparations.
         // A failed cache open still permits ordinary in-memory thumbnail generation.
         let catalog = match self
@@ -99,6 +200,10 @@ impl SearchThumbnailInitRequest {
         {
             Ok(db) => Some(Arc::new(db)),
             Err(error) => {
+                let access = self.catalog_work.access();
+                if access.is_admitted(self.catalog_work.identity().1) {
+                    access.record_cache_error(format!("search thumbnail catalog open: {error}"));
+                }
                 crate::logger::log(format!(
                     "search: catalog open failed in prepare worker: {error}"
                 ));
@@ -110,6 +215,7 @@ impl SearchThumbnailInitRequest {
             .and_then(|db| {
                 db.load_all()
                     .map_err(|error| {
+                        db.record_cache_error(format!("search thumbnail catalog load: {error}"));
                         crate::logger::log(format!(
                             "search: catalog load failed in prepare worker: {error}"
                         ));
@@ -129,18 +235,18 @@ impl PreparedSearchThumbnails {
         &self,
         sort: crate::settings::SortOrder,
         depth: u32,
-    ) -> Option<everything::metadata::FolderThumbnailResources> {
-        self.catalog
-            .as_ref()
-            .map(|catalog| everything::metadata::FolderThumbnailResources {
-                cache: Arc::clone(&self.cache),
-                catalog: Arc::clone(catalog),
-                sort,
-                depth,
-            })
+        catalog_work: crate::catalog::CatalogWork,
+    ) -> everything::metadata::FolderThumbnailResources {
+        everything::metadata::FolderThumbnailResources {
+            cache: Arc::clone(&self.cache),
+            catalog: self.catalog.clone(),
+            catalog_work,
+            sort,
+            depth,
+        }
     }
 }
-pub(crate) use everything::SearchOpenOrigin;
+pub(crate) use everything::{EverythingChildAdmission, SearchOpenOrigin};
 pub(crate) use everything::{
     EverythingPosition, EverythingReturn, MetadataAppliedSpec, SearchAccepted, SearchProducer,
     SearchProjection, SearchSource,
@@ -224,13 +330,14 @@ impl TargetChoice {
             TargetChoice::All => "すべての対象",
             TargetChoice::Only(SourceKind::Filename) => "ファイル名",
             TargetChoice::Only(SourceKind::Exif) => "EXIF",
-            TargetChoice::Only(SourceKind::XmpTweet) => "mXD ツイート情報",
+            TargetChoice::Only(SourceKind::XmpTweet) => "XMP ツイート情報",
             TargetChoice::Only(SourceKind::PngPrompt) => "AI プロンプト (PNG)",
             TargetChoice::Only(SourceKind::PdfMeta) => "PDF メタ情報",
             TargetChoice::Only(SourceKind::VideoMeta) => "動画メタ情報",
             TargetChoice::Only(SourceKind::Tags) => "タグ",
             TargetChoice::Only(SourceKind::Sidecar) => "サイドカー",
             TargetChoice::Only(SourceKind::AiCaption) => "AI 説明",
+            TargetChoice::Only(SourceKind::Transcript) => "文字起こし",
         }
     }
 
@@ -263,7 +370,22 @@ pub const TARGET_CHOICES: &[TargetChoice] = &[
     TargetChoice::Only(SourceKind::VideoMeta),
     TargetChoice::Only(SourceKind::Sidecar),
     TargetChoice::Only(SourceKind::AiCaption),
+    TargetChoice::Only(SourceKind::Transcript),
 ];
+
+/// 実際の対象選択widgetをheadlessのhandler/PNG検査でも使う。
+fn draw_target_combo(ui: &mut egui::Ui, choice: &mut TargetChoice, height: f32) {
+    let combo = egui::ComboBox::from_id_salt("global_search_target")
+        .selected_text(choice.label())
+        .width(160.0)
+        .height(height)
+        .show_ui(ui, |ui| {
+            for &next in TARGET_CHOICES {
+                ui.selectable_value(choice, next, next.label());
+            }
+        });
+    crate::ui_helpers::set_accessibility_label(&combo.response, "検索対象");
+}
 
 // Zip represents captioned archive/folder books together (local-vlm-caption-plan §21.15.3).
 pub const KIND_CHOICES: &[Option<IndexKind>] = &[
@@ -447,6 +569,7 @@ enum SearchPrepareOutput {
 }
 
 struct SearchPreparedItems {
+    thumbnail_owner: SearchThumbnailOwner,
     thumbnail_init: Option<PreparedSearchThumbnails>,
     metadata: SearchMetadataInstall,
     rating_provenance: SearchRatingProvenance,
@@ -868,17 +991,50 @@ impl GlobalSearchState {
         self.aggregate_auto = aggregate_auto;
     }
 
+    /// All metadata hit batches have reached the canonical `all_hits` list.
+    /// `in_flight` owns a View wish, not batch rating/delivery. It is deliberately
+    /// excluded, preserving the completion condition used by drill reconciliation;
+    /// consumers reading `all_hits` do not need to wait for the prepared view.
+    pub(crate) fn metadata_results_settled(&self) -> bool {
+        self.done
+            && self
+                .page_edit_prepare
+                .as_ref()
+                .is_none_or(|prepare| prepare.rated_batch_sequence == prepare.raw_batch_sequence)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_metadata_rated_batch_for_test(&mut self, hits: Vec<GlobalHit>) {
+        // Use the existing hold slot to expose Done before RatedBatch deterministically.
+        // Releasing it feeds the real UI adoption handler, without a worker or sleeps.
+        let (tx, _commands) = mpsc::channel();
+        let (_outputs, rx) = mpsc::channel();
+        self.page_edit_prepare = Some(SearchPageEditPrepare {
+            tx,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            next_sequence: 0,
+            raw_batch_sequence: 1,
+            rated_batch_sequence: 0,
+            in_flight: None,
+            desired: None,
+            hold_ready_for_test: true,
+            held_ready_for_test: Some(SearchPrepareOutput::RatedBatch(
+                1,
+                hits,
+                SearchRatingProvenance {
+                    stamp: crate::rating_db::RATING_WRITES.sample(),
+                    session_generation: 0,
+                },
+            )),
+            metrics: SearchPrepareTestMetrics::default(),
+        });
+    }
+
     /// Only a complete stream with all rated batches adopted proves missing hit scopes.
     /// An empty first batch, truncation or failure cannot move the current drill.
     fn reconcile_completed_drill(&mut self) -> bool {
-        if !self.done
-            || self.truncated
-            || self.reject_message.is_some()
-            || self
-                .page_edit_prepare
-                .as_ref()
-                .is_some_and(|prepare| prepare.rated_batch_sequence != prepare.raw_batch_sequence)
-        {
+        if !self.metadata_results_settled() || self.truncated || self.reject_message.is_some() {
             return false;
         }
         let Some(drill) = self.drill.as_ref() else {
@@ -1307,6 +1463,7 @@ fn build_flat_items_with_recipe(
     rating_filter: &[bool; 6],
     recipe: &crate::rating_membership::RatingPreviewRecipe,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>) {
+    let sort_order = without_lazy_metric_order(sort_order);
     let rf_active = !rating_filter.iter().all(|&b| b);
     // (GridItem, basename, sort metadata) を集めてからまとめてソートする。
     let mut rows: Vec<(GridItem, String, crate::settings::ListingSortMetadata)> =
@@ -1385,6 +1542,7 @@ fn build_drilled_items_with_recipe(
     rating_filter: &[bool; 6],
     recipe: &crate::rating_membership::RatingPreviewRecipe,
 ) -> (Vec<GridItem>, Vec<Option<(i64, i64)>>, HashSet<PathBuf>) {
+    let sort_order = without_lazy_metric_order(sort_order);
     if is_zip {
         let (items, metas) =
             build_drilled_zip_items_with_recipe(state, current_path, rating_filter, recipe);
@@ -2297,24 +2455,18 @@ fn search_prepare_worker(
                             wish.visibility.clone(),
                         ),
                     );
-                    let thumbnail_init = resources
-                        .thumbnail_init
-                        .as_ref()
-                        .map(|request| request.prepare(resources.folder_thumbnails.as_ref()));
-                    let mut metadata_resources = resources.clone();
-                    if let (Some(request), Some(prepared)) =
-                        (resources.thumbnail_init.as_ref(), thumbnail_init.as_ref())
-                    {
-                        metadata_resources.folder_thumbnails =
-                            prepared.folder_resources(request.sort, request.depth);
-                    }
+                    let thumbnail_init = resources.thumbnail_owner.prepare();
+                    let folder_thumbnails = resources
+                        .thumbnail_owner
+                        .prepared_folder_resources(thumbnail_init.as_ref());
                     let metadata = match &wish.source {
                         SearchProjection::Metadata => SearchMetadataInstall::Existing,
                         SearchProjection::Everything { .. } => {
                             match everything::prepare_everything_metadata(
                                 &items,
                                 &image_metas,
-                                &metadata_resources,
+                                &resources,
+                                folder_thumbnails.as_ref(),
                                 &cancel,
                                 &wish.visibility,
                             ) {
@@ -2342,6 +2494,7 @@ fn search_prepare_worker(
                     let _ = tx.send(SearchPrepareOutput::Ready(
                         wish,
                         SearchPreparedItems {
+                            thumbnail_owner: resources.thumbnail_owner.clone(),
                             thumbnail_init,
                             metadata,
                             rating_provenance,
@@ -2427,6 +2580,7 @@ impl App {
     ) {
         use std::sync::atomic::Ordering;
         debug_assert_eq!(items.len(), image_metas.len());
+        self.end_page_edit_tools_before_items_adoption("search_items", &items);
         // Source rows can still be edited while the first search result is pending.
         self.save_departing_session_grid_positions();
         // 検索ビューに切り替えるのでネスト ZIP ツリーナビ状態を破棄する。
@@ -2546,6 +2700,7 @@ impl App {
                 );
                 self.folder_pin_map = prepared.pins;
                 self.converted_archive_cache_paths = prepared.converted;
+                self.catch_up_converted_archive_sources();
                 (
                     Some(prepared.tags),
                     SearchVideoPins::Prepared(prepared.video_pin_blobs),
@@ -3125,6 +3280,16 @@ impl App {
             Some(wake),
         );
         self.global_search.pending = Some(SearchProducer::Metadata(handle));
+        #[cfg(test)]
+        crate::ime_focus::typing_probe::job(
+            "metadata",
+            &self.global_search.last_executed,
+            crate::ime_focus::typing_probe::Outcome::Started,
+        );
+        #[cfg(test)]
+        if crate::ime_focus::typing_probe::take_hold_metadata_ready() {
+            self.hold_next_search_ready_for_test();
+        }
         // items を空にして "検索中" 表示に切り替え
         self.rebuild_items_from_global_search();
     }
@@ -3239,6 +3404,12 @@ impl App {
                     self.global_search.truncated = truncated;
                     match reason {
                         DoneReason::RejectedQuery(r) => {
+                            #[cfg(test)]
+                            crate::ime_focus::typing_probe::job(
+                                "metadata",
+                                &self.global_search.last_executed,
+                                crate::ime_focus::typing_probe::Outcome::RejectionNotified,
+                            );
                             self.global_search.reject_message = Some(r.as_user_message());
                         }
                         DoneReason::Cancelled => {
@@ -3438,24 +3609,26 @@ impl App {
                             || wish.view == self.global_search.view())
                         && wish.sort_mode == self.global_search.sort_mode
                         && wish.order_request
-                            == crate::rating_sort::ListingOrderRequest::from_settings(
-                                &self.settings,
+                            == without_lazy_metric_request(
+                                crate::rating_sort::ListingOrderRequest::from_settings(
+                                    &self.settings,
+                                ),
                             )
                         && wish.rating_filter == self.effective_rating_filter()
                         && wish.rating_preview == self.rating_preview_recipe()
                         && wish.done == self.global_search.done;
-                    let mut resources = SearchMetadataResources::for_app(self);
-                    if resources.thumbnail_init.is_some()
-                        && resources.folder_thumbnails.is_none()
-                        && let Some(thumbnails) = prepared.thumbnail_init.as_ref()
-                    {
-                        resources.folder_thumbnails = thumbnails.folder_resources(
-                            self.settings.folder_thumb_sort,
-                            self.settings.folder_thumb_depth,
-                        );
-                    }
+                    let resources = SearchMetadataResources::for_app(self);
+                    same_surface &= prepared
+                        .thumbnail_owner
+                        .is_current(&resources.thumbnail_owner);
                     same_surface &= prepared.metadata.is_current(&resources);
                     if latest && same_surface {
+                        // Exiting the outgoing draft can publish a page-edit write. Do that
+                        // before checking this snapshot or capturing the viewer's old indices.
+                        self.end_page_edit_tools_before_items_adoption(
+                            "search_projection",
+                            &prepared.items,
+                        );
                         if matches!(wish.source, SearchProjection::Everything { .. }) {
                             self.finish_everything_edit_boundary();
                         }
@@ -3548,7 +3721,7 @@ impl App {
                             app.video_thumb_overrides = prepared.video_thumb_overrides;
                             app.search_drilled_folder_counts = prepared.drilled_counts;
                             if let Some(thumbnails) = prepared.thumbnail_init {
-                                app.install_missing_search_thumbnail_workers(
+                                app.install_search_thumbnail_workers(
                                     thumbnails.cache,
                                     thumbnails.catalog,
                                 );
@@ -3574,6 +3747,20 @@ impl App {
                             );
                             app.install_prepared_page_edits(prepared.page_edits);
                             app.accept_search_projection(&wish, metadata_applied);
+                            #[cfg(test)]
+                            if matches!(wish.source, SearchProjection::Metadata) && wish.done {
+                                crate::ime_focus::typing_probe::job(
+                                    "metadata",
+                                    &wish.query,
+                                    if app.global_search.reject_message.is_some() {
+                                        crate::ime_focus::typing_probe::Outcome::Rejected
+                                    } else {
+                                        crate::ime_focus::typing_probe::Outcome::Delivered(
+                                            app.items.len(),
+                                        )
+                                    },
+                                );
+                            }
                             if let Some(viewer) = viewer {
                                 app.finish_rating_membership_viewer_swap(viewer);
                             }
@@ -3695,13 +3882,11 @@ impl App {
                 wish.rating_write_generation = self.rating_session_write_generation;
                 wish.rating_preview = self.rating_preview_recipe();
                 wish.done = self.global_search.done;
-                if matches!(wish.source, SearchProjection::Everything { .. }) {
-                    // A pin refresh can replace the thumbnail owner while Ready is
-                    // pending. Retry against that owner, not the rejected one's snapshot.
-                    let _ = prepare.tx.send(SearchPrepareCommand::MetadataResources(
-                        SearchMetadataResources::for_app(self),
-                    ));
-                }
+                // Both producers validate the thumbnail owner and catalog admission.
+                // Retry with current resources after an owner replacement or cache clear.
+                let _ = prepare.tx.send(SearchPrepareCommand::MetadataResources(
+                    SearchMetadataResources::for_app(self),
+                ));
                 let _ = prepare.tx.send(SearchPrepareCommand::RatingWrites {
                     updates: self.rating_session_writes_after(0),
                     through_generation: self.rating_session_write_generation,
@@ -4017,13 +4202,17 @@ impl App {
                 else {
                     return false;
                 };
-                self.adopt_main_list_navigation(adoption, |app| {
-                    install(app);
-                    if let Some(origin) = input_owner {
-                        app.retire_search_open_input_focus(origin);
-                    }
-                    None
-                })
+                self.adopt_main_list_navigation(
+                    adoption,
+                    crate::app::MainListContextBoundaryPlan::None,
+                    |app, _boundary| {
+                        install(app);
+                        if let Some(origin) = input_owner {
+                            app.retire_search_open_input_focus(origin);
+                        }
+                        None
+                    },
+                )
             }
             SearchViewAdoption::Reprojection => {
                 install(self);
@@ -4069,8 +4258,8 @@ impl App {
                 through_batch: prepare.raw_batch_sequence,
                 view,
                 sort_mode: self.global_search.sort_mode,
-                order_request: crate::rating_sort::ListingOrderRequest::from_settings(
-                    &self.settings,
+                order_request: without_lazy_metric_request(
+                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
                 ),
                 rating_write_generation: self.rating_session_write_generation,
                 rating_preview,
@@ -4101,7 +4290,9 @@ impl App {
         // も drill 内で未評価 hits が build_drilled_items 側で落とされていた。
         let adoption = self.capture_search_view_adoption(&self.global_search.view());
         let rating_filter = self.effective_rating_filter();
-        let order_request = crate::rating_sort::ListingOrderRequest::from_settings(&self.settings);
+        let order_request = without_lazy_metric_request(
+            crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
+        );
         let sort_order = order_request.standard_fallback();
         if matches!(
             order_request,
@@ -4230,10 +4421,18 @@ impl App {
     ///
     /// `global_search.active` が false、または `view == Aggregated` のときは no-op。
     pub(crate) fn advance_drilled_current_path(&mut self, p: &Path) {
+        self.advance_drilled_current_path_with_admission(p, &EverythingChildAdmission::Descend);
+    }
+
+    pub(crate) fn advance_drilled_current_path_with_admission(
+        &mut self,
+        p: &Path,
+        child: &EverythingChildAdmission,
+    ) {
         if !self.global_search.active {
             return;
         }
-        if self.accept_everything_physical_child(p) {
+        if self.accept_everything_physical_child(p, child) {
             return;
         }
         self.cancel_pending_folder_nav();
@@ -4491,14 +4690,21 @@ impl App {
         if !self.global_search.active {
             return None;
         }
+        if self.global_search.source == SearchSource::Everything
+            && matches!(
+                self.global_search.accepted,
+                SearchAccepted::Metadata { applied: None }
+            )
+            && !self.items_are_global_search_view
+            && self.global_search.drill.is_none()
+        {
+            return Some("Everything 検索".to_string());
+        }
         let query = match &self.global_search.accepted {
             SearchAccepted::Metadata {
                 applied: Some(applied),
             } => applied.query.clone(),
-            SearchAccepted::Metadata { .. } if !self.global_search.last_executed.is_empty() => {
-                self.global_search.last_executed.clone()
-            }
-            SearchAccepted::Metadata { .. } => self.global_search.metadata_draft.clone(),
+            SearchAccepted::Metadata { .. } => self.global_search.last_executed.clone(),
             SearchAccepted::Everything { .. } => unreachable!(),
         };
         Some(match self.global_search.view() {
@@ -4561,7 +4767,7 @@ impl App {
                     };
                 let mut segs = vec![root_name];
                 segs.extend(rel);
-                let suffix = if self.global_search.is_searching() {
+                let suffix = if !query.is_empty() && self.global_search.is_searching() {
                     let hits =
                         crate::ui_helpers::format_count(self.global_search.total_valid as u64);
                     let scanned =
@@ -4570,10 +4776,14 @@ impl App {
                 } else {
                     String::new()
                 };
-                format!(
-                    "🌐 アイテム検索: \"{query}\" > {}{suffix}",
-                    segs.join(" > ")
-                )
+                if query.is_empty() {
+                    format!("🌐 アイテム検索 > {}", segs.join(" > "))
+                } else {
+                    format!(
+                        "🌐 アイテム検索: \"{query}\" > {}{suffix}",
+                        segs.join(" > ")
+                    )
+                }
             }
         })
     }
@@ -4621,6 +4831,8 @@ impl App {
 
         let combo_popup_height = (ctx.content_rect().height() - 96.0).clamp(240.0, 520.0);
         let mut drill_back = false;
+        let history_availability =
+            self.pinned_search_availability(crate::ui_pinned_search::PinnedSearchKind::Metadata);
         egui::Panel::top("global_search_bar").show(root_ui, |ui| {
             self.gate_main_chrome(ui);
             if running {
@@ -4660,10 +4872,20 @@ impl App {
                      「お気に入り」→「編集」で、対象の行の「アイテム索引 (Ctrl+G)」に\n\
                      チェックを入れてください。",
                 );
-                let mut output = crate::ime_focus::show_singleline(
+                let focus_requested = self.global_search.focus_request;
+                let focus_pending = self.history_input_focus_pending(ctx, crate::ui_pinned_search::PinnedSearchKind::Metadata.temporary_id());
+                let history_output = crate::ui_history_field::show_singleline(
                     ui,
                     &mut self.global_search.metadata_draft,
                     Some(&mut self.global_search.focus_request),
+                    crate::ui_pinned_search::PinnedSearchKind::Metadata.temporary_id(),
+                    self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Metadata),
+                    crate::ui_history_field::HistoryFieldOptions {
+                        visible: self.settings.save_search_input_history,
+                        availability: history_availability,
+                        focus_pending,
+                        ..Default::default()
+                    },
                     |edit| {
                         edit.id(crate::ui_pinned_search::PinnedSearchKind::Metadata.temporary_id()).hint_text(
                             r#"画像・PDF・動画をファイル名やメタ情報で検索 (AND / -除外 / "…")"#,
@@ -4672,17 +4894,28 @@ impl App {
                         .min_size(egui::vec2(320.0, 20.0))
                     },
                 );
+                if history_output.focus_requested {
+                    self.claim_pending_text_input_focus(ctx.viewport_id(), crate::ui_pinned_search::PinnedSearchKind::Metadata.temporary_id(), ctx.cumulative_pass_nr());
+                }
+                let mut output = history_output.text;
+                crate::search_request::apply_select_all(ui.ctx(), &self.global_search.metadata_draft, focus_requested, &mut output);
                 let menu_changed = crate::ui_helpers::singleline_text_edit_context_menu(
                     ui,
                     &mut output,
                     &mut self.global_search.metadata_draft,
                 );
+                let picked = history_output.picked;
+                if let Some(index) = picked {
+                    if let Some(query) = self.settings.search_input_history.entries(crate::ui_pinned_search::PinnedSearchKind::Metadata).get(index).cloned() {
+                        self.global_search.metadata_draft = query;
+                    }
+                }
                 let response = output.response;
                 self.global_search.has_focus |= response.has_focus();
                 if response.changed() || menu_changed {
                     query_changed = true;
                 }
-                if response.lost_focus() && enter_pressed {
+                if picked.is_some() || history_output.submit_requested || (response.lost_focus() && enter_pressed) {
                     submit_requested = true;
                 }
                 if ui.small_button("×").on_hover_text("検索を閉じる").clicked() {
@@ -4755,16 +4988,7 @@ impl App {
                 {
                     let current = TargetChoice::from_target(&self.global_search.filters.target);
                     let mut next = current;
-                    let named_combo = egui::ComboBox::from_id_salt("global_search_target")
-                        .selected_text(current.label())
-                        .width(160.0)
-                        .height(combo_popup_height)
-                        .show_ui(ui, |ui| {
-                            for &choice in TARGET_CHOICES {
-                                ui.selectable_value(&mut next, choice, choice.label());
-                            }
-                        });
-                    crate::ui_helpers::set_accessibility_label(&named_combo.response, "検索対象");
+                    draw_target_combo(ui, &mut next, combo_popup_height);
                     if next != current {
                         self.global_search.filters.target = next.to_target();
                         filter_changed = true;
@@ -4992,6 +5216,114 @@ impl App {
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn page_edit_920_metadata_stream_saves_before_snapshot_check_and_reprepares_badges() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("page-edit-920-stream");
+        std::fs::create_dir(&folder).unwrap();
+        let old_page = folder.join("b.png");
+        let new_page = folder.join("a.png");
+        for page in [&old_page, &new_page] {
+            image::RgbImage::new(2, 2).save(page).unwrap();
+        }
+        app.global_search.aggregate_auto = false;
+        let ctx = egui::Context::default();
+        let stream = section1409_metadata_stream(&mut app, &ctx, "page edit stream");
+        let send = |page: &Path, count| {
+            stream
+                .send(SearchStreamEvent::Batch {
+                    hits: vec![caption_book_hit(page, IndexKind::Image, 0)],
+                    scanned_candidates: count,
+                    valid_hits: count,
+                    visibility_notice: None,
+                })
+                .unwrap();
+        };
+        send(&old_page, 1);
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            app.items == vec![GridItem::Image(old_page.clone())]
+        });
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        app.conceal_mode = true;
+        app.conceal_mask_size = [2, 2];
+        app.conceal_mask = Some(vec![true, false, true, false]);
+        let old_key = app.page_path_key(0).unwrap();
+        let generation = app.items_generation;
+        app.global_search.last_sort_at = None;
+        app.hold_next_search_ready_for_test();
+        send(&new_page, 2);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !app.search_ready_is_held_for_test() {
+            app.poll_global_search_events(&ctx);
+            assert!(Instant::now() < deadline, "streamed Ready was not prepared");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let prepare = app.global_search.page_edit_prepare.as_ref().unwrap();
+        let Some(SearchPrepareOutput::Ready(wish, prepared)) = &prepare.held_ready_for_test else {
+            panic!("expected the production streamed Ready");
+        };
+        assert_eq!(prepare.desired.as_ref().unwrap().sequence, wish.sequence);
+        assert_eq!(prepared.items.len(), 2);
+        assert!(prepared.page_edits.projection.conceal.is_empty());
+        let before_save = prepared.page_edits.stamp;
+        assert!(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before_save));
+        assert_eq!(app.conceal_db.as_ref().unwrap().dimensions(&old_key), None);
+        let stale_rejections = prepare.metrics.stale_rejections;
+
+        app.release_search_ready_for_test();
+        app.poll_search_page_edit_prepare(&ctx);
+
+        assert!(!app.conceal_mode);
+        assert!(!crate::page_edit_write_epoch::PAGE_EDIT_WRITES.accepts(before_save));
+        let (mask, shapes, dimensions) = app
+            .conceal_db
+            .as_ref()
+            .unwrap()
+            .get_full_checked(&old_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mask, vec![true, false, true, false]);
+        assert!(shapes.is_empty());
+        assert_eq!(dimensions, [2, 2]);
+        assert_eq!(
+            app.items_generation, generation,
+            "the pre-save Ready must be rejected"
+        );
+        assert_eq!(app.items, vec![GridItem::Image(old_page.clone())]);
+        assert!(app.search_prepare_metrics_for_test().stale_rejections > stale_rejections);
+
+        section1409_settle_metadata(&mut app, &ctx, |app| app.items.len() == 2);
+        let old_index = app
+            .items
+            .iter()
+            .position(|item| item == &GridItem::Image(old_page.clone()))
+            .unwrap();
+        let new_index = app
+            .items
+            .iter()
+            .position(|item| item == &GridItem::Image(new_page.clone()))
+            .unwrap();
+        assert_eq!(app.fullscreen_idx, Some(old_index));
+        assert_eq!(app.conceal_pages, HashSet::from([old_index]));
+        assert!(
+            app.page_edit_snapshot
+                .as_ref()
+                .unwrap()
+                .conceal
+                .contains(&old_key)
+        );
+        assert_eq!(
+            app.conceal_db
+                .as_ref()
+                .unwrap()
+                .dimensions(&app.page_path_key(new_index).unwrap()),
+            None
+        );
+        app.reconcile_page_edit_spread_pivots();
+        assert_eq!(app.fullscreen_idx, Some(old_index));
+    }
+
     fn caption_book_hit(path: &Path, kind: IndexKind, stars: u8) -> GlobalHit {
         GlobalHit {
             path: path.to_string_lossy().into_owned(),
@@ -5000,6 +5332,70 @@ pub(crate) mod tests {
             mtime: 1,
             file_size: Some(1),
             stars,
+        }
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_preferences_preserve_everything_results() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("folder");
+        let image = app.tmp.path().join("picture.png");
+        std::fs::create_dir(&folder).unwrap();
+        image::RgbImage::new(2, 3).save(&image).unwrap();
+        let dataset =
+            everything_dataset_for_test(vec![GridItem::Folder(folder), GridItem::Image(image)]);
+        app.settings.thumb_container_icon_kinds = crate::grid_item::ContainerIconKinds::ALL;
+        adopt_everything_for_test(&mut app, &ctx, "picture OR folder", Arc::clone(&dataset));
+        for idx in 0..app.items.len() {
+            if crate::grid_item::container_icon_only(
+                &app.items[idx],
+                crate::grid_item::ContainerIconKinds::ALL,
+            ) {
+                app.thumbnails[idx] = ThumbnailState::NoArt;
+            }
+        }
+        app.selected = Some(1);
+        app.grid_scroll.set_position(200.0);
+        let items = app.items.clone();
+        let scroll = app.grid_scroll.clone();
+        let folder = app.current_folder.clone();
+        let generation = app.items_generation;
+        let surface = app.top_level_grid_view.surface().clone();
+        let visibility = app.settings.file_type_visibility.clone();
+        app.set_visibility_preferences_for_test(visibility);
+        app.pref_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .thumb_container_icon_kinds = crate::grid_item::ContainerIconKinds::NONE;
+        app.apply_preferences_dialog(&ctx);
+        assert_eq!(
+            app.settings.thumb_container_icon_kinds,
+            crate::grid_item::ContainerIconKinds::NONE
+        );
+        assert_eq!(app.items, items);
+        assert_eq!(app.current_folder, folder);
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.grid_scroll, scroll);
+        assert_eq!(app.top_level_grid_view.surface(), &surface);
+        assert_eq!(app.global_search.source, SearchSource::Everything);
+        assert_eq!(
+            app.global_search.accepted.applied_query(),
+            "picture OR folder"
+        );
+        assert!(matches!(&app.global_search.accepted,
+            SearchAccepted::Everything { dataset: accepted, position: EverythingPosition::Root, .. }
+                if Arc::ptr_eq(accepted, &dataset)));
+        for (item, thumb) in app.items.iter().zip(&app.thumbnails) {
+            if crate::grid_item::container_icon_only(
+                item,
+                crate::grid_item::ContainerIconKinds::ALL,
+            ) {
+                assert!(matches!(thumb, ThumbnailState::Pending));
+            }
         }
     }
 
@@ -5088,7 +5484,10 @@ pub(crate) mod tests {
                 .unwrap();
             let opened = match app.accept_grid_container_open(&egui::Context::default(), index) {
                 Some(crate::ui_main::AddressBarNav::Direct(open, _)) => open,
-                Some(crate::ui_main::AddressBarNav::GridVirtual(intent)) => intent.path,
+                Some(
+                    crate::ui_main::AddressBarNav::GridVirtual(intent)
+                    | crate::ui_main::AddressBarNav::GridFolder(intent),
+                ) => intent.path,
                 other => panic!("unexpected open route: {other:?}"),
             };
             assert_eq!(opened, *path);
@@ -5345,7 +5744,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 app.accept_grid_container_open(&egui::Context::default(), 0),
-                Some(crate::ui_main::AddressBarNav::Direct(path, _)) if path == branch
+                Some(crate::ui_main::AddressBarNav::GridFolder(intent)) if intent.path == branch
             ),
             "retained rows remain physically openable after the search ends"
         );
@@ -5438,7 +5837,7 @@ pub(crate) mod tests {
         for path in &paths {
             image::RgbImage::new(2, 3).save(path).unwrap();
         }
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         app.settle_open_path_classification_for_test();
         app.finish_page_identity_preparation_for_test();
         let physical = app.grid_scroll.session();
@@ -5466,6 +5865,167 @@ pub(crate) mod tests {
             root,
             "root and child have distinct input lifetimes"
         );
+    }
+
+    /// Keep applied conditions unaccepted while exercising a real RatedBatch and
+    /// the existing synchronous projection boundary for the retained partial rows.
+    fn section690_streamed_rows_without_applied_conditions(
+        app: &mut App,
+        ctx: &egui::Context,
+        path: &Path,
+    ) -> crossbeam_channel::Sender<SearchStreamEvent> {
+        let stream = section1409_metadata_stream(app, ctx, "test");
+        section1409_settle_metadata(app, ctx, |app| {
+            app.items_are_global_search_view && app.items.is_empty()
+        });
+        app.hold_next_search_ready_for_test();
+        stream
+            .send(SearchStreamEvent::Batch {
+                hits: vec![GlobalHit {
+                    kind: IndexKind::Image,
+                    path: path.to_string_lossy().into_owned(),
+                    score: 1.0,
+                    mtime: 0,
+                    file_size: Some(0),
+                    stars: 0,
+                }],
+                scanned_candidates: 1,
+                valid_hits: 1,
+                visibility_notice: None,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.search_prepare_metrics_for_test().rated_batches != 1 {
+            app.poll_global_search_events(ctx);
+            assert!(
+                Instant::now() < deadline,
+                "streamed label RatedBatch missing"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The label must explain rows published without an applied spec too.
+        // Pause the prepared owner and use the production fallback projection,
+        // which installs rows without publishing MetadataAppliedSpec.
+        let prepare = app.global_search.page_edit_prepare.take();
+        app.rebuild_items_from_global_search();
+        app.global_search.page_edit_prepare = prepare;
+        app.finish_page_identity_preparation_for_test();
+        assert!(!app.global_search.done);
+        assert!(app.items_are_global_search_view);
+        assert_eq!(app.items, vec![GridItem::Image(path.to_owned())]);
+        assert!(matches!(
+            app.global_search.accepted,
+            SearchAccepted::Metadata { applied: None }
+        ));
+        stream
+    }
+
+    #[test]
+    fn global_search_label_streamed_unapplied_rows_survive_everything_switch_without_draft() {
+        use crate::ui_pinned_search::PinnedSearchKind as Kind;
+        for pinned in [false, true] {
+            for aggregate in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                app.settings.show_toolbar_search_metadata = pinned;
+                app.settings.show_toolbar_search_everything = pinned;
+                let ctx = egui::Context::default();
+                ctx.begin_pass(egui::RawInput::default());
+                let path = app.tmp.path().join("hit.png");
+                image::RgbImage::new(2, 3).save(&path).unwrap();
+                let _stream =
+                    section690_streamed_rows_without_applied_conditions(&mut app, &ctx, &path);
+                if aggregate {
+                    let prepare = app.global_search.page_edit_prepare.take();
+                    app.global_search.aggregate = true;
+                    app.rebuild_items_from_global_search();
+                    app.global_search.page_edit_prepare = prepare;
+                    app.finish_page_identity_preparation_for_test();
+                }
+                let items = app.items.clone();
+                assert_eq!(
+                    app.search_with_text_availability(&ctx, Kind::Everything),
+                    Ok(())
+                );
+                app.open_search_with_text(
+                    &ctx,
+                    crate::search_request::SearchRequest {
+                        target: Kind::Everything,
+                        query: "everything draft".into(),
+                    },
+                );
+                assert_eq!(app.global_search.source, SearchSource::Everything);
+                assert!(matches!(
+                    app.global_search.accepted,
+                    SearchAccepted::Metadata { applied: None }
+                ));
+                assert!(app.items_are_global_search_view);
+                assert_eq!(app.items, items);
+                assert!(app.global_search.last_executed.is_empty());
+                if pinned {
+                    assert_eq!(app.global_search.metadata_draft, "test");
+                }
+                assert_eq!(
+                    app.global_search_location_label().as_deref(),
+                    Some("🌐 アイテム検索")
+                );
+                app.update_global_search_address();
+                assert_eq!(app.address, "🌐 アイテム検索");
+                let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+            }
+        }
+    }
+
+    #[test]
+    fn global_search_label_unapplied_physical_child_keeps_metadata_breadcrumb_on_everything_switch()
+    {
+        use crate::ui_pinned_search::PinnedSearchKind as Kind;
+        for pinned in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.show_toolbar_search_metadata = pinned;
+            app.settings.show_toolbar_search_everything = pinned;
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput::default());
+            let folder = app.tmp.path().join("fx690");
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("hit.png");
+            image::RgbImage::new(2, 3).save(&path).unwrap();
+            let _stream =
+                section690_streamed_rows_without_applied_conditions(&mut app, &ctx, &path);
+            app.drill_into_container(folder.clone(), false);
+            app.advance_drilled_current_path(&folder);
+            app.load_folder_and_finish_for_test(folder);
+            app.settle_open_path_classification_for_test();
+            app.finish_page_identity_preparation_for_test();
+            assert!(!app.items_are_global_search_view);
+            assert!(app.global_search.drill.is_some());
+            assert!(matches!(
+                app.global_search.accepted,
+                SearchAccepted::Metadata { applied: None }
+            ));
+            let items = app.items.clone();
+            app.open_search_with_text(
+                &ctx,
+                crate::search_request::SearchRequest {
+                    target: Kind::Everything,
+                    query: "everything draft".into(),
+                },
+            );
+            assert_eq!(app.global_search.source, SearchSource::Everything);
+            assert!(!app.items_are_global_search_view);
+            assert!(app.global_search.drill.is_some());
+            assert_eq!(app.items, items);
+            assert!(app.global_search.last_executed.is_empty());
+            if pinned {
+                assert_eq!(app.global_search.metadata_draft, "test");
+            }
+            assert_eq!(
+                app.global_search_location_label().as_deref(),
+                Some("🌐 アイテム検索 > fx690")
+            );
+            app.update_global_search_address();
+            assert_eq!(app.address, "🌐 アイテム検索 > fx690");
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
     }
 
     fn section1409_metadata_stream(
@@ -5822,7 +6382,7 @@ pub(crate) mod tests {
                     ),
                 )
                 .unwrap();
-            app.load_folder(book.clone());
+            app.load_folder_and_finish_for_test(book.clone());
             app.settle_open_path_classification_for_test();
             app.finish_page_identity_preparation_for_test();
             assert_eq!(
@@ -5927,6 +6487,7 @@ pub(crate) mod tests {
 
     fn favorite_filter_fixture(id: u128, path: &str, on: bool) -> crate::settings::FavoriteEntry {
         crate::settings::FavoriteEntry {
+            cover_auto_crop: Default::default(),
             id: Uuid::from_u128(id),
             name: String::new(),
             path: path.into(),
@@ -7309,6 +7870,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn release_checks_search_metadata_results_settled_without_prepare_requires_done() {
+        let mut state = GlobalSearchState::default();
+        assert!(!state.metadata_results_settled());
+        state.done = true;
+        assert!(state.metadata_results_settled());
+        // Delivery completion does not claim a successful/untruncated search.
+        state.truncated = true;
+        state.reject_message = Some("rejected".into());
+        assert!(state.metadata_results_settled());
+    }
+
+    #[test]
+    fn release_checks_search_metadata_results_settled_waits_for_rated_batches_not_view() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut state = GlobalSearchState::default();
+        state.hold_metadata_rated_batch_for_test(Vec::new());
+        assert!(!state.metadata_results_settled());
+        state.done = true;
+        assert!(!state.metadata_results_settled());
+        state
+            .page_edit_prepare
+            .as_mut()
+            .unwrap()
+            .rated_batch_sequence = 1;
+        assert!(state.metadata_results_settled());
+        state.page_edit_prepare.as_mut().unwrap().in_flight = Some(7);
+        assert!(state.metadata_results_settled());
+        state.done = false;
+        assert!(!state.metadata_results_settled());
+    }
+
+    #[test]
+    fn release_checks_search_reconcile_waits_for_rated_batches() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut state = GlobalSearchState::default();
+        state.drill = Some(DrillState {
+            container_root: PathBuf::from("C:/gone"),
+            current_path: PathBuf::from("C:/gone"),
+            is_zip: false,
+        });
+        state.hold_metadata_rated_batch_for_test(Vec::new());
+        state.done = true;
+        assert!(!state.reconcile_completed_drill());
+        assert!(state.drill.is_some());
+        state
+            .page_edit_prepare
+            .as_mut()
+            .unwrap()
+            .rated_batch_sequence = 1;
+        assert!(state.reconcile_completed_drill());
+        assert!(state.drill.is_none());
+    }
+
+    #[test]
     fn section1353_search_refresh_keeps_drill_until_complete_untruncated_results() {
         let root = PathBuf::from("C:/photos");
         let current = root.join("A/sub");
@@ -8553,5 +9168,53 @@ pub(crate) mod tests {
         let result = App::compute_search_video_candidates(&items, &thumbs, &pins, false);
         let indices: Vec<usize> = result.iter().map(|(i, _, _)| *i).collect();
         assert_eq!(indices, vec![1, 3], "Video の元 idx (1, 3) が保持される");
+    }
+}
+
+#[cfg(test)]
+mod transcript_target_ui_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    #[test]
+    fn transcript_search_target_combo_handler_and_dark_light_snapshots() {
+        let mut snapshots = egui_kittest::SnapshotResults::default();
+        for dark in [true, false] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(320.0, 420.0))
+                .build_ui_state(
+                    move |ui, choice| {
+                        crate::os_theme::apply_resolved(
+                            ui.ctx(),
+                            if dark {
+                                crate::os_theme::ResolvedTheme::Dark
+                            } else {
+                                crate::os_theme::ResolvedTheme::Light
+                            },
+                        );
+                        draw_target_combo(ui, choice, 360.0);
+                    },
+                    TargetChoice::All,
+                );
+            harness.run_steps(4);
+            harness.get_by_label("検索対象").click();
+            harness.run_steps(3);
+            harness.get_by_label("文字起こし").click();
+            harness.run_steps(3);
+            assert_eq!(*harness.state(), TargetChoice::Only(SourceKind::Transcript));
+            assert_eq!(
+                harness.state().to_target(),
+                SearchTarget::Only(vec![SourceKind::Transcript])
+            );
+            harness.get_by_label("検索対象").click();
+            harness.run_steps(3);
+            harness.snapshot(if dark {
+                "transcript_search_target_dark"
+            } else {
+                "transcript_search_target_light"
+            });
+            snapshots.extend(harness.take_snapshot_results());
+        }
+        snapshots.unwrap();
     }
 }

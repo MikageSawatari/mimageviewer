@@ -93,7 +93,7 @@ fn record_cache(app: &App, first: &Path, cached: &Path) {
 }
 
 fn request_open(app: &mut App, later: &Path) {
-    app.load_folder(later.parent().unwrap().to_path_buf());
+    app.load_folder_and_finish_for_test(later.parent().unwrap().to_path_buf());
     let outcome =
         app.load_folder_or_convert_archive_with_auto_fullscreen(later.to_path_buf(), false);
     assert!(
@@ -435,9 +435,8 @@ fn rar_archive_cache_header_encrypted_first_volume_real_password_retry_converts(
     app.record_book_resume(0);
     assert_eq!(
         app.last_book_resume.as_ref().map(|(key, _, _, _)| key),
-        Some(&crate::archive_cache::cache_zip_path_for_data_dir(
-            app.tmp.path(),
-            &first
+        Some(&crate::book_resume_key::BookResumeKey::legacy(
+            &crate::archive_cache::cache_zip_path_for_data_dir(app.tmp.path(), &first)
         ))
     );
 }

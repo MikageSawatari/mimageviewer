@@ -7,6 +7,36 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RootInputGatePass(u64);
+
+#[derive(Clone, Copy)]
+pub(super) struct StartedSidecarViewportInput {
+    pass: RootInputGatePass,
+    cancel_close: bool,
+}
+
+/// Only viewport input may wait for the root gate. Mounted-context gestures
+/// always end where the restore starts, before that context can be unmounted.
+#[derive(Default)]
+pub(super) enum RootInputGate {
+    #[default]
+    OutsidePass,
+    Before {
+        pass: RootInputGatePass,
+        sanitize: Option<StartedSidecarViewportInput>,
+    },
+    Passed(RootInputGatePass),
+}
+
+#[cfg(test)]
+#[path = "browser818_selection_tests.rs"]
+mod browser818_selection_tests;
+
+#[cfg(all(test, windows))]
+#[path = "browser818_activation_tests.rs"]
+mod browser818_activation_tests;
+
 #[cfg(test)]
 thread_local! {
     static IMPORT_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -17,7 +47,184 @@ pub(super) fn import_starts_for_test() -> usize {
 }
 
 const SIDECAR_WRITER_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const SIDECAR_RESTORE_MODAL_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+// User perf logs: ordinary waits reach ~350 ms and post-load frames take 50–140 ms.
+// 100 ms could flash the full-viewport backdrop for a few frames; report waits above 500 ms.
+pub(crate) const SIDECAR_RESTORE_MODAL_GRACE: std::time::Duration =
+    std::time::Duration::from_millis(500);
+
+/// Request-owned telemetry only; never drives restore phases, polling or input gates.
+#[derive(Default)]
+pub(crate) struct SidecarModalObservation {
+    record: std::cell::Cell<ModalObservationState>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ModalObservationState {
+    #[default]
+    Unseen,
+    Candidate(ModalPaint),
+    Shown,
+}
+
+#[derive(Clone, Copy)]
+struct ModalPaint {
+    ms: f64,
+    source: &'static str,
+    phase: &'static str,
+    request_id: u64,
+    seq: u64,
+}
+
+impl SidecarModalObservation {
+    #[cfg(test)]
+    pub(super) fn is_unseen(&self) -> bool {
+        matches!(self.record.get(), ModalObservationState::Unseen)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_candidate(&self) -> bool {
+        matches!(self.record.get(), ModalObservationState::Candidate(_))
+    }
+
+    pub(crate) fn offer_paint(
+        &self,
+        started_at: std::time::Instant,
+        source: &'static str,
+        phase: &'static str,
+        request_id: u64,
+        seq: u64,
+    ) {
+        if !modal_perf_enabled() || !matches!(self.record.get(), ModalObservationState::Unseen) {
+            return;
+        }
+        self.record
+            .set(ModalObservationState::Candidate(ModalPaint {
+                ms: started_at.elapsed().as_secs_f64() * 1000.0,
+                source,
+                phase,
+                request_id,
+                seq,
+            }));
+    }
+
+    pub(crate) fn confirm_paint(&self, ctx: &egui::Context) {
+        if !modal_perf_enabled() {
+            return;
+        }
+        let ModalObservationState::Candidate(paint) = self.record.get() else {
+            return;
+        };
+        if ctx.will_discard() {
+            self.record.set(ModalObservationState::Unseen);
+            return;
+        }
+        self.record.set(ModalObservationState::Shown);
+        emit_modal_perf(
+            "sli_sidecar_modal_shown",
+            paint.seq,
+            &[
+                ("source", paint.source.into()),
+                ("phase", paint.phase.into()),
+                ("request_id", paint.request_id.into()),
+                ("ms", paint.ms.into()),
+            ],
+        );
+    }
+
+    pub(crate) fn record_import(&self, seq: u64, started_at: std::time::Instant) {
+        if !modal_perf_enabled() {
+            return;
+        }
+        emit_modal_perf(
+            "sli_sidecar_import",
+            seq,
+            &[
+                ("ms", (started_at.elapsed().as_secs_f64() * 1000.0).into()),
+                (
+                    "modal_shown",
+                    matches!(self.record.get(), ModalObservationState::Shown).into(),
+                ),
+            ],
+        );
+    }
+}
+
+fn modal_perf_enabled() -> bool {
+    #[cfg(test)]
+    if MODAL_PERF_CAPTURE.with(|capture| capture.borrow().is_some()) {
+        return true;
+    }
+    crate::perf::is_enabled()
+}
+
+fn emit_modal_perf(kind: &str, seq: u64, fields: &[(&str, serde_json::Value)]) {
+    #[cfg(test)]
+    if MODAL_PERF_CAPTURE.with(|capture| {
+        let mut capture = capture.borrow_mut();
+        let Some(events) = capture.as_mut() else {
+            return false;
+        };
+        let mut event = serde_json::json!({"kind": kind, "seq": seq});
+        for (key, value) in fields {
+            event[*key] = value.clone();
+        }
+        events.push(event);
+        true
+    }) {
+        return;
+    }
+    crate::perf::event("nav", kind, None, seq, fields);
+}
+
+#[cfg(test)]
+thread_local! {
+    static MODAL_PERF_CAPTURE: std::cell::RefCell<Option<Vec<serde_json::Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct ModalPerfCapture;
+
+#[cfg(test)]
+impl ModalPerfCapture {
+    pub(super) fn new() -> Self {
+        MODAL_PERF_CAPTURE.with(|capture| {
+            assert!(capture.borrow().is_none());
+            *capture.borrow_mut() = Some(Vec::new());
+        });
+        Self
+    }
+    pub(super) fn events(&self) -> Vec<serde_json::Value> {
+        MODAL_PERF_CAPTURE.with(|capture| capture.borrow().as_ref().unwrap().clone())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ModalPerfCapture {
+    fn drop(&mut self) {
+        MODAL_PERF_CAPTURE.with(|capture| *capture.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn warm_modal_for_test(ctx: &egui::Context) {
+    let mut visible = false;
+    for _ in 0..2 {
+        ctx.run_pass(Default::default(), |ctx| {
+            visible = crate::ui_dialogs::sidecar_restore::draw_sidecar_restore_modal(
+                ctx,
+                SidecarRestorePresentation {
+                    heading: "heading",
+                    detail: "detail",
+                },
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+    assert!(
+        visible,
+        "prepare a genuinely visible Area before offering a candidate"
+    );
+}
 const SIDECAR_REUSE_MAX_FOLDERS: usize = 4;
 const SIDECAR_REUSE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const _: () = assert!(SIDECAR_REUSE_MAX_FOLDERS > 0);
@@ -103,6 +310,7 @@ pub(super) enum FirstDisplayAction {
     Zip {
         has_foreign_archives: bool,
     },
+    ArchiveBook(super::DeferredFsReopen),
     WarmPdf,
     Pdf {
         pages: crate::pdf_loader::PdfEnumerateResult,
@@ -111,6 +319,7 @@ pub(super) enum FirstDisplayAction {
 }
 
 pub(crate) struct SidecarLoadContinuation {
+    pub(super) viewer_adoption: super::ViewerOpenAdoption,
     pub(super) navigation_after_hydration: Option<super::MainListAfterHydration>,
     /// Accepted folder maintenance travels with this continuation to its new worker queue.
     /// Dropping a superseded continuation also drops the work and its catalog admission.
@@ -143,11 +352,17 @@ pub(crate) struct SidecarLoadContinuation {
 
 impl SidecarLoadContinuation {
     fn fullscreen_reopen_pending(&self) -> bool {
-        match &self.navigation_after_hydration {
+        matches!(
+            self.first_display_action,
+            FirstDisplayAction::ArchiveBook(_)
+        ) || match &self.navigation_after_hydration {
             Some(super::MainListAfterHydration::Dfs { continuation, .. }) => {
                 continuation.fullscreen
             }
-            Some(super::MainListAfterHydration::RequiredFullscreen { .. }) => true,
+            Some(
+                super::MainListAfterHydration::DirectMedia { .. }
+                | super::MainListAfterHydration::RequiredFullscreen { .. },
+            ) => true,
             _ => false,
         }
     }
@@ -164,6 +379,7 @@ enum RequiredAction {
 
 struct Common {
     request_id: u64,
+    modal_observation: SidecarModalObservation,
     /// Presentation grace starts with the typed restore owner.  It never delays the
     /// quiescence/probe state machine or relaxes its input gate.
     started_at: std::time::Instant,
@@ -188,7 +404,12 @@ struct Common {
     effects: RestoreEffects,
 }
 
+#[cfg(test)]
+#[path = "../ui_fullscreen/in_page_scroll/sidecar_landing_tests.rs"]
+mod scroll_landing_tests;
+
 struct DeferredFullscreen {
+    viewer_adoption: super::ViewerOpenAdoption,
     idx: usize,
     trigger: HistoryTrigger,
     item_key: String,
@@ -196,6 +417,7 @@ struct DeferredFullscreen {
     load_contract: FsPageLoadContract,
     metadata_boundary: FsMetadataBoundary,
     resume_notice: Option<BookResumeNotice>,
+    landing: Option<crate::ui_fullscreen::FsPageLanding>,
 }
 
 impl DeferredFullscreen {
@@ -206,17 +428,29 @@ impl DeferredFullscreen {
     }
 }
 
+#[derive(Default)]
+pub(super) enum IndexOnlyAfterPrepare {
+    #[default]
+    None,
+    OpenArchiveBook(DeferredFsReopen),
+}
+
 enum ContinuationOwner {
     Live(SidecarLoadContinuation),
-    IndexOnly { cancel: Arc<AtomicBool> },
-    Discarded { cancel: Arc<AtomicBool> },
+    IndexOnly {
+        cancel: Arc<AtomicBool>,
+        after_prepare: IndexOnlyAfterPrepare,
+    },
+    Discarded {
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 impl ContinuationOwner {
     fn cancel(&self) -> &Arc<AtomicBool> {
         match self {
             Self::Live(continuation) => &continuation.cancel,
-            Self::IndexOnly { cancel } | Self::Discarded { cancel } => cancel,
+            Self::IndexOnly { cancel, .. } | Self::Discarded { cancel } => cancel,
         }
     }
 
@@ -621,6 +855,49 @@ fn reuse_proof_apply(
 
 impl SidecarRestoreState {
     #[cfg(test)]
+    pub(super) fn viewer_open_adoption_for_test(&self) -> Option<ViewerOpenAdoption> {
+        self.common
+            .deferred_fullscreen
+            .as_ref()
+            .map(|deferred| deferred.viewer_adoption)
+    }
+
+    pub(super) fn retire_grid_folder_navigation(&mut self, owner: ViewerContextId) -> bool {
+        if self.common.target_context == owner
+            && let ContinuationOwner::Live(continuation) = &mut self.common.continuation
+            && matches!(&continuation.navigation_after_hydration,
+                Some(super::MainListAfterHydration::Dfs { continuation, .. })
+                    if continuation.mode.is_grid_traversal())
+        {
+            continuation.navigation_after_hydration = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn folder_navigation_adoption_pending(&self, owner: ViewerContextId) -> bool {
+        self.common.target_context == owner
+            && matches!(&self.common.continuation, ContinuationOwner::Live(continuation)
+                if matches!(continuation.navigation_after_hydration,
+                    Some(super::MainListAfterHydration::Dfs { .. })))
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_for_test(&self) -> Arc<AtomicBool> {
+        Arc::clone(self.common.continuation.cancel())
+    }
+
+    #[cfg(test)]
+    pub(super) fn elapse_modal_grace_for_test(&mut self) {
+        self.common.started_at = std::time::Instant::now() - SIDECAR_RESTORE_MODAL_GRACE;
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_modal_grace_for_test(&mut self) {
+        self.common.started_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    }
+
+    #[cfg(test)]
     pub(super) fn connection_request_ids_for_test(&self) -> (u64, Option<u64>) {
         (
             self.common.request_id,
@@ -661,11 +938,11 @@ impl SidecarRestoreState {
         load_contract: FsPageLoadContract,
         metadata_boundary: FsMetadataBoundary,
         resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
     ) -> bool {
-        if !self.target_matches(context, generation) {
-            return false;
-        }
-        self.common.deferred_fullscreen = Some(DeferredFullscreen {
+        self.defer_fullscreen_with_landing(
+            context,
+            generation,
             idx,
             trigger,
             item_key,
@@ -673,6 +950,65 @@ impl SidecarRestoreState {
             load_contract,
             metadata_boundary,
             resume_notice,
+            viewer_adoption,
+            None,
+        )
+    }
+
+    pub(crate) fn defer_fullscreen_with_landing(
+        &mut self,
+        context: ViewerContextId,
+        generation: u64,
+        idx: usize,
+        trigger: HistoryTrigger,
+        item_key: String,
+        requested_materialization: FsOpenMaterialization,
+        load_contract: FsPageLoadContract,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        if !self.target_matches(context, generation) {
+            return false;
+        }
+        if let ContinuationOwner::IndexOnly { after_prepare, .. } = &mut self.common.continuation {
+            // A manual exact page open supersedes the automatic book demand.
+            *after_prepare = IndexOnlyAfterPrepare::None;
+        }
+        if let ContinuationOwner::Live(continuation) = &mut self.common.continuation {
+            // A newer exact demand replaces an earlier exact hydration action, rather
+            // than leaving two owners that can each publish a different fullscreen.
+            if matches!(&continuation.navigation_after_hydration,
+                Some(MainListAfterHydration::DirectMedia { viewer_adoption: prior, .. }
+                    | MainListAfterHydration::RequiredFullscreen { viewer_adoption: prior, .. })
+                    if viewer_adoption.owns_file_selection() || prior.owns_file_selection())
+            {
+                continuation.navigation_after_hydration = None;
+            }
+        }
+        if let ContinuationOwner::Live(continuation) = &mut self.common.continuation
+            && (matches!(
+                continuation.first_display_action,
+                FirstDisplayAction::ArchiveBook(_)
+            ) || ((viewer_adoption.is_main_new() || viewer_adoption.owns_file_selection())
+                && matches!(
+                    continuation.first_display_action,
+                    FirstDisplayAction::AutoFullscreenFolder
+                )))
+        {
+            continuation.first_display_action = FirstDisplayAction::None;
+        }
+        self.common.deferred_fullscreen = Some(DeferredFullscreen {
+            viewer_adoption,
+            idx,
+            trigger,
+            item_key,
+            requested_materialization,
+            load_contract,
+            metadata_boundary,
+            resume_notice,
+            landing,
         });
         true
     }
@@ -685,9 +1021,47 @@ impl SidecarRestoreState {
         SIDECAR_RESTORE_MODAL_GRACE
             .saturating_sub(now.saturating_duration_since(self.common.started_at))
     }
+
+    pub(crate) fn confirm_modal_paint(&self, ctx: &egui::Context) {
+        self.common.modal_observation.confirm_paint(ctx);
+    }
+
+    pub(crate) fn offer_modal_paint(&self) {
+        let seq = match &self.common.continuation {
+            ContinuationOwner::Live(continuation) => continuation.sli_seq,
+            _ => 0,
+        };
+        self.common.modal_observation.offer_paint(
+            self.common.started_at,
+            "sidecar_restore",
+            match self.phase {
+                Phase::PreparingPageIndex(_) => "PreparingPageIndex",
+                Phase::Checking(_) => "Checking",
+                Phase::Quiescing(_) => "Quiescing",
+                Phase::Running(_) => "Running",
+                Phase::CacheRefreshing(_) => "CacheRefreshing",
+                Phase::InvalidatingPreview(_) => "InvalidatingPreview",
+                Phase::Resuming => "Resuming",
+            },
+            self.common.request_id,
+            seq,
+        );
+    }
 }
 
 impl App {
+    pub(crate) fn sidecar_restore_modal_layer() -> egui::LayerId {
+        egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("sidecar_restore_modal"),
+        )
+    }
+
+    pub(crate) fn is_sidecar_restore_modal_widget(ctx: &egui::Context, widget: egui::Id) -> bool {
+        ctx.read_response(widget)
+            .is_some_and(|response| response.layer_id == Self::sidecar_restore_modal_layer())
+    }
+
     /// A global memory change supersedes only the shift dependency of an unopened Book.
     /// Its original resume cutoff remains mandatory; an already shown sibling keeps its session.
     pub(super) fn refresh_pending_book_shift_memory_policy(&mut self) {
@@ -806,11 +1180,19 @@ impl App {
     pub(crate) fn sidecar_restore_navigation_fullscreen_wait_active(&self) -> bool {
         self.sidecar_restore.as_ref().is_some_and(|state| {
             self.sidecar_restore_context_current(&state.common)
-                && matches!(&state.common.continuation,
-                    ContinuationOwner::Live(continuation)
-                        if continuation.items_len == self.items.len()
-                            && !continuation.cancel.load(Ordering::Relaxed)
-                            && continuation.fullscreen_reopen_pending())
+                && match &state.common.continuation {
+                    ContinuationOwner::Live(continuation) => continuation.items_len == self.items.len()
+                        && !continuation.cancel.load(Ordering::Relaxed)
+                        && continuation.fullscreen_reopen_pending()
+                        && match &continuation.first_display_action {
+                            FirstDisplayAction::ArchiveBook(deferred) => matches!(&deferred.target,
+                                DeferredFsTarget::CurrentArchiveBook(target) if self.archive_book_target_is_current(target)),
+                            _ => true,
+                        },
+                    ContinuationOwner::IndexOnly { cancel, after_prepare: IndexOnlyAfterPrepare::OpenArchiveBook(deferred) } =>
+                        !cancel.load(Ordering::Relaxed) && matches!(&deferred.target, DeferredFsTarget::CurrentArchiveBook(target) if self.archive_book_target_is_current(target)),
+                    _ => false,
+                }
         })
     }
 
@@ -826,11 +1208,20 @@ impl App {
         }
         let common = &mut self.sidecar_restore.as_mut().unwrap().common;
         common.deferred_fullscreen = None;
+        if let ContinuationOwner::IndexOnly { after_prepare, .. } = &mut common.continuation {
+            *after_prepare = IndexOnlyAfterPrepare::None;
+        }
         if let ContinuationOwner::Live(continuation) = &mut common.continuation
             && continuation.fullscreen_reopen_pending()
         {
             // Drop the DFS tail as well: queued navigation must not restart a closed viewer.
             continuation.navigation_after_hydration = None;
+            if matches!(
+                continuation.first_display_action,
+                FirstDisplayAction::ArchiveBook(_)
+            ) {
+                continuation.first_display_action = FirstDisplayAction::None;
+            }
         }
     }
 
@@ -860,7 +1251,7 @@ impl App {
         .then_some(deferred.idx)
     }
 
-    /// The accepted detached folder owns its first display until index/hydration completion.
+    /// The accepted detached book owns its first display until index/hydration completion.
     /// An ordinary grid, stale source, or discarded continuation cannot keep its shell alive.
     pub(crate) fn sidecar_restore_detached_auto_fullscreen_wait_active(&self) -> bool {
         self.sidecar_restore.as_ref().is_some_and(|state| {
@@ -868,8 +1259,12 @@ impl App {
                 && matches!(&state.common.continuation,
                     ContinuationOwner::Live(continuation)
                         if continuation.detached_physical
-                            && matches!(continuation.first_display_action,
-                                FirstDisplayAction::AutoFullscreenFolder)
+                            && match &continuation.first_display_action {
+                                FirstDisplayAction::AutoFullscreenFolder => true,
+                                FirstDisplayAction::ArchiveBook(deferred) => matches!(&deferred.target,
+                                    DeferredFsTarget::CurrentArchiveBook(target) if self.archive_book_target_is_current(target)),
+                                _ => false,
+                            }
                             && continuation.items_len == self.items.len()
                             && !continuation.cancel.load(Ordering::Relaxed))
         })
@@ -893,6 +1288,7 @@ impl App {
         self.sidecar_restore = Some(SidecarRestoreState {
             checking_relay: None,
             common: Common {
+                modal_observation: SidecarModalObservation::default(),
                 request_id: 1,
                 started_at: std::time::Instant::now(),
                 target_context,
@@ -931,6 +1327,7 @@ impl App {
         self.sidecar_restore = Some(SidecarRestoreState {
             checking_relay: None,
             common: Common {
+                modal_observation: SidecarModalObservation::default(),
                 request_id: 1,
                 started_at,
                 target_context,
@@ -944,6 +1341,7 @@ impl App {
                 tag_item_keys: Vec::new(),
                 source_path: Some(folder.clone()),
                 continuation: ContinuationOwner::Live(SidecarLoadContinuation {
+                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
                     audio_art_prune: None,
@@ -1005,6 +1403,10 @@ impl App {
             ctx.viewport_id() != egui::ViewportId::ROOT
                 && !self.sidecar_restore_root_lifecycle_close_requested(),
         );
+        self.finish_sidecar_restore_context_gestures(ctx);
+    }
+
+    fn finish_sidecar_restore_context_gestures(&mut self, ctx: &egui::Context) {
         // These owners were derived before the modal began, so filtering RawInput alone cannot
         // release them.  End the gestures explicitly on every mounted-context pass; none of the
         // transient pointer deltas is replayed after restore.
@@ -1020,6 +1422,87 @@ impl App {
         self.capture_region_selection = None;
         self.fs_secondary_press.cancel();
         self.finish_gamepad_input_for_sidecar_restore(ctx);
+    }
+
+    pub(super) fn begin_root_input_gate_pass(&mut self, ctx: &egui::Context) {
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            self.root_input_gate = RootInputGate::Before {
+                pass: RootInputGatePass(ctx.cumulative_pass_nr()),
+                sanitize: None,
+            };
+        }
+    }
+
+    pub(super) fn end_root_input_gate_pass(&mut self) {
+        self.root_input_gate = RootInputGate::OutsidePass;
+    }
+
+    /// Called only by the three restore-start boundaries. Capture the predicate
+    /// and CancelClose policy now, while the initiating context is still mounted.
+    pub(super) fn sanitize_input_for_started_sidecar_restore(&mut self, ctx: &egui::Context) {
+        if !self.sidecar_restore_blocks_projected_context() {
+            return;
+        }
+        let cancel_close = ctx.viewport_id() != egui::ViewportId::ROOT
+            && !self.sidecar_restore_root_lifecycle_close_requested();
+        let pass = RootInputGatePass(ctx.cumulative_pass_nr());
+        if ctx.viewport_id() == egui::ViewportId::ROOT
+            && let RootInputGate::Before {
+                pass: gate_pass,
+                sanitize,
+            } = &mut self.root_input_gate
+            && *gate_pass == pass
+        {
+            if sanitize.is_none() {
+                *sanitize = Some(StartedSidecarViewportInput { pass, cancel_close });
+                Self::log_started_sidecar_input_gate("deferred", pass);
+            }
+        } else {
+            Self::sanitize_sidecar_restore_viewport_input(ctx, cancel_close);
+        }
+        self.finish_sidecar_restore_context_gestures(ctx);
+    }
+
+    /// Run after the tree has read the untouched event/witness pair. The normal
+    /// consumer still evaluates this pass' mounted context. A start request only
+    /// carries viewport work, so it remains valid after a context mount changes.
+    pub(super) fn consume_sidecar_restore_input_at_root_gate(&mut self, ctx: &egui::Context) {
+        let request = if ctx.viewport_id() == egui::ViewportId::ROOT {
+            let pass = RootInputGatePass(ctx.cumulative_pass_nr());
+            match std::mem::replace(&mut self.root_input_gate, RootInputGate::Passed(pass)) {
+                RootInputGate::Before { sanitize, .. } => {
+                    sanitize.filter(|request| request.pass == pass)
+                }
+                RootInputGate::Passed(previous) if previous == pass => None,
+                RootInputGate::OutsidePass | RootInputGate::Passed(_) => None,
+            }
+        } else {
+            None
+        };
+        self.consume_input_during_sidecar_restore(ctx);
+        if let Some(request) = request {
+            Self::sanitize_sidecar_restore_viewport_input(ctx, request.cancel_close);
+            Self::log_started_sidecar_input_gate("applied", request.pass);
+        }
+    }
+
+    fn log_started_sidecar_input_gate(action: &'static str, pass: RootInputGatePass) {
+        crate::logger::log(format!(
+            "sidecar restore viewport input {action}: root_pass={}",
+            pass.0
+        ));
+        if crate::perf::is_enabled() {
+            crate::perf::event(
+                "sidecar_restore",
+                "root_input_gate",
+                None,
+                0,
+                &[
+                    ("action", serde_json::json!(action)),
+                    ("pass", serde_json::json!(pass.0)),
+                ],
+            );
+        }
     }
 
     /// Sanitize one egui viewport before any of its direct input consumers run.
@@ -1158,14 +1641,82 @@ impl App {
         metadata_boundary: FsMetadataBoundary,
         resume_notice: Option<BookResumeNotice>,
     ) -> bool {
+        self.defer_sidecar_restore_fullscreen_with_adoption(
+            idx,
+            trigger,
+            requested_materialization,
+            load_contract,
+            metadata_boundary,
+            resume_notice,
+            super::ViewerOpenAdoption::ContextContinuation,
+        )
+    }
+
+    pub(super) fn defer_sidecar_restore_fullscreen_with_adoption(
+        &mut self,
+        idx: usize,
+        trigger: HistoryTrigger,
+        requested_materialization: FsOpenMaterialization,
+        load_contract: FsPageLoadContract,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+    ) -> bool {
+        self.defer_sidecar_restore_fullscreen_with_adoption_and_landing(
+            idx,
+            trigger,
+            requested_materialization,
+            load_contract,
+            metadata_boundary,
+            resume_notice,
+            viewer_adoption,
+            None,
+        )
+    }
+
+    pub(super) fn defer_sidecar_restore_fullscreen_with_adoption_and_landing(
+        &mut self,
+        idx: usize,
+        trigger: HistoryTrigger,
+        requested_materialization: FsOpenMaterialization,
+        load_contract: FsPageLoadContract,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> bool {
+        self.defer_sidecar_restore_fullscreen_with_admission(
+            idx,
+            trigger,
+            requested_materialization,
+            load_contract,
+            metadata_boundary,
+            resume_notice,
+            viewer_adoption,
+            landing,
+        )
+        .handled
+    }
+
+    pub(super) fn defer_sidecar_restore_fullscreen_with_admission(
+        &mut self,
+        idx: usize,
+        trigger: HistoryTrigger,
+        requested_materialization: FsOpenMaterialization,
+        load_contract: FsPageLoadContract,
+        metadata_boundary: FsMetadataBoundary,
+        resume_notice: Option<BookResumeNotice>,
+        viewer_adoption: super::ViewerOpenAdoption,
+        landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    ) -> super::ActionRouteResult {
         if self.sidecar_restore.is_none() {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         let context = self.sidecar_restore_projected_context();
         let generation = self.items_generation;
         let accepted = if let Some(item_key) = self.items.get(idx).map(GridItem::perf_key) {
             if let Some(state) = self.sidecar_restore.as_mut() {
-                state.defer_fullscreen(
+                state.defer_fullscreen_with_landing(
                     context,
                     generation,
                     idx,
@@ -1175,6 +1726,8 @@ impl App {
                     load_contract,
                     metadata_boundary,
                     resume_notice,
+                    viewer_adoption,
+                    landing,
                 )
             } else {
                 false
@@ -1191,7 +1744,10 @@ impl App {
             {
                 // Acceptance consumes the older demand now. Cancelling this Rating target
                 // later must not revive first-display navigation at hydration completion.
-                if continuation.first_display_action == FirstDisplayAction::AutoFullscreenFolder {
+                if matches!(
+                    continuation.first_display_action,
+                    FirstDisplayAction::AutoFullscreenFolder | FirstDisplayAction::ArchiveBook(_)
+                ) {
                     continuation.first_display_action = FirstDisplayAction::None;
                 }
                 if matches!(
@@ -1214,7 +1770,7 @@ impl App {
         }
         // Active means every fullscreen mutation is consumed. Only an exact target request is
         // retained above; an invalid/sibling request must not fall through to raw/final/video work.
-        true
+        super::ActionRouteResult::new(true, super::ActionAdmission::from_accepted(accepted))
     }
 
     /// A chosen Rating landing is the reader endpoint while its exact owner prepares it.
@@ -1316,6 +1872,25 @@ impl App {
         continuation: SidecarLoadContinuation,
         has_prepared_aggregate: bool,
     ) -> Result<(), SidecarLoadContinuation> {
+        self.begin_sidecar_restore_with_search_index(continuation, has_prepared_aggregate, None)
+    }
+
+    pub(super) fn publish_prepared_search_page_identity_index(
+        &mut self,
+        index: Arc<super::file_type_resume::PreparedPageIdentityIndex>,
+    ) {
+        let previous = std::mem::replace(&mut self.page_identity_index, index);
+        self.retire_smart_folder_payloads([
+            Box::new(previous) as smart_folder::RetiredSmartFolderPayload
+        ]);
+    }
+
+    pub(super) fn begin_sidecar_restore_with_search_index(
+        &mut self,
+        continuation: SidecarLoadContinuation,
+        has_prepared_aggregate: bool,
+        prepared_search_index: Option<Arc<super::file_type_resume::PreparedPageIdentityIndex>>,
+    ) -> Result<(), SidecarLoadContinuation> {
         let restore_sidecar = self
             .sidecar_restore_eligible(&continuation.source_path, has_prepared_aggregate)
             && continuation.restore_intent.imports_sidecars();
@@ -1331,6 +1906,41 @@ impl App {
             return Err(continuation);
         }
 
+        // Only matching, fully prepared Ctrl+S / Ctrl+T result adoptions
+        // supply an index. Physical hydration and every other projection keep
+        // their existing owner, admission and sidecar gates.
+        if let Some(index) = prepared_search_index
+            && !restore_sidecar
+            && self.archive_source_override.is_none()
+            && matches!(
+                self.projection_recipe,
+                super::book_materialization::ProjectionRecipe::ExtractedResult(
+                    super::book_materialization::ExtractedSurface::Search(
+                        super::top_level_grid_view::TopLevelSearchView::Favorite
+                            | super::top_level_grid_view::TopLevelSearchView::Tag
+                    )
+                )
+            )
+            && matches!(
+                super::file_type_resume::LegacyResumeSource::from_recipe(&self.projection_recipe),
+                super::file_type_resume::LegacyResumeSource::General
+            )
+        {
+            self.publish_prepared_search_page_identity_index(index);
+            // Keep the normal owner's non-book initialization (including shift
+            // availability). Search results have no book scope, so this admits no read.
+            let request_id = self.next_sidecar_restore_request_id();
+            let book_restore = self.begin_book_shift_restore(request_id);
+            debug_assert!(book_restore.is_none());
+            self.resume_loading_items_after_sidecar(
+                continuation,
+                &SidecarModalObservation::default(),
+                None,
+            );
+            self.spread_shift.finish_fenced_book_resume();
+            return Ok(());
+        }
+
         // An empty non-import list has no identities or provenance to discover.
         // Publish its policy immediately and use the existing display tail, so a
         // loading shell remains navigable while its list producer is still running.
@@ -1344,7 +1954,11 @@ impl App {
             self.retire_smart_folder_payloads([
                 Box::new(previous) as smart_folder::RetiredSmartFolderPayload
             ]);
-            self.resume_loading_items_after_sidecar(continuation);
+            self.resume_loading_items_after_sidecar(
+                continuation,
+                &SidecarModalObservation::default(),
+                None,
+            );
             return Ok(());
         }
 
@@ -1404,6 +2018,7 @@ impl App {
             #[cfg(test)]
             checking_relay: None,
             common: Common {
+                modal_observation: SidecarModalObservation::default(),
                 request_id,
                 started_at,
                 target_context,
@@ -1452,10 +2067,10 @@ impl App {
                 .folder
                 .display()
         ));
-        // The restore can start after the root pass' ordinary input gate.  Sanitize that same
-        // pass immediately so the first modal frame has no pointer/scroll layer hole.
+        // Before the root gate, only viewport input waits for tree recognition.
+        // Context gestures end immediately; after the gate, sanitize this pass now.
         if let Some(ctx) = self.edit_preview_repaint_ctx.clone() {
-            self.consume_input_during_sidecar_restore(&ctx);
+            self.sanitize_input_for_started_sidecar_restore(&ctx);
         }
         Ok(())
     }
@@ -1472,6 +2087,41 @@ impl App {
             self.archive_source_override.clone(),
             PageIndexPublication::SnapshotListView,
         );
+    }
+
+    pub(super) fn attach_archive_book_index_continuation(
+        &mut self,
+        deferred: DeferredFsReopen,
+    ) -> bool {
+        let Some(state) = self.sidecar_restore.as_ref() else {
+            return false;
+        };
+        if !self.sidecar_restore_context_current(&state.common) {
+            return false;
+        }
+        // A/a share a composition scope, but are distinct resume books. A new
+        // book-open request always owns a fresh FIFO read, even in that case.
+        let restore = state
+            .common
+            .book_restore
+            .is_none()
+            .then(|| state.common.request_id);
+        let restore = restore.and_then(|request_id| self.begin_book_shift_restore(request_id));
+        let state = self.sidecar_restore.as_mut().unwrap();
+        if restore.is_some() {
+            state.common.book_restore = restore;
+        }
+        if let ContinuationOwner::IndexOnly {
+            after_prepare,
+            cancel,
+        } = &mut state.common.continuation
+        {
+            if !cancel.load(Ordering::Relaxed) {
+                *after_prepare = IndexOnlyAfterPrepare::OpenArchiveBook(deferred);
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn prepare_current_listing_page_identity_index(
@@ -1559,6 +2209,7 @@ impl App {
             #[cfg(test)]
             checking_relay: None,
             common: Common {
+                modal_observation: SidecarModalObservation::default(),
                 request_id,
                 started_at: std::time::Instant::now(),
                 target_context: self.sidecar_restore_projected_context(),
@@ -1571,7 +2222,10 @@ impl App {
                 },
                 tag_item_keys: Vec::new(),
                 source_path,
-                continuation: ContinuationOwner::IndexOnly { cancel },
+                continuation: ContinuationOwner::IndexOnly {
+                    cancel,
+                    after_prepare: IndexOnlyAfterPrepare::None,
+                },
                 deferred_fullscreen: None,
                 favorite_failures: Vec::new(),
                 warning: None,
@@ -1586,7 +2240,7 @@ impl App {
             }),
         });
         if let Some(ctx) = self.edit_preview_repaint_ctx.clone() {
-            self.consume_input_during_sidecar_restore(&ctx);
+            self.sanitize_input_for_started_sidecar_restore(&ctx);
             ctx.request_repaint();
         }
     }
@@ -1607,6 +2261,14 @@ impl App {
                 (None, None) => true,
                 _ => false,
             }
+    }
+
+    fn sidecar_restore_explicit_selection(&self, common: &Common) -> Option<usize> {
+        let deferred = common.deferred_fullscreen.as_ref()?;
+        (self.sidecar_restore_context_current(common)
+            && deferred.viewer_adoption.owns_file_selection()
+            && deferred.matches_item(&self.items))
+        .then_some(deferred.idx)
     }
 
     fn sidecar_restore_has_conflicting_work(
@@ -1905,7 +2567,8 @@ impl App {
             if let Some(warning) = self.disable_sidecar_restore_cache_owner(&state.common.folder) {
                 append_warning(&mut state.common.warning, warning);
             }
-            debug_assert!(self.install_sidecar_restore_result(None, effects).is_none());
+            let warning = self.install_sidecar_restore_result(None, effects);
+            debug_assert!(warning.is_none());
         }
         Phase::Resuming
     }
@@ -2574,17 +3237,18 @@ impl App {
             return;
         }
 
-        if matches!(
-            state.common.continuation,
-            ContinuationOwner::IndexOnly { .. }
-        ) {
+        if let ContinuationOwner::IndexOnly { after_prepare, .. } = &mut state.common.continuation {
+            let mut after_prepare = std::mem::take(after_prepare);
+            if let IndexOnlyAfterPrepare::OpenArchiveBook(deferred) = &mut after_prepare {
+                self.capture_deferred_book_resume(deferred);
+            }
             if let Some(warning) = state.common.warning.take() {
                 crate::logger::log(format!("snapshot page index preparation: {warning}"));
                 self.show_feedback_warning(warning);
             }
             if let Some(deferred) = state.common.deferred_fullscreen.take() {
                 if deferred.matches_item(&self.items) {
-                    self.open_fullscreen_with_metadata_boundary(
+                    self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
                         deferred.idx,
                         deferred.trigger,
                         deferred.requested_materialization,
@@ -2592,6 +3256,8 @@ impl App {
                         None,
                         deferred.metadata_boundary,
                         deferred.resume_notice,
+                        deferred.viewer_adoption,
+                        deferred.landing,
                     );
                 } else {
                     #[cfg(windows)]
@@ -2601,6 +3267,9 @@ impl App {
                 }
             }
             self.spread_shift.finish_fenced_book_resume();
+            if let IndexOnlyAfterPrepare::OpenArchiveBook(deferred) = after_prepare {
+                self.complete_deferred_book_composition_open(deferred);
+            }
             ctx.request_repaint();
             return;
         }
@@ -2609,18 +3278,33 @@ impl App {
         // SourceChanged/Cancelled. Preserve those concrete effects across the one-shot re-probe
         // and apply them before the DB-hydration continuation even when no snapshot is installable.
         let effects = std::mem::take(&mut state.common.effects);
-        debug_assert!(self.install_sidecar_restore_result(None, effects).is_none());
+        let warning = self.install_sidecar_restore_result(None, effects);
+        debug_assert!(warning.is_none());
         if let Some(warning) = state.common.warning.take() {
             crate::logger::log(format!("sidecar restore terminal warning: {warning}"));
             self.show_feedback_warning(format!("サイドカー復元: {warning}"));
         }
+        // Only this still-current owner can grant selection. Do this before taking its
+        // continuation; a cancelled/replaced/missing target grants no selection at all.
+        let explicit_selection = self.sidecar_restore_explicit_selection(&state.common);
         let deferred = state.common.deferred_fullscreen.take();
         let favorite_failures = std::mem::take(&mut state.common.favorite_failures);
         let continuation = state.common.continuation.take_live();
         let continuation_discarded = continuation.is_none();
         self.resume_metadata_transfer_context_readers();
-        if let Some(continuation) = continuation {
-            self.resume_loading_items_after_sidecar(continuation);
+        if let Some(mut continuation) = continuation {
+            if let FirstDisplayAction::ArchiveBook(deferred) =
+                &mut continuation.first_display_action
+            {
+                // Keep the request's saved/unsaved position from this hydration fence before
+                // first display can transfer it to composition or retire the fenced result.
+                self.capture_deferred_book_resume(deferred);
+            }
+            self.resume_loading_items_after_sidecar(
+                continuation,
+                &state.common.modal_observation,
+                explicit_selection,
+            );
         }
         for command in favorite_failures {
             self.restore_failed_favorite_command(command);
@@ -2632,7 +3316,7 @@ impl App {
                 .get(deferred.idx)
                 .is_some_and(|item| item.perf_key() == deferred.item_key)
             {
-                self.open_fullscreen_with_metadata_boundary(
+                self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
                     deferred.idx,
                     deferred.trigger,
                     deferred.requested_materialization,
@@ -2640,6 +3324,8 @@ impl App {
                     None,
                     deferred.metadata_boundary,
                     deferred.resume_notice,
+                    deferred.viewer_adoption,
+                    deferred.landing,
                 );
             } else {
                 deferred_identity_mismatch = true;
@@ -2891,7 +3577,7 @@ impl App {
             self.mask_page_keys = snapshot.masked;
             self.conceal_page_keys = snapshot.concealed;
             self.comic_page_keys = snapshot.comic;
-            self.rotation_page_keys = snapshot.rotated;
+            self.replace_rotation_page_owner(snapshot.rotated);
             self.export_crop_page_keys = snapshot.cropped;
         }
         self.adjusted_page_keys.extend(effects.edit_delta.adjusted);
@@ -3044,6 +3730,7 @@ fn sidecar_restore_retains_egui_event(event: &egui::Event) -> bool {
         event,
         egui::Event::Key { pressed: false, .. }
             | egui::Event::PointerButton { pressed: false, .. }
+            | egui::Event::PointerButtonReleased { .. }
             | egui::Event::PointerGone
             | egui::Event::Touch {
                 phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
@@ -3325,6 +4012,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         SidecarLoadContinuation {
+            viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
             first_display_action: FirstDisplayAction::None,
@@ -3536,6 +4224,7 @@ mod tests {
         SidecarRestoreState {
             checking_relay: None,
             common: Common {
+                modal_observation: SidecarModalObservation::default(),
                 request_id: 1,
                 started_at: std::time::Instant::now(),
                 target_context: ViewerContextId::for_test(1),
@@ -3601,6 +4290,16 @@ mod tests {
             SIDECAR_RESTORE_MODAL_GRACE
         );
         assert_eq!(
+            SIDECAR_RESTORE_MODAL_GRACE,
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(
+            app.sidecar_restore.as_ref().unwrap().modal_delay_remaining(
+                started_at + SIDECAR_RESTORE_MODAL_GRACE - std::time::Duration::from_millis(1)
+            ),
+            std::time::Duration::from_millis(1)
+        );
+        assert_eq!(
             app.sidecar_restore
                 .as_ref()
                 .unwrap()
@@ -3608,28 +4307,243 @@ mod tests {
             std::time::Duration::ZERO
         );
 
-        app.sidecar_restore.as_mut().unwrap().common.started_at =
-            std::time::Instant::now() + SIDECAR_RESTORE_MODAL_GRACE;
-        let early = egui::Context::default().run_pass(egui::RawInput::default(), |ctx| {
-            app.show_sidecar_restore_dialog(ctx);
+        let ctx = egui::Context::default();
+        let deadline = started_at + SIDECAR_RESTORE_MODAL_GRACE;
+        let early = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.show_sidecar_restore_dialog_at(ctx, deadline - std::time::Duration::from_millis(1));
         });
         assert!(
             early.shapes.is_empty(),
             "presentation alone must stay hidden during the grace"
         );
+        assert!(
+            early.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                <= std::time::Duration::from_millis(1)
+        );
 
-        app.sidecar_restore.as_mut().unwrap().common.started_at =
-            std::time::Instant::now() - SIDECAR_RESTORE_MODAL_GRACE;
-        let visible = egui::Context::default().run_pass(egui::RawInput::default(), |ctx| {
-            app.show_sidecar_restore_dialog(ctx);
+        let sizing = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.show_sidecar_restore_dialog_at(ctx, deadline);
         });
         assert!(
-            !visible.shapes.is_empty(),
+            !sizing.shapes.is_empty(),
+            "the deadline must start the Modal's sizing pass"
+        );
+        assert!(
+            sizing
+                .shapes
+                .iter()
+                .all(|shape| matches!(shape.shape, egui::Shape::Noop))
+        );
+        let visible = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            app.show_sidecar_restore_dialog_at(ctx, deadline);
+        });
+        assert!(
+            visible
+                .shapes
+                .iter()
+                .any(|shape| !matches!(shape.shape, egui::Shape::Noop)),
             "an active restore must draw its progress modal after the grace"
         );
         assert!(app.sidecar_restore_blocks_projected_context());
         early.drop_without_applying_deltas();
+        sizing.drop_without_applying_deltas();
         visible.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn sidecar_modal_child_helper_draw_keeps_observation_unseen() {
+        let capture = ModalPerfCapture::new();
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("child-modal");
+        app.activate_sidecar_restore_modal_for_test(folder);
+        let state = app.sidecar_restore.as_ref().unwrap();
+        let deadline = state.common.started_at + SIDECAR_RESTORE_MODAL_GRACE;
+        let ctx = egui::Context::default();
+        let child = egui::ViewportId::from_hash_of("sidecar modal child");
+        let mut visible = false;
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                viewport_id: child,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                child,
+                egui::ViewportInfo {
+                    parent: Some(egui::ViewportId::ROOT),
+                    ..Default::default()
+                },
+            );
+            let output = ctx.run_pass(input, |ctx| {
+                assert_eq!(ctx.viewport_id(), child);
+                app.show_sidecar_restore_dialog_at(ctx, deadline);
+                assert!(state.common.modal_observation.is_unseen());
+                assert!(app.sidecar_restore_blocks_projected_context());
+            });
+            visible |= output
+                .shapes
+                .iter()
+                .any(|shape| !matches!(shape.shape, egui::Shape::Noop));
+            output.drop_without_applying_deltas();
+        }
+        assert!(visible, "child presentation must still draw after sizing");
+        // A later root confirmation cannot interpret a child's paint using root discard state.
+        for discard in [false, true] {
+            ctx.run_pass(Default::default(), |ctx| {
+                if discard {
+                    ctx.request_discard("root layout after child draw");
+                }
+                state.confirm_modal_paint(ctx);
+                assert!(state.common.modal_observation.is_unseen());
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(capture.events().is_empty());
+    }
+
+    #[test]
+    fn sidecar_modal_observation_confirms_once_per_request_after_ui_discard() {
+        for source in ["sidecar_restore", "spread_shift_retained_readoption"] {
+            let capture = ModalPerfCapture::new();
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.max_passes = 2.try_into().unwrap());
+            let observation = SidecarModalObservation::default();
+            let started = std::time::Instant::now();
+            ctx.run_pass(Default::default(), |ctx| {
+                let phase = if ctx.current_pass_index() == 0 {
+                    "Quiescing"
+                } else {
+                    "Checking"
+                };
+                observation.offer_paint(started, source, phase, 1, 7);
+                assert!(capture.events().is_empty());
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("UI layout after Modal");
+                }
+                observation.confirm_paint(ctx);
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(capture.events().len(), 1);
+            assert_eq!(capture.events()[0]["phase"], "Checking");
+            assert_eq!(capture.events()[0]["source"], source);
+            ctx.run_pass(Default::default(), |ctx| {
+                observation.offer_paint(started, source, "Running", 1, 7);
+                observation.confirm_paint(ctx);
+                observation.confirm_paint(ctx);
+            })
+            .drop_without_applying_deltas();
+            observation.record_import(7, started);
+            assert_eq!(capture.events().len(), 2);
+            assert_eq!(capture.events()[1]["modal_shown"], true);
+            let next = SidecarModalObservation::default();
+            ctx.run_pass(Default::default(), |ctx| {
+                next.offer_paint(started, source, "Checking", 2, 8);
+                next.confirm_paint(ctx);
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(capture.events().len(), 3);
+            assert_eq!(capture.events()[2]["request_id"], 2);
+        }
+    }
+
+    #[test]
+    fn sidecar_modal_observation_disabled_keeps_unseen() {
+        assert!(!modal_perf_enabled());
+        let observation = SidecarModalObservation::default();
+        let ctx = egui::Context::default();
+        ctx.run_pass(Default::default(), |ctx| {
+            observation.offer_paint(
+                std::time::Instant::now(),
+                "sidecar_restore",
+                "Checking",
+                1,
+                0,
+            );
+            observation.confirm_paint(ctx);
+            observation.record_import(0, std::time::Instant::now());
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(
+            observation.record.get(),
+            ModalObservationState::Unseen
+        ));
+    }
+
+    #[test]
+    fn sidecar_modal_completion_reports_ui_discard_before_poll() {
+        // A discard request ignored at the pass limit still counts as visible.
+        for (discard, max_passes) in [(false, 2), (true, 2), (true, 1)] {
+            let capture = ModalPerfCapture::new();
+            let ctx = egui::Context::default();
+            warm_modal_for_test(&ctx);
+            ctx.options_mut(|options| options.max_passes = max_passes.try_into().unwrap());
+            let mut app = crate::app::setup_app_for_test();
+            let folder = app.tmp.path().join("accepted-modal");
+            std::fs::create_dir_all(&folder).unwrap();
+            app.current_folder = Some(folder.clone());
+            let _receiver = app.activate_live_sidecar_restore_for_test(folder);
+            let deadline = app.sidecar_restore.as_ref().unwrap().common.started_at
+                + SIDECAR_RESTORE_MODAL_GRACE;
+            let shown = !discard || max_passes == 1;
+            let output = ctx.run_pass(Default::default(), |ctx| {
+                if app.sidecar_restore.is_some() {
+                    app.show_sidecar_restore_dialog_at(ctx, deadline);
+                    assert!(
+                        app.sidecar_restore
+                            .as_ref()
+                            .unwrap()
+                            .common
+                            .modal_observation
+                            .has_candidate()
+                    );
+                    assert!(capture.events().is_empty());
+                    if discard {
+                        ctx.request_discard("UI layout after Modal");
+                    }
+                    app.post_render_sidecar_restore(ctx);
+                    assert!(
+                        app.sidecar_restore.is_none(),
+                        "the real continuation must finish in this pass"
+                    );
+                    let events = capture.events();
+                    assert_eq!(
+                        events.len(),
+                        1 + usize::from(shown),
+                        "events are emitted synchronously at the original tail"
+                    );
+                    assert_eq!(events.last().unwrap()["kind"], "sli_sidecar_import");
+                    assert_eq!(events.last().unwrap()["modal_shown"], shown);
+                }
+            });
+            let events = capture.events();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event["kind"] == "sli_sidecar_modal_shown")
+                    .count(),
+                usize::from(shown)
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event["kind"] == "sli_sidecar_import")
+                    .count(),
+                1
+            );
+            if shown {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| !matches!(shape.shape, egui::Shape::Noop))
+                );
+            } else {
+                assert!(
+                    output.shapes.is_empty(),
+                    "only the second, Modal-free pass is adopted"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]
@@ -3680,6 +4594,7 @@ mod tests {
                     path_display: child.display().to_string(),
                 },
                 super::super::StartupListIntent::ExplicitList,
+                super::super::top_level_grid_view::TopLevelGridSurface::Folder,
             );
             let visible = app
                 .prepare_visible_install(&child, &prepared.items, None)
@@ -3687,13 +4602,17 @@ mod tests {
             let adoption = app
                 .prepare_main_list_adoption(navigation, destination.clone())
                 .unwrap();
-            assert!(app.adopt_main_list_navigation(adoption, |app| {
-                app.install_prepared_scanned_folder_listing(
-                    prepared,
-                    super::super::VisibleInstallAuthority::Ordinary,
-                    visible,
-                )
-            }));
+            assert!(app.adopt_main_list_navigation(
+                adoption,
+                crate::app::MainListContextBoundaryPlan::None,
+                |app, _boundary| {
+                    app.install_prepared_scanned_folder_listing(
+                        prepared,
+                        super::super::VisibleInstallAuthority::Ordinary,
+                        visible,
+                    )
+                }
+            ));
             assert_eq!(app.current_folder.as_ref(), Some(&child));
             assert_eq!(app.facet_navigation.route(), &destination.route);
             assert!(!app.settings.facet_filter.is_active());
@@ -4018,6 +4937,7 @@ mod tests {
             let state = app.sidecar_restore.as_mut().unwrap();
             state.common.continuation = ContinuationOwner::IndexOnly {
                 cancel: Arc::new(AtomicBool::new(false)),
+                after_prepare: IndexOnlyAfterPrepare::None,
             };
             state.phase = Phase::PreparingPageIndex(PreparingPageIndex {
                 rx,
@@ -4127,6 +5047,7 @@ mod tests {
                     };
                     continuation.navigation_after_hydration =
                         Some(crate::app::MainListAfterHydration::RequiredFullscreen {
+                            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                             target: crate::snapshot::SnapshotTarget::Fs(page.clone()),
                             history_trigger: HistoryTrigger::UserChosen,
                         });
@@ -4145,10 +5066,11 @@ mod tests {
                         FsPageLoadContract::Sequential
                     ));
                     owner.fs_nav_after_pdf_enumerate = Some(crate::app::DeferredFsReopen {
+                        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                         history_trigger: HistoryTrigger::UserChosen,
                         resume_slideshow: false,
                         target: crate::app::DeferredFsTarget::None,
-                        resume_to_last_page: true,
+                        resume_to_last_page: (true).into(),
                         from_explicit_open: true,
                         preserve_after_password_prompt: false,
                     });
@@ -4241,6 +5163,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let now = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             navigation_after_hydration: None,
             audio_art_prune: None,
             first_display_action: FirstDisplayAction::None,
@@ -4303,6 +5226,7 @@ mod tests {
         let (thumb_tx, _thumb_rx) = mpsc::channel::<ThumbMsg>();
         let started_at = std::time::Instant::now();
         let continuation = SidecarLoadContinuation {
+            viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -4327,10 +5251,9 @@ mod tests {
         assert!(app.begin_sidecar_restore(continuation, false).is_ok());
         assert!(app.sidecar_restore_blocks_projected_context());
         assert_eq!(
-            app.sidecar_restore
-                .as_ref()
-                .unwrap()
-                .modal_delay_remaining(started_at + std::time::Duration::from_millis(99)),
+            app.sidecar_restore.as_ref().unwrap().modal_delay_remaining(
+                started_at + SIDECAR_RESTORE_MODAL_GRACE - std::time::Duration::from_millis(1)
+            ),
             std::time::Duration::from_millis(1),
             "a fast Missing/no-marker or synchronized Current terminal must not flash the modal"
         );
@@ -4392,6 +5315,7 @@ mod tests {
         assert!(
             app.begin_sidecar_restore(
                 SidecarLoadContinuation {
+                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
                     first_display_action: FirstDisplayAction::None,
                     navigation_after_hydration: None,
                     audio_art_prune: None,
@@ -4930,6 +5854,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<ThumbMsg>();
         let cancel = Arc::new(AtomicBool::new(false));
         let mut owner = ContinuationOwner::Live(SidecarLoadContinuation {
+            viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             first_display_action: FirstDisplayAction::None,
             navigation_after_hydration: None,
             audio_art_prune: None,
@@ -4961,6 +5886,7 @@ mod tests {
     #[test]
     fn deferred_fullscreen_preserves_virtual_page_open_contract() {
         let deferred = DeferredFullscreen {
+            viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
             idx: 7,
             trigger: HistoryTrigger::UserChosen,
             item_key: "page-key".into(),
@@ -4968,6 +5894,7 @@ mod tests {
             load_contract: FsPageLoadContract::LatestSeek,
             metadata_boundary: FsMetadataBoundary::Manual,
             resume_notice: None,
+            landing: None,
         };
 
         assert_eq!(
@@ -4995,10 +5922,11 @@ mod tests {
                 app.sidecar_restore.as_mut().unwrap().common.continuation =
                     ContinuationOwner::IndexOnly {
                         cancel: Arc::new(AtomicBool::new(false)),
+                        after_prepare: IndexOnlyAfterPrepare::None,
                     };
             }
             let notice = BookResumeNotice {
-                path: folder,
+                label: crate::book_resume_key::BookResumeKey::legacy(&(folder)).display_label(),
                 resolution: file_type_resume::PositionResolution::LegacyWithExclusions,
             };
             app.open_fullscreen_with_resume_notice(
@@ -5135,6 +6063,7 @@ mod tests {
             assert!(!app.sidecar_restore_navigation_fullscreen_wait_active());
             let action = if required {
                 MainListAfterHydration::RequiredFullscreen {
+                    viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     target: crate::snapshot::SnapshotTarget::Fs(folder.join("page.jpg")),
                     history_trigger: HistoryTrigger::UserChosen,
                 }
@@ -5279,6 +6208,7 @@ mod tests {
                     app.sidecar_restore.as_mut().unwrap().common.continuation =
                         ContinuationOwner::IndexOnly {
                             cancel: Arc::new(AtomicBool::new(false)),
+                            after_prepare: IndexOnlyAfterPrepare::None,
                         }
                 }
                 _ => {}
@@ -5446,7 +6376,7 @@ mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(main.join("main.jpg"), b"fixture").unwrap();
             std::fs::write(folder.join("page.jpg"), b"fixture").unwrap();
-            app.load_folder(main);
+            app.load_folder_and_finish_for_test(main);
             app.finish_page_identity_preparation_for_test();
             let main_rows = app.items.clone();
             let main_generation = app.items_generation;

@@ -13,7 +13,10 @@
 - mIV Sound 説明ページの公開前は `python scripts/gen-effetune-docs.py --check` を通す。
   [派生版計画 §10](effetune-fork-plan.md#10-マニュアル製品ページ公開文書) が正本で、
   [版更新手順](effetune-integration-plan.md#105-説明ページの版を上げる手順-2026-10-12) に従い、
-  `manual/sound/`・旧生成物の削除・旧URLからの301・sitemapを同時公開する。
+  版番号なしの `manual/sound/` の内容を更新し、htdocs コミット後に再生成した sitemap と同時公開する。
+  目次を含む公開ページには版を表示しない (§1.905)。版は `SOURCE.md` との照合に使い、版だけの更新では生成物・URL・転送規則は変わらない。
+  固定 URL への移行時は残存版ディレクトリ・旧生成物を明示的に除き、旧 URL から1回で固定 URL へ送る301も反映する。
+  サーバにだけ残るファイルも現行生成物一覧による規則で転送する（ファイル存在検査は使わない）。
   名称と通知は派生版計画 §2、保存と一度だけのコピー移行は §4〜5、ポータブル取り込みは §6 と F3 実装記録を参照する。
 
 ---
@@ -85,7 +88,9 @@ allow-list で検査する (正確な一覧は `mcp-integration-plan.md` §15.8)
 環境変数・利用者の Cargo 設定による出力変更も、この実際の生成物の照合で検出する。
 launcher/MCP は image path がその build の出力 exe と一致するものだけを停止・拒否する。
 インストール先で AI アプリが使っている launcher/MCP と、path 不明のこの2名は対象外。
-更新/アンインストールは core の終了要求後に MCP marker を検査し、利用中/確認不能なら中止する。
+更新は core の終了要求後に launcher を退避して置き換え、AI アプリと使用中の launcher は閉じない。
+アンインストールは従来どおり core の終了要求後に MCP marker を検査し、利用中/確認不能なら中止する
+([次のリリースの課題](next-release-backlog.md) §1.789 A-1)。
 単体 exe / portable を手で置き換える時も、AI アプリを先に終了する。
 
 ---
@@ -197,8 +202,12 @@ python -I .\scripts\mcp_stdio_check.py --call miv_status -- .\target\portable-sm
 ```
 
 通常の `%APPDATA%\mimageviewer\runtime` が検証前後で変わらないこと、並行する2本の launcher の
-片方を終えても MCP marker が残り、最後の終了で消えること、AI アプリ利用中の更新/解除が
-installer から拒否されることも担当者が確認する。Codex CLI は検証 client に使わない。
+片方を終えても MCP marker が残り、最後の終了で消えることも担当者が確認する。
+AI アプリ利用中の更新は AI アプリと launcher を閉じずに成功すること、アンインストールは従来どおり
+拒否されることを分けて確認する (§1.789 A-1)。製品ではない exe による隔離試験は
+`scripts/test-installer-launcher-swap.ps1` を使う。RM 除外の確認はセッション開始・照会成功のログと、
+除外なしの対照での launcher の正規 path の登録を必須とし、RM が動かない環境では成功扱いにしない。
+Codex CLI は検証 client に使わない。
 
 ---
 
@@ -226,10 +235,15 @@ perf/idle検証および実アプリsmokeの実行前に適用する。必須検
 - **フレーク対策**: lib unittest に並列 / リソース感受性のフレークが複数ある
   (共有グローバル Win32 フレーム依存のキーマップテスト、多数同時オープンの索引テスト、
   transient なキャンセルテスト等)。いずれも単体では通る。高負荷時に別々のテストが順に
-  落ちたら、個別に潰す前に **`cargo test --no-fail-fast -- --test-threads=1` で確定検証**する。
+  落ちたら、個別に潰す前に対象を絞った nextest を1並列で確認する:
+  `cargo nextest run -p mimageviewer --lib -E 'test(/<対象のテスト名>/)' --test-threads 1 --retries 0 --no-fail-fast --no-tests fail`。
+  全体確認は上記の `scripts\test-full.ps1` を使い、統合テスト全体を `cargo test` で同じプロセスに入れない。
 - stale テストは「設計が変わった (期待が古い)」のか「実バグ」かを切り分けてから直す。
 - 単体テストと hitch 検査だけでは、短い work を高速で再投入する「速い無限ループ」を
   検出できない。**毎リリースの正規手順はReleaseChecks suite**（2026-10-11利用者採用）。
+  **2026-11-21 から、公開前にサブ PC のキットで流す** (作成・依頼・照合の手順は
+  [リリース手順チェックリスト](release-checklist.md) 9.6、キットの仕組みは
+  [自動化計画 §11](release-check-automation-plan.md#relcheck-subpc-kit))。以下はメイン PC で流す場合の経路。
   利用者がrepository rootのPowerShellで次を実行する:
 
   ```powershell

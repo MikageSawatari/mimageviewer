@@ -1,4 +1,21 @@
 //! Private, versioned wire contract between the core and the stdio MCP adapter.
+//!
+//! Compatibility contract (docs/next-release-backlog.md §1.789):
+//! - Wire changes are additive: new commands, payloads only for new commands,
+//!   and fields. Preserve existing field names, types, and meanings. Defaults
+//!   let the core read omitted request fields; old adapters ignore unknown
+//!   response fields (response-only additions do not require defaults).
+//! - Never add variants to enums an old adapter can receive, including errors
+//!   and row kinds, without translating them for its negotiated version.
+//! - Preserve old adapters' frame, image, row, and page budgets on their responses.
+//! - Adapters deserialize typed IPC and build structuredContent from their own
+//!   types, discarding unknown response fields instead of forwarding raw JSON.
+//! - Keep the handshake independent of business types: 4-byte LE length, UTF-8
+//!   JSON, MAX_FRAME_BYTES cap, request
+//!   {"id":…,"command":{"type":"hello","version":N,…}}, response
+//!   {"id":…,"result":{"Ok":{"type":"hello","data":{"version":N}}}}.
+//! - Freeze shipped adapter types/frames and verify decoding, structuredContent,
+//!   and output budgets. Raise MIN only as a planned, documented design change.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,8 +27,28 @@ mod read_types;
 pub use read_types::*;
 mod folder_types;
 pub use folder_types::*;
+mod unique_json;
+pub use unique_json::parse_unique_json;
+mod operations_types;
+pub use operations_types::*;
+mod page_budget;
+pub use page_budget::bound_page_rows;
+mod settings_types;
+pub use settings_types::*;
+mod favorite_types;
+pub use favorite_types::*;
+mod stack_script_types;
+pub use stack_script_types::*;
+mod operation_script_types;
+pub use operation_script_types::*;
+mod sound_chain_types;
+pub use sound_chain_types::*;
 
-pub const AGENT_PROTOCOL_VERSION: u32 = 2;
+pub const AGENT_PROTOCOL_VERSION: u32 = 9;
+pub const MIN_ADAPTER_PROTOCOL_VERSION: u32 = 3;
+/// Fixed pipe namespace identifier, unrelated to business IPC versions. Never change it.
+pub const AGENT_PIPE_NAMESPACE: &str = "mimageviewer-agent-v3";
+pub const VERSION_MISMATCH_MESSAGE: &str = "mIV と AI 連携の版が違います。mIV を終了して起動し直し、AI アプリを再起動 (Claude Code は MCP の再接続) してください。直らない時は、AI アプリを終了してから mIV のファイルを置き換え直してください";
 pub const MAX_CLIENT_NAME_CHARS: usize = 128;
 pub const MAX_CLIENT_VERSION_CHARS: usize = 64;
 
@@ -36,6 +73,11 @@ pub enum RequestKind {
     Internal,
 }
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// AI writes only; existing user script files retain the core's 1 MiB read cap.
+pub const MAX_STACK_SCRIPT_SOURCE_BYTES: usize = 256 * 1024;
+/// Complete UTF-8 source cap for operation-script reads and writes.
+pub const MAX_OPERATION_SCRIPT_SOURCE_BYTES: usize = 256 * 1024;
+pub const MAX_OPERATION_SCRIPT_FAILURE_REASON_CHARS: usize = 500;
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 pub const MAX_INFO_LIMIT: u32 = 50;
@@ -44,9 +86,45 @@ pub const MAX_THUMBNAIL_ITEMS: usize = 20;
 pub const MAX_WRITE_ITEMS: usize = 500;
 pub const MAX_WRITE_TAGS: usize = 10;
 pub const DEFAULT_THUMBNAIL_SIDE: u32 = 256;
-pub const MAX_THUMBNAIL_SIDE: u32 = 512;
+pub const MAX_LEGACY_THUMBNAIL_SIDE: u32 = 512;
+pub const MAX_THUMBNAIL_SIDE: u32 = 1568;
+/// Absolute decoder cap; negotiated request budgets can be smaller.
+pub const MAX_THUMBNAIL_WIRE_IMAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_THUMBNAIL_IMAGE_BYTES: usize = 256 * 1024;
 pub const MAX_THUMBNAIL_TOTAL_BYTES: usize = 1024 * 1024;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThumbnailBudget {
+    pub max_image_bytes: usize,
+    pub max_total_bytes: usize,
+    pub max_images: usize,
+}
+
+/// Clamp only after the caller has validated the minimum side.
+pub fn clamp_thumbnail_side(protocol_version: u32, long_side: u32) -> u32 {
+    long_side.min(if protocol_version >= 5 {
+        MAX_THUMBNAIL_SIDE
+    } else {
+        MAX_LEGACY_THUMBNAIL_SIDE
+    })
+}
+
+/// Shared producer/consumer budget for the negotiated version and request side.
+pub fn thumbnail_budget(protocol_version: u32, clamped_long_side: u32) -> ThumbnailBudget {
+    if protocol_version >= 5 && clamped_long_side > MAX_LEGACY_THUMBNAIL_SIDE {
+        ThumbnailBudget {
+            max_image_bytes: MAX_THUMBNAIL_WIRE_IMAGE_BYTES,
+            max_total_bytes: 2 * 1024 * 1024,
+            max_images: 4,
+        }
+    } else {
+        ThumbnailBudget {
+            max_image_bytes: MAX_THUMBNAIL_IMAGE_BYTES,
+            max_total_bytes: MAX_THUMBNAIL_TOTAL_BYTES,
+            max_images: MAX_THUMBNAIL_ITEMS,
+        }
+    }
+}
+
 /// All non-image budgets count the structured JSON and its escaped text copy.
 pub const MAX_ITEM_CHARS: usize = 12_000;
 pub const MCP_ENVELOPE_RESERVE_CHARS: usize = 2_000;
@@ -81,6 +159,34 @@ pub enum Command {
         request_kind: RequestKind,
     },
     Status,
+    GetViewState,
+    GetOperations(OperationsQuery),
+    SetOperations(OperationEdits),
+    GetSettings {
+        query: Option<String>,
+        keys: Option<Vec<String>>,
+        page: Option<u32>,
+    },
+    SetSettings {
+        changes: serde_json::Map<String, serde_json::Value>,
+    },
+    SetFavorite {
+        path: String,
+        name: Option<String>,
+        item_index: Option<bool>,
+        container_index: Option<bool>,
+    },
+    StackScript {
+        source: Option<String>,
+        part: Option<u32>,
+        expected_sha256: Option<String>,
+    },
+    OperationScript {
+        source: Option<String>,
+        part: Option<u32>,
+        expected_sha256: Option<String>,
+    },
+    SoundChain(SoundChainRequest),
     SearchItems {
         query: String,
         kind: Option<ItemKind>,
@@ -111,6 +217,8 @@ pub enum Command {
     ListLibrary {
         kind: LibraryKind,
         stars: Option<u8>,
+        #[serde(default)]
+        max_stars: Option<u8>,
         limit: Option<u32>,
         cursor: Option<String>,
     },
@@ -119,11 +227,52 @@ pub enum Command {
         limit: Option<u32>,
         cursor: Option<String>,
     },
+    GetTranscript {
+        item: ItemRef,
+        start_secs: Option<f64>,
+        cursor: Option<String>,
+    },
     ListFolder {
         path: String,
         subresource: Option<String>,
+        #[serde(default)]
+        min_stars: Option<u8>,
+        #[serde(default)]
+        max_stars: Option<u8>,
+        #[serde(default)]
+        kinds: Option<Vec<FolderKind>>,
+        #[serde(default)]
+        recursive: bool,
+        #[serde(default)]
+        max_depth: Option<u32>,
+        #[serde(default)]
+        name_contains: Option<String>,
+        #[serde(default)]
+        extensions: Option<Vec<String>>,
+        #[serde(default)]
+        tagged: Option<bool>,
         limit: Option<u32>,
         cursor: Option<String>,
+    },
+    SummarizeFolder {
+        path: String,
+        subresource: Option<String>,
+        #[serde(default)]
+        min_stars: Option<u8>,
+        #[serde(default)]
+        max_stars: Option<u8>,
+        #[serde(default)]
+        kinds: Option<Vec<FolderKind>>,
+        #[serde(default)]
+        recursive: bool,
+        #[serde(default)]
+        max_depth: Option<u32>,
+        #[serde(default)]
+        name_contains: Option<String>,
+        #[serde(default)]
+        extensions: Option<Vec<String>>,
+        #[serde(default)]
+        tagged: Option<bool>,
     },
     GetThumbnail {
         items: Vec<ItemRef>,
@@ -174,12 +323,23 @@ pub struct Response {
 pub enum Payload {
     Hello { version: u32 },
     Status(StatusPayload),
+    ViewState(ViewState),
+    Operations(OperationsPage),
+    OperationsWrite(OperationsWriteResult),
+    Settings(SettingsPage),
+    SettingsWrite(SettingsWriteResult),
+    FavoriteWrite(FavoriteWriteResult),
+    StackScript(StackScriptResult),
+    OperationScript(OperationScriptResult),
+    SoundChain(SoundChainResult),
     Items(ItemPage),
     Tags(TagPage),
     Collections(CollectionPage),
     Library(LibraryPage),
     Info(InfoPage),
+    Transcript(TranscriptReadResult),
     Folder(FolderPage),
+    FolderSummary(FolderSummary),
     Thumbnails(ThumbnailResponse),
     Opened(OpenResult),
     CollectionWrite(CollectionWriteResult),
@@ -307,6 +467,58 @@ pub struct PermissionSnapshot {
     pub gps: bool,
     #[serde(default)]
     pub ai_captions: bool,
+    #[serde(default)]
+    pub transcripts: bool,
+    #[serde(default)]
+    pub current_view: bool,
+    #[serde(default)]
+    pub settings: bool,
+}
+
+/// Snapshot of the logical target in the main viewer context, not render state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ViewState {
+    pub view: ViewKind,
+    pub folder: Option<String>,
+    pub fullscreen: bool,
+    pub item: Option<ViewItem>,
+    pub search: ViewSearch,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    Folder,
+    SearchResults,
+    Tag,
+    ReadingHistory,
+    Bookmark,
+    Rating,
+    SmartFolder,
+    SubfolderExpansion,
+    DriveList,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ViewItem {
+    pub path: String,
+    pub subresource: Option<String>,
+    pub name: String,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ViewSearch {
+    pub item_index: bool,
+    pub favorite: Option<ViewFavorite>,
+    pub favorite_root: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ViewFavorite {
+    pub path: String,
+    pub name: String,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -318,6 +530,8 @@ pub enum TagChoice {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StatusPayload {
+    pub search_scope: Vec<String>,
+    pub search_scope_truncated: bool,
     pub app_version: String,
     pub permission: PermissionSnapshot,
     pub fts_ready: bool,
@@ -396,16 +610,22 @@ impl std::fmt::Display for AgentError {
 }
 impl std::error::Error for AgentError {}
 
-/// The private core/adapter protocol has exact equality, independent of MCP versions.
+/// The adapter accepts only its own version echoed by the core, independently of MCP.
 pub fn check_version(version: u32) -> Result<(), AgentError> {
     if version == AGENT_PROTOCOL_VERSION {
         Ok(())
     } else {
-        Err(AgentError::new(
-            ErrorCode::VersionMismatch,
-            "mIV と AI 連携の版が違います。設定の案内に従って登録し直してください",
-        ))
+        Err(version_mismatch())
     }
+}
+
+/// Core compatibility is deliberately one-way: older adapters, never newer ones.
+pub fn supports_adapter_version(version: u32) -> bool {
+    (MIN_ADAPTER_PROTOCOL_VERSION..=AGENT_PROTOCOL_VERSION).contains(&version)
+}
+
+pub fn version_mismatch() -> AgentError {
+    AgentError::new(ErrorCode::VersionMismatch, VERSION_MISMATCH_MESSAGE)
 }
 
 /// A clean EOF returns None; partial headers and bodies are errors. Validate before allocation.
@@ -429,7 +649,8 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<Op
     }
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes)?;
-    serde_json::from_slice(&bytes)
+    parse_unique_json(&bytes)
+        .and_then(serde_json::from_value)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -487,7 +708,7 @@ pub fn derive_pipe_name(resolved_absolute_data_dir: &Path, user_sid: &str) -> io
     let digest = Sha256::digest(normalized.as_bytes());
     let hash: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!(
-        r"\\.\pipe\mimageviewer-agent-v{AGENT_PROTOCOL_VERSION}-{user_sid}-{hash}"
+        r"\\.\pipe\{AGENT_PIPE_NAMESPACE}-{user_sid}-{hash}"
     ))
 }
 
@@ -544,16 +765,13 @@ mod tests {
     use super::*;
     #[test]
     fn handshake_version_requires_exact_equality() {
-        for version in [0, 1, 2, u32::MAX] {
+        for version in [0, 1, 2, 3, AGENT_PROTOCOL_VERSION, u32::MAX] {
             if version == AGENT_PROTOCOL_VERSION {
                 assert!(check_version(version).is_ok());
             } else {
                 let error = check_version(version).unwrap_err();
                 assert_eq!(error.code, ErrorCode::VersionMismatch);
-                assert_eq!(
-                    error.message,
-                    "mIV と AI 連携の版が違います。設定の案内に従って登録し直してください"
-                );
+                assert_eq!(error.message, VERSION_MISMATCH_MESSAGE);
             }
         }
     }
@@ -597,9 +815,7 @@ mod tests {
     fn namespace_is_normalized_and_isolated() {
         let sid = "S-1-5-21-123";
         let base = derive_pipe_name(Path::new(r"C:\Users\Test\data"), sid).unwrap();
-        assert!(base.starts_with(&format!(
-            r"\\.\pipe\mimageviewer-agent-v{AGENT_PROTOCOL_VERSION}-"
-        )));
+        assert!(base.starts_with(r"\\.\pipe\mimageviewer-agent-v3-"));
         assert_eq!(
             base,
             derive_pipe_name(Path::new("c:/users/test/data/"), sid).unwrap()
@@ -646,7 +862,7 @@ mod tests {
         );
     }
     #[test]
-    fn handshake_identity_and_request_kind_are_explicit_in_unreleased_v2() {
+    fn handshake_identity_and_request_kind_are_explicit() {
         let hello = serde_json::json!({
             "id": 1,
             "command": {
@@ -669,7 +885,7 @@ mod tests {
             incomplete["command"].as_object_mut().unwrap().remove(field);
             assert!(serde_json::from_value::<Request>(incomplete).is_err());
         }
-        assert_eq!(AGENT_PROTOCOL_VERSION, 2);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
     }
 
     #[test]
@@ -682,6 +898,7 @@ mod tests {
                 request_kind: RequestKind::Tool,
             },
             Command::Status,
+            Command::GetViewState,
             Command::ListTags {
                 choice: TagChoice::Pinned,
                 limit: Some(17),
@@ -704,6 +921,7 @@ mod tests {
                 cursor: None,
             },
             Command::ListLibrary {
+                max_stars: None,
                 kind: LibraryKind::Rated,
                 stars: Some(3),
                 limit: Some(2),
@@ -716,6 +934,14 @@ mod tests {
                 }],
                 limit: Some(MAX_INFO_LIMIT),
                 cursor: Some("info-cursor".into()),
+            },
+            Command::GetTranscript {
+                item: ItemRef {
+                    path: "C:/videos/cat.mkv".into(),
+                    subresource: None,
+                },
+                start_secs: Some(12.5),
+                cursor: Some("transcript-cursor".into()),
             },
             Command::Cancel { request_id: 2 },
             Command::OpenInViewer {
@@ -771,17 +997,21 @@ mod tests {
         assert_eq!(
             PermissionSnapshot::default(),
             PermissionSnapshot {
+                current_view: false,
+                settings: false,
+
                 level: AgentLevel::Disabled,
                 thumbnails: false,
                 gps: false,
                 ai_captions: false,
+                transcripts: false,
             }
         );
     }
 
     #[test]
     fn collection_write_wire_roundtrips_grouped_input_positions() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 2);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
         let reference = ItemRef {
             path: "C:/本.zip".into(),
             subresource: Some("001.png".into()),
@@ -839,11 +1069,13 @@ mod tests {
     }
 
     #[test]
-    fn caption_permission_defaults_false_without_protocol_change() {
+    fn caption_and_transcript_permissions_default_false() {
         let old = r#"{"level":"read_only","thumbnails":true,"gps":false}"#;
         let mut permission: PermissionSnapshot = serde_json::from_str(old).unwrap();
         assert!(!permission.ai_captions);
+        assert!(!permission.transcripts);
         permission.ai_captions = true;
+        permission.transcripts = true;
         assert_eq!(
             serde_json::from_str::<PermissionSnapshot>(
                 &serde_json::to_string(&permission).unwrap()
@@ -851,12 +1083,86 @@ mod tests {
             .unwrap(),
             permission
         );
-        assert_eq!(AGENT_PROTOCOL_VERSION, 2);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
+    }
+
+    #[test]
+    fn transcript_wire_roundtrips_tagged_states_and_flattened_pages() {
+        let info = TranscriptInfo {
+            model: "fixture-model".into(),
+            created_at: 1_730_000_000_000,
+            audio_stream: Some(2),
+            duration_secs: 60.5,
+            segment_count: 2,
+            char_count: 8,
+            stale: false,
+        };
+        for field in [
+            TranscriptField::Present(info.clone()),
+            TranscriptField::None,
+            TranscriptField::Failed,
+            TranscriptField::NotPermitted,
+        ] {
+            let value = serde_json::to_value(&field).unwrap();
+            assert_eq!(
+                serde_json::from_value::<TranscriptField>(value.clone()).unwrap(),
+                field
+            );
+            assert_eq!(
+                value.get("value").is_some(),
+                matches!(field, TranscriptField::Present(_))
+            );
+        }
+        let page = TranscriptPage {
+            info,
+            segments: vec![TranscriptSegmentInfo {
+                start_secs: 12.5,
+                end_secs: 15.0,
+                text: TextValue {
+                    text: "猫の声".into(),
+                    truncated: true,
+                },
+            }],
+            cursor: Some("opaque".into()),
+            truncated: true,
+        };
+        let value = serde_json::to_value(&page).unwrap();
+        assert!(value.get("info").is_none());
+        assert_eq!(value["model"], "fixture-model");
+        assert_eq!(value["segments"][0]["start_secs"], 12.5);
+        assert_eq!(value["segments"][0]["text"]["truncated"], true);
+        for read in [
+            TranscriptReadResult::Present(page),
+            TranscriptReadResult::None,
+            TranscriptReadResult::Failed,
+            TranscriptReadResult::NotApplicable,
+        ] {
+            let response = Response {
+                id: 5,
+                result: Ok(Payload::Transcript(read.clone())),
+            };
+            let mut bytes = vec![];
+            write_frame(&mut bytes, &response).unwrap();
+            assert_eq!(
+                read_frame::<_, Response>(&mut &bytes[..]).unwrap(),
+                Some(response)
+            );
+            let value = serde_json::to_value(&read).unwrap();
+            assert_eq!(
+                value.get("value").is_some(),
+                matches!(read, TranscriptReadResult::Present(_))
+            );
+        }
+        assert!(serde_json::from_str::<TranscriptField>(r#"{"status":"not_applicable"}"#).is_err());
+        assert!(
+            serde_json::from_str::<TranscriptReadResult>(r#"{"status":"not_permitted"}"#).is_err()
+        );
+        assert!(serde_json::from_str::<TranscriptReadResult>(r#"{"status":"present"}"#).is_err());
     }
 
     #[test]
     fn metadata_write_wire_roundtrips_and_full_batch_outcomes_fit_budget() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 2);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
         let reference = ItemRef {
             path: "C:/本.zip".into(),
             subresource: Some("001.png".into()),
@@ -933,7 +1239,7 @@ mod tests {
 
     #[test]
     fn open_wire_uses_typed_accepted_result_without_changing_protocol_version() {
-        assert_eq!(AGENT_PROTOCOL_VERSION, 2);
+        assert_eq!(AGENT_PROTOCOL_VERSION, 9);
         assert_eq!(
             serde_json::to_value(Command::OpenInViewer {
                 path: "C:/猫.png".into(),

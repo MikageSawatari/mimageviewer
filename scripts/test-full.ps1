@@ -3,6 +3,8 @@
 # The pack-build-tools feature exposes only the two development helper binaries
 # that contain unit tests. Other development binaries remain outside the test
 # graph, while every selected target shares one mimageviewer library build.
+# Launcher tests require six release companions built first: core, remote, EPUB,
+# MCP, music-video editor and browser host (see build-release.ps1).
 # This is a noninteractive gate: the live eframe run_native test is #[ignore].
 # Headless unit tests with message-only/hidden HWNDs or fake input stay enabled.
 # Run only the approved live suite via scripts/test-live-windows.ps1 separately;
@@ -14,8 +16,22 @@ param(
     [switch] $SuppressCrashDialogs
 )
 
+function Get-MivTestBuildJobs {
+    param([AllowNull()] [AllowEmptyString()] [string] $Value)
+    # Section 1.910: one cap for every Cargo stage of the full test gate.
+    $maxJobs = 8
+    if ([string]::IsNullOrEmpty($Value)) { return $maxJobs }
+    $jobs = 0
+    if (-not [int]::TryParse($Value, [ref] $jobs) -or $jobs -le 0) {
+        Write-Host "[test-full] CARGO_BUILD_JOBS='$Value' is not a positive integer; using $maxJobs."
+        return $maxJobs
+    }
+    return [Math]::Min($jobs, $maxJobs)
+}
+
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $PSScriptRoot 'test-tools-common.ps1')
 . (Join-Path $PSScriptRoot 'vst3-host-vcrt.ps1')
 # Handler tests start the vendor host directly, before distribution CMake runs.
 # Fail with recovery instructions rather than importing/copying runtime caches.
@@ -23,8 +39,11 @@ Assert-MivVst3HostVcrt -RepoRoot $repoRoot
 $restoreErrorMode = $false
 $modeBefore = [uint32]0
 $gateExit = 1
+$buildJobsBefore = [Environment]::GetEnvironmentVariable('CARGO_BUILD_JOBS', 'Process')
 
 try {
+    $env:CARGO_BUILD_JOBS = (Get-MivTestBuildJobs $buildJobsBefore).ToString()
+    Write-Host "[test-full] build concurrency: CARGO_BUILD_JOBS=$env:CARGO_BUILD_JOBS"
     if ($SuppressCrashDialogs) {
         Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
@@ -52,11 +71,15 @@ public static class MivTestErrorMode
 
     Push-Location $repoRoot
     try {
+        & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $repoRoot -CargoProfile test
         # No cargo-test fallback: process isolation is part of this gate.
         & cargo nextest --version
         $gateExit = $LASTEXITCODE
         if ($gateExit -ne 0) {
             Write-Host '[test-full] cargo-nextest is required. Install with: cargo install cargo-nextest --locked'
+        }
+        if ($gateExit -eq 0) {
+            $gateExit = Invoke-MivViewerContextAudit $repoRoot
         }
         # Explicit root config also applies to the standalone vendor graphs.
         # Ignore any default filter; ignored tests stay ignored, retries stay zero.
@@ -137,6 +160,7 @@ public static class MivTestErrorMode
         Pop-Location
     }
 } finally {
+    [Environment]::SetEnvironmentVariable('CARGO_BUILD_JOBS', $buildJobsBefore, 'Process')
     if ($restoreErrorMode) {
         [void][MivTestErrorMode]::SetErrorMode($modeBefore)
         $restoredMode = [MivTestErrorMode]::GetErrorMode()

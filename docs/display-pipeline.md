@@ -1,12 +1,179 @@
 # 表示パイプライン (サムネイル / フルスクリーン)
 
-§1.668（案C）: PC Collection rootのgeneric thumbnailは可視workerでdrive/UNC保持の実親catalogを
-既存DBだけROで個別lookupし、既存stamp/proof・preview優先・cache/source分岐を通る。
+## 表示だけの色覚シミュレーション (§1.931)
+
+App 共通の ON/OFF と Settings の型・程度から `cvd_sim` が 2 行列と法線を生成する。
+egui の各 viewport は `vendor/egui-wgpu::DisplayColorPass` で画面に出す直前に 1 回だけ変換する。
+中間テクスチャは viewport ごとに持ち、OFF・surface 再作成・viewport 退役で解放する。
+capture は変換前の中間テクスチャを読み、補正・画像キャッシュ・書き出し・コピー・Remote は従来の色を保つ。
+非 sRGB view から読み、符号化済み premultiplied RGB を unpremultiply → 線形 RGB で変換 →
+符号化 → premultiply の順に処理する。alpha 0 の加算色も変換する。
+native 動画の映像・背景・overlay は各 surface の最後で変換する。
+仕様と近似の範囲、検証状況は [設計書 §5.4・§10](cvd-simulation-plan.md#54-描画の変更-案-b3-の中身r2-でレビュー指摘を反映) を参照。
+
+## 白黒漫画モデル (§1.925)
+
+通常モデルと `manga_upscale` の論理選択、受付時のアドオンSnapshotをworkerへ渡す。
+色調補正後・背景合成とデノイズの前のColorImageでモノクロ判定と高さ・倍率を解決する。
+既存の背景合成→デノイズ→拡大の順は維持する。具体モデルと注記の情報はlive・LRU・PDF保持・最終合成へ運び、
+補正パネル・全画面の状態表示にも完成結果の `AiResultInfo` を使う。未導入・削除予約・低負荷は通常モデルと注記、確認中は準備中。
+
+| 変化 | キャッシュ・結果の扱い |
+| --- | --- |
+| 重ね方の変更 | 共通color/AIハッシュが変化し、既存の補正変更経路を使う |
+| 有効な重ね方の導入状態の変化 | 共通ハッシュ・実体化指紋・リモートidentityが変わる。兄弟contextをリセットしない |
+| 使わないときの導入状態の変化 | ハッシュへ入れないため無関係な結果は維持する |
+
+詳細は [設計 §5.6](mangajanai-925-plan.md#56-導入削除未導入のとき-r2-で改訂)。
+
+## 魚眼と写真の板の傾けの表示レイヤー (PlaneView)
+
+正本: [魚眼と板の傾け設計](fisheye-plane-view-plan.md) §3〜§6・§16〜§19。単ページの静止画を対象とし、
+`FsExclusiveView::PlaneView` が context ごとの強さ・レンズ中心・素材・直近の描画 snapshot を所有する。
+2D の selector、zoom / pan / 回転 / trim / fit と `commit_fs_single_page_placement` を共用する。
+resampler の準備より前に採用を決め、元の TextureHandle から `gpu_color_copy` (Depth と共用) で mip を作る。
+PlaneView は拡大方式の resampler を通らず、最終の補正・AI・元画像ホールドの選択をそのまま描く。
+
+魚眼の係数は `k = strength × k_fill`。`PlaneViewState` の `PlaneFillMode` が `Auto` のとき、`k_fill` はその pass に描く素材の paint 四角形と
+`coverage ∩ material_source` の交わりから作る有効四角形 `Q` により、canvas 全体で余白を出さない最大値を求める。
+canvas の4隅と `Q` の4辺の16条件と、最遠点の入射角80°の上限を使い、画面寸法に比例する標本走査は行わない。
+`Auto` で画像の端を画面に入れたときは `k_fill = 0` となるが、PlaneView の占有と終了条件は変えない。
+
+通常のズームで倍率が実際に変わると、最後に画面へ描いた snapshot の `k_fill` をそのまま採用し、
+`Locked(k_lock)` へ切り替える。snapshot は `k` と `k_fill` を別々に保持し、strength から割り戻さない。
+`Locked` は余白なしの16条件を使わず、`k_fill = min(k_lock, k_cap(c))` とする。
+中心やcanvasの変更後も80°の上限だけは毎pass適用する。縮小による余白を許し、ドラッグ・自由回転・resizeで固定を解かない。
+通常ズームの倍率が変わらない入力やsnapshotの無い入力では固定せず、既に固定中なら値を更新しない。
+
+Ctrl+Shiftの寄るsegmentと `FsFisheyeIn` でも `Locked` を維持し、strengthに比例して歪みを強める。
+固定中は余白が出得る。`Auto` へ戻すには、PlaneViewを終了してから入り直す。
+strengthが0でも傾きが恒等でない、または傾けドラッグを所有していれば終了せず、固定を保つ。
+離れる入力はモードを変えず、入力のzoom・panをそのまま返し、最小の重なりの補正もかけない。
+strengthだけを1ノッチ1/4ずつ下げ、0かつ傾き恒等かつ傾け所有なしで終了する。終了時も倍率・panは変えない。
+固定の状態は描画側が所有し、pose・純粋な覆う遷移・クリックの分類へ入れない。
+ホイールの固定候補は予測前にsnapshotからproposalへ写し、context・anchorを照合して遅延適用でも同じ値を使う。
+入力列の途中の終了・所有者交代で候補を捨て、同じpassで入り直した状態へ引き継がない。
+即時入力は描画前のsnapshotを読み、そのpassに反映する。遅延適用のpassは旧状態で描き、適用後の状態は次passで描く。
+固定状態は既存の `fs_exclusive_view` 全体の退避・引き継ぎに含め、contextをまたいで共有しない。
+
+寄る操作は、連続配置の `Q` が余裕を加えた canvas を覆う目標の倍率・panへ、数ノッチに分けて近づける。
+目標はレンズ中心の下のsource点を固定した拡大と、覆うpanの許容区間への射影で求める。
+覆う処理の1ノッチの上限は倍率1.5倍、移動量はcanvasの対角の1/4 (論理座標へ換算)。
+倍率の対数と移動量の両方から必要ノッチ数を決め、§19.2の連続経路に沿って進める。進み具合は状態に持たない。
+覆う途中は通常の拡大を重ねず、覆い終わったsegmentの残りだけ、既存のホイール倍率設定で通常の拡大を行う。
+覆う途中もstrengthは1ノッチ1/4ずつ上がる。`Auto`の係数は描画の配置から求めるため、
+余裕を含む目標に着く前でも、実際のcanvasを覆った時点から連続に増え始めることがある。
+連続配置と描画の量子化配置は、単ページ描画と同じ SourceLayout・sampler contain の resolver を使う。
+素材の情報は実際に描いた素材の記録から、canvas・DPI・回転・trim・fit・配置は現在の pass から取り、
+予測前に確定した `PlaneCoverInput` を即時適用と描画後の遅延適用で共用する。
+最小の重なりの pan 制約は寄る遷移の最後に同じ入力で1回だけ適用し、layout による再クランプはしない。
+まだ描画記録のないページでは、その frame の魚眼操作の量を使わない。
+量子化との差への余裕は4物理画素。覆いを保証する範囲の候補は、表示の縦横比32以下・遷移後の連続配置の
+座標の絶対値が2²¹物理画素以下であり、倍率の再計算と平均・trim・自由回転を通る実経路の総誤差の試験で確定する。
+範囲の外でも同じ覆う計算を使い、誤差に応じた余裕の再計算や追加の補正経路は設けない。
+`Auto` ではズーム上限や範囲の外で描画の `Q` が canvas を覆わなければ、`k_fill = 0` で魚眼の写像が恒等となる。
+傾きも恒等なら2Dと同じ余白が残る。`Auto` で描画の `Q` が覆う場合は、その `Q` から求めた係数により魚眼による余白を作らない。
+これらの覆い・係数・固定は傾き0の2Dの枠から求める。傾け自体は `PlaneFillMode` も倍率も変えず、傾きによる余白を許す。
+
+描画は魚眼の放射状写像と、傾けた平面への遠近の逆写像を順に合成する。
+魚眼の結果を `v₁` とし、canvasの半対角 `ρ_d` と対角画角50°から焦点距離 `f_p = ρ_d / tan(25°)` を求める。
+`d = (v₁.x, v₁.y, f_p)`、`P₀ = (0, 0, f_p)`、`n = Rot·ẑ` とし、
+`t = (n·P₀)/(n·d)`、`L = (Rotᵀ·(t·d − P₀)).xy`、`q = c + L` を既存の2D/source写像へ渡す。
+傾き恒等では従来の魚眼と同じ演算順を保ち、魚眼の係数0では純粋な遠近になる。
+負の `den = n·d` は裏側の有効な交点を含むため潰さない。平行判定と `t ≤ 0` は無効にし、
+除算前の有限な代用値と微分後のマスクで扱う。真横の姿勢ではcanvas全体が下地となり、裏側は反転した絵を描く。
+
+`PlaneViewState::tilt` は正規化した四元数 `[w,x,y,z]` で、恒等は `[1,0,0,0]`。
+Ctrl+Shift+左ドラッグの物理移動から `ω = ((π/2)/R)·(dy,−dx,0)` を作り、1つの増分回転を画面の軸で左から掛ける。
+恒等の判定はベクトル成分の長さと0.01°の閾値で共通化し、Defaultへの寄せは解放とresetでだけ行う。
+最初の0でない移動から傾けだけのPlaneViewへ入れる。押下で決めたTilt所有は入場と恒等を通る移動でも保ち、
+解放後にstrength 0かつ恒等なら終了する。予測と実適用へは恒等と所有の情報を写し、poseへ傾きを入れない。
+`FsPlaneTiltReset` は所有に関係なく傾きを戻し、strengthが正なら魚眼を残す。
+
+`PlaneGpuCopy` は TextureId、`PlaneMaterial` は幾何の記述全体で照合する。登録待ちは所有 viewport の次passを要求し、
+配置枠の各辺が1/64物理画素以内で一致すれば前の不変素材をその素材自身の変換で描く。
+`DisplayedImageGeometry::placement_frame` は sampler を contain / 丸めする前の枠で、旧来の SourceLayout もこれを返す。
+`fullscreen_page_layout` / last_drawn は実際に描いた変換を記録する。PDF の需要は止めず、指定倍率の需要用矩形は
+単ページ描画の戻り値 `FsSinglePageDraw` で現在素材の変換から並べて返す。
+
+画面と書き出しは `PLANE_SHADER` 1本。group0 は不変素材、group1 は callback / 出力ごとの uniform、pipeline は target format ごと。
+傾きは回転行列を末尾の3つのvec4へ渡し、従来の13個のuniformのindexを維持する。CPU参照式は `plane_view::{camera_point,texture_point}`。
+2Dで描いたpassは last_drawn を消す。キャプチャ・画像コピー・Ctrl+E は一致する last_drawn の Arc だけを要求へ渡し、
+既存workerで `PlaneFrameRenderer` の描画・読み戻しを行う。出力座標と市松の座標はcanvas基準。
+傾きと裏側も最後のsnapshotのuniformで出力し、出力時に姿勢や魚眼の係数を計算し直さない。
+寸法の上限は行padding込みbufferとtextureの両方を resolver で守り、Ctrl+Eの追加縮小は通さない。
+写しのVRAMは allocation lifetime のRAII会計で、終了後にcallback / 出力要求だけが持つ世代も重複なく数える。
+
+## 通常の物理フォルダの手動順（§1.911）
+
+`app/book_materialization.rs::materialize_local_folder_listing_with_order_and_metadata` が、
+種類の投影・重複除外と基準の並びを作った後、`folder_order::resolve_listing_order` を適用する。
+記録済みの子を記録位置順、未知の子を基準の並びのまま末尾へ置き、GridDisplayOrder のカテゴリ行をまたぐ
+一つの列にする。共通の `physical_folder_order_eligible` が偽、またはスタック ON なら適用しない。
+詳細表示の `details_order` はこの基礎の items を変えず、列ヘッダによる表示順だけを重ねる。
+
+物理一覧専用の `FolderOrderListingInput::Read(record or none)` と、投影前の直下名から取った inventory を
+scan と一緒に渡す。新規 open・履歴 preflight・Remote / Agent IPC の worker は単一 actor の handle で読み、
+materialize 自体は folder_order.db を開かない。watcher と sort refresh は現在の context のメモリ上の記録を使う。
+同期 load の記録なしが準備済み索引で確定していれば、明示的な Read(None) で従来の同期採用へ進む。
+
+採用時には単調な `order_revision` を確定し、手動が適用される場合だけ一覧の投影キーへ加える。
+通常順・対象外・スタック時の投影キーは従来値を維持する。再走査／refresh は context・世代に加えて
+order_revision を照合する。ドラッグの成功も items の直接置換ではなく、記録更新・actor Save・
+`apply_sort_change_reload` からの既存 refresh 採用を使い、selected / checked を identity で復元する。
+所有・保存集合・取消条件の正本は [フォルダ手動順の設計](folder-manual-order-plan.md)。
+
+## 3D 写真の表示レイヤー（2026-11-07、段 B 実装・独立レビュー中）
+
+3D は既存の final / comic / source の優先順位を変更しない。
+`resolve_fs_processed_payload_and_depth` が通常 selector と同じ選択から payload と
+`DepthSourceMaterial` を返す。元画像ホールド、navigation の通過表示、注釈ベイク、
+不完全な final、thumbnail 代役、元 texture のない Native は `NotYet` とし、既存2Dを描く。
+RAW preview は最終素材として扱い、現像完了で source TextureId が変われば再計算する。
+Native しか残らない場合の復元は既存の final/edit と original material 準備を通す。
+Depth は紙めくり対象外なので held presentation を選び続けず、通常の素材選択へ戻る。
+
+Ready の元 texture から GPU blit で `Rgba8Unorm` の色＋mipmapを作り、
+504×504入力と長辺最大1536のガイドだけを readback する。深度を `R16Float` に上げ、
+同じ表示 transform の fit / UV / 90度回転と下地を使って視差 callback を描く。
+元 texture 自体は書き換えず、final / processed の source ID を深度の鍵とする。
+透過部分の背景は3D中もShift+B／リングで切り替えられ、毎描画の `FsBgStyle` を下地へ反映する。
+AI拡大で背景を焼き込む場合は既存の合成キャッシュ失効によりsource IDが変わり、深度も作り直す。
+Depth は通常 2D と zoom・pan・自由回転・fit の表示状態を共有する。入力と配置の確定も共通で、
+描画はフラグメント位置を同じ paint quad の局所座標へ逆写像する。navigator は引き続き出さない。
+Depth 中は閲覧操作からの fit 設定変更と PDF の表示倍率由来の再ラスタ需要を止め、最初の非 Depth 単ページ描画で需要を再照合する。
+書き出しは別に解決した Page fit・変換なしの基準を使う。詳細は [表示変換設計](depth-view-transform-plan.md) §3。
+保存された Z の active / aiming は Depth 中に休止する。入力・cursor・chrome・PDF需要・描画の可否は
+保存flagではなく `fs_zoom_owner()` に基づく実効helperを使い、通常のtouchページ送りを止めない。
+占有 owner、readiness、全入口の分類と検証状況の正本は [3D 設計](depth-parallax-plan.md)。
+
+3Dスライドショーは同じcontextの `DepthViewState` に次ページ枠を1つ持ち、resident final素材の
+TextureIdを鍵にbounded readback / 推論を進める。完了先は既存深度LRUだけで、着地の通常selectorが
+同じ素材を選べば最初の描画からcallbackを出す。紙めくりOFFでもD3のNextだけが素材を準備する。
+描画で記録した `DepthSettled` を素材世代と照合し、開始・間隔の根拠にする。
+待つ仕事と終端、対象外、最小化中の休止は [§1.771](depth-slideshow-plan.md) を参照。
+
+§1.668/§1.741: generic poolは固定catalogと遅延catalogを持ち、受付時の `RequestCatalog` と
+`CatalogWork` が保存先/admissionを決める。Collection rootはdrive/UNC保持の元親namespaceとfull-path行を維持し、
+通常catalogの旧行をseedせず、旧catalog由来の再帰CachedPinnedも新namespaceへmirrorしない。
+検索・★・履歴等のMultiParentではピンなし画像/ZIP/PDF・EPUB表紙だけ通常親catalogの通常row keyへ保存する。
+通常folder/ZIP・PDF内/Collection PhysicalSourceはFixed、folder/pin/変換書庫/Stack/内部page/集約行は従来の宛先。
+音声/動画/Remoteの専用経路も維持する。
+色フィルター等の受付後にピンを解決した表紙は、元のCatalogWorkを保持してParentから一覧のFixedへ切り替える。
+外側キーは受付時に捕捉し、誤ってParentのまま別キーになった要求はstat/親lookup前に止める。
+
+Parentは既存EPUB stamp準備の後、一覧自身のメモリを要求キー/要求stampで先に引き、hitならstatしない。
+miss時に通常scanと同じobserved（EPUBは解決済みgeneration）で親DBをRO lookupし、必要時だけ生成する。
+親DB hitと生成・保存時のメモリは要求キー/要求stamp、DBは親row key/observedで保持する。
+stat失敗時は要求stampでRO lookupだけ行い、保存しない。SourceOnlyはメモリ/DB lookupを省き、
+CacheOnlyはstat/生成/保存をしない。RAW follow-upはobservedと受付時の宛先を継承する。
 typedな保存targetは実測policy/forceで保存が確定した後だけRWを開き、非保存Autoで空DBを作らない。
-行keyはfull-pathのまま、
-通常catalogの旧行はseedしない。video pinの準備済みメモリseedは優先を維持し、旧catalog由来の
-再帰CachedPinnedは新DBへmirrorしない。保存policyとidle品質更新、音声/動画/Remoteの専用経路は
-維持する。所有と削除は [catalog設計](catalog-design.md) を参照。
+ParentのPDFメタ保存とobserved署名のある親DB hitのcatch-upも同じtargetのRWを使い、lookupのROを書込へ渡さない。
+Parentのメモリhitではstat/DB open/catch-upを行わず、stat失敗後のRO hitも補完しない。Fixedは従来どおり。
+video pinの準備済みメモリseed・preview優先・stamp/proof・保存policy・idle品質更新は維持する。
+検索pool/seedのownerは `__search_results__` 自身で、元一覧や兄弟contextへ書かない。
+旧合成DB行は従来のメモリから表示し、コピー/移行しない。新規生成・idle再生成だけ親DBと共有し、schema/hashは変えない。
+所有と削除は [catalog設計](catalog-design.md)、契約は [§1.741設計](search-thumb-parent-catalog-plan.md) を参照。
 
 ### GPU の初期化（§1.448）
 
@@ -61,6 +228,39 @@ UIでDBを開かず、古い投影処理による上書きを防ぐ。詳細は[
 
 ### 紙めくりpresentationのA0実装 (§1.341、2026-10-11、受入れ待ち)
 
+§1.750（2026-11-10、r5判断をブランチへ実装済み・本件/関連回帰成功、実機未確認）:
+提示資格は本全体の `Arc<Vec<SpreadDisplayUnit>>` ではなく、context所有のimmutable
+`PageTurnUnitBinding` で照合する。通常resolverが採用した単位のanchor・canonical pages・formation・
+画面順occurrence/role・補助表紙/白companion、items/item identity、内容・実効回転、view政策と
+prepared出力証拠を束縛する。遠方の未知寸法到着で全体layoutが再構築されても、この局所値が等しければ
+受理済み素材・projection・時計を保ち、canonical flat採用まで進む。ordinal/nav_start・allocation・
+全体landscape epoch・source品質publicationは単位の意味に含めない。
+
+singleton Left/Right/Centerは表示条件として扱う。Offered/Turningは表示条件の変更でもskip/cancelするが、
+採用前のCompletingでは意味・内容・受理素材が等しければ通常prepareで再束縛してNeedFlatへ戻す。
+旧配置のreceiptは新しい出力の証明にならず、完全なbindingと実occurrence/source/paint順・
+geometry・output採用が一致したflatだけで完了する。canonical flat採用後のresizeはbaseどおり
+pre-drawのcontinuation確定を止めず、次targetを通常prepareで新しい寸法へ描く。
+採用後にdrawが先行しても、新しいreceiptには実際にpaintした新geometryのbindingを保存し、
+旧採用済みreceiptの資格と新出力の証明を分ける。継続操作はfrom/targetそれぞれの意味と
+occurrenceごとのitem identityを照合し、配置変更だけでは捨てない。SpreadShiftだけは
+ずらし基点が遠方の横長境界にも依存するため、既存の全体topology Arc照合も保持する。
+
+held lookup・legacy crop basis・prepare/bind・Turning比較・pending ready・receipt・barrierで
+同じbindingの投影を使う。保存済みAの既提示資格はAのanchorの意味・内容で判定し、最後に描いたBのlayoutや
+採用後に変わったfit政策で失効させない。現在viewはprepare/Turning比較と実receiptで別に照合する。
+通常adoption/landscape reconcile後にcanonical単位を解決し、read-only matcherは
+builder/producer/I/Oを起動しない。Nativeのexact key/coverageと受理済みbasisの保持は維持する。
+FinalDemandTopologiesと連結admissionの全体Arc、viewport配送規則、既存destination/frame照合は変更しない。
+
+取消診断の `different_fields` は同じ局所bindingの差分を報告する。layout差分時はoccurrences・formation・
+placementの一致を併記し、landscape反転時だけidx・旧新判定・epochを記録する。
+名前・パス・画像内容は追加出力しない。実装と検証記録の正本は
+[ページめくりの表示単位binding](page-turn-layout-binding-plan.md)。
+本体lib全件は17,004成功/未変更IPCのnamed pipe作成アクセス拒否2件で未通過。各単独でも再現し、
+全件greenとは扱わない。通常profile確認用 `build-dev.ps1` は初回MSBuild並列失敗後、
+`CARGO_BUILD_JOBS=1` の再実行で成功し、5バイナリとDLL配置・PE検査を完了した。製品起動・実機確認は未実施。
+
 ページ間の紙めくりは`ui_fullscreen/page_turn.rs`のcontext単位presentationと、
 `page_turn_animation.rs`のcanonical unit projectionへ分離する。既存navigation target、
 ready判定、captureのfit/UV/occurrenceを正本にし、unit全体の通常prepare後にflat/curlを選ぶ。
@@ -85,6 +285,9 @@ clampしてnative UVへ写像する。単頁は一leafだけが動き、下頁�
 正本と検証記録はpage-turn plan §25。比較後は一方を削除し、実機motionの採択は利用者へ残す。
 実装の独立完了レビュー、実機とOFF/ON性能比較は未完了。
 正本は[page-turn-animation-plan.md](page-turn-animation-plan.md)、detached範囲は同rework plan §11。
+2026-11-23追補 (§1.772): 演出の種類「めくる / スライド」を全体設定で選べる。種類は受理時に `AcceptedOffer` へ写し、
+projection の recipe (`MotionRecipe`) だけを分ける。受理・取消・着地・素材保持・VRAM・先読みは共有で、スライドは表示単位を
+平行移動する平面の面だけを描く。正本は[page-turn-slide-plan.md](page-turn-slide-plan.md)。
 既存`analyze_perf.py page-turn --check`のI1〜I5は維持し、専用`page-turn-animation --check`で
 機会・開始/完走・skip率と可視提示/保持量を別集計する。合成ログの成功を製品性能受入れと扱わない。
 
@@ -195,6 +398,15 @@ Audio は既存 worker / texture backlog に乗り、同名 sidecar → MP3 先�
 ## 1. サムネイル表示パイプライン
 
 ### 1.1 状態機械
+
+同じ物理フォルダの並び順だけを変える `CurrentViewOrderRefresh` では、旧 keep_set 内の表示素材を
+physical item key と (mtime, size) で対応づけ、まだ Pending のセルにだけ表示専用の代役を描く。
+控えるのは描画中のテクスチャ（補正済みを含む）と旧素材の UV・表示寸法・回転であり、
+thumbnails・要求・鮮度検証・補正再生成は従来どおり進む。世代が違う代役は描かない。
+Pending 以外への遷移・世代変更・確定済み keep_set の範囲外・source の利用不可確定・context 終了で破棄する。
+採用直後の空 keep_set や hydration 待機だけでは範囲外扱いにしない。代役は context の bundle と一緒に運び、
+連続した並び替えでも有効な代役を次へ渡す。詳細 hover と Remote には使わない。
+詳細は [フォルダ手動順の設計 §13](folder-manual-order-plan.md#13-並べ替えた直後のサムネイルの引き継ぎ-2026-11-27-追加)。
 
 表示状態と要求の寿命は別である。context-local な `ThumbnailRequests` が request ID / items
 generation・要求種別・未採用CPU画像を一体で所有し、sourceは `SourcePixels` の採用/破棄と
@@ -435,7 +647,7 @@ load 時に失効する。削除／全消去通知を受けた UI も、メモ�
 必要があるため、従来どおり必ず失効を通知する。この二つの削除契約は service command で区別する。
 
 親コンテナの代表サムネイルを手動 pin した場合も、cascade 解決後の leaf が固定の
-Image / ZipEntry / PdfPage なら同じ preview を通常 catalog より優先する。直接ページは
+Image / ZipEntry / PdfPage で代表専用の範囲が無ければ同じ preview を通常 catalog より優先する。直接ページは
 page mtime + size、ZIP/PDF の親代表は保存 worker が記録した container size と thumbnail
 worker が読んだ現在の container mtime + size で stale 判定する。変換アーカイブでは元
 アーカイブではなく、実際にページを読んだ cache ZIP の key / identity を使う。編集 preview
@@ -454,6 +666,61 @@ SQLite 更新、LRU prune はすべて専用 worker 上で行い、UI スレッ�
 
 ### 1.3.2 親コンテナの代表サムネ — 優先順位
 
+手動の表紙範囲（§1.764）は leaf の EXIF 適用後・保存回転前の ppm 座標をピンに保持する。
+`ResolvedPinTarget` の helper がキーと `LoadRequest.cover_crop` を同時に設定する。
+範囲付きは編集 preview を使わず、元寸法確定と類似画像索引への raster offer の後、縮小前に切る。
+JPEG DCT と PDF render の目標を範囲に応じて広げ、WIC・image crate・Susie は既存の全体デコードを維持する。
+`source_dims` は元寸法に範囲を写像した幅・高さ、`layout_dims` は None。ページの見開き寸法へは登録しない。
+個別色調補正と `CoverIdentity::Page` の描画時回転は維持する。閲覧・ページ一覧には範囲を適用しない。
+子の Image ピンは範囲もフォルダの自動代表へ渡す。子の完成済み行を流用する場合は子の writer と同じキーで読む。
+種類除外等の代替要求は範囲付きキーを引き継がず、自身のキーへ保存する。
+ドライブ一覧は範囲・自動 identity のない近似行だけを参照し、Remote の本タイルは既存のピン省略を維持する。
+
+`thumb_cover_auto_crop`（既定 OFF）が ON の場合、手動範囲のないファイルの本（ZIP・PDF・EPUB・変換済み書庫・直接読むRAR/CBR・ZipDir）の
+代表だけを worker で自動判定する。既定の綴じ方向を使い、本別の見開き設定は読まない。
+編集 preview のある固定ページは従来の preview を優先し、RAW・動画・音声・ネスト ZIP は判定しない。
+判定用 decode は worker・範囲画面・評価器で共用し、JPEG は EXIF 後の高さが1024以上になる最小のDCT倍率（元が小さければ等倍）、
+PDF は高さ1024、その他は全体 decode とする。表示サイズの設定には依存しない。
+近傍ページの比率はEXIF/WICの向きと各ページの保存回転を一度ずつ反映した寸法から取り、判定用画像を各保存回転へ回してから高さ256の解析 raster に通す。
+全体の画素と回転前座標の4方向の結果を `AutoMaterial::Automatic` として保存・送信し、描画時にメモリ上の角度で結果を選ぶ。
+類似画像索引には従来どおり全体の raster を渡す。全方向の範囲の有効長辺が表示では `display_px`、保存では `thumb_px` に届く全体画素を持ち、
+全体長辺4096を上限とする。必要なら同じ bytes / PDF lease から大きい画像を一度だけ得る。
+基本キーは種類設定の後、pin の前に `|autocrop:v4:rtl` / `|autocrop:v4:ltr` を持つ。手動範囲には付けない。
+自動の入/切は `CoverAutoCropScope` がアイテムの論理パスから解決し、指定のある最深のお気に入りを優先する。要求・存続集合・色・本の代表で同じ値を使い、K2 は子の行を子のパスの値で読む。全体/お気に入りの変更は同じ scope 比較と既存の一覧読み直しを使う。入れ子変更後の親の代表と保持中の別 context の反映制約は [お気に入り別の設計](cover-crop-per-favorite-plan.md) §5〜§6 を参照。
+RAR/CBRの本（`archivethumb:rar:`）と、物理の読み取り先がRARのZipDirは `|autocrop:v4r:{binding}` を使う。
+単一の `auto_token` に要求path／`tree.zip_path`を渡して印を選ぶため、変換ZIPの中のZipDirはv4のまま、RARの本のキーはDirect/CachedZip/Pendingで共通になる。
+RARの標本もZIPと同じ名前順・近傍の最大8枚を選び、一覧サイズで1枚32MiB・合計64MiBの読む集合を先に固定して1回のopenで展開する。
+寸法は共通probeで取り、本文の保存回転は読み取ったRARのページキーを使う。CRC・ヘッダ破損は残りをNoneとして判定し、OS読取失敗・cancelは型付き中断とする。
+中断はcatalogへ保存せず、ReadFailedは全体画素をSourcePixels→非保存Finalizedで表示する。判定用decodeのデータ破損は従来どおりNotAutomatic。
+Automaticの保存時間判定には標本読み取り・判定用decode・判定を加える。PDFの完了済みrenderをHarvestOnCancelで回収する区別は保つ。
+本文回転の削除照合は本番の書庫builder＋印を使い、親一覧なしで直接開いたRARも外側をArchiveとして正規化する。
+DirectとCachedZipの入れ替わりに既存行のcoverが追従しない制約は今回変更しない（[表紙計画§30.2](cover-crop-plan.md)）。
+`thumb_cover_auto_crop_folders`（既定OFF）が有効なフォルダは `|autocrop:v4f:{binding}` を使い、直下から選んだ画像だけを判定する。
+代表選択時の一覧を名前順に渡し、再走査せず最大8枚の先頭256KiBから比率と寸法を得る。再帰先の画像・Seededピンは親が判定しない。
+K2は子の素材の種類と4方向の結果をそのままコピーする。自動の指示がある代替要求は指示と元の pinned key を保持する。
+比率の門の後、既存EXIF解析の撮影情報で写真を見送る。本文の写真比率による見送りはしない。
+自動範囲は上下の全高を保ち、証拠不足時のlayout補完とT2の位置置換は共通の詳細report関数で決める。
+ON/OFF と有効中の既定綴じ方向変更は、種類の表示設定と同じ一覧読み直し経路を通る。
+範囲指定の準備も既存の一つの worker 内で4方向を判定し、UIで現在の角度を選び、手動・自動・全体の順に初期枠を選ぶ。
+描画・寸法・ホバー・当たり判定・画素品質は純粋関数 `auto_crop_view` の同じ範囲を使い、一覧の比率サンプルだけは従来どおり0°で固定する。
+
+本文の保存回転が変わると、本自身のAutomatic行と同じmemory行を短命workerで厳密キー削除する。ZIP・変換書庫は外側書庫の全ZipDirも対象にし、保存キーのprefixは変えず、runtime stampを外側書庫＋代表ページで共有する。
+削除完了後だけ、mounted / AtRest / Retiringの対象要求・CPU画像・textureを退避し、次の通常demandで作り直す。
+代表自身だけの回転は4方向の結果の選択にとどめる。全方向見送りのAutomaticも本文変更では失効する。
+Loadedに付けた本・代表ページ別のセッション番号はcloneで保持し、snapshot / Smart / direct-sourceの全状態復元後に照合する。
+古い素材だけを退避し、最終Loadedからaspect samplesを整える。Smartはsaved samples代入後に照合し、無変更の兄弟contextは保つ。
+これは保存側失効であり、本文proof・素材codec・schema・K2内生成は追加しない。キーだけをv4/v4fとし、出荷済みv3/v3fは移行しない。
+K2のv1互換は維持するが、v3へのfallbackはしない。親は専用退避せず、既存catalog revisionに基づく次の読取で再選択する。
+子の本を表示して行が保存されるまでは別代表/無しが続き得る。Off/Auto非保存では表示後も行は出来ず、親の復帰を保証しない。
+最後の旧worker書戻し・削除失敗・処理中終了はログと既存通知、手動範囲指定/cache再作成で扱う。設計・検証記録は[表紙計画§29](cover-crop-plan.md)を参照。
+
+§1.770 の `thumb_container_icon_kinds`（既定は全種類未選択）で選んだ種類のコンテナは
+共通判定で表示・レイアウトを既存の `NoArt` に置き換え、一覧由来の代表要求と idle 高画質化を省く。
+要求中の owner、固定・キャッシュは保持し、自動比率とスクロールの画像待ち集計からは除く。
+選択を外すと、現在の App 一覧で外した種類の `NoArt` だけを `Pending` に戻す。
+種類の対応表は `container_icon_kind` が所有する（実フォルダ・書庫・PDF/EPUB、書庫内フォルダは書庫）。
+対象と別利用者の除外範囲、退避 context の扱いは [コンテナ種類アイコン設計 §8](container-type-icon-plan.md#8-種類ごとの選択-1770) を参照。
+
 親コンテナ (Folder/ZipFile/PdfFile/ConvertibleArchive) の代表サムネは次の順で決まる:
 
 1. **手動ピン (`folder_thumb_pins.db`)** — ユーザーがアドレスバー 📌 ボタンや
@@ -463,8 +730,8 @@ SQLite 更新、LRU prune はすべて専用 worker 上で行い、UI スレッ�
    kind/rel/entry/page/mtime/size の compact 表現、子のフォルダ / ZIP / PDF / ZipDir に
    さらに代表 pin があれば、最終ページまでの経路 hash + leaf identity になる。pin の
    付け替え、途中コンテナ、target ファイルの変更で source_id が自動的に変わるので
-   古い WebP を catch しない。固定 leaf が Image / ZipEntry / PdfPage なら、そのページの
-   編集 preview と個別色調補正も親コンテナまで引き継ぐ。詳細:
+   古い WebP を catch しない。固定 leaf が Image / ZipEntry / PdfPage なら個別色調補正を親コンテナまで引き継ぎ、
+   代表専用の範囲が無い場合はそのページの編集 preview も引き継ぐ。詳細:
    [virtual-folders.md §3.1.1](virtual-folders.md#311-親コンテナの代表サムネピン-folder-thumb-pinv09x)。
 2. **自動代表選定 (`resolve_folder_thumb_image`)** — Settings の `folder_thumb_sort`
    (Numeric / Modified / etc.) + `folder_thumb_depth` (再帰深さ) で先頭画像を選び、
@@ -646,7 +913,7 @@ seed する。worker は通常の cache_hit で取り出すので、Shell API �
 
 | 変換 | 適用場所 | 備考 |
 | --- | --- | --- |
-| 回転 (DB) | 描画時の GPU 行列 | `get_rotation(idx)` で毎フレーム参照、結果は `rotation_cache` にキャッシュ |
+| 回転 (DB) | 描画時の GPU 行列 | ページは `get_rotation(idx)` / `rotation_cache`。本のタイルは画素に付いた `CoverIdentity::Page` のキーから在メモリの角度 owner を参照。Stack / SearchContainer は既知の代表ページキーを使う。詳細 hover はページも含めてメモリのみを参照し、90°/270°で表示枠の寸法も交換する |
 | EXIF Orientation | **デコード時**に適用 | 通常画像はファイル path、ZIP 内画像はエントリ bytes から読む。PDF は対象外 |
 | 非破壊編集結果 | **編集プレビューキャッシュ** | 消しゴム・補正レイヤー・隠蔽加工・テキスト／スタンプ・切り取り。編集終了時に非同期生成し、次回一覧から利用 |
 | プリセット補正 (色調のみ) | **UI スレッド同期適用** | `thumb_adjust_tex[idx]` に保持、§1.5 参照 |
@@ -1524,6 +1791,21 @@ egui 音楽ビューも同じ mode と App runtime を使う。3 面とも Click
 補正編集、表示トリム、分析、比較 wipe、360、ズーム、アニメ中など描画抑止中は、非表示の
 右パネル矩形や ClickToShow の最端帯も入力を奪わない。
 
+静止画の左クリックと右クリック短押しは `FullscreenSidePanelClickChrome::contains_pointer` で
+左右パネル・呼び出し帯・ナビゲータ除外・Depth パネルの当たり判定を共有する。
+`App::fs_side_panel_click_chrome` が入力時の可視状態とシーク領域高から矩形を作り、遅延する
+wheel/click proposal にもその幾何を保持する。右情報パネルの可視性は
+`App::fullscreen_info_panel_visible_for_idx` が有効なロックを反映して
+`FullscreenInfoPanelState::visible` から取得し、ホイールとクリックで共有する。
+ロックだけで表示している右パネルもクリックを受け持ち、左クリックで背面のページを送らない。
+左補正パネルは `adjustment_mode.is_open()` が表示状態の正本で、別のロックはない。
+これ以外の左クリックの除外範囲は維持する。
+右は egui の `released_buttons_with_click_counts` のクリック成立情報を対応する release に結び付け、
+`apply_fs_secondary_input` で確定した ShortTap（コマンドなし）だけをパネルへ渡す。
+終了予定の判定も同じ条件を使い、raw input は消費しないので後段のタグメニューが開ける。
+egui の距離・時間制限でクリックにならなかった短押し、リング / ジェスチャ、無効モードの長押し、
+native 動画の入力経路は従来どおりとする。
+
 ### 2.2.2 動画フルスクリーンとタイルモード
 
 `GridItem::Video` は画像ロードワーカーを使わず、`App::start_fs_load` の動画分岐で
@@ -1603,6 +1885,7 @@ pointer activity は `ZoomAiming` を解除せず、照準前から `Idle` だ�
 補正パネル edge hover / panel 内判定など、passive hover 由来の状態遷移では
 `!cursor_hidden` で gate する。マウス操作または固定 UI 表示が戻ったら
 `CursorVisible(true)` で復帰する。
+この stale 規則は受動ホバーに適用し、Idle 非表示を解除するフレームのホイール / クリックはそのフレームで捕捉した pointer activity に従って現在位置へ配送する（ZoomAiming 中の扱いは維持する）。
 
 #### 2.2.2 右パネルへの動的状態反映
 
@@ -1905,6 +2188,149 @@ PNG エンコードとファイル I/O は `pipeline-debug-export` worker で行
 6. 物理ピクセル境界へ整列済みの paint rect / hit rect / UV / source↔screen 写像 / total scale
 ```
 
+#### ページ切替直後の初期 pan (§1.726)
+
+`fullscreen_page_start_position` は `Center` (既定) / `ReadingStart`。後者だけが、受理済み open と
+同一画像内の受理済み分割移動、paged のページ構成切替で context 所有の要求を作る。
+構成が実際に変わったときは pan を 0 に戻し、新しい表示単位を配置する。倍率は既存の正規化・open 経路に従う。
+キー処理で構成・slice・ページの組が変わった場合は、既存の rebase 通知で同じ frame の描画準備を更新する。
+入力前の単位の幾何で新しい初期配置要求を消費せず、整合後の新しい単位を最初から配置する。
+同じ構成の選び直し・編集ツールの一時的な単ページ化／復帰・読書方向だけの切替は新入口に含めない。現在の表示単位を描く
+frame で、固定 HUD・パネルを除いた viewport と pan 0 の canonical placement を使い、描くページの
+paint rect の和（描く白 companion を含む）から初期 pan を求める。縦の超過は上端、横の超過は
+実効読書方向の始端へ合わせ、収まる軸の既存配置と倍率は保つ。同じ frame の最終 placement に反映する。
+
+素材の `FullscreenPageMaterialKind` は通常サムネイル・通過 rendition・未完成 final／完成待ち代役を
+`Provisional`、完成素材を `Complete` として生成元・選択元で付け、Native 化・capture 後も保持する。
+紙めくりの resident 受理でも同じ型を保持する。未完成 final と通常の下段代替は `Provisional`、
+安定 RAW preview の例外は通常 resolver と共通の `fs_lower_layer_material_kind` で判定する。
+受理の quality ラベルは素材の段階を示すだけとし、完成状態は `FullscreenPageMaterialKind` に持たせる。
+要求作成時の `origin_zoom` / `origin_pan` は幾何と収まる軸の配置基準として保つ。仮素材の frame は
+配置後の zoom/pan を CAS 用の `applied_zoom` / `applied_pan` だけへ更新して要求を保持し、単ページならそのページ、見開きなら
+全ページの実際に準備できた素材が完成した最初の current frame で消す。原寸では素材差し替えで矩形が変わる
+既存契約を保ち、完成画像の最初の frame も読み始めへ揃える。準備段で代役へ fallback したら確定しない。
+
+holdover 選択中・幾何未解決なら要求を保持し、世代・anchor 不一致、利用者の位置／倍率入力、除外モード、
+close・復元・reset では退役する。確定後の高画質化や resize で再適用しない。連結読み・動画・360 度・Z・分析には適用しない。
+3D 写真は通常の単ページと同じ配置要求を使い、Depth 素材の採用後に共通の配置を確定する
+([表示変換設計](depth-view-transform-plan.md) §3.5.1)。
+navigation の previous holdover は capture 済みの通常 placement で前の位置を保ち、同一表示単位の
+source reload 待ちと Z holdover は既存 transform を使う。紙めくりの zoom / pan 適格条件は維持する。
+状態の所有・消去入口と検証範囲は [設計 r4](fullscreen-page-start-position-plan.md) を参照。
+
+#### 入力と描画のパン制限 (§1.806・§1.810)
+
+通常のページ単位静止画は、入力時の実ページ48px可視制限に加え、完成素材を選んだ描画でも
+同じ frame の矩形からパンを収める。実ページごとの候補と、白 companion・見開き間隔を含む
+表示単位全体の候補から補正量が最小のものを採る。範囲内のパンは変えない。
+初期配置の提案を先に適用し、既存の経路が最終的に選んだ素材の、その枠へ実際に描くtransformで
+収まりを解決して確定する。初期配置要求が無い経路では、素材選択・ページ枠・間隔の整列を維持する。
+初期配置要求がある場合だけ、従来どおり素材選択後のlayoutを計算し直す。
+layout の矩形・zoom/pan・スクロール用の印は最終描画と一致させる。未操作由来の自動配置は
+補正後も未操作として扱い、半ページ送りで保った手動の成分は自動配置へ取り込まない。
+holdover・暫定素材・見開きの部分描画・元画像の一時表示ではパンを書き換えない。
+紙めくりの保持素材（OFFのCompletingを含む）も一時表示として、補正前の候補を最終束縛と同じhelperで照合する。
+保持素材を選ぶframeは提案・確定をせず、見開きは片側だけの保持でも表示単位全体で止める。
+state全体を除外せず、保持が解けた最初の通常の完成素材のframeで収める。
+3D 写真も採用素材の変換から共通のパン補正を確定する。Z・連結・比較・360・分析・編集は各表示の制約を保つ。
+
+通常見開きの layout producer は、物理pxへ整列した固定間隔と左右の側を描画済みページに記録する。
+次の入力の倍率投影では、その記録から間隔の比例拡大分だけを取り除く。単独ページの片側配置と
+同じ補正式を使い、入力処理時に設定値を読み直さない。描画側の丸め残差の扱いと検証は
+[実装記録](fullscreen-pan-and-front-menu-input-plan.md#6-実装記録)を参照。
+
+`fullscreen_bound_drag_pan`（§1.834、既定OFF）をONにした場合、閲覧中のページ単位静止画の
+キャンバス左ドラッグ（1本指タッチを含む）だけは、描画済み表示単位の端を使う。
+`fs_in_page_scroll_surface()`に加え、補正・表示トリムのパネルと、描いたtransformで自由回転が
+適用されている面を除外する。ブックマークのタブと90°単位の回転は対象。OFFと面の外は既存経路を保つ。
+描画済みlayoutの照合が通らないframeはpanを書かず、初期配置要求だけを消す。
+照合が通れば、実ページ・白companionを現在の論理panへ換算し、その和を表示単位とする。
+表示単位が画面の中に収まる軸は現在位置を維持し、大きさは収まるが位置がはみ出した軸は、画面の中へ戻す向きにだけ動く (§8.2)。大きさがはみ出す軸は端で止める。範囲外からは内側へだけ進み、開始時に位置を戻さない。
+端の移動量は現在pan起点の物理px単位へ丸め、要素ごとの可視性の水準も下げない候補を選ぶ。
+変化時は描いた倍率に揃えて専用の書き込み口へ渡し、実ページだけを基準にする共有の緩い入力制限は通さない。
+通常のパンの frame は、照合が通って位置を出したときだけ、候補と異なった軸の既存ドラッグ起点を置き直す (§8.1)。端や可視性の制限で止まった分を捨て、反転した frame から戻る。照合待ちは起点を維持する。
+ON・対象面でページのドラッグを継続したまま Ctrl の分岐へ入った frame は、起点を現在の pan と累積移動量へ合わせ直す (§8.6)。Ctrl 中の移動をパンへ数えず、Ctrl+ホイールで変わった pan から再開する。回転の処理と OFF は変えない。
+設定切替・リサイズ時の位置補正は足さず、キー・ホイール・ズーム・ナビゲータ・描画時補正は維持する。
+丸めの残り（最大1〜2物理px）、可視性の規則と検証条件は
+[ドラッグ移動制限の設計](fullscreen-drag-pan-bound-plan.md)を参照。
+
+#### ページ内スクロールの描画済み幾何 (§1.474)
+
+通常のページ単位静止画は、current の表示単位を最後まで描いた layout だけに
+`FsDrawnUnitStamp` を記録する。印は context 所有の `FullscreenPageLayout` に含め、begin / clear で消す。
+items 世代、画面上の左右順・役割・片側配置を含む実ページと slice、矩形を決める実引数から作る
+`FsScrollGeometryKey` を持つ。白 companion は幾何だけに含める。部分描画、holdover を最終表示した
+frame、Z・比較・分析・360 などの経路には印を付けない。3D 写真の単ページも、実際に描いた変換を
+共通の layout と印へ記録し、通常表示と同じページ内スクロールの照合に使う
+([表示変換設計](depth-view-transform-plan.md) §3.5.1)。
+
+入力時は描画と同じ helper で現在単位の鍵を作り、対象 fullscreen viewport の矩形・DPI を使って照合する。
+対象 viewport の content rect は、描画側の `CentralPanel` / `Context::content_rect()` と同じ
+`GuiRounding::round_ui()` で丸めてから使う (§1.815)。前面メニューの宛先矩形も同じ helper を通す。
+丸め前の窓寸法との食い違いを入力境界でなくし、幾何の一致判定に許容誤差や不一致時の補完は加えない。
+同期読み込みや前回値による補完はせず、不一致・幾何未取得・navigation 待ち・紙めくり中は入力を消費するだけで
+持ち越さない。照合するのは raw の `fs_zoom` ではなく、描画へ渡す実効倍率
+（`fs_zoom_pan()` が None なら1、Someならその倍率）と layout の描画時の実効倍率。
+Ctrl+ホイール・キー拡大などで同じ frame に実効倍率が変わった場合も消費のみとし、次の frame の新しい描画済み layout から動かす。
+ページ内スクロールには前 frame の矩形の倍率投影を使わず、既存の手動パン・ズームの clamp は変更しない。
+範囲は clip 前の `paint_quad()` の四隅の外接（白 companion 込み）から求め、はみ出す軸だけ動かす。
+候補を既存の実ページ48px可視 clamp に通し、意図した向きへ進む候補だけを採る。N 字 / Z 字の折り返しも
+主軸の移動と反対端への移動を1候補にまとめ、循環を作らない。
+
+キーは幾何変更キーの後・クリック計画の前に、その context の `fs_pan` へ書く。スクロールを書き込むときは
+`fs_zoom` も layout を描いた実効倍率へ揃える。例えば raw 0.9995 / pan 0 が実効1倍で描かれていた場合は
+1.0を書き、pan を付けたことで描画寸法が変わらないようにする。見た目の倍率と既存の `fs_zoom_pan_for` は変えない。
+ホイールの実適用と同 frame のクリック予測は同じスクロール計算を使う。利用者入力として初期配置要求を退役させるが、
+`fs_automatic_initial_view` は変更しないため、スクロール後のクリック送り / ダブルクリックの規則を保つ。
+detached の入力配送・viewport 経路は変更しない。詳細は [設計 §2・§6.8–6.9](fullscreen-in-page-scroll-plan.md)。
+
+#### ページ内移動の拡張と表示用 pan（§1.823〜§1.826）
+
+N 字 / Z 字の主軸と折り返しは `fullscreen_n_scroll_step_percent`（10〜100%、既定85%）を使う。
+上下キー・4方向・ホイールは連結読みと共通の量を保つ。ホイールの分類は1か所で
+`InPageScroll` / `ScrollThenPageTurn` / `SettingZoom` / `Legacy` を決め、受付・送り予測・
+クリック予測・適用で同じ意味を使う。設定のズームは既存の Ctrl+ホイールの処理へ合流する。
+前面メニュー中は設定による3操作を消費するだけとし、シークバー上はページ送りを保つ。
+
+`fullscreen_wheel_zoom_step`（§1.856）は静止画の通常ホイールのズーム・Ctrl+ホイール・編集・分析の
+`apply_wheel_zoom` と同 frame のクリック予測に共通で適用する。「標準（約 14%）」（既定・欠落・未知値）は
+従来の `1.1_f32.powf(wheel_y / 30.0)` をそのまま使う。5 / 10 / 20 / 30 / 50 / 100% は
+`(1 + p/100)^(wheel_y / WHEEL_ZOOM_POINTS_PER_NOTCH)`（1 段 = 40 points）。端数・同 frame の累積量を
+量子化せず、縮小は逆倍率。既存の倍率 clamp とカーソル pivot は維持する。
+Z ズーム・動画・キー・中ボタンドラッグ・タッチ・ゲームパッド・パノラマ FOV には適用しない。
+
+スクロール＋ページ送りは、動く候補があればページ内で止まり、端からの新しい操作だけが送る。
+キーリピートでは送らず、ホイールも同じ frame で pan を動かした後は送らない。
+現在単位の `LoadFailed` 確定時以外は、描画の照合が通らない間にページを飛ばさない。
+失敗の例外は描画済み単位の印だけを置き換え、面・items 世代・紙めくり演出／送り待ちの拒否条件を維持する。
+演出中や送り待ちでは、失敗が確定しても消費だけとする。
+送りと着地を `FsPageNavRequest` にまとめ、着地 `FsPageLanding::Start/End` を手動送りから
+入場・分割切替・構成確認・サイドカー等の既存の保留保持者まで型付きで運ぶ。上書き・取消は要求ごと行う。
+コレクション直下の専用 actor 経路も `CollectionNavigationPending` と手動 action に `page_landing` を運び、
+保持した値で入場する。既存の蓄積条件へ着地の一致を加え、一致する歩数だけを足す。
+異なる着地は既存の新しい意図へ置き換え、取消・破棄は保持者の規則に従う。通常の送りを制限・迂回しない。
+紙めくり中はこの操作が送りを発行しないため、紙めくり継続へ着地は追加しない。
+初期配置要求は `Setting` / `LandingStart` / `LandingEnd` を区別する。次は読み始め、前は読み終わりへ
+はみ出す軸だけを配置し、その送りの倍率・収まる軸の既存位置を保つ。設定が中央でも操作の着地を適用する。
+仮素材から完成素材への配置・手動入力での退役は既存の初期配置契約を共用し、スライドショーへ着地を渡さない。
+
+`fullscreen_smooth_page_scroll`（既定OFF）は論理の `fs_pan` を最終位置へ即時に書き、
+通常のページ単位静止画の描画に使う pan だけを0.2秒の ease-out で補間する。
+context 所有の補間1つに始点・終点・未確定を含む開始時刻・最後の実描画panと時刻・描画済み単位の印・配送先 `ViewportId` を持つ。
+追加入力は最終位置から次の終点を求め、開始済みなら最後の実描画panと時刻を始点・開始時刻へ引き継ぐ。毎frame入力があっても、前の描画からの経過分だけ表示が進む。
+未開始の差し替えは始点・開始未確定を保つ。新規または照合不一致ではfs_panを始点として開始未確定にする。入力は時計・期限を読まない。キューは作らない。
+配送先の描画passでだけ開始時刻を確定し、入力後・描画前に、終点と `fs_pan`、表示単位・幾何・倍率・配送先・期限を1か所で照合し、
+不一致なら補間を捨てて最終位置で描く。兄弟 context の一時 mount は補間を変更しない。
+配送先でないpassは開始も期限判定もせず補間を残し、補間panを描かない。最後の描画panと時刻は、描画印を再設定する実transformとそのpassのinput.timeを同じ条件で記録する。
+設定をOFFへ変更した場合も補間を捨て、最終位置で描く。
+補間中だけ配送先 viewport の再描画を要求し、終了・保存時は補間を保存しない。
+ナビゲータのダブルクリック・範囲ズーム・保留中央指定は、補間が有効なときだけ
+transform 自身の描画 pan を基準に逆算する。補間が無いときと Z の既存経路は変えない。
+タッチパッドのホイール、ドラッグ、ズーム、入場時の配置、連結読みは瞬時のまま。
+拡大の可視 ROI 再標本化はドラッグと同じ描画経路を使い、補間専用の ROI や画質の分岐を作らない。
+読み込み・デコード・AI・補正・PDF 再描画の要求を補間のために増やさない。
+詳細と検証条件は [拡張設計 §2〜5・§9](fullscreen-scroll-page-turn-plan.md) を参照。
+
 ### 部分矩形 (content bbox) の座標系 — 2026-08-25 に分離
 
 `content_bbox` は**元画像空間**の正規化矩形である。作っているのは
@@ -2178,11 +2604,101 @@ backstop/frozenの全typed paint入口が共通helperを使う。callback内で�
 総画素 4096×4096 相当の 2 枚分を追加上限として古い entry を落とし、縮小 cache の保持規則は変えない。
 perf log の
 `gpu/lanczos_regenerate` に source / target、smoothing percent / blur、推定 fetch 数、
-encode + submit CPU 時間、累積再生成回数、拡大 / 縮小の別を記録する。Lanczos3 / NIS /
+encode + submit CPU 時間、累積再生成回数、拡大 / 縮小の別を記録する。
+`resampler_created` / `resampler_create_ms` は resampler 本体の作成、`pipeline_created` / `pipeline_create_ms` は今回初めて使う枝の shader・pipeline 作成を表す（Anime4K は本体作成時間に内包）。案 B-B では NIS set の取得を pipeline_create_ms、Anime4K の共有取得を resampler_create_ms に含め、共有済みなら created フラグは立てない。ほかの3枝は Lanczos3Resampler 内に保持する。資源準備の `prepare_job_ms` / `register_texture_ms` / `encode_ms`（encoder 作成・finish 含む）/ `submit_ms` と合わせて排他的な CPU 壁時計時間で、既存合計との差を `unaccounted_ms` に記録する。
+本体または枝を作成した回だけ `resampler_create_breakdown` を出す。kind（lanczos3 / anime4k）、本体の `steps`、新規枝の `branch`（枝名と shader・pipeline の `steps`）を名前付きで載せ、作っていない項目は省略する。枝だけ初作成なら `resampler_created=false` でも内訳を出す。内訳は各作成時間の内数であり、driver 内部の原因や GPU 実行時間は未特定。Lanczos3 / NIS /
 Anime4K / pixel-AA は event 名を共用し、`scale_branch`
 (`upscale` / `upscale_nis` / `upscale_anime` / `upscale_pixel_art`)
 で区別する。拡大時はさらに、
 生成元となった source pixel 領域の x / y / width / height を記録する。
+
+同じ作成フラグ・区間時間・内訳を既存の `fs/final_prepare_native_submitted` にも出す。prewarm が初回作成を済ませた後に通常経路が cache hit しても、作成時の計測を失わない。既存の合計時間や prewarm の metadata は維持する。
+
+§1.776 案 A は、layout 2 個だけを `Lanczos3Resampler::new` に残し、縮小・可視範囲拡大・NIS・ピクセルアートの独立した `OnceCell` を各 prepare の初回に完成させる。format、uniform、texture、cache key は変更しない。初期化は従来と同じ UI スレッド上の prepare 呼出し中で行う。
+
+§1.776 案 B-A は、静止画 NIS と固定 Anime4K VL の shader だけをビルド時 DXBC にする。
+`build/still_image_shaders.rs` は動画の naga 27 とは独立した naga 30.0.1 で同じ WGSL を変換し、
+FXC SM5.1 で VS 2 本・PS 19 本を DEBUG 有無の 2 組生成する。
+`gpu_still_shaders::ResamplerShaders::new` の 1 か所で、DX12 かつ device が
+`PASSTHROUGH_SHADERS` を持つ場合にだけ埋め込み bytecode を passthrough API の `dxil` 欄へ渡す。
+root の device descriptor は adapter が公開するこの feature だけを追加要求し、既存の feature / limits と
+test-script の失敗注入 wrapper を保持する。この feature は明示 passthrough API の使用許可であり、
+通常の WGSL module の検証・コンパイルは変えない。他 backend / feature なし / 他 Anime4K variant は WGSL のまま。
+作成失敗時は従来と同じ wgpu のエラー処理へ進み、WGSL での作り直しや retry は行わない。
+
+生成条件は wgpu-hal 30.0.2 (DX12 の実装は 30.0.1 と同一、2026-11-19 に照合) `dx12/device.rs` の固定 layout の register 配置と
+`load_shader`、`shader_compilation.rs::compile_fxc` に合わせる。
+NIS は `t0/b0`、VL は `t0..t13/b0`、first-vertex 等の特殊定数は両方 `b1`（すべて space0）。
+sampler/dynamic offset/immediate は使わない。bounds check、loop bounding、zero init、
+sampler heap target、task dispatch limit も HAL と同じ Options を明示する。
+VS の fragment linkage は元 IR から作り、entry ごとに空 constants の `process_overrides` を通し、
+reflection の HLSL entry 名を FXC と passthrough に使う。FXC は ENABLE_STRICTNESS (`/Ges`)、既定 O1。
+全 FS の linkage に対して VS の生成 HLSL と entry が等しいことをビルド時に検査し、共有 VS の前提変更を拒否する。
+DEBUG 版は DEBUG / SKIP_OPTIMIZATION (`/Zi /Od`) を追加し、root と同じ
+`InstanceFlags::from_build_config().with_env()` で選ぶ。動画の `/O3` は流用しない。
+
+DXBC 化後にもドライバの PSO 作成は残る。案 B-A 単独では初回 prepare で同期作成する。
+後続の案 B-B は、この同じ直接 builder を起動後の worker から先に呼ぶ。
+
+案 B-B の `ScalerPipelineStore` は App が device ごとに1つ所有し、NIS / Anime4K ごとの
+`OnceLock<Option<Arc<…>>>` に未着手・作成中・完成・失敗を集約する。各 context の
+`GpuLanczosCache` は種類ごとに1つの `Option<Arc<…>>` を保持し、初回 prepare で埋める。
+NIS は bgl・pipeline layout・pipeline の組 `NisPipelineSet` を共有し、その bgl から bind group を作る。
+prepare / encode は同じ Arc を使う。出力 texture・bind group・uniform・entry の所有は context のまま。
+store を context の park / swap に含めず、detached も同じ store を参照する。
+
+開始契機は root の初回 `normal_presented()` 後の1か所だけ。store の `Once` が、メモリ上の
+global preset・全 preset slot・`adjustment_favorite_params` の post_filter を一度だけ判定する。
+対象なしでも判定を消費し、後の設定変更・ページ個別補正による request はしない。
+種類ごとの起動用 `Once` が低優先度の `miv-scaler-prebuild-<kind>` を最大1本起動する。
+worker は device clone を持ち、renderer / App の lock を取らず、終了時にも join しない。
+
+| 取得時の状態 | 動作 |
+| --- | --- |
+| 完成 | store の Arc を context の slot に保持する |
+| 作成中 | `get_or_init` で残りを待つ。別の画質で先に描かない |
+| 未着手、worker panic 後 | その場で直接作成する |
+| 失敗 None | context で直接作成し、同じ slot に保持する。背景 retry はしない |
+| 異なる device | ログを出して context で直接作成する。元の store は変更しない |
+| 設定変更・context の破棄 | store の既存資源を保持する |
+
+共有 builder は Validation / Internal / OutOfMemory scope を push し、逆順ですべて pop してから
+エラーを集約する。エラーは None とログ1行にする。context の直接作成でも失敗すれば従来の
+uncaptured handler に進む。取消・再試行・デバイス復旧の仕組みは追加しない。
+作成中の全画面は利用者が決めた同期の待ちとなる。
+`gpu/scaler_prebuild` と既存作成計測の `pipeline_source` / `pipeline_wait_ms` で区別する。
+待ち時間は作成区間の内数であり、合計へ再加算しない。
+
+**wgpu 更新時の確認**: `naga_wgpu` の固定版を実行時 naga / wgpu-hal とそろえ、
+register / special constants / HLSL Options / entry linkage / FXC flags と、
+`dxil` 欄の bytes を D3D12 にそのまま渡す実装を再確認する。この DXBC 使用は HAL 実装への依存で、
+公開 API が DXBC 対応を保証するものではない。passthrough は shader interface / binding の通常検証を省くため、
+固定 layout とビルド入力を一緒に維持する。
+`gpu_still_shaders::tests::still_bytecode_contract_tracks_locked_hal_and_naga` は lock の
+wgpu / wgpu-core / wgpu-hal と実行時 naga 依存、build 用 naga の固定版を検査し、更新時に契約の再確認を要求する。
+`gpu_lanczos::gpu_tests::still_{nis,anime4k_vl}_dxbc_matches_wgsl_pixels` は Windows DX12 の常設テスト（ignore なし、gpu group）。
+斜線・細部・透明境界を持つ同じ入力を feature なし/あり device の製品 prepare/encode で描き、整数倍・非整数倍・
+小数 ROI の最終 RGBA8 を完全一致で検査する。GPU/feature 不在は成功扱いにせず失敗する。
+画素比較だけでは両側が WGSL でも通るため、描画に使う pipeline を作成した実際の module variant も
+テスト専用の読み取りで確認する（feature ありは DXBC、なしは WGSL）。prebuild / inline の比較も両方の DXBC 選択を検査する。
+更新時は DEBUG ありの通常 test と DEBUG なしの dev-runtime で実行し、生成 HLSL の HAL 実出力との照合も行う。
+中間 RGBA16Float 値や他 GPU の互換性まで証明する試験ではない。
+
+製品経路の headless 計測（2026-11-18、実装担当 Codex、RTX 4090 / DX12+FXC / dev-runtime、各3回中央値）は
+NIS 初回127.709ms、Anime4K VL 初回663.719ms。最終ソースのDEBUG有無の計12比較は全画素一致。
+実行条件・生成物照合・検証コマンドは [B-A実装記録](section776ba-implementation.md) を参照する。
+製品releaseの表示フレーム時間は未計測である。
+
+Lanczos3 の resampler は cache 内の `Option<Box<...>>`、Anime4K と NIS は前述の `Option<Arc<...>>` で保持し、作成内訳や枝の保持領域を App にインラインで積まない。再利用フレームでは確保しない。
+
+案 B-B の常設 GPU テストは背景作成と直接作成の全画素一致、2 context の Arc 共有・片方の drop、
+失敗時の単一 slot、device 不一致を検査する（ignore なし、gpu group）。wgpu 更新時は B-A の binding / bytecode
+契約に加え、scope のスレッド所属・全 pop、共有 layout と prepare / encode の Arc 一致も確認する。
+ignored の `measure_776b_anime4k_ui_queue_overlap` は、製品と同じ DX12 + FXC + DXBC 条件で背景作成中に
+write_buffer / write_texture / submit / poll を実行し、時刻区間の重なりと API 待ちの中央値・最大を記録する。
+これは実アプリの present / フレーム時間の測定ではない。[B-B 実装記録](impl-776b-prebuild-result.md)。
+
+通常の `resolve → resolve_key → generate` と、既存 `execute_prewarm → execute_prewarm_with_policy`（Ordinary / NoRemoval）は `generate_with_source` に合流する。`query_prewarm`・cache hit・admission/claim 拒否では枝を作らず、clear/retain・context 退避/交換も既存の cache 所有を維持する。4 枝の prepare は作成済み pipeline ハンドルを非 optional な job フィールドへ保持し、encode は job だけを受け取る。したがって cache の `Option` / 未作成の枝を encode 時に調べる経路はなく、resampler がなくても job のハンドルで encode できる。製品（release）での効果は未計測。
 
 静止画の最終フィット矩形は `fullscreen_media_rect_with_geometry` が所有する。
 active CentralPanelの `ui.max_rect()` から一度解決した `StillSeekGeometry` の
@@ -2198,9 +2714,42 @@ active CentralPanelの `ui.max_rect()` から一度解決した `StillSeekGeomet
 同じ文言・同じ表示時間 (`FEEDBACK_TOAST_DURATION`) の表示を 2 系統に分けると、上部バー固定時に
 右上で重なるため。持続表示が要る原画プレビューと違い、モード変更の一時通知はトーストの役目である。
 上部情報バーの見開き2ページ情報は表示済み `fs_cache` / `ThumbnailState` / `image_metas` だけから
-構築し、HUD 描画のために同期ファイル I/O やアーカイブ読み込みを追加しない。AI 処理名と
-処理後解像度も current page の一時状態ではなくページ別の実効補正値・cache から解決し、
-単ページと見開き左右の各行へ同じ規則で表示する。バーが固定・ホバー・popup のいずれでも表示されない
+構築し、HUD 描画のために同期ファイル I/O やアーカイブ読み込みを追加しない。AI の表示は
+ページ別の実効補正値、正確に一致する完成済み final composite、共通の AI job 状態から解決し、
+単ページと見開き左右の各行へ同じ規則で表示する。`FinalCompositeEntry::ai_applied` は、
+合成の土台に AI 結果を選んだ時点で、AI なしの `None` または段別の `FinalAiStages` を記録し、
+final-effect worker を通る場合も引き継ぐ。ノイズ除去は AI 入力寸法での対象範囲、
+アップスケールは結果の `used_upscale` から決める。大きさによる段別の対象判定は
+AI key・起動・worker のモデル選択で共通の helper を使い、従来の起動条件を保つ。
+設定上の AI ON と、表示用の完成済み合成へ AI が適用済みであることを区別する。
+AI 要求なしでは AI の括弧を出さない。要求ありでは「AI 処理済み: モデル名 実寸法」
+「AI 処理中: モデル名」「AI 処理待ち: モデル名」「AI 未適用: モデル名」を表示する。
+処理済みのモデル名は合成に記録された段だけを表示する。処理中・処理待ちは入力寸法が
+分かれば対象範囲内の段だけ、まだ分からなければ要求された全段のモデル名を使う。
+未適用は要求された全段のモデル名を使い、理由が分かる場合は「大きさの上限」「失敗」
+「アニメーション」を添える。元画像表示中・分析モード中は、完成済み AI 合成や Ready な
+AI 結果が残っていても「AI 未適用: モデル名、元画像を表示中」とする。比較の Wipe / Diff /
+PinnedNormal も、元画像版を実際に描いたフレームを同じ表示にする。元画像版の準備中や解除後は
+既存の描画結果に従う。描画で既に算出した `original_preview_visual_active_for_frame` の結果を
+左右の HUD・cached ページ情報・左下まで渡し、OS キー状態や比較の選択を HUD のために再観測しない。
+通常の producer は従来の original-preview 入力を使い、比較の表示結果を逆流させない。
+
+素材の選択は副作用のない `fs_display_stage` へ分類を集約する。優先順位は RAW 現像停止 →
+動画 → アニメーション → 元画像 / 分析の迂回 → 消しゴム → 補正レイヤー → 隠蔽加工
+（プレビュー OFF）→ 最終段。resolver はこの分類に従って従来の処理・フォールバックを実行し、
+HUD も同じ分類から状態を決める。通常の迂回述語 `fs_display_bypasses_final_pipeline` 自体は変えない。
+消しゴム・補正レイヤー編集中と隠蔽プレビュー OFF は共有状態を EditingShown とし、
+HUD の画像情報を生成する経路では「AI 未適用: モデル名、編集中」を使う。
+通常の編集時に上部バーを抑止する既存条件は維持する。Ready だけでは合成待ちの Processing にしない。
+AI 状態とモデル名は各ページの idx で解決する。
+処理後寸法は AI 適用済みの完成済み texture の実寸だけを使い、予定寸法は表示しない。
+左下の処理状況も同じ job / 表示状態を使い、先読みの点の完了判定も共通の job 状態から導く。
+左下の「AI 処理中」は job の Running に加え、AI 結果から完成済み合成を待つ Processing も含む。
+その間は busy としてフェードを開始せず、完成後に「AI 処理完了」を表示する。
+元画像表示中・編集中は表示状態だけで処理中にせず、実際の job が Running の間は従来どおり表示する。
+job は retained PDF、source pixels、正確な AI key、cache / retained / failed の従来の判定順を保ち、
+要求なしでも source pixels がなければ先読みは未完了のままとする。
+バーが固定・ホバー・popup のいずれでも表示されない
 フレームでは、この文字列と AI ラベル自体を構築しない。固定暗色面に載る右下ページ番号と
 シークバーのページラベルはテーマや文字コントラスト設定に左右されない専用の明色を使う。
 混在メディア要約など通常 HUD の文字は暗色 UI のセマンティック文字色へ追従する。
@@ -2422,7 +2971,14 @@ Image / Analysis は pivot と中心に同じ点を渡して pan を倍率比で
 （無変換ページだけをめくる方針を維持）。入力所有・detached の述語 / viewport 経路は変更しない。
 ダブルクリックのリセット可否も同じ `zoom_differs_from_fit(zoom)` を使い、縮小中もリセットできる。
 この helper は `abs(zoom - 1.0) > ZOOM_NEAR_ONE - 1.0` を一か所で定義する。
-ゲームパッド pan、ピクセルグリッド、単クリック所有は「拡大中か」を問う既存上側閾値を維持する。
+ゲームパッド pan、ピクセルグリッドは「拡大中か」を問う既存上側閾値を維持する。
+
+通常画像のページ単位表示では、fit・回転なしで pan が中央または最後の自動配置位置に一致する間だけ、クリックで即座に送る。
+利用者のパン・拡大・縮小・回転後はクリックで送らず、ダブルクリックで fit・中央・回転なしへ戻す。
+未操作の表示のダブルクリックは2回分送る。2026-11-15 の利用者決定 (§1.745) で、パン後も送る旧仕様から変更した。
+自動配置との比較値は配置要求の完了後も context ごとに保持し、世代変更・index の詰め直しで変形を保つ場合も失効させない。
+snapshot では変形と基準を一緒に保存・復元する。比較と寿命は
+[fullscreen-page-start-position-plan.md](fullscreen-page-start-position-plan.md) を参照。動画・連結読み・Z ズーム・比較などの専用操作は維持する。
 
 **ZipPla 風 全画面ズームモード (<kbd>Z</kbd>、v2.0.0)** は、上記の通常ズーム/パンとは別系統だが
 **解決後の `DisplayedImageTransform` と描画は共用**する (`draw_fs_zoom_mode`)。`KeyAction::FsZoomMode` (KeyHold、既定 Z、
@@ -2637,7 +3193,10 @@ Spread モード (見開き) の場合は、`draw_fs_spread` が `resolve_spread
 
 フォルダ / 仮想ビューの読み込み時は、`page_order_locked_for_items` が install 前の
 `source_path` と確定済み `items`、対象ビュー種別から「この読み込みは本か」を一度だけ判定する。
-`spread.db` に明示値があれば本 / 非本のどちらでもその値を優先する。未保存の場合だけ、製本フォルダ、
+ブラウザ閲覧の保存先の根と配下の実フォルダ一覧は、保存済みのページ構成を使わず
+Single / Paged / Ltr で開く（§1.870）。デスクトップのその場の変更は記憶せず、
+メタデータ取り込み完了でも上書きしない。ZIP / PDF と構成が表示設定を所有する本は対象外。
+それ以外では `spread.db` に明示値があれば本 / 非本のどちらでもその値を優先する。未保存の場合だけ、製本フォルダ、
 閲覧履歴、ZIP / CBZ / PDF / 直接閲覧・変換アーカイブ、設定 ON の画像のみフォルダには Settings の
 見開き・連結方式・読み方向の既定値を使い、それ以外の通常フォルダと合成ビューには
 単ページ + ページ単位 + 左→右を使う。ネスト ZIP の本キーから root ZIP キーへの fallback と、
@@ -2649,7 +3208,24 @@ Spread モード (見開き) の場合は、`draw_fs_spread` が `resolve_spread
 `Video` / `Audio` はナビゲーション列に含まれる場合も必ず単独表示ユニットにし、静止画との混在でもペア化しない。
 
 組んだ `Vec<SpreadDisplayUnit>` は viewer context ごとの `SpreadDisplayUnitsCache` で再利用する。
-token は `items_generation`、`spread_mode`、`spread_shift_anchor_idx()`で得るlive解決済みanchor、`landscape_epoch` と、
+
+§1.796 の「見開きのまま 1 ページ戻る / 進む」は `spread_shift` と別の
+`spread_step: Option<SpreadStep { start_idx }>` を同じ viewer bundle に所有する。
+保存・通知・HUD は持たず、live shift の投影 `spread_shift_anchor_idx()` も変えない。
+builder の `exact_start` は item index を nav 位置へ変換し、存在するときは live shift より優先して
+その位置から組み直す。表紙の単独、本文区間に限る強制単独、横長/媒体/構成のペア可否は保つ。
+手前に余ったページは単独。通常送りもこの 1 本の列を使い、起点を維持する。
+
+token・逆引き・`FinalDemandTopologies::same_visible`・最終要求の入力照合と導出・
+回転 reload 中の再利用・静止画だけの slideshow nav にも同じ `exact_start` を渡す。
+その nav に起点がなければその導出だけ起点なしとし、読む側では状態を退役させない。
+退役は `retire_spread_step` に集約し、既存調整の受理済み設定/解除、両 items 世代 setter、
+編集単ページ化、構成の出どころの採用、close/fork、同世代の本設定/方向/連結/単独ページ/
+調整再採用と読む順の受理済み変更から呼ぶ。拒否・失敗・準備・権限確認・通常移動・cache 参照では呼ばない。
+mount/swap/park と F12 の同 context 表示先切替では保持し、新 context の fork では起点と派生 cache を持ち越さない。
+正本と受理点の一覧は [1 ページ送り設計 §3.2–3.5](one-page-step-plan.md)。
+
+token は `items_generation`、`spread_mode`、`spread_shift_anchor_idx()`で得るlive解決済みanchor、`exact_start`、`landscape_epoch` と、
 **nav index 列そのもの**である。nav の完全一致を使うため、同じ items 世代でも絞り込み・並べ替え・
 ページ読みと連結読みの列切替を混同しない。
 
@@ -2753,7 +3329,8 @@ Q3 SetSpreadの成功公開・group cache失効はshift Clearのcommit結果を�
 見開き中も `rotation_db` の単独ページ回転 (R/L) は左右ページそれぞれに反映する。
 `fs_free_rotation` (Ctrl+ドラッグのフリー回転) は見開きに反映しないため、Ctrl+ドラッグは
 `handle_fs_wheel_and_click` 側で no-op にしている。
-ズーム中または横幅/縦幅/原寸フィット中のパン (非修飾ドラッグ) と Ctrl+ホイールズーム、ダブルクリックリセットのみが見開きで有効。
+見開き全体を一つの変形として扱い、非修飾ドラッグのパンと Ctrl+ホイールズームが有効。
+クリック / ダブルクリックは通常画像と同じ規則で、利用者が動かした後はダブルクリックで戻すまでクリックで送らない。
 
 連結読み (`draw_fs_continuous_reading`) は、`SpreadMode` のページ構成 (単ページ / 見開き)
 を表示ユニットとして縦または横へ仮想配置する。巨大キャンバスは作らず、各ユニットの表示矩形を
@@ -3359,6 +3936,38 @@ scale_x=3.0443971, scale_y=3.0443973` で、論理 1440 × ppp1.5 = 実 2160px �
 
 #### 2.5.4 表示単位 (単一 / 見開き / 連結)
 
+§1.853 C5 の全画面から親へ戻る待ちは、`FolderItems` の目的 `CloseReturn { request_id }` を使う。
+true-close の後始末より前に、実際に描いている holdover を優先して表示単位を捕捉し、
+既存の close continuation から `MainListNavigation` の `FsCloseReturnPresentation` へ描画資源だけを渡す。
+旧 sequence の操作権限を引き継がず、worker 発行後にこの要求の sequence として開始する。
+現在の補助表紙を含む表示単位全体を描けるときは通常描画にし、待ちの間の拡大・回転・位置を反映する。
+未準備のときだけ捕捉した単位を代役として描く。通常描画へ切り替えても sequence・lock・代役の資源を終えず、
+採用直前の `ViewerExited`、失敗／取消／置換の `Superseded` で同じ要求だけを終える。
+ページ送り・ジャンプ・スクロールの拒否と、読み込み中の表示を出さない扱いは既存の FolderItems 待ちに従う。
+Ctrl+↑↓ の previous 描画は変更しない。[設計 §6.12](ui-sync-853-plan.md#612-c5-全画面から戻る経路-全画面の-ctrl-の待ちと同じ扱い-利用者決定-61r6)。
+閉じる入口は型付きの `FullscreenCloseRequestOutcome` で、実際に閉じた結果と閉じ戻りの受付を区別する。
+既存の close continuation が受付元の Focus 宛先を持つ。実際の dispatch がその属性を呼出内の値へ移し、
+適用後に CloseReturn の待ちが始まった場合だけ資格を捨て、採用する ctx 所有の呼出元へ責務を渡す。
+待ちが無く main 全画面が閉じていれば、その dispatch フレームで元の宛先へ 1 回送る。
+失敗・拒否で全画面が残った場合は送らず、次フレームの保留も作らない。
+SmartFolder は非 C5。resident root は同期 close 後に送る。staged root／physical child は全画面を残して別フレームへ進むので、
+dispatch 前後の既存 owner ID と navigation の照合で成功受付を確認した場合だけ、従前どおり dispatch フレームで送る。
+後の Smart 採用で Focus を追加せず、Smart 復元待ちと guard の既存の関係も変えない。
+設計担当の補足に従い、同じ形の既存非 C5 帰路も受付フレームの Focus を保つ。
+RatingViewBack の root／物理階層、captured origin の Physical／Collection history、
+サブ展開の Return が全画面を残す場合は、dispatch 前後で新しい current owner の成功受付を確認して元の宛先へ 1 回送る。
+拒否や以前からある worker は資格にならない。これらの採用時 Focus や wait 用の guard 条件は追加しない。
+suffix 分類を挟む Direct／DirectNavigation／DirectScan も、成功した新しい分類受付フレームに元の宛先へ 1 回送る。
+Directory の分類結果は走査済み一覧を持つため、別の C5 物理走査待ちを作らず、その一覧または Smart の既存 owner が採用する。
+Everything の退出は finish_everything_edit_boundary が dispatch 中に全画面を同期 close するため、同じフレームの一般規則で送り、
+後の retained dataset prepare の採用では送らない。
+専用 still viewport の teardown 前に `native_window_allocation_witness` から HWND を捕捉し、送信直前の
+`GetForegroundWindow` と一致するときだけ送る。保存済みの egui focused は使わず、embedded・native presenter/HUD・
+不明・別窓・他アプリを対象外にする。失敗／拒否／切断／取消／置換は全画面を保ち Focus を送らない。
+C5 待ち中の main focus guard は既存 keep 設定と同じ restore を選び、走査を取り消さない。
+Ctrl+↑↓ の guard は変えない。[Focus の所有とテストの記録](ui-sync-853-plan.md#6194-実装の記録)。
+本追補のコンパイル・テスト・実機描画は未確認。
+
 単一ページは 1 ページ、見開きは左右 2 ページを表示単位として、**表示単位全体を 1 回で解決する**。
 受理時に current unit の texture / rotation / Part A の captured layout geometry を
 `FsNavigationSequence::previous` へ 1 unit として取る。`FsNavigationSequenceTarget::Display` は
@@ -3383,6 +3992,12 @@ previous に属するなら提示とは数えない。
 初めて「提示済み」と判定し sequence を解放する。旧 unit と target unit が同じページを共有して
 同じ texture id を使っても、選択元が live なら `Live` であり、texture id の包含から ownership を
 推測しない。previous overlay を実際に描いたページは `Holdover` なので解放しない。
+通常 flat の receipt は、pan によって相方が viewport 外になっても、提出した表示単位全体の
+occurrence / source / paint ID を照合する。各ページの正の可視面積は navigation 退役の条件にしない。
+出力の採用確認・全ページの `Live` 確認・部分的な curl を退役証拠にしない条件は維持する。
+取消後の `Completing` とその continuation も同じ flat の occurrence / source / paint ID 照合を使い、
+画面外のページの面積 0 を拒否理由にしない。出力再提出時は画面順も維持する。
+照合の正本は `SubmittedUnitReceipt::matches_flat_pages`。curl の可視性 ledger は別の問いとして保つ。
 したがって次の同 frame repeat が受理される場合でも、その前に target の draw command は確定済みで
 あり、見開き片側だけを提示済みと数えることはない。
 
@@ -3959,7 +4574,8 @@ Previous Nativeはsmoothing clear/旧source除去/容量pruningによる既存en
 通知の種類、文字数・指定秒数・動画の既定時間、設定の倍率と例外は
 [通知時間ポリシーと棚卸し](notification-duration-policy.md) を正本とする。
 App で寿命とnative fadeを確定して渡し、描画側は倍率を再適用しない。
-標準ではnativeの既存linger/fadeの不一致、保存完了のegui1.2秒/native1.8秒も維持する。
+nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大きい方とし、短いlingerの期限は延長しない（§1.871）。
+保存完了のegui1.2秒/native1.8秒も維持する。
 動画内部で発行する通知だけは、既存 chrome snapshot の選択値から同じ関数で一度確定する。
 処理の寿命に連動する進捗表示、ナビゲーション境界の専用ヒントは独立した表示を維持する。
 

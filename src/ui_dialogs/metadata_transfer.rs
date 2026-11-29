@@ -303,10 +303,9 @@ impl App {
         &mut self,
         release_tag_db_for_import: bool,
     ) -> Result<bool, String> {
-        let context_or_tag_writer_busy =
-            self.quiesce_metadata_transfer_context_writers(release_tag_db_for_import)?;
-        Ok(context_or_tag_writer_busy
-            || self.rename_migration_writers_busy()
+        // 既存 producer の drain が先。まだ書込みを生成できる間は、context reader
+        // の静止だけ進め、tag DB の解放要求・期限の開始へは進まない。
+        let producer_busy = self.rename_migration_writers_busy()
             || self.tag_maintenance_rx.is_some()
             || self.rename_migration_in_flight.is_some()
             || !self.rename_migration_queue.is_empty()
@@ -325,7 +324,11 @@ impl App {
             || self
                 .spread_shift_service
                 .as_ref()
-                .is_some_and(|service| service.is_busy()))
+                .is_some_and(|service| service.is_busy());
+        let context_or_tag_writer_busy = self.quiesce_metadata_transfer_context_writers(
+            release_tag_db_for_import && !producer_busy,
+        )?;
+        Ok(producer_busy || context_or_tag_writer_busy)
     }
 
     pub(crate) fn metadata_transfer_book_append_writers_busy(&self) -> bool {
@@ -1143,6 +1146,7 @@ fn draw_result(ui: &mut egui::Ui, result: &ResultState, recursive: bool) {
                 summary.ai_captions,
                 summary.thumbnail_pins,
             ));
+            ui.label(format!("文字起こし: {}", summary.transcripts));
             if summary.skipped_reparse_directories > 0 {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -1194,6 +1198,10 @@ fn draw_result(ui: &mut egui::Ui, result: &ResultState, recursive: bool) {
                 summary.committed.composition_removals,
             ));
             ui.label(format!("AI説明文: 変更 {}", summary.committed.ai_captions));
+            ui.label(format!(
+                "文字起こし: 変更 {}",
+                summary.committed.transcripts
+            ));
             if summary.skipped_kind_mismatch > 0 {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,

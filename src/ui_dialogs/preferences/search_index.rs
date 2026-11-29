@@ -32,6 +32,9 @@ impl SettingsWindow {
                 "縮小画像を AI に見せる",
                 "撮影位置 (GPS) を AI に見せる",
                 "AI 説明文を AI に見せる",
+                "文字起こしを AI に見せる",
+                "今開いている場所を AI に見せる",
+                "設定の確認と変更を AI に任せる",
                 "AI に見せる範囲",
                 "最近使った AI アプリ",
                 "AI による変更",
@@ -100,6 +103,20 @@ macro_rules! entry {
 }
 
 pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
+    entry!(
+        "extensions/operation-script",
+        OperationScript,
+        "操作のスクリプトを使う",
+        [
+            "操作のスクリプト",
+            "スクリプト操作",
+            "Rhai",
+            "slots",
+            "on_event",
+            "再読み込み",
+            "既定に戻す"
+        ]
+    ),
     entry!(
         "file-types/categories",
         FileTypeVisibility,
@@ -298,6 +315,50 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["フォルダ", "書庫", "画像", "ZIP", "RAR", "PDF", "目印"]
     ),
     entry!(
+        "thumbnail/folder-background",
+        Thumbnail,
+        "フォルダのセルの背景に色を付ける",
+        ["フォルダ", "背景", "色", "黄色", "Light", "Dark"]
+    ),
+    entry!(
+        "thumbnail/container-type-icon",
+        Thumbnail,
+        "代表画像の代わりに種類のアイコンで表示する",
+        [
+            "実フォルダ",
+            "フォルダ",
+            "書庫",
+            "PDF",
+            "EPUB",
+            "サムネイル",
+            "コンテナ",
+            "代表画像",
+            "固定",
+            "キャッシュ",
+            "ZIP",
+            "RAR",
+            "アイコン"
+        ]
+    ),
+    entry!(
+        "thumbnail/cover-auto-crop",
+        Thumbnail,
+        "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)",
+        [
+            "表紙",
+            "背",
+            "裏表紙",
+            "切り出し",
+            "範囲",
+            "綴じ方向",
+            "画像フォルダの本も対象にする",
+            "写真",
+            "表紙が変わったとき",
+            "書庫",
+            "PDF"
+        ]
+    ),
+    entry!(
         "thumbnail/name-font-scale",
         Thumbnail,
         "名前の文字サイズ:",
@@ -372,6 +433,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         Thumbnail,
         "音声サムネイルの目印",
         ["音声", "音楽", "マーク", "左下バッジ", "非表示"]
+    ),
+    entry!(
+        "thumbnail/page-count",
+        Thumbnail,
+        "本のページ数をサムネイルに表示する",
+        ["本", "ページ数", "バッジ", "ZIP", "PDF", "画像フォルダ"]
     ),
     entry!(
         "thumbnail/resume-meter",
@@ -518,6 +585,26 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ClipboardCapture,
         "ページ (HTML) がコピーされたら、含まれる画像を選んで保存できるようにする",
         ["クリップボード", "HTML", "ページ", "画像", "コピー", "監視"]
+    ),
+    entry!(
+        "browser-integration/enabled",
+        BrowserIntegration,
+        "ブラウザ連携を使う",
+        [
+            "ブラウザ",
+            "Chrome",
+            "Edge",
+            "連携",
+            "登録",
+            "解除",
+            "mIV で見る"
+        ]
+    ),
+    entry!(
+        "browser-integration/folder",
+        BrowserIntegration,
+        "ブラウザ閲覧の保存先",
+        ["ブラウザ", "保存先", "保存場所", "フォルダ", "既定に戻す"]
     ),
     entry!(
         "capture/folder",
@@ -700,6 +787,25 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "depth-addon/manage",
+        DepthAddon,
+        "3D 写真の追加モデル",
+        ["3D", "奥行き", "深度", "モデル", "ダウンロード", "削除"]
+    ),
+    entry!(
+        "manga-addon/manage",
+        MangaAddon,
+        "白黒漫画モデル",
+        [
+            "MangaJaNai",
+            "漫画",
+            "高画質",
+            "モデル",
+            "ダウンロード",
+            "削除"
+        ]
+    ),
+    entry!(
         "editing-addon/manage",
         EditingAddon,
         "編集用追加ファイル",
@@ -716,6 +822,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         Cache,
         "モード",
         ["Off", "Auto", "Always", "サムネイルキャッシュ"]
+    ),
+    entry!(
+        "cache/book-cover-only",
+        Cache,
+        "本 (ZIP・PDF など) は表紙のサムネイルだけ保存する",
+        [
+            "表紙",
+            "本棚",
+            "代表画像",
+            "先頭ページ",
+            "容量",
+            "RAW",
+            "ページの寸法"
+        ]
     ),
     entry!(
         "cache/auto-time",
@@ -799,6 +919,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         Folder,
         "空フォルダのスキップ上限:",
         ["Ctrl", "フォルダ移動", "画像なし"]
+    ),
+    entry!(
+        "folder/restore-cursor-on-revisit",
+        Folder,
+        "フォルダに入り直したとき、前回のカーソル位置を復元する",
+        ["再訪", "先頭", "スクロール", "復元", "フォルダ移動"]
     ),
     entry!(
         "folder/edit-restore",
@@ -1068,6 +1194,20 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["拡大", "縮小", "倍率", "zoom"]
     ),
     entry!(
+        "spread/page-start-position",
+        SpreadMode,
+        "ページ切替後の表示位置",
+        [
+            "中央",
+            "読み始め",
+            "上端",
+            "右端",
+            "左端",
+            "はみ出す",
+            "初期位置"
+        ]
+    ),
+    entry!(
         "spread/specified-scale",
         SpreadMode,
         "指定サイズ",
@@ -1171,6 +1311,124 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["矢印キー", "左右キー", "ページ移動"]
     ),
     entry!(
+        "spread/up-down-key-action",
+        SpreadMode,
+        "上下キー",
+        ["矢印キー", "修飾なし", "ページ送り", "ページ内スクロール"]
+    ),
+    entry!(
+        "spread/wheel-action",
+        SpreadMode,
+        "通常のホイール",
+        [
+            "マウスホイール",
+            "ページ送り",
+            "ページ内スクロール",
+            "スクロール＋ページ送り",
+            "ズーム",
+            "拡大",
+            "縮小"
+        ]
+    ),
+    entry!(
+        "spread/wheel-zoom-step",
+        SpreadMode,
+        "ホイールでの拡大・縮小の刻み",
+        [
+            "ホイール",
+            "拡大",
+            "縮小",
+            "刻み",
+            "倍率",
+            "ズーム",
+            "Ctrl",
+            "5%",
+            "10%",
+            "20%",
+            "30%",
+            "50%",
+            "100%"
+        ]
+    ),
+    entry!(
+        "spread/plane-view-lens",
+        SpreadMode,
+        "魚眼のレンズ",
+        [
+            "魚眼ズーム",
+            "魚眼レンズ",
+            "等距離",
+            "立体射影",
+            "等立体角",
+            "ズーム",
+            "拡大",
+            "縮小",
+            "Ctrl",
+            "Shift",
+            "ホイール",
+            "fisheye"
+        ]
+    ),
+    entry!(
+        "spread/n-scroll-order",
+        SpreadMode,
+        "N 字スクロールの順序",
+        [
+            "ページ内スクロール",
+            "読み順",
+            "縦優先",
+            "横優先",
+            "N 字",
+            "Z 字"
+        ]
+    ),
+    entry!(
+        "spread/smooth-page-scroll",
+        SpreadMode,
+        "ページ内のスクロールを滑らかに動かす",
+        ["滑らか", "スムーズ", "N 字", "Z 字", "キー", "ホイール"]
+    ),
+    entry!(
+        "spread/bound-drag-pan",
+        SpreadMode,
+        "閲覧時のドラッグ移動を画像の端までに制限する",
+        ["ドラッグ", "パン", "移動", "端", "制限", "余白"]
+    ),
+    entry!(
+        "spread/n-scroll-step",
+        SpreadMode,
+        "順に読む操作 (N 字 / Z 字) 1 回",
+        [
+            "ページ内スクロール",
+            "スクロール量",
+            "移動量",
+            "割合",
+            "%",
+            "K",
+            "J"
+        ]
+    ),
+    entry!(
+        "spread/n-scroll-wrap-step",
+        SpreadMode,
+        "列 / 段を替えるときは別の移動量にする",
+        [
+            "列",
+            "段",
+            "折り返し",
+            "重なり",
+            "N 字",
+            "Z 字",
+            "ページ内スクロール",
+            "スクロール量",
+            "移動量",
+            "割合",
+            "%",
+            "K",
+            "J"
+        ]
+    ),
+    entry!(
         "spread/top-bar",
         SpreadMode,
         "上部情報バーを固定表示",
@@ -1238,7 +1496,7 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
     entry!(
         "spread/continuous-scroll",
         SpreadMode,
-        "連結読みのスクロール量 (画面サイズ基準)",
+        "スクロール量 (連結読み・ページ内スクロール)",
         [
             "ホイール",
             "マウスホイール",
@@ -1284,6 +1542,25 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         PlaybackResume,
         "保持件数:",
         ["履歴件数", "最大", "記憶"]
+    ),
+    entry!(
+        "resume/search-input-history-enabled",
+        PlaybackResume,
+        "検索欄の入力履歴を保存する",
+        [
+            "検索",
+            "履歴",
+            "入力履歴",
+            "history",
+            "コンテナ",
+            "Everything"
+        ]
+    ),
+    entry!(
+        "resume/search-input-history-clear",
+        PlaybackResume,
+        "検索欄の入力履歴をすべて消去",
+        ["検索", "履歴", "入力履歴", "history", "削除", "クリア"]
     ),
     entry!(
         "susie/enabled",
@@ -1611,6 +1888,9 @@ mod tests {
             "登録",
             "GPS",
             "AI 説明文を AI に見せる",
+            "文字起こしを AI に見せる",
+            "今開いている場所を AI に見せる",
+            "設定の確認と変更を AI に任せる",
             "最近使った AI アプリ",
             "AI による変更",
         ] {
@@ -1642,6 +1922,10 @@ mod tests {
     const PREFERENCES_SOURCE: &str = include_str!("../preferences.rs");
     const RAW_SETTINGS_SOURCE: &str = include_str!("../../ui_raw.rs");
     const NAME_COLORS_SOURCE: &str = include_str!("name_colors.rs");
+    const FOLDER_BACKGROUND_SOURCE: &str = include_str!("folder_background.rs");
+    const DEPTH_ADDON_SOURCE: &str = include_str!("../depth_addon.rs");
+    const BROWSER_INTEGRATION_SOURCE: &str = include_str!("browser_integration.rs");
+    const OPERATION_SCRIPT_SOURCE: &str = include_str!("operation_script.rs");
 
     #[test]
     fn same_name_folder_book_choice_queries_target_the_existing_anchor() {
@@ -1778,7 +2062,11 @@ mod tests {
     #[test]
     fn index_entries_are_unique_valid_and_placed_in_pages() {
         let mut anchors = HashSet::new();
-        let placed: HashSet<_> = anchors_in_pages_source(PAGES_SOURCE).into_iter().collect();
+        let placed: HashSet<_> = anchors_in_pages_source(PAGES_SOURCE)
+            .into_iter()
+            .chain(anchors_in_pages_source(BROWSER_INTEGRATION_SOURCE))
+            .chain(anchors_in_pages_source(OPERATION_SCRIPT_SOURCE))
+            .collect();
         for entry in PREF_SEARCH_INDEX {
             assert!(
                 anchors.insert(entry.anchor),
@@ -1811,10 +2099,36 @@ mod tests {
                             .contains("crate::ui_raw::draw_settings(ui, &mut state.settings)")
                     );
                     RAW_SETTINGS_SOURCE
+                } else if entry.anchor.starts_with("browser-integration/") {
+                    assert!(
+                        PREFERENCES_SOURCE
+                            .contains("PreferencesPage::BrowserIntegration => browser_integration::page(ui, state)")
+                    );
+                    BROWSER_INTEGRATION_SOURCE
+                } else if entry.anchor == "extensions/operation-script" {
+                    assert!(PREFERENCES_SOURCE.contains(
+                        "PreferencesPage::OperationScript => operation_script::page(ui, state)"
+                    ));
+                    OPERATION_SCRIPT_SOURCE
+                } else if entry.anchor == "manga-addon/manage" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view)"
+                    ));
+                    include_str!("../mangajanai_addon.rs")
+                } else if entry.anchor == "depth-addon/manage" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::super::depth_addon::draw_preferences(ui, &state.depth_view)"
+                    ));
+                    DEPTH_ADDON_SOURCE
                 } else if entry.anchor == "file-types/categories" {
                     assert_eq!(entry.title, PreferencesPage::FileTypeVisibility.label());
                     assert!(PREFERENCES_SOURCE.contains("ui.heading(state.selected.label())"));
                     PREFERENCES_SOURCE
+                } else if entry.anchor == "thumbnail/folder-background" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::folder_background::draw_settings(ui, &mut state.settings)"
+                    ));
+                    FOLDER_BACKGROUND_SOURCE
                 } else if entry.anchor == "thumbnail/details-name-colors" {
                     assert!(
                         PAGES_SOURCE
@@ -1870,7 +2184,11 @@ mod tests {
     #[test]
     fn every_page_anchor_is_indexed_and_every_page_has_an_entry() {
         let indexed: HashSet<_> = PREF_SEARCH_INDEX.iter().map(|entry| entry.anchor).collect();
-        for anchor in anchors_in_pages_source(PAGES_SOURCE) {
+        for anchor in anchors_in_pages_source(PAGES_SOURCE)
+            .into_iter()
+            .chain(anchors_in_pages_source(BROWSER_INTEGRATION_SOURCE))
+            .chain(anchors_in_pages_source(OPERATION_SCRIPT_SOURCE))
+        {
             assert!(
                 indexed.contains(anchor),
                 "pages.rs に置いた anchor が検索索引にありません: {anchor}"
@@ -1911,6 +2229,18 @@ mod tests {
                 search_preferences(query, test_tree_position)
                     .iter()
                     .any(|entry| entry.anchor == "spread/auto-view-trim"
+                        && entry.page == PreferencesPage::SpreadMode)
+            );
+        }
+    }
+
+    #[test]
+    fn page_start_position_search_reaches_its_anchor() {
+        for query in ["ページ切替後", "読み始め", "初期位置", "はみ出す 中央"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.anchor == "spread/page-start-position"
                         && entry.page == PreferencesPage::SpreadMode)
             );
         }
@@ -2120,6 +2450,73 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_in_page_scroll_settings_are_searchable() {
+        for (query, anchor) in [
+            ("上下キー ページ内", "spread/up-down-key-action"),
+            ("ホイール ページ内", "spread/wheel-action"),
+            ("横優先 読み順", "spread/n-scroll-order"),
+            ("Z 字", "spread/n-scroll-order"),
+            ("ページ内 スクロール量", "spread/continuous-scroll"),
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == anchor)
+                .expect("ページ内スクロール設定が検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn plane_view_lens_setting_is_searchable() {
+        for query in [
+            "魚眼のレンズ",
+            "魚眼 ズーム",
+            "等距離",
+            "立体射影",
+            "等立体角",
+            "fisheye",
+            "Ctrl Shift ホイール",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "spread/plane-view-lens")
+                .expect("魚眼のレンズが検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+            assert_eq!(entry.title, "魚眼のレンズ");
+        }
+    }
+
+    #[test]
+    fn section1856_wheel_zoom_step_setting_is_searchable() {
+        for query in [
+            "ホイール",
+            "拡大",
+            "縮小",
+            "刻み",
+            "倍率",
+            "ズーム",
+            "ホイール 倍率",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "spread/wheel-zoom-step")
+                .expect("ホイールズームの刻みが検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn fullscreen_bound_drag_pan_setting_is_searchable() {
+        for query in ["ドラッグ", "パン", "移動", "端", "制限", "余白"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "spread/bound-drag-pan")
+                .expect("閲覧時のドラッグ移動制限が検索できる");
+            assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
     fn fullscreen_manual_nav_wrap_setting_is_searchable() {
         for query in ["手動 ループ", "前後移動 折り返し", "動画 wrap"] {
             let entry = search_preferences(query, test_tree_position)
@@ -2127,6 +2524,22 @@ mod tests {
                 .find(|entry| entry.anchor == "spread/manual-nav-wrap")
                 .expect("手動の前後移動ループ設定が検索できる");
             assert_eq!(entry.page, PreferencesPage::SpreadMode);
+        }
+    }
+
+    #[test]
+    fn cache_book_cover_only_is_searchable_at_the_cache_page() {
+        for query in [
+            "表紙 キャッシュ",
+            "代表画像 容量",
+            "先頭ページ",
+            "ページの寸法",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "cache/book-cover-only")
+                .expect("本の表紙だけを保存する設定が検索できる");
+            assert_eq!(entry.page, PreferencesPage::Cache);
         }
     }
 
@@ -2143,6 +2556,18 @@ mod tests {
             assert_eq!(result.page, PreferencesPage::ClipboardCapture);
         }
     }
+    #[test]
+    fn page_count_883_thumbnail_badge_setting_is_searchable() {
+        for query in ["本 ページ数", "サムネイル ページ数", "画像フォルダ バッジ"]
+        {
+            let result = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "thumbnail/page-count")
+                .expect("page count badge setting must be discoverable");
+            assert_eq!(result.page, PreferencesPage::Thumbnail);
+        }
+    }
+
     #[test]
     fn audio_thumbnail_indicator_and_common_sidecar_settings_are_searchable() {
         for (query, anchor, page) in [
@@ -2174,6 +2599,46 @@ mod tests {
             assert_eq!(entry.page, page);
             assert!(PAGES_SOURCE.contains(&format!("anchored(ui, state, \"{anchor}\"")));
         }
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_search_finds_its_anchor() {
+        for query in [
+            "表表紙",
+            "表紙 切り出し",
+            "綴じ方向",
+            "綴じ方向 書庫",
+            "画像フォルダの本も対象にする",
+            "画像フォルダ 写真",
+            "表紙 変わったとき",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "thumbnail/cover-auto-crop")
+                .unwrap_or_else(|| panic!("missing automatic cover crop setting for {query}"));
+            assert_eq!(entry.page, PreferencesPage::Thumbnail);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"thumbnail/cover-auto-crop\""));
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_search_finds_its_anchor() {
+        for query in [
+            "代表画像 アイコン",
+            "コンテナ",
+            "実フォルダ",
+            "フォルダ 種類",
+            "書庫 PDF",
+            "EPUB",
+        ] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "thumbnail/container-type-icon")
+                .unwrap_or_else(|| panic!("missing container icon setting for {query}"));
+            assert_eq!(entry.page, PreferencesPage::Thumbnail);
+            assert_eq!(entry.title, "代表画像の代わりに種類のアイコンで表示する");
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"thumbnail/container-type-icon\""));
     }
 
     #[test]
@@ -2214,5 +2679,40 @@ mod tests {
                 "missing name-color result: {query}"
             );
         }
+    }
+
+    #[test]
+    fn search_input_history_search_finds_save_and_clear_controls() {
+        let placed = anchors_in_pages_source(PAGES_SOURCE);
+        for query in ["検索", "履歴", "入力履歴", "history"] {
+            let found = search_preferences(query, test_tree_position);
+            for anchor in [
+                "resume/search-input-history-enabled",
+                "resume/search-input-history-clear",
+            ] {
+                assert!(
+                    found.iter().any(|entry| entry.anchor == anchor
+                        && entry.page == PreferencesPage::PlaybackResume),
+                    "missing search history control for {query}: {anchor}"
+                );
+                assert!(placed.contains(&anchor));
+            }
+        }
+    }
+
+    #[test]
+    fn section1795_folder_revisit_search_finds_folder_anchor() {
+        for query in ["フォルダ 再訪", "カーソル 復元", "フォルダ 先頭"] {
+            assert!(
+                search_preferences(query, test_tree_position)
+                    .iter()
+                    .any(|entry| entry.page == PreferencesPage::Folder
+                        && entry.anchor == "folder/restore-cursor-on-revisit"),
+                "{query}"
+            );
+        }
+        assert!(
+            anchors_in_pages_source(PAGES_SOURCE).contains(&"folder/restore-cursor-on-revisit")
+        );
     }
 }

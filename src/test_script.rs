@@ -29,6 +29,7 @@ mod clipboard_capture;
 mod evidence_path;
 #[cfg(feature = "test-script")]
 mod exit_record;
+mod gamepad_input;
 #[cfg(feature = "test-script")]
 pub(crate) mod grid_observation;
 #[cfg(feature = "test-script")]
@@ -289,6 +290,12 @@ pub(crate) enum TestScriptWindowIdentity {
         hwnd: u64,
         backend_token: u64,
     },
+    MainFullscreen {
+        context_serial: u64,
+        viewport_id: egui::ViewportId,
+        hwnd: u64,
+        backend_token: u64,
+    },
     Detached {
         window_id: u64,
         context_serial: u64,
@@ -303,35 +310,38 @@ impl TestScriptWindowIdentity {
     pub(crate) fn role(&self) -> &'static str {
         match self {
             Self::Root { .. } => "root",
+            Self::MainFullscreen { .. } => "fullscreen",
             Self::Detached { .. } => "detached",
         }
     }
 
     pub(crate) fn window_id(&self) -> Option<u64> {
         match self {
-            Self::Root { .. } => None,
+            Self::Root { .. } | Self::MainFullscreen { .. } => None,
             Self::Detached { window_id, .. } => Some(*window_id),
         }
     }
 
     pub(crate) fn context_serial(&self) -> u64 {
         match self {
-            Self::Root { context_serial, .. } | Self::Detached { context_serial, .. } => {
-                *context_serial
-            }
+            Self::Root { context_serial, .. }
+            | Self::MainFullscreen { context_serial, .. }
+            | Self::Detached { context_serial, .. } => *context_serial,
         }
     }
 
     pub(crate) fn viewport_id(&self) -> egui::ViewportId {
         match self {
             Self::Root { .. } => egui::ViewportId::ROOT,
-            Self::Detached { viewport_id, .. } => *viewport_id,
+            Self::MainFullscreen { viewport_id, .. } | Self::Detached { viewport_id, .. } => {
+                *viewport_id
+            }
         }
     }
 
     pub(crate) fn host_incarnation(&self) -> Option<u64> {
         match self {
-            Self::Root { .. } => None,
+            Self::Root { .. } | Self::MainFullscreen { .. } => None,
             Self::Detached {
                 host_incarnation, ..
             } => Some(*host_incarnation),
@@ -340,15 +350,17 @@ impl TestScriptWindowIdentity {
 
     pub(crate) fn hwnd(&self) -> u64 {
         match self {
-            Self::Root { hwnd, .. } | Self::Detached { hwnd, .. } => *hwnd,
+            Self::Root { hwnd, .. }
+            | Self::MainFullscreen { hwnd, .. }
+            | Self::Detached { hwnd, .. } => *hwnd,
         }
     }
 
     pub(crate) fn backend_token(&self) -> u64 {
         match self {
-            Self::Root { backend_token, .. } | Self::Detached { backend_token, .. } => {
-                *backend_token
-            }
+            Self::Root { backend_token, .. }
+            | Self::MainFullscreen { backend_token, .. }
+            | Self::Detached { backend_token, .. } => *backend_token,
         }
     }
 
@@ -368,6 +380,14 @@ impl TestScriptWindowIdentity {
                 hwnd,
                 backend_token,
             } => format!("root/context={context_serial}/hwnd=0x{hwnd:x}/backend={backend_token}"),
+            Self::MainFullscreen {
+                context_serial,
+                viewport_id,
+                hwnd,
+                backend_token,
+            } => format!(
+                "fullscreen/context={context_serial}/viewport={viewport_id:?}/hwnd=0x{hwnd:x}/backend={backend_token}"
+            ),
             Self::Detached {
                 window_id,
                 context_serial,
@@ -1098,6 +1118,7 @@ impl ClipboardCaptureSmokeSnapshot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TestScriptSnapshot {
+    pub(crate) gamepad: crate::gamepad::ScriptPadSnapshot,
     pub(crate) root_pass: u64,
     pub(crate) publish_seq: u64,
     pub(crate) publish_phase: String,
@@ -1240,6 +1261,7 @@ impl TestScriptHostStyle {
 impl Default for TestScriptSnapshot {
     fn default() -> Self {
         Self {
+            gamepad: crate::gamepad::ScriptPadSnapshot::default(),
             root_pass: 0,
             publish_seq: 0,
             publish_phase: "head".into(),
@@ -1325,6 +1347,10 @@ impl TestScriptSnapshot {
         );
         map.insert("publish_phase".into(), self.publish_phase.clone().into());
         map.insert("ops_done".into(), saturating_rhai_int(self.ops_done).into());
+        map.insert(
+            "gamepad".into(),
+            gamepad_input::snapshot_map(&self.gamepad).into(),
+        );
         map.insert(
             "clipboard_capture".into(),
             self.clipboard_capture.to_rhai_map().into(),
@@ -1511,6 +1537,8 @@ struct PreconditionTrace {
 
 #[derive(Debug)]
 enum UiCommand {
+    Gamepad(gamepad_input::Request),
+    GamepadFinish(Arc<AtomicBool>),
     #[cfg(all(windows, any(test, feature = "test-script")))]
     ReleaseCheck(release_checks::Request),
     Key(SyntheticKeyCommand),
@@ -1859,6 +1887,7 @@ pub(crate) fn append_widget_click_events(input: &mut egui::RawInput) {
                 event,
                 egui::Event::PointerMoved(_)
                     | egui::Event::PointerButton { .. }
+                    | egui::Event::PointerButtonReleased { .. }
                     | egui::Event::PointerGone
             )
         })
@@ -2082,6 +2111,7 @@ impl InterruptState {
 
 #[derive(Clone)]
 struct RunnerBridge {
+    gamepad: gamepad_input::WorkerState,
     observation: Arc<Mutex<observation::WorkerObservation>>,
     published_seq: Arc<AtomicU64>,
     tx: mpsc::Sender<UiCommand>,
@@ -3167,6 +3197,7 @@ fn wait_interruptibly(
 }
 
 fn register_runner_api(engine: &mut Engine, bridge: RunnerBridge) {
+    gamepad_input::register(engine, bridge.clone());
     let last_op_bridge = bridge.clone();
     engine.register_fn("last_op", move || -> rhai::INT {
         saturating_rhai_int(last_op_bridge.observation.lock().unwrap().last_op)
@@ -3768,6 +3799,7 @@ fn load_script(path: &Path) -> Result<String, String> {
 }
 
 fn finish_worker(bridge: &RunnerBridge, outcome: ScriptOutcome) {
+    let _ = bridge.send_unchecked(UiCommand::GamepadFinish(bridge.gamepad.injected_flag()));
     let _ = bridge.send_unchecked(UiCommand::Cancel(Instant::now()));
     let _ = bridge.send_unchecked(UiCommand::Finished(outcome));
 }
@@ -4267,6 +4299,15 @@ impl UiRuntime {
                         })?;
                     match identity {
                         TestScriptWindowIdentity::Root { .. } => Ok(vec![root]),
+                        TestScriptWindowIdentity::MainFullscreen { viewport_id, .. } => {
+                            Ok(vec![capture::Target {
+                                viewport_id: *viewport_id,
+                                role: "fullscreen".into(),
+                                hwnd: Some(identity.hwnd()),
+                                availability: availability(*viewport_id),
+                                presentation: target_window.presentation,
+                            }])
+                        }
                         TestScriptWindowIdentity::Detached {
                             window_id,
                             context_serial,
@@ -4641,7 +4682,11 @@ impl UiRuntime {
                     return None;
                 };
                 let phase = match (&owner, window.residence.as_str()) {
-                    (TestScriptWindowIdentity::Root { .. }, "mounted" | "at_rest") => {
+                    (
+                        TestScriptWindowIdentity::Root { .. }
+                        | TestScriptWindowIdentity::MainFullscreen { .. },
+                        "mounted" | "at_rest",
+                    ) => {
                         if target_focused {
                             TargetedActionPhase::AwaitingPass
                         } else {
@@ -4922,6 +4967,13 @@ fn runtime() -> &'static Mutex<Option<UiRuntime>> {
     RUNTIME.get_or_init(|| Mutex::new(None))
 }
 
+pub(crate) fn is_active() -> bool {
+    runtime()
+        .lock()
+        .map(|runtime| runtime.is_some())
+        .unwrap_or(false)
+}
+
 static PROCESS_EXIT_CODE: AtomicI32 = AtomicI32::new(EXIT_NOT_SET);
 static SHUTDOWN_WATCHDOG_ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -4942,6 +4994,9 @@ fn describe_issue(issue: &SyntheticInputIssue) -> String {
         SyntheticInputIssue::WaitingForFocus(target) => format!(
             "synthetic routing target is not focused: viewport={:?} hwnd=0x{:x}",
             target.viewport, target.hwnd
+        ),
+        SyntheticInputIssue::KeyTargetMismatch { expected, actual } => format!(
+            "synthetic key target changed before delivery: expected={expected:?} actual={actual:?}"
         ),
         SyntheticInputIssue::FocusLost { viewport } => {
             format!("synthetic key hold lost focus: viewport={viewport:?}")
@@ -5014,6 +5069,7 @@ fn start_inner(path: PathBuf, run_dir: PathBuf, ctx: &egui::Context) -> Result<(
     let published_seq = Arc::new(AtomicU64::new(0));
     let wake_ctx = ctx.clone();
     let bridge = RunnerBridge {
+        gamepad: gamepad_input::WorkerState::default(),
         published_seq: Arc::clone(&published_seq),
         observation: Arc::new(Mutex::new(Default::default())),
         tx,
@@ -5397,7 +5453,13 @@ pub(crate) fn capture_pending_for(viewport_id: egui::ViewportId) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn ui_update(ctx: &egui::Context, mut snapshot: TestScriptSnapshot) -> bool {
+pub(crate) fn ui_update(
+    ctx: &egui::Context,
+    mut snapshot: TestScriptSnapshot,
+    mut inject_gamepad: impl FnMut(
+        &[crate::gamepad::PadEvent],
+    ) -> Result<crate::gamepad::ScriptPadAck, String>,
+) -> bool {
     let frame = frame_key(ctx);
     let issues = crate::key_input::take_synthetic_input_issues(ctx);
     let Ok(mut guard) = runtime().lock() else {
@@ -5473,6 +5535,24 @@ pub(crate) fn ui_update(ctx: &egui::Context, mut snapshot: TestScriptSnapshot) -
 
     while let Ok(command) = runtime.rx.try_recv() {
         match command {
+            UiCommand::Gamepad(request) => {
+                gamepad_input::handle_request(
+                    request,
+                    runtime.finish.is_some(),
+                    &mut inject_gamepad,
+                );
+            }
+            UiCommand::GamepadFinish(injected) => {
+                // Like key Cancel, terminal cleanup must survive an interrupt that
+                // already began finishing before this command queue was drained.
+                if injected.load(Ordering::Acquire) {
+                    if let Err(error) = inject_gamepad(&[crate::gamepad::PadEvent::Disconnected]) {
+                        crate::logger::log(format!(
+                            "[test-script] gamepad terminal cleanup: {error}"
+                        ));
+                    }
+                }
+            }
             #[cfg(all(windows, any(test, feature = "test-script")))]
             UiCommand::ReleaseCheck(request) => {
                 if let Err(error) = runtime.validate_selected_owner(&request.owner) {
@@ -6479,7 +6559,7 @@ mod tests {
             } else {
                 assert_eq!(app.selected, Some(310));
                 assert!(
-                    matches!(navigation, Some(crate::ui_main::AddressBarNav::Direct(path, _)) if path == key)
+                    matches!(navigation, Some(crate::ui_main::AddressBarNav::GridFolder(intent)) if intent.path == key)
                 );
                 // Grid evidence is painted before the click handler, just like the suite's
                 // later-frame adoption barrier. Observe the next pass, without more input.
@@ -7274,6 +7354,7 @@ mod tests {
         let wake_count = Arc::clone(&wakes);
         (
             RunnerBridge {
+                gamepad: gamepad_input::WorkerState::default(),
                 published_seq: Arc::new(AtomicU64::new(snapshot.publish_seq)),
                 observation: Arc::new(Mutex::new(Default::default())),
                 tx,
@@ -7338,6 +7419,152 @@ mod tests {
 
     #[cfg(feature = "test-script")]
     #[test]
+    fn release_checks_search_recipe_waits_for_settled_hit_list() {
+        // Exercise the real search helper with Done preceding the final RatedBatch.
+        // The additional observations independently test query/search/UI readiness.
+        let state = Arc::new(Mutex::new((false, 0_usize)));
+        let sleeps = Arc::new(AtomicUsize::new(0));
+        let (bridge, _, _) = runner_bridge(ready_snapshot());
+        let mut engine = build_engine(bridge);
+        let count = Arc::clone(&sleeps);
+        engine.register_fn("sleep", move |_: rhai::INT| {
+            count.fetch_add(1, AtomicOrdering::Relaxed);
+        });
+        engine.register_fn(
+            "tap_key",
+            |key: ImmutableString, modifiers: ImmutableString| {
+                assert_eq!(key.as_str(), "G");
+                assert_eq!(modifiers.as_str(), "ctrl");
+            },
+        );
+        let s = Arc::clone(&state);
+        engine.register_fn("release_check_text", move |term: ImmutableString| {
+            assert_eq!(term.as_str(), "needle");
+            s.lock().unwrap().0 = true;
+        });
+        let s = Arc::clone(&state);
+        engine.register_fn("release_check_observe", move || {
+            let mut s = s.lock().unwrap();
+            if s.0 {
+                s.1 += 1;
+            }
+            let stage = s.1;
+            super::release_checks::to_dynamic(&serde_json::json!({
+                "focused":true,"perf_t":stage as f64,"search_active":true,"search_focused":true,
+                "search_done":true,"search_results_settled":stage != 1,
+                "search_query":if stage == 2 {"old-query"} else {"needle"},
+                "search_searching":stage == 3,"interaction_ready":stage != 4,
+                "search_hits":if stage >= 5 {vec!["C:/fixture/hit.png"]} else {vec![]}
+            }))
+        });
+        let source = include_str!("../scripts/ui-smoke/release-checks.rhai")
+            .replace("__SEARCH_HITS__", "[]")
+            .replace("__CACHE_PATHS__", "[]")
+            .replace("__NAVIGATION_PATHS__", "[]")
+            .replace("__LOAD_PATHS__", "[]")
+            .replace("__INCLUDE_FIRST_AI__", "false")
+            .replace("__RUNNER_PID__", "202");
+        let helpers = source.split("\nrelease_check_begin(").next().unwrap();
+        let evidence = engine
+            .eval::<Map>(&format!(
+                "{helpers}\nsearch(\"needle\", [\"C:/fixture/hit.png\"])"
+            ))
+            .unwrap();
+        assert_eq!(state.lock().unwrap().1, 5);
+        assert_eq!(sleeps.load(AtomicOrdering::Relaxed), 4);
+        assert!(evidence["completed"].clone().cast::<bool>());
+        assert_eq!(evidence["end_t"].clone().cast::<rhai::FLOAT>(), 5.0);
+        let hits = evidence["actual_hits"].clone().cast::<rhai::Array>();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].clone().cast::<ImmutableString>().as_str(),
+            "C:/fixture/hit.png"
+        );
+    }
+
+    #[cfg(feature = "test-script")]
+    #[test]
+    fn release_checks_foreground_wait_recipe_uses_typed_timeouts_without_reactivation() {
+        let source = include_str!("../scripts/ui-smoke/release-checks.rhai")
+            .replace("__SEARCH_HITS__", "[]")
+            .replace("__CACHE_PATHS__", "[]")
+            .replace("__NAVIGATION_PATHS__", "[]")
+            .replace("__LOAD_PATHS__", "[]")
+            .replace("__INCLUDE_FIRST_AI__", "false")
+            .replace("__RUNNER_PID__", "202");
+        let helpers = source.split("\nrelease_check_begin(").next().unwrap();
+        for (search_focus, expression, kind, expected_observations, expected_sleeps) in [
+            (false, "focused()", "exact-root-foreground", 200, 200),
+            (
+                true,
+                "search(\"needle\", [])",
+                "ctrl-g-search-focus",
+                302,
+                299,
+            ),
+        ] {
+            // Execute the actual helpers with fake clocks, observations and input.
+            // No session, evidence file, native window or UI command is involved.
+            let observations = Arc::new(AtomicUsize::new(0));
+            let sleeps = Arc::new(AtomicUsize::new(0));
+            let keys = Arc::new(AtomicUsize::new(0));
+            let failures = Arc::new(Mutex::new(Vec::new()));
+            let (bridge, rx, wakes) = runner_bridge(ready_snapshot());
+            let mut engine = build_engine(bridge);
+            engine.register_fn("release_check_foreground_wait_start", || -> rhai::INT {
+                1234
+            });
+            let count = Arc::clone(&observations);
+            engine.register_fn("release_check_observe", move || {
+                count.fetch_add(1, AtomicOrdering::Relaxed);
+                super::release_checks::to_dynamic(&serde_json::json!({
+                    "focused":search_focus,"perf_t":1.0,
+                    "search_active":false,"search_focused":false
+                }))
+            });
+            let count = Arc::clone(&sleeps);
+            engine.register_fn("sleep", move |duration: rhai::INT| {
+                assert_eq!(duration, 100);
+                count.fetch_add(1, AtomicOrdering::Relaxed);
+            });
+            let count = Arc::clone(&keys);
+            engine.register_fn(
+                "tap_key",
+                move |key: ImmutableString, modifiers: ImmutableString| {
+                    assert_eq!(key.as_str(), "G");
+                    assert_eq!(modifiers.as_str(), "ctrl");
+                    count.fetch_add(1, AtomicOrdering::Relaxed);
+                },
+            );
+            let recorded = Arc::clone(&failures);
+            engine.register_fn(
+                "release_check_foreground_wait_failure",
+                move |kind: ImmutableString, start: rhai::INT| -> Result<(), Box<EvalAltResult>> {
+                    recorded.lock().unwrap().push((kind.to_string(), start));
+                    Err(rhai_error("typed foreground wait timeout"))
+                },
+            );
+            let error = engine
+                .eval::<()>(&format!("{helpers}\n{expression}"))
+                .unwrap_err();
+            assert!(error.to_string().contains("typed foreground wait timeout"));
+            assert_eq!(
+                observations.load(AtomicOrdering::Relaxed),
+                expected_observations
+            );
+            assert_eq!(sleeps.load(AtomicOrdering::Relaxed), expected_sleeps);
+            assert_eq!(
+                keys.load(AtomicOrdering::Relaxed),
+                usize::from(search_focus)
+            );
+            assert_eq!(*failures.lock().unwrap(), vec![(kind.to_string(), 1234)]);
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(wakes.load(AtomicOrdering::Relaxed), 0);
+        }
+    }
+
+    #[cfg(feature = "test-script")]
+    #[test]
     fn release_checks_seed_waits_for_pin_refresh_before_opening_parent() {
         // Execute the real seed branch/helpers with deterministic observations.
         // No capture, DB, window, input or measured idle interval is involved.
@@ -7363,7 +7590,7 @@ mod tests {
                 "items_generation":1,"loading_complete":true,"index_settled":true,
                 "interaction_ready":ready,"focused":true,"perf_t":1.0,
                 "search_active":true,"search_focused":true,"search_query":"needle",
-                "search_done":true,"search_searching":false,"search_hits":[]});
+                "search_done":true,"search_results_settled":true,"search_searching":false,"search_hits":[]});
             super::release_checks::to_dynamic(&value)
         });
         let s = Arc::clone(&state);
@@ -7445,7 +7672,7 @@ mod tests {
                     "current_folder_path":s.0,"items_generation":s.1,"perf_t":s.2,
                     "loading_complete":true,"index_settled":true,"interaction_ready":true,"focused":true,
                     "search_active":true,"search_focused":true,"search_query":"needle",
-                    "search_done":true,"search_searching":false,"search_hits":[]}))
+                    "search_done":true,"search_results_settled":true,"search_searching":false,"search_hits":[]}))
             });
             let s = Arc::clone(&state);
             engine.register_fn("release_check_open", move |path: ImmutableString| {
@@ -7568,6 +7795,25 @@ mod tests {
 
     #[cfg(feature = "test-script")]
     #[test]
+    fn root_window_recipe_publishes_after_selection_before_initial_observation() {
+        let source = include_str!("../scripts/ui-smoke/release-checks.rhai");
+        let after_selection = source.split_once("\nselect_root();").unwrap().1;
+        let publication = "release_check_publish_root();";
+        assert!(after_selection.trim_start().starts_with(publication));
+        let after_publication = after_selection
+            .trim_start()
+            .strip_prefix(publication)
+            .unwrap();
+        assert!(
+            after_publication
+                .trim_start()
+                .starts_with("for attempt in 0..1800 {")
+        );
+        assert_eq!(source.matches(publication).count(), 1);
+    }
+
+    #[cfg(feature = "test-script")]
+    #[test]
     fn release_checks_bootstrap_waits_for_published_root_without_waking_it() {
         let owner = root_identity(0, 0x4a11);
         let root = window_snapshot(owner.clone(), 1, 0, "static.png");
@@ -7581,12 +7827,23 @@ mod tests {
         let selection = Arc::clone(&bridge.action_selection);
         let wake_count = Arc::clone(&wakes);
         let mut engine = build_engine(bridge);
-        // Stub only the isolated-filesystem setup. The actual recipe wait,
-        // serializer and select_root execute; no native window is created.
+        // Stub the isolated-filesystem setup and its new evidence writer. The
+        // actual recipe wait, serializer and select_root still execute.
         engine.register_fn(
             "release_check_begin",
             |_: ImmutableString, _: ImmutableString| {},
         );
+        let publication = Arc::new(Mutex::new(None));
+        let recorded_publication = Arc::clone(&publication);
+        let published_selection = Arc::clone(&selection);
+        let publication_wakes = Arc::clone(&wakes);
+        engine.register_fn("release_check_publish_root", move || {
+            *recorded_publication.lock().unwrap() = Some((
+                published_selection.lock().unwrap().clone(),
+                Instant::now(),
+                publication_wakes.load(AtomicOrdering::Relaxed),
+            ));
+        });
         let source = include_str!("../scripts/ui-smoke/release-checks.rhai")
             .replace("__SEARCH_HITS__", "[]")
             .replace("__CACHE_PATHS__", "[]")
@@ -7598,19 +7855,25 @@ mod tests {
         let publisher = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(wake_count.load(AtomicOrdering::Relaxed), 0);
+            let ready_at = Instant::now();
             published.write().unwrap().windows = vec![root];
+            ready_at
         });
-        let selected = engine
-            .eval::<Map>(bootstrap)
+        engine
+            .eval::<()>(bootstrap)
             .expect("release root bootstrap");
+        let ready_at = publisher.join().unwrap();
+        let (published_owner, published_at, publication_wakes) = publication
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("root publication");
         assert_eq!(
-            selected["target_mode"]
-                .clone_cast::<ImmutableString>()
-                .as_str(),
-            "targeted"
+            published_owner,
+            TestScriptActionSelection::Targeted(owner.clone())
         );
-        assert!(selected["current"].clone_cast::<bool>());
-        publisher.join().unwrap();
+        assert!(published_at >= ready_at);
+        assert_eq!(publication_wakes, 2);
         assert_eq!(
             *selection.lock().unwrap(),
             TestScriptActionSelection::Targeted(owner.clone())
@@ -9108,6 +9371,15 @@ mod tests {
         }
     }
 
+    fn main_fullscreen_identity(context_serial: u64, generation: u64) -> TestScriptWindowIdentity {
+        TestScriptWindowIdentity::MainFullscreen {
+            context_serial,
+            viewport_id: egui::ViewportId::from_hash_of(("fullscreen_viewer", generation)),
+            hwnd: 0x5000 + generation,
+            backend_token: 0x6000 + generation,
+        }
+    }
+
     fn detached_identity_from_witness(
         witness: eframe::miv_test_script_window_witness::WindowWitness,
         context_serial: u64,
@@ -9838,6 +10110,267 @@ mod tests {
     }
 
     #[test]
+    fn main_fullscreen_target_focus_and_consumers_are_separate_from_root_and_detached() {
+        let root = root_identity(11, 0x503);
+        let fullscreen = main_fullscreen_identity(11, 1);
+        let detached = window_identity(7, 12, 14);
+        let mut runtime = local_runtime();
+        runtime
+            .publish_windows(vec![
+                window_snapshot(root.clone(), 17, 0, "still"),
+                window_snapshot(fullscreen.clone(), 17, 0, "still"),
+                window_snapshot(detached.clone(), 18, 0, "sibling"),
+            ])
+            .unwrap();
+        for target in [&fullscreen, &root] {
+            for action in [KeyAction::FsAiModelRealEsrGeneralV3, KeyAction::FsClose] {
+                let (applied, ack) = mpsc::sync_channel(1);
+                assert_eq!(
+                    runtime.queue_action(
+                        action,
+                        TestScriptActionSelection::Targeted(target.clone()),
+                        action_request_for_test(applied),
+                        false,
+                    ),
+                    Some(target.viewport_id())
+                );
+                assert!(runtime.pending_targeted_detached_action().is_none());
+                let mut requested = None;
+                assert!(request_action_target_focus_with(
+                    target,
+                    Some(target),
+                    |_| true,
+                    0,
+                    |_| panic!("another HWND is foreground"),
+                    |id| requested = Some(id),
+                ));
+                assert_eq!(requested, Some(target.viewport_id()));
+                assert!(!runtime.consume_action(Some(target), action));
+                assert_eq!(
+                    runtime.promote_focused_action_targets(|owner| owner == target),
+                    vec![target.viewport_id()]
+                );
+                for other in [&root, &fullscreen, &detached]
+                    .into_iter()
+                    .filter(|owner| *owner != target)
+                {
+                    assert!(!runtime.peek_action(Some(other), action));
+                    assert!(!runtime.consume_action(Some(other), action));
+                    assert!(
+                        runtime
+                            .probe_targeted_action(
+                                other,
+                                &[CommandScope::FsImage, CommandScope::FsCommon]
+                            )
+                            .is_none()
+                    );
+                    runtime.finish_target_pass(other, true, 1);
+                }
+                assert!(matches!(ack.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                assert!(runtime.consume_action(Some(target), action));
+                assert_eq!(ack.try_recv(), Ok(Ok(())));
+                assert!(!runtime.consume_action(Some(target), action));
+            }
+        }
+    }
+
+    #[test]
+    fn main_fullscreen_target_is_stale_after_close_or_any_identity_change() {
+        let original = main_fullscreen_identity(11, 1);
+        let TestScriptWindowIdentity::MainFullscreen {
+            context_serial,
+            viewport_id,
+            hwnd,
+            backend_token,
+        } = original.clone()
+        else {
+            unreachable!()
+        };
+        let replacements = [
+            None,
+            Some(TestScriptWindowIdentity::MainFullscreen {
+                context_serial: context_serial + 1,
+                viewport_id,
+                hwnd,
+                backend_token,
+            }),
+            Some(TestScriptWindowIdentity::MainFullscreen {
+                context_serial,
+                viewport_id: egui::ViewportId::from_hash_of("recreated"),
+                hwnd,
+                backend_token,
+            }),
+            Some(TestScriptWindowIdentity::MainFullscreen {
+                context_serial,
+                viewport_id,
+                hwnd: hwnd + 1,
+                backend_token,
+            }),
+            Some(TestScriptWindowIdentity::MainFullscreen {
+                context_serial,
+                viewport_id,
+                hwnd,
+                backend_token: backend_token + 1,
+            }),
+        ];
+        for replacement in replacements {
+            let mut runtime = local_runtime();
+            runtime
+                .publish_windows(vec![window_snapshot(original.clone(), 17, 0, "still")])
+                .unwrap();
+            let (applied, ack) = mpsc::sync_channel(1);
+            runtime.queue_action(
+                KeyAction::FsClose,
+                TestScriptActionSelection::Targeted(original.clone()),
+                action_request_for_test(applied),
+                true,
+            );
+            let windows = replacement
+                .as_ref()
+                .map(|owner| window_snapshot(owner.clone(), 17, 0, "still"))
+                .into_iter()
+                .collect();
+            runtime.publish_windows(windows).unwrap();
+            assert!(
+                ack.try_recv()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("no longer current")
+            );
+            assert!(runtime.pending_actions.is_empty());
+            let (applied, ack) = mpsc::sync_channel(1);
+            assert_eq!(
+                runtime.queue_action(
+                    KeyAction::FsClose,
+                    TestScriptActionSelection::Targeted(original.clone()),
+                    action_request_for_test(applied),
+                    true
+                ),
+                None
+            );
+            assert!(
+                ack.try_recv()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("no longer current")
+            );
+            assert!(!request_action_target_focus_with(
+                &original,
+                replacement.as_ref(),
+                |_| panic!("stale logical owner"),
+                0,
+                |_| panic!("stale focus"),
+                |_| panic!("stale focus")
+            ));
+            assert!(!runtime.consume_action(None, KeyAction::FsClose));
+        }
+    }
+
+    #[test]
+    fn main_fullscreen_selected_capture_uses_the_dedicated_viewport_once() {
+        let root = root_identity(11, 0x503);
+        let fullscreen = main_fullscreen_identity(11, 1);
+        let mut runtime = local_runtime();
+        runtime
+            .publish_windows(vec![
+                window_snapshot(root, 17, 0, "still"),
+                window_snapshot(fullscreen.clone(), 17, 0, "still"),
+            ])
+            .unwrap();
+        let style = TestScriptHostStyle {
+            role: "fullscreen".into(),
+            window_id: None,
+            presentation: TestScriptWindowPresentation::ActiveImmediate,
+            viewport: format!("{:?}", fullscreen.viewport_id()),
+            viewport_id: Some(fullscreen.viewport_id()),
+            hwnd: fullscreen.hwnd(),
+            backend_token: Some(fullscreen.backend_token()),
+            topmost: false,
+            noactivate: false,
+            minimized: false,
+            visible: true,
+            owner_hwnd: 0,
+            foreground_hwnd: 0,
+        };
+        runtime.snapshot.write().unwrap().host_styles = vec![style];
+        let registered =
+            std::collections::HashSet::from([egui::ViewportId::ROOT, fullscreen.viewport_id()]);
+        let selection = TestScriptActionSelection::Targeted(fullscreen.clone());
+        let selected = runtime
+            .capture_targets(CaptureScope::Selected, &selection, &registered)
+            .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].viewport_id, fullscreen.viewport_id());
+        assert_eq!(selected[0].hwnd, Some(fullscreen.hwnd()));
+        let all = runtime
+            .capture_targets(CaptureScope::All, &selection, &registered)
+            .unwrap();
+        assert_eq!(
+            all.iter()
+                .filter(|target| target.viewport_id == fullscreen.viewport_id())
+                .count(),
+            1
+        );
+        runtime.publish_windows(vec![]).unwrap();
+        assert!(
+            runtime
+                .capture_targets(CaptureScope::Selected, &selection, &registered)
+                .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_ai_actions_select_the_same_fullscreen_and_restore_root_after_ack() {
+        let root = root_identity(11, 0x503);
+        let fullscreen = main_fullscreen_identity(11, 1);
+        let fullscreen_window = window_snapshot(fullscreen.clone(), 17, 0, "still");
+        let mut snapshot = ready_snapshot();
+        snapshot.windows = vec![
+            window_snapshot(root.clone(), 17, 0, "still"),
+            fullscreen_window.clone(),
+        ];
+        let (bridge, rx, _) = runner_bridge(snapshot);
+        let runner = bridge.clone();
+        let worker = std::thread::spawn(move || {
+            for action in [KeyAction::FsAiModelRealEsrGeneralV3, KeyAction::FsClose] {
+                release_checks::run_first_ai_viewer_action(&runner, &fullscreen_window, action)
+                    .unwrap();
+                assert_eq!(
+                    runner.action_selection().unwrap(),
+                    TestScriptActionSelection::Targeted(root.clone())
+                );
+            }
+        });
+        for expected in [KeyAction::FsAiModelRealEsrGeneralV3, KeyAction::FsClose] {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    UiCommand::Log(_) => {}
+                    UiCommand::RunAction {
+                        action,
+                        selection,
+                        request,
+                    } => {
+                        assert_eq!(action, expected);
+                        assert_eq!(
+                            selection,
+                            TestScriptActionSelection::Targeted(fullscreen.clone())
+                        );
+                        assert!(request.try_deliver());
+                        break;
+                    }
+                    command => panic!("selection must not request focus: {command:?}"),
+                }
+            }
+        }
+        worker.join().unwrap();
+        assert!(
+            rx.try_iter()
+                .all(|command| matches!(command, UiCommand::Log(_)))
+        );
+    }
+
+    #[test]
     fn fullscreen_open_action_never_queues_source_focus_in_its_dispatch_pass() {
         let owner = root_identity(11, 0x503);
         let action = KeyAction::GridOpenSelected;
@@ -10225,7 +10758,7 @@ mod tests {
             hwnd: Some(identity.hwnd()),
             backend_token: Some(identity.backend_token()),
             residence: "at_rest".to_string(),
-            presentation: if identity.window_id().is_some() {
+            presentation: if !matches!(identity, TestScriptWindowIdentity::Root { .. }) {
                 TestScriptWindowPresentation::ActiveImmediate
             } else {
                 TestScriptWindowPresentation::Root

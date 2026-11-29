@@ -1,5 +1,5 @@
 ﻿================================================================
- mImageViewer (エムイメージビューワー) ポータブル版 Version 5.0.0
+ mImageViewer (エムイメージビューワー) ポータブル版 Version 5.9.0
 ================================================================
 
 Windows 向け 高速サムネイル画像ビューワー（ポータブル版）
@@ -43,6 +43,9 @@ Windows 向け 高速サムネイル画像ビューワー（ポータブル版�
   ほかの EffeTune 製品とは自動で共有しません。保存済みプリセットの
   受け渡しには、音響調整の「設定 → バックアップ / 復元」を使います。
 
+  ブラウザ連携の登録・変更はポータブル版では利用できません。
+  通常版で作成したブラウザ連携の登録には触れません。
+
 
 ----------------------------------------------------------------
  2. 使い方
@@ -81,6 +84,8 @@ Windows 向け 高速サムネイル画像ビューワー（ポータブル版�
   LICENSE-ffmpeg.txt              FFmpeg のライセンス本文
   UNRAR-LICENSE.txt               UnRAR のライセンス本文
   LIBRAW-LICENSE.txt              RAW 表示・現像のライセンス本文
+  PDFIUM-LICENSE.txt              PDF 表示と内部部品のライセンス全文と著作権表記
+  YUNET-LICENSE.txt               YuNet 顔検出器の MIT ライセンス本文と著作権表記
   LIBAVIF-LICENSE.txt             AVIF 表示のライセンス本文
   DAV1D-LICENSE.txt               AVIF 表示のライセンス本文
   LIBYUV-LICENSE.txt              AVIF 表示のライセンス本文
@@ -155,10 +160,21 @@ HEIC / JPEG XL 表示は Windows Imaging Component（WIC）を
 ----------------------------------------------------------------
 
 本体: MIT ライセンス
+任意で追加できる白黒漫画モデル MangaJaNai (作者: the-database) は
+元のファイルを変更せずに再配布します。作者の現在のライセンスは
+CC BY-NC 4.0、モデル公開時は CC BY-NC-SA 4.0 です。利用の条件は
+モデルと一緒に取得する両方のライセンス本文をご確認ください。
+https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
+
 同梱ライブラリのライセンスは以下のとおりです:
 
   - PDFium (BSD-3-Clause): Google Chrome の PDF エンジン
+    ライセンス全文と著作権表記: PDFIUM-LICENSE.txt (内部部品を含む)
+    This software is based in part on the work of the FreeType Team.
   - ONNX Runtime (MIT): Microsoft
+  - YuNet face detector — MIT License, Copyright (c) 2020 Shiqi Yu
+    ライセンス全文と著作権表記: YUNET-LICENSE.txt
   - DirectML (Microsoft 独自ライセンス): Microsoft
   - LibRaw (CDDL-1.0): LibRaw LLC
     ライセンス全文と著作権表記: LIBRAW-LICENSE.txt
@@ -185,6 +201,21 @@ HEIC / JPEG XL 表示は Windows Imaging Component（WIC）を
   - Steinberg VST3 SDK (MIT): Steinberg Media Technologies GmbH
   - Twemoji 絵文字グラフィックス (CC-BY 4.0): Twitter, Inc. and other contributors
     （注釈機能のスタンプに使用）
+
+3D 写真の追加モデル（任意ダウンロード）:
+
+  - Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物
+    重みと内部計算を fp16 化し、入力を 1 枚・504 x 504 px に固定しています。
+    再学習は行っていません。LICENSE と NOTICE はモデルと一緒に取得します。
+    環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。
+    保存先は実行ファイルと同じ場所の data\addons\depth\ 内です。
+
+文字起こしの追加モデル（任意ダウンロード）:
+
+  - OpenAI Whisper large-v3-turbo (MIT) の派生物
+    whisper.cpp v1.9.5 で ggml 形式へ変換し、Q5_0 に量子化しています。
+    再学習は行っていません。LICENSE と NOTICE はモデルと一緒に取得します。
+    保存先は実行ファイルと同じ場所の data\addons\asr\ 内です。
 
 AI モデルは各配布元のライセンスに従います。詳細は
 オンラインマニュアル（下記）を参照してください。

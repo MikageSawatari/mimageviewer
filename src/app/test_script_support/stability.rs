@@ -263,6 +263,7 @@ impl App {
                             == crate::app::hash_adjust_color_ai_params(
                                 self.effective_params(idx),
                                 self.settings.ai_feature_mode,
+                                &self.mangajanai_addon.snapshot(),
                             )
                         && !pending.cancel.load(std::sync::atomic::Ordering::Relaxed)
                 }),
@@ -363,7 +364,9 @@ mod tests {
             app.pending_auto_fs_open = true;
             app.zip_enumerate_pending = Some(ZipEnumeratePending {
                 zip_path: "pending.zip".into(),
-                restore_intent: StartupListIntent::ExplicitList,
+                presentation: crate::app::ZipEnumerationPresentation::Existing(
+                    StartupListIntent::ExplicitList,
+                ),
                 input_seq: 0,
                 cancel: cancel.clone(),
                 rx,

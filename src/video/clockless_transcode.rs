@@ -73,7 +73,7 @@ pub struct ClocklessTranscodeOptions {
     /// Run one extra swscale operation per video frame for stage attribution. This intentionally
     /// reduces throughput and must be false for the headline real-time multiple.
     pub profile_swscale: bool,
-    /// Requested source-timeline origin for this generation.
+    /// Requested source media-time origin for this generation (not raw container PTS).
     pub source_origin_secs: f64,
     /// Runtime generation identifier used only for lifecycle diagnostics.
     pub(crate) diagnostic_generation: Option<u64>,
@@ -1200,7 +1200,63 @@ fn timed_packet(
     })
 }
 
+const MAX_STARTUP_INVALID_AUDIO_PACKETS: u8 = 3;
+
+enum AudioDecodeStartup {
+    AwaitingFirstFrame { skipped_invalid_packets: u8 },
+    Strict,
+}
+
+impl AudioDecodeStartup {
+    fn new(demuxer: &str) -> Self {
+        if super::keyframe_seek::needs_verification(demuxer) {
+            Self::AwaitingFirstFrame {
+                skipped_invalid_packets: 0,
+            }
+        } else {
+            Self::Strict
+        }
+    }
+
+    fn skip_invalid_packet(&mut self, error: ffmpeg::Error) -> bool {
+        // TS/PS can resynchronize in the middle of an audio PES after seek, so
+        // their first packets can be incomplete. That evidence does not cover
+        // other containers. Allow only a few before the first decoded frame; corruption
+        // later in the stream (or in other containers) must still fail the job.
+        if let Self::AwaitingFirstFrame {
+            skipped_invalid_packets,
+        } = self
+            && matches!(error, ffmpeg::Error::InvalidData)
+            && *skipped_invalid_packets < MAX_STARTUP_INVALID_AUDIO_PACKETS
+        {
+            *skipped_invalid_packets += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn received_frame(&mut self) {
+        // Decoding preroll already establishes synchronization, even when that
+        // frame is before the requested origin or the resampler emits no chunk.
+        *self = Self::Strict;
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if let Self::AwaitingFirstFrame {
+            skipped_invalid_packets: 1..,
+        } = self
+        {
+            return Err(
+                "audio startup ended without a decoded frame after invalid packets".to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
 struct AudioPath {
+    timeline: super::media_timeline::MediaTimeline,
     decoder: ffmpeg::decoder::Audio,
     resampler: ffmpeg::software::resampling::Context,
     time_base_secs: f64,
@@ -1211,7 +1267,11 @@ struct AudioPath {
 }
 
 impl AudioPath {
-    fn open(stream: ffmpeg::Stream<'_>, output_rate: u32) -> Result<Self, String> {
+    fn open(
+        stream: ffmpeg::Stream<'_>,
+        output_rate: u32,
+        timeline: super::media_timeline::MediaTimeline,
+    ) -> Result<Self, String> {
         let time_base = stream.time_base();
         let context = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
             .map_err(|error| format!("audio decoder context: {error}"))?;
@@ -1233,6 +1293,7 @@ impl AudioPath {
         )
         .map_err(|error| format!("audio resampler open: {error}"))?;
         Ok(Self {
+            timeline,
             decoder,
             resampler,
             time_base_secs: f64::from(time_base.numerator()) / f64::from(time_base.denominator()),
@@ -1247,7 +1308,10 @@ impl AudioPath {
         let pts = self.next_pts_secs.unwrap_or_else(|| {
             frame
                 .pts()
-                .map(|pts| pts as f64 * self.time_base_secs)
+                .map(|pts| {
+                    self.timeline
+                        .raw_to_media_secs(pts as f64 * self.time_base_secs)
+                })
                 .unwrap_or(0.0)
         });
         let delay = self
@@ -2174,6 +2238,7 @@ fn run_clockless_stream_inner(
     let open_started = Instant::now();
     let mut input = ffmpeg::format::input(&options.path)
         .map_err(|error| format!("open input {}: {error}", options.path.display()))?;
+    let media_timeline = super::media_timeline::MediaTimeline::from_input(&input);
     let times = ClocklessStageTimes {
         demux_secs: open_started.elapsed().as_secs_f64(),
         ..ClocklessStageTimes::default()
@@ -2186,7 +2251,9 @@ fn run_clockless_stream_inner(
     });
     let video_stream_index = video_stream.as_ref().map(|stream| stream.index());
     let video_time_base = video_stream.as_ref().map(|stream| stream.time_base());
-    let video_start_secs = video_stream.as_ref().map(stream_start_secs);
+    let video_start_secs = video_stream
+        .as_ref()
+        .map(|stream| stream_start_secs(stream, media_timeline));
     let frame_rate = video_stream
         .as_ref()
         .map(|stream| selected_frame_rate(stream.avg_frame_rate(), stream.rate()))
@@ -2226,7 +2293,9 @@ fn run_clockless_stream_inner(
         .flatten()
         .filter(|stream| stream.parameters().medium() == MediaType::Audio);
     let audio_stream_index = audio_stream.as_ref().map(|stream| stream.index());
-    let audio_start_secs = audio_stream.as_ref().map(stream_start_secs);
+    let audio_start_secs = audio_stream
+        .as_ref()
+        .map(|stream| stream_start_secs(stream, media_timeline));
     let source_start_secs = audio_start_secs
         .into_iter()
         .chain(video_start_secs)
@@ -2243,7 +2312,7 @@ fn run_clockless_stream_inner(
     // convert that rate as needed.
     let processing_sample_rate = audio_processing.processing_sample_rate();
     let mut audio_path = audio_stream
-        .map(|stream| AudioPath::open(stream, processing_sample_rate))
+        .map(|stream| AudioPath::open(stream, processing_sample_rate, media_timeline))
         .transpose()?;
     if options.include_audio && audio_path.is_none() {
         return Err("include_audio was requested but the input has no audio stream".to_owned());
@@ -2354,20 +2423,20 @@ fn run_clockless_stream_inner(
         f64::from(time_base.numerator()) / f64::from(time_base.denominator())
     });
     let mut next_video_pts = source_origin_secs;
+    let mut packet_reader = super::keyframe_seek::PacketReader::default();
+    let mut audio_startup = AudioDecodeStartup::new(input.format().name());
     if source_origin_secs > source_start_secs + f64::EPSILON {
-        let target = (source_origin_secs * 1_000_000.0).round() as i64;
-        let seek_result = unsafe {
-            ffmpeg::ffi::av_seek_frame(
-                input.as_mut_ptr(),
-                -1,
-                target,
-                ffmpeg::ffi::AVSEEK_FLAG_BACKWARD as i32,
-            )
-        };
-        if seek_result < 0 {
-            return Err(format!(
-                "clockless seek to {source_origin_secs:.3}s failed: {seek_result}"
-            ));
+        let target =
+            (media_timeline.media_to_raw_secs(source_origin_secs) * 1_000_000.0).round() as i64;
+        let seek_result = packet_reader
+            .seek(&mut input, -1, target, video_stream_index, || {
+                control.checkpoint().is_err()
+            })
+            .map_err(|error| {
+                format!("clockless seek to {source_origin_secs:.3}s failed: {error}")
+            })?;
+        if matches!(seek_result, super::keyframe_seek::SeekOutcome::Aborted) {
+            return Err("clockless transcode cancelled".to_owned());
         }
         if let Some(decoder) = video_decoder.as_mut() {
             decoder.decoder_mut().flush();
@@ -2378,18 +2447,17 @@ fn run_clockless_stream_inner(
         }
     }
     let mut reached_limit = false;
-    let mut packets = input.packets();
     while !reached_limit {
         state.checkpoint()?;
         let started = Instant::now();
-        let item = packets.next();
+        let item = packet_reader.next(&mut input);
         state.times.demux_secs += started.elapsed().as_secs_f64();
         let Some(item) = item else {
             break;
         };
         let (stream, packet) = item.map_err(|error| format!("demux packet: {error}"))?;
         state.packets = state.packets.saturating_add(1);
-        if Some(stream.index()) == video_stream_index {
+        if Some(stream) == video_stream_index {
             state.checkpoint()?;
             let send_started = Instant::now();
             let decoder = video_decoder
@@ -2408,7 +2476,7 @@ fn run_clockless_stream_inner(
                 match received {
                     Ok(()) => {
                         let pts = super::decoder::video_frame_timestamp(&frame)
-                            .map(|pts| pts as f64 * video_tb_secs)
+                            .map(|pts| media_timeline.raw_to_media_secs(pts as f64 * video_tb_secs))
                             .unwrap_or(next_video_pts);
                         next_video_pts = pts
                             + f64::from(
@@ -2441,16 +2509,27 @@ fn run_clockless_stream_inner(
                     Err(error) => return Err(format!("video receive_frame: {error}")),
                 }
             }
-        } else if Some(stream.index()) == audio_stream_index {
+        } else if Some(stream) == audio_stream_index {
             let path = audio_path
                 .as_mut()
                 .expect("index exists only with audio path");
             state.checkpoint()?;
             let send_started = Instant::now();
-            path.decoder
-                .send_packet(&packet)
-                .map_err(|error| format!("audio send_packet: {error}"))?;
+            #[cfg(test)]
+            let send_result = tests::injected_audio_send_result()
+                .unwrap_or_else(|| path.decoder.send_packet(&packet));
+            #[cfg(not(test))]
+            let send_result = path.decoder.send_packet(&packet);
             state.times.audio_decode_resample_secs += send_started.elapsed().as_secs_f64();
+            if let Err(error) = send_result {
+                if audio_startup.skip_invalid_packet(error) {
+                    crate::logger::log(format!(
+                        "remote-stream clockless audio send_packet: {error}; skipping incomplete TS/PS startup packet"
+                    ));
+                    continue;
+                }
+                return Err(format!("audio send_packet: {error}"));
+            }
             loop {
                 let mut frame = Audio::empty();
                 let receive_started = Instant::now();
@@ -2458,6 +2537,9 @@ fn run_clockless_stream_inner(
                 state.times.audio_decode_resample_secs += receive_started.elapsed().as_secs_f64();
                 match received {
                     Ok(()) => {
+                        audio_startup.received_frame();
+                        #[cfg(test)]
+                        tests::audio_frame_received_for_injection(&frame, path, source_origin_secs);
                         let convert_started = Instant::now();
                         let chunk = path.frame_to_chunk(&mut frame)?;
                         state.times.audio_decode_resample_secs +=
@@ -2506,7 +2588,7 @@ fn run_clockless_stream_inner(
                 match decoder.decoder_mut().receive_frame(&mut frame) {
                     Ok(()) => {
                         let pts = super::decoder::video_frame_timestamp(&frame)
-                            .map(|pts| pts as f64 * video_tb_secs)
+                            .map(|pts| media_timeline.raw_to_media_secs(pts as f64 * video_tb_secs))
                             .unwrap_or(next_video_pts);
                         let rate = frame_rate.expect("video frames require a frame rate");
                         next_video_pts =
@@ -2529,6 +2611,9 @@ fn run_clockless_stream_inner(
                 let mut frame = Audio::empty();
                 match path.decoder.receive_frame(&mut frame) {
                     Ok(()) => {
+                        audio_startup.received_frame();
+                        #[cfg(test)]
+                        tests::audio_frame_received_for_injection(&frame, path, source_origin_secs);
                         if let Some(chunk) = path.frame_to_chunk(&mut frame)?
                             && chunk.audible_pts_secs + chunk.duration_secs >= source_origin_secs
                         {
@@ -2547,6 +2632,7 @@ fn run_clockless_stream_inner(
         }
     }
 
+    audio_startup.finish()?;
     finish_transcode(
         state,
         audio_path.as_mut(),
@@ -2704,13 +2790,18 @@ fn retained_segment_capacity(segment_capacity: usize) -> Result<usize, String> {
         })
 }
 
-fn stream_start_secs(stream: &ffmpeg::Stream<'_>) -> f64 {
+fn stream_start_secs(
+    stream: &ffmpeg::Stream<'_>,
+    timeline: super::media_timeline::MediaTimeline,
+) -> f64 {
     let start = stream.start_time();
     if start == i64::MIN {
         return 0.0;
     }
     let time_base = stream.time_base();
-    start as f64 * f64::from(time_base.numerator()) / f64::from(time_base.denominator())
+    timeline.raw_to_media_secs(
+        start as f64 * f64::from(time_base.numerator()) / f64::from(time_base.denominator()),
+    )
 }
 
 fn selected_frame_rate(
@@ -2726,6 +2817,7 @@ fn selected_frame_rate(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::Path;
     use std::sync::atomic::{AtomicU32, AtomicUsize};
     use std::sync::mpsc;
@@ -2733,6 +2825,79 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    // This driver runs synchronously on the calling thread. Keep injected send
+    // results local to that thread so concurrent transcode tests are unaffected.
+    enum AudioSendFault {
+        Errors { remaining: u8, error: ffmpeg::Error },
+        AfterFirstFrame(ffmpeg::Error),
+        NoDecodedFrames { invalid_remaining: u8 },
+    }
+
+    thread_local! {
+        static AUDIO_SEND_FAULT: RefCell<Option<AudioSendFault>> = const { RefCell::new(None) };
+    }
+
+    struct AudioSendFaultGuard;
+
+    impl AudioSendFaultGuard {
+        fn install(fault: AudioSendFault) -> Self {
+            AUDIO_SEND_FAULT.with(|slot| {
+                assert!(slot.borrow_mut().replace(fault).is_none());
+            });
+            Self
+        }
+    }
+
+    impl Drop for AudioSendFaultGuard {
+        fn drop(&mut self) {
+            AUDIO_SEND_FAULT.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
+    pub(super) fn injected_audio_send_result() -> Option<Result<(), ffmpeg::Error>> {
+        AUDIO_SEND_FAULT.with(|slot| match slot.borrow_mut().as_mut()? {
+            AudioSendFault::Errors { remaining, error } if *remaining > 0 => {
+                *remaining -= 1;
+                Some(Err(*error))
+            }
+            AudioSendFault::NoDecodedFrames { invalid_remaining } => {
+                if *invalid_remaining > 0 {
+                    *invalid_remaining -= 1;
+                    Some(Err(ffmpeg::Error::InvalidData))
+                } else {
+                    // Consume this finite fixture to real demux EOF without
+                    // feeding more audio, exercising the no-frame terminal path.
+                    Some(Ok(()))
+                }
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn audio_frame_received_for_injection(
+        frame: &Audio,
+        path: &AudioPath,
+        source_origin_secs: f64,
+    ) {
+        AUDIO_SEND_FAULT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(AudioSendFault::AfterFirstFrame(error)) = slot.as_ref() {
+                let pts_secs = frame
+                    .pts()
+                    .map(|pts| path.timeline.raw_to_media_secs(pts as f64 * path.time_base_secs))
+                    .expect("first injected-fault fixture frame has a timestamp");
+                assert!(
+                    pts_secs < source_origin_secs,
+                    "the fault must follow a decoded preroll frame: {pts_secs} >= {source_origin_secs}",
+                );
+                *slot = Some(AudioSendFault::Errors {
+                    remaining: 1,
+                    error: *error,
+                });
+            }
+        });
+    }
 
     struct FakeVstProcessor {
         sample_rate: u32,
@@ -4341,6 +4506,396 @@ mod tests {
         );
     }
 
+    fn assert_remote_timeline_origin(fixture_name: &str, requested: f64, expected_origin: f64) {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/timeline-origin")
+            .join(fixture_name);
+        let mut options = ClocklessTranscodeOptions::benchmark(fixture, 1);
+        options.hw_decode = false;
+        options.encoder =
+            EncoderPreference::Encoder(super::super::stream::encoder::H264EncoderKind::OpenH264);
+        options.quality = ClocklessQuality::Minimum;
+        options.source_origin_secs = requested;
+        options.max_source_secs = Some(2.5);
+        options.segment_capacity = 4;
+        let control = ClocklessTranscodeControl::auto_releasing(options.segment_capacity).unwrap();
+        let output = ClocklessStreamOutput::new(options.segment_capacity, requested).unwrap();
+        let report = run_clockless_stream(
+            &options,
+            &control,
+            output.clone(),
+            ClocklessAudioProcessing::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(report.video_frames > 25, "{fixture_name}");
+        assert!(report.audio_frames > 0, "{fixture_name}");
+        let metrics = output.metrics();
+        assert_eq!(
+            metrics.source_origin_secs, expected_origin,
+            "{fixture_name}"
+        );
+        assert_eq!(
+            metrics.generated_start_secs, expected_origin,
+            "{fixture_name}"
+        );
+        assert!(
+            metrics.generated_end_secs > expected_origin + 2.0,
+            "{fixture_name}"
+        );
+
+        // Read the actual fMP4 output with the same avformat as the application;
+        // an origin reported correctly while raw PTS leak into the mux must fail.
+        let mut bytes = output.init_segment().expect("encoded init segment");
+        for sequence in 0..=metrics.latest_sequence.expect("encoded media segment") {
+            match output.segment(sequence) {
+                ClocklessSegmentBytes::Found(segment) => bytes.extend(segment),
+                other => panic!("missing encoded segment {sequence}: {other:?}"),
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("timeline-origin.mp4");
+        std::fs::write(&path, bytes).unwrap();
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(MediaType::Video).unwrap();
+        let video_index = stream.index();
+        let context =
+            ffmpeg::codec::context::Context::from_parameters(stream.parameters()).unwrap();
+        let mut decoder = context.decoder().video().unwrap();
+        let mut first_video_pts = None;
+        let mut first_audio_pts = None;
+        let mut first_frame = None;
+        for item in input.packets() {
+            let (stream, packet) = item.unwrap();
+            let time_base = stream.time_base();
+            let pts = packet.pts().map(|pts| {
+                pts as f64 * f64::from(time_base.numerator()) / f64::from(time_base.denominator())
+            });
+            if stream.index() == video_index {
+                first_video_pts = first_video_pts.or(pts);
+                if first_frame.is_none() {
+                    decoder.send_packet(&packet).unwrap();
+                    let mut frame = Video::empty();
+                    if decoder.receive_frame(&mut frame).is_ok() {
+                        first_frame = Some(frame);
+                    }
+                }
+            } else if stream.parameters().medium() == MediaType::Audio {
+                first_audio_pts = first_audio_pts.or(pts);
+            }
+        }
+        let relative = first_video_pts.expect("encoded video PTS");
+        assert!(
+            relative.abs() < 0.08,
+            "{fixture_name}: first video PTS {relative}"
+        );
+        let audio_relative = first_audio_pts.expect("encoded audio PTS");
+        assert!(
+            audio_relative.abs() < 0.08,
+            "{fixture_name}: first audio PTS {audio_relative}"
+        );
+        let client_position = metrics.source_origin_secs + relative;
+        assert!(
+            (client_position - expected_origin).abs() < 0.08,
+            "{fixture_name}: client position {client_position}"
+        );
+
+        // All requests address the fifth one-second colour (magenta). The
+        // negative-origin case also rejects a missing input seek conversion:
+        // seeking raw +4s would skip the requested content around raw -0.6s.
+        let frame = first_frame.expect("decoded first output video frame");
+        let mut scaler = ScaleContext::get(
+            frame.format(),
+            frame.width(),
+            frame.height(),
+            Pixel::RGB24,
+            frame.width(),
+            frame.height(),
+            ScaleFlags::BILINEAR,
+        )
+        .unwrap();
+        let mut rgb = Video::empty();
+        scaler.run(&frame, &mut rgb).unwrap();
+        let offset = rgb.stride(0) * (rgb.height() as usize / 2) + 3 * (rgb.width() as usize / 2);
+        let pixel = &rgb.data(0)[offset..offset + 3];
+        for (actual, expected) in pixel.iter().zip([255_i16, 0, 255]) {
+            assert!(
+                (i16::from(*actual) - expected).abs() <= 12,
+                "{fixture_name}: first pixel {pixel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_timeline_origin_large_ts_seeks_media_time_and_encodes_relative_segments() {
+        assert_remote_timeline_origin("large-origin.ts", 4.0, 4.0);
+    }
+
+    #[test]
+    fn remote_mpeg_seek_first_segment_starts_with_oracle_frame_after_origin() {
+        use crate::video::keyframe_seek_test_support::{Fixture, assert_frame_id};
+        for name in [
+            "h264-small.ts",
+            "mpeg2-large.ts",
+            "hevc-open.ts",
+            "mpeg2-missing-pts.mpg",
+            "mid-gop.ts",
+            "mid-gop.mpg",
+            "control.mp4",
+        ] {
+            let fixture = Fixture::load(name);
+            // The request is after the final key but before a delayed tail
+            // frame. Remote keeps its existing first-PTS-at-or-after rule.
+            let requested = fixture.frames[fixture.frames.len() - 7].media_secs - 0.003;
+            let expected = fixture.first_at_or_after(requested);
+            let mut options = ClocklessTranscodeOptions::benchmark(fixture.path.clone(), 1);
+            options.hw_decode = false;
+            options.encoder = EncoderPreference::Encoder(
+                super::super::stream::encoder::H264EncoderKind::OpenH264,
+            );
+            options.quality = ClocklessQuality::Minimum;
+            options.source_origin_secs = requested;
+            options.max_source_secs = None;
+            options.segment_capacity = 4;
+            let control = ClocklessTranscodeControl::auto_releasing(4).unwrap();
+            let output = ClocklessStreamOutput::new(4, requested).unwrap();
+            let report = run_clockless_stream(
+                &options,
+                &control,
+                output.clone(),
+                ClocklessAudioProcessing::default(),
+                |_| {},
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(report.video_frames > 0, "{name}: no encoded tail frame");
+            assert!(report.audio_frames > 0, "{name}: no encoded tail audio");
+            let mut bytes = output.init_segment().expect("encoded init segment");
+            let ClocklessSegmentBytes::Found(segment) = output.segment(0) else {
+                panic!("{name}: missing first media segment");
+            };
+            bytes.extend(segment);
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("first-segment.mp4");
+            std::fs::write(&path, bytes).unwrap();
+            let mut input = ffmpeg::format::input(&path).unwrap();
+            let stream = input.streams().best(MediaType::Video).unwrap();
+            let video_index = stream.index();
+            let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+                .unwrap()
+                .decoder()
+                .video()
+                .unwrap();
+            let audio_stream = input.streams().best(MediaType::Audio).unwrap();
+            assert_eq!(
+                audio_stream.parameters().id(),
+                ffmpeg::codec::Id::AAC,
+                "{name}: first segment must retain AAC audio",
+            );
+            let audio_index = audio_stream.index();
+            let mut audio_decoder =
+                ffmpeg::codec::context::Context::from_parameters(audio_stream.parameters())
+                    .unwrap()
+                    .decoder()
+                    .audio()
+                    .unwrap();
+            let mut first_frame = None;
+            let mut nonzero_audio = false;
+            for item in input.packets() {
+                let (stream, packet) = item.unwrap();
+                if stream.index() == video_index && first_frame.is_none() {
+                    decoder.send_packet(&packet).unwrap();
+                    let mut frame = Video::empty();
+                    if decoder.receive_frame(&mut frame).is_ok() {
+                        first_frame = Some(frame);
+                    }
+                } else if stream.index() == audio_index {
+                    audio_decoder.send_packet(&packet).unwrap();
+                    let mut audio = Audio::empty();
+                    while audio_decoder.receive_frame(&mut audio).is_ok() {
+                        assert_eq!(audio.format(), Sample::F32(SampleType::Planar));
+                        nonzero_audio |= audio
+                            .plane::<f32>(0)
+                            .iter()
+                            .any(|sample| sample.is_finite() && sample.abs() > 1.0e-6);
+                    }
+                }
+            }
+            assert!(
+                nonzero_audio,
+                "{name}: first segment lost the sine PCM audio"
+            );
+            let frame = first_frame.unwrap_or_else(|| {
+                decoder.send_eof().unwrap();
+                let mut frame = Video::empty();
+                decoder.receive_frame(&mut frame).unwrap();
+                frame
+            });
+            let mut scaler = ScaleContext::get(
+                frame.format(),
+                frame.width(),
+                frame.height(),
+                Pixel::RGBA,
+                96,
+                64,
+                ScaleFlags::BILINEAR,
+            )
+            .unwrap();
+            let mut rgba = Video::empty();
+            scaler.run(&frame, &mut rgba).unwrap();
+            let packed = (0..64)
+                .flat_map(|row| {
+                    let offset = row * rgba.stride(0);
+                    rgba.data(0)[offset..offset + 96 * 4].iter().copied()
+                })
+                .collect::<Vec<_>>();
+            assert_frame_id(
+                &packed,
+                96,
+                64,
+                expected.frame_id,
+                &format!("Remote first segment {name} origin={requested}"),
+            );
+        }
+    }
+
+    fn run_remote_audio_send_fault(
+        fixture_name: &str,
+        fault: AudioSendFault,
+    ) -> (
+        Result<ClocklessTranscodeReport, String>,
+        ClocklessStreamOutput,
+    ) {
+        use crate::video::keyframe_seek_test_support::Fixture;
+
+        let fixture = Fixture::load(fixture_name);
+        let requested = fixture.frames[fixture.frames.len() - 7].media_secs - 0.003;
+        let mut options = ClocklessTranscodeOptions::benchmark(fixture.path, 1);
+        options.hw_decode = false;
+        options.encoder =
+            EncoderPreference::Encoder(super::super::stream::encoder::H264EncoderKind::OpenH264);
+        options.quality = ClocklessQuality::Minimum;
+        options.source_origin_secs = requested;
+        options.max_source_secs = None;
+        options.segment_capacity = 4;
+        let control = ClocklessTranscodeControl::auto_releasing(4).unwrap();
+        let output = ClocklessStreamOutput::new(4, requested).unwrap();
+        let _fault = AudioSendFaultGuard::install(fault);
+        let result = run_clockless_stream(
+            &options,
+            &control,
+            output.clone(),
+            ClocklessAudioProcessing::default(),
+            |_| {},
+        );
+        (result, output)
+    }
+
+    fn assert_audio_send_fault_is_fatal(
+        fixture_name: &str,
+        fault: AudioSendFault,
+        error: ffmpeg::Error,
+    ) {
+        let (result, output) = run_remote_audio_send_fault(fixture_name, fault);
+        assert_eq!(result.unwrap_err(), format!("audio send_packet: {error}"));
+        let metrics = output.metrics();
+        assert!(
+            !metrics.ended,
+            "an audio decode failure must not publish success"
+        );
+        assert_eq!(
+            metrics.generated_end_secs, metrics.source_origin_secs,
+            "startup/preroll errors must not advance the published watermark",
+        );
+    }
+
+    #[test]
+    fn remote_mpeg_audio_startup_recovers_within_three_invalid_packets() {
+        let (result, output) = run_remote_audio_send_fault(
+            "h264-small.ts",
+            AudioSendFault::Errors {
+                remaining: 3,
+                error: ffmpeg::Error::InvalidData,
+            },
+        );
+        let report = result.unwrap();
+        assert!(report.audio_frames > 0);
+        let metrics = output.metrics();
+        assert!(metrics.ended);
+        assert!(metrics.generated_end_secs > metrics.source_origin_secs);
+    }
+
+    #[test]
+    fn remote_mpeg_audio_startup_fourth_invalid_packet_is_fatal() {
+        assert_audio_send_fault_is_fatal(
+            "h264-small.ts",
+            AudioSendFault::Errors {
+                remaining: 4,
+                error: ffmpeg::Error::InvalidData,
+            },
+            ffmpeg::Error::InvalidData,
+        );
+    }
+
+    #[test]
+    fn remote_mpeg_audio_invalid_packet_after_first_preroll_frame_is_fatal() {
+        // The verified seek starts before this tail request. The hook arms on
+        // receive_frame, before origin filtering, rather than on encoded audio.
+        assert_audio_send_fault_is_fatal(
+            "h264-small.ts",
+            AudioSendFault::AfterFirstFrame(ffmpeg::Error::InvalidData),
+            ffmpeg::Error::InvalidData,
+        );
+    }
+
+    #[test]
+    fn remote_non_mpeg_audio_invalid_startup_packet_is_fatal() {
+        assert_audio_send_fault_is_fatal(
+            "control.mp4",
+            AudioSendFault::Errors {
+                remaining: 1,
+                error: ffmpeg::Error::InvalidData,
+            },
+            ffmpeg::Error::InvalidData,
+        );
+    }
+
+    #[test]
+    fn remote_mpeg_audio_other_startup_error_is_fatal() {
+        assert_audio_send_fault_is_fatal(
+            "h264-small.ts",
+            AudioSendFault::Errors {
+                remaining: 1,
+                error: ffmpeg::Error::Bug,
+            },
+            ffmpeg::Error::Bug,
+        );
+    }
+
+    #[test]
+    fn remote_mpeg_audio_eof_after_invalid_packets_without_decoded_frame_is_fatal() {
+        let (result, output) = run_remote_audio_send_fault(
+            "h264-small.ts",
+            AudioSendFault::NoDecodedFrames {
+                invalid_remaining: 3,
+            },
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "audio startup ended without a decoded frame after invalid packets",
+        );
+        assert!(!output.metrics().ended);
+    }
+
+    #[test]
+    fn remote_timeline_origin_wrap_ts_seeks_negative_raw_locator_and_relative_segments() {
+        assert_remote_timeline_origin("wrap-origin.ts", 4.0, 4.0);
+    }
+
+    #[test]
+    fn remote_timeline_origin_positive_mkv_keeps_container_time() {
+        assert_remote_timeline_origin("positive-origin.mkv", 14.0, 14.0);
+    }
+
     #[test]
     fn finite_audio_only_fixture_uses_the_shared_clockless_hls_pipeline() {
         let temp = tempfile::tempdir().unwrap();
@@ -4497,6 +5052,7 @@ mod tests {
 
     #[test]
     fn finite_fixture_flushes_final_fragment_and_endlist() {
+        crate::test_gpu_group::assert_gpu_test_group();
         let temp = tempfile::tempdir().unwrap();
         let generated_path = temp.path().join("finite-av.avi");
         let external_path = std::env::var_os("MIV_CLOCKLESS_EOF_FIXTURE").map(PathBuf::from);
@@ -4567,6 +5123,7 @@ mod tests {
 
     #[test]
     fn finite_source_reaches_end_after_filling_the_live_window_without_a_next_fetch() {
+        crate::test_gpu_group::assert_gpu_test_group();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("full-window-finite-av.avi");
         // 2 fps for 4.5 seconds: two complete 2-second fragments plus a finite tail. With a

@@ -1,9 +1,51 @@
 //! Read-only witnesses and normal producers for the isolated release-check recipe.
 use super::{App, GridItem, ThumbnailState, container_cache_base_key};
-use crate::test_script::release_checks::{self as protocol, Observation, Operation};
+use crate::test_script::release_checks::{
+    self as protocol, CatalogProbeTarget, Observation, Operation,
+};
 use serde_json::{Value, json};
 
 impl App {
+    fn release_check_catalog_target(&self, item: &GridItem) -> CatalogProbeTarget {
+        match self.thumb_storage_scope() {
+            super::ThumbStorageScope::MultiParent => {
+                let source = match item {
+                    GridItem::Image(path) => path,
+                    GridItem::ZipFile(path) | GridItem::PdfFile(path) => {
+                        // Resolving pin fallback can stat/open sources. The diagnostic
+                        // fixture has no container pins; never guess its actual route.
+                        if self
+                            .folder_pin_map
+                            .contains_key(&crate::path_key::normalize_keep_drive(path))
+                        {
+                            return CatalogProbeTarget::Unsupported(
+                                "multi-parent ZIP/PDF pin resolution",
+                            );
+                        }
+                        path
+                    }
+                    _ => return CatalogProbeTarget::Fixed,
+                };
+                match super::parent_row_for_item(
+                    item,
+                    source,
+                    Some(self.settings.folder_thumb_sort),
+                    self.settings.folder_thumb_depth,
+                ) {
+                    Some(row) => CatalogProbeTarget::Parent {
+                        row,
+                        work: crate::catalog::CatalogWork::default(),
+                    },
+                    None => CatalogProbeTarget::Fixed,
+                }
+            }
+            super::ThumbStorageScope::CollectionRoot => {
+                CatalogProbeTarget::Unsupported("collection root is outside release fixtures")
+            }
+            _ => CatalogProbeTarget::Fixed,
+        }
+    }
+
     // Persistence is not navigation readiness: normal pin consumers can still
     // start a same-folder reload whose sidecar restore refuses the next open.
     // Project the existing owners; never drain them or bypass their UI paths.
@@ -99,6 +141,7 @@ impl App {
                     .is_some_and(ThumbnailState::is_terminal)
             })
             .count();
+        let mut catalog_targets = std::collections::HashMap::new();
         let targets: Vec<_> = keep.iter().filter_map(|&i| {
             let item=self.items.get(i)?;
             let base=match item {
@@ -106,7 +149,10 @@ impl App {
                     crate::thumb_loader::folder_thumb_cache_key_for_path(path,self.use_full_path_cache_keys(),self.settings.folder_thumb_sort,self.settings.folder_thumb_depth,crate::catalog::FolderThumbProvenance::Seeded),
                 _=>container_cache_base_key(item,self.use_full_path_cache_keys(),Some(self.settings.folder_thumb_sort),self.settings.folder_thumb_depth),
             }
-                .or_else(|| match item { GridItem::Image(p)|GridItem::Video(p) => p.file_name().map(|p|p.to_string_lossy().into_owned()), _=>None })?;
+                .or_else(|| match item {
+                    GridItem::Image(p) if self.use_full_path_cache_keys() => Some(super::image_full_path_cache_key(p)),
+                    GridItem::Image(p)|GridItem::Video(p) => p.file_name().map(|p|p.to_string_lossy().into_owned()), _=>None })?;
+            catalog_targets.insert(i, self.release_check_catalog_target(item));
             Some(json!({"key":item.perf_key(),"idx":i,"items_gen":self.items_generation,"cache_base_key":base}))
         }).collect();
         // Match the grid's ordinary-work projection: video waits are accounted for
@@ -135,12 +181,14 @@ impl App {
                 "search_active":self.global_search.active,"search_focused":self.global_search.has_focus,
                 "search_query":self.global_search.draft(),"search_done":self.global_search.done,
                 "search_searching":self.global_search.is_searching(),
+                "search_results_settled":self.global_search.metadata_results_settled(),
                 "search_hits":self.global_search.all_hits.iter().map(|h|h.path.clone()).collect::<Vec<_>>(),
                 "is_fullscreen":snapshot.is_fullscreen,"cache_policy_off":matches!(self.settings.cache_policy,crate::settings::CachePolicy::Off),
                 "ai_pending":self.ai_upscale_pending.len()+self.final_ai_pending.len(),"ai_ready":self.ai_upscale_cache.len()+self.final_ai_cache.len(),
                 "ai_backend":self.ai_runtime_init.ready_runtime().map(|r|r.active_backend().effective.as_str()),
                 "tray_available":self.tray_controller.is_some(),"targets":targets}),
             catalog: self.current_color_catalog.clone(),
+            catalog_targets,
             cache: self.current_color_cache_map.clone(),
             pins: self.folder_thumb_pin_db.clone(),
         }
@@ -161,12 +209,11 @@ impl App {
                         if !self.release_check_interaction_ready() {
                             return Err("environment: release open attempted before list interaction readiness".into());
                         }
-                        if !self.load_folder_with_scan_owned(
-                            path,
-                            None,
-                            super::OpenRequestOwner::Navigation,
+                        if !matches!(self.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_scan_route(
+                            path, false, super::OpenRequestOwner::Navigation,
                             super::StartupListIntent::ExplicitList,
-                        ) {
+                            super::DirectoryScanRoute::UiThread(super::UiThreadScanReason::ReleaseCheck),
+                        ), super::FolderOpenOutcome::Loaded) {
                             return Err(
                                 "environment: normal release folder open was not admitted".into()
                             );
@@ -274,6 +321,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_checks_search_observation_waits_for_rated_batch_adoption() {
+        let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let paths: Vec<_> = (0..3)
+            .map(|n| app.tmp.path().join(format!("search-hit-{n}.png")))
+            .collect();
+        let hits = paths
+            .iter()
+            .map(|path| crate::global_search::GlobalHit {
+                kind: crate::fts_index::IndexKind::Image,
+                path: path.to_string_lossy().into_owned(),
+                score: 1.0,
+                stars: 0,
+                mtime: 0,
+                file_size: Some(1),
+            })
+            .collect();
+        app.items_are_global_search_view = false;
+        app.global_search.active = true;
+        app.global_search.metadata_draft = "needle".into();
+        app.global_search.last_executed = "needle".into();
+        app.global_search.hold_metadata_rated_batch_for_test(hits);
+        app.global_search.done = true;
+        let before = app.release_check_observation(&ctx).value;
+        assert_eq!(before["search_done"], true);
+        assert_eq!(before["search_searching"], false);
+        assert_eq!(before["search_results_settled"], false);
+        assert_eq!(before["search_hits"], json!([]));
+        app.poll_search_page_edit_prepare(&ctx);
+        assert_eq!(
+            app.release_check_observation(&ctx).value["search_results_settled"],
+            false
+        );
+        app.release_search_ready_for_test();
+        app.poll_search_page_edit_prepare(&ctx);
+        let after = app.release_check_observation(&ctx).value;
+        assert_eq!(after["search_done"], true);
+        assert_eq!(after["search_results_settled"], true);
+        let expected: Vec<_> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(after["search_hits"], json!(expected));
+    }
+
+    #[test]
+    fn section1741_release_search_image_observation_captures_parent_and_request_keys() {
+        let mut app = crate::app::setup_app_for_test();
+        let origin = app.tmp.path().join("origin");
+        let parent = app.tmp.path().join("search-hit-parent");
+        let image = parent.join("cover.png");
+        app.current_folder = Some(origin);
+        app.items_are_global_search_view = true;
+        app.items = vec![GridItem::Image(image.clone())];
+        app.keep_set.insert(0);
+
+        // The source and parent do not exist: observation must remain pure.
+        let observation = app.release_check_observation(&egui::Context::default());
+        assert_eq!(
+            observation.value["targets"][0]["cache_base_key"],
+            super::super::image_full_path_cache_key(&image)
+        );
+        match observation.catalog_targets.get(&0).unwrap() {
+            CatalogProbeTarget::Parent { row, .. } => {
+                assert_eq!(row.folder, parent);
+                assert_eq!(row.source, image);
+                assert_eq!(row.row_key, "cover.png");
+            }
+            _ => panic!("a search image must witness its physical parent catalog"),
+        }
+        assert!(!parent.exists());
+    }
+
+    #[test]
+    fn section1741_release_container_pin_witness_is_explicitly_unsupported() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items_are_global_search_view = true;
+        let path = app.tmp.path().join("book.zip");
+        let item = GridItem::ZipFile(path.clone());
+        assert!(matches!(
+            app.release_check_catalog_target(&item),
+            CatalogProbeTarget::Parent { .. }
+        ));
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&path),
+            crate::folder_thumb_pins::FolderPinSource::ZipEntry {
+                zip_rel: String::new(),
+                entry: "cover.png".into(),
+            }
+            .into(),
+        );
+        assert!(matches!(
+            app.release_check_catalog_target(&item),
+            CatalogProbeTarget::Unsupported(_)
+        ));
+        for item in [GridItem::Folder(path.clone()), GridItem::Video(path)] {
+            assert!(matches!(
+                app.release_check_catalog_target(&item),
+                CatalogProbeTarget::Fixed
+            ));
+        }
+    }
+
+    #[test]
     fn release_pin_refresh_must_finish_before_a_following_open() {
         let mut app = crate::app::setup_app_for_test();
         // The shared fixture opts out of automatic recovery for synchronous
@@ -293,6 +445,27 @@ mod tests {
         assert!(!app.release_check_interaction_ready());
         app.consume_folder_thumb_pin_dirty();
         assert!(app.folder_thumb_pin_dirty.is_empty());
+        assert!(!app.release_check_interaction_ready());
+        // A real-directory refresh now uses staged preflight even without an
+        // mtime. Adopt it without polling the newly started sidecar restore.
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        assert!(matches!(
+            app.top_level_grid_view.history_navigation_transition(),
+            Some(super::super::HistoryNavigationTransition::Physical(_))
+        ));
+        while app
+            .top_level_grid_view
+            .history_navigation_transition()
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pin refresh preflight did not finish"
+            );
+            app.poll_collection_history_transition(&ctx);
+            std::thread::yield_now();
+        }
         // Reproduce the actual failure: the pin consumer starts sidecar
         // restoration, then the normal physical open refuses visible adoption.
         assert!(app.sidecar_restore_active());
@@ -303,8 +476,8 @@ mod tests {
             super::super::OpenRequestOwner::Navigation,
             super::super::StartupListIntent::ExplicitList,
         ));
+        assert!(!app.direct_navigation_scan_pending());
         assert_eq!(app.current_folder.as_ref(), Some(&child));
-        let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.sidecar_restore_active() {
             assert!(
@@ -322,6 +495,7 @@ mod tests {
             super::super::OpenRequestOwner::Navigation,
             super::super::StartupListIntent::ExplicitList,
         ));
+        app.finish_direct_navigation_scan_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&parent));
     }
 

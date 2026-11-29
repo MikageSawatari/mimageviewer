@@ -2,7 +2,7 @@
 //! freshness checks only clone initialized resources or read publication stamps.
 
 use crate::app::ConvertedArchiveSourceState;
-use crate::folder_thumb_pins::{FolderPinMutationStamp, FolderPinSource, FolderThumbPinDb};
+use crate::folder_thumb_pins::{FolderPin, FolderPinMutationStamp, FolderThumbPinDb};
 use crate::grid_item::GridItem;
 use crate::page_edit_write_epoch::{EditWriteEpoch, WriteStamp};
 use crate::tags_db::{TAG_WRITES, TagsDb};
@@ -11,34 +11,46 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The existing thumbnail owner, captured afresh for each Everything view request.
+/// Search-owned thumbnail memory and optional persistence, captured for each view request.
 #[derive(Clone)]
 pub(crate) struct FolderThumbnailResources {
     pub(crate) cache: Arc<std::sync::RwLock<HashMap<String, crate::catalog::CacheEntry>>>,
-    pub(crate) catalog: Arc<crate::catalog::CatalogDb>,
+    pub(crate) catalog: Option<Arc<crate::catalog::CatalogDb>>,
+    pub(crate) catalog_work: crate::catalog::CatalogWork,
     pub(crate) sort: crate::settings::SortOrder,
     pub(crate) depth: u32,
 }
 
 impl FolderThumbnailResources {
-    fn identity(&self) -> (usize, usize, crate::settings::SortOrder, u32) {
+    pub(crate) fn identity(&self) -> (usize, Option<usize>, crate::settings::SortOrder, u32) {
         (
             Arc::as_ptr(&self.cache) as usize,
-            Arc::as_ptr(&self.catalog) as usize,
+            self.catalog
+                .as_ref()
+                .map(|catalog| Arc::as_ptr(catalog) as usize),
             self.sort,
             self.depth,
         )
+    }
+
+    fn is_admitted(&self) -> bool {
+        self.catalog_work
+            .access()
+            .is_admitted(self.catalog_work.identity().1)
+            && self
+                .catalog
+                .as_ref()
+                .is_none_or(|catalog| !catalog.is_retired())
     }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct SearchMetadataResources {
-    /// Missing-pool admission captured on the UI, opened only on the existing Search worker.
-    pub(crate) thumbnail_init: Option<super::super::SearchThumbnailInitRequest>,
+    pub(crate) thumbnail_owner: super::super::SearchThumbnailOwner,
+    pub(crate) archive_cache_db: Option<Arc<crate::archive_cache::ArchiveCacheDb>>,
     pub(crate) pin_db: Option<Arc<FolderThumbPinDb>>,
     pub(crate) tags_db_path: Option<PathBuf>,
     pub(crate) video_pins: Option<crate::video_pins::VideoPinReadSource>,
-    pub(crate) folder_thumbnails: Option<FolderThumbnailResources>,
 }
 
 pub(crate) enum SearchMetadataInstall {
@@ -48,15 +60,15 @@ pub(crate) enum SearchMetadataInstall {
 }
 
 pub(crate) struct EverythingMetadata {
-    pub(crate) pins: HashMap<String, FolderPinSource>,
-    pub(crate) converted: HashMap<String, ConvertedArchiveSourceState>,
+    pub(crate) pins: HashMap<String, FolderPin>,
+    pub(crate) converted: crate::app::ConvertedArchiveSources,
     pub(crate) tags: HashMap<String, Vec<String>>,
     pub(crate) video_pin_blobs: Arc<HashMap<PathBuf, Vec<u8>>>,
     pub(crate) tag_stamp: WriteStamp,
     pin_stamp: Option<FolderPinMutationStamp>,
     tags_db_path: Option<PathBuf>,
     video_pin_stamp: Option<crate::video_pins::VideoPinMutationStamp>,
-    folder_thumbnail_identity: Option<(usize, usize, crate::settings::SortOrder, u32)>,
+    thumbnail_owner: super::super::SearchThumbnailOwner,
 }
 
 impl SearchMetadataInstall {
@@ -73,11 +85,7 @@ impl SearchMetadataInstall {
 impl EverythingMetadata {
     pub(crate) fn is_current(&self, resources: &SearchMetadataResources) -> bool {
         self.tags_db_path == resources.tags_db_path
-            && self.folder_thumbnail_identity
-                == resources
-                    .folder_thumbnails
-                    .as_ref()
-                    .map(FolderThumbnailResources::identity)
+            && self.thumbnail_owner.is_current(&resources.thumbnail_owner)
             && self.pin_stamp == resources.pin_db.as_ref().map(|db| db.mutation_stamp())
             && TAG_WRITES.accepts(self.tag_stamp)
             && self.video_pin_stamp
@@ -94,12 +102,23 @@ pub(crate) fn prepare(
     items: &[GridItem],
     metas: &[Option<(i64, i64)>],
     resources: &SearchMetadataResources,
+    folder_thumbnails: Option<&FolderThumbnailResources>,
     cancel: &AtomicBool,
     visibility: &crate::file_type_visibility::FileTypeVisibility,
 ) -> Result<SearchMetadataInstall, String> {
     if items.len() != metas.len() {
         return Err("検索結果のメタデータ件数が一致しません。".to_owned());
     }
+    // A fresh table acknowledges only changes preceding its source work.
+    // Changes while preparing remain visible to adoption's ordinary catch-up.
+    let mut converted = crate::app::ConvertedArchiveSources::new(
+        resources
+            .archive_cache_db
+            .as_ref()
+            .map_or(0, |db| db.revision()),
+    );
+    #[cfg(test)]
+    tests::before_source_work();
     let mut tag_stamp = TAG_WRITES.sample();
     let pin_stamp = resources.pin_db.as_ref().map(|db| db.mutation_stamp());
     let video_pin_stamp = resources
@@ -131,7 +150,7 @@ pub(crate) fn prepare(
     let video_pin_blobs = video_db
         .as_ref()
         .map_or_else(HashMap::new, |db| db.lookup_webps_many(video_paths));
-    if let Some(owner) = &resources.folder_thumbnails {
+    if let Some(owner) = folder_thumbnails {
         let seeds = crate::app::smart_folder::prepare_video_folder_pin_seeds(
             items,
             &pins,
@@ -157,6 +176,10 @@ pub(crate) fn prepare(
                 entries.push((
                     cache_key,
                     crate::catalog::CacheEntry {
+                        auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                        cover: crate::cover_identity::CoverIdentity::Page(
+                            crate::adjustment_db::normalize_path(&seed.video_path),
+                        ),
                         mtime: seed.mtime,
                         file_size: seed.file_size,
                         jpeg_data: webp,
@@ -173,6 +196,8 @@ pub(crate) fn prepare(
         // Cache-only publication to the captured thumbnail owner, on this worker.
         // Never reset a sibling's rows, generation, queues or cancellation token.
         if (!entries.is_empty() || !deletes.is_empty())
+            && !cancel.load(Ordering::Relaxed)
+            && owner.is_admitted()
             && pin_stamp == resources.pin_db.as_ref().map(|db| db.mutation_stamp())
             && video_pin_stamp
                 == resources
@@ -180,28 +205,39 @@ pub(crate) fn prepare(
                     .as_ref()
                     .map(|source| source.mutation_stamp())
         {
-            match owner
-                .catalog
-                .commit_pin_materializations(&deletes, &entries, cancel)
-            {
-                Ok(true) => {
-                    if let Ok(mut cache) = owner.cache.write() {
-                        for key in deletes {
-                            cache.remove(&key);
+            let publish_memory = match owner.catalog.as_ref() {
+                Some(catalog) => {
+                    match catalog.commit_pin_materializations(&deletes, &entries, cancel) {
+                        Ok(committed) => committed,
+                        Err(error) => {
+                            catalog.record_cache_error(format!("search folder pin seed: {error}"));
+                            crate::logger::log(format!(
+                                "search: folder pin seed catalog write failed: {error}"
+                            ));
+                            owner.is_admitted()
                         }
-                        cache.extend(entries);
                     }
                 }
-                Ok(false) => {}
-                Err(error) => {
-                    return Err(format!(
-                        "検索結果の代表サムネイルを準備できませんでした: {error}"
-                    ));
+                None => true,
+            };
+            if publish_memory
+                && !cancel.load(Ordering::Relaxed)
+                && owner.is_admitted()
+                && pin_stamp == resources.pin_db.as_ref().map(|db| db.mutation_stamp())
+                && video_pin_stamp
+                    == resources
+                        .video_pins
+                        .as_ref()
+                        .map(|source| source.mutation_stamp())
+                && let Ok(mut cache) = owner.cache.write()
+            {
+                for key in deletes {
+                    cache.remove(&key);
                 }
+                cache.extend(entries);
             }
         }
     }
-    let mut converted = HashMap::new();
     for (item, meta) in items.iter().zip(metas) {
         if let GridItem::ConvertibleArchive { path, .. } = item {
             let state = if meta.is_some() {
@@ -254,10 +290,7 @@ pub(crate) fn prepare(
         pin_stamp,
         tags_db_path: resources.tags_db_path.clone(),
         video_pin_stamp,
-        folder_thumbnail_identity: resources
-            .folder_thumbnails
-            .as_ref()
-            .map(FolderThumbnailResources::identity),
+        thumbnail_owner: resources.thumbnail_owner.clone(),
     }))
 }
 
@@ -265,7 +298,20 @@ pub(crate) fn prepare(
 mod tests {
     use super::*;
     use crate::archive_converter::ArchiveFormat;
+    use crate::folder_thumb_pins::FolderPinSource;
     use crate::page_edit_write_epoch::TestEpochScope;
+
+    thread_local! {
+        static BEFORE_SOURCE_WORK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_source_work() {
+        let callback = BEFORE_SOURCE_WORK.with(|slot| slot.borrow_mut().take());
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
 
     fn prepare(
         items: &[GridItem],
@@ -276,6 +322,7 @@ mod tests {
             items,
             metas,
             resources,
+            resources.thumbnail_owner.folder_resources(),
             &AtomicBool::new(false),
             &Default::default(),
         )
@@ -286,6 +333,109 @@ mod tests {
             SearchMetadataInstall::Prepared(metadata) => metadata,
             SearchMetadataInstall::Existing => panic!("Everything metadata must be prepared"),
         }
+    }
+
+    fn record_converted_source(
+        db: &crate::archive_cache::ArchiveCacheDb,
+        source: &std::path::Path,
+    ) {
+        db.record(
+            source,
+            1,
+            2,
+            ArchiveFormat::Rar,
+            &source.with_extension("zip"),
+            3,
+            1,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn converted_source_fresh_everything_revision_skips_preexisting_history_on_adoption() {
+        let _epochs = TestEpochScope::fresh();
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let db = Arc::new(crate::archive_cache::ArchiveCacheDb::open().unwrap());
+        let pending = data.path().join("pending.rar");
+        let unavailable = data.path().join("unavailable.rar");
+        for source in [&pending, &unavailable, &data.path().join("unrelated.rar")] {
+            record_converted_source(&db, source);
+        }
+        let prepared_at = db.revision();
+        assert!(prepared_at > 0);
+        let resources = SearchMetadataResources {
+            archive_cache_db: Some(Arc::clone(&db)),
+            ..Default::default()
+        };
+        let items = [
+            GridItem::ConvertibleArchive {
+                path: pending.clone(),
+                format: ArchiveFormat::Rar,
+            },
+            GridItem::ConvertibleArchive {
+                path: unavailable.clone(),
+                format: ArchiveFormat::Rar,
+            },
+        ];
+        let mut payload = unpack(prepare(&items, &[Some((1, 2)), None], &resources).unwrap());
+        let pending_key = crate::path_key::normalize_keep_drive(&pending);
+        let unavailable_key = crate::path_key::normalize_keep_drive(&unavailable);
+        let states_before = (*payload.converted).clone();
+        assert_eq!(
+            states_before[&pending_key],
+            ConvertedArchiveSourceState::Pending
+        );
+        assert_eq!(
+            states_before[&unavailable_key],
+            ConvertedArchiveSourceState::Unavailable {
+                logical_source: None,
+            }
+        );
+        // Adoption must not replay history which predates this new source table:
+        // doing so would turn the deliberately unavailable row into Pending.
+        assert!(!payload.converted.catch_up(Some(&db)));
+        assert_eq!(payload.converted.synced_revision(), prepared_at);
+        assert_eq!(*payload.converted, states_before);
+    }
+
+    #[test]
+    fn converted_source_fresh_everything_revision_leaves_during_prepare_changes_for_catch_up() {
+        let _epochs = TestEpochScope::fresh();
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let db = Arc::new(crate::archive_cache::ArchiveCacheDb::open().unwrap());
+        record_converted_source(&db, &data.path().join("earlier.rar"));
+        let source = data.path().join("newly-converted.rar");
+        let resources = SearchMetadataResources {
+            archive_cache_db: Some(Arc::clone(&db)),
+            ..Default::default()
+        };
+        let items = [GridItem::ConvertibleArchive {
+            path: source.clone(),
+            format: ArchiveFormat::Rar,
+        }];
+        let prepared_at = db.revision();
+        let changed_db = Arc::clone(&db);
+        let changed_source = source.clone();
+        BEFORE_SOURCE_WORK.with(|slot| {
+            assert!(
+                slot.borrow_mut()
+                    .replace(Box::new(move || {
+                        record_converted_source(&changed_db, &changed_source);
+                    }))
+                    .is_none()
+            );
+        });
+        let mut payload = unpack(prepare(&items, &[None], &resources).unwrap());
+        assert!(db.revision() > prepared_at);
+        assert_eq!(payload.converted.synced_revision(), prepared_at);
+        assert!(payload.converted.catch_up(Some(&db)));
+        assert_eq!(payload.converted.synced_revision(), db.revision());
+        assert_eq!(
+            payload.converted[&crate::path_key::normalize_keep_drive(&source)],
+            ConvertedArchiveSourceState::Pending
+        );
+        assert!(!payload.converted.catch_up(Some(&db)));
     }
 
     #[test]
@@ -393,8 +543,12 @@ mod tests {
         assert!(payload.is_current(&resources));
         assert_eq!(payload.pins.len(), 1);
         assert_eq!(
-            payload.pins[&crate::path_key::normalize_keep_drive(&zip)],
+            payload.pins[&crate::path_key::normalize_keep_drive(&zip)].source,
             pin
+        );
+        assert_eq!(
+            payload.pins[&crate::path_key::normalize_keep_drive(&zip)].cover_crop,
+            None
         );
         assert_eq!(payload.tags[&key], vec!["#日本語"]);
         assert_eq!(payload.tags.len(), 2);

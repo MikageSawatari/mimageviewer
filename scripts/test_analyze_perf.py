@@ -17,6 +17,7 @@ from unittest import mock
 from analyze_perf import (
     validate_delivery,
     analyze_collection,
+    analyze_dialog_frames,
     analyze_thumb_adjustment_frames,
     analyze_page_turn,
     analyze_page_turn_animation,
@@ -25,6 +26,7 @@ from analyze_perf import (
     analyze_idle_health,
     cmd_colorize,
     cmd_collection,
+    cmd_dialog_frames,
     cmd_idle_health,
     cmd_hitches,
     cmd_metadata_search,
@@ -32,6 +34,7 @@ from analyze_perf import (
     cmd_page_turn,
     cmd_pre_grid,
     cmd_remote_page,
+    cmd_scroll,
     cmd_thumbs,
     load_events,
     main,
@@ -383,6 +386,118 @@ def remote_page_stage(
         "bytes": pixels * 4,
         "outcome": outcome,
     }
+
+
+class DialogFrameReportTests(unittest.TestCase):
+    @staticmethod
+    def begin(n, t, ms=99):
+        return {"cat": "frame", "kind": "begin", "n": n, "t": t, "prev_update_ms": ms}
+
+    @staticmethod
+    def dialog(n, page="Display", ms=2, **fields):
+        return {"cat": "ui", "kind": "dialog_frame", "dialog": "preferences",
+                "n": n, "page": page, "dialog_ms": ms, **fields}
+
+    def test_same_n_join_is_explicitly_lagged_and_grouped(self):
+        events = [session(1), self.begin(1, 1, 10), self.dialog(1, ms=2),
+                  self.begin(2, 1.02, 30), self.dialog(2, ms=4),
+                  self.begin(3, 1.04, 900), self.dialog(3, page="Fonts"),
+                  self.begin(4, 1.06, 50), self.dialog(4, search_results=True),
+                  self.begin(5, 1.08, 70),
+                  self.dialog(5, dialog="operation_customize", tab="Settings"),
+                  self.begin(6, 1.10, 80),
+                  self.dialog(6, dialog="operation_customize", tab="Keyboard", page="Some(Grid)")]
+        report = analyze_dialog_frames(events)
+        self.assertEqual(len(report["groups"]), 5)
+        row = next(row for row in report["groups"] if row["dialog"] == "preferences"
+                   and row["page"] == "Display" and not row["search_results"])
+        self.assertEqual(row["frames"], 2)
+        self.assertAlmostEqual(row["fps"], 50)
+        self.assertEqual(row["fps_intervals"], 1)
+        self.assertEqual(row["dialog_ms"], {"n": 2, "median_ms": 3, "p90_ms": 3.8})
+        self.assertEqual(row["lagged_prev_update_ms"], {"n": 2, "median_ms": 20, "p90_ms": 28})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cmd_dialog_frames(events)
+        self.assertIn("lagged_prev_update_ms = 前フレーム", output.getvalue())
+        self.assertIn("FPS=50.00", output.getvalue())
+
+    def test_sessions_and_partial_capture_never_join_across_boundaries(self):
+        report = analyze_dialog_frames([
+            self.begin(1, .1, 1), self.dialog(1), session(1), self.dialog(1),
+            self.begin(2, .2, 2), self.dialog(2), session(2),
+            self.begin(1, .1, 3), self.dialog(1), self.begin(2, .2, 4), self.dialog(2),
+        ])
+        row = report["groups"][0]
+        self.assertEqual(report["sessions"], 2)
+        self.assertEqual(report["partial_session_frames"], 1)
+        self.assertEqual(row["missing_begin"], 1)
+        self.assertEqual(row["lagged_prev_update_ms"]["n"], 4)
+        self.assertEqual(row["fps_intervals"], 1)
+        self.assertAlmostEqual(row["fps"], 10)
+
+    def test_missing_records_page_switch_and_counter_reset_break_fps(self):
+        events = [session(1), self.begin(1, .01, 1), self.dialog(1),
+                  self.begin(3, .03, 3), self.dialog(3),
+                  self.begin(4, .04, 4), self.dialog(4, page="Fonts"),
+                  self.begin(5, .05, 5), self.dialog(5),
+                  self.begin(1, .01, 6), self.dialog(1)]
+        report = analyze_dialog_frames(events)
+        row = next(row for row in report["groups"] if row["page"] == "Display")
+        self.assertEqual(report["inferred_restarts"], 1)
+        self.assertEqual(row["fps_intervals"], 0)
+        self.assertIsNone(row["fps"])
+        self.assertEqual(row["lagged_prev_update_ms"]["n"], 4)
+
+    def test_missing_invalid_and_ambiguous_joins_are_reported(self):
+        events = [session(1), self.dialog(1), self.begin(2, .02), self.begin(2, .02), self.dialog(2),
+                  self.begin(3, None, None), self.dialog(3, ms=float("nan")),
+                  self.begin(4, .04), self.dialog(4), self.dialog(4),
+                  self.dialog(True), self.dialog(8, dialog="operation_customize"),
+                  self.dialog(9, page=None),
+                  {"cat": "log", "kind": "records_dropped", "count": 3}]
+        report = analyze_dialog_frames(events)
+        row = report["groups"][0]
+        self.assertEqual(row["missing_begin"], 1)
+        self.assertEqual(row["ambiguous_begin"], 1)
+        self.assertEqual(row["duplicate_dialog"], 2)
+        self.assertEqual(row["missing_timestamp"], 1)
+        self.assertEqual(row["missing_prev_update_ms"], 1)
+        self.assertEqual(row["missing_dialog_ms"], 1)
+        self.assertEqual(report["malformed_events"], 3)
+        self.assertEqual(report["drop_reports"], 1)
+        self.assertIsNone(row["fps"])
+
+    def test_nonpositive_timestamp_intervals_and_empty_capture(self):
+        events = [self.begin(1, .1), self.dialog(1), self.begin(2, .1), self.dialog(2),
+                  self.begin(3, .09), self.dialog(3)]
+        self.assertIsNone(analyze_dialog_frames(events)["groups"][0]["fps"])
+        self.assertEqual(analyze_dialog_frames([])["groups"], [])
+
+    def test_interval_fps_quantiles_use_each_valid_interval(self):
+        events = [session(1), self.begin(1, 0), self.dialog(1),
+                  self.begin(2, .01), self.dialog(2),
+                  self.begin(3, .05), self.dialog(3),
+                  self.begin(5, .06), self.dialog(5)]
+        row = analyze_dialog_frames(events)["groups"][0]
+        self.assertEqual(row["fps_intervals"], 2)
+        self.assertAlmostEqual(row["fps"], 40)
+        self.assertAlmostEqual(row["fps_median"], 62.5)  # median(100, 25), not 1/median(delta).
+        self.assertAlmostEqual(row["fps_p90"], 92.5)
+        single = analyze_dialog_frames([self.begin(1, .1), self.dialog(1)])["groups"][0]
+        self.assertIsNone(single["fps_median"])
+        self.assertIsNone(single["fps_p90"])
+
+    def test_cli_accepts_dialog_frames(self):
+        with writable_test_directory() as directory:
+            path = directory / "perf.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in
+                                    [session(1), self.begin(1, .1), self.dialog(1)]), encoding="utf-8")
+            with mock.patch.object(sys, "argv", ["analyze_perf.py", str(path), "dialog-frames"]), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                main()
+            self.assertIn("frames=1 FPS=- intervals=0", output.getvalue())
+            self.assertIn("FPS_interval: median=- p90=-", output.getvalue())
 
 
 class CollectionReportTests(unittest.TestCase):
@@ -2276,11 +2391,65 @@ class DeliveryCompletenessTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 2)
 
 
+class ContainerIconScrollTests(unittest.TestCase):
+    def test_scroll_reports_empty_preloaded_and_reduced_targets(self):
+        for initial_target, preloaded, final_target, latency in (
+            (0, 0, 0, 0),  # 全項目が種類アイコン
+            (3, 3, 3, 0),  # 全画像が既読込
+            (3, 0, 1, 12),  # 進行中にコンテナを対象から除外
+        ):
+            rows = [
+                {"t": 1.0, "cat": "ui", "kind": "scroll_settle", "settle_seq": 7,
+                 "visible_target_count": initial_target, "already_loaded": preloaded,
+                 "visible_first_idx": 0},
+                {"t": 1.0 + latency / 1000, "cat": "ui", "kind": "visible_thumb_all_ready",
+                 "settle_seq": 7, "target_count": final_target, "latency_ms": latency},
+            ]
+            with self.subTest(initial_target=initial_target, preloaded=preloaded), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                cmd_scroll(rows)
+            report = output.getvalue()
+            row = next(line.split() for line in report.splitlines() if line.split()[:1] == ["7"])
+            self.assertEqual(row[3], str(final_target))
+            self.assertEqual(row[5], "-")  # first_ready は新着画像だけ
+            self.assertEqual(row[6], str(latency))
+            self.assertIn(f"all_ready   latency: n=1 min={latency}ms", report)
+
+    def test_scroll_gate_requires_same_seq_endpoint_even_if_already_satisfied(self):
+        with writable_test_directory() as directory:
+            source = directory / "scroll.jsonl"
+            for target, preloaded in ((0, 0), (3, 3), (3, 0)):
+                for endpoint_seq in (None, 8, 7):
+                    rows = [
+                        {"t": 1.0, "cat": "ui", "kind": "scroll_settle", "settle_seq": 7,
+                         "visible_target_count": target, "already_loaded": preloaded},
+                    ]
+                    if endpoint_seq is not None:
+                        rows.append({"t": 1.0, "cat": "ui", "kind": "visible_thumb_all_ready",
+                                     "settle_seq": endpoint_seq, "target_count": 0,
+                                     "latency_ms": 0})
+                    source.write_text("".join(json.dumps(row) + "\n" for row in delivery_events(rows, 3)),
+                                      encoding="utf-8")
+                    with self.subTest(target=target, preloaded=preloaded, endpoint_seq=endpoint_seq), \
+                            mock.patch.object(sys, "argv", ["analyze_perf.py", str(source), "scroll"]), \
+                            contextlib.redirect_stdout(io.StringIO()) as output:
+                        if endpoint_seq == 7:
+                            main()
+                            self.assertNotIn("CannotJudge", output.getvalue())
+                        else:
+                            with self.assertRaises(SystemExit) as caught:
+                                main()
+                            self.assertEqual(caught.exception.code, 2)
+                            self.assertIn("Missing scroll completion endpoint evidence", output.getvalue())
+
+
 class PageTurnAnimationTests(unittest.TestCase):
     def operation(self, index=0, *, context="reader-a", window="main", profile="single",
-                  run_id="run-1", outcome="finish", ingress=True):
+                  run_id="run-1", outcome="finish", ingress=True, style=None):
         base = {"cat": "page_turn_animation", "context": context, "window": window,
                 "operation_id": str(index), "profile": profile, "run_id": run_id}
+        if style is not None:
+            base["style"] = style
         time = index * .3 + 1
         input_rows = [{**base, "cat": "input", "kind": "key_edge_ingress", "t": time - .02,
                        "phase": "Press", "ingress_stage": "win32_enqueue"}] if ingress else []
@@ -2327,6 +2496,47 @@ class PageTurnAnimationTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["profiles"][0]["started"], 90)
         self.assertEqual(report["profiles"][0]["metrics"]["mesh_cpu_ms"]["samples"], 90)
+
+    def test_mixed_styles_are_aggregated_separately(self):
+        rows = self.complete_rows(style="curl") + self.complete_rows(style="slide")
+        for row in rows:
+            if row.get("style") == "slide" and "mesh_cpu_ms" in row:
+                row["mesh_cpu_ms"] = .7
+        report = self.analyze(rows)
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(len(report["profiles"]), 2)
+        self.assertEqual({group["style"] for group in report["profiles"]}, {"curl", "slide"})
+        for group in report["profiles"]:
+            self.assertEqual(group["opportunities"], 90)
+            self.assertEqual(group["started"], 90)
+            self.assertEqual(group["finished"], 90)
+            self.assertEqual(group["metrics"]["mesh_cpu_ms"]["samples"], 90)
+            self.assertEqual(group["metrics"]["mesh_cpu_ms"]["p95"],
+                             .7 if group["style"] == "slide" else .3)
+
+    def test_legacy_logs_default_to_curl_and_share_explicit_curl_group(self):
+        rows = self.complete_rows()
+        report = self.analyze(rows)
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["profiles"][0]["style"], "curl")
+        explicit_replay = [{**row, "style": "curl"} for row in rows]
+        report = self.analyze(rows + explicit_replay)
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(len(report["profiles"]), 1)
+        self.assertEqual(report["profiles"][0]["opportunities"], 90)
+        self.assertEqual(report["profiles"][0]["metrics"]["mesh_cpu_ms"]["samples"], 90)
+
+    def test_mixed_styles_in_one_window_do_not_meet_f12_two_context_requirement(self):
+        rows = self.complete_rows(profile="f12_single", style="curl")
+        rows += self.complete_rows(profile="f12_single", style="slide")
+        report = analyze_page_turn_animation(delivery_events(rows, 40), required_profiles=("f12_single",))
+        self.assertEqual(report["status"], "CannotJudge")
+        self.assertIn("f12_single: requires two reader contexts/windows", report["incomplete"])
+
+    def test_unknown_animation_style_cannot_judge(self):
+        report = self.analyze(self.complete_rows(style="future_style"))
+        self.assertEqual(report["status"], "CannotJudge")
+        self.assertIn("Unknown animation style: future_style", report["incomplete"])
 
     def test_d4_motion_metrics_separate_slow_preparation_and_deduplicate_replay(self):
         rows = self.complete_rows()
@@ -2580,6 +2790,18 @@ class PageTurnAnimationTests(unittest.TestCase):
                         main()
                 self.assertEqual(caught.exception.code, expected)
                 self.assertTrue(output.is_file())
+
+
+class FolderOpenScanNavTests(unittest.TestCase):
+    def test_worker_scan_has_its_own_nav_breakdown(self) -> None:
+        from analyze_perf import cmd_nav
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cmd_nav([{"t": 0.0, "cat": "nav", "kind": "folder_open_scan",
+                      "ms": 590.0, "input_seq": 1805, "purpose": "direct-navigation",
+                      "folders": 1, "media": 3, "failed": False, "cancelled": False}])
+        self.assertIn("folder_open_scan", output.getvalue())
+        self.assertIn("590.0", output.getvalue())
 
 
 if __name__ == "__main__":

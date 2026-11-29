@@ -130,6 +130,28 @@ pub(super) fn speculative_vram_admitted(
     })
 }
 
+/// Apply the real registration budget to every remaining allocation. Private
+/// handles already registered are in resident_bytes; aliases add no allocation.
+pub(super) fn speculative_vram_allocations_admitted(
+    mut resident_bytes: u64,
+    allocations: impl IntoIterator<Item = ([usize; 2], egui::TextureOptions)>,
+    budget: Option<u64>,
+) -> bool {
+    for (size, options) in allocations {
+        if !speculative_vram_admitted(resident_bytes, size, options, budget) {
+            return false;
+        }
+        let increment = crate::vram_budget::rgba8_texels_to_bytes(
+            crate::vram_budget::texture_size_texels(size, options.mipmap_mode.is_some()),
+        );
+        let Some(total) = resident_bytes.checked_add(increment) else {
+            return false;
+        };
+        resident_bytes = total;
+    }
+    true
+}
+
 impl App {
     pub(super) fn record_final_cpu_admission_denied(
         &mut self,
@@ -461,6 +483,7 @@ impl App {
             };
             let outcome = self.fs_lanczos_cache.execute_prewarm_with_policy(
                 &render_state,
+                self.scaler_pipeline_store.as_deref(),
                 &resource,
                 plan,
                 if unit.position == FinalUnitPosition::Previous {
@@ -487,30 +510,32 @@ impl App {
                 } => {
                     if crate::perf::is_enabled() {
                         let key = plan.key();
+                        let mut fields = vec![
+                            ("renderer", render_state.renderer.read().diag_id().into()),
+                            ("context", unit.destination.context.serial().into()),
+                            ("demand_position", unit.position.as_str().into()),
+                            ("requested_position", unit.position.as_str().into()),
+                            (
+                                "source_texture_id",
+                                format!("{:?}", key.source_texture_id()).into(),
+                            ),
+                            ("output_texture_id", format!("{output_texture_id:?}").into()),
+                            ("native_key", key.perf_key().into()),
+                            ("scale_branch", key.scale_branch().as_str().into()),
+                            ("roi", format!("{:?}", key.visible_source_uv_rect()).into()),
+                            ("target", serde_json::json!(key.target_size())),
+                            ("encode_submit_cpu_ms", stats.encode_submit_cpu_ms.into()),
+                            ("output_bytes", allocation.output_bytes.into()),
+                            ("temporary_bytes", allocation.temporary_bytes.into()),
+                            ("outer_frame", self.speculative_gpu_frame.frame.into()),
+                        ];
+                        stats.append_timing_fields(&mut fields);
                         crate::perf::event(
                             "fs",
                             "final_prepare_native_submitted",
                             None,
                             self.input_seq,
-                            &[
-                                ("renderer", render_state.renderer.read().diag_id().into()),
-                                ("context", unit.destination.context.serial().into()),
-                                ("demand_position", unit.position.as_str().into()),
-                                ("requested_position", unit.position.as_str().into()),
-                                (
-                                    "source_texture_id",
-                                    format!("{:?}", key.source_texture_id()).into(),
-                                ),
-                                ("output_texture_id", format!("{output_texture_id:?}").into()),
-                                ("native_key", key.perf_key().into()),
-                                ("scale_branch", key.scale_branch().as_str().into()),
-                                ("roi", format!("{:?}", key.visible_source_uv_rect()).into()),
-                                ("target", serde_json::json!(key.target_size())),
-                                ("encode_submit_cpu_ms", stats.encode_submit_cpu_ms.into()),
-                                ("output_bytes", allocation.output_bytes.into()),
-                                ("temporary_bytes", allocation.temporary_bytes.into()),
-                                ("outer_frame", self.speculative_gpu_frame.frame.into()),
-                            ],
+                            &fields,
                         );
                     }
                     // Only a remaining miss may request the existing busy-frame

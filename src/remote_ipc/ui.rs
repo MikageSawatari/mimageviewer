@@ -947,6 +947,7 @@ impl crate::app::App {
             std::sync::Arc::clone(&self.ai_runtime_init),
             std::sync::Arc::clone(&self.ai_model_manager),
             self.fs_transparent_bg_mode,
+            self.mangajanai_addon.snapshot_source(),
         ));
         handle.install_archive_cache_db(self.archive_cache_db.clone());
         handle.install_spread_shift_service(self.spread_shift_service.clone());
@@ -2059,10 +2060,8 @@ impl crate::app::App {
                 ClaimedRemoteUiRequest::BookResumeRead(pending) => {
                     if let Some(writer) = self.book_resume_writer.as_ref() {
                         let cutoff = writer.watermarks().admitted;
-                        let receiver = writer.read_position_after(
-                            &crate::path_key::normalize(pending.path()),
-                            cutoff,
-                        );
+                        let receiver =
+                            writer.read_position_after(&pending.key().storage_key(), cutoff);
                         self.remote_session_ui
                             .pending_resume_reads
                             .push(PendingRemoteResumeRead {
@@ -2072,21 +2071,32 @@ impl crate::app::App {
                             });
                         continue;
                     }
+                    if matches!(
+                        pending.key(),
+                        crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
+                    ) {
+                        crate::logger::log(
+                            "remote_ipc: inner book resume read unavailable without writer"
+                                .to_owned(),
+                        );
+                        pending.complete_position(None);
+                        continue;
+                    }
                     let latest =
                         self.last_book_resume
                             .as_ref()
-                            .and_then(|(path, page, _, identity)| {
-                                (crate::path_key::normalize(path)
-                                    == crate::path_key::normalize(pending.path()))
-                                .then(|| crate::book_resume_db::ReadingPosition {
-                                    page: *page,
-                                    identity: identity.clone(),
+                            .and_then(|(key, page, _, identity)| {
+                                (key == pending.key()).then(|| {
+                                    crate::book_resume_db::ReadingPosition {
+                                        page: *page,
+                                        identity: identity.clone(),
+                                    }
                                 })
                             });
                     let page = latest.or_else(|| {
                         self.book_resume_db
                             .as_ref()
-                            .and_then(|db| db.get_position(pending.path()))
+                            .and_then(|db| db.get_position_key(pending.key()))
                     });
                     pending.complete_position(page);
                 }
@@ -2608,6 +2618,20 @@ impl crate::app::App {
         } else {
             None
         };
+        if let RemoteWriteRequest::SetSpread { address, .. }
+        | RemoteWriteRequest::SetViewMode { address, .. } = pending.request()
+            && crate::browser_view_policy::is_browser_view_directory(
+                std::path::Path::new(&address.path),
+                pending.reading_target_is_directory(),
+                self.settings.browser_view_output_dir.as_deref(),
+            )
+        {
+            pending.complete(UiWriteOutcome::Write(write_error(
+                RemoteWriteErrorCode::Unsupported,
+                "ブラウザ閲覧の保存先のフォルダは、単ページで表示します",
+            )));
+            return;
+        }
         let view_setting = match pending.request() {
             RemoteWriteRequest::SetViewMode { address, mode } => Some((
                 address,
@@ -2739,10 +2763,32 @@ impl crate::app::App {
             )));
             return;
         }
-        let response = self.apply_remote_write_with_composition_admission(
-            pending.request(),
-            pending.composition_admission(),
-        );
+        let response = if let Some(progress) = pending.reading_progress() {
+            let RemoteWriteRequest::RecordReadingProgress {
+                address,
+                context_address,
+                page_number,
+                page_count,
+                record_history,
+                ..
+            } = pending.request()
+            else {
+                unreachable!("validated progress retains its wire request")
+            };
+            self.persist_validated_remote_reading_progress(
+                address,
+                context_address,
+                *page_number,
+                *page_count,
+                *record_history,
+                progress,
+            )
+        } else {
+            self.apply_remote_write_with_composition_admission(
+                pending.request(),
+                pending.composition_admission(),
+            )
+        };
         if matches!(response, RemoteWriteResponse::Success(_))
             && self.settings.remember_spread_shift_per_book
             && let RemoteWriteRequest::SetSpread { address, .. } = pending.request()
@@ -2886,22 +2932,9 @@ impl crate::app::App {
                 endpoint,
                 preference,
             } => self.persist_remote_page_alone_preference(address, *endpoint, *preference),
-            RemoteWriteRequest::RecordReadingProgress {
-                address,
-                context_address,
-                page_index,
-                page_number,
-                page_count,
-                record_resume,
-                record_history,
-            } => self.persist_remote_reading_progress(
-                address,
-                context_address,
-                *page_index,
-                *page_number,
-                *page_count,
-                *record_resume,
-                *record_history,
+            RemoteWriteRequest::RecordReadingProgress { .. } => write_error(
+                RemoteWriteErrorCode::BadRequest,
+                "読書位置の検証結果がありません",
             ),
             RemoteWriteRequest::RecordVideoProgress {
                 address,
@@ -3310,56 +3343,33 @@ impl crate::app::App {
         }
     }
 
-    fn persist_remote_reading_progress(
+    fn persist_validated_remote_reading_progress(
         &mut self,
         address: &mimageviewer_ipc::RemoteAddress,
         context_address: &mimageviewer_ipc::RemoteAddress,
-        page_index: u32,
         page_number: u32,
         page_count: u32,
-        record_resume: bool,
         record_history: bool,
+        validated: &super::session::ValidatedRemoteReadingProgress,
     ) -> RemoteWriteResponse {
         let target = match remote_reading_target(address, context_address) {
             Ok(target) => target,
             Err(error) => return RemoteWriteResponse::Error(error),
         };
-        if record_resume && (self.book_resume_db.is_none() || self.book_resume_writer.is_none()) {
-            return write_error(
-                RemoteWriteErrorCode::PersistenceFailed,
-                "読書位置 DB を利用できません",
-            );
-        }
-        let page_index = page_index as usize;
-        if record_resume {
-            // Remoteの従来のNULL記録を維持し、旧meterを消す。
-            let identity = match &address.subresource {
-                mimageviewer_ipc::RemoteSubresource::File => {
-                    Some(crate::book_resume_db::PageIdentity::Image {
-                        path: crate::path_key::normalize_keep_drive(std::path::Path::new(
-                            &address.path,
-                        )),
-                    })
-                }
-                mimageviewer_ipc::RemoteSubresource::ZipEntry { entry_name } => {
-                    Some(crate::book_resume_db::PageIdentity::Archive {
-                        container: crate::path_key::normalize_keep_drive(&target.container_path),
-                        entry_name: entry_name.replace('\\', "/"),
-                    })
-                }
-                mimageviewer_ipc::RemoteSubresource::PdfPage { page_number } => {
-                    Some(crate::book_resume_db::PageIdentity::Document {
-                        container: crate::path_key::normalize_keep_drive(&target.container_path),
-                        page_num: *page_number as usize,
-                    })
-                }
-                mimageviewer_ipc::RemoteSubresource::ZipDirectory { .. } => None,
-            };
-            self.persist_book_resume_with_identity(
-                target.container_path.clone(),
-                page_index,
+        if let Some(resume) = &validated.resume {
+            if self.book_resume_db.is_none() || self.book_resume_writer.is_none() {
+                return write_error(
+                    RemoteWriteErrorCode::PersistenceFailed,
+                    "読書位置 DB を利用できません",
+                );
+            }
+            // The worker validated this exact logical key, identity and canonical
+            // slot. Preserve Remote's existing NULL reading-meter semantics.
+            self.persist_book_resume_key_with_identity(
+                resume.key.clone(),
+                resume.raw_index,
                 None,
-                identity,
+                Some(resume.identity.clone()),
             );
         }
 
@@ -3391,8 +3401,12 @@ impl crate::app::App {
                     target.history_kind,
                     None,
                     title,
-                    record_resume.then_some(i64::from(page_number)),
-                    record_resume.then_some(i64::from(page_count)),
+                    validated
+                        .history_has_position
+                        .then_some(i64::from(page_number)),
+                    validated
+                        .history_has_position
+                        .then_some(i64::from(page_count)),
                 );
                 if let Some(writer) = self.reading_history_writer.as_ref() {
                     writer.record(entry, self.settings.reading_history_limit);
@@ -3507,6 +3521,21 @@ impl crate::app::App {
                 || crate::ai::final_pipeline::effective_denoise_request(ai_mode, &effective)
                     .is_some(),
             read_only: RemoteAdjustmentReadOnlyState {
+                manga_overlay_label: effective.manga_overlay().map(|overlay| {
+                    format!(
+                        "白黒漫画モデル: {} / {} (適用予定)",
+                        if overlay.scope == crate::ai::upscale_selection::MangaScope::Mono {
+                            "モノクロのページだけ"
+                        } else {
+                            "すべてのページ"
+                        },
+                        match overlay.scale {
+                            crate::ai::upscale_selection::MangaScale::Auto => "自動",
+                            crate::ai::upscale_selection::MangaScale::X2 => "2 倍",
+                            crate::ai::upscale_selection::MangaScale::X4 => "4 倍",
+                        },
+                    )
+                }),
                 upscale_label: crate::adjustment::upscale_model_label(
                     effective.upscale_model.as_deref(),
                 )
@@ -4421,6 +4450,22 @@ impl crate::app::App {
                     ui.strong(remote_client_state_label(remote_client_active));
                 });
 
+                let (local_url, show_public) = remote_connection_address_rows(
+                    accepting,
+                    info.as_ref()
+                        .map_or(RemoteWebFeatureStatus::Unknown, |info| info.tailscale_serve),
+                    serve_port,
+                );
+                if let Some(local_url) = local_url {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("この PC のブラウザから:");
+                        ui.monospace(&local_url);
+                        if ui.button("コピー").clicked() {
+                            ui.ctx().copy_text(local_url.clone());
+                        }
+                    });
+                }
+
                 if !accepting {
                     match &service_diagnostic {
                         super::service::RemoteServiceDiagnostic::VersionMismatch => {
@@ -4438,7 +4483,7 @@ impl crate::app::App {
                 }
 
                 if let Some(info) = info.as_ref()
-                    && remote_connection_url_visible(accepting, info.tailscale_serve)
+                    && show_public
                 {
                     ui.separator();
                     paint_qr(ui, &info.public_url);
@@ -5014,12 +5059,20 @@ fn remote_enable_warning_visible(enabled: bool) -> bool {
     !enabled
 }
 
+/// ローカル行は service の待受ポートを使い、受付中は serve に依存せず表示する。
 /// serve が無い間の `public_url` は bind fallback (`http://127.0.0.1:<port>/`) になり得る。
 /// QR は読まずに scan されるので、端末から届かない宛先は描かない。判定も URL も、案内側の
 /// probe ではなく service の snapshot から取る (probe が設定済みでも snapshot が古ければ、
 /// 公開 URL はまだ更新されていない)。
-fn remote_connection_url_visible(accepting: bool, serve: RemoteWebFeatureStatus) -> bool {
-    accepting && serve == RemoteWebFeatureStatus::Configured
+fn remote_connection_address_rows(
+    accepting: bool,
+    serve: RemoteWebFeatureStatus,
+    port: u16,
+) -> (Option<String>, bool) {
+    (
+        accepting.then(|| format!("http://127.0.0.1:{port}/")),
+        accepting && serve == RemoteWebFeatureStatus::Configured,
+    )
 }
 
 fn core_spread_mode(mode: RemoteSpreadMode) -> crate::settings::SpreadMode {
@@ -5257,6 +5310,91 @@ fn format_elapsed(elapsed: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_remote_value_save_preview_reload_and_standard_scope() {
+        use crate::adjustment::AdjustParams;
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("mangajanai-remote.png");
+        std::fs::write(&path, b"fixture").unwrap();
+        app.install_new_items(
+            vec![crate::grid_item::GridItem::Image(path.clone())],
+            vec![Some((2, 3))],
+        );
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset = AdjustParams {
+            manga_upscale: Some("mono:2x".into()),
+            ..Default::default()
+        };
+        let page = AdjustParams {
+            manga_upscale: Some("all:4x".into()),
+            ..Default::default()
+        };
+        app.set_page_params(0, page.clone());
+        let address = mimageviewer_ipc::RemoteAddress {
+            path: path.to_string_lossy().into_owned(),
+            subresource: mimageviewer_ipc::RemoteSubresource::File,
+        };
+        let mut values = super::super::remote_adjustment_values(&page);
+        values.brightness = 17.0;
+        let preview = mimageviewer_ipc::RemoteAdjustmentPreview {
+            scope: RemoteAdjustmentScope::Page,
+            values: values.clone(),
+        };
+        let previewed = super::super::container::remote_preview_params_for_test(
+            &path,
+            Some(&page),
+            &app.settings.global_preset,
+            &preview,
+        );
+        assert_eq!(previewed.manga_upscale.as_deref(), Some("all:4x"));
+        assert_eq!(previewed.brightness, 17.0);
+        assert!(matches!(
+            app.persist_remote_adjustment(&address, RemoteAdjustmentScope::Page, &values),
+            RemoteWriteResponse::Success(_)
+        ));
+        let key = crate::adjustment_db::normalize_path(&path);
+        let db = crate::adjustment_db::AdjustmentDb::open().unwrap();
+        let saved = db.get_page_params(&key).unwrap();
+        assert_eq!(saved, previewed);
+        let target = remote_adjustment_target(&app.settings, &address).unwrap();
+        let state = app.remote_adjustment_state_for_target(&target);
+        assert!(
+            state
+                .read_only
+                .manga_overlay_label
+                .unwrap()
+                .contains("すべてのページ")
+        );
+        let standard_values = super::super::remote_adjustment_values(&app.settings.global_preset);
+        let standard_preview = mimageviewer_ipc::RemoteAdjustmentPreview {
+            scope: RemoteAdjustmentScope::Standard,
+            values: standard_values.clone(),
+        };
+        let previewed = super::super::container::remote_preview_params_for_test(
+            &path,
+            Some(&saved),
+            &app.settings.global_preset,
+            &standard_preview,
+        );
+        assert_eq!(previewed.manga_upscale.as_deref(), Some("mono:2x"));
+        assert!(matches!(
+            app.persist_remote_adjustment(
+                &address,
+                RemoteAdjustmentScope::Standard,
+                &standard_values
+            ),
+            RemoteWriteResponse::Success(_)
+        ));
+        assert!(db.get_page_params(&key).is_none());
+        assert_eq!(
+            app.effective_params_for_target(&target)
+                .manga_upscale
+                .as_deref(),
+            Some("mono:2x")
+        );
+    }
+
+    include!("browser870_ui_tests.rs");
     use eframe::egui;
 
     #[test]
@@ -6713,7 +6851,10 @@ mod tests {
                 UiWriteOutcome::Write(RemoteWriteResponse::Success(_))
             ));
             assert_eq!(
-                app.settings.video_resume_positions.get(&key),
+                app.settings
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&if sequence == 3 { 40.0 } else { 30.0 })
             );
         }
@@ -6769,7 +6910,10 @@ mod tests {
                 UiWriteOutcome::Write(RemoteWriteResponse::Success(_))
             ));
             assert_eq!(
-                app.settings.video_resume_positions.get(&key),
+                app.settings
+                    .video_resume_positions
+                    .get(&key)
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&15.0),
                 "{name}"
             );
@@ -6827,7 +6971,11 @@ mod tests {
                     UiWriteOutcome::Write(RemoteWriteResponse::Success(_))
                 ));
                 assert_eq!(
-                    app.settings.video_resume_positions.get(&key).copied(),
+                    app.settings
+                        .video_resume_positions
+                        .get(&key)
+                        .map(crate::settings::VideoResumePosition::stored_secs)
+                        .copied(),
                     expected_position
                 );
                 assert_eq!(app.settings.video_watched_to_end.contains(&key), watched);
@@ -7420,25 +7568,64 @@ mod tests {
     }
 
     #[test]
-    fn the_connection_qr_waits_for_serve_so_it_never_points_at_the_loopback() {
-        // serve が無い間の public_url は bind fallback になり得る。案内側の probe が
-        // 設定済みを示していても、service の snapshot が古ければ公開 URL はまだ古い。
-        assert!(remote_connection_url_visible(
+    fn accepting_without_serve_shows_local_address_without_qr() {
+        let (local_url, public_row) = remote_connection_address_rows(
             true,
-            RemoteWebFeatureStatus::Configured
-        ));
-        assert!(!remote_connection_url_visible(
+            RemoteWebFeatureStatus::NotConfigured,
+            mimageviewer_ipc::DEFAULT_REMOTE_PORT,
+        );
+        assert_eq!(local_url.as_deref(), Some("http://127.0.0.1:8787/"));
+        assert!(!public_row);
+    }
+
+    #[test]
+    fn accepting_with_unknown_serve_shows_local_address_without_qr() {
+        let (local_url, public_row) = remote_connection_address_rows(
             true,
-            RemoteWebFeatureStatus::NotConfigured
-        ));
-        assert!(!remote_connection_url_visible(
+            RemoteWebFeatureStatus::Unknown,
+            mimageviewer_ipc::DEFAULT_REMOTE_PORT,
+        );
+        assert_eq!(local_url.as_deref(), Some("http://127.0.0.1:8787/"));
+        assert!(!public_row);
+    }
+
+    #[test]
+    fn accepting_with_configured_serve_shows_local_and_public_addresses() {
+        let (local_url, public_row) = remote_connection_address_rows(
             true,
-            RemoteWebFeatureStatus::Unknown
-        ));
-        assert!(!remote_connection_url_visible(
-            false,
-            RemoteWebFeatureStatus::Configured
-        ));
+            RemoteWebFeatureStatus::Configured,
+            mimageviewer_ipc::DEFAULT_REMOTE_PORT,
+        );
+        assert_eq!(local_url.as_deref(), Some("http://127.0.0.1:8787/"));
+        assert!(public_row);
+    }
+
+    #[test]
+    fn not_accepting_hides_all_connection_addresses() {
+        for serve in [
+            RemoteWebFeatureStatus::NotConfigured,
+            RemoteWebFeatureStatus::Unknown,
+            RemoteWebFeatureStatus::Configured,
+        ] {
+            let (local_url, public_row) = remote_connection_address_rows(false, serve, 9000);
+            assert_eq!(local_url, None, "serve={serve:?}");
+            assert!(!public_row, "serve={serve:?}");
+        }
+    }
+
+    #[test]
+    fn local_connection_address_uses_supplied_service_port() {
+        // Pure-function coverage of the port argument; the dialog must pass its
+        // existing control.port()-derived serve_port, not choose another default.
+        for serve in [
+            RemoteWebFeatureStatus::NotConfigured,
+            RemoteWebFeatureStatus::Unknown,
+            RemoteWebFeatureStatus::Configured,
+        ] {
+            let (local_url, public_row) = remote_connection_address_rows(true, serve, 9000);
+            assert_eq!(local_url.as_deref(), Some("http://127.0.0.1:9000/"));
+            assert_eq!(public_row, serve == RemoteWebFeatureStatus::Configured);
+        }
     }
 
     #[test]
@@ -7915,6 +8102,69 @@ mod tests {
             .unwrap()
     }
 
+    fn apply_validated_progress_for_test(
+        app: &mut crate::app::App,
+        handle: &SessionHandle,
+        request: RemoteWriteRequest,
+    ) -> RemoteWriteResponse {
+        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let payload = engine.qualified_write_payload(request).unwrap();
+        let operation = handle
+            .begin_operation(&handle.owner_for_test("phone"), "reading progress".into())
+            .unwrap();
+        let producer = handle.clone();
+        let worker = std::thread::spawn(move || {
+            producer.submit_validated_write(payload, operation, Default::default())
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !worker.is_finished() {
+            app.service_remote_session(&egui::Context::default());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "validated progress did not settle"
+            );
+            std::thread::yield_now();
+        }
+        let UiWriteOutcome::Write(response) = worker.join().unwrap() else {
+            panic!("validated reading progress lost session ownership");
+        };
+        response
+    }
+
+    fn reading_progress_request(
+        address: mimageviewer_ipc::RemoteAddress,
+        context_address: mimageviewer_ipc::RemoteAddress,
+    ) -> RemoteWriteRequest {
+        RemoteWriteRequest::RecordReadingProgress {
+            address,
+            context_address,
+            page_index: 999,
+            page_number: 999,
+            page_count: 999,
+            record_resume: false,
+            record_history: false,
+        }
+    }
+
+    fn read_remote_position_for_test(
+        app: &mut crate::app::App,
+        handle: &SessionHandle,
+        key: crate::book_resume_key::BookResumeKey,
+    ) -> Option<crate::book_resume_db::ReadingPosition> {
+        let reader = handle.clone();
+        let worker = std::thread::spawn(move || reader.read_book_position_key(&key));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !worker.is_finished() {
+            app.service_remote_session(&egui::Context::default());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "typed FIFO resume read did not settle"
+            );
+            std::thread::yield_now();
+        }
+        worker.join().unwrap().unwrap()
+    }
+
     #[test]
     fn remote_static_page_progress_is_the_next_pc_open_position() {
         let mut app = crate::app::tests::phase_c_support::setup_app();
@@ -7946,20 +8196,19 @@ mod tests {
             super::super::session::RemoteControlPhase::RemoteActive
         );
 
-        let response = app.persist_remote_reading_progress(
-            &mimageviewer_ipc::RemoteAddress::file(second.to_string_lossy().into_owned()),
-            &mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned()),
-            1,
-            2,
-            2,
-            true,
-            true,
+        let response = apply_validated_progress_for_test(
+            &mut app,
+            &handle,
+            reading_progress_request(
+                mimageviewer_ipc::RemoteAddress::file(second.to_string_lossy().into_owned()),
+                mimageviewer_ipc::RemoteAddress::file(folder.to_string_lossy().into_owned()),
+            ),
         );
         assert!(matches!(response, RemoteWriteResponse::Success(_)));
         assert_eq!(
             app.last_book_resume,
             Some((
-                folder.clone(),
+                crate::book_resume_key::BookResumeKey::legacy(&folder),
                 1,
                 None,
                 Some(crate::book_resume_db::PageIdentity::Image {
@@ -7982,50 +8231,229 @@ mod tests {
             handle.snapshot().phase,
             super::super::session::RemoteControlPhase::Local
         );
-        app.load_folder(folder);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.resume_page_for_container(), Some(1));
     }
 
     #[test]
-    fn remote_nested_page_without_resume_preserves_previous_root_meter() {
+    fn remote_inner_progress_saves_its_key_without_overwriting_root_resume_or_history_position() {
+        use std::io::Write;
         let mut app = crate::app::tests::phase_c_support::setup_app();
+        app.settings.reading_history_enabled = true;
         settle_book_resume_meter(&mut app);
         let archive = app.tmp.path().join("remote-book.zip");
-        // producerの既存path guardを通す実ファイル。ZIP列挙は検証済みhandoffの前段。
-        std::fs::write(&archive, b"zip").unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        for name in [
+            "root.jpg",
+            "chapter/01.jpg",
+            "chapter/02.jpg",
+            "sibling/01.jpg",
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page").unwrap();
+        }
+        zip.finish().unwrap();
         let old_meter = crate::book_resume_db::ReadingMeterValue::new(3, 8);
         app.persist_book_resume(archive.clone(), 2, old_meter);
         settle_book_resume_meter(&mut app);
-        let previous_resume = app.last_book_resume.clone();
 
-        let response = app.persist_remote_reading_progress(
-            &mimageviewer_ipc::RemoteAddress {
-                path: archive.to_string_lossy().into_owned(),
-                subresource: RemoteSubresource::ZipEntry {
-                    entry_name: "chapter/01.jpg".into(),
-                },
+        let handle = SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "phone".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: None,
             },
-            &mimageviewer_ipc::RemoteAddress {
-                path: archive.to_string_lossy().into_owned(),
-                subresource: RemoteSubresource::ZipDirectory {
-                    prefix: "chapter/".into(),
+        });
+        app.poll_remote_session(&egui::Context::default());
+        let response = apply_validated_progress_for_test(
+            &mut app,
+            &handle,
+            reading_progress_request(
+                mimageviewer_ipc::RemoteAddress {
+                    path: archive.to_string_lossy().into_owned(),
+                    subresource: RemoteSubresource::ZipEntry {
+                        entry_name: "chapter/02.jpg".into(),
+                    },
                 },
-            },
-            0,
-            1,
-            2,
-            false,
-            true,
+                mimageviewer_ipc::RemoteAddress {
+                    path: archive.to_string_lossy().into_owned(),
+                    subresource: RemoteSubresource::ZipDirectory {
+                        prefix: "chapter/".into(),
+                    },
+                },
+            ),
         );
         assert!(matches!(response, RemoteWriteResponse::Success(_)));
-        assert_eq!(app.last_book_resume, previous_resume);
+        let inner_key =
+            crate::book_resume_key::BookResumeKey::archive(&archive, &["chapter".into()]).unwrap();
+        let identity = crate::book_resume_db::PageIdentity::Archive {
+            container: crate::path_key::normalize_keep_drive(&archive),
+            entry_name: "chapter/02.jpg".into(),
+        };
+        assert_eq!(
+            app.last_book_resume,
+            Some((inner_key.clone(), 1, None, Some(identity.clone())))
+        );
         assert_eq!(app.book_resume_meters.get(&archive), old_meter);
         settle_book_resume_meter(&mut app);
         assert_eq!(
             persisted_book_resume_meter_row(app.tmp.path(), &archive),
             (2, Some(3), Some(8)),
-            "非root階層のローカルindexは既存root位置やmeterを変更しない"
+            "内部本の位置やmeterをroot行へ保存しない"
+        );
+        assert_eq!(
+            app.book_resume_db
+                .as_ref()
+                .unwrap()
+                .get_position_key(&inner_key),
+            Some(crate::book_resume_db::ReadingPosition {
+                page: 1,
+                identity: Some(identity)
+            })
+        );
+        let sibling_key =
+            crate::book_resume_key::BookResumeKey::archive(&archive, &["sibling".into()]).unwrap();
+        assert_eq!(
+            app.book_resume_db
+                .as_ref()
+                .unwrap()
+                .get_position_key(&sibling_key),
+            None
+        );
+
+        for (key, expected_page) in [
+            (inner_key.clone(), Some(1)),
+            (sibling_key, None),
+            (
+                crate::book_resume_key::BookResumeKey::legacy(&archive),
+                Some(2),
+            ),
+        ] {
+            assert_eq!(
+                read_remote_position_for_test(&mut app, &handle, key).map(|position| position.page),
+                expected_page
+            );
+        }
+        drop(app.book_resume_writer.take());
+        assert_eq!(
+            read_remote_position_for_test(&mut app, &handle, inner_key),
+            None,
+            "a new inner-key read never falls back to synchronous UI-thread DB I/O"
+        );
+        assert_eq!(
+            read_remote_position_for_test(
+                &mut app,
+                &handle,
+                crate::book_resume_key::BookResumeKey::legacy(&archive)
+            )
+            .map(|position| position.page),
+            Some(2),
+            "the released root fallback is unchanged"
+        );
+
+        // Joining this test-owned writer gives a deterministic persisted-history assertion.
+        drop(app.reading_history_writer.take());
+        let rows = app
+            .reading_history_db
+            .as_ref()
+            .unwrap()
+            .list_recent(100)
+            .unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.path == archive)
+            .expect("outer archive history touch");
+        assert_eq!((row.last_page, row.page_count), (None, None));
+    }
+
+    #[test]
+    fn section1675_remote_collapsed_root_progress_keeps_root_row() {
+        use crate::book_resume_db::{PageIdentity, ReadingPosition};
+        use crate::book_resume_key::BookResumeKey;
+        use mimageviewer_ipc::{ContainerRequest, ContainerResponse, RemoteAddress};
+        use std::io::Write;
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        settle_book_resume_meter(&mut app);
+        app.settings.auto_fullscreen_zip_pdf = true;
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("png".into());
+        let archive = app.tmp.path().join("collapsed-root.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        for name in ["cover.png", "A/01.jpg", "A/02.jpg"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"page").unwrap();
+        }
+        zip.finish().unwrap();
+        let requested = RemoteAddress::file(archive.to_string_lossy().into_owned());
+        let engine = super::super::container::ContainerEngine::new(app.settings.clone());
+        let ContainerResponse::Success(container) = engine.container(ContainerRequest {
+            address: requested.clone(),
+            spread_mode: None,
+            reading_direction: None,
+            force_single_page: true,
+        }) else {
+            panic!("collapsed root must enumerate");
+        };
+        assert_eq!(
+            container.effective_address.subresource,
+            RemoteSubresource::ZipDirectory {
+                prefix: "A/".into()
+            }
+        );
+
+        app.persist_book_resume(
+            archive.clone(),
+            0,
+            crate::book_resume_db::ReadingMeterValue::new(1, 2),
+        );
+        settle_book_resume_meter(&mut app);
+        let handle = SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "phone".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: None,
+            },
+        });
+        app.poll_remote_session(&egui::Context::default());
+        // This is the new Web's wire value: requested File, never effective A/.
+        let response = apply_validated_progress_for_test(
+            &mut app,
+            &handle,
+            reading_progress_request(
+                RemoteAddress {
+                    path: requested.path.clone(),
+                    subresource: RemoteSubresource::ZipEntry {
+                        entry_name: "A/02.jpg".into(),
+                    },
+                },
+                requested,
+            ),
+        );
+        assert!(matches!(response, RemoteWriteResponse::Success(_)));
+        settle_book_resume_meter(&mut app);
+        let db = app.book_resume_db.as_ref().unwrap();
+        assert_eq!(
+            db.get_position_key(&BookResumeKey::legacy(&archive)),
+            Some(ReadingPosition {
+                page: 1,
+                identity: Some(PageIdentity::Archive {
+                    container: crate::path_key::normalize_keep_drive(&archive),
+                    entry_name: "A/02.jpg".into(),
+                }),
+            })
+        );
+        assert_eq!(
+            db.get_position_key(&BookResumeKey::archive(&archive, &["A".into()]).unwrap()),
+            None
         );
     }
 }

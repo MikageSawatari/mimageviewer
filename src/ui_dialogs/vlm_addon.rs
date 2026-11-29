@@ -299,7 +299,7 @@ impl App {
             model_id: model_id.clone(),
             load: crate::ai::vlm_worker::LoadRequest {
                 model_path: model_path.clone(),
-                mmproj_path: mmproj_path.clone(),
+                mmproj_path: mmproj_path.clone().expect("validated VLM projection model"),
                 device_luid: device.luid.clone(),
                 cpu_threads: 4,
             },
@@ -574,24 +574,10 @@ fn draw_dialog(
                             if warning { ui.colored_label(ui.visuals().warn_fg_color, "AI 補正と同時に使うと遅くなることがあります。快適に使うには AI 補正を『軽量』にして、mIV を再起動してください。"); }
                         }
                         Dialog::Running(_) => {
-                            if operation == AddonOperation::Cancelling || operation == AddonOperation::Removing {
-                                ui.label("前の処理を片付けています");
-                            } else {
-                                ui.label("モデルをダウンロードしています。取得中も画像を閲覧できます。");
-                                match progress {
-                                    InstallProgress::Downloading { bytes_done, bytes_total } => {
-                                        let ratio = if *bytes_total > 0 { *bytes_done as f32 / *bytes_total as f32 } else { 0.0 };
-                                        ui.add(egui::ProgressBar::new(ratio.clamp(0.0, 1.0)).text(format!("{:.2} / {:.2} GB", *bytes_done as f64 / 1e9, *bytes_total as f64 / 1e9)));
-                                    }
-                                    InstallProgress::Idle | InstallProgress::FetchingIndex => { ui.label("配布一覧を取得中..."); }
-                                    InstallProgress::Verifying => { ui.label("ファイルを検証中..."); }
-                                    InstallProgress::Concatenating => { ui.label("モデルのファイルをまとめています..."); }
-                                    InstallProgress::Installing => { ui.label("モデルを配置中..."); }
-                                }
-                            }
+                            super::model_addon::draw_download_status(ui, progress, operation);
                         }
                         Dialog::Done => { ui.label("モデルのダウンロードが完了しました。"); }
-                        Dialog::Cancelled => { ui.label("ダウンロードをキャンセルしました。次回は続きから取得できます。"); }
+                        Dialog::Cancelled => { super::model_addon::draw_download_cancelled(ui); }
                         Dialog::Error(message) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました"); ui.label(message); }
                         Dialog::GpuError(message) => { ui.colored_label(ui.visuals().error_fg_color, "GPU の確認に失敗しました"); ui.label(message); ui.label("mIV を再起動してからもう一度お試しください。"); }
                         Dialog::RemoveConfirm => { ui.label("AI 説明文のモデルを削除しますか？"); ui.label("保存済みの説明文は消えません。必要になったら再ダウンロードできます。"); }
@@ -604,7 +590,7 @@ fn draw_dialog(
                     if ui.button("今はしない").clicked() { action = Action::Close; }
                 }
                 Dialog::Running(_) => {
-                    if ui.add_enabled(operation == AddonOperation::Installing, egui::Button::new("キャンセル")).clicked() { action = Action::Cancel; }
+                    if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
                 }
                 Dialog::RemoveConfirm => {
                     if ui.button("削除する").clicked() { action = Action::Remove; }
@@ -635,17 +621,7 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &VlmPreferencesView) -> 
         ui.label(&view.activity);
     }
     ui.add_space(8.0);
-    let mut result = (false, false, false);
-    ui.horizontal_wrapped(|ui| {
-        result.0 = ui
-            .add_enabled(!view.busy, egui::Button::new("ダウンロード"))
-            .clicked();
-        result.1 = ui
-            .add_enabled(view.can_remove, egui::Button::new("削除"))
-            .clicked();
-        result.2 = ui.button("フォルダを開く").clicked();
-    });
-    result
+    super::model_addon::draw_actions(ui, view.busy, view.can_remove)
 }
 
 #[cfg(test)]
@@ -819,7 +795,7 @@ mod tests {
                 model_id: "synthetic-model".into(),
                 bytes: 10,
                 model_path: "synthetic-model.gguf".into(),
-                mmproj_path: "synthetic-mmproj.gguf".into(),
+                mmproj_path: Some("synthetic-mmproj.gguf".into()),
             },
         );
         assert!(app.vlm_setup.view(app.vlm_caption_job_running()).can_remove);

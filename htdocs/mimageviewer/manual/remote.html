@@ -57,9 +57,12 @@
         <a href="analysis.html">画像分析モード</a>
         <a href="erase.html">消しゴムモード</a>
         <a href="conceal.html">隠蔽加工</a>
+        <a href="detectors.html">追加の検出器</a>
         <a href="annotation.html">テキスト注釈</a>
         <a href="export.html">エクスポート</a>
+        <a href="image-combine.html">画像の結合</a>
         <a href="clipboard-capture.html">クリップボード取り込み</a>
+        <a href="browser-integration.html">ブラウザ連携</a>
         <a href="metadata-transfer.html">メタ情報の移行</a>
         <a href="external-tools.html">外部ツール連携</a>
         <a href="tags.html">タグ機能</a>
@@ -68,6 +71,7 @@
         <a href="search.html">検索機能</a>
         <a href="remote.html" class="active">リモート閲覧</a>
         <a href="ai-integration.html">AI アプリとの連携</a>
+        <a href="operation-script.html">操作のスクリプト</a>
         <a href="shortcuts.html">キーボードショートカット</a>
         <a href="gamepad.html">ゲームパッド操作</a>
         <a href="settings.html">設定リファレンス</a>
@@ -132,7 +136,8 @@
           <tr><td>HTTPS 証明書</td><td>Tailscale 側で有効かどうか。無効のときは管理画面への案内が出ます</td></tr>
           <tr><td>tailscale serve</td><td><strong>設定済み</strong> / <strong>未設定</strong> / <strong>確認できません</strong>。未設定のときや、パスを付けて公開している場合は、実行する内容とコマンドを示したうえで設定ボタンが出ます</td></tr>
           <tr><td>接続キーの有効期限</td><td>期限がある場合だけ表示します。期限が近い、または切れている場合は強調表示します</td></tr>
-          <tr><td>QR コード / URL</td><td>接続先です。QR コードに含まれるのは接続先だけで、PIN は含まれません</td></tr>
+          <tr><td>この PC のブラウザから</td><td>受付中に表示します。同じ PC のブラウザで開く URL で、Tailscale がなくても使えます。「コピー」で URL をコピーできます。ほかの端末から開くための QR コードは付きません</td></tr>
+          <tr><td>QR コード / URL</td><td>tailscale serve が設定済みで、接続を受け付けているときに表示する、ほかの端末向けの接続先です。QR コードに含まれるのは接続先だけで、PIN は含まれません</td></tr>
         </tbody>
       </table>
     </div>
@@ -200,7 +205,7 @@
       </table>
     </div>
 
-    <p>右綴じの見開き・横長分割「右→左」では左右のタップ・スワイプ・ボタンが反転します。メニューで「1ページ表示」を選ぶと反転しませんが、縦持ちで一時的に1ページずつ表示している場合は綴じ方向に従って反転を維持します。</p>
+    <p>左右のタップ・スワイプ・ボタン・矢印キーは、1ページ表示でも読む方向に従います。右→左読みでは左側のタップ・左ボタン・左矢印キーが次、右側が前になり、右スワイプで次へ進みます。左→右読みではその逆です。右綴じの見開きを縦持ちで一時的に1ページずつ表示している場合も、読む方向は変わりません。</p>
 
     <h2 id="can">できること</h2>
     <div class="table-wrap">
@@ -226,6 +231,7 @@
 
     <p>ホームの「場所」には、自宅 PC のデスクトップ・ピクチャ・ダウンロード・ビデオ・ミュージックもこの順で表示します。利用できないフォルダや、自宅 PC の場所▼の表示設定で OFF にした項目は出ません。</p>
     <p>読んだ位置や★、動画を見た位置と選んだ音声トラックは自宅 PC に記録されるので、帰宅後も引き継げます。</p>
+    <p>ブラウザ連携の保存先のフォルダは、単ページで表示します。見開きは選べません。</p>
     <p>自宅 PC で<strong>「見開きの調整を本ごとに記憶する」</strong>をONにして合わせ直した本は、リモートでも保存した基点に従って組み合わせます。ZIP内の作品もそれぞれの調整を使います。OFFのときは保存済み調整を適用しません。スマートフォンを縦にして1ページ表示になっても調整は残り、横に戻すと再び使えます。</p>
     <p>リモートで「見開き設定」のページ構成や読み方向を明示的に変更すると、記憶がONならその本の保存済み調整も解除します。1ページずらしと記憶のON/OFFはPC側で操作してください。基点の確認と解除は<a href="fullscreen.html#spread-adjustment">見開きの調整</a>を参照してください。</p>
     <p>動画は、PC で選んだ音声トラックで始まります。複数ある動画では「動画の操作」の「音声トラック」に番号と名前の一覧が表示され、再生中も選べます。

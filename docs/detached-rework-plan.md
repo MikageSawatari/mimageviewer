@@ -284,6 +284,9 @@ R2b 完了条件 (純粋 reducer / 合法遷移 / typed state 集約) を満た�
 `DetachedWindowRuntime` と watcher の型・worker 実装も同モジュールへ移し、`App` は設定への
 placement 永続化、メディア presenter、ログなど複数領域をまたぐオーケストレーションだけを担う。
 
+2026-11-14の依頼50 Aで、このwatcherは撤去し、callback／native input ownerの離散入力から
+Managerの同じintentへ配送する構造へ置き換えた（§11）。以下は構造分離当時の記録。
+
 - runtime の生成、state / linked / placement / trim bbox / builder latch / HWND / deferred activation
   の変更は Manager の意味付き API を経由する。runtime map への直接変更は残さない。
 - gamepad の固定入力は Manager が保持する最後の入力面を fallback に使う。通常は OS 前面 HWND
@@ -1454,6 +1457,1109 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 ---
 
 ## 11. リワーク外からの変更記録
+
+### 2026-11-29: 編集キャンバスの静止時の再描画と全画面の原因計装 (§1.921)
+
+- `ui_fullscreen.rs` の隠蔽・消しゴムの通常描画分岐と `ui_erase.rs` のパネル末尾から、無条件の再描画要求を除去する。入力、worker 完了、bucket flash の既存の起床経路を使う。
+- immediate viewport の描画 closure 内で、その viewport の前の pass の repaint causes を性能ログへ採取する。ROOT の原因と混同しないため、viewport ID も同時に残す。
+- viewer context の所有、mount、配置、viewport の作成・閉鎖は変更しない。既存の headless EpiIntegration backend で ROOT と全画面を駆動する回帰テストを追加する。詳細は [ui-responsiveness.md](ui-responsiveness.md) を参照。
+- あわせて公開後の後始末として `ViewerContextBundle::empty()` を private に戻し、対応する A4 許可リスト行を除去する。registry 外のテストは既存の App helper を使う。
+
+### 2026-11-29: §1.913 ★固定の物理フォルダ移動の worker 化
+
+- 正本: [設計 r3 と記録](snapshot-move-worker-scan-913-plan.md)。既存の設計レビュー r1〜r3 の構造的修正への AGREE は同書 §7.1〜§7.3。
+  実装の独立レビュー (Sol xhigh) は ACCEPT、構造的修正への AGREE を同書 §7.5 に記録。本体 lib 全件は既定・test-script とも成功 (2026-11-29)。
+- worker の分岐と PDF 検証の保留は `main_folder_history_available()` かつ `!navigation_scope.is_detached_physical()` に限定。
+  main 以外の snapshot の同期読込、detached の述語・viewport・Focus・session の寿命は変更しない。
+- 共通の pane purpose に `SnapshotEntryOpen`、全画面 sequence に要求 ID 付き `SnapshotEntry` を追加。
+  source・移動の種類・取消・採用を既存 owner に持たせる構造的変更であり、遅延・retry・追加 repaint・一括 reset による症状パッチではない。
+  main の通常 tail／embedded／native の既存 poll seam で完了を回収し、detached の poll に誤配送された purpose は既存の main-owned 拒否 arm でログを残して拒否する。
+- true close は worker だけを退役して既存の ViewerExited に終端を任せる。採用以外は鍵の一致する sequence だけ Superseded。
+  main focus guard の keep 条件と ROOT Focus の発行点は変更していない。
+- 状態遷移・handler-level・main/別 context の隔離のテストを追加した。実機での確認は未実施。
+
+### 2026-11-29: 操作のスクリプトを F12 の窓 (メインの context のまま結び付けた窓) の画像でも実行する (§1.927 段 1)
+
+- 正本は [operation-script-plan.md](operation-script-plan.md) §18。§1.363 の利用資格の条件 2 (今の viewer の表示先が別ウィンドウか・切り替え中か) を、型付きの表示先の事実 (`MainWindow` / `LinkedDetachedAtRest` / `OtherDetachedOrSwitching`) に分け、F12 の窓が開き終わっていて (`Active`)、結び付きが linked・Normal で、独立でなく、切り替え中でない画像だけ、スロットの実行を許す。イベントは F12 の窓では検出しない。
+- detached に触れる範囲: 利用資格の関数と事実の取り出し (既存の述語を読むだけ)、描画の所有 pass の末尾の所有の確かめ (要求の識別の表示先・pass の始めの表示先・今の表示先が等しいときだけ実行。pass のローカル変数だけ)、スクリプト自身の通知の面、状態の写しの `window.mode` / `window.fullscreen`。別ウィンドウの述語・viewport の生成と配送・窓の寿命・placement・HWND の捕捉・context の取り付けと bundle・表示先の遷移・右ドラッグの命令の積み方は変えない。App・bundle・runtime に状態を足さない (憲法 3)。時間窓を使わない (憲法 5)。機能の範囲の拡大で、BA 番号に当たるものは無い。
+- 合意: 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション) の r1 (8e094ef10) では、方針には合意したが、事実の集合だけで所有の境界を判定できる点には P1 (F12 を戻した同じ pass の要求) のため合意が無かった。r2 (571bd058f) で所有 pass の確かめを足し、レビュー担当の言葉:「§18.7 の『症状パッチではなく構造的な決定』という主張に合意します。所有 pass の事実を同じ実行境界で照合する設計になりました。」(判定 ACCEPT WITH CHANGES、通知の 2 件は反映済み)。設計担当 ClaudeCode も、既存の context・表示先・結び付き・窓の状態と同じ実行境界の所有 pass の事実で範囲を定める構造的な決定であり、症状パッチではないことに同意する。
+- 合意 (実装): 独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、新しいセッション `01a22314-e588-7c03-b4de-21dd942daba0`、対象 `4b0aa9e31..33de44896`) で ACCEPT (指摘なし)。レビュー担当の言葉:「凍結の決まりの主張に合意します。この差分は症状パッチではなく、既存の context・表示先・結び付き・窓の状態と、同じ実行境界の所有 pass の事実で、メイン context の機能所有範囲を F12 窓まで広げる構造的変更です。detached の述語・viewport の生成／配送・窓の寿命・context の取り付け・bundle は変更していません。」設計担当 ClaudeCode も同意する。 その後、既存回帰で見つかった通知の退行 (native 動画・音楽の表示でスクリプトの通知が egui 側に出ない) を直した差分 `33de44896..a70c0e5f1` も同じセッションの続きで ACCEPT (指摘なし)。レビュー担当の言葉:「凍結の決まりへの合意は変わりません。今回は通知の描画面と配送方針を発行境界で分離する構造的修正です。detached の述語・viewport・窓の寿命・context の取り付け・bundle は変更していません。」
+- 実装 (実装担当、2026-11-29。本体 lib 全件 22,051 件が成功、実機は未確認):
+  - `src/app/operation_script_runtime.rs:60` / `:67` の `ScriptViewerPlacement` / `ScriptInvocation`、`:157` の `eligibility_from_facts`、`:432` の `script_viewer_placement`、`:460` の `operation_script_eligibility` で、既存の context・結び付き・窓の状態・表示先遷移をその都度読む。`:1123` の `run_script_slot_with_metrics` と `src/app/operation_script_runtime/events.rs:244` / `:367` の検出・各操作前に Slot/Event を渡す。新しい detached 用の保存状態はない。
+  - `src/ui_fullscreen.rs:29297` の `render_fs_body` 冒頭のローカル表示先と、`:35681` の `finish_fs_script_frame` で要求・pass開始・現在の表示先を照合する。既存の items/page 識別の比較も維持する。表示先の切り替え自体・述語・viewport 配送・窓の寿命は変更しない。
+  - `src/app/operation_script_runtime.rs:997` の `publish_script_feedback_on_surface`、`src/ui_fullscreen.rs:35649` / `:35654` の `notify_fs_script_frame` / `notify_fullscreen_script_feedback` が、通知時点で viewer が閉じていれば一覧へ出す。Text timing と Info/Warning を保つ。描画前の `run_fullscreen_script_slot_for_action` (`src/ui_fullscreen.rs:35563`) は通知をローカルな戻り値で渡し、ROOT 予備経路 (`:35456`) とリングの `apply_ring_script_slot` (`src/app/gamepad_input.rs:9431`) も既存の dispatcher の後で通知する。
+  - `src/app/operation_script_runtime.rs:767` の `collect_operation_script_snapshot` は F12 画像窓の `window.mode = "detached"` と `viewer_chrome_surface()` の `borderless_applied` を読む。一覧面の状態は変更しない。
+  - テスト: `src/app/operation_script_runtime/tests/script_927.rs:5`、`src/app/multiwindow_scenario_tests/script_927.rs:46` / `:222`、`src/ui_fullscreen/operation_script_owner_tests.rs:121` / `:173` / `:228` / `:287` / `:1086`、`src/ui_fullscreen/operation_script_merge_tests.rs:108`、`src/ui_fullscreen.rs:106724`、`src/app/gamepad_input.rs:16007` / `:16068`、`src/ui_dialogs/context_menu.rs:4861`。既存 detached テストの削除・アサーションの弱体化はしない。利用資格 API の引数更新と、runtime を作っていない拒否 fixture の名称訂正だけを既存テストへ反映した。
+  - 機能の所有範囲と同じ実行境界の事実を照合する §18 の実装であり、症状パッチではない、というのが実装担当の判断。独立レビューの合意記録は設計担当に委ねる。操作別の照合表・検証の限界は `operation-script-plan.md` §18.11。
+
+### 2026-11-28: v5.9.0 の公開前の viewer_context_audit (A3・A4) の登録
+
+- master (`b34e61c0a`) で `viewer_context_audit` が 9 件の違反を出した。CI でしか流れない監査で、v5.9.0 の各ブランチの検証に入っていなかった (v5.6.0 と同じ経緯)。
+- A4 (公開 API の fingerprint) の未登録: §1.911 段 2 の `ViewerContextBundle.folder_order` (Box) と読み取りの `ContextRef::folder_order`、§1.920 の読み取りの `foreground_viewer_context_id` (2 cfg) と `page_edit_tools_owned_by_projected_context`。どれも上の §1.911・§1.920 の記録の範囲のままで、mount も変更もしない。fingerprint と理由だけを許可リストに足した。
+- A3 (registry の外で `ViewerContextBundle` の関連関数を呼ぶ): §1.914 と §1.911 段 6 のテスト 2 件が、別ファイルのテストから `ViewerContextBundle::empty()` を呼んでいた。registry に試験用の `App::empty_viewer_context_bundle_for_test()` (cfg(all(test, windows))) を足し、2 件をそれに差し替えた。
+- `ViewerContextBundle::empty()` は §1.911 段 6 (`e80fecb5d`) でテストのために `pub(crate)` へ広げられていた。外からの呼び出しは無くなったが、v5.9.0 の配布物と同じ製品ソースを保つため、今回は許可リストに登録して残し、公開後に非公開へ戻す。
+- 製品のコード・detached の述語・viewport の経路は変えていない (変更はテスト・試験用 helper・監査ツールの許可リストだけ)。統括 ClaudeCode の判断で、独立レビューは未実施。
+
+### 2026-11-28: C5 の main 全画面 close と Focus の所有 (§1.853、v590-focus-close)
+
+- 正本は [ui-sync-853-plan.md §6.19〜§6.19.4](ui-sync-853-plan.md#619-c5-の退行の修正-メインへの-focus-を全画面を閉じる時点へ移す-2026-11-28利用者決定案-1-で根本的に直す)。
+  設計レビュー r1〜r3 は症状パッチではなく構造的修正であることに **AGREE**、設計担当 ClaudeCode も同意している。
+  これは設計時の合意の記録であり、今回の独立実装レビューを実施したという意味ではない。
+- 触れた範囲は main context の close 受付／dispatch／C5 採用と main focus guard の keep 条件。
+  実際の close と帰路の受付を型で分け、入口の Focus 宛先を既存 continuation に属させる。
+  C5 だけ採用側へ責務を移し、閉じる前の専用 still HWND と送信直前の OS foreground を照合する。
+  新しい App 全体の pending、待ち時間、再試行、追加 repaint は導入しない。
+- 設計返却 R1 への設計担当の回答で、Focus は実 dispatch の適用後に判断する形へ改訂した。
+  SmartFolder の resident 復元は同期 close 後、全画面を残す staged 復元は従前どおり受付フレームで送る。
+  補足回答により RatingViewBack も従前維持とし、同じ形の captured origin の
+  Physical／Collection history、サブ展開 Return も受付フレームで送る。既存 owner の ID／sequence／token を
+  dispatch の呼出内だけで比較する読取 helper で成功受付を確認する。Smart／サブ展開の worker 自体は変更しない。
+  新しい採用時 Focus、wait／guard の拡張、detached session の変更は行わない。
+- 独立実装レビュー r1 (REJECT、P2×1・P3×1) の対応で、main の Direct／DirectNavigation／DirectScan の成功した
+  suffix 分類受付も、既存 request ID の照合による同フレームの Focus 対象へ含めた。分類済み Directory は scan を持ち、別の C5 待ちを作らない。
+  Everything は同期 close だったため、誤った前提の legacy Focus helper を削除した。detached の owner と lifecycle は変更しない。
+  これは別の独立レビュアーの指摘への対応記録であり、修正後の実装レビュー ACCEPT を得たという記録ではない。
+- detached の session／述語／viewport identity／寿命／placement／配送は変更しない。
+  共有 continuation は同じ bundle field を維持し、状態 enum を内包する形にした。
+  `viewer_context_registry.rs` の変更は既存テストの state 参照の機械的な追従だけで、session 実装の変更はない。
+  native presenter/HUD は既存 effect と reclaim に任せ、sibling が前面なら main の C5 採用で Focus を送らない。
+- コンパイル・テスト・実機確認・独立実装レビューは未実施。利用者の指示によりビルドと実行は設計担当へ引き渡す。
+
+### 2026-11-28: master取り込み後のAppのサイズ
+
+`ViewerContextBundle`が持つ`FsExclusiveView::Depth`の中身を`Box<DepthViewState>`へ変更した。型の格納だけを変え、所有・寿命・退避/swap・退役、detached述語とviewport配送は変更しない。
+
+### 2026-11-27: マスクの自動検出の待ちを context の束に置き、一時停止で取り消す (§1.914 段 1b、ブランチ auto-conceal-914)
+
+- 正本は [マスクの自動検出の設計](auto-conceal-detection-plan.md) §7。検出の待ち `MaskDetectPending` を viewer context の束に
+  1 つ置き、先例の被写体マスクの待ち (`local_adjust_segmentation_pending`) と同じ lifecycle に入れた。
+- 2026-11-28 の取り込み後の追補: App の inline 削減のため、設定窓・待ち・session を
+  `Box<MaskDetectContextState>` にまとめ、既存の bundle swap でこの Box だけを交換する。
+  catalog は App 共通の `Box<MaskDetectState>` に残す。既存の create / swap / fork / cancel / drop の意味は変えず、
+  detached の述語・viewport・前面所有の条件には触れない。close 回帰は、前面の所有を assert して実際に閉じる fixture へ直す。
+  実装担当の判断は既存の所有境界を保つ配置変更であり、症状パッチではない。今回の検証・独立レビューは未実施 (正本 §23.12)。
+- detached に触れる範囲: (1) detached の一時停止・前面の引き渡しの処理 (`src/app.rs`、既存の
+  `local_adjust_segmentation_pending = None` の隣) で `cancel_mask_detect()` を呼び、旧い持ち主の待ちを取り消す。
+  (2) 全画面 viewport の既存のダイアログ描画の並び (`show_bulk_page_edit_dialog` の隣、`src/ui_fullscreen.rs`) に
+  検出の設定ダイアログの描画を 1 行足した。detached の述語・viewport の選択と配送・窓の寿命・placement・HWND の処理は
+  変えていない。guard・delay・retry・一括 reset・silent fallback は足していない。受け取り時は開始時に確定した request
+  (context・items_generation・page_key・入力画素の Arc ほか) と照合し、合わなければ何も変えずに捨てる。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、段 1b の 1 回目、`eb9f86384`) は、
+  これが症状パッチではなく構造的修正であることに合意。レビュー担当の言葉:「既存の所有・終了境界への接続なので、
+  本レビューでは症状パッチではなく構造的変更と判断します。」設計担当の確認: 一時停止の処理では先例の待ちと同じ場所で
+  取り消し、ダイアログは既存のダイアログと同じ描画経路に載せているだけで、新しい分岐は無い。実機は未確認。
+
+### 魚眼ズームの既存占有ownerへの追加 (§1.917、2026-11-27)
+
+`FsExclusiveView::PlaneView` を既存のcontext所有variantへ追加した。
+変更範囲は設計書 [§4.4](fisheye-plane-view-plan.md#44-別ウィンドウ-detached--リワーク中の規則との関係) のとおり、
+Depthの表示所有者交代の退役を `retire_exclusive_view_for_owner_change` に集約してPlaneViewも通すこと。
+F11/F12/session確定、fork、live pass引き渡し、parkとpauseで使い、scoped mountは保持する。
+Panoramaの既存退役・intent保持、Depthの再入場案内は既存の分岐に残す。
+キャンバスドラッグは既存2起点を `FsCanvasDrag::Image` にまとめ、`PlaneLens` と排他にした (bundleの項目は1つ減る)。
+新しいdetached述語・viewport・入力配送・時間窓は追加しない。登録待ちの次pass要求は素材のrenderer登録境界でだけ行う。
+実装後のコンパイル・自動検証・実機確認は未実施。実装記録・ソースとの相違は設計書§11へ記載する。
+
+### 2026-11-27: 編集中の画像の交代と前面 context の所有境界 (§1.920、実装済み・自動検証済み・実機未確認)
+
+- 正本: [page-edit-item-change-plan.md](page-edit-item-change-plan.md) §3・§5。
+  linked の別ウィンドウで 6 編集ツールを使う間は一覧の共通の門で項目操作を拒否し、操作時だけ案内する。
+  一覧領域への drop は背景コピーへ読み替えず拒否する。ツールへの入場でスライドショーを停止し、
+  受理済みの移動中は入場の開始・非同期完了を受け付けない。
+- 別項目の open・items の identity/index 空間の採用・true close は、旧項目が有効なうちに各ツールの既存の退出で
+  保存する。同じ identity が残る付け替えでは補正レイヤーの既存 owner による継続を保つ。
+  同一項目の open は従来どおり消しゴムだけ reset し、ほかの 5 ツールは継続する。
+  close のテキスト・切り取り・SNS の退避は従来どおり戻さず捨て、構成の採用は終了の保存後に鮮度を検証する。
+- registry の投影の表が scoped mount の最外の元 id を保持し、前面の所有者を返す。新しい一覧の門・入場・終了・
+  close の App 共通編集の保存と終了は前面の投影だけに作用し、sibling の一時投影で前面の下書きを保存・破棄しない。
+  App に detached 用の bool / Option は追加しない。
+- detached の既存の述語の意味・viewport・窓の所有・session の開始・park の退出・見開き内の左右切り替えは変更しない。
+  BA-7 の下書きと寿命を決める遷移の所有を結ぶ構造的修正であり、遅延・再試行・追加 repaint による症状パッチではない。
+- 合意: ClaudeCode (設計担当) と独立設計レビュー r1〜r5 (GPT-6.1 Sol / xhigh、r4 ACCEPT、r5 で所有者の経路と
+  close の所有条件を追補)。実装の独立レビュー (実装者とは別の GPT-6.1 Sol / xhigh、r1 ACCEPT + P3 → r2・r3 REVISE
+  (補正レイヤーの継続判定の対象) → r4 ACCEPT、`7dd968445..e20097823`) も、構造的修正であることに AGREE。
+  所有者を読む経路・close の所有条件・スマートフォルダの固定結果・補正レイヤーの例外・同じ画像の open の消しゴムは
+  正本 §3.4 の追記に従う。
+- 検証: 状態遷移・handler-level の回帰テストを追加。ClaudeCode が run-heavy 経由で本体 lib 全件を実行し
+  21448 件すべて成功 (`e20097823`)。実機未確認。
+- スマートフォルダは RootReady・install・resident 復帰の検証と ChildReady の旧 root 捕捉より前に終了する。
+  session が無い間は保存後の既存 revision 検証で再準備し、session がある間は固定結果を維持する。
+  保存後に再利用 metadata のバッジが古く見え得る点は Esc と同じ既存挙動として範囲外。新たな失効・再検索は足さない。
+
+### 2026-11-27: 実入力時刻をクリック判定まで保つ (§1.919、実装・検証待ち)
+
+- 正本: [fullscreen-double-click-close-plan.md](fullscreen-double-click-close-plan.md) §16、実装記録は §16.17。
+  Windows の共有入力経路 (eframe の msg hook、egui-winit の timestamp subclass、egui の PointerState) を変更した。
+  timestamp subclass の資源は既存 `NativeWindowAllocationLease` に載せ、窓の置換・終了と同じ退役点で外す。
+  ROOT の listener replay 後も vendor subclass を最外へ戻し、listener が設置した subclass より先に呼出を claim する。
+  detached の述語・窓の選択・viewport 経路・open / close の動作は変更していない。
+- 実装者として、処理待ちを物理クリックの長さへ混ぜていた入力の境界を直す構造的修正と判断する。
+  呼出枠と不透明な provenance は別の証跡で、再入・保留で元メッセージを証明できない時刻は渡さない。
+  別窓の入力履歴を reset せず、閾値・猶予・待ち・追加 repaint で症状を吸収していない。
+- 設計の構造的修正への合意は正本 §16.14〜16.16 の記録による (ClaudeCode と独立設計レビュー)。
+  独立設計レビュー (Sol xhigh) は r1〜r4 の各回で構造的修正であることに AGREE し、r4 で ACCEPT。
+  実装の独立レビュー (実装者と別の Sol xhigh、ClaudeCode が依頼) は r1・r2 とも ACCEPT で、構造的修正であり症状パッチではないことに AGREE (2026-11-27、正本 §16.18)。
+
+
+### 2026-11-26: 閉じるモードの数え方の区切りと、この pass の押下位置 (§1.900・§1.907)
+
+- 正本: [fullscreen-double-click-close-plan.md](fullscreen-double-click-close-plan.md) §14・§15。F12 の別ウィンドウと共有する
+  viewer の入力のうち、閉じるモードの数え方 (`accept_close_mode_clicks`) の受け付け数を 1・2 の繰り返しにする (§14)。
+  押下位置をボタンごとに「この pass のそのボタンの最後の押下、無ければ押下中のときだけ `press_origin`」で読む入口
+  (`ui_helpers::button_press_origin`) を置き、ドラッグ拡大の和音はこの pass の左の流れを順に処理し、Depth パネルの除外を
+  左・中で分ける (§15)。native presenter の popup の外側の押下も同じ入口のボタンを問わない版を使う。
+- detached の述語・viewport の経路・窓の所有・open / close の初期化は変更しない。§14 は列の区切りを egui の頭打ちの回数に
+  任せていた数え方の前提、§15 は離しで消える値を押した pass の判定に使っていた入力の境界を直す構造的修正であり、
+  guard・遅延・再試行・時間切れによる症状パッチではない。前の pass から続く和音のドラッグに同じ pass で離す・押すが入る場合は
+  今の結果のまま (§15.2 の範囲外)。
+- 構造的修正であることの合意: Codex 独立設計レビュー r1・r2・r3 (GPT-6.1 Sol / xhigh、r3 ACCEPT) と ClaudeCode (設計担当)。
+  実装担当 (Codex GPT-6.1 Sol / high) も同じ判断を報告。実装の独立レビュー (実装者とは別の GPT-6.1 Sol / xhigh、
+  `2990a608e..ddff279d7`) も、構造的修正であることに合意。
+
+### 2026-11-26: main の未走査呼び出しの継続と全画面の閉じ戻り（§1.853 C・D・E、実装・検証待ち）
+
+判断は `main_folder_history_available()` と `!navigation_scope.is_detached_physical()` に限定し、
+detached／投影中の別 context の loader は従来どおり同期とする。`FolderOpenScanPurpose::DirectNavigation` は
+同じ呼び出しの引数を保持する boxed continuation となり、context 所有の pane pending が取消・採用・失敗を所有する。
+main の待ちは兄弟 context の入力・scan・cache を退役させない。
+
+main の全画面から親へ戻る場合だけ、true-close 前の描画単位を既存 close continuation → navigation へ移し、
+同じ要求 ID の `CloseReturn` sequence で保持する。新しい close の受付で待ちを退役させ、
+受付済み content-close の teardown では繰り返さない。通常描画に戻っても lock は保持し、採用境界だけで `ViewerExited` とする。
+native の対象入力の新規受付と受付済み非同期 continuation も型で区別する。
+
+ClaudeCode の設計合意と、本件の独立設計レビュー r1〜r7（[記録 §6.9〜§6.16](ui-sync-853-plan.md#69-設計レビュー-r1-gpt-61-sol--xhighread-only30ee454c72026-11-26-reject)）は、
+走査の判断・close の受付・採用済み teardown・描画資源の所有を各境界へ集める構造的修正であり、症状パッチではないことに AGREE。
+この記録はそれらの設計合意を参照するもので、今回の独立実装レビューは未実施。コンパイル・テスト・実機確認も未実施。
+
+### 2026-11-26: 押す・離すが同じフレームのクリックの止めの寿命 (§1.906)
+
+- 正本: [fullscreen-double-click-close-plan.md](fullscreen-double-click-close-plan.md) §13。共有 viewer 入力の
+  `FullscreenPrimarySuppression` に「離し済みの流れを、この pass の残りだけ止める」状態 (`ReleasedThisPass`) を足し、
+  止めを立てる入口を 1 つ (`App::arm_fs_primary_suppression`、`ctx` の最終の押下を読む) にする。
+  `advance_viewer_primary_pointer_frame` は今ある流れへの離しを先に渡し、その後で右ドラッグ取消・F1 を立てる。
+- detached の述語・viewport の経路・窓の所有は変更しない。`fs_primary_suppression` は今どおり前面 viewer に 1 つの
+  App の状態で、open・close・park・新しい窓・passive の採用での初期化も変えない。離し済みの入力から持続する止めを
+  作っていた生成の境界を直す構造的修正であり、guard・遅延・再試行・時間切れによる症状パッチではない。
+- 構造的修正であることの合意: Codex 独立設計レビュー r1 (方針に合意、第 1 版は不合意)・r2 (第 2 版全体に合意、
+  GPT-6.1 Sol / xhigh) と ClaudeCode (設計担当)。実装の独立レビュー (実装者とは別の GPT-6.1 Sol / xhigh、
+  r1 REVISE → r2 ACCEPT、`8a6c2f541..be712caf9`) も、最終版全体が構造的修正であることに合意。
+
+### 2026-11-25: 閉じるモードのフォーカス復帰クリック (§1.899)
+
+- 正本: [fullscreen-double-click-close-plan.md](fullscreen-double-click-close-plan.md) §12。共有 viewer 入力の
+  `FullscreenPrimarySuppression` とフレーム判定に抑制理由を持たせ、閉じるモードだけ、フォーカス復帰のみで
+  止めた離しを通常と同じに数える。F2 の早期 return も通常経路と候補面・受付・作用の適用を共有する。
+- detached の述語・viewport の経路・窓の所有は変更しない。既存の抑制の寿命を維持し、抑制理由を区別せず
+  候補から外していた入力所有境界を直す構造的修正であり、guard・遅延・再試行による症状パッチではない。
+- 構造的修正であることの合意: Codex 独立設計レビュー r1・r2 (GPT-6.1 Sol / xhigh) と ClaudeCode (設計担当)。
+  実装の独立レビュー (実装者とは別の GPT-6.1 Sol / xhigh、`39ae1d3c6..207f247b6`) も ACCEPT で、構造的修正であることに合意。
+
+### 2026-11-25: browser key と OS AppCommand の二重 (§1.864)
+
+- 正本: [次版マウスシーク計画](next-version-mouse-seek-plan.md) §9。全画面と F12 で共有する
+  presenter wndproc に、HWND ごとの方向別未組 press FIFO (各 64 件) を追加した。
+  pump の Peek / Translate / Dispatch の RAII TLS frame と配送情報を使い、条件を満たす
+  AppCommand だけを既存 press と組にして処理済みで返す。HUD と raw XButton の動作は維持する。
+- detached の述語・viewport・lifecycle・placement は変更しない。FIFO は既存 WindowState と同じ寿命を持つ。
+  同スレッド hook と key-only producer の併用で残る場合は、§9.4 の利用者決定に従う。
+- 構造的な修正であることの合意: ClaudeCode (設計・検収) と Codex の独立レビュー (GPT-6.1 Sol / xhigh、
+  実装レビュー r8、df123c1bb) が、§9.4 の利用者決定の範囲で「共有 presenter WndProc を単一の入力所有境界とし、
+  HWND 寿命の FIFO と pump frame で重複を解く構造的修正であり、症状パッチではない」ことに合意した。
+  r6・r7 の設計レビューは、残る場合を理由にこの合意を出していなかった。
+
+### 2026-11-25: 取り込み系の場所の未作成保存先の通知 (§1.862、ブランチ prefs-890)
+
+- [設計 C](prefs-890-857-862-plan.md#c-1862-取り込み系の場所で保存先がまだ無いときの表示) に従い、走査 purpose に `CaptureDestinationNavigation` を追加した。`poll_detached_physical_folder_open` の exhaustive match では既存 `PaneNavigation` と同じ arm に含めただけで、成功時の処理を維持する。detached の述語・viewport・窓の寿命は変えない。要求が文言の意図を所有する変更で、症状パッチではない。設計担当 (ClaudeCode) と独立実装レビュー (Codex gpt-6.1-sol / xhigh、r1 で明示的に同意、r2 ACCEPT) の双方がこの判断に合意した。関連テストは設計担当が実行して成功。
+
+### 2026-11-25: 起動 resolver の main 走査の段階（§1.853、実装・検証待ち）
+
+- 正本: [ui-sync-853-plan.md](ui-sync-853-plan.md) §3.2・§5.3。main の resolver と detached lease 付き
+  ブックマークを既存の所有境界で区別し、さらに `main_folder_history_available()` で今の投影 context を確かめる。
+  走査を同じ worker に移すことに伴う入力/待機表示/同じ request ID の期限の契約で、症状を隠す guard・delay ではない。
+- detached の分類・記述子・viewport・placement は変えない。実装前に §2 を読み、設計 r3 の main 投影と lease 除外を
+  実装の根拠とした。受けていない独立実装レビューの合意・検証結果は記載しない。コンパイル・Rust テストは未実施。
+
+### 2026-11-24: 操作のスクリプトはメインウィンドウの context だけで実行・イベント検出する (§1.363、設計の段階。実装はこれから)
+
+- 正本は [operation-script-plan.md](operation-script-plan.md) §3.2「凍結の決まり (detached リワーク) との照合」。キー・リング・右クリック等からスクリプトの操作の並びを実行し、本を開いた・ページが変わった等のイベントでも動く機能。
+- detached に触れる範囲: 入口の関数 (全画面のキー処理・`apply_ring_action`・右クリックメニュー) とイベントの検出点 (`render_fs_body`) は、別ウィンドウの context を取り付けている間も走る。本機能は 1 つの利用資格の関数を `run_script_slot` の冒頭とイベントの検出の冒頭の 2 か所から呼び、既存の述語を読むだけで判断する: 今の context がメインか (`projected_viewer_context_id() == viewer_context_main()`、§1.733 と同じ)、全画面の viewer の面では今の viewer の表示先が別ウィンドウか・そこへ切り替え中か (`current_viewer_session_is_detached_or_switching`。F12 の別ウィンドウ表示はメインの context のままでも起きるため)。メインウィンドウの一覧の面はメインの viewer の表示先を見ない。別ウィンドウの述語・viewport・窓の寿命・placement・context の取り付けと bundle の入れ替えは変えない。App に足す状態はメインの context 用で、bundle には入れない。
+- 合意: 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) の r6 では、方針 (メイン専用の所有範囲を既存の context・表示先・遷移の事実で定義する) は「症状パッチではなく構造的な決定」と評価されたが、具体案 (context ID の比較だけ) には合意が無かった。r7 で表示先・遷移の事実を加え、r7 のレビューで合意を得た。レビュー担当の言葉:「r7 が、既存の context・現在の表示先・遷移先・入力面によってメイン専用の所有範囲を定義することは、症状パッチではなく構造的な決定であることに合意します。detached の寿命・placement・取り付けを変更せず、メイン専用状態を bundle 外で保持する方針も、憲法と context 所有規則に整合します。」設計担当 ClaudeCode も、症状パッチではなく「メインウィンドウだけの機能」という所有の範囲を既存の事実で表す構造的な決定であることに同意する。設計の残りの指摘 (detached 以外) を r8・r9 で直し、r9 で ACCEPT WITH CHANGES (文言 1 件、反映済み)。r8・r9 でも合意は変わらないことを確かめた。
+- 実装の段 2a (2026-11-25、cd48a44fc・f106e2e3f、ブランチ script-363-impl): 利用資格の関数は `src/app/operation_script_runtime.rs` の `eligibility_from_facts` (125 行) と `operation_script_eligibility` (307 行)。上の既存の述語を読むだけで、一覧の面は表示先を見ない。描画の前と中の区別は呼び出しの引数と戻り値だけで運び、App の pending や bundle の項目を足していない。
+  - 段 2a のレビューの P3 (`GridOpenSelected` が開けなかった場合も成功を返す) の修正で、一覧から開く処理の「受け付けたか」を返すために、別ウィンドウへ開く経路の関数にも戻り値を足した。`src/app.rs` の `prepare_detached_context_for_grid_open(_with_admission)` (73038・73050 行)・`activate_existing_detached_viewer_for_grid_open(_with_admission)` (72931・72941 行)・`raise_active_detached_media_for_grid_open(_with_admission)` (72850・72860 行)・`open_grid_item_in_detached_book_context(_classified)(_with_admission)` (69687〜69765 行)・`execute_detached_grid_item_open_plan(_with_admission)` (69799・69810 行)・`open_bookmark_browser_row_with_admission` の別ウィンドウの読み込みの開始 (55246 行〜、`start_detached_bookmark_loading_context` の呼び出し 55359・55452 行)。呼び出し元は `src/app.rs` 2804・74019 行、`src/app/archive_inner_book.rs` 222 行、`src/filename_stack_ui.rs` 2227 行。既存の関数は同じ名前の bool を返す形で残し、`_with_admission` が受付の結果を足して返す。判定の順序 (Remote の拒否 → 既存の別ウィンドウの前面化 → 退避して新しく開く)・早期 return・副作用・非同期の開始の条件は変えていない。
+  - 合意: 段 2a の実装の独立レビュー (GPT-6 Astra / medium、read-only、新しい会話) で、初回 (cd48a44fc) は「既存のcontext・現在の表示先・遷移先・入力面でメイン専用の所有範囲を定義する、症状パッチではない構造的な決定」と合意 (判定は別の指摘で REVISE)。修正後の再確認 (f106e2e3f、同じ会話の続き) で、レビュー担当の言葉:「変更範囲は受付結果の伝搬まで広がりましたが、寿命・placement・contextの取り付け・bundleの所有境界を変えず、既存の判断結果を明示する構造的修正です。症状パッチではありません。」判定 ACCEPT WITH CHANGES (この記録の追補だけ)。設計担当 ClaudeCode も、既存の判断の結果を戻り値で明示するだけの構造的な修正であることに同意する。
+- 実装の段 2b (2026-11-25、38d42f4c9〜e4447cd07): 全画面の描画の中の入口 (通常・転送のキー処理、secondary 入力のジェスチャー・リング、右ドラッグ、中ボタン、全画面の右クリックメニュー) は、別ウィンドウの context を取り付けている間も走る経路。これらはスクリプトの要求をその場で実行せず、描画の所有 pass (`render_fs_body`) のローカル変数へ返し、末尾の 1 か所で段 2a の利用資格の関数を通して実行する。別ウィンドウの述語・viewport の生成・窓の寿命・context の取り付け・bundle は変えていない。App の pending や bundle の項目は足していない。
+  - 合意: 段 2b の実装の独立レビュー (GPT-6 Astra / medium、read-only、新しい会話、対象 e4447cd07、判定 ACCEPT) で、レビュー担当の言葉:「既存の context・表示先・遷移の述語によってメイン専用の利用範囲を定義する構造的な決定であり、症状パッチではありません。今回の差分は detached の述語、viewport、窓の寿命、context の取り付け、bundle の所有境界を変更していません。」設計担当 ClaudeCode も、要求を描画の所有者へ返して既存の判定で実行するだけの構造的な修正であることに同意する。
+- 実装の段 3 (2026-11-25、adc256441〜13558102f): native 動画のリング・ジェスチャーの、既存の別ウィンドウの命令へ委ねる経路 (`queue_recognized_detached_right_drag_command` 等) は変えず、`ScriptSlot*` に解決された要求は共通の利用資格の関数で拒否される。native 動画の入口 (キー・Browser キー・XButton・中ボタン・リング) と egui の動画・音楽の表示は、同じ利用資格を通してから実行する。別ウィンドウの述語・viewport・窓の寿命・context の取り付け・bundle は変えていない。App の pending や bundle の項目は足していない。
+  - 合意: 段 3 の実装の独立レビュー (GPT-6 Astra / medium、read-only、新しい会話、対象 13558102f、判定 ACCEPT WITH CHANGES、指摘は設計書の文書の P3 だけ) で、レビュー担当の言葉:「今回の触れ方は、既存の context・表示先・遷移の事実でメイン専用の利用範囲を定める構造的な決定であり、症状パッチではありません。detached の述語、viewport、窓の寿命、context の取り付け、bundle の所有境界は変更していません。」設計担当 ClaudeCode も同意する。
+- 実装の段 4 (2026-11-25〜26、c7627e6fc〜47fdcb264): イベントの検出はメインの context だけで行う。基準・覚えておく本の構成の `Arc`・フレームの番号 (ROOT の `cumulative_frame_nr_for`)・時刻は App 側に置き、bundle に入れない。取り付け中の別の context からの検出は、基準を更新する前に共通の利用資格で拒否する。別ウィンドウの述語・viewport・窓の寿命・context の取り付け・bundle は変えていない。
+  - 合意: 段 4 の実装の独立レビュー (GPT-6 Astra / medium、read-only、1 回目は新しい会話・対象 cf856ebba、3 回目の 47fdcb264 で ACCEPT) で、レビュー担当の言葉 (1 回目):「既存の context・表示先・遷移の述語でメイン専用の所有範囲を定める構造的な決定であり、症状パッチではありません。」3 回目も「既存の所有境界に沿う構造的な決定であり、症状パッチではありません。今回もdetachedの述語・viewport・窓の寿命・contextの取り付け・bundleは変更されていません。」設計担当 ClaudeCode も同意する。
+- 実装の段 5 (2026-11-26、4d8bfbf93〜9e46c1127): 環境設定のページ・設定の確定との接続・状態の写し・App が持つ loader の中のファイルの worker (読み込み・開く・既定に戻すを 1 本の FIFO)。別ウィンドウの述語・viewport・窓の寿命・context の取り付け・bundle には触れていない。読み込みの状態は段 1 から App が持ち bundle に入れていない (変わらない)。
+  - 合意: 段 5 の実装の独立レビュー (GPT-6 Astra / medium、read-only、新しい会話、2 回目の 9e46c1127 で ACCEPT) で、レビュー担当の言葉 (1 回目):「段5はApp所有のloader内でファイル要求を直列化し、環境設定から接続する変更です。別ウィンドウの述語・viewport・寿命・context取り付け・bundleを変更せず、段1〜4の利用資格も維持しています。症状を隠す追加条件ではなく、既存の所有境界を保つ構造的な決定です。」設計担当 ClaudeCode も同意する。
+- 段 4 (イベント) の実装の後に独立レビューを受け、結果をここに足す。
+
+### 2026-11-26: 3D 写真・スライドショーのキーの受付条件を判定の関数にし、操作のスクリプトと共用する (§1.363 の v5.9.0 の追加)
+
+- 正本は [操作のスクリプトの設計](operation-script-plan.md) §17.2。`FsDepthParallax`・`FsSlideshow` をスクリプトの許可リスト (種別 A、イベント不可) に足すため、
+  `ui_fullscreen.rs` のキーの受付の条件を純粋な判定の関数 (`fullscreen_depth_input_allowed`・`fullscreen_slideshow_input_allowed`・`fullscreen_slideshow_view_allowed`) にした。
+  キーは consume・条件の評価・実行の位置を 1 つも動かさず、式を関数の呼び出しに置き換えただけ。スクリプトは共用の入口 (`apply_fullscreen_shared_key_action`) で同じ判定を評価し、
+  同じ本体 (`toggle_depth_parallax`・`toggle_fullscreen_slideshow`) を呼ぶ。スクリプトの実行は今までどおりメインの context だけ。
+- detached の述語・viewport の選択と配送・窓の寿命・context の取り付け・bundle は変えていない。guard・delay・retry・一括 reset・silent fallback は足していない。
+  同じ判定は別ウィンドウの viewer のキーからも、その viewer の値で評価される (今と同じ)。
+- 合意 (設計の段階): 設計担当 ClaudeCode と独立設計レビュー (GPT-6 Astra / medium) は、条件の評価の時点を保つ形なら症状パッチではなく構造的修正であることに合意。
+  レビュー担当の言葉:「§17.2 は、上記2の条件評価時点も保存する形なら、既存の context 所有を維持した実行入口の共用化であり、症状パッチではなく構造的な修正であることに明示的に同意します。」
+- 合意 (実装): 独立実装レビュー (GPT-6 Astra / medium、対象 `521accf85..9e71c99f1`) で ACCEPT。レビュー担当の言葉:「主張に明示的に同意します。
+  §11 の2026-11-26記録と実装は一致しています。前半は評価時点と context 所有を維持した構造的な共用化であり、症状パッチではありません。後半も App の
+  loader と agent 受付に閉じ、detached の述語・viewport・寿命・context 取り付け・bundle を変更していません。」
+- 同じ追加の MCP tool `operation_script` (§17.5) は App の loader と agent の受付だけで、detached に触れない (同じレビューで同意)。
+
+### 2026-11-23: ブラウザ閲覧の保存先のフォルダはページ構成の既定を単ページにする (§1.870、設計の段階。実装はこれから)
+
+- 正本は [browser-view-single-page-plan.md](browser-view-single-page-plan.md)。ブラウザから開いた画像が、保存先の月のフォルダの関係のない画像と見開きになる件。
+- 変更の内容: 保存先の根の下の実フォルダの一覧は、ページ構成の既定を単ページにする。読み込み・保存の比較・メタデータの再計算・Remote で同じ既定を使う。根の外は変えない。
+- detached に触れる範囲: 別ウィンドウの述語・viewport・窓の寿命・placement は変えない。読み込みで確定した「保存キー + 実フォルダの一覧である事実」を、一覧の所有 context の状態として持ち、bundle の入れ替え (`swap_field!`)・fork・★固定 (snapshot) の保存と復元で運ぶ。retire では持ち主の bundle と一緒に消える。
+- 合意: 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) を 5 回受け、5 回目 (`74a76e17a`) で ACCEPT。凍結の決まりの点の合意は 1 回目から毎回あり。5 回目のレビュー担当の言葉:「読込元の事実を一覧の所有 context とともに運ぶ案 A は、detached の述語・viewport を変更せず、既定と保存比較の整合を保つ構造的修正であり、症状パッチではない。」設計担当 ClaudeCode も、症状パッチではなく原因 (既定値の決定の境界) に対応する構造的な修正であることに同意する。
+- 実装の完了時に独立レビューを受け、結果をここに足す。
+
+### 2026-11-24: ブラウザ閲覧の保存先のフォルダでは「末尾に表紙を添える」の全体の既定を OFF として扱う (§1.884、設計の段階。実装はこれから)
+
+- 正本は [browser-view-single-page-plan.md](browser-view-single-page-plan.md) §10。保存先の月のフォルダで表紙ありの見開きを選ぶと、関係のない最初の画像が末尾に表紙として添えられる件。
+- 変更の内容: デスクトップの実効値の関数と Remote の実効値の計算で、保存先のフォルダなら全体の既定を OFF にする。本ごとの選択の優先と保存してある値は変えない。共有の入力 (全体の値・保存先の根) が変わったときの表示の無効化を 1 つの入口にまとめ、根の変更のときは、読み込みの事実 (実フォルダの key) が保存先の下かどうかが古い根と新しい根で変わる context だけを無効化する。
+- detached に触れる範囲: 別ウィンドウの述語・viewport・窓の寿命・placement は変えない。判定は §1.870 で context ごとに運ぶようにした `spread_presentation_source` と本ごとの選択を使い、窓の種類を見ない。停めた束の表示の無効化は既存の処理と同じ中身。
+- 合意: 独立設計レビュー (GPT-6.1 Sol / xhigh、read-only) を 3 回受け、3 回目 (`d0f6e47c0`) で ACCEPT。凍結の決まりの点の合意は 1 回目から変わらない。レビュー担当の言葉:「読込元の事実と現在の保存先設定から共通の実効値決定境界で全体既定を解決する本方針は、detached の述語・viewport・窓の寿命・placement を変更しない構造的修正であり、症状パッチではない。」設計担当 ClaudeCode も、症状パッチではなく原因 (本の規則を本でない保存先のフォルダへ当てていたこと) に対応する構造的な修正であることに同意する。
+- 実装 (`92f8be392`) の独立レビュー (GPT-6.1 Sol / xhigh、実装者とは別の会話) は 1 回目で ACCEPT。レビュー担当の言葉:「読込元の事実と現在の共有設定から実効値と無効化対象を共通の境界で決める本実装は、detached の述語・viewport・窓の寿命・placement を変更しない構造的修正であり、症状パッチではない。」停めた束の表示の無効化の関数は、引数で対象を選ぶ形になったので、`viewer_context_audit` の A4 の許可リストの署名を合わせた。
+
+### 2026-11-23: コレクションの一覧の要求の印が今の context のものかを読み取りで確かめる (§1.851、viewer_context_audit A4)
+
+- `ContextRef::collection_grid_request_stamp_is_current` (`b5057ecca`、§1.851「見つからない項目をすべて外す」) も、A4 の許可リストに未登録だった。§1.818 の 3 件と同じ CI の実行で落ちた。
+- 関数は読み取りだけ。mount 中または退避中の、その context 自身の `top_level_grid_view` と items の世代を、要求の印と照らす。mount も変更もしない。既存の `grid_scroll`・`page_overview_view` と同じ種類の読み取りの投影なので、許可リストに足した。
+- §1.851 の作業時には、「症状パッチではなく構造的修正」への独立レビューの合意が取られていなかった。設計担当 ClaudeCode は、読み取りだけで detached の述語・viewport の経路を変えないので、凍結の決まりの対象外と判断した。
+- 独立レビュー (GPT-6.1 Sol / xhigh、read-only、HEAD `1f395db46`、2026-11-23) で合意 (指摘なし)。
+  - 確かめた範囲: 関数本体、App 側の判定 (`collection_grid.rs`)、`collections.rs` の呼び出し元。
+  - 確かめた点: 印が古いときは受付の中止・取消を利用者に通知し、他の context や窓を変えない。
+  - `b5057ecca` が `viewer_context_registry.rs` に入れたのは、この関数の 17 行だけ。
+  - レビュー担当の言葉:「対象 API は所有 context の一覧状態を mount せず照合する読み取り専用関数であり、古い削除要求も通知付きで拒否するため、detached 周りの症状パッチには該当しないと独立レビューで合意した。」
+
+### 2026-11-22: ブラウザから重ねて開く窓 (§1.818 段 2) の着手前の合意 (計画の段階。実装はこれから)
+
+**変更の内容** (正本は [browser-to-miv-plan.md](browser-to-miv-plan.md) §9 と [browser-to-miv-impl-plan.md](browser-to-miv-impl-plan.md))
+
+- 拡張「mIV で見る」から、ブラウザの表示領域に重ねる位置を持った開く要求 (`BrowserOverlay`) を、既存の activation チャネルへ型付きで入れる。
+- 段階 2: 開く要求が、フォルダの履歴の復元を待つ間も一覧の選択と表示の意図を持つ。通常の 2 重起動でも、復元が選択を前回の項目へ戻し、F12 の連動窓が前回の画像を開き直し得る経路があり (計画 §1、コードからの判断で実機では未確認)、同じ直し方で直る。
+- 段階 3: 窓の用途 (`Normal` / `BrowserView`) を `DetachedWindowRuntime` に置き、閉じる処理の始めで用途と理由を値 (`DetachedCloseOwner`) として捕捉して、位置の保存とメインへの focus を決める。F12 は `toggle_detached_viewer_mode` の入口で、対象の窓の用途から断る。
+- 段階 4: 連動窓は window ID を確保した後・通常の種を確保する前に、要求の位置を種として渡す。複数ウィンドウは loading と materialized の両経路で種と用途を渡す。既存の連動窓は型付きの「ブラウザ窓への置換」で閉じて作り直す。トレイからの復帰は可視性を既存どおり全部戻し、focus / raise だけを型付きの方針で分ける。
+- 段階 5: 新しい pipe `mImageViewerBrowserView_v1` を既存の受付へ合流させ、core の起動競合の経路も同じにする。activation event は立てない。
+
+**detached に触れる範囲と、憲法 §2 との照合** (計画 §3)
+
+- §2-1: HWND の同定は既存の allocation / window lease のまま。拡張の矩形は placement の入力だけ。
+- §2-2: 再生成は受理した要求による明示的な置換だけ。geometry を契機にしない。
+- §2-3: App に detached の bool / Option を足さない。意図は要求と continuation、用途は runtime、終了方針は捕捉した値。
+- §2-4: 生成時の種と既存の runtime placement を使い、新しい保存先を作らない。`BrowserView` は位置の保存から外す。
+- §2-5: 要求 ID・context・世代・item identity・window lease で判断し、時間窓を使わない (試作の時刻による期限は移さない)。
+- §2-8: 既存の F11 / F12 / park / 複数ウィンドウのテストは弱めない。
+
+**合意**
+
+- 独立レビュー (GPT-6.1 Sol / xhigh、read-only、設計書のレビューと同じ担当) を計画に対して 2 回受けた。第 12 回: 段階 2・3・5 は合意、段階 4 は不合意 (トレイ復帰で root だけを戻す案が、既存の可視性の復帰まで抑えていた)。段階 4 を「可視性は全部戻し、focus / raise だけを分ける」に改め、第 13 回で合意、計画は ACCEPT。
+- レビュー担当の言葉 (第 13 回): 「段階4は既存窓・presenter の可視性復帰を維持し、focus／raise だけを既存の復帰 owner の型付き方針で分けています。症状パッチではなく構造的変更として合意します。」
+- 設計担当 ClaudeCode も、段階 2〜5 は症状パッチではなく、所有の境界を型で表す構造的な変更であることに同意する (2026-11-22)。
+- 各段階の実装の完了時に、実装が計画どおりかを独立レビューで確かめ、ここに結果を足す。
+- **段階 2 の実装 (2026-11-22、`af98859b9`・`8b9e480fe`)**: 独立レビューで ACCEPT、凍結の決まりの構造的変更 (実装) にも合意。直す前のコード `5982ed756` に再現テストだけを入れて流し、F12 の連動窓で、2 重起動で開いた画像の後に履歴の復元が一覧の選択を前回の画像へ戻し、同期で連動窓が前回の画像を開き直すことを確かめた (テスト上の再現、実機では未確認)。ふだんの起動の変化の洗い出しで見つかった退行 2 つ (履歴のスクロール・保留中のファイル操作の自動チェック) は `8b9e480fe` で戻した。
+- **段階 3 の実装 (2026-11-22、`5f631f116`)**: 独立レビューで ACCEPT、凍結の決まりの構造的変更 (実装) にも合意。用途は生成時に固定、終了は削除の前に捕捉した `DetachedCloseOwner` の値で決め、F12 は対象の窓の用途で共通の入口とメニューが断る。`Normal` の既存の経路に退行は見つからなかった。関連テスト 156 件成功。
+- **段階 4 の実装 (2026-11-22、`b92b6e243`・`d6623e62c`)**: 1 回目は REVISE で不合意 (P1: 前の linked 窓の置換による終了が、新しく作った DirectMedia reader の一覧を戻して要求の画像を開けなくする。新旧の reader の所有境界が成り立っていない)。前の reader の終了を新しい reader を作る前に完了させ、要求を保って引き継ぐ形に直し、2 回目で ACCEPT、凍結の決まりの構造的変更 (実装) にも合意。関連テスト 190 件成功。本体 lib の全件 19,659 件は `b92b6e243` で成功 (P1 の修正の前)。
+- **段階 5 の実装 (2026-11-22、`6c07dc523`・`fb20fbbe5`・`201f8fdb6`)**: 構造 (要求を既存の受付の所有へ合流させる) には 1 回目から合意。通信の終端で P1 (応答の直後の切断が未読の応答を捨てる) と P2 (接続を保持するクライアントに上限が無い) を直し、3 回目で ACCEPT・合意。launcher のテストは release の入力が要るため段階 6 の後に流す。
+- **viewer_context_audit A4 への登録 (2026-11-23、v5.6.0 の公開後)**: 段階 3 の `retire_context_with_close_owner`・`close_and_retire_context_with_close_owner` (`5f631f116`) と、段階 4 の `fork_materialized_still_context_with_seed` (`b92b6e243`) が、A4 (公開 API の fingerprint) の許可リストに未登録だった。push 後の CI の監査で落ちた。
+  - 段階の作業の検証に、この監査が入っていなかった。監査はローカルのスクリプト (test-focused / test-lib-full / test-full) にも、各段階の指示書にも無い。CI でしか動かず、ブランチは push しなかったので、master の push まで誰も流さなかった。
+  - 関数の中身は上の段階 3・4 の合意の範囲のままで、変えていない。fingerprint と理由だけを許可リストに足した。
+    - `*_with_close_owner`: 捕捉済みの終了方針を受ける入口。既存の `retire_context` / `close_and_retire_context` は、捕捉してから委譲する。
+    - `fork_materialized_still_context_with_seed`: 新しい context だけを 1 回 mount して、自分の窓を種で結ぶ。
+
+**段階2の実装引き継ぎ (2026-11-22、検証・独立レビュー待ち)**
+
+- 要求の相関 ID・表示意図・明示選択を `external_open.rs` の型に置き、既存の startup／navigation／sidecar／composition owner で表示の確定境界まで運ぶ。App の追加フラグ、時間窓、HWND／geometry／placement の判定変更はない (§2-1〜5)。独立 context への既存 handoff は要求を保持し、routing origin だけを変更する。
+- 履歴を適用してから連動 sync を止める症状パッチではなく、復元 owner の context・世代・item identity 検証後に明示対象を選択の正本とする。取消・close・error・対象消失は既存の要求退役へ合流する。DirectMedia の close 取消も同じ owner の処理に含めた。
+- linked F12 の選択／表示／sync stamp、同一パスの相関、待機の取消・置換、sibling の generation／cancel／channel／cache／window binding の回帰テストを追加。既存 detached テストは削除・弱化しない (§2-8)。ビルド・テストは設計担当の共有実行枠へ引き継ぐ。窓の用途・終了方針・overlay の表示分岐は段階3・4で実装する。
+
+段階2の追加修正では、カーソルを明示要求に保ちつつ履歴スクロールと操作結果のチェック付与を復元する（[実装計画の追加記録](browser-to-miv-impl-plan.md)）。既存の復元 owner の効果を分ける変更で、sync を抑止する分岐、App の追加フラグ、HWND／placement の変更はない。activation 受付から連動窓の sync・close までを一本で通すテストを追加し、元の characterization の各不一致点で要求画像が維持されることを assert する。今回のビルド・テストは引き継ぎ待ち。
+
+**段階3の実装引き継ぎ (2026-11-22、検証・独立レビュー待ち)**
+
+- 合意した構造のまま、用途を runtime の生成時だけ設定し、終了前の window lease・用途・型付き理由を `DetachedCloseOwner` に捕捉する。active の入力・描画前と passive の一括終了前の値を teardown／finalizer に運び、削除後の runtime の有無から方針を推測しない。
+- §2-1・2: HWND 同定・geometry・再生成条件は変更しない。§2-3: App の detached field は増やさず、用途は runtime、終了はローカルな所有値に置く。§2-4: 保存は既存 runtime 除去の一か所に保ち、BrowserView だけを除く。§2-5: lease と型付き理由で決め、時間窓を追加しない。
+- §2-6・7: 新しい症状に対する補修は行わない。native 動画の F12 の理由も型で運ぶため、計画の範囲表以外では既存 transition effect と native 消費側だけを更新した。順序や待ちは不変。§2-8: 既存テストを維持し、Normal／BrowserView の表・早期除去・passive・F11・F12・sibling の回帰テストを追加した。
+- F12 の拒否は共通入口で切替対象 lease の用途から行い、メニューも同じ判定を使う。位置保存と focus の所有境界の変更であり、症状パッチではない。Normal の保存・既存の idle focus・F11・F12 は維持する。実行結果と独立レビューの合意は未取得で、設計担当へ引き継ぐ。
+
+**段階4の実装引き継ぎ (2026-11-22、検証・独立レビュー待ち)**
+
+- 合意済みの用途・位置の組を linked／loading／materialized の生成境界へ渡す。linked の置換は `BrowserReplacement`、独立窓は既存の park／fork／loading を使う。F12 OFF の連動は実 runtime の BrowserView＋linked 所有で維持し、設定は反転しない。
+- §2-1・2: HWND の同定は従来の lease のまま、再生成は受理済み要求による明示置換だけ。§2-3・4: App の field・位置の保存先を追加せず、用途は runtime、seed はローカル生成値に置く。§2-5: 要求の意図・context・window identity で分岐し、時間窓は追加しない。
+- トレイ復帰は第12回レビュー後の形を維持する。可視性は root・retained viewport・全 native presenter で既存どおり戻し、型付き方針で focus／raise だけを分ける。旧配置待ち show の focus だけも新しい受付へ所有を渡し、可視性・最大化・配置待ちは捨てない。`tray.rs` の保存済み位置の復帰にも同じ方針を渡した。
+- §2-6・7・8: 実機症状への補修や別機能の警告整理は行わない。既存テストは維持し、通常要求／F12 OFF／生成経路／拒否の前面化／旧窓・sibling／3D退役を検査する回帰を追加した。GPU を作るテストは gpu_tests 配下に置いた。表示・focus の所有境界を型で表す変更で、症状パッチではない。実行結果・独立レビューの判断は未取得。
+
+段階4のテスト失敗に対する修正では、BrowserOverlay の旧reader終了が選択を旧画像へ戻した後、新しい明示要求が選択を確定する順序に直した。close側のカーソル復元を止めるguardや二重の選択書き戻しは加えない。表示公開前の所有引き継ぎを修正するもので、通常要求・利用者closeの動作、Appのfield、時間窓、viewport同定・位置保存は変更しない。失敗したassertを維持・強化し、旧MainWindow／Fullscreen／BrowserViewの終了と後続syncを検査する回帰を追加した。設計担当から修正前の182件中181件成功・1件失敗の報告があり、今回の再検証は引き継ぎ待ち。
+
+**段階4の独立レビュー P1 修正 (2026-11-22、再検証・再レビュー待ち)**
+
+`b92b6e243` は設計担当から lib 全19,659件成功の報告があったが、独立レビューは REVISE、実装への構造合意は保留。新 DirectMedia reader の構築後に旧 linked 窓を終了する順序が、新旧 reader の所有境界を破っていた。
+
+レビュー・設計担当が指定した方針どおり、sidecar continuation と即時 action の2つの構築入口を共通化した。対象パス・準備済みメタデータ・要求を値で保持し、BrowserOverlay の旧 reader の終了／park を先に完了してから、終了後の一覧で新 reader を構築する。MainWindow／Fullscreen／BrowserView の同じ置換にも適用する。元一覧を復元する既存 close の処理や Preferences の順序は変更しない。
+
+引き継ぎ済みの要求は `ViewerOpenOrigin::MainPrepared` として、相関 ID・意図・選択所有を保って既存の hydration／表示確定へ運ぶ。新 reader を閉じ直す二重 handoff を防ぐ所有状態であり、App の bool／Option や時間窓は増やさない (§2-3・5)。HWND 同定・再生成条件・placement 保存先は変更しない (§2-1・2・4)。元一覧復元の条件追加ではなく構築境界の順序を直し、既存テストを維持したまま activation からの回帰と即時入口・相関・通常順序の回帰を追加する (§2-6〜8)。今回のビルド・テストは設計担当へ引き継ぐ。実装の構造合意は再レビュー待ち。
+
+P1 修正の再検証は設計担当から190件中189件成功・activation 回帰の close 後一覧検査1件失敗の報告があった。原因は、viewer teardown の完了を帰り先一覧の非同期復元の完了と誤認したテスト側の確認境界。製品の close／restore は変更せず、既存の履歴復元完了 helper を通してから同じ PNG assert と元一覧への完全一致を検査するよう修正した。assert の弱化・製品への待ちや guard の追加はない。今回のテスト修正の再実行・独立レビューは引き継ぎ待ち。
+
+**段階5の実装引き継ぎ (2026-11-22、ビルド・テスト・独立レビュー待ち)**
+
+- 新 pipe／CLI の共通 crate から既存の activation channel と InitialStartup へ BrowserOverlay の要求を運ぶ。listener は `ActivationOpenPath::received` で Remote 所有と受信順を捕捉し、既存の最新一件・保留・破棄・拒否の owner に渡す。App の detached 用 field は増やさない (§2-3)。
+- 起動済み launcher と mutex 競合で後着になった core の双方を専用の終端分岐へ接続した。版・channel 配送までの応答を確認し、旧 open-path pipe／activation event／別 core への fallback と再試行を持たない。接続した server PID へ送信前に前面化の許可を渡し、未起動 core の spawn 後も child PID へ渡す。失敗はログに残す。host の spawn は段階6で接続する。
+- listener の寿命は ActivationListener の service owner に置き、接続・読込・書込の全待ちを永続 stop event で解除する。これは transport の停止所有であり、detached の競合を隠す待ち・時間窓を追加するものではない (§2-5)。PID／許可は注入でき、テストから desktop は変えない。
+- HWND 同定・viewport 経路・再生成条件・用途・placement 保存先は変更しない (§2-1・2・4)。段階2〜4で合意した要求の型へ入口を繋ぐ構造変更であり、症状 guard は足さない (§2-6・7)。既存テストを維持し、新規19件と通常の起動・MCP・名前空間の回帰を引き継ぐ (§2-8)。cargo は最後の fmt 以外実行しない。実装に対する構造合意は再レビュー待ち。
+
+**段階5の独立レビュー P1 修正 (2026-11-22、再検証・再レビュー待ち)**
+
+`6c07dc523` の独立レビューは、既存の受付 owner に要求を合流させる構造には合意、応答を即座の切断で破棄し得る通信終端の P1 で REVISE。応答後は stop で解除可能な overlapped read で client の close を待ち、その後に切断する。終了待ちに期限や FlushFileBuffers は使わない。
+
+単一 instance の受付 loop を EOF 待ちで塞がないよう、次の待受を確保してから接続を worker に引き渡す transport owner に集約した。接続ごとの reader／reply／close はその worker が持ち、共通 stop で native operation を解除し、全 worker を join してから listener を終える。既存の DACL と要求受付 callback を使い、App field・viewport／HWND の同定・用途・placement・activation event は変更しない。実 pipe の遅延読込・次の受付・client close・stop の回帰を追加し、既存テストを維持する。通信終端の所有境界の修正であり、detached の時間窓や症状 guard ではない。今回のビルド・テスト・P1 再レビューは引き継ぎ待ち。
+
+**段階5の独立レビュー P2 修正 (2026-11-22、再検証・再レビュー待ち)**
+
+`fb20fbbe5` の独立レビューでは応答保持の P1 は解消、構造に合意。保持 peer の資源量が無制限な P2 には、設計担当の指定どおり固定4件の上限を置いた。容量と寿命は `PeerWorkers` の JoinHandle 集合が持ち、受付後に終了済み worker を回収してから判定する。満杯の接続は応答・worker・activation を作らず切断し、待受 instance を再利用して listener を継続する。まれな失敗として既存の client の失敗通知に合流し、再試行・待ち行列・設定項目は足さない。停止とエラー時は同じ owner が全 worker を stop／join する。
+
+実 pipe で上限の拒否・listener 存続・close 後の枠の回収を検査する2回帰を追加し、既存の停止回帰は4件保持へ強化した。P1 の期限なし・停止可能な EOF 待ちは維持する。App field・viewport／HWND の同定・用途・placement・既存の activation event に変更はない。transport の資源所有に上限を置く変更であり、時間窓や症状 guard ではない。今回のビルド・テスト・P2 再レビューは引き継ぎ待ち。
+
+P2 修正の再検証は設計担当から共有 crate の17件中16件成功・手動の枠回収テスト1件失敗、本体 lib の127件成功の報告があった。テストが再利用 instance の接続待ちを始める前に client open を行っていた確認手順の誤りであり、製品コードは変更しない。テストは OS の待受状態・connect 完了・client thread の join で順序を確定し、worker 終了は既存の is_finished を使う形に修正した。sleep・再試行・assert の弱化、製品への時間窓や追加状態はない。今回のテスト修正の再実行は引き継ぎ待ち。
+
+### 2026-11-21: 絞り込みの変更で一覧を読み直さない・AI の絞り込みを一覧全体の取得の証明へ (§1.835、実装済み・自動検証済み・実機未確認)
+
+**変更の内容**
+
+- 自動更新の判定 key (`folder_projection_key_with_presentation`) から facet を外す。
+  - facet は行の記録の後の表示投影で、行を作る条件ではない。
+  - それでも key に入っていたので、facet を変えるたびにフォルダ全体の読み直しが走り、範囲指定のメニューが 1 文字目で閉じていた。
+- 読み直しが隠していた、AI モデル・ツールの絞り込みの取得不足も同時に直す。
+  - 修正前は、絞り込み後の一覧だけを取得し、完了を一覧全体で 1 つの状態から推していた。
+  - 長さ (§1.762) と同じ「一覧全体の走査 + 取得の証明」へ移した。
+- 評価フィルタの解除で未取得の画像が消える既存の不具合も段階1テストで再現し、同じ修正対象とした。
+
+**detached に触れる範囲**
+
+- `viewer_context_registry.rs:5159` の fork は key を計算し直すだけで、コードは変えない。変わるのは関数の意味だけ。
+- §1.762 で登録した `duration_scan_proof` を、`listing_meta_scan_proof: Option<ListingMetaScanProof>`へ置き換えた。
+  - 証明は`generation`・`items_len`・`ListingMetaRequirements { duration, ai }`を持つ。
+  - 既存の登録 (構造体・初期化・swap・fork) の型と名前を揃え、所有の分類は変えない。
+  - fork 先は空、元 context が保持する。
+- 変えないもの: detached の述語・viewport の選択・配送・HWND・placement・bundle の所有と交換。
+
+**合意**
+
+- 独立設計レビュー (gpt-6.1-sol / xhigh、read-only) を 5 回受けた。
+  - r1〜r5 のすべてで「STRUCTURAL: AGREE」、r5 で「VERDICT: ACCEPT」。
+  - レビュー担当の言葉 (r1): 「キーから不要な facet を除く変更自体は、誤った失効条件の生成元を直す構造的修正であり、症状パッチではないことに同意します。」
+  - r3 では、証明を metadata cache と同じ context に置き、swap で移し、fork 先を空にする方針も、症状パッチに当たらないとした。
+- 統括 ClaudeCode も合意した (2026-11-21)。判断は「案 A は誤った失効条件と取得の持ち主の食い違いを根本で直すもの」。
+- 設計担当 ClaudeCode (worktree `range-filter-835`) も同意する。
+
+**参照**
+
+- 正本は [facet-projection-key-835-plan.md](facet-projection-key-835-plan.md)。
+- 段階2はkeyからfacetだけを除外し、段階3は既存details-meta ownerへ統合証明・要件snapshotを接続した。
+  要件の和・未証明条件の不適用・停止時の有効証明保持・AIメニューの停止保持を同じ契約とする。
+- 段階1の21本は設計担当の実行で緑5・赤16 (正本§10.1)。
+- 段階3の関連テストと lib 全件は、設計担当の実行で緑 (正本§10.3・§10.4)。lib 全件は 5498fd963 で 19418 本。
+- 独立実装レビュー (gpt-6.1-sol / xhigh): 1 回目は REVISE (P2 2 件・P3 1 件)。修正後の再レビューで「VERDICT: ACCEPT」「STRUCTURAL: AGREE」。
+  - 1 回目の言葉: 「registryの製品差分は型・名前の置換で、所有分類・detached述語・viewport／host／placement／bundle交換の変更はありません。」
+  - 再レビューの言葉: 「所有境界と既存機構に沿う構造的修正という判断も維持します。」
+- fork 先の証明が空であることは registry のテスト (`viewer_context_registry.rs:66`・`:111`) で検査する。
+- 実機動作は未確認 (サブ PC の確認を予定)。
+- 静的レビューのP2は設計担当が正本§4.2.2-10の追補として採用し、表示集合の拡大時に新たな行の
+  通常列を既存の予算付きAllRequirementsで補充する形へ実装した。全体proof・cache・停止状態を保持し、
+  追加のcontext状態・owner・UI全走査・I/Oや、detachedの述語・viewport経路の変更は加えない。
+- 収録版は v5.6.0 (利用者決定)。
+
+### 2026-11-20: ページ内スクロールの拡張（§1.823〜§1.826）
+
+補間のbundle追加・swapと型付き着地の配送を追加した。**検証は未実施**。
+実装時に判明した保留境界と設計追補、実装・検証状況は
+[実装記録](fullscreen-scroll-page-turn-plan.md#11-実装記録)を参照。
+
+[拡張設計 r3](fullscreen-scroll-page-turn-plan.md) §2〜5 と独立設計レビュー ACCEPT に沿う拡張。
+detached の述語・viewport の選択／入力配送・HWND の取得／配置／寿命は変更しない。
+既存の viewer context の所有境界へ補間を載せ、送りの要求へ型付きの着地引数を運ぶだけとする。
+補間は `ViewerContextBundle` と一緒に swap し、兄弟 context の一時 mount では変更しない。
+描画済み単位・幾何・倍率・配送先 `ViewportId`・時刻を照合して失効し、補間中だけその viewport へ再描画を要求する。
+独立実装レビュー r3 後の規則では、開始時刻は未確定を持ち、配送先の描画passでだけ確定・期限判定する。入力は時刻を読まない。
+目標の差し替えには最後の実描画panを使い、開始済みならその描画時刻も開始時刻へ引き継ぐ (r4の連続入力停止の修正)。panと時刻は同じ描画条件で対として記録する。
+このpan・時刻も同じ補間オブジェクトに属するため、既存bundleの補間slotごとswapされ、兄弟へ漏れない。
+論理位置は入力直後から最終位置のため、他の入力・保存・端の判断へ途中位置を混ぜない。
+着地は `FsPageNavRequest` と入場までの型付き引数、および既存の保留保持者へ所属させる。
+本の構成確認・サイドカー・コレクション直下の非同期送りも保持した着地で再開し、
+コレクションの送りの蓄積は既存の一致条件に `page_landing` の一致を加える。
+別の移動・スライドショー・兄弟 context へ暗黙の一時指定を残さず、取消は保持者の既存規則に従う。
+`LoadFailed` の例外は描画の印だけを置き換え、面・items 世代・紙めくり演出／送り待ちの拒否条件は保つ。
+演出中は送りを発行しないため、紙めくり継続へ着地は追加しない。
+設計担当と独立設計レビューは、既存の配送と context swap 内の構造的な拡張であり、
+detached の症状パッチではないことに合意した（設計 §10）。実装・検証の記録は同設計書に集約する。
+
+### 2026-11-20: 生イベントのホイールの持ち主が egui の平滑化の残量も終える (§1.827 候補 F)
+
+egui は Line/Page 単位のホイールを内部の残量に積み、約 0.25 秒かけて吐き出す。その間は毎 pass 即時の再描画を要求する。
+mIV の生イベントの持ち主は、イベントとその pass の delta だけを消し、残量を残していた。そのため、ノッチごとにリフレッシュレートで何も変わらない描画が続いていた。
+`wheel_input::finish_raw_wheel_consumption` を新設し、次の持ち主が、ホイールのイベントを実際に取り除き、その pass にホイールが残っていないときだけ、既存の `InputState::discard_pending_scroll()` を呼ぶようにした。
+- 一覧 `process_scroll`
+- 全画面のホイール処理 (通常と後回しの合流、detached 動画の二重処理防止を含む)
+- ナビゲーター
+- 筆の太さ
+- 音楽の Ctrl+ホイール
+- 動画のシーク列とそのメニュー
+- 音声トラックのポップアップ
+
+ポップアップと背面への素通し防止 (`consume_popup_wheel_input`) は、ScrollArea が残量で動くので今のまま保つ。
+detached の host viewport でも同じ消費点を通るが、変えたのは既存の消費点での残量の終え方だけである。detached の述語・viewport の選択・配送・context の所有は変えていない。
+捨てる処理は viewport の InputState 全体に効く。別の viewport には効かず、同じ viewport の別の持ち主へは「ホイールが残っていれば捨てない」で効かせない。
+設計担当と独立レビュー (Sol / xhigh、実装前と実装後) の双方が、「消費した持ち主の境界で使われない平滑化を終える構造的修正であり、guard・delay・repaint 抑止の症状パッチではない」ことに合意した。
+設計は [wheel-smoothing-tail-plan.md](wheel-smoothing-tail-plan.md)。回帰は `wheel_input.rs`・`wheel_frame_tests.rs` (子 viewport の破棄が root の次 pass を変えない検査を含む)・`in_page_scroll/handler_tests.rs`・`app/tests.rs`・`render_core.rs` の各テスト。実機の F12・複数窓の確認は未実施。
+
+### 2026-11-20 §1.830 全画面の「…」から別ウィンドウ表示を切り替える（実装済み・実機未確認）
+
+設計正本は [§1.830 設計メモ](fullscreen-overflow-detached-toggle-830-plan.md)。
+既存 toggle の remote → 音声モード → 所有 source-swap の拒否順を保ち、続く経路選択だけを
+`detached_toggle_route()` へ切り出す。行の ON / OFF と無効理由も同じ分類から導出する。
+静止画の Root 末尾行と native 動画 popup の行を追加し、native command / event・両変換・
+ParkedLive の HUD クリック分類・metadata を既存の source epoch / 所有 context 経路へ接続した。
+`fs_overflow_panel_state` は App 全体の前面状態のまま保持し、context bundle へ移さない。
+行の操作はパネルを閉じてから共通 toggle を呼び、別窓へ開状態を持ち越す組み合わせを作らない。
+新しい App の bool / Option / pending、待機・再試行・一括 reset は追加しない。
+ClaudeCode と独立レビュアー（実装前 r1 ACCEPT、設計メモ §10）は、既存の所有境界で入口を合流させる
+構造的変更であり症状パッチではないことに合意済み。実装後の独立レビュー (Sol / xhigh、2026-11-20) も ACCEPT で、
+実装についても同じ判断に同意した。
+検証: 関連テスト (detached_overflow / detached_toggle / native_detached / native_more_popup / fullscreen_overflow /
+overflow_input_tests / still_window_mode_key_tests / f12 等) 693 件成功、スナップショット 4 枚を更新して目視。
+実描画テストは残留所有 (前面の押下所有・一次ボタン抑止) に対象を限り、フォーカス復帰ガードは検証していない (既存の仕組み、変更なし)。
+F12・複数窓の実機確認は未実施。
+
+### 2026-11-20 §1.476 タグ欄の検索確定（案 A、実機未確認）
+
+設計担当からの利用者決定に従い、`render_tag_view_bar` の入力変更による検索の受付だけを変更。
+`tag_view_edit_waits_for_submit()` を実行境界で読み、main の閲覧中 (開き直し待ちを含む) は Enter・一覧▼・種類変更で
+確定する。Enter の通常／フォーカス予約経路は既存の `submit_tag_search_input` に集約する。
+閲覧述語の定義・viewport・detached の遷移や ownership は変更しない。
+Codex の判断: 入力途中の結果要求自体を作らず確定点へ揃える構造的修正であり、結果採用の guard・
+delay・retry による症状パッチではない。単一窓の「このタグで探す」と §2.23 の採用規則は維持する。
+設計と採らなかった案は [タグ設計 §5.1](tag-catalog-redesign-plan.md#51-タグビュー-ctrlt--タグツールバーの検索ボタン)。
+独立レビュー r1 (REVISE) の P2: 当初使った `projected_viewer_session_open()` は、別の context の動画の
+source-swap 待ち (`parked_live_window_id == None`) でも真になり、main の入力ごとの検索を止め得た。
+r2 (REVISE) の P2: `fullscreen_idx` だけでは、同じ context の開き直し待ち (deferred reopen) の間に打ち直しで検索が始まり、
+検索開始の退役 (`retire_main_list_requests_for_surface_switch`) が開き直しを取り消す。最終形は、既存の
+`projected_viewer_session_open()` と同じ項目を `projected_viewer_session_open_for(SourceSwapOwnership)` に移し、
+タグ欄だけ source-swap の項目を `current_context_owns_source_swap_pending()` (mount 中の context が持つ場合) で読む。
+既存の述語の結果は変えない (`SharedStamp`)。detached の述語の定義は変更しない。
+handler 回帰は `src/app/tests/tag_applied_at.rs` の `section1476_` 群。F12・複数窓の実機確認は未実施。
+
+### 2026-11-19: ページ内スクロールの宛先 viewport の矩形を egui と同じ丸めで読む (§1.815)
+
+§1.474 の入力照合が宛先 viewport の content rect を丸める前の `input.content_rect()` で読んでいた。
+描画側の `CentralPanel` は egui が `round_ui()` した矩形なので、1/32 point の倍数でない窓では記録と入力が一致しなかった。
+`in_page_scroll.rs` の helper `rounded_content_rect_for_viewport` で `Context::content_rect()` と同じ規則に揃え、
+入力幾何と前面メニュー照会の 2 か所から使う。detached を含む全 viewport に適用されるが、変わるのは矩形の読み方だけで、
+viewport の選択・配送・detached の述語・context の所有と寿命は変えない。一致判定は緩めず、guard・待機・retry・repaint も足さない。
+設計担当と独立レビュー (Sol / xhigh) の双方が、症状パッチではなく構造的修正であることに合意した。
+Windows backend は safe area を設定しないので、描画側 (`viewport_rect()` 起点の root UI) とも一致する。非ゼロの safe area まで一般化はしない (レビュー所見)。
+回帰は実描画経路の `fractional_window_viewport_*` 3 件 (`initial_placement/tests/viewport_input.rs`)。記録はバックログ §1.815。
+
+### 2026-11-19: §1.803 変換書庫source表とrevisionのcontext所有
+
+表紙計画§31の設計担当と独立設計レビューr1〜r3が構造修正として合意した範囲。
+`ViewerContextBundle`は`ConvertedArchiveSources`（表＋反映済みrevision）と既存batchを
+一緒にswapし、mount後にそのcontextだけがDB変更記録へ追いつく。
+管理画面削除時の`invalidate_converted_archive_sources_in_parked_contexts`は撤去した。
+通知配布・休眠contextの直接変更を、共有DBの変更記録と所有者自身の使用前追従へ集約するためで、
+guard・時間窓・追加repaintによる症状パッチではない。viewport/placement/入力の契約は触らない。
+direct-readerの元一覧復元でもsnapshotに対で保存した表を戻して追いつき、素材を照合する。
+回帰は実registry mount/swapでrevisionとbatchの保持、休眠中の変更の一度の反映、旧応答の破棄、
+兄弟contextへの非波及を検査する。実行結果は表紙計画§31.10に記録する。
+
+### 2026-11-19: context 所有の fs_pan を描画で収める・配送先 viewport の Popup の照会 (§1.806・§1.807・§1.810)
+
+[採択設計（案C）](fullscreen-pan-and-front-menu-input-plan.md)に従い、各contextが通常の完成素材を
+描く境界で自身の `fs_pan` と自動初期配置の比較値を確定し、同じlayoutへ最終transformを記録する。
+紙めくりの保持素材を選ぶframe（OFFのCompletingと片側だけの保持を含む）は、補正前の束縛照合で一時表示として除外する。
+見開きの固定間隔と側は描いたページへ記録する。新しいcontext field、detached述語、viewport経路は追加・変更しない。
+キー側は§1.474の配送元／配送先Popup照会をナビゲーションの消費前で共用するだけで、配送は変えない。
+入力時だけの制約を描画の所有境界にも適用する構造的修正であり、回転検出・待機・retry・repaintは追加しない。
+設計担当の案Cおよび実装前独立レビューr8 ACCEPTの範囲で実装。検証・変更箇所は同設計書§6に集約する。
+
+### 2026-11-18: §1.805 main直接移動のworker走査
+
+設計レビューr1で構造的変更としてAGREEした
+[直接移動の設計](direct-navigation-worker-scan-plan.md)に従い、bundle所有の
+`FolderOpenScanPurpose`にmain専用の`DirectNavigation`を追加した。
+対象はmainのお気に入り・アドレス欄Enter (検索外)・最近開いたフォルダのメニューだけ (r10)。
+共通spawnへ呼出元のnavigationを引き継ぎ、purposeはフィールドを持たず、完了はExplicitList・
+Navigation ownerとして戻す。Collection物理元・一覧フォルダ・親移動等の同期走査は維持する。
+全画面予約の移送・消去は加えず、走査済みパスの再分類省略も撤回する。
+既存purposeのcaptureとdetached contextの経路は変更しない。
+`start_folder_nav`受付で取り消すのはmainのDirectNavigationだけで、PaneNavigation・
+detached用purpose・RequiredFullscreenTarget・CurrentViewOrderRefreshには触れない。
+saved-group受付も既知の拒否判定後にDirectNavigationだけを取り消す。
+通常nav裁定は拒否された後続でも取消す。裁定外の受理済み後続は、claim成功時のowner_contextがmainの
+場合と共通退役 (retained == Paneも含む) で退役する。直接移動の待ちだけを専用の停止理由で識別し、
+Esc・スタック切替キーを止める。他の停止理由の挙動は維持する。
+共有pendingの開始時刻は待機表示の500 ms猶予にだけ使い、detachedの競合判定には使わない。
+
+### 2026-11-18: sidecar復元Modalの共通表示猶予とroot限定の計装
+
+設計担当ClaudeCodeの方針とCodexの前提確認に基づき、共通helperの表示猶予定数
+`SIDECAR_RESTORE_MODAL_GRACE`を100 msから500 msへ変更した範囲を記録する。
+通常の待ちが約350 ms、読込直後のフレームが50〜140 msとなる利用者ログに対し、
+全viewport共通の表示方針の値を調整したもので、detached固有のguard／delayではない。
+detached子viewportから共通helper経由で描くModalの表示時期にも同じ値が効く。
+計装はroot viewportの描画だけを数え、子viewportの直接描画・共通helper経由は対象外とする。
+detachedのコード・述語・viewport経路は変更しない。新しい待機状態や回復処理も加えない。
+症状に応じたdetachedの条件追加ではなく、共通表示方針の調整と計装対象の明確化である。
+詳細は[sidecar非同期復元計画](sidecar-import-async-plan.md)のModal表示猶予・計装の記述を参照。
+
+### 2026-11-18: §1.763 コレクション由来の兄弟移動の入力共有
+
+- 合意: 設計担当 (ClaudeCode Opus) の差分確認と、実装者とは別の独立 Sol / xhigh レビュー
+  (r1 REVISE P2 → r2 ACCEPT、コミット 8fd817815 + 3410164e3) で、既存の述語・要求所有者を共有する
+  構造的修正であり症状パッチではないことに合意した。
+- `has_detached_collection_navigation_origin` に既存 Ctrl+上下の Collection return 判定を抽出し、
+  Ctrl+上下の全画面 handler とページ一覧の受付で共有する (Ctrl+上下の判定は変更しない)。
+  兄弟は ZIP 内 DFS を経由せず、同じ Collection origin / outer request へ渡す。独立物理窓の述語・
+  scope・viewport・host・placement の規則は変えない。
+- 兄弟移動・ページ一覧の兄弟受付は、既存の surface / navigation_scope / return_to と context 所有者
+  (`collection_sibling_navigation_origin_available` / `independent_collection_sibling_navigation_available`)
+  で本の移動由来を判定し、★固定・検索の一時一覧が持つ Collection 帰路を由来とみなさない (r1 P2)。
+  本体の★固定・検索・ローカル絞り込みの優先順は §1.763 前と同じ。
+- Collection の pending と Smart の worker / staged preflight への混在追加入力も既存 owner に集約する。
+  新しい detached 状態や pending owner、guard、delay、retry、repaint、reset は追加しない。
+  OuterGrid の PhysicalSource 起点には既存の物理 owner を捕捉して検証し、mount 中の context だけが既存処理を実行する。
+- 別窓 Collection 本の移動で main と別の別窓の items / generation / pending / lock が変わらない
+  handler 回帰を追加する。実アプリの起動・実機確認は本実装作業では行わない。
+
+### 2026-11-18: 3D 写真のままスライドショー（§1.771、設計段階の合意）
+
+3D 中のスライドショーの自動送りを、所有 viewer の描画の後の呼び出しだけで評価する。スライドショーのタイマーを直接呼ぶ 2 か所
+(`render_fullscreen_viewport_with_root_input` の描画後と、汎用の入力処理の wrapper `handle_fs_navigation_with_list_order_operation`) に
+`SlideshowTimerPass { ViewerRender { viewport, visible } | InputOnly }` を足し、描画 closure の中で取った所有 viewport の id と可視性を運ぶ。
+root の `ctx` から可視性を読み直さない。3D でないときは両方で今までどおり評価する。detached の述語・registry・所有者の判定は変えない。
+独立設計レビュー (gpt-6.1-sol / xhigh、第 4 回、基点 `8954ef4a4`) と設計担当 ClaudeCode は、入力の処理と描画後の自動処理を区別し
+所有描画の時点の事実を渡す構造的修正であり、症状パッチではないことに合意した。実装レビューで同じ主張への合意を取り直し、ここに追記する。
+正本は [3D スライドショー設計 §5.7.1](depth-slideshow-plan.md)。
+
+2026-11-18 の実装差分の独立レビュー（Sol / xhigh、§1.771 の実装担当とは別の会話、第 1 回）でも、入力配送と所有描画後の自動処理を
+明示的に分け、可視性を描画 closure の中で捉え、所有者判定を変えず遅延・再試行で症状を隠していない構造的修正であることに合意した
+（判定は第 3 回で ACCEPT）。この合意は viewport 経路の変更範囲についてのもので、実機確認を意味しない。
+実装後の焦点試験はmainの通常全画面childとdetached childで、rootとは異なるminimized値を与え、
+非表示 / 最小化時の休止・復帰後の起算・InputOnlyでの自動送り抑止を検査する。結果は正本§12へ記録する。
+
+### 2026-11-18: ページ内スクロールの描画済み layout の印（§1.474）
+
+[ページ内スクロール設計 r4 §2.3](fullscreen-in-page-scroll-plan.md)（独立設計レビュー ACCEPT）に沿い、
+context 所有の `FullscreenPageLayout` に描画済み通常画像の表示単位・幾何の印を1つ追加する。
+layout の既存の swap / clear / begin と同じ寿命に置き、別の pending・世代同期・配送状態は作らない。
+キーとホイールは既存の入力配送を通り、所有 context の layout・`fs_pan`・`fs_zoom` だけを読み書きする。
+兄弟 context を失効・変更させず、detached 述語・viewport 経路・HWND は変更しない。
+入力時の実効倍率（`fs_zoom_pan()` が None なら1、Someならその倍率）が所有 layout の描画時と異なる場合は
+消費のみとし、次の描画からスクロールを受け付ける。スクロールを書き込むときは同じ context の `fs_zoom` も
+layout の実効倍率に揃え、見た目の倍率を保つ（設計 §6.9）。raw 倍率の比較で代用しない。
+既存のパン制約は変更せず、待機・再配送・新しい pending 状態を追加しない（設計 §6.8 の B 決定）。
+旧 layout に入力を適用しない照合であり、detached の症状パッチではない。
+
+2026-11-18 r2追補（独立実装レビュー担当 Sol / xhigh の r2 指摘と、設計担当のコード判断に基づく対応）:
+ページ内スクロールの入力照合は、detached runtimeの取得済み自動trim回答を優先する。
+RAWプレビューの描画が既存の画素cacheへ回答を入れてもruntimeへ保存しない場合は、
+入力側も同じload_seq・画素pointerに対応する取得済み回答を読む。`ui_view_trim` の解析・Static限定のruntime保存規則は変更しない。
+`canonical_demand` の画素cache readerだけを共用し、そのcollectorのruntime必須の規則も維持する。
+新Actionの前面メニュー判定は、幾何の入力先と同じviewport IDを使い、eguiの既存のviewport別Popup記憶を読む。
+ROOTの配送そのもの、固定矢印、HWND・focus・配置・runtimeの保存・contextの所有・swapは変更しない。
+実装担当のコード上の判断でも、描画と入力で同じ所有者の取得済み情報を読む照合境界の修正であり、
+新しいdetached状態、時間窓、再試行や症状を隠す保存処理は追加しない。
+独立実装レビュー r3 (Sol / xhigh、6ba253d26) と設計担当 (ClaudeCode) の双方が、§2 に照らして「症状パッチではなく構造的修正である」ことに合意した
+(描画と入力の読み取り契約の不一致を直す変更で、証拠が無ければ照合不成立にし、未知値の補完や失敗の隠蔽をしない)。
+
+### 2026-11-18: §1.776 B-B のデバイス単位 scaler pipeline 共有（実装前合意）
+
+- 正本は `G:/home/mimageviewer-perf801-notes/design-776b-prebuild.md` 第3版。
+  設計担当 ClaudeCode と独立レビュー（第1回 REVISE の構造的修正への合意、第2回 ACCEPT）、
+  実装担当 Codex の前提確認で、不変なデバイス単位資源を context の可変 cache から切り出す
+  構造的修正であり、症状パッチではないことに合意した。
+- App 所有の `ScalerPipelineStore` から main / detached の `GpuLanczosCache` へ参照を渡す。
+  共有対象は NIS の layout / pipeline 組と Anime4K resampler だけで、context の単一 Arc slot が
+  prepare / encode の両方で同じ資源を保持する。store は park / swap / bundle の対象に入れない。
+- 変更範囲は App のデバイス資源と初回通常 present 後の root 処理、共通 scaler の作成・取得、
+  通常 resolve と既存 prewarm の参照受け渡し。detached の述語・viewport・状態遷移は変更しない。
+  entries / texture / bind group / uniform / 出力 VRAM 会計・破棄は所有 context に残す。
+- 起動時判定と種類別の重複抑止は store の Once、作成状態は種類別 OnceLock に集約する。
+  作成中に需要が来た場合は残りを待つ。表示方式の暫定切替・取消・再試行は追加しない。
+
+### 2026-11-17: §1.800 S1 の仮想フォルダと親との対応
+
+設計担当の §4S（独立設計レビュー r10 ACCEPT）と実装の独立レビューで、UI の一回限りの
+`VirtualFolderWriteback` を、要求へ運ぶ不変な `VirtualFolderParent` に置き換えた。
+App／`ViewerContextBundle` は `Option<Box<_>>` で同じ所有・swap・退役経路を保つ。
+detached の述語、viewport、状態遷移は変更しない。親への保存は source・鍵・世代・idx が
+一致した pool 要求の worker が行う。時間窓・追加の発火状態を設けない所有境界の変更であり、
+症状パッチではない。両 context の対応が往復 swap で保持される回帰テストを加えた。
+
+### 2026-11-17: 見開きのまま 1 ページ送りの context 所有（§1.796）
+
+- 確定設計 [one-page-step-plan.md r5 §3–4](one-page-step-plan.md) の設計担当・独立レビューの合意に沿い、
+  `ViewerContextBundle` の `spread_shift` 隣へ保存しない `spread_step` を追加する。
+  Codex の実装前提確認でも、既存 bundle の移送境界へ載せる構造変更であり症状パッチではないと確認した。
+- empty・網羅的 destructuring・swap・park/mount で既存所有を保つ。
+  新 context の fork は起点を引き継がず、fork 先の表示単位 cache も一時の列を残さない。
+  F12 の同 context 表示先切替は起点を保持する。detached 固有の guard・述語・viewport 経路は追加しない。
+- 退役は受理済みの組の意味の切替だけで行い、兄弟 context の列や cache は失効させない。
+  context 回帰は swap/park/mount・兄弟分離・両世代 setter・fork・parked 単独ページ設定・collection 受付を対象とする。
+  - `viewer_context_audit` の bundle public API fingerprint を、このフィールド追加分だけ更新する。
+    bundle を直接生成する2テストは registry 本体の test module に置き、監査の例外は増やさない。
+
+### 2026-11-15: §1.767 サブPC依頼57 — caption buttonの確定点を一致SCに統一
+
+タッチ・最小化の独立レビュー（基点9c69805bd、Sol / xhigh、REJECT）は構造修正に合意。
+P2-2は昇格mouseのbutton開始をDown／DBLCLKへそろえ、既存の一致SCと本人call返却を共用する（BA-7）。
+P2-1は設計担当の判断でraw／昇格の相関pendingを作らない。利用者touch.logの4tapの
+開始座標／hit一致と、仮定の交差hitによる二重outcomeのApp受理境界の検査を、調査書§5.11末尾へ記録する。
+App field／caption／resize／×／clientの経路は変更しない。
+2026-11-16のPC reset後は中断前logを根拠にせず、4並列で焦点28件・回帰679件・probe単体7件を再実行し全成功。
+仮定の二重outcomeはParked／ParkedLiveとも同batchではCommandOwned、commit後はNotParkedで、
+実commitは1回・ページ不変を確認した。probe build／core check／最後の引数なしfmtもexit 0。
+コマンド・証跡・実測4tapの行番号と未確認の限界は調査書§5.11末尾を参照。
+
+依頼58の利用者決定で最小化は再開しない例外へ変更。HTMINBUTTON＋一致SC_MINIMIZEの
+結果を既存native確定相の閉じたpayloadへ保持し、同call返却でMinimizeOwnedを出す。
+Appのnormalized decisionもMinimizeOwnedとし、既存のAccepted限定輸送へ入れないため
+再開／復元／focus要求を作らない（BA-7）。既存focus boolのclearや新App fieldは追加しない。
+設計担当と独立Sol / xhighが構造修正に合意。タッチの昇格mouse所有を維持し、rawとの相関は作らない。
+Parked／ParkedLiveの実handler対照とsource経路を調査書§5.11の依頼58記録へ追記。
+タスクバー復元§1.790は対象外。
+
+利用者のメインPC touch.logでP2-2の実列を採取。buttonだけraw NC pointerをownerにせず、
+OSが動作を選ぶ昇格mouse NCLBUTTONDOWNへ既存Mouse owner／一致SC／同call返却を統一した。
+既存call tokenにcaptured originを保持し、dispatch／finishを同じ所有判定へそろえる（BA-7）。
+rawとの相関pendingやApp fieldは作らず、caption／resize／×／clientは維持する。
+設計担当と独立Sol / xhighが構造修正として合意。ペンの昇格と修正後実機は未確認。
+詳細・テストは調査書§5.11末尾のタッチ実測記録へ追記する。
+
+独立レビュー（e81ac0d94基準、Sol / xhigh、REJECT）のP2-1／P2-4を反映。
+既存native scopeがsubclass invocation tokenを所有し、開始したDown／claimしたUp・ExitSizeMoveの
+返却だけを終端にする（button／caption／resizeの再入を同じ所有で解決、BA-7）。
+probe autoは送信直前のforeground／前面thread capture／全mouse button未押下も要求する。
+初回独立レビュー対応時点ではpointer列の未採取とkeyboard最大化の入口不足を設計担当決定で未対応とした。
+touch列は上記の利用者記録で採取済みとなり、buttonの所有を更新した。keyboard入口は未対応のまま。
+
+依頼57の実OS列で、release位置のWM_NCHITTESTがOSのbutton選択と一致しないことを確認した
+（観測者: サブPC担当）。MIN／MAX／HELPは同じ押下native call内の一致WM_SYSCOMMANDだけで確定し、
+押下call返却だけで終端する。buttonの位置照合とrelease待ちを撤去し、block／retireと
+CloseOwned／caption／resize／clientの所有は維持する。BA-7の確定点の構造修正として
+設計担当と独立Sol / xhighが合意。probeのautoも事前hit推測を外し、実押下のhitを確認する。
+詳細・検証・初回時点のpointer未確認と後続のタッチ実測は[調査 §5.11](depth-parallax-realmachine50-investigation.md#511-依頼57-caption-buttonの確定をosの一致コマンドへ統一2026-11-15)へ記録する。
+
+### 2026-11-15: §1.767 サブPC依頼56 — 最大化buttonの理由付き診断と独立probe
+
+BA-7のnative操作終端を調査。通常最大化／復元の取消理由を一つに確定できないため、
+認識規則は変えず、NonClient／NativeMediaTouchのnormalizedへ既存のtyped reasonを追加した。
+dev-tools限定probeは自分で作ったWin32 HWNDへ製品のsubclass／PM_REMOVE観測／dispatch／finishと
+allocation leaseを共有し、App／GPU／実設定を初期化しない。rectによるHWND同定、時間窓、retry、
+App pendingは追加しない。独立review（Sol / xhigh）は、同じownerの診断を用いる構造であり
+症状パッチではないと合意、sourceはACCEPT。根拠・候補表・使用手順・検証／未確認は
+[依頼56記録 §5.10](depth-parallax-realmachine50-investigation.md#510-依頼56-最大化復元ボタンの取消理由と実os順序の採取2026-11-15)へ記録する。
+
+### 2026-11-15: §1.767 サブPC依頼55 — caption／長押し／ParkedLiveと入力入口の診断
+
+再レビューの位置なし終端の認可分離を反映（BA-7）。eguiのcanonical release位置を正本にし、
+独自recognizer／deferred transport／page-turn deliveryも同じ順序と所有へ揃える。
+保持の終了通知と通常dragは維持し、位置なしでの操作確定はParked復帰だけに限定する。
+新App field・時間窓・座標推定は追加せず、構造修正の合意とconsumer全件監査を
+[再レビュー対応 §5.9](depth-parallax-realmachine50-investigation.md#59-位置なし終端を操作の認可から分離する2026-11-15再レビュー対応)へ記録する。
+
+独立実装レビューのP1 / P2と設計担当のcaption指摘を受け、同Stateがforwardした物理押下の位置なしreleaseを
+typed raw終端へ接続し、egui保持・observer・callbackと既存command ownerのrelease順序を揃えた（BA-7）。
+caption buttonは途中のmotionではなく解放対象とOSの選択確定で判定する。
+診断Infoは正確な2targetだけ通常sinkへ通す。独立 Sol / xhigh と構造適合を確認し、
+新App field・時間窓・座標推定は追加しない。[レビュー対応 §5.8](depth-parallax-realmachine50-investigation.md#58-依頼55の独立レビュー指摘の修正2026-11-15)に根拠と検証を記録する。
+
+同日の追加決定「案1」を反映し、通常canvasのprimary／単指touchとcaption／resizeのdragは
+操作終端で復帰し、その入力でページ／パンを動かさない。移動量の取消・不要なrect捕捉と閾値を撤去し、
+caption buttonのhit対象外取消とCloseOwnedは維持する。Aはwinitとのcursor位置寿命不一致を
+ソース・赤テストで確認し、Windows全viewportのStateがCursorMovedの物理位置を保持してEnteredで復元する。
+touch／State再生成の寿命もwinit／native allocationへ揃え、前回の診断を残す。
+独立設計レビュー（Sol / xhigh）は根本の入力owner／終端の修正として合意した（BA-7主・BA-1関連）。
+実機のイベント列との対応／part3の座標差は未確認。[追加実装記録 §5.7](depth-parallax-realmachine50-investigation.md#57-利用者決定案1とaの追加修正2026-11-15)を参照。
+
+初回の記録（追加決定前）: 設計担当の指定と独立設計レビュー（Sol / xhigh）の構造合意に従い、captionの同期native操作終端、
+復帰専用の時間に依存しないclick／単指完了、ParkedLiveのNonClient transportと生成時のtyped期待状態を
+既存ownerへ揃える（BA-7主、BA-1関連）。drag取消は今回維持する。Aの反復停止後の入力消失は
+headlessで再現した原因とはせず、App／両backend／Stateの反復対照と押下時の型付き破棄診断を追加し、
+推測によるlease／routing変更は行わない。[依頼50調査書 §5](depth-parallax-realmachine50-investigation.md#5-依頼55の対応2026-11-15)に根拠・検証・未確認を記録する。
+
+### 2026-11-14: §1.767 サブPC依頼50 B — 外部openの採用をgrid handoffへ接続
+
+設計担当と独立設計レビュー（Sol / xhigh、2026-11-14）が構造的な変更に合意した範囲で、startupのtyped ownerが新規main採用／既存C継続を確定し、既存navigation・hydration・composition／sidecar／列挙reopenへ保持する。採用可能な最終rowの境界で新規mainだけが既存gridのpark／closeを一度通し、旧Depthを終えてから新sessionを公開する（BA-7主・BA-5関連）。Bookmark／Collectionは自己parkせず、mainの一覧、DirectMedia／mediaの所有モデル、PDF cached即時採用、A／Cの入力契約は維持する。記録・経路表・検証は[依頼50調査書 §3.5](depth-parallax-realmachine50-investigation.md#35-b-実装記録2026-11-14ba-7主ba-5関連)。
+
+DirectMedia静止画の既存の独立reader／main basis分離に到達して露見した、forkのpending中owner getterも修正。TableOpと禁止assertは維持し、local復帰情報を使って`finish_fork`直後にsourceの世代・観測・選択を確定する。split直呼びの既存testに加え、本番両fork・旧兄弟なし／ありの外部openで所有を検査する。これも独立レビューが構造修正としてACCEPTした（main reader固定という実装時の誤った前提は調査書で訂正）。
+
+### 2026-11-14: §1.767 サブPC依頼50 A 独立レビュー P2 / P3 対応
+
+設計担当と独立設計レビュー（Sol / xhigh、2026-11-14）が構造的な修正に合意した範囲で、同native ownerのcaption button押下対象・motion / Upによるdrag終端、診断touch無効時の入力相関とcommand抑制の分離、取消decisionの元scope保持へ揃えた（BA-7）。Sharedの重複scopeを撤去し、退役proofは認可せず元identityだけを診断に保持する。Cのbackend hook・B・新しいApp field・待ち・retryは変更／追加しない。変更と検証は[依頼50調査書 §2.4](depth-parallax-realmachine50-investigation.md#24-a-実装記録2026-11-14ba-7)に記録する。
+
+### 2026-11-14: §1.767 サブPC依頼50 C 独立レビュー P2 対応
+
+設計担当と独立レビュー（Sol / xhigh）が構造修正に合意した範囲で、synthetic keyの終端権限をphysical takeoverで同registration／keyから移譲し、旧repeat／Upが再取得・解除しない所有境界へ集約した（BA-1／BA-7）。App field・待ち・retryは追加せず、Aの復帰・backend hookは変更しない。Wgpu suspendのROOT論理入力保持はWindows対象外として設計担当判断で見送り。根拠・回帰・検証は[依頼50調査書 §4.5](depth-parallax-realmachine50-investigation.md#45-c-独立実装レビュー指摘の対応2026-11-14)。
+
+### 2026-11-14: §1.767 サブPC依頼50 A — Parked静止画の復帰を離散入力へ集約
+
+設計担当と独立設計レビュー（Sol / xhigh、2026-11-14）が、BA-7の入力所有・確定点を直す構造的な変更であることに合意した。
+managerのactivation polling watcher、Appのwatch step／target／drain、watcherのHWND repairを撤去した。
+clientはdeferred callbackのgesture owner、non-clientはCの確定HWNDのnative owner、mediaは既存native入力から、
+生成時window／registration／context／allocationを持つ同じintentとroot commitへ配送する。
+client closeも同gestureの排他的destinationとして既存Frame closeへ渡し、keyboard／accessibilityとnative closeは既存ownerを保つ。
+overview／right-drag優先・modal／capture lost／touch Cancelの終端・
+discard再passでの一回消費を同ownerで扱う。focusだけ・keyboardだけの復帰は追加しない。
+Cのeframe/backend hook、Bの外部open、placement／focus基盤は変更しない。
+Active時の保留raw inputが新callbackへ届く前提を確認し、Aの所有証跡をegui-winitの実正規化点で発行しeguiの非操作markerと共に運ぶ。
+旧State入力のappendや先頭spliceでproofが別操作へ移らず、RawInput／IME終端は保持する。
+新しいApp field・時間窓・retry・追加repaintはない。
+過去の§9.3／§9.4等のwatcher記載は当時の履歴で、現在の所有は本項とarchitecture-overviewを正本とする。
+変更範囲、旧テストとの対応、診断ログ、検証結果と実機未確認は
+[依頼50調査書 §2.4](depth-parallax-realmachine50-investigation.md#24-a-実装記録2026-11-14ba-7)に記録する。
+
+### 2026-11-14: §1.767 サブPC依頼50 C — native allocation に入力 HWND の正本を集約
+
+設計担当は全 child 版を採用し、**構造的な変更であることに独立設計レビュー (Sol xhigh、2026-11-14) が合意**した（BA-1）。
+Wgpu / Glow の root・immediate / deferred child・再生成・GC・終了を backend 所有 lease へそろえる。
+旧 key subclass・入力 registry・当該 allocation の未配送 native edge / gesture と旧 WindowId 配送対応の撤去後に後継を公開する。
+logical viewport の保持済み RawInput / IME は別の寿命として維持する。App の detached host 採用も backend 正本を参照し、
+rect・窓列挙差分・唯一の未登録窓からの推定と、そのための deferred 生成の直列化を撤去する。
+backend の失効可能な Weak owner を既存 host cache に持たせ、同 HWND 再利用と旧 Window Arc 残存でも寿命を取り違えない。
+既配送 synthetic Primary の終端は egui の対象 button / widget だけを取り消す正規 API へ接続し、通常 click / drag commit や layout 再passへの再配送を作らない。
+仮想デスクトップ同期など入力以外の rect 利用、配置・focus / z-order の計算は対象外。新しい App 状態・待機・retry は足さない。
+A（再 activation）と B（外部 open の前景 owner 移動）は次回で、今回の修正に含めない。
+実装・検証の記録は [依頼50調査書 §4](depth-parallax-realmachine50-investigation.md#4-c--rectによるキーsubclassの誤同定)。
+実装後の独立レビュー (Sol xhigh、2026-11-14) はCスコープ受入可・追加P1/P2なし。同条件回帰2,257件成功と最終fmtを確認した。A/Bの赤4件と製品実機未確認は別の残件として保持する。
+
+### 2026-11-14: §1.767 サブPC依頼50の原因調査と赤テスト（製品未変更）
+
+正本は [依頼50の調査と修正設計](depth-parallax-realmachine50-investigation.md)。
+停止静止画のprimary click配送（BA-7、実機Aの原因は未確定）、外部openの旧owner handoff迂回（BA-7 / BA-5）、
+キーsubclassだけに残るrect HWND同定（BA-1）を分離して調査する。製品・viewport・registry・vendorは変えず失敗回帰を追加する段階。
+修正案は既存intent／採用handoffと生成・破棄の正本へそろえ、guard / delay / retry / 追加repaint / Appの新しいpendingは使わない。
+全childの正確なHWNDを渡す正規backend hookは今回のvendor変更禁止を越えて実装せず、次段の範囲を設計担当と独立レビューで確定する。
+
+### 2026-11-14: 3D 写真第 2 段の課題 1 — 独立したメディアウィンドウから静止画の窓への交換と、独立性の確定 (§1.767)
+
+正本は [depth-parallax-plan §6.4.5](depth-parallax-plan.md)。利用者の決定 (2026-11-14): 独立したメディアウィンドウから同じ閲覧の送りで画像へ進んだら、
+メディアウィンドウを閉じて同じ独立の閲覧 (同じ context) のまま静止画の窓を新しい window id で開き直し、元の窓の位置と大きさ (F11 の枠なし全画面を含む) を引き継ぐ。
+連動したメディアウィンドウ、一覧からの open、静止画 → 動画・音声、複数ウィンドウモードの種類変更は変えない。
+
+変える範囲: 独立性を `prepare_viewer_presentation_open` で設定 (`detached_still_open_is_independent`) から決め直すのをやめ、
+binding を予約・公開する時点 (新規 open・再開・descriptor 再構築・複数ウィンドウモードの新規メディア) で (presentation, 独立性) を初期確定し、
+以後の同じ閲覧の open は引き継ぐ。session の確定点 (`commit_viewer_session`、F12 の egui / native の確定) は (presentation, 独立性) を一緒に書く。
+F12 は「今が独立」を理由に DetachedWindow を優先しない。独立メディア → 静止画は 1 つの helper で、A の placement と F11 の状態 (遷移中なら target) を捕捉 →
+旧メディア資源の退役 → A の session と binding の退役 → B の生成・binding・runtime (placement と枠なしを最初の builder から) → 静止画 session。
+
+変えない範囲: HWND の同定、placement の計算・保存形式、focus / z-order の基盤、bundle swap、backstop、decoder・presenter。
+App に detached 用の bool / Option / pending を足さない。guard / delay / retry / 追加 repaint / silent fallback を足さない。close + open の組み合わせを使わない。
+
+判断理由: 表示先と独立性を 2 か所で別々に決めていた BA-7 の二重決定を、binding の初期確定と 1 つの session commit に集約し、
+同じ context の表示ホストの交換として旧窓と新窓の寿命を分ける。BA-4 (同種の送りは安定した id、種類変更だけ明示的に新しい id)・BA-6 (runtime の placement を
+次の窓の seed に渡す)・BA-5 (旧窓の描画要求を残さない) に関連する。
+
+設計担当 ClaudeCode Opus と独立 GPT-6.1 Sol / xhigh の設計レビュー r1 (指摘修正後に実装開始可、P1 1・P2 2・P3 1 を設計に反映) で、
+「症状パッチではなく構造的な変更」であることに合意した。
+
+実装追補: `src/app/depth_view.rs` の session commit を同時書込みにし、native の遅延確定は既存
+`PresentationRequest.target_independent` へ解決済みの値を保持する。F12 の同表示先への反転要求は
+採用後に独立性を確定する。旧 media output の drop とともにその transition request/effects を終端し、
+request id の単調増加は維持する。新しい App の状態・待ち・viewport の救済処理は追加しない。
+F11 の戻り Settle は restore を既に消費しているので runtime の通常 placement を引き継ぐ。
+遅延した DetachedImage scan は初期 session を上書きしない。実装・検証記録は正本 §17.18。
+
+設計担当の追加決定 (2026-11-14): 交換を要する Manual の遅着結果は owner が inactive なら採用前にログ付きで捨て、同種メディアの背景採用は維持する。
+通常 resolver と Collection の採用境界から共通判定を呼び、背景media採用は旧EOF部品と共有、same-host native確定は所有contextに閉じる。新pending・背景B・描画guardは追加しない。決定と検証は正本 §6.4.5 / §17.18。
+独立実装レビュー r1 の P2（2026-11-14、BA-7）: 既存 request の独立性を明示 F12 だけが持つ `Some` と保守の `None` に分け、保守完了は現在の所有 context の確定値を継承する。App の状態や待ちは増やさず、実 fork / 再 activation / 旧 native 完了 / B 交換の回帰と検証を正本 §17.18 に追記する。
+独立実装レビュー r2 (2026-11-14、Sol / xhigh、対象 `01c9b2195`) は受入可・指摘なし。課題 1 の実装 (`9044445e6` + `01c9b2195`) について、設計担当 (ClaudeCode) と独立レビューの双方が**症状パッチではなく構造的な変更であることに合意**した。
+全件 gate の prepared 内部本の退行修正（2026-11-14、BA-7）: 内容 close が Building の private binding の初期 pair を公開まで保持し、loading shell / Collection root は予約時に runtime も同期する。独立 reviewer は所有境界の構造修正と確認し、同型入口の監査・検証結果を正本 §17.18 に記録する。
+独立実装レビュー r3 (2026-11-14、Sol / xhigh、対象 `178a3ece2`) は受入可・指摘なし。設計担当 (ClaudeCode) と独立レビューの双方が**症状パッチではなく構造的な変更であることに合意**した。
+
+### 2026-11-13: 3D 写真第 2 段の実機課題の修正 (再開の所有の移動、メインが表示を失う確定点での 3D 終了)
+
+対象は [depth-parallax-plan §6.4.4](depth-parallax-plan.md) の課題 2・3（P2-2 を含む）・4。
+設計レビュー r1 の構造合意を前提に、実装担当が主要な前提をコードで確認して実装した。
+BA 分類は **BA-7 主、BA-5 関連**。実装 `53d224a5c` の独立レビュー (2026-11-14、Sol / xhigh) は受入可・指摘なしで、
+設計担当 (ClaudeCode) と独立レビューの双方が**症状パッチではなく構造的な変更であることに合意**した。
+
+変える範囲:
+
+- passive / ParkedLive の再開を、取り出す前に確定した移動元と移動先 id を渡す共通 helper にそろえる。
+  移動元を park してから移動先を id で取り直して消費する。park の pause / live-media / close は明示された context を使い、
+  移動先の remove を根拠に移動元を推定し直さない。ParkedLive の linked still 保持と方式固有の再開処理は維持する。
+- 独立 context の activation / 新規 build 成功 / materialized fork 後の open 成功の確定点から、
+  共通 helper で main の全画面の Depth と Checking / Confirm の ModeEntry を終える。
+  main を mount して既存の Depth 終了（要求取消・slot 除去）を使い、モデル確認の処理と Preferences の案内は残す。
+- マニュアルに表示切替での 3D 終了と、外部 open の最後の 1 件を画面を閉じた後に開く既存動作を書く。
+
+変えない範囲:
+
+- 課題 1 の行き先・独立性の規則、360°、メインの閲覧位置・全画面の保持、埋め込み main の Depth / ModeEntry。
+- viewport の生成・id・builder、HWND、placement、focus、z-order、bundle swap、backstop、通常更新・scoped mount。
+- App の detached 用状態、D の入場判定（兄弟は読むだけ）、毎フレームの描画振り分け。
+  guard / delay / retry / 追加 repaint / 一括 reset / silent fallback は加えない。
+
+判断理由: remove で移動元の見え方が変わる前に所有者を固定し、live pass を失う確定でその表示に属する 3D の寿命を閉じる。
+描画側の孤児除外や兄弟の 3D を無視する条件を加える症状パッチではない。
+全画面の閲覧そのものを閉じる案は既存の閲覧保持を変えるので採らず、Depth と未完了入場の寿命だけを終端する。
+検証結果と未確認は [depth-parallax-plan §17.17](depth-parallax-plan.md) に集約する。
+### 2026-11-16: 本文の保存回転による本自身の自動代表cache失効 (§1.773、表紙計画§29)
+
+設計担当と独立レビュー担当は、P案を撤回した後の単純な保存側失効について改めて設計合意した。
+変更対象は `viewer_context_registry.rs` の既存mounted / AtRest / Retiring owner別退避、Loadedのruntime stampの保持/clone、
+snapshot / Smart / direct-sourceの復元後照合と最終aspect samplesである。Smartではsaved samples代入後に照合する。
+本自身のAutomatic行と同じmemoryの厳密キー削除を短命workerで行い、Appが削除完了を受けた後に対象要求・CPU待ち・textureだけを退避する。
+元contextの移動/parkで通知を捨てず、同じ本・代表のUIセッション番号で古い保持素材を識別する。無変更の兄弟contextや通常ページは退避しない。
+
+自動keyだけをv4/v4fへ更新し、出荷済みv3/v3fを移行しない。素材codec/schemaとK2のv1互換は保ち、本文proof、K2内生成、v3 fallback、親の専用退避は追加しない。
+viewport生成/破棄、HWND、geometry、入力述語、promote/retire遷移、PDF epoch所有は変更しない。
+新しいdetached用bool/Option、時間窓、viewport推測、worker完了の同期待ちを足さず、共有cache変更の事実を既存context所有境界へ届ける構造修正として§2に適合すると合意した。
+以前のP案への合意の流用ではない。実装・独立completion review・自動検証の結果は[表紙計画§29.12](cover-crop-plan.md)へ集約し、本記録だけで完了とはしない。
+
+独立実装レビュー修正では、同じowner別退避の照合対象へ実在行由来のslotを加え、削除中の新要求とCPU待ちの遅着を拒否する。ZipDirのwriter identityと固定先の読取scopeの区別はworkerのsource facts内で行う。合意済みの構造的修正の範囲内であり、registryの所有・viewport・PDF epoch・入力述語には新しい経路や状態を追加しない。
+
+再レビューではZipDirの実効prefix照合を撤回し、同じ外側書庫のAutomaticを保守的に失効させる。runtime stampは外側書庫＋代表ページで共有する。削除通知はslot・catalog・keyを一組とし、registryでは既存ownerのpoolを共有照合へ渡す。別カタログの同名キーで兄弟要求を取消さないための所有境界の修正であり、新たなviewport／状態遷移／常駐ownerは追加しない。
+
+### 2026-11-15: 通常画像のクリック判定に自動初期配置の owner を持たせる (§1.745)
+
+`FsAutomaticInitialView` は通常画像の表示単位の自動配置結果で、配置要求の完了後も比較用に保持する。
+利用者の変形と区別するため、倍率・純粋な自動 pan の基準を `fs_zoom` / `fs_pan` と同じ
+`ViewerContextBundle` に持たせ、既存の初期化・swap・移譲・破棄へ登録する。共有設定による既存の parked context の pan リセットでは基準も破棄する。
+2026-11-16 追補: 初版の世代・anchor・slice 照合と snapshot 保存漏れは、外部独立レビューで P2 と判定され、設計担当も確認した。
+基準を一覧の identity から分離し、変形を保つ世代変更・index の詰め直し・片側移動では基準も保つ。
+snapshot の共通 capture と Clone は zoom/pan・自由回転・基準を一緒に保存し、通常画像と collection-root の再開は同じ owner で復元する。
+AtRest の live bundle 再開は bundle の状態を保つ。overview / ParkedLive media の snapshot は従来の既定変形に合わせ基準も持たない。
+設計指示の context 分離を実現する共有表示状態の所有変更であり、detached 固有の guard は追加しない。
+detached 述語・viewport routing・HWND・focus・timer は変更しない。設計担当と外部独立レビュアーは、
+bundle の所有自体が症状パッチではなく構造的変更であることに合意している。この合意を初版全体の検収成功とは扱わない。
+独立レビュー round 2 の追補: 完成後の resize と片側移動で保持する自動 pan の由来は、配置要求の作成時に固定する。
+未操作の origin からは適用後の pan 全体を基準にし、手動 origin の非配置軸は従来どおり基準との差に残す。
+要求内の情報だけを追加し、bundle / snapshot の所有・detached 述語・viewport routing は変更しない。
+配置結果と寿命は [fullscreen-page-start-position-plan.md](fullscreen-page-start-position-plan.md) に記録する。
+
+### 2026-11-14: フォルダツリーのポインター入力を ROOT の pass に所有させる (§1.769)
+
+`begin_folder_pane_label_input` は ROOT だけで、前の ROOT pass のツリー描画表を使う。メインの枠を描かない表示形態では表・ジェスチャ・結果を失効させるため、既存の native backdrop / embedded still / deferred reopen / viewport enter holdover の判定を読み取る。これらの述語、detached の状態・遷移・HWND・viewport identity・context bundle は変更しない。ROOT 以外からはツリーの新しい入力所有へ触れず、表示を飛ばした pass の結果も持ち越さない。
+
+設計担当の [フォルダツリー計画 §12.5](folder-tree-refresh-plan.md#125-再開時の設計-2-回目は押した瞬間に1-回目の位置と時刻で判定する-2026-11-13claudecode) の ROOT 限定契約を実装したもの。Codex 実装者と独立 Sol / xhigh レビューは、他機能の入力を正しい表示先へ限定する構造修正であり、detached の症状パッチではないと照合した。今回の回帰は headless 入力を使い、実ウィンドウの起動・操作は行わない。
+
+`6f5791d1e` の独立レビュー P3 への対応では、入力側に再記述していた表示条件を既存描画側から共用する。native backdrop と embedded still は既存の述語を継続利用する。重複していた in-window deferred reopen の条件を副作用のない述語にまとめ、入力・描画前 poll・描画前 pending の保持・holdover 描画から参照する。静止画 viewport enter suppression は読み取り専用の真偽判定を切り出し、入力と既存の描画側抑止処理が共用する。描画側の `until=None` 即 return、invalid context / expired の cleanup 二枝、描画前の active / pending の保持、描画後 active の OR、早期 return の順序・副作用は維持する。新しい状態・時間窓・条件は加えず、detached 述語自体・状態遷移・所有先も変えない。利用者から指定された共通化と Codex / 独立 Sol / xhigh の事前照合により、症状パッチではなく読み取り条件の正本を一つにする構造修正と判断した。実装・検証の結果はフォルダツリー計画 §12.5 に記録する。
+
+### 2026-11-12: 検索中の移動で、出発 context の移譲を検索の退役より先に行う (§1.682 / §1.688 §12.3)
+
+検索中に本・コレクション・場所へ移る共通 adopter (`adopt_main_list_navigation_with_completion`) が、`ExitTemporaryView` の検索退役を
+先に行い、その後の installer 内で出発 context を detached 窓へ移譲していた。移譲された context は bundle の検索状態 (Metadata /
+Everything の `global_search`、Search surface・return origin・rows) を失っていた。headless の既存回帰
+`collection_open_from_detached_transient_video_keeps_fallback_return_folder` で判明 (実機の観測ではない)。
+
+変更は呼び出し順だけ: 受付・current 照合 → 既存の移譲境界 (promote / park / close) → main に残った context へ検索退役と成功採用。
+リリース済みの Plain のコレクション open (`open_collection_grid`) と同じ順序。移譲境界の関数の中身、detached 述語・viewport・
+registry・binding、bundle の field は変えない。移譲済みの事実は局所の型・引数で installer へ渡して二重の境界を省略し、App に
+bool / Option を足さない。Collection の採用直前 locked 検査は移譲と同じ同期区間に置き、`Blocked` では何も変えない。
+
+**未対応 (既存の欠け)**: Ctrl+S (`favsearch`) と Ctrl+T (`tag_view`) の検索 owner と pending は App 共有で bundle に無いため、
+移譲後も main の退役で消える。リリース済みの Plain のコレクション open も同じで、今回の変更で悪化しない。context 所有への移動は
+bundle 境界の変更なので、リワーク側の別項目とする。
+
+設計担当 ClaudeCode と独立 Sol / xhigh 設計レビュー (r1 REVISE P2/P3 → r2 ACCEPT) は、移動先の変更を移譲境界より前に適用していた
+順序の誤りを正す構造修正であり、症状パッチではないと合意した。正本は
+[検索結果からの移動 §12.3](search-result-navigation-682-688-plan.md)。
+
+### 2026-11-11: 3D 写真の独立した窓への対応 (§1.767 第 2 段)
+
+基点 `cc0264f3a`、正本は [3D 写真設計 §6.4.3](depth-parallax-plan.md#643-独立した窓での-3d-1767-第-2-段2026-11-11設計)。
+第 2 段を進める利用者決定の後、設計担当 ClaudeCode Opus と独立 GPT-6.1 Sol / xhigh の設計レビュー r5 で
+「症状パッチではなく構造的な変更」であることに合意済み。r5 P1 の受付済み遷移と modal の排他を含む。
+作業は `feat-767-stage2`、`G:\home\mimageviewer-767s2` で継続し、中断時の実装差分は WIP `196dec7fc` から引き継いだ。
+
+変える範囲:
+
+- main / presentation / session 独立性による入場制限を、既存 registry の読み取りだけによる「ほかの context が Depth を持たない」条件に置き換える。
+  後から入った窓のために兄弟の Depth を終えない。実 session 切替での終了は既存確定点に残す。
+- `park_active_detached_context_as_live_media` は所有 context を mount した既存 closure 内で、snapshot 作成前に Depth だけを終了する。
+  360° の意図や park の搬送手順は変更しない。
+- `depth_dialog_owner_surface` / `viewer_context_live` が既存 operation と追加モデル案内の入口から表示先を導く。
+  生きている独立所有者は自窓、main 所有・環境設定由来・退場後の案内は既存 main の表示経路で描く。
+- 独立した所有者の modal の間だけ、追加モデル Checking / Confirm の document admission、所有窓 OS close、自動送りを止める。
+  modal の 2 入口では既存 `active_detached_transition_outstanding()` で先に拒否し、受付済みの reopen を modal が拒む組合せを作らない。
+  main 所有と環境設定由来には新しい制限を広げず、非所有窓の close も維持する。
+- ROOT poll の確認完了を独立した要求 context へ scoped mount で配送し、live / items / page identity を照合する。
+  パネル矩形と書き出し snapshot の一時 id は context で分ける。
+
+変えない範囲: viewport 生成・id・builder、HWND 同定、placement、focus、z-order、bundle swap、fork / park の搬送手順、
+`reset_detached_pause_foreground_modes`、`render_fs_body` の root / child 分岐、backstop、F11 / F12 のキー経路。
+App に detached 用 bool / Option を足さず、時間窓・待ち・再試行・追加 repaint を作らない。
+
+判断理由: 1 context だけの所有と独立所有窓の modal 受付を既存所有境界で揃え、複数の 3D・at-rest の 3D・通常操作で所有窓を失う modal の
+組合せを減らす変更である。表示先は既存の事実から導き、frame フラグや完了移管は作らない。
+まれな失敗は既定のログと通知で割り切る。
+
+検証の要点: OtherWindow の双方向 readonly 拒否、park / close の取消と slot 除去、所有表示先、modal 各段階の保護と
+非所有窓・main・環境設定由来の非退行、受付済み folder / PDF / ZIP 遷移の正常完了、ROOT poll の再開配送、一時 id の分離。
+完成レビューとコマンド・件数・exit code は [実装記録 §17.15](depth-parallax-plan.md#1715-実装記録-643-第-2-段) に集約する。
+
+完成差分の正式な独立実装レビュー (GPT-6.1 Sol / xhigh、read-only、実装者とは別のセッション、対象 `08cc9da88`): P1 / P2 / P3 なし、
+判定「受入可」。「症状パッチではなく構造的な変更」であることに設計担当 ClaudeCode Opus と合意。触れないとした範囲 (viewport 生成・HWND・placement・
+focus・bundle swap・fork / park の搬送・backstop) への変更なしも確認された。
+
+### 2026-11-11: 3D 写真の F12 の別ウィンドウ対応 (§1.767 第 1 段)
+
+基点 `9280249bf`、`feat-766-767-depth-ui`。設計の正本は
+[depth-parallax-plan.md §6.4.2](depth-parallax-plan.md#642-f12-の別ウィンドウ対応-17672026-11-11)。
+設計担当 ClaudeCode Opus と独立 GPT-6.1 Sol / xhigh の設計レビュー r1〜r4 で、
+「症状パッチではなく構造的な変更」であることに合意済み。
+
+変えた範囲:
+
+- 3D の適格性を main context の MainWindow / Fullscreen / linked DetachedWindow にする。
+  既存の mounted `ViewerSession.independent_active` を使い、独立 session・独立 context は拒否する。
+- session の確定点 `commit_viewer_session` が確定先の presentation と独立性を照合する。
+  独立化の書き込みより前に既存 Depth owner を終了する。presentation だけの入口も同じ確定点に通す。
+- 3D の書き出し・追加モデル案内は main context の viewer pass だけで描き、ROOT の案内は
+  main の `fullscreen_idx` が None のときに描く。一般の共有ダイアログと ROOT 書き出しは維持する。
+
+変えない範囲: viewport の生成・id・builder、HWND の同定、placement、focus、z-order、bundle の swap、
+fork / park の手順、`reset_detached_pause_foreground_modes`、`render_fs_body` の root / child 分岐、
+backstop、F11 / F12 のキー経路。App の detached 用状態・時間窓・再試行・追加 repaint は足していない。
+既存の確定点への入力を確定先の独立性へ置き換えた park / 復帰経路は、処理順・搬送先を変えていない。
+
+判断理由: 3D の持ち主を main 1 つに保ち、既存の描画経路と資源所有を共有する変更である。
+F12 の ON / OFF では既存 owner を終了し、D の再入場を案内する。窓内 F11 は context・viewport が
+変わらず、既存のリサイズと同じ扱いで継続する。ダイアログの表示先もその所有 context から決まり、
+追加の保留状態や移管を必要としない。独立 context の park と dialog 寿命は第 2 段へ残す。
+`park_active_detached_context_as_live_media` は他の at-rest context を park する経路であり、その bundle の
+3D 終了処理は今回変更しない。main 側の既存確定点には false を渡し、linked main の Depth があればそこで終了する。
+
+検証の要点: 入口と上部ボタン、linked → 独立化、F12 の両方向、窓内 F11 の要求・GPU 資源の継続、
+子 viewport の実 pass と入力・DPI・ダイアログ所有・終了取消を headless で検査する。
+コマンド・件数・exit code・検証の限界は [実装記録 §17.14](depth-parallax-plan.md#1714-実装記録-642-第-1-段) に集約する。
+製品起動・全件 gate・確認用 build はこの実装依頼の対象外で、設計担当へ引き継ぐ。
+
+独立実装レビュー (2026-11-11、GPT-6.1 Sol / xhigh、read-only、対象 `08d2e0005`): P1 / P2 / P3 なし、判定「受入可」。
+独立フラグの全書き込み (直接代入・初期化 18 箇所、`ViewerSession::default`、swap 2 経路) の列挙に漏れが無いこと、
+App の detached 用状態・時間窓・retry・追加 repaint が無く、viewport / HWND / placement / focus / swap / fork / park / backstop の機構を
+変えていないことを確認し、**症状パッチではなく構造的な変更であることに合意** (確定先 session と所有 context の境界で適格性・終了・描画先を決める変更)。
+設計担当 ClaudeCode もこの判断に合意する。本体 lib 全件 17,232 件成功 (共有ロック取得、`target/test-lib-full` の receipt `d293317d…`)。
+
+### 2026-11-10: ページめくり提示資格を表示単位の binding へ移す (§1.750)
+
+遠方ページの横長寸法の到着で本全体の `Arc<Vec<SpreadDisplayUnit>>` が作り直されると、演出中の単位が同じでも
+ページめくりが取り消される (§1.750)。提示資格 (held lookup・prepare/bind・Turning 比較・receipt・barrier) を、
+本全体 Arc の同一性から、表示単位ごとの意味的 binding (`PageTurnUnitBinding`) の値照合へ移す。
+SpreadShift の continuation だけは本全体 topology 照合を残す (ずらし基点が本全体の横長境界に依存するため)。
+`page_turn_destination` の context/window/viewport 生成、detached 述語、viewport routing、HWND/focus/z-order は変更しない。
+変わるのは main/detached 共用の lookup/prepare/receipt/barrier と、その導出順序 (canonical 解決を先に済ませる prefix)。
+受入には main と detached の同一本・同頁で、別 context の binding/receipt を混用せず、片方の遠方更新・open/close が
+兄弟の資源・世代・queue・提示状態を変えない headless 対照を含める。
+
+設計担当 ClaudeCode と独立 Sol / xhigh 設計レビュー (r1 REVISE P2 → r2 ACCEPT) は、提示資格の所有単位を
+本全体から表示単位へ移す構造修正であり症状パッチではないと合意した。初回実装の停止を受けた改訂 (r3 REVISE P2 → r4 ACCEPT)
+では、singleton 配置を表示条件へ移し、base に無い owning viewport / frame の照合は足さない (ROOT/子 viewport の
+配送規則は変えない) とした。合意は改訂後も維持。正本は
+[ページめくりの表示単位 binding](page-turn-layout-binding-plan.md)。
+
+### 2026-11-08: ページ切替後の初期表示位置 (§1.726)
+
+`ViewerContextBundle` へ一般の表示状態 1 フィールドを追加 (§1.726)。detached 述語・viewport 経路は不変。
+`fs_zoom` / `fs_pan` と同じ context が初期配置要求の生成・消費・退役を所有し、既存 bundle の移譲・swap で一緒に移す。
+新規 context は要求なしで始め、兄弟 context の位置や要求へ波及させない。detached 専用の状態や HWND・placement の経路は増やさない。
+
+設計担当 ClaudeCode と独立 Sol / xhigh 設計レビューは、bundle への一般表示状態の追加と holdover 描画入力の所有分離を、
+症状パッチではなく構造的な追加と合意した。設計担当の r4 決定に従って実装・絞り込み自動検証を完了した。
+候補配置→実素材の準備→確定の所有境界も別担当の限定レビューで構造的な整理と確認したが、全体の独立実装レビューは待ちである。
+設計 r4 と実装・検証記録の正本は [初期表示位置の計画](fullscreen-page-start-position-plan.md)。
+
+### 2026-11-08: 3D 写真の MainWindow 対応（段 C 続き・案1）
+
+基点 `29bb7f54b`、正本は [3D 設計 §6.4.1](depth-parallax-plan.md#641-mainwindow-対応-2026-11-08案1を採択実装済み)。
+設計担当 ClaudeCode と独立 Sol / xhigh レビューが、症状パッチではなく、単一 context の表示許可と
+presentation 確定点の寿命を揃える構造変更であると合意済み（2026-11-08 の実装依頼に明記）。
+
+- `App::depth_presentation_eligible` は projected context が main であることと、明示した
+  `MainWindow | Fullscreen` の許可集合を同時に判定する。`depth_entry_allowed` と
+  `commit_viewer_presentation` が同じ述語を使い、`DetachedWindow` と独立 context の全 presentation を拒否する。
+- 共通確定点では実切替または不適格な切替先で `set_fs_exclusive_view(None, cause)` を通して終了する。
+  同じ適格な presentation の再確定は継続。MainWindow ⇔ Fullscreen の終了は実効キー（既定 D）で再入場できると通知し、キー割り当てなしなら上部3Dボタンを案内する。
+  source phase・LRU・要求 receiver・GPU slot は既存 owner の Drop で退役し、新しい D は空 LRU から始まる。
+- 既存 ROOT embedded と child は同じ canvas／パネル／ダイアログを通る。root tail への追加、
+  worker の通知先移管、継続用の追加 repaint はない。fork／park、bundle swap、window ID／HWND／placement は変更しない。
+- 状態 matrix、F11 両方向・F12・close／fork／park、旧要求の遅着と新 owner／slot の保持、
+  ROOT 実描画・書き出し全 phase の modal／小画面 geometry を検証した。限定975件・UI snapshot245件が成功し、独立 Sol / xhigh の最終レビューは受入可・未解決指摘なし。実行ログと詳細は
+  [3D 設計 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位) の今回の実装記録に集約する。
+
+追補P3（2026-11-08）: 共通内部commitから終了通知文を返し、通常F12のON/OFF・メディア別窓の同期案内へ統合して最後に1回だけ発行する。通知の組み立てだけを変え、detached述語・表示切替・fork／park・通知slotは変更しない。
+
+評価の経路でpresentationが変わって3Dが終わるときは、後の評価の通知が案内を上書きし得る。まれで、3Dは正しく終わるので割り切る（2026-11-08 設計担当判断）。
+
+まれな失敗は既定のログ＋通知で閉じる。製品起動・実機確認・build-dev は今回実施しない。
+
+### 2026-11-07: 3D写真 段Cの書き出し取消とviewer終了（BA-7）
+
+設計担当の段C §7.3「窓を閉じる…取り消し」を、既存のfullscreen終了境界へ接続する。
+`App::close_fullscreen_content` のteardownから、凍結したexport resourceのcontextと現在の
+`edit_request_owner_context`を照合するhelperを1回呼ぶ。所有contextなら設定／終端表示を
+退役し、実行中はcancel→Stoppingへ移す。別contextのreader終了ではexportに触れない。
+実処理の一時ファイル回収と終端通知まではOperationとRemote leaseを維持する。
+閉じたfullscreenを通知先に残さず、workerはpoll ownerのROOTを起こす。
+
+§2を読み、実装担当と独立Sol/xhigh reviewerは、既存のcontext identityと終了ownerに
+取消を接続する構造修正であり症状patchではないと判断した。detached述語、HWND同定、
+viewport生成／配置／focus、detachedの状態fieldは変更しない。設計担当ClaudeCodeの
+今回の検収と実機確認は未実施。検証結果は[3D計画 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位)
+に集約し、兄弟contextの実終了で所有exportが維持される回帰も含める。
+
+### 2026-11-07 3D 写真・段 B の占有表示 owner と presentation commit（実装・独立コードレビュー済み）
+
+設計の正本は [depth-parallax-plan §6・§10・§16](depth-parallax-plan.md)。
+ClaudeCode と独立 Codex review の実装前の構造合意は同書 §16 に記録済み。
+以下は実装範囲と判断理由である。独立コードレビューは ACCEPT、P1/P2 残件なし。
+ClaudeCode の検収・実機確認と、全件 gate の成否は別に扱う。
+
+- BA-7: context 所有の `panorama_state: Option<_>` を
+  `FsExclusiveView::{None, Panorama, Depth}` 一つへ移す。App の投影と `ViewerContextBundle` は
+  同じ owner を swap し、入替えは `set_fs_exclusive_view` が旧要求と GPU slot を退役してから行う。
+  detached 用の追加 bool / pending / presence sentinel は作らない。
+- BA-4: 「メイン」は既存の `ViewerContextId` と `ViewerPresentation::Fullscreen` の事実で判定する。
+  `commit_viewer_presentation` は非対応 presentation の公開前に Depth を終了する共通境界。
+  F12・静止画 window mode・動画・rating からの presentation 切替も同じ commit へ通す。
+  viewport ID・rect・直近操作の推測で main を同定しない。
+  既存の context identity、main ID の採番・移動・promote 規則は変更しない。
+- park では Depth を終了し、fork 先へ要求・LRU・GPU resource を複製しない。
+  panorama の park 時の intent 保持は既存の意味を維持する。兄弟の read-only open / close で
+  所有していない context の generation・queue・cancel・texture を変更しない。
+- BA-1 の HWND 同定、BA-3 の再生成契機、BA-6 の placement 所有・保存・同期には触れない。
+  新しい時間窓・recreate・repaint retry・通常設定の初期化も加えない。
+
+状態と presentation の公開境界を一つにして新しい表示機能を接続する構造変更であり、
+detached の既存症状を条件追加で隠す変更ではない。入力・表示・所有境界の実装レビューは完了し、
+自動検証の件数・全件 gate の失敗・補修後の限定結果は深度計画 §10 に集約する。
+
+2026-11-07 の独立実装レビュー（GPT-6.1 Sol / xhigh）は、上記の enum owner と presentation commit の
+接続を「症状パッチではなく構造的変更」と確認した。ClaudeCode との実装前の合意 (§16) を維持する。
+実装全体の自動 gate・実機検収とは分けた構造上の合意である。
+
+2026-11-07 独立レビュー追補（基点 `dee2fd1ec`）:
+初回実装には independent activation の presentation 直接代入と、fork での Depth 移譲前の退役漏れが残っていた。
+`activate_mounted_as_independent_detached` は既存共通 commit に接続し、live / materialized fork の
+共通 primitive `split_current_context_preserving_main_grid` では成功した fork の状態を移す前に
+Depth だけを `set_fs_exclusive_view(None)` で終える。推論要求の取消と自 context の callback slot 除去を
+完了してから session / context を搬送する。既存 park の `reset_detached_pause_foreground_modes` は維持し、
+Panorama の state / intent 移譲と兄弟 context の要求・資源は変えない。
+
+ClaudeCode が指摘を正当と判断した依頼を受け、独立 Codex reviewer（GPT-6.1 Sol / xhigh）は着手前と
+完成 source の双方で、BA-7 の単一 owner の退役順序と BA-4 の既存 presentation / identity 境界を正す
+構造変更であり、症状 guard ではないことに同意した。BA-1 / BA-3 / BA-6 は変更しない。
+実 activation / 両 fork のテストで取消・slot 除去・兄弟不変を検査し、Panorama 移譲の回帰を維持する。
+件数と実行結果は深度計画 §10 の追補へ集約し、実機確認・ClaudeCode の最終検収とは分ける。
 
 ### 2026-11-08 §1.731 コレクション物理子のサムネイルキー
 
@@ -7127,3 +8233,333 @@ Modal化や独立した予約世代/保留stateは不要で、既存の採用own
 
 本追補の関連717件は全成功、core check・fmt/glyph・diff checkも成功。
 独立reviewerが証拠と本記録を確認して最終ACCEPTとした。製品起動・実機確認は未実施。
+
+### 2026-11-08: §1.675／§1.676 S1〜S3 内部本openと選択元一覧の所有（実装・独立レビュー ACCEPT）
+
+S1〜S3 の最終記録。設計担当 ClaudeCode と独立 Codex reviewer は、各段階を**症状パッチではなく所有境界の構造修正**として合意し、実装の独立レビューも ACCEPT。
+確定 commit は S1 `875166c1b`・`75f796a6e`・`73a478805`、S2 `e7804a2ea`・`871439372`、S3 `7b3960558`。
+branch `fix-1675-1676-zipdir-book` で実装済み、master 未マージ・実機確認待ち。以下の初回 REVISE や未完了の記述は各時点の履歴として残す。
+
+| 段階 | 変更範囲 | 構造修正とする根拠・合意 |
+|---|---|---|
+| S1 | 三入力の共通 activation、IndexOnly 継続、main／linked の close executor、registry の独立 build／fork／promote 境界（`saved_zip_nav` を含む） | 選択元は `ZipNavLevel`、帰還要求は既存 close owner が所有する。teardown は帰還元の context だけへ作用し、新 reader 受理で旧 ZipListReturn の寿命を終える。独立 bundle は Unseen で main の帰路を持たない。設計担当・独立 reviewer とも構造修正に合意、R1／R2 修正後 ACCEPT |
+| S2 | 共通 resume key、IndexOnly／Live continuation の fence 捕捉、構成待ち前後の要求所有 | saved／unsaved を同じ要求が待機前に確定し、待機後の再照会や別 pending を作らない。構成採用が後発 reader を閉じないよう既存 owner 内で継続する。設計担当・独立 reviewer とも構造修正に合意、IPC 版照合修正後 ACCEPT |
+| S3 | descriptor producer／load、grid plan 共用、列挙 presentation／hydration、待機・取消述語、archive worker／conversion completion | RootBook／BookScope／RequiredPage と source／backing を初回 install 前に解決し、同じ target・lease を列挙から表示許可・終端まで引き継ぐ。既存 park／新窓・配置・focus の経路を共用し、main や兄弟の items・queue・世代を変えない。設計担当・独立 reviewer とも構造修正に合意、source 追レビュー ACCEPT |
+
+HWND／rect capture、viewport identity、registry transaction、placement storage、timer は全段階で変更しない。
+新しい App bool／Option／pending、keepalive 用ガード・遅延・retry・追加 repaint は加えない。独立 close は main を変更しない §1.670 A を維持する。
+各段階の検証証跡と残る実機確認・マージ判断は[内部本計画 §9／§10](archive-inner-book-open-return-plan.md)を正本とする。S4 は本記録を確定する文書変更だけである。
+
+#### S1 初回実装・追補の記録
+
+設計担当 ClaudeCode と独立設計 reviewer は
+[内部本計画 R4](archive-inner-book-open-return-plan.md) §7／§9 で構造的修正に合意した。
+S1 は main の ZipDir activation と、main／linked F12 の通常 close を既存の継続 owner へ接続する。
+選択元の記録は `ZipNavLevel`、配送は既存 close continuation が所有し、close 時のパス推測や
+独立ビューアからの main 復元を追加しない。
+
+接点は sidecar の既存待機述語（IndexOnly の型付き本openを含める）、main／linked の既存
+close executor、registry の独立 build／fork／promote 境界である。独立 bundle になる側だけから
+選択元記録（snapshot の `saved_zip_nav` も含む）を除き、main の原本と兄弟の items・queue・世代を維持する。
+複数ウィンドウモードの ZipDir は S1 では一覧移動を維持し、descriptor の拡張は S3。
+HWND／rect capture、viewport identity、placement storage、timer は変更しない。
+
+独立実装 reviewer も基本方針を症状パッチではなく所有境界の構造修正と評価したが、初回は
+Everything 採用境界と構成非対応 prefix の閲覧維持に関する P2 で REVISE。この時点では最終 ACCEPT は未取得だった。
+Everything の「常に install できない」という断定は撤回し、検索前 origin がない条件の既存境界へ訂正した。
+Bookmark teardown は同期的な `FullscreenCloseDestination` を追加して帰還先を区別し、Live は consumer、
+Terminal は既存 effect が値を与える。独立 reviewer はこの補修にも追加 P1/P2 なし・構造修正と確認した。
+動画 transition／metadata boundary の意味や App の保存状態を増やさず、Backspace の既存動作を保つ。
+初回引継ぎ時の最終製品コードでは指定既存回帰 344/344 成功、新規 S1 は 43 件中 41 成功・
+前提差分 2 件が失敗した。その後、設計担当の判断で非対応 prefix は候補だけ scope 検証し
+一覧終端＋情報通知とする修正を加え、origin 無し Everything は master 既存の別件として切り分けた。
+通知は既存の generation/token 所有の Unsupported 状態を共用し、通常 projection の Warning は維持する。
+App field・detached 述語・registry・viewport の追加変更はない。追補の独立レビューは限定差分 ACCEPT、
+追加 P1/P2 なし・構造修正との評価。追補の core check、S1 42/42、指定既存回帰 345/345
+（master 挙動調査 1 件を含む、nextest の leaky 表示 4 件）、追加 Unsupported 回帰 3/3 はすべて exit 0。
+詳細は内部本計画 §9 に記録した。
+全件 gate・製品起動は行っていない。
+前提差分・試験結果・段階の完了状態は内部本計画 §9／§10 に集約する。製品起動・実機確認は未実施。
+
+#### S1 実装レビュー R1: main 帰還と active sibling の分離
+
+`875166c1b` の内部一覧帰還にあった App 全体の active detached session close は、別 context の
+reader が active になった場合にその runtime／viewport を終了し得る P2 と確認した。
+専用の close 手順を除き、物理一覧の採用と同じ main context 専用 teardown を共用する。
+帰還先の Bookmark 方針は既存の同期引数で渡し、独立側の lease／session／viewport に触れない。
+close 受理時の plan を既存 continuation の排他的 variant に保持し、nav の Live／Terminal も型で区別する。
+stale Live は現在の一覧へ閉じ、stale Terminal は後発 reader を閉じず破棄する。
+実独立 reader の session／runtime／viewport 登録／bundle 不変の回帰を追加した。
+存在する cancel token も照合するが、この fixture では pending decode の存在までは保証しない。
+独立 Sol/xhigh reviewer は追加 P1/P2 なしで ACCEPT、症状 guard ではなく既存の所有境界へ戻す構造修正と評価した。
+embedded root 入力は通常時／page-turn barrier 中ともグリッドの keyboard 処理を抑止し、予約を
+既存の描画後 dispatcher に残す。先取りされた予約が embedded early-return で失われる経路を除く構造修正と
+独立 reviewer が確認した。detached 述語・registry の本体・viewport 経路・HWND／rect capture・placement storage・timer は変更しない。
+実行結果は [内部本計画 §9](archive-inner-book-open-return-plan.md) に記録する。
+
+Terminal capture 前から失効していた帰還 plan についても、teardown 宛先を導出する時点で
+配送と同じ currentness helper を使い、CurrentList の Bookmark 方針を適用する。
+保存済み recipe は再計画せず後段で破棄する。独立 reviewer はこの限定補修も ACCEPT と確認した。
+
+#### S1 実装レビュー R2: reader 受理が終わらせる Zip 帰還の寿命
+
+Terminal nav を take 後、同じ階層の reader を開いてから旧 nav を適用すると、tree／Chosen だけの検証では
+後発 reader の items が親一覧に置換される P2 を確認した。既存 close slot の排他的 Issued owner に
+唯一の plan と strong identity を移し、nav は phase と Weak ticket だけを持つ。
+共通 open の既存 None→Some 受理境界が現在の context の Zip 帰還だけを終端する。
+通常のページ送り、兄弟 context の reader 受理、拒否／defer はその owner を終了しない。
+Issued 中の terminal teardown も保存済み plan を使い、consumer は exact owner を一回消費してから plan を検証する。
+nav の全 drop は ticket の終了であり、新しい close を妨げない。新しい App field／flag／timer は追加しない。
+独立 Sol/xhigh reviewer はこの所有境界の修正に合意した。Direct にもある既存の同型穴は報告し、今回修正しない。
+detached 述語・registry 本体・viewport identity／HWND／rect／placement／timer は変更しない。
+検証結果は [内部本計画 §9](archive-inner-book-open-return-plan.md) に記録する。
+
+#### S2: 共有 Live continuation の resume cutoff（2026-11-08、独立 ACCEPT）
+
+内部本 resume の追加では、既存 deferred request の resume 指示を排他 enum に置き換え、
+IndexOnly と独立 context の初回 Live continuation が同じ FIFO fence の saved／unsaved を
+構成待ちの前に捕捉する。待機後に DB を再照会せず、既存 context／generation の終端で破棄する。
+独立 context の試験は実 `begin_sidecar_restore` からの read と main の items／世代／選択不変を検査する。
+S2 では S3 の BookScope descriptor を先行実装せず、detached 述語・registry 本体・viewport identity・
+HWND／rect 捕捉・placement 保存・timer は変更しない。新しい App pending も加えない。
+承認済み内部本設計の共有 owner 修正であり、独立 reviewer は production に追加 P1/P2 なしと確認した。
+構成採用時も、現在の内部本 request を既存 `AwaitingProjection` に保全する。
+linked F12 中の main activation と DFS の双方が対象で、保存拒否後の fallback は採用完了後に同 owner から再開する。
+旧採用の末尾が後発 reader を close する組合せを除き、新しい待機状態や viewport 側の条件分岐は加えない。
+検証結果は [内部本計画 §9](archive-inner-book-open-return-plan.md) に記録する。
+
+#### S3: 独立内部本のscope要求（2026-11-08、実装・自動検証完了・独立 ACCEPT）
+
+承認済みR4の構造合意に基づき、三入力の共通入口からmainを変えず既存plan実行へscope descriptorを渡す。
+`DetachedZipTarget` でroot／本scope／Required leafを区別し、列挙前にliteral prefixとraw scopeを解決する。
+`ZipEnumerationPresentation`→Live first-display→構成permissionへ同じrequestを移し、root予約を重複させない。
+Liveのresume fenceのsaved／unsavedも同requestが捕捉し、取消はそのleaseの列挙・sidecar・permissionを消費する。
+変換元を持つscopeとdirect RARは既存loading shell／archive ownerへ渡し、workerがcacheとRAR direct probeを解決する。
+完了は同じtargetを同じleaseへ戻す。初回失敗は既存 `terminate_active_detached_open_before_viewport`、
+staleは破棄し、mainや後発readerへの帰還・teardownを作らない。
+
+変更範囲はdescriptor producer／load、grid plan実行の共用、ZIP列挙・hydrationの要求所有、
+既存待機／取消述語、archive workerとconversion completion。registryの既存独立buildでChosenを消す規則を再利用する。
+新しいApp field、HWND／rect捕捉、viewport identity、registry transaction、placement保存、timerは変更しない。
+keepaliveの症状条件を足す修正ではなく、対象と寿命を既存ownerに一貫して持たせる構造修正である。
+実装レビュー・自動検証の結果は [内部本計画 §9](archive-inner-book-open-return-plan.md) に記録する。
+独立source追レビューはACCEPT（追加P1/P2なし）。Ready close／parkの2件、S1〜S3の110件、
+既存detached／close／archiveの1,085件が全成功。core check・fmt・glyph・検証用buildも成功し、製品は起動していない。
+
+#### §1.690: 検索由来の★固定で Ctrl+G を正規の終了処理へ (2026-11-12、独立再レビュー ACCEPT)
+
+`close_searches_for_snapshot` の Ctrl+G 部分は `dismiss_global_search_with_origin` の手書きの部分コピーで、
+旧 `accepted`・prepare・`source`・mtime worker などを退役させていなかった。§1.690 の受付が前提とする
+「`global_search.active == false` なら旧い検索資源は終了済み」が★固定の後に成り立たないため、タグビューと同じく
+`dismiss_global_search_without_restore()` を呼ぶ形に置き換えた。戻り先とrouteは `activate_snapshot` が終了前に
+canonical origin として捕捉済みで、fork する `ViewerContextBundle` もその origin を複製する。変わるのは、★固定中に
+未使用の legacy `global_search_subfolder_restore` を持ち越さなくなる点だけで、戻り先は変わらない。
+viewport・detached 述語・新しい状態は加えていない。症状を消す guard ではなく、終了境界を 1 つの所有者に揃える構造修正である
+(設計担当 ClaudeCode と独立 Sol/xhigh 再レビューの双方が、症状パッチでなく構造的修正であることに同意)。記録は [search-from-item-plan.md](search-from-item-plan.md) M9。
+
+#### §1.718: 表紙の回転に合わせて退避中の一覧の古い本のタイルを読み直す (2026-11-13、viewer_context_audit A4)
+
+`evict_legacy_cover_thumbnails` (`app/viewer_context_registry.rs`、§1.718 のマージ cc85e8d3b) が `viewer_context_audit` の
+A4 (公開 API の fingerprint) に未登録で、CI の監査が落ちた。関数は回転ページ owner の値が実際に変わったとき
+(`rotation_page_owner_changed`。回転操作・全回転のリセット・改名や移動・削除やメタデータ整理・取り込みや復元など、
+回転 owner の値に差分が出たときだけで、差分が無ければ何もしない。読み取り専用の開閉からは呼ばれない) だけ動く。
+live の一覧は `reconcile_restored_cover_thumbnails`、at-rest / retiring の各 context は自分の bundle の項目・要求・画素・
+読み込み待ちの列だけを、同じ述語 (`legacy_book_cover_needs_reload`: 旧形式の本の表紙で、範囲内に回転があるもの) で作り直しの対象にする。
+mount・swap・兄弟 context の表示状態の変更はしない。作り直した結果は新しい identity を持つので、2 回目の呼び出しは何もしない (既存テスト)。
+色フィルタの代表 revision は main の既存の権限のまま。detached の述語・viewport・timer は変更しない。
+許可一覧への fingerprint の追加だけで、症状を消す guard ではなく、§1.718 の設計どおりの owner ごとの作り直しを監査に登録する変更である。
+設計担当 (ClaudeCode) と独立レビュー (Sol/xhigh、2026-11-13) の双方が、症状パッチではなく構造的な変更であることに同意した。
+
+### 代表サムネイルの手動範囲指定の受付（2026-11-11、§1.764）
+
+設計担当が確認済みの再レビュー指摘に従い、`ui_dialogs/cover_crop.rs` の共有受付で既存の
+`main_folder_history_available()` を参照し、main以外の投影中には範囲指定を受け付けない。
+メニュー表示だけに頼らず、機能の対象ownerを開始受付でも一貫させる構造修正で、設計§8.1の別窓非対応を満たす。
+既存のowner比較と一時投影の抑止を再利用し、detachedの述語本体・registry・viewport・保存・timerは変更しない。
+別窓を実際にmountするheadlessテストで拒否を確認し、mainへ戻ると同じ本を再び受け付けることも検査する。
+独立追レビューはこの受付を対象ownerの構造的一致としてACCEPT。
+焦点検証・確認用buildの結果は `cover-crop-plan.md` §15.4に記録した。
+
+### ローカル文字起こしの表示（2026-11-14、ASR T1 区切り3）
+
+動画の左パネルに「文字起こし」タブを足し、表示用 snapshot を再生器へ渡す値として 1 つ追加した。
+presenter は既存の latest-value の command slot と同じ形で受け取り、source swap で空へ戻す。
+F12 の配置変更で render core を作り直すときは、既存の再生成データの復元 batch に snapshot を 1 つ足して渡し直す。
+detached の述語・viewport／host／placement の判断経路、bundle の所有・交換は変更していない。
+表示キャッシュは AI 説明文 (V1-4a) と同じく bundle の外の App 共有 owner に置き、読み込みは専用 worker が行う。
+独立レビュー (gpt-6.1-sol / xhigh、コミット `e34a28713`) と設計担当 ClaudeCode は、これを既存の復元 batch に値を足す構造的変更であり
+症状パッチではないことに合意した。正本は [文字起こし計画 §8.2](local-asr-transcript-plan.md#82-データの流れ)。
+同じ output 内の F12 往復は実機未確認。
+
+### 動画・音声の長さの取得完了の記録（2026-11-20、§1.762）
+
+長さ順・長さ絞り込みのために、一覧の全動画・音声の長さを取得し終えたことを示す `duration_scan_proof` を、
+既存の details 遅延取得状態 (`details_lazy_meta` など) と同じ viewer context 単位の状態として 1 つ足した。
+`viewer_context_registry.rs` では、既存の details 状態と同じ構造体・初期化・swap・fork の所有分類へ機械的に登録しただけで、
+fork 先は空、元 context は cache と proof を保持する。detached の述語・viewport／host／placement の判断経路、bundle の所有・交換は変更していない。
+独立レビュー (gpt-6.1-sol / xhigh を指定して実行、3 回) と設計担当 ClaudeCode は、これを既存 details 状態への機械的な追加であり
+症状パッチではない構造的変更であることに合意した。正本は [長さ順・長さ絞り込み計画](media-duration-sort-filter-plan.md) §7・§11。
+直接の swap・bundle 破棄・fork はテストで確認した。registry 経由の mount／park／close と実機動作は未確認。
+
+### 復元の開始時の入力の除去を、root の入力の関門の後へ揃える（2026-11-22、§1.828 NG-1）
+
+**変更の内容**
+
+- 今開いているフォルダの名前を速くダブルクリックすると、枝が開閉しないことがあった (サブ PC 担当の観測)。
+  - 再クリックの更新の結果は `render_update_before_frame` で反映され、サイドカー復元が root の入力の関門 (`input_update_begin`) の前に始まる。
+  - 開始処理はその場で ROOT の入力から押下を取り除いていた。
+  - そのため、関門の `begin_folder_pane_label_input` が、押下の消えたイベントと押下の残る `pointer_button_targets()` を照合して食い違い、ジェスチャを消していた。
+- root の関門を pass 番号付きの型 (`RootInputGate`) で記録する。
+- 開始時のその場での除去をしていた 3 か所 (サイドカー復元のハイドレーション・ページの識別の準備・見開きのずらしの retained shift) を `sanitize_input_for_started_sidecar_restore` に集約した。
+- ROOT の viewport の入力の除去だけを、関門の前なら pass 番号付きの要求として関門まで待たせる。関門は、ツリーの名前の認識の後に実行する。
+
+**detached に触れる範囲**
+
+- 見開きのずらしの retained shift は `with_viewer_context` の中で開始するので、detached の viewer context が mounted な状態でも通る。
+- 判定の述語 (`sidecar_restore_blocks_projected_context`)・CancelClose の値・mounted な context が持つジェスチャの終了は、今までどおり開始の時点・開始時の context で行う。
+- 関門へ渡す要求は ROOT の viewport の入力の除去だけで、context の操作を持ち越さない。
+- ROOT 以外の viewport・関門の後・pass の外 (logic) は、今までどおりその場で除去する。
+- 変えないもの: detached の述語・viewport の選択・配送・HWND・placement・bundle の所有と交換。
+
+**合意**
+
+- 独立レビュー (gpt-6.1-sol / xhigh、read-only、コミット `0574848c2`): 「STRUCTURAL: AGREE」「VERDICT: ACCEPT」。
+  - レビュー担当の言葉: 「「同じ root pass で認識→除去」という順序を所有境界で保証する構造的修正です。」
+- 実装の途中で、実装担当 (Codex gpt-6.1-sol / high) が指摘して止まった。「処理全体を関門へ遅らせると、retained shift で開始時と別の context を操作し得る」。そこで、context のジェスチャはその場、viewport の入力だけ延期、という分け方にした。
+- 統括 ClaudeCode が方針に合意した (2026-11-22)。
+- 設計担当 ClaudeCode (worktree `mimageviewer-tree828`) も同意する。
+  - 理由: 症状を消す guard・遅延・再試行ではない。`input_update_begin` の設計の順序を、開始時のその場での除去が先回りしていた生成元を直すもの。
+- 検証:
+  - 3 か所それぞれで関門の前と後に始まる場合、子 viewport、pass の外、古い要求の破棄、開始元の context の unmount をテストした。
+  - NG-1 のダブル・トリプルクリックは、本番の repaint context を設定してテストした。
+  - 修正前の挙動では、関門の前の新テスト 7 件がすべて失敗した。
+  - 実機は未確認。正本は [フォルダツリーの更新の計画](folder-tree-refresh-plan.md) §14.9。
+
+### ブラウザ閲覧の保存先のページ構成（2026-11-23、§1.870）
+
+- 正本は [ブラウザ閲覧の単ページ設計](browser-view-single-page-plan.md) §3〜§6 と実装記録 §9。
+  案 A / Remote R2 の採択済み設計に従い、保存先の根と配下の実フォルダ一覧は NON_BOOK で開き、
+  デスクトップのその場の選択はページ構成の保存行とお気に入り既定へ書き込まない。
+- `SpreadPresentationSource` は受理済み走査の保存キーだけを持つ context 所有の事実。
+  既存 bundle の初期化・transfer table・swap と materialized fork に機械的に追加し、
+  fork では複製、retire では bundle とともに破棄する。根の下かどうかは保持せず、
+  毎回、現在の設定とパスだけから決める。
+- snapshot の表示状態に同じ事実を含め、capture / restore・固定一覧への復帰・解除で元 rows と
+  同時に復元する。DirectMedia の表示設定を維持する既存の解除分岐でも、走査元は元 rows に揃える。
+  DirectMedia fork で main の saved rows に戻す経路にも同じ復元を加えた。
+- detached の述語・viewport の選択と配送・窓の寿命・placement は変更していない。
+  窓の種類による分岐、guard・delay・retry・一括 reset・silent fallback は追加していない。
+- 設計担当 ClaudeCode の採択設計と 8 回目の独立設計レビューは、読込元の事実と保存先設定で
+  表示・永続化を決める案 A が症状パッチではない構造的修正であることに合意済み（正本 §7〜§8）。
+  実装担当が自分の会話の中で起動した子のエージェントの確認は「ACCEPT」と報告されたが、独立レビューには当たらない
+  (実装担当が最初に書いた「独立実装レビュー ACCEPT」の記録を、設計担当が書き直した)。
+  実装後の独立レビュー (実装者とは別の GPT-6.1 Sol / xhigh、設計レビューと同じ担当、read-only) は 3 回。
+  1 回目 (`d65c78613`) と 2 回目 (`8e0d8b7b3`) は REVISE (保存先のパスの書き方で判定をすり抜ける P2 が各 1 件)、
+  3 回目 (`7bd6724e5`) で **ACCEPT**、master への取り込みに合意。
+  レビュー担当の言葉:「読込元の事実を一覧の所有 context とともに運び、共通の境界で表示・永続化を決める本実装は、
+  detached の述語・viewport・窓の寿命・placement を変更しない構造的修正であり、症状パッチではない。」
+  設計担当の検証: 関連テスト 920 件成功 (`run-heavy`)、`viewer_context_audit` exit 0、`cargo fmt --check` 成功。実機は未確認。
+- 検証: browser870 の lib テスト 17 件追加・既存 1 件更新（fork・兄弟 context・★固定往復を含む）。
+  既存 `target/debug/viewer_context_audit.exe` の直接実行は終了コード 0、許可表の追加変更なし。
+  UI glyph lint と `git diff --check` は正常。利用者の明示指示により cargo・Rust テスト・fmt・
+  build・実機起動は未実行。設計担当によるコンパイル・テスト・実機の検収へ引き継ぐ。
+
+### 閲覧中の左クリックの「ダブルクリックで閉じる」モード（2026-11-24、§1.471）
+
+- 正本は [ダブルクリックで閉じるモードの設計](fullscreen-double-click-close-plan.md) §2〜§7・§11。
+  新モードのダブルクリックは `FsCanvasClickAction::CloseViewer` として、右クリック短押しの閉じると同じ `close` に合流する。
+  F12 別ウィンドウ・複数窓・ブラウザから開いた窓の戻り先は既存の閉じる処理 (`handle_fullscreen_close_request`) が決め、新しい経路は作らない。
+- 触れた範囲: クリックの分類 (`plan_fs_canvas_click`)、クリック回数の持ち主 `FsBackingClickBoundary` の 1 ビット
+  (viewport 照合とフォーカス喪失で消える既存の寿命に同居)、新モードのときだけ表示中の上部バーの押下を前面入力の持ち主へ、
+  描画・領域予約・入力受付の共有判定 `fullscreen_top_bar_chrome_allowed` からページ一覧を除外。
+- detached の述語・viewport の選択と配送・窓の寿命・HWND の処理は変更していない。guard・delay・retry・一括 reset・silent fallback は追加していない。
+- 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh) は、これが症状パッチではなく構造的修正であることに合意。
+  レビュー担当の言葉:「描画対象の面と入力所有を共有境界で一致させる構造的修正であり、症状パッチではない」。
+
+### 2026-11-25: 1 ページ表示の左右の入力を読み方向に従わせる (§1.746)
+
+- 変更の内容: 左右のキー・画面の左右半分のクリック・タップ・パッド・割り当てた見開きずらし・ヘルプの行が、左右の前後をページ構成 (`SpreadMode`) だけで決めていたため、1 ページ表示では <kbd>7</kbd> で右→左にしても右が次だった (左右キーは既定のカーソル設定のとき。「シークバー方向に合わせる」では左右キーだけ従来から読み方向に従っていた)。判定を `App::input_advances_right_to_left` の 1 つにまとめた (ページ構成が向きを持てばその向き、持たなければ viewer の読み方向)。紙めくりの束の判定 (`page_turn_reading_rtl`) と `SpreadMode::advances_right_to_left` はこれに統合した。Remote の Web 画面の同じ判定も揃えた。
+- detached に触れる範囲: 別ウィンドウの述語・viewport の選択と配送・窓の寿命・placement・HWND の処理は変えない。判定が読むのは、そのとき載っている viewer context の `spread_mode` と `reading_direction` だけで、どちらも context ごとの束に入っている (別ウィンドウは自分の値を読む。`input_reading_direction_uses_only_the_mounted_viewer_context` で確認)。guard・delay・retry・一括 reset・silent fallback は足していない。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、1 回目) は、これが症状パッチではなく構造的修正であることに合意。レビュー担当の言葉:「Both direction fields belong to the mounted viewer bundle, so detached/F12 contexts read their own values. I agree this is a structural fix, not a symptom patch.」 2 回目 (Remote の Web 画面を含めた全体、`b65066753`) で ACCEPT、合意は変わらない。レビュー担当の言葉:「I agree that the whole desktop + Remote change is a structural fix, not a symptom patch, under the detached freeze rules.」
+
+### 2026-11-26: フォルダ手動順の一覧所有状態（§1.911 段 2）
+
+- 正本は [フォルダ手動順](folder-manual-order-plan.md) §4.2〜§4.3 と段 2 の指示。
+  手動順の記録・inventory・mode・order_revision は items と同じ viewer context が所有し、
+  `ViewerContextBundle` の capture / swap / fork で items と一緒に移す。process 所有の DB actor は bundle に複製しない。
+  ★固定の saved items と direct-media fork の元一覧の復元にも同じ手動状態を対で持たせ、復元先の revision は巻き戻さない。
+- これは一覧データの所有境界を揃える構造的変更で、窓の種類から状態を推測する症状パッチではない。
+  detached の述語・viewport 配送・HWND 捕捉・placement・窓の寿命へ新しい分岐や保存先を加えない。
+  読み取りや別 context の close で兄弟の手動記録を更新・無効化せず、fork は記録の写しを保持する。
+- 本項は設計担当から指定された実装範囲と実装上の判断理由の記録。独立実装レビューの受領・検収を表さない。
+  コンパイル・テスト実行は利用者指定により行わず、設計担当の共有 runner へ引き継ぐ。
+- 2026-11-27 の関連テスト失敗対応で、固定内の通常物理 child を解除するときの surface 退役も成功採用へ揃えた。
+  `take_return_origin` による早期の Folder 化を避け、worker の Read 待機中は旧 items と Snapshot surface・戻り先の所有を保つ。
+  origin の復元と対象外 child の即時経路、detached の述語・viewport 配送・窓の寿命は変更しない。
+- 2026-11-27 の App サイズ検査への対応で、手動状態を App / ViewerContextBundle / SnapshotState の
+  すべてで Box に揃えた。swap は Box の移動、fork は Box の clone による独立した状態の複製で、
+  同じ items 所有境界を維持する。inline payload の配置だけを変える構造上の修正で、
+  detached の述語・viewport 配送・窓の寿命は変更しない。
+
+### 2026-11-27: 並び順の再採用中に描く代役（§1.911 段 6）
+
+- 正本は [フォルダ手動順](folder-manual-order-plan.md) §13.2〜13.4。
+  表示専用の `thumbnail_standins` を thumbnails と同じ context の Box owner として追加し、
+  `ViewerContextBundle` の empty / swap / fork / generation 更新へ接続した。fork は独立した集合の clone、
+  同世代の texture handle だけは既存 thumbnails と同じく共有する。終了時は owner の drop で解放する。
+- 代役は表示専用で context をまたがない構造的な追加であり、症状パッチではない。
+  旧一覧の保持済み画像を次の同一物理一覧へ対応づける責任を items 世代の所有者へ置き、
+  兄弟 context の画像・要求・世代を変更しない。既存の別 context の明示 eviction にも、その context の代役破棄を対で足した。
+  detached 述語・viewport 配送・HWND 捕捉・placement・窓の寿命には分岐を追加しない。
+- 本項は指定された変更範囲と実装上の判断理由の記録であり、独立実装レビューの受領・検収を表さない。
+  コンパイル・テスト実行は利用者指定により行わず、設計担当の runner へ引き継ぐ。
+
+### 2026-11-29: AI の結果に、実際に動いたモデルと注記を添えて表示の準備へ運ぶ（§1.925 段 B）
+
+- 正本は [白黒漫画モデル](mangajanai-925-plan.md) §5.6・§11 と実装の指示書の段 B。
+  白黒漫画モデルの重ね方では、実際に動いたモデル (MangaJaNai か通常のモデルか) と注記の理由が worker で決まる。
+  live・保持 LRU・PDF の保持結果から表示を作り直すときにも同じ表示を出すため、`src/app/final_prepare.rs` の
+  `ResidentFinalPrepareInput::AfterAi` に結果情報 (`info`) を足し、`final_prepare_plan_from_resident` が作る段の情報へ渡す。
+  `src/app/prepared_edit.rs` は既存の `AfterAi` の段へ、保持結果の `entry.info` を渡すだけ。
+  `src/app/viewer_context_registry.rs` はテストの fixture の初期化だけで、製品コードは変えていない。
+- 判断の理由: 結果情報は、その画素を作った結果からだけ取り、画素と一緒に運ぶ受動的なデータ。今の設定から作り直さない。
+  受付・viewport の選択・`final_prepare_route_is_current`・`with_viewer_context_state` の使い方・context ごとの所有・
+  採用と退役の条件・detached の述語と bundle は変えていない。App の bool / Option のフラグ、時間窓、retry、guard は足していない。
+  注記を捨てる代替 (準備の経路では情報を持たない) は、表示されるモデルと実際の画素が食い違うので採らない。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、段 B の 1 回目、対象 `4c2dfca60`) は、
+  これが症状パッチではなく構造的な変更であることに合意。レビュー担当の言葉:
+  「AGREE — 指定3ファイルの製品コード変更は、症状パッチではなく受動的な結果情報の配線です。」
+  「受付、viewport 選択、`final_prepare_route_is_current`、`with_viewer_context_state`、context 所有、採用・退役条件、
+  detached 述語・bundle は変更されていません。新しいフラグ、時間窓、retry、guard もありません。」
+  同じレビューは、兄弟 context の不変を確かめる新しいテストの組み方の誤り (P2) と、本項の記録が未完了なこと (P3) を指摘した。
+  合意は構造についてのもので、テストの修正と検証の完了は段 B の再レビューで確かめる。
+  再レビュー (同じレビュー担当、対象 `71cf73a78`) で 2 件とも解消を確認して ACCEPT、合意は変わらない。レビュー担当の言葉:
+  「Detached claim: AGREE — 症状パッチではなく、結果情報を画素とともに運ぶ構造変更です。」
+
+### 2026-11-29: 白黒漫画モデルの取得の画面を、操作した viewer に出す（§1.925 段 C）
+
+- 正本は [白黒漫画モデル](mangajanai-925-plan.md) §5.7・§11 と実装の指示書の段 C。
+  フルスクリーンの補正パネルやキーで白黒漫画モデルを選び、モデルが未導入なら取得の画面を出す。メイン側だけに描くと
+  専用フルスクリーンの裏に隠れるので、深度モデル (3D 写真) の取得の画面と同じ作りで、開いた viewer の viewport に描く。
+- 触れた範囲 (製品コード):
+  - `src/app/depth_dialog.rs`: 薄い `mangajanai_addon_dialog_on_main` / `mangajanai_addon_dialog_in_mounted_viewer` /
+    `mangajanai_independent_modal_owner` を追加し、`depth_independent_modal_owned_by` の所有の判定に MangaJaNai の取得の画面を加えた。
+    `depth_dialog_owner_surface` / `viewer_context_live` / `depth_dialog_in_mounted_viewer` と深度モデル固有の描画の判定の本体は変えていない。
+  - `src/app.rs`: 取得の画面の owner (`MangaSetup`) の初期化、共通の modal の登録 (`modal_dialog_block_reason_filtered`)、
+    `document_open_modal_admission_blocked` の独立 owner の確認、`update_frame` の深度モデルと対になるメイン側の描画呼び出し。
+  - `src/ui_fullscreen.rs`: `render_fullscreen_viewport_with_root_input` の既存の深度モデルの取得の画面の直後の描画呼び出しと、
+    `handle_fs_navigation_with_operation` の既存の独立 modal の確認への追加 (ほかはキー操作と表示で、detached に関係しない)。
+- 判断の理由: 取得の画面の状態は専用の owner (`MangaSetup`) が持ち、開いたときの owner context を 1 回だけ記録して閉じると消す。
+  描画先の判定は深度モデルの既存の導き方をそのまま使い、新しい仕組みを作らない。`depth_independent_modal_owned_by` に加えたのは、
+  独立 viewer が自分の modal の下で閉じたり開き直したりしないための既存の所有の保護へ、同じ条件で参加させるため
+  (所有の判定の述語が広がる変更であり、「判定が一切変わらない」わけではない)。viewport の生成・切替・close、context の mount / swap、
+  採用・退役の条件、detached の述語は変えていない。App の bool / Option のフラグ、時間窓、retry、guard は足していない。
+  導入が終わっても最初の操作は適用しない (選択の保留を作らない)。
+- 合意: 設計担当 ClaudeCode と独立実装レビュー (実装者とは別の GPT-6.1 Sol / xhigh、段 C の 1 回目、対象 `ea95c855c`) は、
+  これが症状パッチではなく構造的な変更であることに合意。レビュー担当の言葉:
+  「AGREE — 製品コードの変更は、症状パッチではなくダイアログ所有と描画先の構造的な接続です。」
+  「`depth_independent_modal_owned_by` は拡張され、既存のclose受付にもMangaJaNaiのmodal所有が効きます。これは既存の所有境界への
+  正当な参加であり、構造判断を覆すものではありません。」 同じレビューは回帰テストの fixture の誤り (P2) を指摘した。
+  修正 (`3ef488e33`・`995816a6c`) の後の再レビュー (同じレビュー担当) で P2 の解消を確認し、合意は変わらない。レビュー担当の言葉:
+  「Detached claim: AGREE — 症状パッチではなく、既存の所有境界への構造的な接続です。今回の修正でも製品のviewport・context経路は
+  変わっていません。前回述べた「modal所有判定は意図的に拡張されている」という留保も維持します。」 残件は本項の記録だけと指摘された (本項で完了)。

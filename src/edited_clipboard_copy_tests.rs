@@ -20,7 +20,7 @@ fn file_path(page: &EditedClipboardPage) -> &Path {
 
 fn render(pages: &EditedClipboardPages) -> egui::ColorImage {
     match render_pages(pages, &Arc::new(AtomicBool::new(false)), None) {
-        Ok(image) => image,
+        Ok(image) => image.image,
         Err(_) => panic!("clipboard rendering failed"),
     }
 }

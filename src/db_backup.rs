@@ -3,7 +3,7 @@
 //! settings.db (spec §6.1) と tags.db (D19) が同じアルゴリズムを使う。**順序が
 //! crash 安全性の核心** (T42 / Codex P2 / 2026-05-16):
 //!
-//! 1. まず `VACUUM INTO` を temp 名 (`<db>.bak.tmp-snapshot`) に書き出す。
+//! 1. まず snapshot を temp 名 (`<db>.bak.tmp-snapshot`) に書き出す。
 //!    失敗してもまだ bak1..bak10 は元の状態で保たれる。
 //! 2. temp snapshot が手に入ってから bak10 削除 + bak1..bak9 → bak2..bak10 rotate。
 //! 3. temp snapshot を bak1 に rename (失敗時は temp が残るので手動復旧可能)。
@@ -32,12 +32,21 @@ pub fn rotate_generation_backups(
     log: &dyn Fn(&str),
     snapshot_to: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    rotate_generation_backups_with_snapshot(data_dir, db_file_name, log, snapshot_to)
+}
+
+fn rotate_generation_backups_with_snapshot(
+    data_dir: &Path,
+    db_file_name: &str,
+    log: &dyn Fn(&str),
+    snapshot_to: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let bak = |n: usize| data_dir.join(format!("{db_file_name}.bak{n}"));
     let snapshot_tmp = data_dir.join(format!("{db_file_name}.bak.tmp-snapshot"));
     // 前回 crash で残った snapshot_tmp は消す
     let _ = std::fs::remove_file(&snapshot_tmp);
 
-    // 1. VACUUM INTO temp_snapshot。ここで失敗したらまだ既存 bak1..bak10 は無事。
+    // 1. temp_snapshot。ここで失敗したらまだ既存 bak1..bak10 は無事。
     snapshot_to(&snapshot_tmp)?;
 
     // 2. bak10 を削除 → bak9 → bak10, ..., bak1 → bak2 (新→古の rename)。
@@ -76,6 +85,180 @@ pub fn rotate_generation_backups(
     log(&format!("rotate_backups: snapshot -> {}", bak1.display()));
     Ok(())
 }
+
+/// 固定済みの読み取り transaction を短命 worker へ渡す。JoinHandle は保持しない。
+/// `finished` は成功・失敗・unwind とも全接続を手放した後に呼ぶ。
+pub(crate) fn spawn_snapshot_backup(
+    source: rusqlite::Connection,
+    path: PathBuf,
+    db_file_name: &'static str,
+    finished: impl FnOnce() + Send + 'static,
+    #[cfg(test)] hooks: SnapshotBackupTestHooks,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(format!("{db_file_name}-backup"))
+        .spawn(move || {
+            let _finished = SnapshotBackupFinished(Some(finished));
+            // capture のままだと closure 環境の drop は guard より後になる。
+            // source を guard より後に宣言したローカルへ move することで、unwind でも
+            // source（および深いスコープの Backup / 写し先接続）が先に drop される。
+            let source = source;
+            lower_backup_thread_priority();
+            let started = std::time::Instant::now();
+            let key = path.to_string_lossy();
+            crate::logger::log(format!("db_backup: start path={key}"));
+            crate::perf::event("db_backup", "start", Some(&key), 0, &[]);
+            #[cfg(test)]
+            if let Some(before_copy) = hooks.before_copy {
+                before_copy();
+            }
+            let mut bytes = 0;
+            let result = rotate_generation_backups_with_snapshot(
+                path.parent().expect("backup path has a parent"),
+                db_file_name,
+                &|msg| crate::logger::log(format!("db_backup: {msg}")),
+                |tmp| {
+                    // 前回の中断で残った journal も、新しい接続を開く前に取り除く。
+                    remove_snapshot_sidecars(tmp);
+                    let result = copy_pinned_snapshot(
+                        source,
+                        tmp,
+                        #[cfg(test)]
+                        hooks.step_result,
+                    );
+                    match result {
+                        Ok(copied) => {
+                            bytes = copied;
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = std::fs::remove_file(tmp);
+                            remove_snapshot_sidecars(tmp);
+                            Err(error)
+                        }
+                    }
+                },
+            );
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let outcome = if result.is_ok() { "ok" } else { "failed" };
+            crate::logger::log(format!(
+                "db_backup: end path={key} ms={ms:.3} bytes={bytes} result={result:?}"
+            ));
+            if crate::perf::is_enabled() {
+                crate::perf::event(
+                    "db_backup",
+                    "end",
+                    Some(&key),
+                    0,
+                    &[
+                        ("ms", ms.into()),
+                        ("bytes", bytes.into()),
+                        ("outcome", outcome.into()),
+                    ],
+                );
+            }
+        })
+        .map(|_| ())
+}
+
+struct SnapshotBackupFinished<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for SnapshotBackupFinished<F> {
+    fn drop(&mut self) {
+        if let Some(finished) = self.0.take() {
+            finished();
+        }
+    }
+}
+
+fn lower_backup_thread_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        if SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL).is_err() {
+            crate::logger::log("db_backup: SetThreadPriority(BelowNormal) failed");
+        }
+    }
+}
+
+fn remove_snapshot_sidecars(tmp: &Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = tmp.as_os_str().to_os_string();
+        name.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(name));
+    }
+}
+
+fn close_backup_connection(conn: rusqlite::Connection) -> Result<(), String> {
+    conn.close().map_err(|(conn, error)| {
+        // close の失敗時も所有する接続をここで drop し、registry に持ち越さない。
+        drop(conn);
+        error.to_string()
+    })
+}
+
+fn copy_pinned_snapshot(
+    source: rusqlite::Connection,
+    tmp: &Path,
+    #[cfg(test)] step_result: Option<rusqlite::backup::StepResult>,
+) -> Result<u64, String> {
+    use rusqlite::backup::{Backup, StepResult};
+
+    // 通常 DB の pragma を適用しない、新しい既定 journal の接続。
+    // 古い temp の削除が失敗した場合も、既存 DB を写し先として再利用しない。
+    let destination = (|| {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp)
+            .map_err(|e| e.to_string())?;
+        drop(file);
+        rusqlite::Connection::open(tmp).map_err(|e| e.to_string())
+    })();
+    let copied = match destination {
+        Ok(mut destination) => {
+            let step = (|| {
+                let backup = Backup::new(&source, &mut destination).map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                let result = match step_result {
+                    Some(result) => Ok(result),
+                    None => backup.step(-1),
+                };
+                #[cfg(not(test))]
+                let result = backup.step(-1);
+                let result = result.map_err(|e| e.to_string())?;
+                if result != StepResult::Done {
+                    return Err(format!("backup step did not complete: {result:?}"));
+                }
+                // Backup を必ず destination.close() より先に drop する。
+                Ok(())
+            })();
+            let closed = close_backup_connection(destination);
+            step.and(closed)
+        }
+        Err(error) => Err(error),
+    };
+    // 失敗時も順序は同じ。コピー結果の判定後、全接続を手放してから呼出元へ返す。
+    let committed = source.execute_batch("COMMIT").map_err(|e| e.to_string());
+    let closed = close_backup_connection(source);
+    copied.and(committed).and(closed)?;
+    std::fs::metadata(tmp)
+        .map(|meta| meta.len())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct SnapshotBackupTestHooks {
+    pub before_copy: Option<Box<dyn FnOnce() + Send>>,
+    pub step_result: Option<rusqlite::backup::StepResult>,
+}
+
+#[cfg(test)]
+#[path = "db_backup_snapshot_tests.rs"]
+mod snapshot_tests;
 
 /// 版が変わるたび / 隔離が起きるたびに増えるバックアップの保持世代数。
 ///

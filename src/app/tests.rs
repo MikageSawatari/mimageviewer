@@ -1,6 +1,719 @@
 #[cfg(windows)]
 use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, PresentationRequest};
 use super::*;
+use crate::ui_dialogs::context_menu::DeleteTarget;
+
+impl App {
+    pub(crate) fn finish_startup_open_path_resolve_for_test(&mut self) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.startup_open_path_resolve_pending.is_some() {
+            self.poll_startup_open_path_resolve(&ctx);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup target resolution and scan did not settle"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// Exercise the ROOT input phases around an injected tree renderer, in update order.
+    pub(crate) fn folder_tree_keyboard_frame_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        render_tree: impl FnOnce(&mut Self),
+    ) -> Option<crate::ui_main::AddressBarNav> {
+        self.input_update_begin(ctx);
+        let navigation = self.input_root_keyboard(ctx).0;
+        assert!(
+            self.folder_pane_open_pending.is_none(),
+            "menu keys must not start a background folder open"
+        );
+        self.input_main_grid_shortcuts(ctx, false);
+        render_tree(self);
+        self.finish_folder_pane_presentation(ctx, true);
+        navigation
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn backend_window_for_test(
+    ctx: &egui::Context,
+    window_id: u64,
+    hwnd: u64,
+) -> eframe::native_window_input::NativeWindowAllocationLease {
+    use eframe::native_window_input::*;
+    let viewport_id = App::detached_image_window_viewport_id(window_id);
+    ctx.set_embed_viewports(false);
+    ctx.show_viewport_deferred(viewport_id, Default::default(), |_, _| {});
+    register_native_window_allocation(
+        ctx,
+        NativeWindowAllocation {
+            viewport_id,
+            registration: ctx.viewport_registration(viewport_id).unwrap(),
+            window_id: NativeWindowId::from(hwnd),
+            windows_hwnd: Some(hwnd as isize),
+        },
+    )
+}
+mod ai_runtime_fixture;
+mod app_data_dir_template;
+mod auto_aspect_s1;
+mod book_close_s1;
+mod close_nav_801;
+#[cfg(windows)]
+mod direct_navigation_worker_scan;
+mod grid_edge_buttons_1855;
+#[cfg(windows)]
+mod primary_suppression_906;
+mod repro742;
+#[cfg(windows)]
+mod search_scan_853_tests;
+mod section1768;
+mod section1795;
+#[cfg(windows)]
+mod sort_hold_838;
+mod tag_backup_async;
+#[cfg(windows)]
+mod ui_scan_853_tests;
+
+pub(super) fn metadata_transfer_tag_db_now_for_test() -> std::time::Instant {
+    tag_backup_async::now()
+}
+
+pub(crate) fn assert_cache_book_cover_only_worker_catalog_contract(
+    app: &mut App,
+    directory: &Path,
+) {
+    section1452_book_cover_cache::assert_worker_catalog_contract(app, directory);
+}
+
+mod section1452_book_cover_cache {
+    use super::*;
+    use crate::settings::CachePolicy;
+    use std::io::Write;
+
+    fn fixture_zip(path: &Path) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            12,
+            8,
+            image::Rgba([20, 80, 200, 255]),
+        ))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for name in ["root.png", "chapter/page.png", "other/page.png"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(png.get_ref()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn request(app: &App, item: &GridItem, stamp: (i64, i64)) -> LoadRequest {
+        make_load_request(
+            item,
+            0,
+            stamp.0,
+            stamp.1,
+            false,
+            None,
+            Some(crate::settings::SortOrder::Numeric),
+            3,
+            &app.folder_pin_map,
+            &Default::default(),
+            None,
+            item.drag_source_path().and_then(Path::parent),
+            app.folder_thumb_pin_db.as_deref(),
+            None,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn render_result() -> crate::pdf_loader::RenderResult {
+        crate::pdf_loader::RenderResult {
+            image: image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                12,
+                8,
+                image::Rgba([180, 60, 20, 255]),
+            )),
+            content_type: crate::pdf_loader::PdfPageContentType::Vector,
+            page_count: 2,
+            page_size_points: crate::pdf_loader::PdfPageSizePoints {
+                width: 120.0,
+                height: 80.0,
+            },
+        }
+    }
+
+    fn process(
+        request: &mut LoadRequest,
+        catalog: &Arc<crate::catalog::CatalogDb>,
+        map: &std::sync::RwLock<HashMap<String, crate::catalog::CacheEntry>>,
+        decision: CacheDecision,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        let stats = Arc::new(Mutex::new(crate::stats::ThumbStats::default()));
+        let keep_start = Arc::new(AtomicUsize::new(0));
+        let keep_end = Arc::new(AtomicUsize::new(1));
+        let is_pdf = request.pdf_page.is_some();
+        let mut run = || {
+            crate::thumb_loader::process_load_request(
+                request,
+                map,
+                &tx,
+                Some(catalog),
+                64,
+                75,
+                64,
+                decision,
+                &done,
+                &stats,
+                None,
+                &keep_start,
+                &keep_end,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if is_pdf {
+            crate::thumb_loader::with_test_pdf_render_result(render_result(), run);
+        } else {
+            run();
+        }
+        let messages: Vec<_> = rx.try_iter().collect();
+        assert!(
+            messages.iter().any(|message| matches!(
+                message.payload,
+                crate::thumb_loader::ThumbMsgPayload::SourcePixels(_)
+            )),
+            "the generated page must still reach display"
+        );
+        assert!(messages.iter().any(|message| message.is_finalized()));
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+    }
+
+    pub(super) fn assert_worker_catalog_contract(app: &mut App, directory: &Path) {
+        assert!(app.settings.cache_book_cover_only);
+        let parent = directory.join("book-cover-contract");
+        std::fs::create_dir_all(&parent).unwrap();
+        let zip_path = parent.join("book.zip");
+        fixture_zip(&zip_path);
+        let pdf_path = parent.join("book.pdf");
+        std::fs::write(&pdf_path, b"fake renderer fixture").unwrap();
+        let cache_dir = directory.join("contract-catalogs");
+        let parent_db = Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &parent).unwrap());
+        for (path, page, cover) in [
+            (
+                zip_path.clone(),
+                GridItem::ZipImage {
+                    zip_path: zip_path.clone(),
+                    entry_name: "root.png".into(),
+                },
+                GridItem::ZipFile(zip_path),
+            ),
+            (
+                pdf_path.clone(),
+                GridItem::PdfPage {
+                    pdf_path: pdf_path.clone(),
+                    page_num: 0,
+                    content_type: None,
+                },
+                GridItem::PdfFile(pdf_path),
+            ),
+        ] {
+            let catalog = Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &path).unwrap());
+            let map = std::sync::RwLock::new(HashMap::new());
+            let mut page_req = request(app, &page, (77, 123));
+            let page_key = crate::thumb_loader::cache_key_for_request(&page_req)
+                .unwrap()
+                .into_owned();
+            process(
+                &mut page_req,
+                &catalog,
+                &map,
+                CacheDecision::from_settings(&app.settings),
+            );
+            assert!(catalog.load_one(&page_key).unwrap().is_none());
+            assert!(map.read().unwrap().is_empty());
+            assert_eq!(
+                catalog
+                    .load_source_dims_matching(77, 123)
+                    .unwrap()
+                    .get(&page_key),
+                Some(&Some((12, 8)))
+            );
+            let mut cover_req = request(app, &cover, (88, 456));
+            let cover_key = crate::thumb_loader::cache_key_for_request(&cover_req)
+                .unwrap()
+                .into_owned();
+            process(
+                &mut cover_req,
+                &parent_db,
+                &std::sync::RwLock::new(HashMap::new()),
+                CacheDecision::from_settings(&app.settings),
+            );
+            assert!(parent_db.load_one(&cover_key).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn cache_book_cover_only_seed_preserves_dimensions_and_off_keeps_existing_seed() {
+        let mut app = setup_app_for_test();
+        let cache_dir = crate::catalog::default_cache_dir();
+        let webp =
+            crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 12), 64, 75.0)
+                .unwrap()
+                .0;
+        for enabled in [true, false] {
+            for extension in ["pdf", "zip", "cbz"] {
+                let parent = app.tmp.path().join(format!("seed-{enabled}-{extension}"));
+                std::fs::create_dir_all(&parent).unwrap();
+                let path = parent.join(format!("book.{extension}"));
+                std::fs::write(&path, b"current document").unwrap();
+                let is_pdf = extension == "pdf";
+                let key = if is_pdf {
+                    crate::grid_item::pdf_page_cache_key(0)
+                } else {
+                    "root.png".into()
+                };
+                let prefix = if is_pdf {
+                    crate::thumb_loader::CACHE_KEY_PDF
+                } else {
+                    crate::thumb_loader::CACHE_KEY_ZIP
+                };
+                let parent_key = format!("{prefix}book.{extension}");
+                let parent_db = crate::catalog::CatalogDb::open(&cache_dir, &parent).unwrap();
+                parent_db
+                    .save_thumb_bytes(
+                        &parent_key,
+                        1,
+                        2,
+                        Some((8, 12)),
+                        &webp,
+                        &crate::cover_identity::CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
+                    .unwrap();
+                let catalog = crate::catalog::CatalogDb::open(&cache_dir, &path).unwrap();
+                catalog
+                    .save_page_dims(&key, 40, 80, Some((12, 8)), Some((120_000, 80_000)))
+                    .unwrap();
+                let map = Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap()));
+                assert!(map.read().unwrap().is_empty());
+                app.settings.cache_book_cover_only = enabled;
+                app.items = vec![if is_pdf {
+                    GridItem::PdfPage {
+                        pdf_path: path.clone(),
+                        page_num: 0,
+                        content_type: None,
+                    }
+                } else {
+                    GridItem::ZipImage {
+                        zip_path: path.clone(),
+                        entry_name: key.clone(),
+                    }
+                }];
+                app.setup_virtual_folder_seed_and_writeback(&path, &catalog, &map);
+                let wb = app
+                    .virtual_folder_parent
+                    .as_ref()
+                    .expect("writeback target remains prepared under either setting");
+                assert_eq!(wb.target_key, key);
+                assert_eq!(wb.parent_key, parent_key);
+                assert_eq!(wb.items_gen, app.items_generation);
+                assert_eq!(catalog.load_one(&key).unwrap().is_some(), !enabled);
+                assert_eq!(map.read().unwrap().contains_key(&key), !enabled);
+                if enabled {
+                    assert_eq!(
+                        catalog.load_source_dims_matching(40, 80).unwrap()[&key],
+                        Some((12, 8))
+                    );
+                    assert_eq!(catalog.load_source_dims().unwrap()[&key], Some((12, 8)));
+                } else {
+                    let seed = catalog.load_one(&key).unwrap().unwrap();
+                    assert_eq!(seed.jpeg_data, webp);
+                    assert_eq!((seed.mtime, seed.file_size), (1, 2));
+                    assert_eq!(catalog.load_source_dims().unwrap()[&key], Some((8, 12)));
+                    assert!(
+                        catalog
+                            .load_source_dims_matching(40, 80)
+                            .unwrap()
+                            .is_empty()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_folder_seed_and_writeback_preserve_pixels_page_when_list_order_differs() {
+        let mut app = setup_app_for_test();
+        app.settings.cache_book_cover_only = false;
+        let parent = app.tmp.path().join("identity-seed");
+        std::fs::create_dir_all(&parent).unwrap();
+        let zip_path = parent.join("book.zip");
+        fixture_zip(&zip_path);
+        let cache_dir = crate::catalog::default_cache_dir();
+        let parent_db = crate::catalog::CatalogDb::open(&cache_dir, &parent).unwrap();
+        let zip_db = crate::catalog::CatalogDb::open(&cache_dir, &zip_path).unwrap();
+        let webp =
+            crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 12), 64, 75.0)
+                .unwrap()
+                .0;
+        let parent_key = "zipthumb:book.zip";
+        let cover = crate::cover_identity::CoverIdentity::Page(
+            crate::adjustment_db::zip_entry_key(&zip_path, "root.png"),
+        );
+        parent_db
+            .save_thumb_bytes(
+                parent_key,
+                1,
+                2,
+                None,
+                &webp,
+                &cover,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        // The projected first row differs from the source page of the parent's pixels.
+        let target_key = "chapter/page.png";
+        app.items = vec![GridItem::ZipImage {
+            zip_path: zip_path.clone(),
+            entry_name: target_key.into(),
+        }];
+        app.image_metas = vec![Some((1, 2))];
+        let map = Arc::new(std::sync::RwLock::new(HashMap::new()));
+        app.setup_virtual_folder_seed_and_writeback(&zip_path, &zip_db, &map);
+        assert_eq!(zip_db.load_one(target_key).unwrap().unwrap().cover, cover);
+        assert_eq!(map.read().unwrap()[target_key].cover, cover);
+        parent_db.delete_one(parent_key).unwrap();
+        book_close_s1::writeback(&app, 0, &zip_db, (1, 2));
+        assert_eq!(
+            parent_db.load_one(parent_key).unwrap().unwrap().cover,
+            cover
+        );
+    }
+
+    #[test]
+    fn cache_book_cover_only_preserves_existing_pages_and_saves_replacement_pins() {
+        let mut app = setup_app_for_test();
+        app.settings.cache_policy = CachePolicy::Always;
+        let parent = app.tmp.path().join("cover-pins");
+        std::fs::create_dir_all(&parent).unwrap();
+        let zip_path = parent.join("book.zip");
+        fixture_zip(&zip_path);
+        let cache_dir = app.tmp.path().join("catalogs");
+        let catalog = Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &zip_path).unwrap());
+        let map = std::sync::RwLock::new(HashMap::new());
+        let page = GridItem::ZipImage {
+            zip_path: zip_path.clone(),
+            entry_name: "root.png".into(),
+        };
+        let mut req = request(&app, &page, (4, 8));
+        process(
+            &mut req,
+            &catalog,
+            &map,
+            CacheDecision::from_settings(&app.settings),
+        );
+        let before = catalog.load_one("root.png").unwrap().unwrap();
+        let mut edited = app.settings.clone();
+        edited.cache_book_cover_only = true;
+        app.install_preferences_settings(edited);
+        let reopened = std::sync::RwLock::new(catalog.load_all().unwrap());
+        catalog
+            .delete_missing(
+                &[
+                    "root.png".to_owned(),
+                    "chapter/page.png".to_owned(),
+                    "other/page.png".to_owned(),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+        assert_eq!(
+            catalog.load_one("root.png").unwrap().unwrap().jpeg_data,
+            before.jpeg_data
+        );
+        // Regenerate the same page under ON: existing WebP remains byte-for-byte intact.
+        req.source_policy = crate::thumb_loader::LoadSourcePolicy::SourceOnly;
+        process(
+            &mut req,
+            &catalog,
+            &reopened,
+            CacheDecision::from_settings(&app.settings),
+        );
+        assert_eq!(
+            catalog.load_one("root.png").unwrap().unwrap().jpeg_data,
+            before.jpeg_data
+        );
+        let parent_db = Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &parent).unwrap());
+        let cover = GridItem::ZipFile(zip_path.clone());
+        let mut keys = Vec::new();
+        for entry in ["root.png", "chapter/page.png"] {
+            app.folder_pin_map.insert(
+                crate::path_key::normalize_keep_drive(&zip_path),
+                crate::folder_thumb_pins::source_from_grid_item(
+                    &zip_path,
+                    &GridItem::ZipImage {
+                        zip_path: zip_path.clone(),
+                        entry_name: entry.into(),
+                    },
+                )
+                .unwrap()
+                .into(),
+            );
+            let mut req = request(&app, &cover, (9, 10));
+            let key = crate::thumb_loader::cache_key_for_request(&req)
+                .unwrap()
+                .into_owned();
+            assert!(key.contains("#pin:"));
+            process(
+                &mut req,
+                &parent_db,
+                &std::sync::RwLock::new(HashMap::new()),
+                CacheDecision::from_settings(&app.settings),
+            );
+            assert!(parent_db.load_one(&key).unwrap().is_some());
+            keys.push(key);
+        }
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn cache_book_cover_only_writeback_requires_page_request_stamp() {
+        let mut app = setup_app_for_test();
+        app.settings.cache_policy = CachePolicy::Always;
+        let cache_dir = app.tmp.path().join("writeback-catalogs");
+        for (name, cover_only, old_webp, expect_copy) in [
+            ("changed.pdf", true, true, false),
+            ("refreshed.pdf", false, true, true),
+            ("direct.pdf", true, false, false),
+            ("valid.zip", false, true, true),
+        ] {
+            let path = app.tmp.path().join(name);
+            let pdf = name.ends_with("pdf");
+            if pdf {
+                std::fs::write(&path, b"new document stamp").unwrap();
+            } else {
+                fixture_zip(&path);
+            }
+            let catalog = Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &path).unwrap());
+            let parent_db =
+                Arc::new(crate::catalog::CatalogDb::open(&cache_dir, app.tmp.path()).unwrap());
+            let page = if pdf {
+                GridItem::PdfPage {
+                    pdf_path: path.clone(),
+                    page_num: 0,
+                    content_type: None,
+                }
+            } else {
+                GridItem::ZipImage {
+                    zip_path: path.clone(),
+                    entry_name: "root.png".into(),
+                }
+            };
+            let key = if pdf {
+                crate::grid_item::pdf_page_cache_key(0)
+            } else {
+                "root.png".into()
+            };
+            let parent_key = format!(
+                "{}{}",
+                if pdf {
+                    crate::thumb_loader::CACHE_KEY_PDF
+                } else {
+                    crate::thumb_loader::CACHE_KEY_ZIP
+                },
+                name
+            );
+            if old_webp {
+                let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                    4,
+                    6,
+                    image::Rgba([0, 255, 0, 255]),
+                ));
+                let webp = crate::catalog::encode_thumb_webp(&image, 64, 75.0)
+                    .unwrap()
+                    .0;
+                catalog
+                    .save_thumb_bytes(
+                        &key,
+                        1,
+                        2,
+                        Some((4, 6)),
+                        &webp,
+                        &crate::cover_identity::CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                    )
+                    .unwrap();
+            }
+            let map = Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap()));
+            app.settings.cache_book_cover_only = cover_only;
+            app.items = vec![page.clone()];
+            app.image_metas = vec![Some((40, 80))];
+            let source_stamp = book_close_s1::source_stamp(&path);
+            app.virtual_folder_parent = Some(Box::new(VirtualFolderParent {
+                source_path: path.clone(),
+                parent_catalog: Arc::clone(&parent_db),
+                parent_key: parent_key.clone(),
+                target_key: key.clone(),
+                target_idx: 0,
+                items_gen: app.items_generation,
+                parent_entry_mtime: source_stamp.0,
+                parent_entry_size: source_stamp.1,
+            }));
+            let mut req = request(&app, &page, (40, 80));
+            app.attach_pool_thumbnail_context(&mut req);
+            process(
+                &mut req,
+                &catalog,
+                &map,
+                CacheDecision::from_settings(&app.settings),
+            );
+            let copied = parent_db.load_one(&parent_key).unwrap();
+            assert_eq!(copied.is_some(), expect_copy, "{name}");
+            if let Some(copied) = copied {
+                assert_eq!((copied.mtime, copied.file_size), source_stamp);
+                assert_eq!(copied.source_dims, Some((12, 8)));
+                assert_eq!(
+                    copied.jpeg_data,
+                    catalog.load_one(&key).unwrap().unwrap().jpeg_data
+                );
+            }
+            assert!(app.virtual_folder_parent.is_some());
+        }
+    }
+
+    #[test]
+    fn cache_book_cover_only_zip_navigation_keeps_worker_snapshot_until_reopened() {
+        struct Workers {
+            cancel: Arc<AtomicBool>,
+            regular: Arc<NotifyQueue>,
+            heavy: Arc<NotifyQueue>,
+            receiver: mpsc::Receiver<crate::thumb_loader::ThumbMsg>,
+        }
+        impl Drop for Workers {
+            fn drop(&mut self) {
+                self.cancel.store(true, Ordering::Relaxed);
+                // Take each queue lock so cancellation cannot race the worker's wait.
+                for queue in [&self.regular, &self.heavy] {
+                    let _guard = queue.0.lock().unwrap();
+                    queue.1.notify_all();
+                }
+            }
+        }
+        fn spawn(app: &mut App, catalog: &Arc<crate::catalog::CatalogDb>) -> Workers {
+            let regular = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+            let heavy = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (sender, receiver) = mpsc::channel();
+            app.reload_queue = Some(Arc::clone(&regular));
+            app.heavy_io_queue = Some(Arc::clone(&heavy));
+            app.spawn_thumbnail_workers(
+                &sender,
+                Arc::clone(&cancel),
+                Arc::clone(&regular),
+                Arc::clone(&heavy),
+                Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap())),
+                Some(Arc::clone(catalog)),
+                None,
+            );
+            Workers {
+                cancel,
+                regular,
+                heavy,
+                receiver,
+            }
+        }
+        fn finish_current_page(app: &App, workers: &Workers) -> String {
+            assert_eq!(app.items.len(), 1);
+            let mut req = request(app, &app.items[0], app.image_metas[0].unwrap());
+            req.items_gen = app.items_generation;
+            let key = crate::thumb_loader::cache_key_for_request(&req)
+                .unwrap()
+                .into_owned();
+            app.keep_start_shared.store(0, Ordering::Relaxed);
+            app.keep_end_shared.store(1, Ordering::Relaxed);
+            workers.regular.0.lock().unwrap().push(req);
+            workers.regular.1.notify_one();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                let message = workers
+                    .receiver
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap();
+                if message.is_finalized() {
+                    break;
+                }
+            }
+            key
+        }
+        let mut app = setup_app_for_test();
+        app.settings.cache_policy = CachePolicy::Always;
+        app.settings.parallelism = crate::settings::Parallelism::Manual(2);
+        let path = app.tmp.path().join("snapshot.zip");
+        fixture_zip(&path);
+        let entries = ["root.png", "chapter/page.png", "other/page.png"]
+            .into_iter()
+            .map(|entry| crate::zip_loader::ZipImageEntry {
+                entry_name: entry.into(),
+                mtime: 7,
+                uncompressed_size: 100,
+                container_ancestry: Vec::new(),
+            })
+            .collect();
+        let nav = crate::zip_tree::ZipNavState::new(Arc::new(crate::zip_tree::ZipTree::build(
+            path.clone(),
+            entries,
+        )));
+        let (items, metas) = nav.materialize_current(crate::settings::SortOrder::Numeric);
+        app.current_folder = Some(path.clone());
+        app.install_new_items(items, metas);
+        app.zip_nav = Some(nav);
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&app.tmp.path().join("catalogs"), &path).unwrap(),
+        );
+        let old = spawn(&mut app, &catalog);
+        let mut edited = app.settings.clone();
+        edited.cache_book_cover_only = true;
+        app.install_preferences_settings(edited);
+        app.zip_nav_enter("chapter/");
+        assert!(Arc::ptr_eq(
+            app.reload_queue.as_ref().unwrap(),
+            &old.regular
+        ));
+        assert!(!old.cancel.load(Ordering::Relaxed));
+        let old_key = finish_current_page(&app, &old);
+        assert!(
+            catalog.load_one(&old_key).unwrap().is_some(),
+            "existing ZIP workers keep the OFF snapshot"
+        );
+        drop(old);
+        let reopened = spawn(&mut app, &catalog);
+        app.zip_nav_enter("other/");
+        let new_key = finish_current_page(&app, &reopened);
+        assert!(
+            catalog.load_one(&new_key).unwrap().is_none(),
+            "new worker pools capture the accepted ON setting"
+        );
+        assert_eq!(
+            catalog
+                .load_source_dims_matching(7, 100)
+                .unwrap()
+                .get(&new_key),
+            Some(&Some((12, 8)))
+        );
+    }
+}
 
 #[test]
 fn review_a_search_completion_requires_current_list_and_request_identity() {
@@ -26,11 +739,13 @@ fn review_a_search_completion_requires_current_list_and_request_identity() {
             or_mode: false,
         });
         let request = Arc::new(LocalSearchRequest {
+            cursor_policy: crate::app::LocalSearchCursorPolicy::Reset,
             submitted: submitted.clone(),
             list_identity: identity,
         });
         let result_request = if case == "request" {
             Arc::new(LocalSearchRequest {
+                cursor_policy: crate::app::LocalSearchCursorPolicy::Reset,
                 submitted,
                 list_identity: identity,
             })
@@ -103,7 +818,10 @@ fn acceptance_f_resume_thumbnails_require_a_video_stream_and_keep_audio_position
             .unwrap();
         app.save_all_video_resume_positions();
         assert_eq!(
-            app.settings.video_resume_positions.get(&key),
+            app.settings
+                .video_resume_positions
+                .get(&key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&15.0),
             "{name}"
         );
@@ -120,7 +838,10 @@ fn acceptance_f_resume_thumbnails_require_a_video_stream_and_keep_audio_position
         );
         app.save_viewer_context_media_teardown_resumes(&[plan]);
         assert_eq!(
-            app.settings.video_resume_positions.get(&key),
+            app.settings
+                .video_resume_positions
+                .get(&key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&15.0),
             "teardown {name}"
         );
@@ -139,7 +860,13 @@ fn acceptance_f_remote_audio_progress_saves_position_without_thumbnail() {
     let path = app.tmp.path().join("RemoteAudio.MP3");
     let key = crate::adjustment_db::normalize_path(&path);
     app.apply_remote_media_resume_update(path, 15.0, 60.0, false, false);
-    assert_eq!(app.settings.video_resume_positions.get(&key), Some(&15.0));
+    assert_eq!(
+        app.settings
+            .video_resume_positions
+            .get(&key)
+            .map(crate::settings::VideoResumePosition::stored_secs),
+        Some(&15.0)
+    );
     assert!(!app.video_resume_thumb_last_request.contains_key(&key));
 }
 
@@ -253,6 +980,9 @@ mod same_position_double_click;
 #[path = "tests/collection_thumb_1668.rs"]
 mod collection_thumb_1668;
 
+#[path = "tests/search_thumb_1741.rs"]
+mod search_thumb_1741;
+
 #[cfg(windows)]
 #[path = "tests/audio_plugin_migration.rs"]
 mod audio_plugin_migration;
@@ -266,9 +996,19 @@ mod diagnostic_lifecycle;
 #[path = "tests/everything_close_return.rs"]
 mod everything_close_return;
 
+#[path = "tests/everything_select_1691.rs"]
+mod everything_select_1691;
+
+#[cfg(windows)]
+#[path = "tests/typing/mod.rs"]
+mod typing;
+
 #[cfg(windows)]
 #[path = "tests/ctrl_down_close_1678.rs"]
 mod ctrl_down_close_1678;
+
+#[path = "tests/archive_inner_book_s1.rs"]
+mod archive_inner_book_s1;
 
 // Legacy fixture paths now use the same immutable payload types as runtime navigation.
 pub(crate) fn reading_history_return_for_test(container: PathBuf) -> ReadingHistoryBookReturn {
@@ -358,6 +1098,9 @@ pub(crate) fn detached_placement_with_logical_client_for_test(
 #[path = "tests/thumbnail_request_lifecycle.rs"]
 mod thumbnail_request_lifecycle;
 
+#[path = "tests/container_type_icons.rs"]
+mod container_type_icons;
+
 #[path = "tests/section1328_session.rs"]
 mod section1328_session;
 
@@ -379,6 +1122,8 @@ mod pdf_render_epoch;
 #[path = "tests/notification_duration.rs"]
 mod notification_duration;
 
+#[path = "tests/browser870.rs"]
+mod browser870;
 #[path = "tests/plain_folder_spread.rs"]
 pub(crate) mod plain_folder_spread;
 mod resident_edit_material;
@@ -402,10 +1147,11 @@ fn mixed_path_favorite_direct_navigation_standardizes_input_without_rewriting_sa
         for source in ["menu-toolbar", "gamepad-ring"] {
             assert_mixed_path_favorite_direct_navigation(folder_name, source, |app, ctx| {
                 if source == "menu-toolbar" {
-                    // render_menubar / render_toolbar return this saved copy. App::update
-                    // sends it directly to open_direct_navigation_target, bypassing _owned.
+                    // Plain favorites preserve this saved copy through the shared dispatcher
+                    // before the frame sends it to its existing Direct acceptance call.
                     (
-                        app.settings.favorites[0].path.clone(),
+                        app.dispatch_favorite_navigation(app.settings.favorites[0].path.clone())
+                            .expect("Plain favorites continue through Direct"),
                         StartupListIntent::ExplicitList,
                     )
                 } else {
@@ -417,10 +1163,14 @@ fn mixed_path_favorite_direct_navigation_standardizes_input_without_rewriting_sa
                             "mixed_favorite_regression",
                         )
                         .unwrap();
-                    let crate::ui_main::AddressBarNav::Direct(path, intent) = nav else {
-                        panic!("favorite input must produce a direct navigation");
+                    let crate::ui_main::AddressBarNav::WorkerFavorite(path) = nav else {
+                        panic!("favorite input must produce a favorite navigation");
                     };
-                    (path, intent)
+                    (
+                        app.dispatch_favorite_navigation(path)
+                            .expect("Plain favorites continue through Direct"),
+                        StartupListIntent::ExplicitList,
+                    )
                 }
             });
         }
@@ -438,7 +1188,7 @@ pub(super) fn assert_mixed_path_favorite_direct_navigation(
     let folder = app.tmp.path().join(folder_name);
     std::fs::create_dir(&folder).unwrap();
     let origin = app.tmp.path().to_path_buf();
-    app.load_folder(origin);
+    app.load_folder_and_finish_for_test(origin);
     app.finish_page_identity_preparation_for_test();
     let spelling = folder.to_str().unwrap().replace('\\', "/").to_lowercase();
     let spelling = spelling.replacen(&format!("/{folder_name}"), &format!("\\{folder_name}"), 1);
@@ -460,13 +1210,15 @@ pub(super) fn assert_mixed_path_favorite_direct_navigation(
         "{source}: {folder_name}"
     );
     // The same acceptance call as App::update's menu/toolbar/input_nav merge.
-    app.open_direct_navigation_target(
+    app.open_direct_navigation_target_at_stage(
         path,
         None,
         OpenRequestOwner::Navigation,
         None,
         None,
         restore_intent,
+        super::MainListRequestStage::Admission,
+        super::DirectoryScanRoute::MainWorker,
     );
     let classification = app.top_level_grid_view.open_path_classification();
     assert_eq!(
@@ -482,6 +1234,7 @@ pub(super) fn assert_mixed_path_favorite_direct_navigation(
         ));
     }
     app.settle_open_path_classification_for_test();
+    app.finish_direct_navigation_scan_for_test();
     app.finish_page_identity_preparation_for_test();
     assert_eq!(
         app.current_folder.as_ref().unwrap().as_os_str(),
@@ -513,7 +1266,7 @@ fn mixed_path_history_replay_accepts_old_spelling_and_restores_the_same_folder()
     let destination = app.tmp.path().join("destination");
     std::fs::create_dir(&origin).unwrap();
     std::fs::create_dir(&destination).unwrap();
-    app.load_folder(origin.clone());
+    app.load_folder_and_finish_for_test(origin.clone());
     app.finish_page_identity_preparation_for_test();
     assert!(
         app.apply_fullscreen_close_nav_immediate(crate::ui_main::AddressBarNav::Direct(
@@ -521,6 +1274,7 @@ fn mixed_path_history_replay_accepts_old_spelling_and_restores_the_same_folder()
             StartupListIntent::ExplicitList,
         ))
     );
+    app.finish_direct_navigation_scan_for_test();
     app.finish_page_identity_preparation_for_test();
     let old = PathBuf::from(origin.to_str().unwrap().replace('\\', "/").to_lowercase());
     let mut snapshot = app.folder_nav_history_snapshot();
@@ -602,7 +1356,7 @@ mod file_organize_tests {
         let destination = app.tmp.path().join("destination");
         std::fs::create_dir(&origin).unwrap();
         std::fs::create_dir(&destination).unwrap();
-        app.load_folder(origin.clone());
+        app.load_folder_and_finish_for_test(origin.clone());
         app.finish_page_identity_preparation_for_test();
         let history = app.folder_nav_history_snapshot();
         assert!(
@@ -611,6 +1365,7 @@ mod file_organize_tests {
                 crate::app::StartupListIntent::ExplicitList,
             ))
         );
+        app.finish_direct_navigation_scan_for_test();
         assert_eq!(app.current_folder.as_ref(), Some(&destination));
         assert!(app.top_level_grid_view.open_path_classification().is_none());
         let after = app.folder_nav_history_snapshot();
@@ -655,9 +1410,11 @@ mod file_organize_tests {
                 let (tx, rx) = mpsc::channel();
                 match terminal {
                     0 => tx
-                        .send(Ok(ShellTransferOutcome { aborted: false }))
+                        .send(Ok(ShellTransferOutcome::test_outcome(0, Ok(false), 0)))
                         .unwrap(),
-                    1 => tx.send(Ok(ShellTransferOutcome { aborted: true })).unwrap(),
+                    1 => tx
+                        .send(Ok(ShellTransferOutcome::test_outcome(0, Ok(true), 0)))
+                        .unwrap(),
                     2 => tx.send(Err("fake failure".into())).unwrap(),
                     _ => {}
                 }
@@ -668,6 +1425,7 @@ mod file_organize_tests {
                             sources: vec![source.join("item.png")],
                             destination: destination.clone(),
                             operation: ShellTransferOperation::Move,
+                            default_move_needs_volume_check: false,
                         },
                         rx,
                     }));
@@ -888,7 +1646,7 @@ mod folder_mtime_rescan_tests {
                 }
             };
             let snapshot_invariants = if route == "snapshot_external" {
-                assert!(app.load_folder_with_scan_owned(
+                assert!(app.load_folder_with_scan_owned_and_finish_for_test(
                     snapshot_parent,
                     None,
                     OpenRequestOwner::Navigation,
@@ -912,7 +1670,7 @@ mod folder_mtime_rescan_tests {
             } else {
                 None
             };
-            app.load_folder_with_scan(folder.clone(), None);
+            app.load_folder_and_finish_for_test(folder.clone());
             settle(&mut app);
             app.selected = app
                 .items
@@ -1060,8 +1818,12 @@ mod folder_mtime_rescan_tests {
         app.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
         app.current_folder_signature = Some(signature_from_scan(&scan));
         app.seed_folder_observation_for_test(&folder, &scan);
-        let listing =
-            materialize_local_folder_listing(&folder, scan.clone_for_projection(), &app.settings);
+        let listing = materialize_local_folder_listing(
+            &folder,
+            scan.clone_for_projection(),
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::NotApplicable,
+        );
         app.items = listing.items;
         app.image_metas = listing.metas;
         app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
@@ -1247,6 +2009,7 @@ mod folder_mtime_rescan_tests {
                     Default::default(),
                     std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2),
                     Default::default(),
+                    scan.folder_order_inventory.clone(),
                 ))
             })
             .unwrap();
@@ -1555,6 +2318,81 @@ fn prepared_pin_materializations_for_test(
 }
 
 #[test]
+fn ordinary_video_folder_seed_upgrades_identity_only_and_then_preserves_the_row() {
+    use crate::cover_identity::CoverIdentity;
+    use crate::folder_thumb_pins::{FileKind, FolderPinSource};
+    let mut app = setup_app_for_test();
+    let parent = app.tmp.path().join("ordinary-video-seed");
+    let folder = parent.join("book");
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("clip.mp4");
+    std::fs::write(&video, b"video metadata only").unwrap();
+    let webp = crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 12), 32, 80.0)
+        .unwrap()
+        .0;
+    app.video_pin_db
+        .as_ref()
+        .unwrap()
+        .set_pin(&video, 1.0, &webp)
+        .unwrap();
+    let source = FolderPinSource::File {
+        rel: "clip.mp4".into(),
+        kind: FileKind::Video,
+    };
+    app.folder_thumb_pin_db
+        .as_ref()
+        .unwrap()
+        .set(&folder, &source)
+        .unwrap();
+    app.folder_pin_map.insert(
+        crate::path_key::normalize_keep_drive(&folder),
+        source.clone().into(),
+    );
+    app.current_folder = Some(parent.clone());
+    app.items = vec![GridItem::Folder(folder.clone())];
+    let resolved = crate::folder_thumb_pins::resolve_pin_target(&folder, &source).unwrap();
+    let base = crate::thumb_loader::folder_thumb_cache_key_for_path(
+        &folder,
+        app.use_full_path_cache_keys(),
+        app.settings.folder_thumb_sort,
+        app.settings.folder_thumb_depth,
+        crate::catalog::FolderThumbProvenance::Seeded,
+    )
+    .unwrap();
+    let key = resolved.pinned_cache_key(&base, crate::folder_thumb_pins::PinKeyMode::Exact, None);
+    let catalog = Arc::new(
+        crate::catalog::CatalogDb::open(&app.tmp.path().join("seed-cache"), &parent).unwrap(),
+    );
+    catalog
+        .save_seeded_folder_bytes(
+            &key,
+            resolved.mtime,
+            resolved.file_size,
+            None,
+            &webp,
+            &CoverIdentity::Legacy,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+    let map = Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap()));
+    let before = catalog.revision_state();
+    app.seed_folder_video_pin_thumbs(&map, Some(&catalog), None);
+    let expected = CoverIdentity::Page(crate::adjustment_db::normalize_path(&video));
+    assert_eq!(map.read().unwrap()[&key].cover, expected);
+    let row = catalog.load_one(&key).unwrap().unwrap();
+    assert_eq!(row.cover, expected);
+    assert_eq!(row.jpeg_data, webp);
+    assert_eq!(
+        (row.mtime, row.file_size),
+        (resolved.mtime, resolved.file_size)
+    );
+    let upgraded = catalog.revision_state();
+    assert_ne!(before, upgraded);
+    app.seed_folder_video_pin_thumbs(&map, Some(&catalog), None);
+    assert_eq!(catalog.revision_state(), upgraded);
+}
+
+#[test]
 fn mutation_refresh_synthetic_worker_prepares_cascade_and_video_seed_before_ui_apply() {
     use crate::folder_thumb_pins::{FileKind, FolderPinSource};
     let mut app = setup_app_for_test();
@@ -1621,7 +2459,53 @@ fn mutation_refresh_synthetic_worker_prepares_cascade_and_video_seed_before_ui_a
     let catalog = Arc::new(
         crate::catalog::CatalogDb::open(&app.tmp.path().join("boundary-cache"), &folder).unwrap(),
     );
-    catalog.save(&stale, 1, 1, 4, 4, None, &webp).unwrap();
+    catalog
+        .save(
+            &stale,
+            1,
+            1,
+            4,
+            4,
+            None,
+            &webp,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
+    let source = app
+        .folder_pin_map
+        .get(&crate::path_key::normalize_keep_drive(&folder))
+        .unwrap();
+    let resolved = resolve_pin_target_cascaded(
+        &folder,
+        source,
+        app.folder_thumb_pin_db.as_deref(),
+        app.settings.folder_thumb_depth as usize,
+    )
+    .unwrap();
+    let current_key = folder_thumb_existing_keys_for(
+        &app.items[0],
+        None,
+        &app.folder_pin_map,
+        app.folder_thumb_pin_db.as_deref(),
+        Some(app.settings.folder_thumb_sort),
+        app.settings.folder_thumb_depth,
+        app.use_full_path_cache_keys(),
+    )
+    .last()
+    .unwrap()
+    .clone();
+    catalog
+        .save_seeded_folder_bytes(
+            &current_key,
+            resolved.mtime,
+            resolved.file_size,
+            None,
+            &webp,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+        )
+        .unwrap();
     let old_map = Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap()));
     app.current_color_catalog = Some(catalog.clone());
     app.current_color_cache_map = Some(old_map.clone());
@@ -1650,6 +2534,8 @@ fn mutation_refresh_synthetic_worker_prepares_cascade_and_video_seed_before_ui_a
     let _: pin_materialization::Identity = identity;
     assert_eq!(reset_indices, vec![0]);
     let prepared_map = replacement.as_ref().unwrap().clone();
+    let cover =
+        crate::cover_identity::CoverIdentity::Page(crate::adjustment_db::normalize_path(&video));
     let seed = prepared_map
         .read()
         .unwrap()
@@ -1659,6 +2545,9 @@ fn mutation_refresh_synthetic_worker_prepares_cascade_and_video_seed_before_ui_a
         })
         .map(|(key, _)| key.clone())
         .unwrap();
+    assert_eq!(seed, current_key);
+    assert_eq!(prepared_map.read().unwrap()[&seed].cover, cover);
+    assert_eq!(catalog.load_one(&seed).unwrap().unwrap().cover, cover);
     assert!(!prepared_map.read().unwrap().contains_key(&stale));
     assert!(
         old_map.read().unwrap().contains_key(&stale),
@@ -1843,7 +2732,15 @@ fn mutation_refresh_synthetic_worker_seed_failure_purges_same_key_old_frame() {
     .unwrap();
     assert!(
         catalog
-            .save_seeded_folder_bytes(&key, resolved.mtime, resolved.file_size, None, &old_bytes)
+            .save_seeded_folder_bytes(
+                &key,
+                resolved.mtime,
+                resolved.file_size,
+                None,
+                &old_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic
+            )
             .unwrap()
     );
     let old_map = Arc::new(std::sync::RwLock::new(catalog.load_all().unwrap()));
@@ -2453,7 +3350,7 @@ fn mutation_refresh_rating_child_and_backing_alias_keep_parent_chain_and_history
     app.settings.sidecar_backup_enabled = false;
     app.settings.tag_sidecar_backup_enabled = false;
     app.active_quick_folder_slot = None;
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
     let source = app.tmp.path().join("logical.7z");
     app.archive_source_override = Some(source.clone());
     app.rating_view_stars = 3;
@@ -2500,7 +3397,7 @@ fn mutation_refresh_rating_sort_fixture() -> AppTestEnvForTest {
         .replace_surface(top_level_grid_view::TopLevelGridSurface::Rating { stars: 3 });
     for path in [parent, child] {
         let owner = app.rating_view_physical_load_owner(&path).unwrap();
-        assert!(app.load_folder_with_scan_owned(
+        assert!(app.load_folder_with_scan_owned_and_finish_for_test(
             path,
             None,
             OpenRequestOwner::RatingPhysical(owner),
@@ -2549,7 +3446,7 @@ fn mutation_refresh_resolve_order_scan(app: &mut App, ready: FolderPaneOpenReady
     }
 }
 
-fn mutation_refresh_assert_rating_sort(physical_mode: PhysicalFolderSortReload) {
+fn mutation_refresh_assert_rating_sort() {
     let mut app = mutation_refresh_rating_sort_fixture();
     let location = app.folder_nav_current_target();
     let chain = app.rating_view_nav_stack.clone();
@@ -2572,24 +3469,19 @@ fn mutation_refresh_assert_rating_sort(physical_mode: PhysicalFolderSortReload) 
         (id, generation, cancel.unwrap())
     };
     app.settings.sort_order = SortOrder::FileNameDesc;
-    match physical_mode {
-        PhysicalFolderSortReload::Immediate => app.apply_sort_change_reload(),
-        PhysicalFolderSortReload::WorkerScan => {
-            app.apply_sort_change_reload_without_ui_io();
-            let ready = mutation_refresh_wait_for_order_scan(&mut app);
-            let FolderOpenScanPurpose::CurrentViewOrderRefresh {
-                ref reload_owner, ..
-            } = ready.purpose
-            else {
-                panic!("unexpected scan purpose")
-            };
-            assert!(matches!(
-                reload_owner.as_ref(),
-                OpenRequestOwner::RatingPhysical(_)
-            ));
-            mutation_refresh_resolve_order_scan(&mut app, ready);
-        }
-    }
+    app.apply_sort_change_reload();
+    let ready = mutation_refresh_wait_for_order_scan(&mut app);
+    let FolderOpenScanPurpose::CurrentViewOrderRefresh {
+        ref reload_owner, ..
+    } = ready.purpose
+    else {
+        panic!("unexpected scan purpose")
+    };
+    assert!(matches!(
+        reload_owner.as_ref(),
+        OpenRequestOwner::RatingPhysical(_)
+    ));
+    mutation_refresh_resolve_order_scan(&mut app, ready);
     assert_eq!(app.items[0].name(), "b.png", "changed order was adopted");
     assert_eq!(app.items[1].name(), "a.png");
     assert_eq!(app.folder_nav_current_target(), location);
@@ -2647,19 +3539,19 @@ fn mutation_refresh_assert_rating_sort(physical_mode: PhysicalFolderSortReload) 
 
 #[test]
 fn mutation_refresh_rating_child_sort_immediate_keeps_parent_and_back_forward() {
-    mutation_refresh_assert_rating_sort(PhysicalFolderSortReload::Immediate);
+    mutation_refresh_assert_rating_sort();
 }
 
 #[test]
 fn mutation_refresh_rating_child_sort_worker_keeps_parent_and_back_forward() {
-    mutation_refresh_assert_rating_sort(PhysicalFolderSortReload::WorkerScan);
+    mutation_refresh_assert_rating_sort();
 }
 
 #[test]
 fn mutation_refresh_rating_child_stale_sort_owner_keeps_selection_hint() {
     let mut app = mutation_refresh_rating_sort_fixture();
     app.settings.sort_order = SortOrder::FileNameDesc;
-    app.apply_sort_change_reload_without_ui_io();
+    app.apply_sort_change_reload();
     let ready = mutation_refresh_wait_for_order_scan(&mut app);
     let FolderOpenScanPurpose::CurrentViewOrderRefresh {
         ref order,
@@ -2822,10 +3714,46 @@ fn mutation_refresh_zip_pin_keeps_level_cursor_scroll_filter_and_checks() {
 }
 
 #[test]
+fn cold_dialog_owners_keep_app_stack_footprint_bounded() {
+    use std::mem::size_of;
+    fn field_size<T>(_: fn(&App) -> &T) -> usize {
+        size_of::<T>()
+    }
+    // These cold payloads may grow without increasing the inline App footprint.
+    for (name, bytes) in [
+        ("export_dialog", field_size(|app| &app.export_dialog)),
+        (
+            "settings_restore_state",
+            field_size(|app| &app.settings_restore_state),
+        ),
+        ("book_reorder", field_size(|app| &app.book_reorder)),
+        ("folder_order", field_size(|app| &app.folder_order)),
+        (
+            "folder_order_service",
+            field_size(|app| &app.folder_order_service),
+        ),
+        (
+            "folder_order_reset_confirmation",
+            field_size(|app| &app.folder_order_reset_confirmation),
+        ),
+    ] {
+        println!("cold owner {name}={bytes}");
+        assert_eq!(
+            bytes,
+            size_of::<usize>(),
+            "{name} must stay off the App stack"
+        );
+    }
+}
+
+#[test]
 fn history_transition_storage_keeps_app_stack_footprint_bounded() {
     use std::mem::size_of;
+    fn storage<T>(_: fn(&App) -> &T) -> usize {
+        size_of::<T>()
+    }
     println!(
-        "sizes App={} FolderNavHistoryTarget={} OpenRequestOwner={} DirectPdfAdoption={} EpubOpenRestore={} PdfPasswordRequestOwner={} PdfPasswordRequest={} PdfEnumeratePending={}",
+        "sizes App={} FolderNavHistoryTarget={} OpenRequestOwner={} DirectPdfAdoption={} EpubOpenRestore={} PdfPasswordRequestOwner={} PdfPasswordRequest={} PdfEnumeratePending={} GpuLanczosCache={}",
         size_of::<App>(),
         size_of::<FolderNavHistoryTarget>(),
         size_of::<OpenRequestOwner>(),
@@ -2834,6 +3762,81 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<PdfPasswordRequestOwner>(),
         size_of::<PdfPasswordRequest>(),
         size_of::<PdfEnumeratePending>(),
+        size_of::<crate::gpu_lanczos::GpuLanczosCache>(),
+    );
+    #[cfg(windows)]
+    println!(
+        "T1 storage asr_setup={} transcript_job={} transcript_delete={} show_transcript_progress={} transcript_display={} music_transcript_panel={}; payload AsrSetup={} TranscriptJob={} TranscriptDeleteState={} TranscriptDisplayCache={} MusicTranscriptPanelSession={}",
+        storage(|app| &app.asr_setup),
+        storage(|app| &app.transcript_job),
+        storage(|app| &app.transcript_delete),
+        storage(|app| &app.show_transcript_progress),
+        storage(|app| &app.transcript_display),
+        storage(|app| &app.music_transcript_panel),
+        size_of::<crate::ui_dialogs::asr_addon::AsrSetup>(),
+        size_of::<crate::ui_dialogs::transcript_job::TranscriptJob>(),
+        size_of::<crate::ui_dialogs::transcript_delete::TranscriptDeleteState>(),
+        size_of::<crate::transcript_display_cache::TranscriptDisplayCache>(),
+        size_of::<crate::ui_music_panels::MusicTranscriptPanelSession>(),
+    );
+    println!(
+        "master storage Settings={} thumb_cover_auto_crop_binding={} thumb_cover_auto_crop_folders={} video_resume_positions={} legacy_resume_map={}",
+        storage(|app| &app.settings),
+        storage(|app| &app.settings.thumb_cover_auto_crop_binding),
+        storage(|app| &app.settings.thumb_cover_auto_crop_folders),
+        storage(|app| &app.settings.video_resume_positions),
+        size_of::<HashMap<String, f64>>(),
+    );
+    println!(
+        "folder-order storage folder_order={} folder_order_service={} folder_order_reset_confirmation={}; payload FolderOrderState={} FolderOrderService={} FolderOrderResetConfirmation={} SnapshotState={}",
+        storage(|app| &app.folder_order),
+        storage(|app| &app.folder_order_service),
+        storage(|app| &app.folder_order_reset_confirmation),
+        size_of::<crate::folder_order::FolderOrderState>(),
+        size_of::<crate::folder_order::FolderOrderService>(),
+        size_of::<folder_manual_order::FolderOrderResetConfirmation>(),
+        size_of::<crate::snapshot::SnapshotState>(),
+    );
+    println!(
+        "image combine storage={} payload={}",
+        storage(|app| &app.image_combine),
+        size_of::<crate::ui_dialogs::image_combine::ImageCombineState>(),
+    );
+    assert_eq!(storage(|app| &app.image_combine), size_of::<usize>());
+    println!(
+        "mask detection storage runtime={} settings={} context={} pending={}; payload MaskDetectState={} MaskDetectContextState={} MaskDetectSettings={}",
+        storage(|app| &app.mask_detect),
+        storage(|app| &app.settings.mask_detect),
+        storage(|app| &app.mask_detect.context),
+        storage(|app| &app.mask_detect.context.pending),
+        size_of::<mask_detect::MaskDetectState>(),
+        size_of::<mask_detect::MaskDetectContextState>(),
+        size_of::<crate::settings::MaskDetectSettings>(),
+    );
+    assert_eq!(storage(|app| &app.mask_detect), size_of::<usize>());
+    assert_eq!(storage(|app| &app.settings.mask_detect), size_of::<usize>());
+    assert_eq!(storage(|app| &app.mask_detect.context), size_of::<usize>());
+    assert_eq!(
+        storage(|app| &app.mask_detect.context.pending),
+        size_of::<usize>()
+    );
+    // Count the persisted settings embedded in App too, not only runtime fields.
+    assert_eq!(
+        storage(|app| &app.mask_detect) + storage(|app| &app.settings.mask_detect),
+        2 * size_of::<usize>(),
+    );
+    println!(
+        "operation script storage loader={} events={}; payload OperationScriptLoader={} OperationScriptEvents={}",
+        storage(|app| &app.operation_script),
+        storage(|app| &app.operation_script_events),
+        size_of::<crate::operation_script::OperationScriptLoader>(),
+        size_of::<operation_script_runtime::OperationScriptEvents>(),
+    );
+    // Main-only operation-script state lives on the heap (about 700 bytes inline).
+    assert_eq!(storage(|app| &app.operation_script), size_of::<usize>());
+    assert_eq!(
+        storage(|app| &app.operation_script_events),
+        size_of::<usize>()
     );
     // A staged history request is rarely active and must not be stored inline in every App.
     // The capture/fullscreen input test creates several App values on a default test stack.
@@ -2846,6 +3849,40 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<usize>()
     );
     assert!(size_of::<PdfPasswordRequestOwner>() < 32);
+    fn navigation_storage<T>(_: fn(&MainListNavigation) -> &T) -> usize {
+        size_of::<T>()
+    }
+    fn effects_storage<T>(_: fn(&GridVirtualOpenEffects) -> &T) -> usize {
+        size_of::<T>()
+    }
+    assert_eq!(navigation_storage(|nav| &nav.payload), size_of::<usize>());
+    assert_eq!(
+        effects_storage(|effects| &effects.rating_suppression),
+        size_of::<usize>()
+    );
+    assert_eq!(
+        effects_storage(|effects| &effects.reading_history_return_from),
+        size_of::<usize>()
+    );
+    // x64 pre-§1.853 inline budgets. Cold additions must not multiply through
+    // the navigation/effects values embedded in App-owned pending requests.
+    assert!(size_of::<MainListNavigation>() <= 704);
+    assert!(size_of::<GridVirtualOpenEffects>() <= 40);
+    println!(
+        "cold navigation storage MainListNavigation={} payload={} selection={} search={} close={} GridVirtualOpenEffects={} rating={} history_return={}",
+        size_of::<MainListNavigation>(),
+        size_of::<MainListNavigationPayload>(),
+        size_of::<Option<AfterLoadSelection>>(),
+        size_of::<SearchNavigationAdmission>(),
+        size_of::<Option<crate::ui_fullscreen::FsCloseReturnPresentation>>(),
+        size_of::<GridVirtualOpenEffects>(),
+        size_of::<Option<(PathBuf, [bool; 6])>>(),
+        size_of::<Option<ReadingHistoryBookReturn>>(),
+    );
+    assert!(
+        size_of::<crate::ui_fullscreen::FsCloseReturnPresentation>() <= 2 * size_of::<usize>(),
+        "close-return rendering payload must stay off the App stack"
+    );
     assert!(size_of::<PdfEnumeratePending>() < 1_200);
     assert!(size_of::<top_level_grid_view::TopLevelGridView>() < 3_200);
     // Keep the rare organize request payload on the heap instead of storing it
@@ -2863,6 +3900,36 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<Option<Box<crate::ui_dialogs::epub_convert::EpubConvertState>>>(),
         size_of::<usize>()
     );
+    #[cfg(windows)]
+    assert_eq!(storage(|app| &app.asr_setup), size_of::<usize>());
+    assert_eq!(
+        size_of::<Option<Box<crate::displayed_image_transform::PlaneCoverRecord>>>(),
+        size_of::<usize>()
+    );
+    fn layout_storage<T>(
+        _: fn(&crate::displayed_image_transform::FullscreenPageLayout) -> &T,
+    ) -> usize {
+        size_of::<T>()
+    }
+    assert_eq!(
+        layout_storage(|layout| &layout.plane_cover),
+        size_of::<usize>(),
+        "accepted material records must stay off the inline page layout"
+    );
+    // Large exclusive-view states live in Box so every App/context stays small while inactive.
+    assert!(size_of::<crate::fs_exclusive_view::FsExclusiveView>() <= 128);
+    assert!(
+        size_of::<crate::fs_exclusive_view::FsExclusiveView>()
+            <= size_of::<crate::plane_view::PlaneViewState>() + 2 * size_of::<usize>()
+    );
+    println!(
+        "viewer storage FsExclusiveView={} DepthViewState={} PlaneViewState={} FullscreenPageLayout={} plane_cover={}",
+        size_of::<crate::fs_exclusive_view::FsExclusiveView>(),
+        size_of::<crate::depth_parallax::DepthViewState>(),
+        size_of::<crate::plane_view::PlaneViewState>(),
+        size_of::<crate::displayed_image_transform::FullscreenPageLayout>(),
+        size_of::<Option<Box<crate::displayed_image_transform::PlaneCoverRecord>>>(),
+    );
     assert!(size_of::<App>() < 110_000);
 }
 
@@ -2875,7 +3942,7 @@ fn test_script_counts_the_actual_refresh_folder_request() {
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("page.jpg"), b"page").unwrap();
     let initial = app.test_script_folder_load_requests;
-    app.load_folder(folder);
+    app.load_folder_and_finish_for_test(folder);
     assert_eq!(app.test_script_folder_load_requests, initial + 1);
     phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
     let before = app.test_script_folder_load_requests;
@@ -2898,7 +3965,7 @@ fn test_script_counts_history_back_once_through_adoption() {
     for folder in [&first, &second] {
         std::fs::create_dir(folder).unwrap();
         std::fs::write(folder.join("page.jpg"), b"page").unwrap();
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
     }
     assert_eq!(
@@ -2921,7 +3988,7 @@ fn test_script_counts_superseded_refresh_starts_before_completion() {
     app.settings.sidecar_backup_enabled = false;
     let folder = app.tmp.path().join("count-superseded-refresh");
     std::fs::create_dir(&folder).unwrap();
-    app.load_folder(folder);
+    app.load_folder_and_finish_for_test(folder);
     phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
     let before = app.test_script_folder_load_requests;
     app.reload_current_folder_preserving_override();
@@ -3022,7 +4089,7 @@ fn test_script_counts_delegated_zip_start_once_through_adoption() {
                 FolderOpenOutcome::Loaded
             );
         } else {
-            app.load_folder(path.clone());
+            app.load_folder_and_finish_for_test(path.clone());
         }
         assert_eq!(app.test_script_folder_load_requests, before + 1);
         phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
@@ -3113,7 +4180,7 @@ fn epub_batch_completion_refreshes_grid_and_applies_same_name_pdf_priority() {
     let pdf = folder.join("book.pdf");
     std::fs::write(&epub, b"epub").unwrap();
     app.settings.skip_epub_if_pdf_exists = true;
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
     app.finish_page_identity_preparation_for_test();
     assert!(
         app.items
@@ -3124,7 +4191,12 @@ fn epub_batch_completion_refreshes_grid_and_applies_same_name_pdf_priority() {
     app.epub_batch_convert = Some(
         crate::ui_dialogs::epub_batch_convert::EpubBatchPending::completed_for_test(
             epub.clone(),
-            crate::ui_dialogs::epub_batch_convert::EpubBatchResult::Saved(pdf.clone(), vec![]),
+            Ok(crate::epub_convert::SavedPdf {
+                path: pdf.clone(),
+                reused_cache: false,
+                user_data_errors: vec![],
+                metadata: Default::default(),
+            }),
         ),
     );
     app.poll_epub_batch_convert();
@@ -3504,10 +4576,11 @@ fn epub_modal_rejects_second_direct_open_and_cancel_preserves_history() {
         PdfOpenFailureRoute::ConversionDialogOpened
     );
     app.epub_convert.as_mut().unwrap().deferred_fullscreen = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -3738,10 +4811,11 @@ fn epub_modal_blocks_pane_scan_until_cancel() {
     app.address = epub.to_string_lossy().into_owned();
     let state = app.epub_convert.as_mut().unwrap();
     state.deferred_fullscreen = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -3806,10 +4880,11 @@ fn epub_modal_blocks_failed_pane_scan_and_cancel_restores_source() {
     );
     let state = app.epub_convert.as_mut().unwrap();
     state.deferred_fullscreen = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -3880,10 +4955,11 @@ fn epub_ready_pane_replacement_scenario(c_succeeds: bool) {
     );
     let state = app.epub_convert.as_mut().unwrap();
     state.deferred_fullscreen = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -4015,10 +5091,11 @@ fn epub_published_stale_collection_reopen_preserves_other_pending_attachments() 
         crate::app::StartupListIntent::ExplicitList,
     );
     state.deferred_fullscreen = Some(DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
@@ -4288,7 +5365,7 @@ fn listed_epub_directory_opens_as_folder_under_ignore() {
     let parent = app.tmp.path().join("listed-epub-directory");
     let child = parent.join("book.epub");
     std::fs::create_dir_all(&child).unwrap();
-    app.load_folder(parent);
+    app.load_folder_and_finish_for_test(parent);
     app.finish_page_identity_preparation_for_test();
     assert!(
         app.items
@@ -4323,7 +5400,7 @@ fn archive_suffix_directories_open_as_folders_under_ignore() {
         let parent = app.tmp.path().join(format!("archive-directory-{suffix}"));
         let child = parent.join(format!("book.{suffix}"));
         std::fs::create_dir_all(&child).unwrap();
-        app.load_folder(parent);
+        app.load_folder_and_finish_for_test(parent);
         app.finish_page_identity_preparation_for_test();
         app.settings.archive_file_handling = crate::settings::ArchiveFileHandling::Ignore;
         assert_eq!(
@@ -4350,7 +5427,7 @@ fn ignored_archive_file_does_not_retire_pending_direct_pdf_owner() {
     let ignored = root.join("ignored.rar");
     std::fs::write(&source, b"%PDF-1.4\n").unwrap();
     std::fs::write(&ignored, b"RAR").unwrap();
-    app.load_folder(root);
+    app.load_folder_and_finish_for_test(root);
     app.finish_page_identity_preparation_for_test();
     assert_eq!(
         app.load_pdf_as_folder_owned(
@@ -4405,7 +5482,7 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
     let mut app = setup_app_for_test();
     let source = app.tmp.path().join("dfs-epub-source");
     std::fs::create_dir(&source).unwrap();
-    app.load_folder(source.clone());
+    app.load_folder_and_finish_for_test(source.clone());
     let epub = app.tmp.path().join("dfs-book.epub");
     std::fs::write(&epub, b"book").unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -4427,6 +5504,21 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
         epub.clone(),
         crate::app::StartupListIntent::ExplicitList,
     ));
+    assert!(app.top_level_grid_view.open_path_classification().is_some());
+    assert!(std::sync::Arc::ptr_eq(
+        &app.folder_nav_pending.as_ref().unwrap().cancel,
+        &cancel,
+    ));
+    assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(app.pending_folder_nav_steps, 2);
+    assert_eq!(app.current_folder.as_deref(), Some(source.as_path()));
+    assert!(
+        tx.send(FolderNavThreadResult {
+            target: None,
+            hit_image_folder: false,
+        })
+        .is_ok()
+    );
     app.settle_open_path_classification_for_test();
     assert!(app.folder_nav_pending.is_some());
     assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -4443,6 +5535,21 @@ fn accepted_epub_retires_pending_dfs_after_classification_but_ignore_keeps_it() 
         epub,
         crate::app::StartupListIntent::ExplicitList,
     ));
+    assert!(app.top_level_grid_view.open_path_classification().is_some());
+    assert!(std::sync::Arc::ptr_eq(
+        &app.folder_nav_pending.as_ref().unwrap().cancel,
+        &cancel,
+    ));
+    assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(app.pending_folder_nav_steps, 2);
+    assert_eq!(app.current_folder.as_deref(), Some(source.as_path()));
+    assert!(
+        tx.send(FolderNavThreadResult {
+            target: None,
+            hit_image_folder: false,
+        })
+        .is_ok()
+    );
     app.settle_open_path_classification_for_test();
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(app.folder_nav_pending.is_none());
@@ -4465,7 +5572,7 @@ fn newer_open_classification_cancels_old_result_without_adopting_it() {
     std::fs::create_dir(&source).unwrap();
     std::fs::create_dir(&first).unwrap();
     std::fs::create_dir(&second).unwrap();
-    app.load_folder(source);
+    app.load_folder_and_finish_for_test(source);
     app.finish_page_identity_preparation_for_test();
     app.settings.epub_file_handling = crate::settings::EpubFileHandling::Ignore;
     assert_eq!(
@@ -4604,7 +5711,12 @@ fn unconverted_epub_grid_open_routes_to_owned_conversion_dialog() {
     let source = dir.path().join("grid-book.epub");
     std::fs::write(&source, b"not converted yet").unwrap();
     let scan = scan_directory_with_settings(dir.path(), &app.settings).unwrap();
-    let listing = materialize_local_folder_listing(dir.path(), scan, &app.settings);
+    let listing = materialize_local_folder_listing(
+        dir.path(),
+        scan,
+        &app.settings,
+        crate::folder_order::FolderOrderListingInput::NotApplicable,
+    );
     let idx = listing
         .items
         .iter()
@@ -4788,6 +5900,8 @@ fn epub_auto_aspect_seed_ignores_source_metadata_cache_hit() {
     let map = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::from([(
         key,
         crate::catalog::CacheEntry {
+            auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            cover: crate::cover_identity::CoverIdentity::Legacy,
             mtime: 123,
             file_size: 456,
             jpeg_data: Vec::new(),
@@ -5772,6 +6886,7 @@ fn recreated_detached_host_preserves_maximized_placement_until_visible_commit() 
                 id: 41,
                 current: ViewerPresentation::Fullscreen,
                 target: ViewerPresentation::DetachedWindow,
+                target_independent: None,
                 activate: true,
                 announce_main_hint: false,
                 outgoing_presenter_hwnd: 0xA117,
@@ -6050,17 +7165,11 @@ fn late_post_show_hwnd_registration_cannot_recreate_a_terminal_lease() {
     let old_viewport_h = App::detached_image_window_viewport_id(OLD_WINDOW_H);
     app.set_detached_window_binding_for_test(Some(OLD_WINDOW_H));
     app.begin_active_detached_session(OLD_WINDOW_H, DetachedSource::Video);
+    let _backend = backend_window_for_test(&ctx, OLD_WINDOW_H, LATE_HWND);
 
     app.begin_active_detached_session_close("test_late_registration_closing");
-    assert!(
-        app.detached_window_hwnd_snapshot_before_show(
-            OLD_WINDOW_H,
-            "test_late_registration_closing",
-            old_viewport_h,
-        )
-        .is_none(),
-        "pre-show registration must reject a Closing lease"
-    );
+    app.register_detached_window_hwnd_after_show(&ctx, OLD_WINDOW_H, "test_late", old_viewport_h);
+    assert_eq!(app.detached_window_hwnd_get_raw(OLD_WINDOW_H), None);
     app.adopt_deferred_detached_window_hwnd_after_callback(&ctx, OLD_WINDOW_H, old_viewport_h);
     assert_eq!(
         app.detached_window_state(OLD_WINDOW_H),
@@ -6071,7 +7180,8 @@ fn late_post_show_hwnd_registration_cannot_recreate_a_terminal_lease() {
         app.detached_window_hwnd_set_for_reusable_lease(
             &ctx,
             OLD_WINDOW_H,
-            LATE_HWND,
+            eframe::native_window_input::native_window_allocation_witness(&ctx, old_viewport_h)
+                .unwrap(),
             "test_late_registration_closing",
         )
         .is_err(),
@@ -6081,15 +7191,8 @@ fn late_post_show_hwnd_registration_cannot_recreate_a_terminal_lease() {
 
     app.finish_active_detached_session_close("test_late_registration_removed");
     assert!(app.detached_window_manager.runtime(OLD_WINDOW_H).is_none());
-    assert!(
-        app.detached_window_hwnd_snapshot_before_show(
-            OLD_WINDOW_H,
-            "test_late_registration_removed",
-            old_viewport_h,
-        )
-        .is_none(),
-        "a stale pre-show path must not recreate a removed lease"
-    );
+    app.register_detached_window_hwnd_after_show(&ctx, OLD_WINDOW_H, "test_late", old_viewport_h);
+    assert_eq!(app.detached_window_hwnd_get_raw(OLD_WINDOW_H), None);
     app.adopt_deferred_detached_window_hwnd_after_callback(&ctx, OLD_WINDOW_H, old_viewport_h);
     assert!(
         app.detached_window_manager.runtime(OLD_WINDOW_H).is_none(),
@@ -6099,7 +7202,8 @@ fn late_post_show_hwnd_registration_cannot_recreate_a_terminal_lease() {
         app.detached_window_hwnd_set_for_reusable_lease(
             &ctx,
             OLD_WINDOW_H,
-            LATE_HWND,
+            eframe::native_window_input::native_window_allocation_witness(&ctx, old_viewport_h)
+                .unwrap(),
             "test_late_registration_removed",
         )
         .is_err(),
@@ -7407,7 +8511,7 @@ fn phase_b_reading_history_opened_folder_resolves_masked_member_before_paint() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     app.note_reading_history_open(0);
-    app.load_folder(folder);
+    app.load_folder_and_finish_for_test(folder);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         app.poll_sidecar_restore(&ctx);
@@ -7528,6 +8632,17 @@ fn housekeeping_gate_remains_fts_only() {
 /// v3.0.0 went out).
 fn fullscreen_overflow_panel_holds_no_input_and_survives_file_boundary() {
     let mut app = setup_app_for_test();
+    for state in [
+        FsOverflowPanelState::Root,
+        FsOverflowPanelState::PageTurnAnimation,
+    ] {
+        app.fs_overflow_panel_state = state;
+        assert!(!app.common_modal_dialog_open());
+        assert!(!app.any_modal_dialog_open_for_fullscreen_keys());
+        assert!(!state.closes_on_file_change());
+        app.reset_fs_side_panel_runtime_for_file_change();
+        assert_eq!(app.fs_overflow_panel_state, state);
+    }
     app.fs_overflow_panel_state = FsOverflowPanelState::Root;
     assert!(!app.common_modal_dialog_open());
     assert!(!app.any_modal_dialog_open_for_fullscreen_keys());
@@ -7547,6 +8662,7 @@ fn overflow_primary_stream_ends_with_foreground_pause_and_fullscreen_close() {
     for state in [
         FsOverflowPanelState::Root,
         FsOverflowPanelState::NavigatorPosition,
+        FsOverflowPanelState::PageTurnAnimation,
         FsOverflowPanelState::SpreadAdjustment,
         FsOverflowPanelState::Slideshow,
         FsOverflowPanelState::MusicNoteColor,
@@ -7590,7 +8706,7 @@ fn epub_batch_modal_blocks_grid_keyboard_and_click_open() {
     app.epub_batch_convert = Some(
         crate::ui_dialogs::epub_batch_convert::EpubBatchPending::completed_for_test(
             PathBuf::from("book.epub"),
-            crate::ui_dialogs::epub_batch_convert::EpubBatchResult::Skipped,
+            Err(crate::epub_convert::EpubConvertError::ExistingPdf),
         ),
     );
     let ctx = egui::Context::default();
@@ -8342,7 +9458,7 @@ fn native_video_bookmark_commands_ignore_app_viewport_ime_state() {
     assert_eq!(app.native_video_last_move_client, Some((640, 360)));
 
     app.cursor_last_activity = None;
-    app.handle_native_video_add_bookmark_command(&ctx, fs_idx, 12.5);
+    app.handle_native_video_add_bookmark_command(&ctx, fs_idx, Some(12.5));
     assert!(
         app.cursor_last_activity.is_some(),
         "AddBookmarkAt must reach the App command handler even if another viewport has IME state"
@@ -8387,6 +9503,7 @@ fn contextless_test_window(ctx: &egui::Context, id: u64) -> DetachedImageWindowS
         image_dims: None,
         rotation: crate::rotation_db::Rotation::None,
         zoom_pan: None,
+        automatic_initial_view: None,
         free_rotation: 0.0,
         image_rect_norm: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         image_content_bbox: None,
@@ -8504,12 +9621,24 @@ fn metadata_folder_pin_refresh_does_not_navigate_or_close_detached_viewers() {
         crate::catalog::CatalogDb::open(&temp.path().join("cache"), &folder).unwrap(),
     );
     catalog
-        .save(&stale_pin_key, 1, 1, 1, 1, None, b"x")
+        .save(
+            &stale_pin_key,
+            1,
+            1,
+            1,
+            1,
+            None,
+            b"x",
+            &crate::cover_identity::CoverIdentity::Legacy,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+        )
         .unwrap();
     let cache_map =
         std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::from([(
             stale_pin_key.clone(),
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Legacy,
                 mtime: 1,
                 file_size: 1,
                 jpeg_data: vec![0],
@@ -9025,7 +10154,6 @@ fn metadata_request_bakes_context_identity_across_bundleless_window() {
 ///
 /// `App::snapshot` が App-global だった頃は、2 つ目の context が snapshot を張ると
 /// 1 つ目の退避を**上書きして復元不能**にしていた。
-#[cfg(windows)]
 fn snapshot_test_items(paths: &[&str]) -> Vec<GridItem> {
     paths
         .iter()
@@ -9033,8 +10161,7 @@ fn snapshot_test_items(paths: &[&str]) -> Vec<GridItem> {
         .collect()
 }
 
-#[cfg(windows)]
-fn seed_snapshot_context(app: &mut App, folder: &str, paths: &[&str]) {
+pub(crate) fn seed_snapshot_context(app: &mut App, folder: &str, paths: &[&str]) {
     app.items = snapshot_test_items(paths);
     app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
     app.image_metas = vec![None; app.items.len()];
@@ -9067,7 +10194,9 @@ fn install_snapshot_details_pending(
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
+        pool_revision: crate::susie_loader::pool_revision(),
         scan_scope: DetailsMetaScanScope::AllRequirements,
+        listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
         selection_target_key: None,
         normal_target_keys: Default::default(),
@@ -9118,7 +10247,7 @@ fn rating_filter_suppression_is_owned_by_the_context_that_established_it() {
 
 #[test]
 #[cfg(windows)]
-fn forked_search_snapshots_each_restore_their_own_synthetic_subfolder_fallback() {
+fn forked_search_snapshots_each_restore_their_own_canonical_subfolder_origin() {
     let mut app = phase_c_support::setup_app();
     let root = app.tmp.path().join("forked-search-restore");
     std::fs::create_dir_all(&root).unwrap();
@@ -9131,10 +10260,16 @@ fn forked_search_snapshots_each_restore_their_own_synthetic_subfolder_fallback()
     );
     app.global_search.active = true;
     app.global_search.saved_folder = Some(subfolder_expansion_synthetic_path());
+    let expected_restore = crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
+        snapshot_subfolder_restore(root.clone()),
+    );
     app.global_search_subfolder_restore = Some(snapshot_subfolder_restore(root.clone()));
     app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::GlobalSearch {
         query: "hit".into(),
     });
+    assert!(app.global_search_subfolder_restore.is_none());
+    assert_eq!(app.top_level_grid_view.return_to(), Some(&expected_restore));
+    let canonical_origin = app.top_level_grid_view.return_origin().cloned();
 
     app.bind_mounted_context_for_test(906);
     let first = app.fork_mounted_live_media_context(906);
@@ -9142,14 +10277,19 @@ fn forked_search_snapshots_each_restore_their_own_synthetic_subfolder_fallback()
     let second = app.fork_mounted_live_media_context(907);
     let main_facet = app.facet_navigation.clone();
     let main_history = app.folder_nav_history_snapshot();
+    let main_items = app.items.clone();
+    let main_folder = app.current_folder.clone();
     for (position, context_id) in [first, second].into_iter().enumerate() {
         if position != 0 {
             // Eliminate the first restore's legacy App-global runtime as an accidental fallback.
             app.clear_subfolder_expansion_view_state();
         }
         let mounted = app.with_viewer_context(context_id, |ctx| {
-            assert!(ctx.global_search_subfolder_restore.is_some());
-            assert!(ctx.top_level_grid_view.take_return_to().is_some());
+            assert!(ctx.global_search_subfolder_restore.is_none());
+            assert_eq!(
+                ctx.top_level_grid_view.return_origin(),
+                canonical_origin.as_ref()
+            );
             let source_items = ctx.items.clone();
             ctx.deactivate_snapshot();
             assert_eq!(ctx.items, source_items);
@@ -9175,6 +10315,14 @@ fn forked_search_snapshots_each_restore_their_own_synthetic_subfolder_fallback()
             ));
         });
         assert!(mounted.is_ok());
+        assert!(app.is_snapshot_active());
+        assert!(app.global_search_subfolder_restore.is_none());
+        assert_eq!(
+            app.top_level_grid_view.return_origin(),
+            canonical_origin.as_ref()
+        );
+        assert_eq!(app.items, main_items);
+        assert_eq!(app.current_folder, main_folder);
         assert_eq!(app.facet_navigation, main_facet);
         assert_eq!(
             app.folder_nav_history_snapshot().back_stack,
@@ -9191,7 +10339,7 @@ fn forked_search_snapshots_each_restore_their_own_synthetic_subfolder_fallback()
 #[cfg(windows)]
 fn dismissing_snapshot_with_owned_return_preserves_unused_search_restore_fallback() {
     let mut app = phase_c_support::setup_app();
-    let root = app.tmp.path().join("unused-search-restore");
+    let root = app.tmp.path().join("owned-search-restore");
     std::fs::create_dir_all(&root).unwrap();
     let search_path = crate::app::search_results_synthetic_path();
     seed_snapshot_context(
@@ -9201,17 +10349,32 @@ fn dismissing_snapshot_with_owned_return_preserves_unused_search_restore_fallbac
     );
     app.global_search.active = true;
     app.global_search.saved_folder = Some(subfolder_expansion_synthetic_path());
+    let expected_restore = crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
+        snapshot_subfolder_restore(root.clone()),
+    );
     app.global_search_subfolder_restore = Some(snapshot_subfolder_restore(root));
     app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::GlobalSearch {
         query: "hit".into(),
     });
+    assert!(app.global_search_subfolder_restore.is_none());
+    assert_eq!(app.top_level_grid_view.return_to(), Some(&expected_restore));
+
+    // A separate unused legacy slot must survive dismissal of the canonical snapshot owner.
+    let unused_restore = snapshot_subfolder_restore(app.tmp.path().join("unused-search-restore"));
+    app.global_search_subfolder_restore = Some(unused_restore.clone());
 
     let returned = app.dismiss_snapshot_without_restore();
-    assert!(matches!(
-        returned,
-        Some(crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(_))
-    ));
-    assert!(app.global_search_subfolder_restore.is_some());
+    assert_eq!(returned, Some(expected_restore));
+    assert_eq!(
+        app.global_search_subfolder_restore
+            .clone()
+            .map(crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion),
+        Some(
+            crate::app::top_level_grid_view::TopLevelGridRestore::SubfolderExpansion(
+                unused_restore
+            )
+        )
+    );
 }
 
 #[test]
@@ -11666,7 +12829,7 @@ fn main_window_title_hides_synthetic_path_during_search_close_and_restores_adopt
         let mut app = phase_c_support::setup_app();
         let origin = app.tmp.path().join("title-origin");
         std::fs::create_dir_all(&origin).unwrap();
-        app.load_folder_with_scan(origin.clone(), None);
+        app.load_folder_and_finish_for_test(origin.clone());
         match mode {
             0 => app.open_favsearch(),
             1 => app.open_global_search(),
@@ -11706,11 +12869,100 @@ fn main_window_title_preserves_real_path_and_indexing_suffix() {
     assert_eq!(main_window_title(None, false), "mimageviewer");
 }
 
+/// Every App fixture explicitly chooses whether native AI initialization is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AiRuntimeFixture {
+    NotStarted,
+    Start,
+}
+
+impl AiRuntimeFixture {
+    const NOT_STARTED_MESSAGE: &str =
+        "App test fixture does not start the AI runtime; use AiRuntimeFixture::Start";
+
+    fn configure(self, app: &App) {
+        if self == Self::NotStarted {
+            // Preserve the owner and its already configured TRT lifecycle.
+            app.ai_runtime_init
+                .fail_dormant_for_test(Self::NOT_STARTED_MESSAGE);
+        }
+    }
+}
+
+/// Every initial App fixture chooses whether to seed empty database schemas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppDataDirFixture {
+    Template,
+    Fresh,
+}
+
+/// Drop after App, but before the epoch, data-dir override and temporary directory.
+/// Retain the original owner even if a test installs a fake owner in the App.
+struct AiRuntimeFixtureCleanup {
+    owner: Option<Arc<crate::ai::runtime::AiRuntimeInitOwner>>,
+    // Teardown regressions release their initializer only from the actual wait.
+    wait_hook: Option<Box<dyn FnOnce()>>,
+}
+
+impl AiRuntimeFixtureCleanup {
+    fn new(app: &App, fixture: AiRuntimeFixture) -> Self {
+        Self {
+            owner: (fixture == AiRuntimeFixture::Start).then(|| Arc::clone(&app.ai_runtime_init)),
+            wait_hook: None,
+        }
+    }
+
+    /// Reload tests may deliberately drop only env.app before editing persisted data.
+    /// A whole-env method cannot borrow that partially moved env. Keep the old wait
+    /// lease in this separate field, then bind it to the newly constructed App.
+    fn app_from_settings_after_drop(
+        &mut self,
+        settings: crate::settings::Settings,
+        fixture: AiRuntimeFixture,
+    ) -> App {
+        self.wait();
+        let app = App::from_settings_for_test(settings, fixture);
+        *self = Self::new(&app, fixture);
+        app
+    }
+
+    fn wait(&mut self) {
+        self.wait_while(|| {});
+    }
+
+    fn wait_while(&mut self, mut on_wait: impl FnMut()) {
+        use crate::ai::runtime::AiRuntimeInitSnapshot;
+        let Some(owner) = &self.owner else {
+            return;
+        };
+        if matches!(owner.snapshot(), AiRuntimeInitSnapshot::Initializing) {
+            let wait_hook = &mut self.wait_hook;
+            // Always keep waiting: unwinding here would delete TempDir while init
+            // still uses it. nextest terminates the whole process if init hangs.
+            let _ = owner.wait_terminal_while(|| {
+                on_wait();
+                if let Some(hook) = wait_hook.take() {
+                    hook();
+                }
+                true
+            });
+        }
+    }
+}
+
+impl Drop for AiRuntimeFixtureCleanup {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
 /// `App::new_for_test` に渡すテスト設定。
 ///
 /// Phase C では実プロセスの `data_dir::init` を経由せず、`set_test_override` で
 /// `TempDir` を差し込む。App 内の全 DB/インデクサ open はその data_dir を参照する。
 struct AppTestConfig {
+    ai_runtime: AiRuntimeFixture,
+    data_dir_fixture: AppDataDirFixture,
     /// テスト用データディレクトリ。`data_dir::set_test_override(Some(...))` に設定済みの
     /// パスを渡す。(呼び出し側の `TempDir` が App より長生きする必要あり)
     data_dir: std::path::PathBuf,
@@ -11723,6 +12975,16 @@ struct AppTestConfig {
 }
 
 impl App {
+    /// Settings-reload tests must apply the same explicit policy immediately.
+    pub(crate) fn from_settings_for_test(
+        settings: crate::settings::Settings,
+        ai_runtime: AiRuntimeFixture,
+    ) -> Self {
+        let app = App::new_from_settings(settings);
+        ai_runtime.configure(&app);
+        app
+    }
+
     /// テスト用コンストラクタ。本番の `App::default` と同じ DB/indexer open 経路を
     /// 通すが、以下が異なる:
     ///
@@ -11731,11 +12993,16 @@ impl App {
     /// 3. 名前索引 supervisor の初期 spawn は行わない
     ///    (呼び出し側が `spawn_initial_name_index_supervisors()` を明示的に呼ぶ)
     /// 4. 初期サイズ / font / theme は設定しない (テスト側で Context を用意する想定)
+    /// 5. `config.ai_runtime` で AI 初期化の許可を明示する
     ///
     /// 注意: Tantivy / SQLite / notify-rs などの実スレッドは通常どおり起動するので、
     /// テスト終了時には `drop(app)` で正しく停止すること (IndexerManager::drop が
     /// supervisor を signal_stop→join で止める)。
     fn new_for_test(config: AppTestConfig) -> Self {
+        if config.data_dir_fixture == AppDataDirFixture::Template {
+            // Check before writing settings so even a pre-existing settings.json is rejected.
+            app_data_dir_template::assert_empty_destination(&config.data_dir);
+        }
         // settings.json をあらかじめ書いておく (App::default 内の Settings::load が拾う)
         if let Some(settings) = &config.settings {
             std::fs::create_dir_all(&config.data_dir).ok();
@@ -11749,6 +13016,12 @@ impl App {
             config.data_dir,
             "data_dir::set_test_override(Some(config.data_dir)) を先に呼ぶこと"
         );
+        if config.data_dir_fixture == AppDataDirFixture::Template {
+            app_data_dir_template::copy_template(
+                &config.data_dir,
+                config.similar_feature_capability,
+            );
+        }
         let mut app =
             App::new_from_settings_with_load_meta_book_query_repaint_and_similar_capability(
                 crate::settings::Settings::load(),
@@ -11757,6 +13030,7 @@ impl App {
                 config.similar_feature_capability,
                 Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
             );
+        config.ai_runtime.configure(&app);
         // 起動時 purge-retry worker はテストハーネスでは既定オフにする。本番の既定は true
         // (app.rs:9667) だが、テストで有効だと `App::update` を回す並列テストがこの worker を
         // spawn し、プロセスグローバルの data_dir override 経由で別テストの rating.db 等を
@@ -12414,7 +13688,7 @@ fn auto_fullscreen_image_only_folder_opens_page_after_load() {
     app.settings.auto_fullscreen_image_folders = true;
     app.pending_auto_fs_open = true;
 
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
     app.finish_page_identity_preparation_for_test();
 
     assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
@@ -12780,7 +14054,7 @@ fn auto_fullscreen_image_only_folder_preserves_grid_intent_for_always_new_detach
     app.settings.detached_viewer_open_images_in_window = true;
     app.pending_auto_fs_open = true;
 
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
     app.finish_page_identity_preparation_for_test();
 
     assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
@@ -12831,7 +14105,7 @@ fn auto_fullscreen_image_folder_ignores_mixed_folder_after_load() {
     app.settings.auto_fullscreen_image_folders = true;
     app.pending_auto_fs_open = true;
 
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
 
     assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
     assert_eq!(app.fullscreen_idx, None);
@@ -13324,7 +14598,7 @@ fn video_resume_for_open_grid_and_nav_modes() {
         None,
         "grid 開く・先頭から"
     );
-    assert_eq!(video_resume_for_open(None, true, true, Resume), None);
+    assert_eq!(video_resume_for_open(None::<f64>, true, true, Resume), None);
 
     // Ctrl+↑↓ / ホイール等 (from_grid=false): nav_resume が判定、open 設定は無視。
     assert_eq!(
@@ -13337,7 +14611,10 @@ fn video_resume_for_open_grid_and_nav_modes() {
         None,
         "nav・先頭から"
     );
-    assert_eq!(video_resume_for_open(None, false, false, Resume), None);
+    assert_eq!(
+        video_resume_for_open(None::<f64>, false, false, Resume),
+        None
+    );
 }
 
 #[test]
@@ -13669,6 +14946,7 @@ fn omitted_entries_are_exposed_only_for_the_normal_folder_surface() {
     let (_tx, rx) = mpsc::channel();
     app.search_pending = Some(SearchPending {
         request: Arc::new(LocalSearchRequest {
+            cursor_policy: crate::app::LocalSearchCursorPolicy::Reset,
             submitted: Arc::new(LocalSearchSubmission {
                 query: "test".into(),
                 target: Default::default(),
@@ -14318,7 +15596,11 @@ fn clamp_color_image_for_gpu_preserves_premultiplied_alpha() {
 /// 使用者が単一の Mutex で直列化される。
 #[cfg(test)]
 pub(crate) mod phase_c_support {
-    use super::{App, AppTestConfig};
+    use super::{
+        AiRuntimeFixture, AiRuntimeFixtureCleanup, App, AppDataDirFixture, AppTestConfig,
+        OpenRequestOwner, ScannedDir, StartupListIntent,
+    };
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     /// Prove that the last admitted position write has committed before a test
@@ -14376,8 +15658,9 @@ pub(crate) mod phase_c_support {
     ///
     /// **フィールドの宣言順がそのまま drop 順** (Rust spec: struct fields are dropped in
     /// declaration order)。`App` を最先頭に置いて supervisor join まで完了させたあとで
-    /// `OverrideGuard` (TEST_OVERRIDE クリア) → `TempDir` (削除) → `MutexGuard` (lock 解放)
-    /// の順に片付く。
+    /// AI init terminal wait → `OverrideGuard` (TEST_OVERRIDE クリア) → `TempDir` (削除) → `MutexGuard` (lock 解放)
+    /// → 入力 guard の順に片付く。入力は data-dir lock より先に取得する。同じスレッドの明示的な
+    /// 入力 guard とは scope を共有し、最後の guard まで保持する。
     ///
     /// 2026-05-17 事故ガード: 旧 `setup_app()` は `(App, OverrideGuard, TempDir, MutexGuard)`
     /// のタプル戻りだったが、`let app = setup_app();` の tuple destructure は
@@ -14389,6 +15672,7 @@ pub(crate) mod phase_c_support {
     /// 二重防御として drop 順自体を fix している。
     pub(crate) struct AppTestEnv {
         pub app: App,
+        pub(super) ai_runtime_cleanup: AiRuntimeFixtureCleanup,
         // Keep the epoch scope alive through App::drop and its worker joins.
         _epoch_scope: Option<crate::page_edit_write_epoch::TestEpochScope>,
         _guard: OverrideGuard,
@@ -14396,6 +15680,67 @@ pub(crate) mod phase_c_support {
         /// (App には `tmp` フィールドが無いので名前衝突しない)。
         pub tmp: TempDir,
         _lock: std::sync::MutexGuard<'static, ()>,
+        // Acquire before the data-dir lock; release after App, cleanup, override and data-dir.
+        #[cfg(windows)]
+        _input: crate::key_input::TestInputGuard,
+    }
+
+    impl AppTestEnv {
+        // Settle ordinary directory adoption, leaving identity hydration observable.
+        // Suffix paths without a supplied scan keep the provisional classifier
+        // observable to the caller, including Remote's retirement boundary.
+        pub(crate) fn load_folder(&mut self, path: PathBuf) {
+            let classify_path = App::path_needs_open_classification(&path);
+            self.app.load_folder(path);
+            if !classify_path {
+                self.app.settle_open_path_classification_for_test();
+                self.app
+                    .finish_direct_navigation_scan_before_hydration_for_test();
+            }
+        }
+
+        pub(crate) fn load_folder_with_scan(&mut self, path: PathBuf, scan: Option<ScannedDir>) {
+            let classify_path = scan.is_none() && App::path_needs_open_classification(&path);
+            self.app.load_folder_with_scan(path, scan);
+            if !classify_path {
+                self.app.settle_open_path_classification_for_test();
+                self.app
+                    .finish_direct_navigation_scan_before_hydration_for_test();
+            }
+        }
+
+        pub(crate) fn load_folder_with_scan_owned(
+            &mut self,
+            path: PathBuf,
+            scan: Option<ScannedDir>,
+            owner: OpenRequestOwner,
+            intent: StartupListIntent,
+        ) -> bool {
+            let classify_path = scan.is_none() && App::path_needs_open_classification(&path);
+            let accepted = self
+                .app
+                .load_folder_with_scan_owned(path, scan, owner, intent);
+            if !classify_path {
+                self.app.settle_open_path_classification_for_test();
+                self.app
+                    .finish_direct_navigation_scan_before_hydration_for_test();
+            }
+            accepted
+        }
+
+        pub(crate) fn replace_app_from_settings(
+            &mut self,
+            settings: crate::settings::Settings,
+            ai_runtime: AiRuntimeFixture,
+        ) {
+            let app = App::from_settings_for_test(settings, ai_runtime);
+            let cleanup = AiRuntimeFixtureCleanup::new(&app, ai_runtime);
+            let old_app = std::mem::replace(&mut self.app, app);
+            drop(old_app);
+            // The old owner must finish before its lease is replaced. Track the new
+            // App's owner even when the preceding fixture used NotStarted.
+            self.ai_runtime_cleanup = cleanup;
+        }
     }
 
     /// `app.foo()` / `app.field` / `&mut app` を `App` への deref coercion で
@@ -14466,6 +15811,26 @@ pub(crate) mod phase_c_support {
         setup_app_with_similar_capability(crate::similar_index::SimilarFeatureCapability::Enabled)
     }
 
+    pub(crate) fn setup_app_with_ai_runtime(ai_runtime: AiRuntimeFixture) -> AppTestEnv {
+        setup_app_with_options(
+            crate::similar_index::SimilarFeatureCapability::Enabled,
+            ai_runtime,
+            AppDataDirFixture::Template,
+            None,
+            |_| {},
+        )
+    }
+
+    pub(crate) fn setup_app_with_fresh_data_dir() -> AppTestEnv {
+        setup_app_with_options(
+            crate::similar_index::SimilarFeatureCapability::Enabled,
+            AiRuntimeFixture::NotStarted,
+            AppDataDirFixture::Fresh,
+            None,
+            |_| {},
+        )
+    }
+
     pub(crate) fn setup_product_similar_app() -> AppTestEnv {
         setup_app_with_similar_capability(crate::similar_index::PRODUCT_SIMILAR_FEATURE_CAPABILITY)
     }
@@ -14479,12 +15844,69 @@ pub(crate) mod phase_c_support {
         assert!(crate::settings::Settings::default().sidecar_backup_enabled);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn app_fixture_input_scope_matches_both_explicit_guard_and_drop_orders() {
+        use crate::key_input::{PhysicalKeySlot, lock_test_input, physical_key_down};
+
+        let slot = PhysicalKeySlot::new(0x11, false);
+        for explicit_first in [false, true] {
+            for fixture_drops_first in [false, true] {
+                let fixture;
+                let explicit;
+                if explicit_first {
+                    explicit = lock_test_input();
+                    fixture = setup_app();
+                } else {
+                    fixture = setup_app();
+                    explicit = lock_test_input();
+                }
+                assert!(!physical_key_down(slot));
+                if fixture_drops_first {
+                    drop(fixture);
+                    assert!(!physical_key_down(slot));
+                    drop(explicit);
+                } else {
+                    drop(explicit);
+                    assert!(!physical_key_down(slot));
+                    drop(fixture);
+                }
+                assert!(std::panic::catch_unwind(|| physical_key_down(slot)).is_err());
+            }
+        }
+
+        // Existing reload tests partially move App before rebuilding it. The
+        // remaining fixture fields must retain input and the data-dir lease.
+        {
+            let fixture = setup_app();
+            drop(fixture.app);
+            assert!(!physical_key_down(slot));
+        }
+        assert!(std::panic::catch_unwind(|| physical_key_down(slot)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn app_fixture_takes_its_keyboard_scope_on_the_app_driving_thread() {
+        std::thread::spawn(|| {
+            let fixture = setup_app();
+            assert!(!crate::key_input::physical_key_down(
+                crate::key_input::PhysicalKeySlot::new(0x11, false),
+            ));
+            drop(fixture);
+        })
+        .join()
+        .expect("the scenario thread constructs and owns its App input scope");
+    }
+
     pub(crate) fn setup_paused_similar_app_with_fixture(
         settings: crate::settings::Settings,
         prepare_data_dir: impl FnOnce(&std::path::Path),
     ) -> AppTestEnv {
         setup_app_with_options(
             crate::similar_index::SimilarFeatureCapability::Paused,
+            AiRuntimeFixture::NotStarted,
+            AppDataDirFixture::Fresh,
             Some(settings),
             prepare_data_dir,
         )
@@ -14493,20 +15915,32 @@ pub(crate) mod phase_c_support {
     fn setup_app_with_similar_capability(
         capability: crate::similar_index::SimilarFeatureCapability,
     ) -> AppTestEnv {
-        setup_app_with_options(capability, None, |_| {})
+        setup_app_with_options(
+            capability,
+            AiRuntimeFixture::NotStarted,
+            AppDataDirFixture::Template,
+            None,
+            |_| {},
+        )
     }
 
-    fn setup_app_with_options(
+    pub(super) fn setup_app_with_options(
         similar_feature_capability: crate::similar_index::SimilarFeatureCapability,
+        ai_runtime: AiRuntimeFixture,
+        data_dir_fixture: AppDataDirFixture,
         settings: Option<crate::settings::Settings>,
         prepare_data_dir: impl FnOnce(&std::path::Path),
     ) -> AppTestEnv {
+        #[cfg(windows)]
+        let input = crate::key_input::lock_test_input();
         let lock = crate::data_dir::test_override_lock();
         let tmp = TempDir::new().expect("tempdir");
         prepare_data_dir(tmp.path());
         crate::data_dir::set_test_override(Some(tmp.path().to_path_buf()));
         let guard = OverrideGuard;
         let config = AppTestConfig {
+            ai_runtime,
+            data_dir_fixture,
             data_dir: tmp.path().to_path_buf(),
             settings,
             similar_feature_capability,
@@ -14529,12 +15963,29 @@ pub(crate) mod phase_c_support {
         // 作るテストが実データを書き換える。テストが実利用のフォルダへ触れないよう、ここで
         // 一緒に temp dir へ向ける。
         app.settings.book_root = Some(tmp.path().join("books"));
+        // Legacy immediate-navigation fixtures start with a prepared record index.
+        // This FIFO fence runs on the test thread; production UI never waits here.
+        // Tests for startup preparation explicitly install a gated actor instead.
+        let folder_order = app
+            .folder_order_handle()
+            .expect("folder order fixture actor");
+        folder_order
+            .read(tmp.path())
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("folder order fixture startup")
+            .expect("folder order fixture database");
+        assert!(folder_order.index_ready_for_test());
+        let ai_runtime_cleanup = AiRuntimeFixtureCleanup::new(&app, ai_runtime);
         AppTestEnv {
             app,
+            ai_runtime_cleanup,
             _epoch_scope: epoch_scope,
             _guard: guard,
             tmp,
             _lock: lock,
+            #[cfg(windows)]
+            _input: input,
         }
     }
 }
@@ -15129,7 +16580,7 @@ mod startup_open_path_resolve_tests {
                     std::fs::create_dir(&staged).unwrap();
                 }
                 write_history_review_epub(&epub);
-                app.load_folder(old.clone());
+                app.load_folder_and_finish_for_test(old.clone());
                 app.set_quick_folder_slot_target(super::QuickFolderSlotId::A, old.clone());
                 app.set_quick_folder_slot_target(super::QuickFolderSlotId::B, staged.clone());
                 app.active_quick_folder_slot = Some(super::QuickFolderSlotId::A);
@@ -15568,7 +17019,7 @@ mod startup_open_path_resolve_tests {
             let source = app.tmp.path().join(format!("park-source-{kind}"));
             std::fs::create_dir(&source).unwrap();
             std::fs::write(source.join("keep.jpg"), []).unwrap();
-            app.load_folder(source);
+            app.load_folder_and_finish_for_test(source);
             let address = app.address.clone();
             let rows = app.items.clone();
             let selected = app.selected;
@@ -15628,7 +17079,9 @@ mod startup_open_path_resolve_tests {
                         cancel: std::sync::Arc::clone(&cancel),
                         rx,
 
-                        restore_intent: crate::app::StartupListIntent::ExplicitList,
+                        presentation: crate::app::ZipEnumerationPresentation::Existing(
+                            crate::app::StartupListIntent::ExplicitList,
+                        ),
                     });
                     app.pause_mounted_background_work_keep_current_frame();
                     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -15691,7 +17144,7 @@ mod startup_open_path_resolve_tests {
                 false,
             )
             .unwrap();
-        app.load_folder(source.clone());
+        app.load_folder_and_finish_for_test(source.clone());
         app.finish_page_identity_preparation_for_test();
         assert!(
             app.items
@@ -15739,7 +17192,7 @@ mod startup_open_path_resolve_tests {
                 false,
             )
             .unwrap();
-        app.load_folder(source.clone());
+        app.load_folder_and_finish_for_test(source.clone());
         app.finish_page_identity_preparation_for_test();
         assert!(
             app.items
@@ -15802,7 +17255,7 @@ mod startup_open_path_resolve_tests {
                     false,
                 )
                 .unwrap();
-            app.load_folder(folder.clone());
+            app.load_folder_and_finish_for_test(folder.clone());
             app.finish_page_identity_preparation_for_test();
             assert!(app.peek_pdf_meta_cache(&pdf, false).is_some());
             app.set_quick_folder_slot_target(super::QuickFolderSlotId::A, folder);
@@ -15925,7 +17378,7 @@ mod startup_open_path_resolve_tests {
                     .unwrap()
                     .is_none()
             );
-            app.load_folder(folder);
+            app.load_folder_and_finish_for_test(folder);
             app.finish_page_identity_preparation_for_test();
             assert_eq!(
                 app.load_pdf_as_folder_owned(
@@ -16007,7 +17460,7 @@ mod startup_open_path_resolve_tests {
                     false,
                 )
                 .unwrap();
-            app.load_folder(folder);
+            app.load_folder_and_finish_for_test(folder);
             app.finish_page_identity_preparation_for_test();
             let owner_id = crate::bookmark_browser::BookmarkOpenRequestId(31);
             arm_book_bookmark(&mut app, owner_id, warm.clone(), std::time::Instant::now());
@@ -16082,7 +17535,7 @@ mod startup_open_path_resolve_tests {
         std::fs::create_dir(&folder).unwrap();
         let pdf = folder.join("book.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-        app.load_folder(folder);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         app.enter_drive_list(None);
         app.finish_page_identity_preparation_for_test();
@@ -16140,7 +17593,7 @@ mod startup_open_path_resolve_tests {
         std::fs::create_dir(&folder).unwrap();
         let epub = folder.join("book.epub");
         write_history_review_epub(&epub);
-        app.load_folder(folder);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         app.enter_drive_list(None);
         let rows = app.items.clone();
@@ -16233,7 +17686,7 @@ mod startup_open_path_resolve_tests {
             std::fs::create_dir(&folder).unwrap();
             let pdf = folder.join("book.pdf");
             std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-            app.load_folder(folder);
+            app.load_folder_and_finish_for_test(folder);
             app.finish_page_identity_preparation_for_test();
             app.enter_drive_list(None);
             app.finish_page_identity_preparation_for_test();
@@ -16333,7 +17786,7 @@ mod startup_open_path_resolve_tests {
         let other = folder.join("other.pdf");
         std::fs::write(&prompt, b"%PDF-1.4\n").unwrap();
         std::fs::write(&other, b"%PDF-1.4\n").unwrap();
-        app.load_folder(folder);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         let before = app.folder_nav_history_snapshot();
         let rows = app.items.clone();
@@ -16373,7 +17826,7 @@ mod startup_open_path_resolve_tests {
         let prompt = folder.join("detached.pdf");
         std::fs::write(&other, b"%PDF-1.4\n").unwrap();
         std::fs::write(&prompt, b"%PDF-1.4\n").unwrap();
-        app.load_folder(folder);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         let rows = app.items.clone();
         let history = app.folder_nav_history_snapshot();
@@ -16413,7 +17866,7 @@ mod startup_open_path_resolve_tests {
         std::fs::create_dir(&old).unwrap();
         std::fs::create_dir(&staged).unwrap();
         std::fs::write(&book, b"%PDF-1.4\n").unwrap();
-        app.load_folder(old);
+        app.load_folder_and_finish_for_test(old);
         assert!(app.start_physical_history_transition(
             super::PhysicalHistoryIntent::Navigation {
                 replay: None,
@@ -16424,7 +17877,7 @@ mod startup_open_path_resolve_tests {
         ));
         let owner_id = crate::bookmark_browser::BookmarkOpenRequestId(18);
         arm_book_bookmark(&mut app, owner_id, book.clone(), std::time::Instant::now());
-        assert!(app.load_folder_with_scan_owned(
+        assert!(app.load_folder_with_scan_owned_and_finish_for_test(
             book.clone(),
             None,
             super::OpenRequestOwner::Bookmark(crate::bookmark_browser::BookmarkOpenRequestOwner {
@@ -16480,6 +17933,10 @@ mod startup_open_path_resolve_tests {
             rx,
             started_at: std::time::Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
         });
         (tx, cancel)
@@ -16898,7 +18355,7 @@ mod startup_open_path_resolve_tests {
                     FolderOpenOutcome::Ignored
                 );
             } else {
-                app.load_folder(outside);
+                app.load_folder_and_finish_for_test(outside);
             }
 
             assert_eq!(app.current_folder, current_before);
@@ -16930,17 +18387,21 @@ mod startup_open_path_resolve_tests {
                 app.tmp.path().join("unresolved-startup-target"),
             )
             .unwrap(),
-            owner: StartupOpenPathOwner::Activation,
+            owner: StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
             cancel: Arc::clone(&cancel),
             rx: resolve_rx,
             started_at: std::time::Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
         });
         let outside = app.tmp.path().join("outside-startup-snapshot");
         std::fs::create_dir_all(&outside).unwrap();
 
-        app.load_folder(outside);
+        app.load_folder_and_finish_for_test(outside);
 
         let pending = app
             .startup_open_path_resolve_pending
@@ -16969,7 +18430,7 @@ mod startup_open_path_resolve_tests {
         let outside = app.tmp.path().join("outside-bookmark-snapshot");
         std::fs::create_dir_all(&outside).unwrap();
 
-        app.load_folder(outside);
+        app.load_folder_and_finish_for_test(outside);
 
         assert_eq!(
             app.bookmark_open_pending
@@ -17035,7 +18496,7 @@ mod startup_open_path_resolve_tests {
         let destination = app.tmp.path().join("normal-scan-destination");
         std::fs::create_dir_all(&destination).unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
@@ -17338,6 +18799,10 @@ mod startup_open_path_resolve_tests {
             bookmark_relative_page_openable: None,
             elapsed_ms: 1.0,
             direct_media: None,
+            folder_scan: None,
+            scan_policy: None,
+            scan_policy_mixed: false,
+            default_target: None,
         })
         .expect("held resolver receiver must remain owned");
 
@@ -17592,6 +19057,10 @@ mod startup_open_path_resolve_tests {
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             },
             &egui::Context::default(),
         );
@@ -17753,7 +19222,7 @@ mod startup_open_path_resolve_tests {
         let destination = app.tmp.path().join("manual-navigation-after-convert");
         std::fs::create_dir_all(&destination).unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
@@ -17872,11 +19341,15 @@ mod startup_open_path_resolve_tests {
                 r"\\server\offline\book.zip",
             ))
             .unwrap(),
-            owner: StartupOpenPathOwner::Activation,
+            owner: StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
             started_at: std::time::Instant::now() - std::time::Duration::from_millis(500),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
         });
 
@@ -17907,11 +19380,15 @@ mod startup_open_path_resolve_tests {
                 r"\\server\slow\old.zip",
             ))
             .unwrap(),
-            owner: StartupOpenPathOwner::Activation,
+            owner: StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
             cancel: Arc::clone(&old_cancel),
             rx,
             started_at: std::time::Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
         });
 
@@ -17943,7 +19420,7 @@ mod startup_open_path_resolve_tests {
         let destination = app.tmp.path().join("manual-navigation");
         std::fs::create_dir_all(&destination).unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.startup_open_path_resolve_pending.is_none());
@@ -17961,6 +19438,10 @@ mod startup_open_path_resolve_tests {
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             })
             .is_err(),
             "late result receiver must be gone"
@@ -17991,6 +19472,7 @@ mod startup_open_path_resolve_tests {
             #[cfg(windows)]
             lease: crate::app::DetachedSessionLease { window_id: 8_589 },
             source_path: source.clone(),
+            target: crate::app::DetachedZipTarget::RootBook,
             collection_restore: None,
         };
 
@@ -18011,6 +19493,10 @@ mod startup_open_path_resolve_tests {
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             })
             .is_err(),
             "late bookmark completion receiver must be gone"
@@ -18050,7 +19536,10 @@ mod startup_open_path_resolve_tests {
         assert!(
             app.startup_open_path_resolve_pending
                 .as_ref()
-                .is_some_and(|pending| matches!(pending.owner, StartupOpenPathOwner::Activation))
+                .is_some_and(|pending| matches!(
+                    pending.owner,
+                    StartupOpenPathOwner::Activation(_)
+                ))
         );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -18129,6 +19618,10 @@ mod startup_open_path_resolve_tests {
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             },
             &ctx,
         );
@@ -18205,7 +19698,7 @@ mod startup_open_path_resolve_tests {
         let destination = app.tmp.path().join("other-folder");
         std::fs::create_dir_all(&destination).unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(app.bookmark_open_pending.is_none());
         assert!(app.bookmark_view_state.is_none());
@@ -18612,6 +20105,7 @@ mod phase_c_key_tests {
                 path: page,
                 mtime: 0,
                 size: Some(1),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                 is_video: false,
             }],
             app.settings.stack_separator,
@@ -18884,7 +20378,7 @@ mod phase_c_key_tests {
             std::fs::create_dir_all(later.join("a-first")).unwrap();
             std::fs::create_dir_all(later.join("child")).unwrap();
             std::fs::write(child.join("page.jpg"), b"fixture").unwrap();
-            app.load_folder(child.clone());
+            app.load_folder_and_finish_for_test(child.clone());
             app.finish_page_identity_preparation_for_test();
             app.selected = Some(0);
             let source_rows = app.items.clone();
@@ -18948,7 +20442,7 @@ mod phase_c_key_tests {
         std::fs::create_dir_all(parent.join("a-first")).unwrap();
         std::fs::create_dir_all(&child).unwrap();
         std::fs::write(child.join("page.jpg"), b"fixture").unwrap();
-        app.load_folder(child.clone());
+        app.load_folder_and_finish_for_test(child.clone());
         app.finish_page_identity_preparation_for_test();
         app.selected = Some(0);
         let rows = app.items.clone();
@@ -19154,8 +20648,10 @@ mod phase_c_key_tests {
         let other = GridItem::Folder(PathBuf::from(r"C:\OtherFolder"));
         let source = crate::folder_thumb_pins::source_from_grid_item(&drive_root, &pinned).unwrap();
         app.current_folder = Some(drive_root.clone());
-        app.folder_pin_map
-            .insert(crate::path_key::normalize_keep_drive(&drive_root), source);
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&drive_root),
+            source.into(),
+        );
 
         assert!(
             app.should_force_cache_for_drive_list_pin(&pinned),
@@ -19221,8 +20717,11 @@ mod phase_c_key_tests {
             app.settings.folder_thumb_depth as usize,
         )
         .unwrap();
-        let pinned_parent_key =
-            crate::thumb_loader::pinned_folder_row_key(&parent_key, &resolved.source_id, None);
+        let pinned_parent_key = resolved.pinned_cache_key(
+            &parent_key,
+            crate::folder_thumb_pins::PinKeyMode::Exact,
+            None,
+        );
         parent_db
             .save(
                 &pinned_parent_key,
@@ -19232,6 +20731,8 @@ mod phase_c_key_tests {
                 4,
                 Some((80, 60)),
                 &webp_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let auto_key = container_cache_base_key(
@@ -19250,13 +20751,17 @@ mod phase_c_key_tests {
                 4,
                 Some((80, 60)),
                 &webp_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
 
         app.items = vec![GridItem::Folder(drive_root.clone())];
         app.image_metas = vec![None];
-        app.folder_pin_map
-            .insert(crate::path_key::normalize_keep_drive(&drive_root), source);
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&drive_root),
+            source.into(),
+        );
 
         let drive_list_db = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -19277,6 +20782,58 @@ mod phase_c_key_tests {
             app.folder_thumb_pin_db.as_deref(),
         )
         .expect("drive-list folder pin should create a cache-only request");
+        let seeded_key = cache_map.read().unwrap().keys().next().unwrap().clone();
+        assert_eq!(
+            cache_map.read().unwrap()[&seeded_key].cover,
+            crate::cover_identity::CoverIdentity::Legacy
+        );
+        let cover = crate::cover_identity::CoverIdentity::Page(
+            crate::adjustment_db::normalize_path(&pinned_folder.join("cover.epub.png")),
+        );
+        parent_db
+            .save(
+                &pinned_parent_key,
+                resolved.mtime,
+                resolved.file_size,
+                4,
+                4,
+                Some((80, 60)),
+                &webp_bytes,
+                &cover,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        // §1.718 §7: the provisional seed copies the selected catalog row.
+        // Updating the current pin's v2 row cannot relabel the v3 auto pixels.
+        app.seed_drive_list_pin_thumbs_from_catalog(&cache_map, Some(&drive_list_db));
+        assert_eq!(
+            cache_map.read().unwrap()[&seeded_key].cover,
+            crate::cover_identity::CoverIdentity::Legacy
+        );
+        assert_eq!(
+            drive_list_db.load_one(&seeded_key).unwrap().unwrap().cover,
+            crate::cover_identity::CoverIdentity::Legacy
+        );
+        // Upgrade the actual copy source without changing bytes, stamp or dimensions.
+        parent_db
+            .save(
+                &auto_key,
+                resolved.mtime,
+                resolved.file_size,
+                4,
+                4,
+                Some((80, 60)),
+                &webp_bytes,
+                &cover,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        app.seed_drive_list_pin_thumbs_from_catalog(&cache_map, Some(&drive_list_db));
+        assert_eq!(cache_map.read().unwrap()[&seeded_key].cover, cover);
+        assert_eq!(
+            drive_list_db.load_one(&seeded_key).unwrap().unwrap().cover,
+            cover
+        );
         req.items_gen = app.items_generation;
         assert!(
             req.pinned_only.as_ref().unwrap().seed_proof.is_none(),
@@ -19385,7 +20942,7 @@ mod phase_c_key_tests {
             ContainerKindForPin::Folder,
             &std::collections::HashMap::from([(
                 crate::path_key::normalize_keep_drive(&child),
-                page_pin,
+                page_pin.into(),
             )]),
             &std::collections::HashMap::new(),
             Some(pins.as_ref()),
@@ -19420,10 +20977,22 @@ mod phase_c_key_tests {
                 4,
                 None,
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         parent
-            .save(&auto_key, writer.mtime, writer.file_size, 4, 4, None, &webp)
+            .save(
+                &auto_key,
+                writer.mtime,
+                writer.file_size,
+                4,
+                4,
+                None,
+                &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         app.items = vec![GridItem::Folder(drive.clone())];
         app.image_metas = vec![None];
@@ -19432,7 +21001,8 @@ mod phase_c_key_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "child".into(),
                 kind: crate::folder_thumb_pins::FileKind::Folder,
-            },
+            }
+            .into(),
         );
         let drive_catalog = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -19557,8 +21127,10 @@ mod phase_c_key_tests {
             kind: crate::folder_thumb_pins::FileKind::Folder,
         };
         app.items = vec![GridItem::Folder(drive.clone())];
-        app.folder_pin_map
-            .insert(crate::path_key::normalize_keep_drive(&drive), root_pin);
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&drive),
+            root_pin.into(),
+        );
         let req = make_drive_list_pin_load_request(
             &app.items[0],
             0,
@@ -19762,13 +21334,15 @@ mod phase_c_key_tests {
                 &old_webp,
                 Some(crate::catalog::FolderThumbProvenance::AutoSelected),
                 Some(&proof),
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         app.items = vec![GridItem::Folder(drive.clone())];
         app.image_metas = vec![None];
         app.folder_pin_map.insert(
             crate::path_key::normalize_keep_drive(&drive),
-            source.clone(),
+            source.clone().into(),
         );
         let target = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -19785,10 +21359,8 @@ mod phase_c_key_tests {
             .unwrap(),
             &source,
         );
-        map.write().unwrap().insert(
-            drive_list_pinned_cache_key(&prefix, old.generation_id, old.pdf_size as i64),
-            parent.load_one(&key).unwrap().unwrap(),
-        );
+        // Match production: seed both the drive-list DB and its memory copy.
+        // Prefix previews read the DB, so a memory-only row is not a valid fixture.
         app.seed_drive_list_pin_thumbs_from_catalog(&map, Some(&target));
         let load = |app: &AppTestEnv,
                     map: &std::sync::Arc<
@@ -19810,7 +21382,7 @@ mod phase_c_key_tests {
                 &mut req.clone(),
                 map,
                 &tx,
-                None,
+                Some(&target),
                 64,
                 75,
                 64,
@@ -19881,6 +21453,8 @@ mod phase_c_key_tests {
                 &old_webp,
                 Some(crate::catalog::FolderThumbProvenance::AutoSelected),
                 Some(&current_proof),
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         app.seed_drive_list_pin_thumbs_from_catalog(&map, Some(&target));
@@ -19916,7 +21490,7 @@ mod phase_c_key_tests {
         };
         let writer_pins = std::collections::HashMap::from([(
             crate::path_key::normalize_keep_drive(&child),
-            page_zero.clone(),
+            page_zero.clone().into(),
         )]);
         let writer_req = apply_folder_thumb_pin(
             writer_base,
@@ -19945,8 +21519,13 @@ mod phase_c_key_tests {
                 4,
                 None,
                 &old_webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
+        for cached_key in target.list_filenames_with_prefix(&prefix).unwrap() {
+            target.delete_one(&cached_key).unwrap();
+        }
         map.write()
             .unwrap()
             .retain(|cached_key, _| !cached_key.starts_with(&prefix));
@@ -19970,6 +21549,8 @@ mod phase_c_key_tests {
                 4,
                 None,
                 &old_webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         app.seed_drive_list_pin_thumbs_from_catalog(&map, Some(&target));
@@ -19982,7 +21563,7 @@ mod phase_c_key_tests {
         };
         let page_one_pins = std::collections::HashMap::from([(
             crate::path_key::normalize_keep_drive(&child),
-            page_one.clone(),
+            page_one.clone().into(),
         )]);
         let page_one_writer = apply_folder_thumb_pin(
             LoadRequest {
@@ -20027,6 +21608,8 @@ mod phase_c_key_tests {
                 4,
                 None,
                 &page_one_webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         if case == "new_generation" {
@@ -20055,8 +21638,14 @@ mod phase_c_key_tests {
                     &old_webp,
                     Some(crate::catalog::FolderThumbProvenance::AutoSelected),
                     Some(&old_proof),
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
+            // Recreate an old-only seed in both stores, not just the memory copy.
+            for cached_key in target.list_filenames_with_prefix(&prefix).unwrap() {
+                target.delete_one(&cached_key).unwrap();
+            }
             map.write()
                 .unwrap()
                 .retain(|cached_key, _| !cached_key.starts_with(&prefix));
@@ -20081,6 +21670,8 @@ mod phase_c_key_tests {
                     4,
                     None,
                     &new_webp,
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
             let (seed, final_red, finalized, messages) = load(&app, &map);
@@ -20215,7 +21806,7 @@ mod phase_c_key_tests {
             pins.set(&grandchild, page).unwrap();
             let pin_map = std::collections::HashMap::from([(
                 crate::path_key::normalize_keep_drive(&child),
-                child_source.clone(),
+                child_source.clone().into(),
             )]);
             let request = apply_folder_thumb_pin(
                 LoadRequest {
@@ -20260,10 +21851,30 @@ mod phase_c_key_tests {
             data
         };
         parent
-            .save(&page_one_key, 901, 19, 4, 4, None, &webp(240))
+            .save(
+                &page_one_key,
+                901,
+                19,
+                4,
+                4,
+                None,
+                &webp(240),
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         parent
-            .save(&page_zero_key, 901, 19, 4, 4, None, &webp(40))
+            .save(
+                &page_zero_key,
+                901,
+                19,
+                4,
+                4,
+                None,
+                &webp(40),
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         app.items = vec![GridItem::Folder(drive.clone())];
         app.image_metas = vec![None];
@@ -20272,7 +21883,8 @@ mod phase_c_key_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "child".into(),
                 kind: crate::folder_thumb_pins::FileKind::Folder,
-            },
+            }
+            .into(),
         );
         let drive_list_db = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -20345,7 +21957,8 @@ mod phase_c_key_tests {
             crate::folder_thumb_pins::FolderPinSource::PdfPage {
                 pdf_rel: "moved.epub".into(),
                 page: 0,
-            },
+            }
+            .into(),
         )]);
         let req = apply_folder_thumb_pin(
             base,
@@ -20398,7 +22011,7 @@ mod phase_c_key_tests {
         let target = crate::catalog::CatalogDb::open(&cache_dir, &epub).unwrap();
         let map = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
         app.setup_virtual_folder_seed_and_writeback(&epub, &target, &map);
-        assert!(app.virtual_folder_writeback.is_none());
+        assert!(app.virtual_folder_parent.is_none());
         assert!(map.read().unwrap().is_empty());
         assert!(
             app.pdf_prefetch_grace_until.is_some(),
@@ -20435,13 +22048,25 @@ mod phase_c_key_tests {
             )
             .unwrap();
         parent_db
-            .save(&parent_key, 222, 0, 4, 4, Some((100, 50)), &webp_bytes)
+            .save(
+                &parent_key,
+                222,
+                0,
+                4,
+                4,
+                Some((100, 50)),
+                &webp_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
 
         app.items = vec![GridItem::Folder(drive_root.clone())];
         app.image_metas = vec![None];
-        app.folder_pin_map
-            .insert(crate::path_key::normalize_keep_drive(&drive_root), source);
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&drive_root),
+            source.into(),
+        );
 
         let drive_list_db = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -20529,13 +22154,17 @@ mod phase_c_key_tests {
                 4,
                 Some((120, 80)),
                 &wrong_webp_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
 
         app.items = vec![GridItem::Folder(drive_root.clone())];
         app.image_metas = vec![None];
-        app.folder_pin_map
-            .insert(crate::path_key::normalize_keep_drive(&drive_root), source);
+        app.folder_pin_map.insert(
+            crate::path_key::normalize_keep_drive(&drive_root),
+            source.into(),
+        );
 
         let drive_list_db = std::sync::Arc::new(
             crate::catalog::CatalogDb::open(&cache_dir, &drive_list_catalog_path()).unwrap(),
@@ -20639,6 +22268,10 @@ mod folder_pane_open_nav_tests {
 
     fn empty_scan() -> ScannedDir {
         ScannedDir {
+            folder_order_inventory: Default::default(),
+            folder_order_input: Default::default(),
+            duration_facts: None,
+            page_count_facts: None,
             precise_stamps: Default::default(),
             reconcile: None,
             auxiliary_media: Default::default(),
@@ -20658,8 +22291,10 @@ mod folder_pane_open_nav_tests {
         app.current_folder = Some(current);
 
         let (tx, rx) = mpsc::channel();
-        tx.send(Ok(empty_scan())).expect("send scan");
+        tx.send(app.folder_open_scan_reply_for_test(Ok(empty_scan())))
+            .expect("send scan");
         app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
             path: target.clone(),
@@ -20697,6 +22332,7 @@ mod folder_pane_open_nav_tests {
         let cancel = Arc::new(AtomicBool::new(false));
 
         app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
             path: target,
@@ -20727,6 +22363,7 @@ mod folder_pane_open_nav_tests {
         let (pane_tx, pane_rx) = mpsc::channel();
         let pane_cancel = Arc::new(AtomicBool::new(false));
         app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
             path: app.tmp.path().join("exact-pane-target"),
@@ -20751,7 +22388,11 @@ mod folder_pane_open_nav_tests {
                 .is_err(),
             "the previous tree-order worker must no longer have an apply receiver"
         );
-        assert!(pane_tx.send(Ok(empty_scan())).is_ok());
+        assert!(
+            pane_tx
+                .send(app.folder_open_scan_reply_for_test(Ok(empty_scan())))
+                .is_ok()
+        );
         app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
     }
 }
@@ -20782,11 +22423,15 @@ mod quick_folder_restart_tests {
         env.settings.startup_list_restore = None;
         env.settings.save();
         drop(env.app);
-        env.app = App::new_from_settings(crate::settings::Settings::load());
+        env.app = env.ai_runtime_cleanup.app_from_settings_after_drop(
+            crate::settings::Settings::load(),
+            AiRuntimeFixture::NotStarted,
+        );
         assert_eq!(env.active_quick_folder_slot, None);
         let before = env.quick_folder_workspaces.clone();
 
         env.open_default_startup_target();
+        env.finish_startup_open_path_resolve_for_test();
         assert!(matches!(
             env.pdf_enumerate_pending.as_ref().map(|pending| &pending.5),
             Some(PdfOpenPhase::ColdCandidate { .. })
@@ -20815,13 +22460,15 @@ mod quick_folder_restart_tests {
         let saved = crate::settings::Settings::load();
         assert_eq!(saved.active_quick_folder_slot, None);
         assert_eq!(saved.last_folder.as_ref(), Some(&pdf));
-        env.app = App::new_from_settings(saved);
+        env.app = env
+            .ai_runtime_cleanup
+            .app_from_settings_after_drop(saved, AiRuntimeFixture::NotStarted);
         assert_eq!(env.active_quick_folder_slot, None);
 
         // A later successful open must still have no workspace owner.
         let folder = env.tmp.path().join("after-cancel");
         std::fs::create_dir(&folder).unwrap();
-        env.load_folder(folder);
+        env.load_folder_and_finish_for_test(folder);
         assert_eq!(env.active_quick_folder_slot, None);
         assert_eq!(env.quick_folder_workspaces, before);
         assert_eq!(env.settings.recent_folders, before[0].recent_folders);
@@ -20862,10 +22509,13 @@ mod quick_folder_restart_tests {
         let saved = crate::settings::Settings::load();
         assert_eq!(saved.active_quick_folder_slot, active);
         assert_eq!(saved.last_folder.as_ref(), Some(previous));
-        env.app = App::new_from_settings(saved);
+        env.app = env
+            .ai_runtime_cleanup
+            .app_from_settings_after_drop(saved, AiRuntimeFixture::NotStarted);
         // Constructor must restore ownership before the first startup open.
         assert_eq!(env.active_quick_folder_slot, active);
         env.open_default_startup_target();
+        env.finish_startup_open_path_resolve_for_test();
         assert_eq!(env.current_folder.as_ref(), Some(previous));
         assert_eq!(env.active_quick_folder_slot, active);
         for (idx, workspace) in before.iter().enumerate() {
@@ -20969,7 +22619,8 @@ mod phase_c_folder_nav_history_tests {
                     std::fs::write(target.join(name), []).unwrap();
                     std::fs::write(origin.join(name), []).unwrap();
                 }
-                app.load_folder_with_scan(origin.clone(), None);
+                app.app.load_folder(origin.clone());
+                app.finish_direct_navigation_scan_before_hydration_for_test();
                 assert_eq!(
                     app.modal_dialog_block_reason(),
                     Some("sidecar_restore"),
@@ -21026,7 +22677,7 @@ mod phase_c_folder_nav_history_tests {
             let target = app.tmp.path().join("focused-target");
             std::fs::create_dir_all(&origin).unwrap();
             std::fs::create_dir_all(&target).unwrap();
-            app.load_folder_with_scan(origin.clone(), None);
+            app.load_folder_and_finish_for_test(origin.clone());
             app.folder_nav_back_stack = vec![FolderNavHistoryTarget::Path(target.clone()).into()];
             let ctx = egui::Context::default();
             crate::ime_focus::install_ime_input_policy(&ctx);
@@ -21580,10 +23231,16 @@ mod phase_c_folder_nav_history_tests {
             .expect("book resume DB")
             .set(&book, 12)
             .expect("seed book resume");
-        app.last_book_resume = Some((book.clone(), 12, None, None));
-        app.settings
-            .video_resume_positions
-            .insert("/miv-test/movie.mp4".to_string(), 91.5);
+        app.last_book_resume = Some((
+            crate::book_resume_key::BookResumeKey::legacy(&book),
+            12,
+            None,
+            None,
+        ));
+        app.settings.video_resume_positions.insert(
+            "/miv-test/movie.mp4".to_string(),
+            crate::settings::VideoResumePosition::Media(91.5),
+        );
         app.settings.save();
 
         let _ = app.apply_ring_action(
@@ -21638,11 +23295,11 @@ mod phase_c_folder_nav_history_tests {
         assert_eq!(app.checked, HashSet::from([1, 3]));
         assert_eq!(
             app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
+                path.storage_key(),
                 *page,
                 *meter
             )),
-            Some((book.clone(), 12, None))
+            Some((crate::path_key::normalize(&book), 12, None))
         );
         assert_eq!(
             app.book_resume_db
@@ -21653,7 +23310,8 @@ mod phase_c_folder_nav_history_tests {
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get("/miv-test/movie.mp4"),
+                .get("/miv-test/movie.mp4")
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&91.5)
         );
         assert_eq!(
@@ -21688,7 +23346,10 @@ mod phase_c_folder_nav_history_tests {
                 .all(Vec::is_empty)
         );
         assert_eq!(
-            persisted.video_resume_positions.get("/miv-test/movie.mp4"),
+            persisted
+                .video_resume_positions
+                .get("/miv-test/movie.mp4")
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&91.5)
         );
         assert_eq!(
@@ -22001,11 +23662,13 @@ mod phase_c_folder_nav_history_tests {
         while std::time::Instant::now() < deadline {
             app.settle_open_path_classification_for_test();
             app.poll_sidecar_restore(&ctx);
+            app.poll_direct_navigation_scan_for_test(&ctx);
             if app
                 .top_level_grid_view
                 .history_navigation_transition()
                 .is_none()
                 && !app.sidecar_restore_active()
+                && !app.direct_navigation_scan_pending()
             {
                 return;
             }
@@ -22089,7 +23752,7 @@ mod phase_c_folder_nav_history_tests {
         let epub = app.tmp.path().join("unconverted.epub");
         std::fs::write(&epub, b"test EPUB source").unwrap();
         app.active_quick_folder_slot = None;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         app.settings
             .set_archive_file_handling(ArchiveFileHandling::Ask);
         let rows = app.items.clone();
@@ -22176,7 +23839,7 @@ mod phase_c_folder_nav_history_tests {
         let old = app.tmp.path().join("epub-publish-old");
         std::fs::create_dir(&old).unwrap();
         app.active_quick_folder_slot = None;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         let epub = app.tmp.path().join("published.epub");
         std::fs::write(&epub, b"test EPUB source").unwrap();
         app.settings
@@ -22278,7 +23941,7 @@ mod phase_c_folder_nav_history_tests {
         let old = app.tmp.path().join("epub-ignore-old");
         std::fs::create_dir(&old).unwrap();
         app.active_quick_folder_slot = None;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         let epub = app.tmp.path().join("ignored.epub");
         std::fs::write(&epub, b"test EPUB source").unwrap();
         let before = app.folder_nav_history_snapshot();
@@ -22323,7 +23986,7 @@ mod phase_c_folder_nav_history_tests {
         let old = app.tmp.path().join("epub-save-old");
         std::fs::create_dir(&old).unwrap();
         app.active_quick_folder_slot = None;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         app.finish_page_identity_preparation_for_test();
         let epub = app.tmp.path().join("save-book.epub");
         let pdf = epub.with_extension("pdf");
@@ -22364,6 +24027,7 @@ mod phase_c_folder_nav_history_tests {
                 path: pdf.clone(),
                 reused_cache: false,
                 user_data_errors: Vec::new(),
+                metadata: Default::default(),
             },
             old_state.surface_generation,
             old_state.smart_transition_sequence,
@@ -22414,7 +24078,7 @@ mod phase_c_folder_nav_history_tests {
         let old = app.tmp.path().join("epub-supersede-old");
         std::fs::create_dir(&old).unwrap();
         app.active_quick_folder_slot = None;
-        app.load_folder(old.clone());
+        app.load_folder_and_finish_for_test(old.clone());
         let epub = app.tmp.path().join("same.epub");
         std::fs::write(&epub, b"test EPUB source").unwrap();
         app.settings
@@ -23507,6 +25171,10 @@ mod phase_c_folder_nav_history_tests {
             location_root_for_path(&PathBuf::from(r"\\server\share\books\p001.jpg")),
             Some(PathBuf::from(r"\\server\share\"))
         );
+        assert_eq!(
+            location_root_for_path(&PathBuf::from(r"\\?\UNC\server\share\books\p001.jpg")),
+            Some(PathBuf::from(r"\\?\UNC\server\share\"))
+        );
     }
 
     #[test]
@@ -23652,7 +25320,12 @@ mod phase_c_folder_nav_history_tests {
             "ESC の戻り先はキャッシュフォルダではなく元 .lzh の親フォルダ"
         );
         // 戻り先で元アーカイブ (.lzh) を選択状態にするヒント。
-        assert_eq!(app.select_after_load.as_deref(), Some("C165_206.LZH"));
+        assert_eq!(
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
+            Some("C165_206.LZH")
+        );
     }
 
     #[test]
@@ -23903,7 +25576,7 @@ mod phase_c_folder_nav_history_tests {
             },
         ));
 
-        app.load_folder(current);
+        app.load_folder_and_finish_for_test(current);
 
         assert_eq!(
             app.folder_nav_history_snapshot().back_stack,
@@ -24269,7 +25942,7 @@ mod phase_c_folder_nav_history_tests {
             }
             std::fs::write(source.join("source.jpg"), b"source").unwrap();
             std::fs::write(old_destination.join("old.jpg"), b"old").unwrap();
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             app.selected = Some(0);
             app.settings.facet_filter.exts.insert("jpg".into());
             let rows = app.items.clone();
@@ -24349,7 +26022,7 @@ mod phase_c_folder_nav_history_tests {
                 .unwrap()
                 .set_user_rating(&key, 3, Some(&meta))
                 .unwrap();
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             app.selected = Some(0);
             app.settings.facet_filter.exts.insert("jpg".into());
             let rows = app.items.clone();
@@ -24418,7 +26091,7 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&source).unwrap();
         std::fs::create_dir_all(&old_destination).unwrap();
         std::fs::write(source.join("source.jpg"), b"source").unwrap();
-        app.load_folder(source.clone());
+        app.load_folder_and_finish_for_test(source.clone());
         app.selected = Some(0);
         app.settings.facet_filter.exts.insert("jpg".into());
         let rows = app.items.clone();
@@ -24493,7 +26166,7 @@ mod phase_c_folder_nav_history_tests {
             }
             let image = source.join("source.jpg");
             std::fs::write(&image, b"source").unwrap();
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             app.selected = Some(0);
             app.settings.facet_filter.exts.insert("jpg".into());
             let rows = app.items.clone();
@@ -24657,6 +26330,10 @@ mod phase_c_folder_nav_history_tests {
                 panic!("fixture expected folder preflight");
             };
             let mut scan = crate::app::folder_scan::ScannedDir {
+                folder_order_inventory: Default::default(),
+                folder_order_input: Default::default(),
+                duration_facts: None,
+                page_count_facts: None,
                 precise_stamps: Default::default(),
                 reconcile: None,
                 auxiliary_media: Default::default(),
@@ -24978,7 +26655,7 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&other).unwrap();
         let book = parent.join("book.zip");
         write_1328_zip(&book);
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         app.settings.facet_filter.exts.insert("zip".into());
         app.rebuild_visible_indices();
         let rows = app.items.clone();
@@ -24989,6 +26666,7 @@ mod phase_c_folder_nav_history_tests {
             path,
             source: crate::app::GridVirtualOpenSource::Direct,
             effects: crate::app::GridVirtualOpenEffects {
+                rating_suppression: None,
                 auto_fullscreen: false,
                 suppress_rating_filter: false,
                 suppress_facet_filter: true,
@@ -25059,13 +26737,14 @@ mod phase_c_folder_nav_history_tests {
             std::io::Write::write_all(&mut zip, b"page").unwrap();
         }
         zip.finish().unwrap();
-        app.load_folder(parent);
+        app.load_folder_and_finish_for_test(parent);
         app.settings.facet_filter.exts.insert("zip".into());
         assert!(
             app.start_grid_virtual_open(crate::app::GridVirtualOpenIntent {
                 path: book.clone(),
                 source: crate::app::GridVirtualOpenSource::Direct,
                 effects: crate::app::GridVirtualOpenEffects {
+                    rating_suppression: None,
                     auto_fullscreen: false,
                     suppress_rating_filter: false,
                     suppress_facet_filter: true,
@@ -25140,13 +26819,14 @@ mod phase_c_folder_nav_history_tests {
             std::io::Write::write_all(&mut zip, b"page").unwrap();
         }
         zip.finish().unwrap();
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         app.settings.facet_filter.exts.insert("zip".into());
         assert!(
             app.start_grid_virtual_open(crate::app::GridVirtualOpenIntent {
                 path: book.clone(),
                 source: crate::app::GridVirtualOpenSource::Direct,
                 effects: crate::app::GridVirtualOpenEffects {
+                    rating_suppression: None,
                     auto_fullscreen: false,
                     suppress_rating_filter: false,
                     suppress_facet_filter: true,
@@ -25235,7 +26915,7 @@ mod phase_c_folder_nav_history_tests {
             let folder = app.tmp.path().join("refresh-search-folder");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("match-old.jpg"), []).unwrap();
-            app.load_folder(folder.clone());
+            app.load_folder_and_finish_for_test(folder.clone());
             finish_staged_physical_history_for_test(&mut app);
             let ctx = egui::Context::default();
             app.show_search_bar = true;
@@ -25310,7 +26990,7 @@ mod phase_c_folder_nav_history_tests {
                 &["root.jpg", "A/cover.jpg", "A/sub/1.jpg", "A/sub/2.jpg"],
             );
             app.settings.auto_fullscreen_zip_pdf = false;
-            app.load_folder(book.clone());
+            app.load_folder_and_finish_for_test(book.clone());
             finish_staged_physical_history_for_test(&mut app);
             app.zip_nav_enter("A/");
             app.zip_nav_enter("A/sub/");
@@ -25369,7 +27049,7 @@ mod phase_c_folder_nav_history_tests {
         app.settings.auto_fullscreen_zip_pdf = false;
         let book = app.tmp.path().join("refresh-missing.zip");
         section1353_write_zip(&book, &["root.jpg", "A/cover.jpg", "A/sub/1.jpg"]);
-        app.load_folder(book.clone());
+        app.load_folder_and_finish_for_test(book.clone());
         finish_staged_physical_history_for_test(&mut app);
         app.zip_nav_enter("A/");
         app.settings.facet_filter.exts.insert("png".into());
@@ -25398,7 +27078,7 @@ mod phase_c_folder_nav_history_tests {
             std::fs::create_dir_all(&parent).unwrap();
             let book = parent.join("book.zip");
             section1353_write_zip(&book, &["root.jpg", "A/cover.jpg", "A/sub/1.jpg"]);
-            app.load_folder(parent);
+            app.load_folder_and_finish_for_test(parent);
             finish_staged_physical_history_for_test(&mut app);
             app.settings.facet_filter.exts.insert("zip".into());
             let outer_filter = app.settings.facet_filter.clone();
@@ -25407,6 +27087,7 @@ mod phase_c_folder_nav_history_tests {
                     path: book.clone(),
                     source: crate::app::GridVirtualOpenSource::Direct,
                     effects: crate::app::GridVirtualOpenEffects {
+                        rating_suppression: None,
                         auto_fullscreen: false,
                         suppress_rating_filter: false,
                         suppress_facet_filter: true,
@@ -25474,7 +27155,7 @@ mod phase_c_folder_nav_history_tests {
         app.settings.auto_fullscreen_zip_pdf = false;
         let book = app.tmp.path().join("refresh-cancel.zip");
         section1353_write_zip(&book, &["root.jpg", "A/1.jpg"]);
-        app.load_folder(book.clone());
+        app.load_folder_and_finish_for_test(book.clone());
         finish_staged_physical_history_for_test(&mut app);
         app.zip_nav_enter("A/");
         finish_staged_physical_history_for_test(&mut app);
@@ -25491,7 +27172,7 @@ mod phase_c_folder_nav_history_tests {
         assert_eq!(app.facet_navigation, facet);
         let other = app.tmp.path().join("other");
         std::fs::create_dir(&other).unwrap();
-        app.load_folder(other.clone());
+        app.load_folder_and_finish_for_test(other.clone());
         finish_staged_physical_history_for_test(&mut app);
         assert_eq!(app.current_folder.as_ref(), Some(&other));
         assert!(app.zip_nav.is_none());
@@ -25856,7 +27537,7 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&parent).unwrap();
         let book = parent.join("book.zip");
         write_1328_zip(&book);
-        app.load_folder(book.clone());
+        app.load_folder_and_finish_for_test(book.clone());
         finish_staged_physical_history_for_test(&mut app);
         let owner = crate::app::QuickFolderSwitchLoadOwner {
             source_context: app.projected_viewer_context_id(),
@@ -26006,6 +27687,7 @@ mod phase_c_folder_nav_history_tests {
             path: book.clone(),
             source: crate::app::GridVirtualOpenSource::Rating(owner),
             effects: crate::app::GridVirtualOpenEffects {
+                rating_suppression: None,
                 auto_fullscreen: false,
                 suppress_rating_filter: false,
                 suppress_facet_filter: true,
@@ -26038,6 +27720,8 @@ mod phase_c_folder_nav_history_tests {
 
     #[test]
     fn section1339_reported_rating_zip_fullscreen_bs_toolbar_back_forward() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         app.active_quick_folder_slot = None;
         let parent = app.tmp.path().join("facet-rated");
@@ -26062,6 +27746,7 @@ mod phase_c_folder_nav_history_tests {
             path: book.clone(),
             source: crate::app::GridVirtualOpenSource::Rating(owner),
             effects: crate::app::GridVirtualOpenEffects {
+                rating_suppression: None,
                 auto_fullscreen: false,
                 suppress_rating_filter: false,
                 suppress_facet_filter: true,
@@ -26521,6 +28206,8 @@ mod phase_c_folder_nav_history_tests {
                     48,
                     Some((36, 48)),
                     root_png.get_ref(),
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
         }
@@ -26838,6 +28525,8 @@ mod phase_c_folder_nav_history_tests {
                         128,
                         Some((96, 128)),
                         encoded.get_ref(),
+                        &crate::cover_identity::CoverIdentity::Legacy,
+                        crate::cover_auto_material::AutoMaterial::NotAutomatic,
                     )
                     .unwrap();
             }
@@ -27848,7 +29537,7 @@ mod phase_c_folder_nav_history_tests {
 
         let opened = app.tmp.path().join("opened-from-drive-list");
         std::fs::create_dir_all(&opened).unwrap();
-        app.load_folder(opened);
+        app.load_folder_and_finish_for_test(opened);
         app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.folder_history_back_target(),
@@ -27967,7 +29656,7 @@ mod phase_c_folder_nav_history_tests {
         let history_root = app
             .folder_nav_current_target()
             .expect("reading-history root");
-        app.load_folder(after.clone());
+        app.load_folder_and_finish_for_test(after.clone());
         app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.folder_nav_back_stack
@@ -28115,7 +29804,7 @@ mod phase_c_folder_nav_history_tests {
             ),
         });
 
-        app.load_folder(real);
+        app.load_folder_and_finish_for_test(real);
         assert!(app.subfolder_expansion_snapshot.is_none());
         assert!(app.folder_nav_subfolder_restore.is_some());
 
@@ -28700,7 +30389,9 @@ mod phase_c_folder_nav_history_tests {
             app.context_folder_jump_pending(),
             "a same-query result refresh cannot cancel a path-based jump"
         );
-        scan_tx.send(Ok(scan_directory(&destination))).unwrap();
+        scan_tx
+            .send(app.folder_open_scan_reply_for_test(Ok(scan_directory(&destination))))
+            .unwrap();
         let ready = app
             .poll_folder_pane_open(&ctx)
             .expect("the original scan still owns adoption");
@@ -28837,13 +30528,14 @@ mod phase_c_folder_nav_history_tests {
         app.settings.sidecar_backup_enabled = false;
         let origin = app.tmp.path().join("pane-search-origin");
         let directory = app.tmp.path().join("pane-search-destination");
+        std::fs::create_dir_all(&origin).unwrap();
         std::fs::create_dir_all(&directory).unwrap();
         let book = directory.join("z-book.zip");
         write_1328_zip(&book);
         arm_context_jump_source(
             &mut app,
             TopLevelSearchView::Favorite,
-            origin,
+            origin.clone(),
             GridItem::ZipFile(book.clone()),
         );
         app.favsearch.query = "book".into();
@@ -28853,7 +30545,8 @@ mod phase_c_folder_nav_history_tests {
         app.sync_folder_pane_state(&ctx);
         app.folder_pane.set_cursor(directory.clone());
         app.folder_pane.set_focus_tree();
-        // Real pane keyboard gate consumes Enter and starts the real directory scan.
+        // The real root pass decides keyboard ownership before the fixed pane
+        // consumer claims Enter and starts the directory scan.
         ctx.run_pass(
             egui::RawInput {
                 events: vec![egui::Event::Key {
@@ -28866,43 +30559,78 @@ mod phase_c_folder_nav_history_tests {
                 ..Default::default()
             },
             |ctx| {
-                assert!(app.handle_folder_pane_keyboard(ctx).is_none());
+                assert!(app.input_root_keyboard(ctx).0.is_none());
             },
         )
         .drop_without_applying_deltas();
-        assert!(app.folder_pane_open_pending.is_some());
+        let pending = app.folder_pane_open_pending.as_ref().unwrap();
+        assert!(matches!(
+            pending.purpose,
+            super::FolderOpenScanPurpose::JumpToPhysicalFolder { .. }
+        ));
+        let navigation = pending.navigation.clone().unwrap();
+        let cancel = pending.cancel.clone();
+        assert!(app.main_list_navigation_is_current(&navigation));
         refresh_favorite_zip_search_for_test(&mut app, &directory, &book);
+        assert!(app.main_list_navigation_is_current(&navigation));
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            app.folder_pane_open_pending
+                .as_ref()
+                .unwrap()
+                .navigation
+                .as_ref(),
+            Some(&navigation),
+            "same-query publication must retain the original pane request"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let ready = loop {
-            if let Some(ready) = app.poll_folder_pane_open(&ctx) {
-                break ready;
-            }
-            assert!(
-                app.folder_pane_open_pending.is_some(),
-                "same-query result publication cannot cancel pane navigation"
+        while app.current_folder.as_ref() != Some(&directory)
+            || app.folder_pane_open_pending.is_some()
+            || app.sidecar_restore_active()
+        {
+            // Use the real frame consumer: JumpToPhysicalFolder is adopted inside
+            // resolve_main_folder_open_ready and returns None rather than a Direct load.
+            app.post_render_main_navigation(
+                &ctx,
+                crate::app::update_phases::MainFrameNavigation {
+                    fav_nav: None,
+                    toolbar_fav_nav: None,
+                    fullscreen_close_nav: None,
+                    keyboard_nav: None,
+                    keyboard_nav_from_fullscreen_close: false,
+                    gamepad_nav: None,
+                    address_nav: None,
+                    open_folder_nav: None,
+                    context_nav: None,
+                    folder_pane_nav: None,
+                    grid_nav: None,
+                },
             );
+            app.poll_sidecar_restore(&ctx);
             assert!(
                 std::time::Instant::now() < deadline,
-                "pane scan must complete"
+                "pane scan must adopt through the main frame after the same-query refresh"
             );
             std::thread::yield_now();
-        };
-        let ready = app.resolve_main_folder_open_ready(&ctx, ready).unwrap();
-        app.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation(
-            ready.path,
-            Some(ready.scan),
-            super::OpenRequestOwner::Navigation,
-            None,
-            None,
-            ready.restore_intent,
-            ready.navigation,
-        );
+        }
         assert_eq!(app.current_folder.as_ref(), Some(&directory));
-        assert_eq!(app.favsearch.nav_stack.last(), Some(&directory));
+        assert!(!app.favsearch.active);
+        assert_eq!(
+            app.folder_history_back_target(),
+            Some(&FolderNavHistoryTarget::Path(origin.clone()))
+        );
         assert!(
             app.items
                 .iter()
                 .any(|item| item.drag_source_path() == Some(book.as_path()))
+        );
+        app.dispatch_folder_history_input_for_test(FolderHistoryDirection::Back);
+        finish_staged_physical_history_for_test(&mut app);
+        assert_eq!(app.current_folder.as_ref(), Some(&origin));
+        assert!(!app.favsearch.active);
+        assert_eq!(
+            app.folder_history_forward_target(),
+            Some(&FolderNavHistoryTarget::Path(directory))
         );
     }
 
@@ -29159,7 +30887,7 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&parent).unwrap();
         let book = parent.join("book.zip");
         write_1328_zip(&book);
-        env.load_folder(parent.clone());
+        env.load_folder_and_finish_for_test(parent.clone());
         // Production sanitizes pointer input during hydration; this harness must settle it first.
         env.finish_page_identity_preparation_for_test();
         env.address = book.to_string_lossy().into_owned();
@@ -29193,17 +30921,13 @@ mod phase_c_folder_nav_history_tests {
                 app.update_ime_state(ctx);
                 app.note_main_chrome_pointer_block_transition(ctx);
                 if let Some(nav) = app.render_toolbar(root_ui).1 {
-                    let crate::ui_main::AddressBarNav::Direct(path, restore_intent) = nav else {
-                        panic!("address Enter must produce Direct navigation");
+                    let crate::ui_main::AddressBarNav::AddressEnterPhysical(path) = nav else {
+                        panic!("address Enter must produce marked physical navigation");
                     };
-                    // The exact consumer used by App::update after merging AddressBarNav::Direct.
-                    app.open_direct_navigation_target(
-                        path,
-                        None,
-                        crate::app::OpenRequestOwner::Navigation,
-                        None,
-                        None,
-                        restore_intent,
+                    // The exact consumer used by App::update for address Enter.
+                    app.dispatch_address_input_with_scan_route(
+                        crate::ui_main::LocationJumpTarget::Physical(path),
+                        crate::app::DirectoryScanRoute::MainWorker,
                     );
                 }
             });
@@ -31031,7 +32755,8 @@ mod phase_c_drill_nav_tests {
 
         app.settings.facet_filter.edits.clear();
         app.local_adjust_page_keys.clear();
-        app.rotation_page_keys.insert(key);
+        app.rotation_page_keys
+            .insert(key, crate::rotation_db::Rotation::Cw90);
         app.settings
             .facet_filter
             .edits
@@ -32545,6 +34270,7 @@ mod phase_c_drill_nav_tests {
 
         app.activate_subfolder_expansion_button();
 
+        app.finish_direct_navigation_scan_for_test();
         assert!(!app.items_are_subfolder_expansion_view);
         assert!(!app.show_subfolder_expansion_dialog);
     }
@@ -33028,7 +34754,13 @@ mod phase_c_drill_nav_tests {
 
         app.record_reading_history_path(path.clone(), ReadingHistoryKind::Video, None, None, None);
         app.apply_remote_media_resume_update(path.clone(), 20.0, 100.0, false, true);
-        assert_eq!(app.settings.video_resume_positions.get(&key), Some(&20.0));
+        assert_eq!(
+            app.settings
+                .video_resume_positions
+                .get(&key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
+            Some(&20.0)
+        );
         #[cfg(windows)]
         assert_eq!(app.video_resume_thumb_last_request.get(&key), Some(&20_000));
         app.apply_remote_media_resume_update(path.clone(), 2.0, 100.0, false, true);
@@ -33083,7 +34815,10 @@ mod phase_c_drill_nav_tests {
 
         let path = std::path::PathBuf::from("c:/media/completed.mp4");
         let key = crate::adjustment_db::normalize_path(&path);
-        let mut resume = std::collections::HashMap::from([(key.clone(), 90.0)]);
+        let mut resume = std::collections::HashMap::from([(
+            key.clone(),
+            crate::settings::VideoResumePosition::Media(90.0),
+        )]);
         let mut watched = std::collections::HashSet::new();
         assert!(!crate::app::save_video_resume_position(
             &mut resume,
@@ -33333,7 +35068,11 @@ mod phase_c_drill_nav_tests {
             };
             assert_eq!(intent.path, book.clone());
             assert_eq!(
-                intent.effects.reading_history_return_from,
+                intent
+                    .effects
+                    .reading_history_return_from
+                    .as_deref()
+                    .cloned(),
                 from_history.then(|| crate::app::tests::reading_history_return_for_test(book))
             );
             assert_eq!(
@@ -33391,13 +35130,16 @@ mod phase_c_drill_nav_tests {
             );
 
             let (scan_tx, scan_rx) = mpsc::channel();
-            scan_tx.send(Ok(scan)).unwrap();
+            scan_tx
+                .send(app.folder_open_scan_reply_for_test(Ok(scan)))
+                .unwrap();
             let real_pending = app
                 .folder_pane_open_pending
                 .take()
                 .expect("the real gamepad path must start folder classification");
             real_pending.cancel.store(true, Ordering::Relaxed);
             app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: real_pending.navigation,
                 epub_restore: None,
                 path: folder.clone(),
@@ -34668,6 +36410,10 @@ fn ignored_epub_bookmark_resolver_keeps_refusal_feedback() {
             bookmark_relative_page_openable: None,
             elapsed_ms: 1.0,
             direct_media: None,
+            folder_scan: None,
+            scan_policy: None,
+            scan_policy_mixed: false,
+            default_target: None,
         },
         &egui::Context::default(),
     );
@@ -35377,7 +37123,8 @@ fn begin_detached_bookmark_media_test(
         crate::folder_thumb_pins::FolderPinSource::File {
             rel: "cover.jpg".to_string(),
             kind: crate::folder_thumb_pins::FileKind::Image,
-        },
+        }
+        .into(),
     );
     app.converted_archive_cache_paths.insert(
         "main-grid-archive".to_string(),
@@ -35390,6 +37137,8 @@ fn begin_detached_bookmark_media_test(
         std::collections::HashMap::from([(
             "main-grid-color".to_string(),
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Legacy,
                 mtime: 1,
                 file_size: 2,
                 jpeg_data: Vec::new(),
@@ -36073,21 +37822,16 @@ mod phase_c_drill_address_tests {
         );
     }
 
-    /// 入力変更後の debounce 待ち / worker 実行中相当では、0 件確定に見えないよう
-    /// address の件数表示にも検索中を出す。
+    /// 最初の検索を実行する前は、下書きも件数も address に出さない。
     #[test]
-    fn aggregated_address_marks_unsettled_results_as_searching() {
+    fn aggregated_address_omits_unsubmitted_query_and_count() {
         let mut app = setup_app();
         app.global_search.active = true;
         app.global_search.metadata_draft = "グルグル".to_string();
         app.global_search.last_executed.clear();
         app.update_global_search_address();
 
-        assert!(
-            app.address.contains("検索中"),
-            "未確定の Ctrl+G 検索は address に検索中を出す: {}",
-            app.address
-        );
+        assert_eq!(app.address, "🌐 アイテム検索");
     }
 
     #[test]
@@ -39061,7 +40805,7 @@ mod favorite_adjustment_defaults_tests {
         let source = std::path::PathBuf::from("c:/root");
         app.folder_history.insert(source.clone(), (123.0, Some(0)));
         // ヒント: folderB を選びたい (BS で戻った直後の状態を模擬)
-        app.select_after_load = Some("folderB".to_string());
+        app.select_after_load = Some("folderB".to_string().into());
 
         let restored = app.try_select_after_load();
         assert!(restored, "ヒントが items に存在するなら true を返す");
@@ -39095,7 +40839,7 @@ mod favorite_adjustment_defaults_tests {
         std::fs::write(&book, b"%PDF-1.4\n").unwrap();
 
         app.folder_history.insert(parent.clone(), (321.0, Some(0)));
-        app.select_after_load = Some("book.pdf".to_string());
+        app.select_after_load = Some("book.pdf".to_string().into());
 
         app.start_loading_items(
             parent,
@@ -39491,7 +41235,8 @@ mod favorite_adjustment_defaults_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "clip.mp4".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::Video,
-            },
+            }
+            .into(),
         );
         app.items.push(GridItem::Folder(folder));
         app.image_metas.push(Some((10, 20)));
@@ -40134,7 +41879,7 @@ mod favorite_adjustment_defaults_tests {
         app.rebuild_visible_indices();
         app.selected = None;
 
-        app.select_after_load = Some("ghost".to_string());
+        app.select_after_load = Some("ghost".to_string().into());
         let restored = app.try_select_after_load();
         assert!(!restored, "ヒストリにフォールバックさせるため false を返す");
         assert_eq!(app.selected, None, "selected は変更されない");
@@ -40264,10 +42009,12 @@ mod favorite_adjustment_defaults_tests {
         app.thumbnails.push(ThumbnailState::Pending);
         app.selected = Some(0);
 
-        app.select_after_load = Some("new folder".to_string());
+        app.select_after_load = Some("new folder".to_string().into());
         app.preserve_cursor_hint_for_reload();
         assert_eq!(
-            app.select_after_load.as_deref(),
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
             Some("new folder"),
             "操作が置いたヒントを現在の選択で潰してはいけない"
         );
@@ -40275,7 +42022,12 @@ mod favorite_adjustment_defaults_tests {
         // 誰も指定していないときは、これまでどおり今の選択を保つ。
         app.select_after_load = None;
         app.preserve_cursor_hint_for_reload();
-        assert_eq!(app.select_after_load.as_deref(), Some("a.jpg"));
+        assert_eq!(
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
+            Some("a.jpg")
+        );
     }
 
     /// 起きなかった貼り付けの要求を残さない (R-08)。
@@ -41580,7 +43332,7 @@ mod favorite_adjustment_defaults_tests {
 
             let mut action = crate::ui_fullscreen::FsKeyAction::default();
             app.queue_spread_shift_action(3, -1, &mut action);
-            let FsPageNav::Target(target) = action.page_nav else {
+            let FsPageNav::Target(target) = action.page_nav.nav else {
                 panic!("shift must produce a concrete landing target");
             };
             assert_eq!(target, 2);
@@ -42693,7 +44445,12 @@ mod favorite_adjustment_defaults_tests {
             panic!("AddressBarNav::Direct を期待");
         };
         assert_eq!(parent, std::path::PathBuf::from("c:/manga"));
-        assert_eq!(app.select_after_load.as_deref(), Some("book.pdf"));
+        assert_eq!(
+            app.select_after_load
+                .as_ref()
+                .and_then(crate::app::AfterLoadSelection::name),
+            Some("book.pdf")
+        );
         assert!(
             !app.pending_return_to_parent.is_pending(),
             "parent return request should be consumed once it is merged"
@@ -42726,6 +44483,7 @@ mod favorite_adjustment_defaults_tests {
             .take_pending_return_to_parent_nav()
             .expect("parent return request should become navigation");
         assert!(app.apply_fullscreen_close_nav_immediate(nav));
+        app.finish_direct_navigation_scan_for_test();
         app.finish_page_identity_preparation_for_test();
 
         assert_eq!(app.current_folder.as_deref(), Some(parent.as_path()));
@@ -42740,12 +44498,13 @@ mod favorite_adjustment_defaults_tests {
     }
 
     /// ウィンドウ内フルスクリーン (embedded still) では root 側キー処理が
-    /// `handle_keyboard` を毎フレーム抑止する。ただし「ページを直接開く」設定 ON の
-    /// ZIP/PDF close 要求で `pending_return_to_parent` が立っているときは、入力ナビ合流点に
-    /// 親一覧へのナビ予約を消費させる必要がある。
+    /// `handle_keyboard` を毎フレーム抑止する。ZIP/PDF close の continuation も
+    /// グリッドに先取りさせず、描画後の dispatcher に渡して early-return 前に消費する。
     #[cfg(windows)]
     #[test]
     fn embedded_container_close_request_allows_parent_return_to_be_consumed() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let tmp = TempDir::new().expect("tempdir");
         let book = tmp.path().join("book.pdf");
         std::fs::write(&book, b"%PDF-1.4\n").expect("write test pdf placeholder");
@@ -42768,9 +44527,10 @@ mod favorite_adjustment_defaults_tests {
 
         app.pending_return_to_parent.request_live();
         assert!(
-            !app.handle_fullscreen_root_key_input(&egui::Context::default()),
-            "parent-return reservation must reach handle_keyboard on the next frame"
+            app.handle_fullscreen_root_key_input(&egui::Context::default()),
+            "embedded close must remain owned by the post-render dispatcher"
         );
+        assert!(app.pending_return_to_parent.is_pending());
         let nav = app
             .take_pending_return_to_parent_nav()
             .expect("parent return request should become a direct nav");
@@ -42778,6 +44538,7 @@ mod favorite_adjustment_defaults_tests {
             app.apply_fullscreen_close_nav_immediate(nav),
             "embedded early-return path must apply the parent nav before returning"
         );
+        app.finish_direct_navigation_scan_for_test();
         assert_eq!(
             app.current_folder.as_deref(),
             Some(tmp.path()),
@@ -42903,10 +44664,11 @@ mod favorite_adjustment_defaults_tests {
     fn pdf_password_prompt_preserves_only_explicit_deferred_reopen() {
         let mut app = setup_app();
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: true,
+            resume_to_last_page: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -42917,10 +44679,11 @@ mod favorite_adjustment_defaults_tests {
         );
 
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -42951,22 +44714,22 @@ mod favorite_adjustment_defaults_tests {
         let meter = crate::book_resume_db::ReadingMeterValue::new(1, 1);
         assert_eq!(
             app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
+                path.storage_key(),
                 *page,
                 *meter
             )),
-            Some((folder.clone(), 0, meter))
+            Some((crate::path_key::normalize(&folder), 0, meter))
         );
 
         // フォルダタイル idx 1 → 対象外。直近記録は据え置き
         app.record_book_resume(1);
         assert_eq!(
             app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
+                path.storage_key(),
                 *page,
                 *meter
             )),
-            Some((folder, 0, meter))
+            Some((crate::path_key::normalize(&folder), 0, meter))
         );
     }
 
@@ -43893,7 +45656,7 @@ mod favorite_adjustment_defaults_tests {
         app.settings.book_root = Some(root);
         app.settings.sort_order = crate::settings::SortOrder::DateDesc;
 
-        app.load_folder(book);
+        app.load_folder_and_finish_for_test(book);
 
         let names: Vec<String> = app
             .items
@@ -44152,7 +45915,10 @@ mod favorite_adjustment_defaults_tests {
             true,
         );
         assert!(app.rename_pending.is_none());
-        app.start_delete_files(&ctx, vec![old.clone()]);
+        app.start_delete_files(
+            &ctx,
+            vec![DeleteTarget::from_grid_item(&GridItem::Image(old.clone())).unwrap()],
+        );
         assert!(app.delete_pending.is_none());
         app.start_book_rename(&ctx, "Before".into(), "After".into());
         app.start_book_delete(&ctx, "Before".into());
@@ -44787,6 +46553,7 @@ mod favorite_adjustment_defaults_tests {
             rx,
         });
         tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
             rows: 0,
             errors: Vec::new(),
             store_mutations: Default::default(),
@@ -44818,9 +46585,11 @@ mod favorite_adjustment_defaults_tests {
         app.rename_target = None;
         app.rename_target_is_file = false;
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            converted_archive_rels: Vec::new(),
+            converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("before.jpg"),
             new_path: app.tmp.path().join("after.jpg"),
-            aborted: false,
+            operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
         }))
         .unwrap();
         app.poll_rename_pending(&ctx);
@@ -44865,9 +46634,11 @@ mod favorite_adjustment_defaults_tests {
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
         tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+            converted_archive_rels: Vec::new(),
+            converted_archive_enumeration_incomplete: false,
             target: app.tmp.path().join("old-folder"),
             new_path: app.tmp.path().join("new-folder"),
-            aborted: false,
+            operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(0, Ok(false), 0),
         }))
         .unwrap();
         app.poll_rename_pending(&ctx);
@@ -44876,9 +46647,15 @@ mod favorite_adjustment_defaults_tests {
 
         for result in [
             Ok(crate::shell_file_ops::ShellRenameOutcome {
+                converted_archive_rels: Vec::new(),
+                converted_archive_enumeration_incomplete: false,
                 target: app.tmp.path().join("cancelled"),
                 new_path: app.tmp.path().join("cancelled-new"),
-                aborted: true,
+                operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                    0,
+                    Ok(true),
+                    0,
+                ),
             }),
             Err("worker failed".to_string()),
         ] {
@@ -44891,6 +46668,60 @@ mod favorite_adjustment_defaults_tests {
             app.poll_rename_pending(&ctx);
             assert!(app.rename_pending.is_none());
             assert_eq!(app.rename_migration_queue.len(), 1);
+        }
+    }
+
+    #[test]
+    fn rename_858_noncompleted_notices_do_not_start_path_migration() {
+        for (perform, abort, processed, expected) in [
+            (0, Ok(true), 0, "名前の変更は中断されました"),
+            (
+                0x80270000u32 as i32,
+                Ok(false),
+                0,
+                "名前の変更は中断されました",
+            ),
+            (
+                0,
+                Ok(true),
+                1,
+                "操作が中断されました。一部の項目は処理済みです。フォルダの内容を確認してください",
+            ),
+            (
+                0x80070005u32 as i32,
+                Ok(false),
+                0,
+                "操作を完了できませんでした。フォルダの内容を確認してください\nShell: 0x80070005、中断状態: 中断なし",
+            ),
+            (
+                0,
+                Err(0x80004005u32 as i32),
+                0,
+                "操作を完了できませんでした。フォルダの内容を確認してください\nShell: 0x00000000、中断状態: 照会失敗 0x80004005",
+            ),
+        ] {
+            let mut app = setup_app();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+                rx,
+                collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
+            });
+            tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
+                converted_archive_rels: Vec::new(),
+                converted_archive_enumeration_incomplete: false,
+                target: app.tmp.path().join("before.jpg"),
+                new_path: app.tmp.path().join("after.jpg"),
+                operation: crate::shell_file_ops::ShellTransferOutcome::test_outcome(
+                    perform, abort, processed,
+                ),
+            }))
+            .unwrap();
+            app.pending_reload = false;
+            app.poll_rename_pending(&egui::Context::default());
+            assert!(app.rename_pending.is_none());
+            assert!(app.rename_migration_queue.is_empty());
+            assert!(!app.pending_reload);
+            assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, expected);
         }
     }
 
@@ -45132,12 +46963,14 @@ mod favorite_adjustment_defaults_tests {
                 path: p0.clone(),
                 mtime: 0,
                 size: Some(8),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
             StackMember {
                 path: p1.clone(),
                 mtime: 0,
                 size: Some(8),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
         ];
@@ -45215,12 +47048,14 @@ mod favorite_adjustment_defaults_tests {
                 path: p0.clone(),
                 mtime: 0,
                 size: Some(8),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
             StackMember {
                 path: p1.clone(),
                 mtime: 0,
                 size: Some(8),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
         ];
@@ -45299,18 +47134,18 @@ mod favorite_adjustment_defaults_tests {
     }
 
     #[test]
-    fn grid_book_add_rejects_mixed_invalid_items_without_partial_copy() {
+    fn grid_book_add_rejects_mixed_audio_without_partial_copy() {
         use crate::grid_item::{GridItem, ThumbnailState};
 
         let mut app = setup_app();
         let src = app.tmp.path().join("source.jpg");
-        let folder = app.tmp.path().join("folder");
+        let audio = app.tmp.path().join("audio.mp3");
         let root = app.tmp.path().join("books");
         std::fs::write(&src, b"image bytes").expect("write source bytes");
-        std::fs::create_dir(&folder).expect("create folder item");
+        std::fs::write(&audio, b"audio bytes").expect("write audio item");
         app.settings.book_root = Some(root.clone());
         app.settings.active_book_name = "target".to_string();
-        app.items = vec![GridItem::Image(src), GridItem::Folder(folder)];
+        app.items = vec![GridItem::Image(src), GridItem::Audio(audio)];
         app.thumbnails = vec![ThumbnailState::Pending, ThumbnailState::Pending];
         app.checked.insert(0);
         app.checked.insert(1);
@@ -46217,7 +48052,7 @@ mod favorite_adjustment_defaults_tests {
                 path: cache.clone(),
             },
         );
-        let pins: std::collections::HashMap<String, FolderPinSource> =
+        let pins: std::collections::HashMap<String, crate::folder_thumb_pins::FolderPin> =
             std::collections::HashMap::new();
 
         let req = make_load_request(
@@ -46530,6 +48365,8 @@ mod favorite_adjustment_defaults_tests {
         let cache_map = std::sync::RwLock::new(std::collections::HashMap::from([(
             key,
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Legacy,
                 mtime: 11,
                 file_size: 22,
                 jpeg_data: webp,
@@ -47922,7 +49759,10 @@ mod favorite_adjustment_defaults_tests {
             },
         );
         let mut pins = std::collections::HashMap::new();
-        pins.insert(crate::path_key::normalize_keep_drive(&src), source.clone());
+        pins.insert(
+            crate::path_key::normalize_keep_drive(&src),
+            source.clone().into(),
+        );
 
         let req = make_load_request(
             &item,
@@ -47978,7 +49818,8 @@ mod favorite_adjustment_defaults_tests {
             FolderPinSource::ZipEntry {
                 zip_rel: String::new(),
                 entry: "inner/pinned.png".to_string(),
-            },
+            }
+            .into(),
         );
         let sources = std::collections::HashMap::from([(
             crate::path_key::normalize_keep_drive(&source_path),
@@ -48022,6 +49863,8 @@ mod favorite_adjustment_defaults_tests {
         let cache_map = std::sync::RwLock::new(std::collections::HashMap::from([(
             pinned_key,
             crate::catalog::CacheEntry {
+                auto_material: crate::cover_auto_material::AutoMaterial::NotAutomatic,
+                cover: crate::cover_identity::CoverIdentity::Legacy,
                 mtime: 333,
                 file_size: 444,
                 jpeg_data: webp,
@@ -48073,7 +49916,10 @@ mod favorite_adjustment_defaults_tests {
             entry: "chapter/page01.jpg".to_string(),
         };
         let mut pins = std::collections::HashMap::new();
-        pins.insert(crate::path_key::normalize_keep_drive(&folder), source);
+        pins.insert(
+            crate::path_key::normalize_keep_drive(&folder),
+            source.into(),
+        );
 
         let req = make_load_request(
             &item,
@@ -48120,7 +49966,8 @@ mod favorite_adjustment_defaults_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "book.7z".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::ConvertibleArchive,
-            },
+            }
+            .into(),
         );
         let mut converted = std::collections::HashMap::new();
         converted.insert(
@@ -48206,7 +50053,8 @@ mod favorite_adjustment_defaults_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "book.7z".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::ConvertibleArchive,
-            },
+            }
+            .into(),
         );
         app.folder_thumb_pin_db
             .as_ref()
@@ -48297,7 +50145,7 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let pins = std::collections::HashMap::from([(
                 crate::path_key::normalize_keep_drive(&folder),
-                source,
+                source.into(),
             )]);
             let req = make_load_request(
                 &item,
@@ -48347,7 +50195,8 @@ mod favorite_adjustment_defaults_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "book.zip".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::ZipFile,
-            },
+            }
+            .into(),
         );
         let zip_page = crate::folder_thumb_pins::FolderPinSource::ZipEntry {
             zip_rel: String::new(),
@@ -48453,7 +50302,8 @@ mod favorite_adjustment_defaults_tests {
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "book.pdf".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::PdfFile,
-            },
+            }
+            .into(),
         );
         app.folder_thumb_pin_db
             .as_ref()
@@ -48510,11 +50360,9 @@ mod favorite_adjustment_defaults_tests {
         assert!(existing_keys.contains(&pinned_key));
     }
 
-    /// 読書位置レジュームはネスト ZIP の本の中 (スタック深さ ≥ 2) では記録しない。
-    /// idx は階層ローカルだが、再オープン時はルート階層 items に対して検証されるため、
-    /// 同 idx の別アイテムへ誤って「続きから」着地し得る (レビュー P3)。
+    /// 内部本は専用キーに保存し、root の位置とは独立させる（§1.675 S2）。
     #[test]
-    fn record_book_resume_skipped_inside_zip_book_level() {
+    fn record_book_resume_uses_separate_key_inside_zip_book_level() {
         use crate::grid_item::GridItem;
         let mut app = setup_app();
         let zip_path = std::path::PathBuf::from(r"C:\test\outer.zip");
@@ -48525,19 +50373,25 @@ mod favorite_adjustment_defaults_tests {
         });
         app.rebuild_visible_indices();
 
-        // 本の中 (深さ 2) → 記録されない
+        // 本の中 (深さ 2) → 論理元書庫＋raw prefix のキーに記録する。
         let mut nav = test_zip_nav(&["bookA/p1.jpg", "bookB/p1.jpg"]);
         nav.enter("bookA/");
         app.zip_nav = Some(nav);
         app.record_book_resume(0);
+        let inner_key = app.current_book_resume_key().unwrap();
+        assert!(matches!(
+            inner_key,
+            crate::book_resume_key::BookResumeKey::ArchiveLevel { .. }
+        ));
         assert_eq!(
-            app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
-                *page,
-                *meter
-            )),
-            None,
-            "本の中では resume を記録しない"
+            app.last_book_resume
+                .as_ref()
+                .map(|(key, page, meter, _)| (key.clone(), *page, *meter)),
+            Some((
+                inner_key,
+                0,
+                crate::book_resume_db::ReadingMeterValue::new(1, 1)
+            ))
         );
 
         // ルート表示 (フラット ZIP 相当) → 従来どおり記録される
@@ -48549,12 +50403,12 @@ mod favorite_adjustment_defaults_tests {
         app.record_book_resume(0);
         assert_eq!(
             app.last_book_resume.as_ref().map(|(path, page, meter, _)| (
-                path.clone(),
+                path.storage_key(),
                 *page,
                 *meter
             )),
             Some((
-                zip_path,
+                crate::path_key::normalize(&zip_path),
                 0,
                 crate::book_resume_db::ReadingMeterValue::new(1, 1),
             ))
@@ -48696,10 +50550,12 @@ mod favorite_adjustment_defaults_tests {
         let book_key = source.join("bookA");
         assert_eq!(
             app.folder_thumb_pin_for(&book_key),
-            Some(&crate::folder_thumb_pins::FolderPinSource::ZipEntry {
-                zip_rel: String::new(),
-                entry: "bookA/p1.jpg".to_string(),
-            })
+            Some(&crate::folder_thumb_pins::FolderPin::from(
+                crate::folder_thumb_pins::FolderPinSource::ZipEntry {
+                    zip_rel: String::new(),
+                    entry: "bookA/p1.jpg".to_string(),
+                }
+            ))
         );
 
         app.settings.show_address_bar_folder_pin = true;
@@ -48765,10 +50621,12 @@ mod favorite_adjustment_defaults_tests {
         app.toggle_folder_pin_for_idx(0);
         assert_eq!(
             app.folder_thumb_pin_for(&folder),
-            Some(&crate::folder_thumb_pins::FolderPinSource::File {
-                rel: "book.7z".to_string(),
-                kind: crate::folder_thumb_pins::FileKind::ConvertibleArchive,
-            })
+            Some(&crate::folder_thumb_pins::FolderPin::from(
+                crate::folder_thumb_pins::FolderPinSource::File {
+                    rel: "book.7z".to_string(),
+                    kind: crate::folder_thumb_pins::FileKind::ConvertibleArchive,
+                }
+            ))
         );
     }
 
@@ -48797,10 +50655,12 @@ mod favorite_adjustment_defaults_tests {
 
         assert_eq!(
             app.folder_thumb_pin_for(&zip_path),
-            Some(&FolderPinSource::ZipDir {
-                zip_rel: String::new(),
-                dir_prefix: "bookB/only/".to_string(),
-            })
+            Some(&crate::folder_thumb_pins::FolderPin::from(
+                FolderPinSource::ZipDir {
+                    zip_rel: String::new(),
+                    dir_prefix: "bookB/only/".to_string(),
+                }
+            ))
         );
     }
 
@@ -48841,7 +50701,10 @@ mod favorite_adjustment_defaults_tests {
             .set(&child_key, &child_source)
             .unwrap();
         let mut pins = std::collections::HashMap::new();
-        pins.insert(crate::path_key::normalize_keep_drive(&book_key), source);
+        pins.insert(
+            crate::path_key::normalize_keep_drive(&book_key),
+            source.into(),
+        );
 
         let req = make_load_request(
             &item,
@@ -48864,7 +50727,7 @@ mod favorite_adjustment_defaults_tests {
 
         assert_eq!(req.path, zip_path);
         assert_eq!(req.zip_entry.as_deref(), Some("bookA/ch02/page01.jpg"));
-        assert_eq!(req.zip_dir_prefix, None);
+        assert_eq!(req.zip_dir_prefix.as_deref(), Some("bookA/"));
         assert_eq!(req.resolve_override, None);
         assert_eq!(
             req.edit_preview_key.as_deref(),
@@ -49381,7 +51244,7 @@ mod favorite_adjustment_defaults_tests {
             input_seq,
             prepared,
             VisibleInstallAuthority::Ordinary,
-            StartupListIntent::ExplicitList,
+            ZipEnumerationPresentation::Existing(StartupListIntent::ExplicitList),
         );
         assert!(app.pending_rating_view_zipdir_open.is_none());
         app.finish_page_identity_preparation_for_test();
@@ -49798,7 +51661,8 @@ mod favorite_adjustment_defaults_tests {
                         if path == std::path::Path::new("c:/p/b.jpg")
                 ));
             }
-            crate::export_dialog::ExportComposite::Single(_) => {
+            crate::export_dialog::ExportComposite::Single(_)
+            | crate::export_dialog::ExportComposite::PlaneView(_) => {
                 panic!("spread export should prepare both page sources")
             }
         }
@@ -49826,7 +51690,8 @@ mod favorite_adjustment_defaults_tests {
                         if path == std::path::Path::new("c:/p/b.jpg")
                 ));
             }
-            crate::export_dialog::ExportComposite::Single(_) => {
+            crate::export_dialog::ExportComposite::Single(_)
+            | crate::export_dialog::ExportComposite::PlaneView(_) => {
                 panic!("right-page entry should still prepare the visible spread")
             }
         }
@@ -49868,7 +51733,8 @@ mod favorite_adjustment_defaults_tests {
             crate::export_dialog::ExportComposite::Single(page) => {
                 assert!(page.has_conceal_mask);
             }
-            crate::export_dialog::ExportComposite::Spread { .. } => {
+            crate::export_dialog::ExportComposite::Spread { .. }
+            | crate::export_dialog::ExportComposite::PlaneView(_) => {
                 panic!("single page export should not prepare a spread")
             }
         }
@@ -49882,8 +51748,11 @@ mod favorite_adjustment_defaults_tests {
         )
         .unwrap();
         assert_eq!(
-            entries.iter().map(|entry| entry.suffix).collect::<Vec<_>>(),
-            vec![0, 1, 2, 3, 4]
+            entries
+                .iter()
+                .map(|entry| entry.suffix.as_str())
+                .collect::<Vec<_>>(),
+            vec!["0", "1", "2", "3", "4"]
         );
     }
 
@@ -49922,7 +51791,8 @@ mod favorite_adjustment_defaults_tests {
             crate::export_dialog::ExportComposite::Single(page) => {
                 assert!(!page.has_conceal_mask);
             }
-            crate::export_dialog::ExportComposite::Spread { .. } => {
+            crate::export_dialog::ExportComposite::Spread { .. }
+            | crate::export_dialog::ExportComposite::PlaneView(_) => {
                 panic!("single page export should not prepare a spread")
             }
         }
@@ -49980,6 +51850,7 @@ mod favorite_adjustment_defaults_tests {
                         .expect("release second entry");
                 }
                 Ok(crate::books::BookAiResult {
+                    info: Default::default(),
                     image: image.clone(),
                     used_upscale: false,
                 })
@@ -49988,7 +51859,7 @@ mod favorite_adjustment_defaults_tests {
         let entries = (0..5)
             .map(|suffix| crate::export_dialog::ExportEntry {
                 label: format!("preset {suffix}"),
-                suffix,
+                suffix: suffix.to_string(),
                 conceal_preset: None,
                 crop_override: None,
             })
@@ -50060,7 +51931,10 @@ mod favorite_adjustment_defaults_tests {
                 }
                 crate::export_dialog::ExportEvent::AllDone => break,
                 crate::export_dialog::ExportEvent::Started { .. }
-                | crate::export_dialog::ExportEvent::Failed(_) => {}
+                | crate::export_dialog::ExportEvent::Step { .. }
+                | crate::export_dialog::ExportEvent::Failed(_)
+                | crate::export_dialog::ExportEvent::Skipped { .. }
+                | crate::export_dialog::ExportEvent::ThumbnailNotice { .. } => {}
             }
         }
         assert_eq!(completed, 5);
@@ -50091,6 +51965,7 @@ mod favorite_adjustment_defaults_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         app.export_pending = Some(crate::export_dialog::ExportPending {
+            origin: crate::export_dialog::ExportOrigin::Single,
             cancel,
             rx,
             total: 1,
@@ -50098,11 +51973,14 @@ mod favorite_adjustment_defaults_tests {
             last_message: "準備中".to_string(),
             successes: Vec::new(),
             errors: Vec::new(),
-            finished: false,
+            skipped: Vec::new(),
+            thumbnail_notices: Vec::new(),
+            end: None,
             cancel_requested: false,
         });
         tx.send(crate::export_dialog::ExportEvent::Completed(
             crate::export_dialog::ExportSuccess {
+                ai_results: Vec::new(),
                 label: "current".to_string(),
                 path: output.clone(),
             },
@@ -50212,6 +52090,16 @@ mod favorite_adjustment_defaults_tests {
         app.fs_zoom = 2.0;
         assert!(!app.should_native_rerender_pdf_for_ai(idx));
         assert!(!app.display_should_defer_final_ai(idx));
+        app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+            crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+        ));
+        for zoom in [0.2, 1.0, 2.0, 8.0] {
+            app.fs_zoom = zoom;
+            assert!(app.should_native_rerender_pdf_for_ai(idx));
+            assert!(app.display_should_defer_final_ai(idx));
+            assert!(app.pdf_prefetch_should_defer_ai(idx));
+        }
+        app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::None;
         app.fs_zoom = 1.0;
 
         // デノイズだけでも range 内なら再レンダ要。
@@ -50660,7 +52548,8 @@ mod favorite_adjustment_defaults_tests {
                         if path == std::path::Path::new("c:/p/b.jpg")
                 ));
             }
-            crate::export_dialog::ExportComposite::Single(_) => {
+            crate::export_dialog::ExportComposite::Single(_)
+            | crate::export_dialog::ExportComposite::PlaneView(_) => {
                 panic!("visible spread layout should prepare both page sources")
             }
         }
@@ -52019,18 +53908,21 @@ mod favorite_adjustment_defaults_tests {
                     path: dir.join("post_0.jpg"),
                     mtime: 0,
                     size: Some(1),
+                    sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                     is_video: false,
                 },
                 StackMember {
                     path: dir.join("post_1.jpg"),
                     mtime: 0,
                     size: Some(1),
+                    sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                     is_video: false,
                 },
                 StackMember {
                     path: dir.join("solo.jpg"),
                     mtime: 0,
                     size: Some(1),
+                    sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                     is_video: false,
                 },
             ],
@@ -52220,6 +54112,8 @@ mod favorite_adjustment_defaults_tests {
                     archive_meta.len() as i64,
                     Some((8, 8)),
                     &webp,
+                    &crate::cover_identity::CoverIdentity::Legacy,
+                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                 )
                 .unwrap();
             let folder_meta = std::fs::metadata(&folder).unwrap();
@@ -52332,6 +54226,8 @@ mod favorite_adjustment_defaults_tests {
                 4,
                 Some((100, 100)),
                 &webp_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
 
@@ -52407,152 +54303,8 @@ mod favorite_adjustment_defaults_tests {
         assert!(!cache_map.read().unwrap().contains_key(&target_key));
         // writeback ターゲットは設定される (= 後続の worker 完成時に親 catalog にミラー)。
         assert!(
-            app.virtual_folder_writeback.is_some(),
+            app.virtual_folder_parent.is_some(),
             "親 catalog がミスでも writeback ターゲットは設定する"
-        );
-    }
-
-    /// 仮想 catalog で先頭ページが完成したとき、`fire_virtual_folder_writeback_if_ready`
-    /// が親 catalog の `pdfthumb:foo.pdf` 行に WebP データを書き戻すこと。
-    #[test]
-    fn fire_virtual_folder_writeback_mirrors_to_parent() {
-        let mut app = setup_app();
-        let parent_dir = app.tmp.path().join("parent3");
-        std::fs::create_dir_all(&parent_dir).unwrap();
-        let _pdf_path = parent_dir.join("bar.pdf");
-        let cache_dir = crate::catalog::default_cache_dir();
-        let parent_db_arc =
-            Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &parent_dir).unwrap());
-
-        // worker が page_0000 として cache_map に入れた WebP を準備。
-        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 128, 255, 255]));
-        let mut webp_bytes: Vec<u8> = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(
-                &mut std::io::Cursor::new(&mut webp_bytes),
-                image::ImageFormat::WebP,
-            )
-            .unwrap();
-        let target_key = crate::grid_item::pdf_page_cache_key(0);
-        let cache_map: Arc<
-            std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
-        > = Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
-        cache_map.write().unwrap().insert(
-            target_key.clone(),
-            crate::catalog::CacheEntry {
-                mtime: 999,
-                file_size: 4096,
-                jpeg_data: webp_bytes.clone(),
-                source_dims: Some((400, 400)),
-                layout_dims: None,
-                folder_provenance: None,
-                selection_proof: None,
-            },
-        );
-
-        let parent_key = format!("{}{}", crate::thumb_loader::CACHE_KEY_PDF, "bar.pdf");
-        let cur_gen = app.items_generation;
-        app.virtual_folder_writeback = Some(crate::app::VirtualFolderWriteback {
-            parent_catalog: Arc::clone(&parent_db_arc),
-            parent_key: parent_key.clone(),
-            target_key: target_key.clone(),
-            target_idx: 3,
-            items_gen: cur_gen,
-            cache_map: Arc::clone(&cache_map),
-            parent_entry_mtime: 1234567,
-            parent_entry_size: 9999,
-        });
-
-        // 別 idx で発火しても何も起きない。
-        app.fire_virtual_folder_writeback_if_ready(2);
-        assert!(parent_db_arc.load_one(&parent_key).unwrap().is_none());
-        assert!(app.virtual_folder_writeback.is_some());
-
-        // target_idx で発火すると親 catalog にミラーされ、writeback がクリアされる。
-        app.fire_virtual_folder_writeback_if_ready(3);
-        let entry = parent_db_arc
-            .load_one(&parent_key)
-            .unwrap()
-            .expect("親 catalog にミラー保存される");
-        assert_eq!(entry.mtime, 1234567);
-        assert_eq!(entry.file_size, 9999);
-        assert_eq!(entry.source_dims, Some((400, 400)));
-        assert_eq!(entry.jpeg_data, webp_bytes);
-        assert!(
-            app.virtual_folder_writeback.is_none(),
-            "発火後は writeback を None に戻して二重書き込みを防ぐ"
-        );
-    }
-
-    /// Codex P2: items_generation がずれた古い writeback ターゲットは発火させずに
-    /// クリアするだけにする (= 別フォルダに飛んで戻ったときの誤発火防止)。
-    #[test]
-    fn fire_virtual_folder_writeback_drops_stale_generation() {
-        let mut app = setup_app();
-        let parent_dir = app.tmp.path().join("parent4");
-        std::fs::create_dir_all(&parent_dir).unwrap();
-        let cache_dir = crate::catalog::default_cache_dir();
-        let parent_db_arc =
-            Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &parent_dir).unwrap());
-        let cache_map: Arc<
-            std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
-        > = Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
-        let parent_key = format!("{}{}", crate::thumb_loader::CACHE_KEY_PDF, "stale.pdf");
-        app.virtual_folder_writeback = Some(crate::app::VirtualFolderWriteback {
-            parent_catalog: Arc::clone(&parent_db_arc),
-            parent_key: parent_key.clone(),
-            target_key: crate::grid_item::pdf_page_cache_key(0),
-            target_idx: 0,
-            // 古い世代 (現在 items_generation が進んだ状態を模す)。
-            items_gen: 0,
-            cache_map: Arc::clone(&cache_map),
-            parent_entry_mtime: 0,
-            parent_entry_size: 0,
-        });
-        // app.items_generation を進めて発火 → 親 catalog には何も書かれず writeback が
-        // None に戻る。`replace_search_view_items` / `remove_items_batch` 経由で
-        // items_generation だけが進む実機シナリオの再現。
-        app.items_generation = 7;
-        app.fire_virtual_folder_writeback_if_ready(0);
-        assert!(parent_db_arc.load_one(&parent_key).unwrap().is_none());
-        assert!(
-            app.virtual_folder_writeback.is_none(),
-            "古い世代の writeback はクリアして次に持ち越さない"
-        );
-    }
-
-    /// Codex P2: 同じ世代・対象 idx で発火しても `cache_map` が空なら親 catalog には
-    /// 何も書かず、writeback だけクリアする (= one-shot)。実機では from_cache 経路で
-    /// finalize シグナルが届かないため永続的に再発火しない、その場で諦める。
-    #[test]
-    fn fire_virtual_folder_writeback_clears_when_cache_map_empty() {
-        let mut app = setup_app();
-        let parent_dir = app.tmp.path().join("parent_empty");
-        std::fs::create_dir_all(&parent_dir).unwrap();
-        let cache_dir = crate::catalog::default_cache_dir();
-        let parent_db_arc =
-            Arc::new(crate::catalog::CatalogDb::open(&cache_dir, &parent_dir).unwrap());
-        // cache_map は空のまま (= worker が page_0000 を入れていない)。
-        let cache_map: Arc<
-            std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
-        > = Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
-        let parent_key = format!("{}{}", crate::thumb_loader::CACHE_KEY_PDF, "empty.pdf");
-        let cur_gen = app.items_generation;
-        app.virtual_folder_writeback = Some(crate::app::VirtualFolderWriteback {
-            parent_catalog: Arc::clone(&parent_db_arc),
-            parent_key: parent_key.clone(),
-            target_key: crate::grid_item::pdf_page_cache_key(0),
-            target_idx: 0,
-            items_gen: cur_gen,
-            cache_map: Arc::clone(&cache_map),
-            parent_entry_mtime: 0,
-            parent_entry_size: 0,
-        });
-        app.fire_virtual_folder_writeback_if_ready(0);
-        assert!(parent_db_arc.load_one(&parent_key).unwrap().is_none());
-        assert!(
-            app.virtual_folder_writeback.is_none(),
-            "cache_map が空でも 1 度試したらクリアして次の finalize に持ち越さない"
         );
     }
 
@@ -52573,7 +54325,17 @@ mod favorite_adjustment_defaults_tests {
         let parent_key = format!("{}{}", crate::thumb_loader::CACHE_KEY_PDF, "corrupt.pdf");
         // 直接 save() で壊れたバイトを置く (= 旧版や外部経路で壊れた行が残った状況を再現)。
         parent_db
-            .save(&parent_key, 0, 0, 1, 1, None, &bad_bytes)
+            .save(
+                &parent_key,
+                0,
+                0,
+                1,
+                1,
+                None,
+                &bad_bytes,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
 
         let pdf_db = crate::catalog::CatalogDb::open(&cache_dir, &pdf_path).unwrap();
@@ -52596,7 +54358,7 @@ mod favorite_adjustment_defaults_tests {
         );
         // writeback ターゲットは設定される (= 後続 worker が完成させたら親 catalog に
         // 書き戻して corrupt 行を上書きする経路は維持)。
-        assert!(app.virtual_folder_writeback.is_some());
+        assert!(app.virtual_folder_parent.is_some());
     }
 
     /// `save_thumb_bytes` 単体: 寸法が取れないバイト列を渡したら `Ok(false)` を返し、
@@ -52610,7 +54372,15 @@ mod favorite_adjustment_defaults_tests {
         let db = crate::catalog::CatalogDb::open(&cache_dir, &dir).unwrap();
         let bad: Vec<u8> = b"DEADBEEF-NOT-AN-IMAGE".to_vec();
         let saved = db
-            .save_thumb_bytes("k1", 1, 2, None, &bad)
+            .save_thumb_bytes(
+                "k1",
+                1,
+                2,
+                None,
+                &bad,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .expect("Err なし、Ok(false) で skip 表現");
         assert!(!saved, "壊れたバイト列は save 断念 → false");
         assert!(db.load_one("k1").unwrap().is_none(), "DB にも何も書かない");
@@ -52782,10 +54552,11 @@ mod favorite_adjustment_defaults_tests {
         app.fullscreen_idx = None;
         app.items_generation = locked_gen + 1;
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -53575,7 +55346,7 @@ mod favorite_adjustment_defaults_tests {
         app.start_folder_nav(folders[0].clone(), true, FolderNavMode::Grid);
         let cancel = Arc::clone(&app.folder_nav_pending.as_ref().unwrap().cancel);
 
-        app.load_folder(folders[3].clone());
+        app.load_folder_and_finish_for_test(folders[3].clone());
 
         assert!(app.folder_nav_pending.is_none());
         assert_eq!(app.pending_folder_nav_steps, 0);
@@ -53762,10 +55533,11 @@ mod favorite_adjustment_defaults_tests {
         app.fullscreen_idx = None;
         app.items_generation += 1;
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -54343,15 +56115,18 @@ mod favorite_adjustment_defaults_tests {
     fn request_delete_confirm_resets_cached_label_for_new_targets() {
         let mut app = setup_app();
         app.show_delete_confirm = true;
-        app.delete_targets = vec![(0, PathBuf::from("C:/pics/old.jpg"))];
+        app.delete_targets =
+            vec![DeleteTarget::from_grid_item(&GridItem::Image("C:/pics/old.jpg".into())).unwrap()];
         app.delete_confirm_label = Some("old label".to_owned());
 
-        app.request_delete_confirm(vec![(1, PathBuf::from("J:/pics/new.jpg"))]);
+        app.request_delete_confirm(vec![
+            DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap(),
+        ]);
 
         assert!(app.show_delete_confirm);
         assert_eq!(
             app.delete_targets,
-            vec![(1, PathBuf::from("J:/pics/new.jpg"))]
+            vec![DeleteTarget::from_grid_item(&GridItem::Image("J:/pics/new.jpg".into())).unwrap()]
         );
         assert!(
             app.delete_confirm_label.is_none(),
@@ -54390,8 +56165,10 @@ mod favorite_adjustment_defaults_tests {
         app.tags_cache
             .insert(target_key.clone(), vec!["delete".to_string()]);
         app.adjusted_page_keys.insert(target_key.clone());
-        app.rotation_page_keys
-            .insert(format!("{target_key}::page_1"));
+        app.rotation_page_keys.insert(
+            format!("{target_key}::page_1"),
+            crate::rotation_db::Rotation::Cw90,
+        );
         app.adjusted_page_keys
             .insert(format!("{target_key}2/keep.jpg"));
 
@@ -54446,7 +56223,7 @@ mod favorite_adjustment_defaults_tests {
         assert!(!app.adjusted_page_keys.contains(&target_key));
         assert!(
             !app.rotation_page_keys
-                .contains(&format!("{target_key}::page_1"))
+                .contains_key(&format!("{target_key}::page_1"))
         );
         assert!(
             app.adjusted_page_keys
@@ -55292,6 +57069,7 @@ mod pipeline_cache_refactor_tests {
                     app.final_ai_cache.insert(
                         key,
                         FinalAiEntry {
+                            info: Default::default(),
                             diagnostic_metadata: None,
                             canonical_dims: None,
                             source_size: [4, 6],
@@ -55638,6 +57416,7 @@ mod pipeline_cache_refactor_tests {
                 bg: 0,
             },
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1, 1],
@@ -56457,6 +58236,7 @@ mod pipeline_cache_refactor_tests {
         app.final_ai_pending.insert(ai_key, pending);
         final_ai_tx
             .send(FinalAiResult::Ready {
+                info: Default::default(),
                 diagnostic: None,
                 canonical_dims: None,
                 job_id: 0,
@@ -56525,6 +58305,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(final_effect_rx)),
                 items_generation,
                 output_complete: true,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyDisplay,
                 gpu_diagnostics: Default::default(),
@@ -56574,6 +58355,7 @@ mod pipeline_cache_refactor_tests {
             Arc::clone(&source),
             source.size,
             false,
+            None,
         );
         assert!(
             first.is_none(),
@@ -56614,6 +58396,7 @@ mod pipeline_cache_refactor_tests {
             Arc::clone(&source),
             source.size,
             true,
+            None,
         );
         assert_eq!(
             spawned.map(|texture| texture.id()),
@@ -56636,6 +58419,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(prefetch_rx)),
                 items_generation,
                 output_complete: true,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyPrefetch,
                 gpu_diagnostics: Default::default(),
@@ -56648,6 +58432,7 @@ mod pipeline_cache_refactor_tests {
             Arc::clone(&source),
             source.size,
             true,
+            None,
         );
         assert_eq!(
             reused.map(|texture| texture.id()),
@@ -56719,6 +58504,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(final_effect_rx)),
                 items_generation,
                 output_complete: true,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyDisplay,
                 gpu_diagnostics: Default::default(),
@@ -56853,6 +58639,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)),
                 items_generation,
                 output_complete: false,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyDisplay,
                 gpu_diagnostics: Default::default(),
@@ -56902,6 +58689,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)),
                 items_generation,
                 output_complete: true,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyDisplay,
                 gpu_diagnostics: Default::default(),
@@ -58101,11 +59889,16 @@ mod pipeline_cache_refactor_tests {
                 "pano_edit_mode_raw",
                 egui::Color32::BLACK,
             );
-            app.panorama_state = Some(crate::panorama::PanoramaState::new(
-                0.0,
-                0.0,
-                crate::panorama::PanoProjection::Perspective,
-            ));
+            app.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                    crate::panorama::PanoramaState::new(
+                        0.0,
+                        0.0,
+                        crate::panorama::PanoProjection::Perspective,
+                    ),
+                ),
+                "panorama_on",
+            );
 
             let ctrl = egui::Modifiers {
                 ctrl: ctrl_pressed,
@@ -58157,16 +59950,21 @@ mod pipeline_cache_refactor_tests {
             "pano_projection_popup",
             egui::Color32::BLACK,
         );
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.0,
-            0.0,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         app.panorama_projection_popup_open = true;
 
         app.toggle_panorama_mode(idx);
 
-        assert!(app.panorama_state.is_none(), "360 を抜けたはず");
+        assert!(app.panorama_state().is_none(), "360 を抜けたはず");
         assert!(
             !app.panorama_projection_popup_open,
             "the projection list must not outlive the button that owns it"
@@ -58183,11 +59981,11 @@ mod pipeline_cache_refactor_tests {
         insert_pano_static_source(&mut app, &ctx, first, "pano_carry_a", egui::Color32::BLACK);
         app.fullscreen_idx = Some(first);
         app.toggle_panorama_mode(first);
-        assert!(app.panorama_state.is_some(), "V で 360 に入ったはず");
+        assert!(app.panorama_state().is_some(), "V で 360 に入ったはず");
 
         app.close_fullscreen();
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "state はフルスクリーン退出で捨てる (GPU リソースを抱えたままにしない)"
         );
         assert!(
@@ -58201,7 +59999,7 @@ mod pipeline_cache_refactor_tests {
         app.reconcile_panorama_session_intent(second);
 
         assert!(
-            app.panorama_state.is_some(),
+            app.panorama_state().is_some(),
             "次に開いたものも 360 素材なら 360 で見えるはず"
         );
     }
@@ -58247,7 +60045,7 @@ mod pipeline_cache_refactor_tests {
         app.reconcile_panorama_session_intent(square);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "360 素材でないものを 360 で描いてはいけない"
         );
         assert!(
@@ -58275,7 +60073,7 @@ mod pipeline_cache_refactor_tests {
         app.reconcile_panorama_session_intent(second);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "解除したままフォルダを移ったのに 360 が復活してはいけない"
         );
     }
@@ -58303,8 +60101,7 @@ mod pipeline_cache_refactor_tests {
         app.toggle_panorama_mode(idx);
 
         assert_eq!(
-            app.panorama_state
-                .as_ref()
+            app.panorama_state()
                 .expect("360 に入り直したはず")
                 .projection,
             crate::panorama::PanoProjection::Stereographic,
@@ -58337,7 +60134,7 @@ mod pipeline_cache_refactor_tests {
         app.reconcile_panorama_session_intent(second);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "連結読み中に 360 state ができると、描画は連結のままなのに入力と上バーだけが              360 として振る舞う"
         );
         assert!(
@@ -58347,7 +60144,7 @@ mod pipeline_cache_refactor_tests {
 
         app.reading_flow = crate::settings::ReadingFlow::Paged;
         app.reconcile_panorama_session_intent(second);
-        assert!(app.panorama_state.is_some(), "ページ単位へ戻せば復帰する");
+        assert!(app.panorama_state().is_some(), "ページ単位へ戻せば復帰する");
     }
 
     /// 復帰は 1 か所 (フレームの reconcile) が行う。`open_fullscreen` の中でやると、
@@ -58370,7 +60167,7 @@ mod pipeline_cache_refactor_tests {
         let toast_fired = app.try_show_pano_hint_toast_returning_fired(idx);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "open の途中で 360 に入れない。復帰はフレームの reconcile が行う"
         );
         assert!(
@@ -58420,14 +60217,14 @@ mod pipeline_cache_refactor_tests {
         app.reset_detached_pause_foreground_modes(idx);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "退避中は前面モードを落とす (既存の契約)"
         );
         assert!(app.panorama_intent.on, "退避は 360 をやめた操作ではない");
 
         app.reconcile_panorama_session_intent(idx);
         assert!(
-            app.panorama_state.is_some(),
+            app.panorama_state().is_some(),
             "戻したときに 360 で再開できるはず"
         );
     }
@@ -58535,45 +60332,50 @@ mod pipeline_cache_refactor_tests {
             "360 must not rewrite the selected video scale filter"
         );
         {
-            let state = app.panorama_state.as_mut().unwrap();
+            let state = app.panorama_state_mut().unwrap();
             state.yaw = 0.75;
             state.pitch = -0.25;
             state.fov_y = state.projection.fov_max();
         }
-        let retained_pose = app.panorama_state.as_ref().unwrap().pose();
+        let retained_pose = app.panorama_state().unwrap().pose();
         assert!(
             app.apply_native_video_panorama_wheel(&ctx, first, -120),
             "wheel remains consumed when FOV is already at its upper limit"
         );
-        assert_eq!(app.panorama_state.as_ref().unwrap().pose(), retained_pose);
+        assert_eq!(app.panorama_state().unwrap().pose(), retained_pose);
 
         app.fullscreen_idx = Some(flat);
         assert!(!app.is_panorama_mode_active(flat));
-        assert_eq!(app.panorama_state.as_ref().unwrap().pose(), retained_pose);
+        assert_eq!(app.panorama_state().unwrap().pose(), retained_pose);
         app.fullscreen_idx = Some(second);
         assert!(app.is_panorama_mode_active(second));
-        assert_eq!(app.panorama_state.as_ref().unwrap().pose(), retained_pose);
+        assert_eq!(app.panorama_state().unwrap().pose(), retained_pose);
 
         app.video_audio_mode = Some(second);
         assert!(!app.native_video_panorama_input_active(second));
-        assert_eq!(app.panorama_state.as_ref().unwrap().pose(), retained_pose);
+        assert_eq!(app.panorama_state().unwrap().pose(), retained_pose);
         app.video_audio_mode = None;
         assert!(app.native_video_panorama_input_active(second));
-        assert_eq!(app.panorama_state.as_ref().unwrap().pose(), retained_pose);
+        assert_eq!(app.panorama_state().unwrap().pose(), retained_pose);
 
         app.toggle_panorama_mode(second);
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "explicit OFF discards the state"
         );
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.0,
-            0.0,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         app.close_fullscreen();
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "fullscreen exit discards the shared panorama state"
         );
     }
@@ -58593,20 +60395,25 @@ mod pipeline_cache_refactor_tests {
             "pano_projection_apply",
             egui::Color32::BLACK,
         );
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.0,
-            0.0,
-            crate::panorama::PanoProjection::Stereographic,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Stereographic,
+                ),
+            ),
+            "panorama_on",
+        );
         // 立体射影でしか許されない広い画角にしておく。
-        app.panorama_state.as_mut().unwrap().fov_y = crate::panorama::FOV_MAX_WIDE;
+        app.panorama_state_mut().unwrap().fov_y = crate::panorama::FOV_MAX_WIDE;
 
         // 一覧から透視を選ぶ = 画角も透視の上限まで丸める。
         assert_eq!(
             app.set_panorama_projection(crate::panorama::PanoProjection::Perspective),
             Some(crate::panorama::PanoProjection::Perspective)
         );
-        let pano = app.panorama_state.as_ref().unwrap();
+        let pano = app.panorama_state().unwrap();
         assert_eq!(
             pano.projection,
             crate::panorama::PanoProjection::Perspective
@@ -58619,12 +60426,15 @@ mod pipeline_cache_refactor_tests {
             Some(crate::panorama::PanoProjection::Stereographic)
         );
         assert_eq!(
-            app.panorama_state.as_ref().unwrap().projection,
+            app.panorama_state().unwrap().projection,
             crate::panorama::PanoProjection::Stereographic
         );
 
         // 360 が動いていなければどちらも何もしない。
-        app.panorama_state = None;
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::None,
+            "panorama_off",
+        );
         assert_eq!(app.cycle_panorama_projection(), None);
         assert_eq!(
             app.set_panorama_projection(crate::panorama::PanoProjection::Equidistant),
@@ -59641,6 +61451,7 @@ mod pipeline_cache_refactor_tests {
         let (pending, _c) = make_fake_final_ai_pending();
         app.final_ai_pending.insert(ready_key, pending);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -59668,6 +61479,7 @@ mod pipeline_cache_refactor_tests {
         // (3) Unknown: pending に無い key の Ready → 捨てる (cache に入らない)
         let unknown_key = mk_key(2);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -59785,6 +61597,7 @@ mod pipeline_cache_refactor_tests {
         };
         app.retained_final_ai_orphans.insert(key, 0);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -59844,6 +61657,7 @@ mod pipeline_cache_refactor_tests {
         let (new_pending, _cancel) = make_fake_final_ai_pending_with_job_id(2);
         app.final_ai_pending.insert(key, new_pending);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 1,
@@ -59909,6 +61723,7 @@ mod pipeline_cache_refactor_tests {
         app.retained_final_ai_orphans.insert(key, 0);
         app.clear_retained_final_ai_cache("test_epoch_bump");
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -60868,6 +62683,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(effect_rx)),
                 items_generation,
                 output_complete: true,
+                ai_applied: None,
                 nearest_sampler: false,
                 origin: FinalEffectOrigin::LegacyDisplay,
                 gpu_diagnostics: Default::default(),
@@ -60928,6 +62744,7 @@ mod pipeline_cache_refactor_tests {
                     state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)),
                     items_generation,
                     output_complete: true,
+                    ai_applied: None,
                     nearest_sampler: false,
                     origin: if idx != target_idx {
                         FinalEffectOrigin::LegacyPrefetch
@@ -61515,7 +63332,13 @@ mod pipeline_cache_refactor_tests {
         let current = push_image(&mut app, r"C:\missing\current.png");
         let mut far = current;
         for n in 0..40 {
-            far = push_image(&mut app, &format!(r"C:\missingar{n}.png"));
+            far = push_image(
+                &mut app,
+                &format!(
+                    r"C:\missing
+ar{n}.png"
+                ),
+            );
         }
         let order: Vec<usize> = (0..=far).collect();
         app.visible_indices = order.clone();
@@ -62982,6 +64805,7 @@ mod pipeline_cache_refactor_tests {
         app.final_ai_cache.insert(
             base_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1, 1],
@@ -63142,6 +64966,7 @@ mod pipeline_cache_refactor_tests {
                 state: FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)),
                 items_generation: pending.items_generation,
                 output_complete: pending.output_complete,
+                ai_applied: pending.ai_applied,
                 nearest_sampler: pending.nearest_sampler,
                 origin: pending.origin,
                 gpu_diagnostics: Default::default(),
@@ -63199,6 +65024,7 @@ mod pipeline_cache_refactor_tests {
             Arc::clone(&source),
             source.size,
             true,
+            None,
         );
 
         let promoted = app
@@ -63380,7 +65206,14 @@ mod pipeline_cache_refactor_tests {
         // なることがあるため、incomplete を明示的に作る)。
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         for (key, entry) in app.final_composite_cache.iter_mut() {
@@ -63490,7 +65323,14 @@ mod pipeline_cache_refactor_tests {
 
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         let complete = app
@@ -63738,13 +65578,43 @@ mod pipeline_cache_refactor_tests {
         };
 
         assert_ne!(
-            hash_adjust_final_params(&base, mode, false),
-            hash_adjust_final_params(&sharpened, mode, false),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "smart_sharpen must invalidate the final composite cache"
         );
         assert_eq!(
-            hash_adjust_color_ai_params(&base, mode),
-            hash_adjust_color_ai_params(&sharpened, mode),
+            hash_adjust_color_ai_params(
+                &base,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_color_ai_params(
+                &sharpened,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "smart_sharpen must NOT invalidate the final AI cache"
         );
         // 強度違い同士も別 key になる。
@@ -63753,14 +65623,46 @@ mod pipeline_cache_refactor_tests {
             ..Default::default()
         };
         assert_ne!(
-            hash_adjust_final_params(&sharpened, mode, false),
-            hash_adjust_final_params(&stronger, mode, false),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &stronger,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
         );
         // post_filter バイパス中 (消しゴム / 隠蔽 / 分析) もシャープ化は hash に乗る
         // (= バイパス中も適用されたまま)。
         assert_ne!(
-            hash_adjust_final_params(&base, mode, true),
-            hash_adjust_final_params(&sharpened, mode, true),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                true,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                true,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
         );
     }
 
@@ -63773,13 +65675,43 @@ mod pipeline_cache_refactor_tests {
         normalized.colorize.density_normalization_strength = 60;
 
         assert_ne!(
-            hash_adjust_final_params(&base, mode, false),
-            hash_adjust_final_params(&normalized, mode, false),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &normalized,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "着色前補正の変更では final composite を再生成する"
         );
         assert_eq!(
-            hash_adjust_color_ai_params(&base, mode),
-            hash_adjust_color_ai_params(&normalized, mode),
+            hash_adjust_color_ai_params(
+                &base,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_color_ai_params(
+                &normalized,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "着色前補正の変更では final AI を再実行しない"
         );
     }
@@ -63826,12 +65758,20 @@ mod pipeline_cache_refactor_tests {
         let ai_image = edge_row(4, 1);
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [4, 1],
@@ -63867,12 +65807,20 @@ mod pipeline_cache_refactor_tests {
         let dn_image = edge_row(4, 1);
         let dn_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params_dn, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params_dn,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         app.final_ai_cache.insert(
             dn_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [4, 1],
@@ -65137,11 +67085,16 @@ mod native_video_rating_key_tests {
             },
         );
         app.fullscreen_idx = Some(idx);
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.0,
-            0.0,
-            crate::panorama::PanoProjection::Stereographic,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Stereographic,
+                ),
+            ),
+            "panorama_on",
+        );
 
         app.handle_native_video_output_event(
             &ctx,
@@ -65153,7 +67106,7 @@ mod native_video_rating_key_tests {
         );
 
         assert_eq!(
-            app.panorama_state.as_ref().unwrap().projection,
+            app.panorama_state().unwrap().projection,
             crate::panorama::PanoProjection::Equidistant
         );
     }
@@ -65657,7 +67610,8 @@ mod native_video_rating_key_tests {
                     app.start_book_delete(&ctx, "Book".into());
                     assert!(app.book_structural_op.is_some());
                 } else {
-                    app.start_delete_files(&ctx, vec![target.clone()]);
+                    let delete_target = DeleteTarget::from_grid_item(&app.items[0]).unwrap();
+                    app.start_delete_files(&ctx, vec![delete_target]);
                     assert!(app.delete_pending.is_some());
                 }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -66146,7 +68100,7 @@ mod fullscreen_main_focus_guard_tests {
 }
 
 #[cfg(windows)]
-fn install_collection_item_for_detached_plan(
+pub(crate) fn install_collection_item_for_detached_plan(
     app: &mut App,
     path: &Path,
     kind: crate::collection_store::CollectionResolvedKind,
@@ -66248,6 +68202,242 @@ mod still_window_mode_key_tests {
         app.items.len() - 1
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn detached_toggle_route_and_row_state_cover_media_intent_and_reopen_gap() {
+        use DetachedToggleRoute as Route;
+        for always_new in [false, true] {
+            for preference in [false, true] {
+                for in_window in [false, true] {
+                    let mut app = setup_app();
+                    let video = push_video(&mut app, r"C:\clips\route.mp4");
+                    app.settings.detached_viewer_open_images_in_window = always_new;
+                    app.settings.fullfeature_media_window = !always_new;
+                    app.settings.detached_viewer_enabled = preference;
+                    app.settings.video_in_window_mode = in_window;
+                    app.fullscreen_idx = Some(video);
+                    for current in [
+                        ViewerPresentation::Fullscreen,
+                        ViewerPresentation::DetachedWindow,
+                    ] {
+                        app.viewer_presentation = current;
+                        let target = if current == ViewerPresentation::DetachedWindow {
+                            app.non_detached_viewer_presentation()
+                        } else {
+                            ViewerPresentation::DetachedWindow
+                        };
+                        assert_eq!(app.detached_toggle_route(), Route::MediaWindow { target });
+                        assert_eq!(
+                            app.detached_toggle_row_state(),
+                            DetachedToggleRowState {
+                                on: current == ViewerPresentation::DetachedWindow,
+                                disabled_reason: None,
+                            }
+                        );
+                    }
+                    // 遷移中は表示元ではなく、遷移先が現在の表示意図。
+                    for target in [
+                        ViewerPresentation::DetachedWindow,
+                        app.non_detached_viewer_presentation(),
+                    ] {
+                        app.viewer_presentation = if target == ViewerPresentation::DetachedWindow {
+                            ViewerPresentation::Fullscreen
+                        } else {
+                            ViewerPresentation::DetachedWindow
+                        };
+                        begin_test_video_presentation_transition(&mut app, target, false);
+                        let next = if target == ViewerPresentation::DetachedWindow {
+                            app.non_detached_viewer_presentation()
+                        } else {
+                            ViewerPresentation::DetachedWindow
+                        };
+                        assert_eq!(
+                            app.detached_toggle_route(),
+                            Route::MediaWindow { target: next }
+                        );
+                        assert_eq!(
+                            app.detached_toggle_row_state().on,
+                            target == ViewerPresentation::DetachedWindow
+                        );
+                    }
+                }
+            }
+        }
+        let mut app = setup_app();
+        push_image(&mut app, r"C:\pics\reopen.jpg");
+        app.fullscreen_idx = Some(0);
+        app.toggle_detached_viewer_mode();
+        let binding = app.detached_viewer_window_id();
+        assert!(binding.is_some());
+        app.fullscreen_idx = None;
+        assert_eq!(app.detached_toggle_route(), Route::Preference);
+        assert!(app.detached_toggle_row_state().on);
+        assert_eq!(app.detached_viewer_window_id(), binding);
+        app.toggle_detached_viewer_mode();
+        assert!(!app.settings.detached_viewer_enabled);
+        assert_eq!(
+            app.viewer_presentation,
+            app.non_detached_viewer_presentation()
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn detached_toggle_route_preserves_disabled_preference_and_media_behavior() {
+        for always_new in [false, true] {
+            let mut app = setup_app();
+            push_image(&mut app, r"C:\pics\route.jpg");
+            app.fullscreen_idx = Some(0);
+            app.settings.detached_viewer_open_images_in_window = always_new;
+            assert_eq!(
+                app.detached_toggle_route(),
+                if always_new {
+                    DetachedToggleRoute::DisabledByAlwaysNewImages
+                } else {
+                    DetachedToggleRoute::Preference
+                }
+            );
+            app.toggle_detached_viewer_mode();
+            assert_eq!(app.settings.detached_viewer_enabled, !always_new);
+            if always_new {
+                assert_eq!(
+                    app.detached_toggle_row_state().disabled_reason,
+                    Some(DETACHED_TOGGLE_DISABLED_REASON)
+                );
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().unwrap().0,
+                    DETACHED_TOGGLE_DISABLED_REASON
+                );
+            } else {
+                assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+                let stored =
+                    crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+                assert!(stored.detached_viewer_enabled);
+            }
+        }
+        for always_new in [false, true] {
+            let mut app = setup_app();
+            let audio = push_audio(&mut app, r"C:\music\route.flac");
+            app.settings.detached_viewer_open_images_in_window = always_new;
+            app.settings.fullfeature_media_window = !always_new;
+            app.settings.video_in_window_mode = true;
+            app.fullscreen_idx = Some(audio);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.toggle_detached_viewer_mode();
+            assert!(!app.settings.detached_viewer_enabled);
+            assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+            app.toggle_detached_viewer_mode();
+            assert!(!app.settings.detached_viewer_enabled);
+            assert_eq!(app.viewer_presentation, ViewerPresentation::DetachedWindow);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_detached_toggle_event_respects_owner_epoch_audio_and_parked_activation() {
+        use crate::video::NativeVideoOutputEvent as Ev;
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let video = push_video(&mut app, r"C:\clips\toggle.mp4");
+        app.fs_cache.insert(
+            video,
+            FsCacheEntry::Video {
+                player: Box::new(
+                    crate::video::VideoPlayer::stream_ready_disconnected_for_test(PathBuf::from(
+                        r"C:\clips\toggle.mp4",
+                    )),
+                ),
+                load_seq: 0,
+            },
+        );
+        app.fullscreen_idx = Some(video);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        for (idx, epoch) in [(video + 1, 0), (video, 99)] {
+            app.handle_native_video_output_event(&ctx, idx, epoch, Ev::ToggleDetachedViewerMode);
+            assert!(!app.settings.detached_viewer_enabled);
+            assert!(!app.video_presentation_transition.is_transitioning());
+        }
+        app.native_video_parked_live_input_window_id = Some(92);
+        app.handle_native_video_output_event(&ctx, video, 0, Ev::ToggleDetachedViewerMode);
+        assert_eq!(app.native_video_parked_live_activation_requests, vec![92]);
+        assert!(!app.settings.detached_viewer_enabled);
+        assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+        assert!(!app.video_presentation_transition.is_transitioning());
+        app.native_video_parked_live_input_window_id = None;
+        app.video_audio_mode = Some(video);
+        app.handle_native_video_output_event(&ctx, video, 0, Ev::ToggleDetachedViewerMode);
+        assert_eq!(app.video_audio_mode, Some(video));
+        assert!(!app.settings.detached_viewer_enabled);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("音声モードを終了してから")
+        );
+        app.video_audio_mode = None;
+        app.handle_native_video_output_event(&ctx, video, 0, Ev::ToggleDetachedViewerMode);
+        assert!(app.settings.detached_viewer_enabled);
+        assert!(app.video_presentation_transition.is_transitioning());
+        assert_eq!(
+            app.video_presentation_transition.target(),
+            ViewerPresentation::DetachedWindow
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn detached_toggle_native_metadata_tracks_route_and_keymap_with_and_without_probe() {
+        let mut app = setup_app();
+        let path = app.tmp.path().join("detached-metadata.mp4");
+        let video = push_video(&mut app, path.to_str().unwrap());
+        app.fullscreen_idx = Some(video);
+        for probe in [false, true] {
+            let player = if probe {
+                crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone())
+            } else {
+                crate::video::VideoPlayer::disconnected_for_test(path.clone(), 0.0)
+            };
+            app.fs_cache.insert(
+                video,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            for chord in ["", "Ctrl+Alt+Shift+F12"] {
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[Global]\nToggleDetachedViewerMode = {chord}\n"
+                ));
+                for media_route in [false, true] {
+                    app.settings.fullfeature_media_window = media_route;
+                    for on in [false, true] {
+                        app.settings.detached_viewer_enabled = on;
+                        // メディア経路では設定と逆にし、設定の直読みを検出する。
+                        app.viewer_presentation = if !on {
+                            ViewerPresentation::DetachedWindow
+                        } else {
+                            ViewerPresentation::Fullscreen
+                        };
+                        app.sync_native_video_metadata(video);
+                        let metadata = crate::app::native_video::take_native_metadata_for_test();
+                        assert_eq!(metadata.probe_info_available, probe);
+                        assert_eq!(
+                            metadata.detached_viewer_on,
+                            if media_route { !on } else { on }
+                        );
+                        assert_eq!(
+                            metadata.shortcuts.detached_viewer,
+                            app.keymap.first_chord_label(
+                                crate::keymap::KeyAction::ToggleDetachedViewerMode
+                            )
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn install_playing_test_media(app: &mut App, idx: usize, path: PathBuf, position_secs: f64) {
         let player = crate::video::VideoPlayer::disconnected_for_test(path, position_secs);
         player.set_playing(true);
@@ -66326,7 +68516,11 @@ mod still_window_mode_key_tests {
         assert!(app.prepare_detached_context_for_grid_open(ctx, idx));
         app.fs_open_intent_from_grid = true;
         let entering_video = matches!(app.items.get(idx), Some(GridItem::Video(_)));
-        app.prepare_viewer_presentation_open(idx, entering_video);
+        app.prepare_viewer_presentation_open(
+            idx,
+            entering_video,
+            crate::app::ViewerOpenAdoption::ContextContinuation,
+        );
         app.fullscreen_idx = Some(idx);
         app.selected = Some(idx);
         app.fs_open_intent_from_grid = false;
@@ -68767,10 +70961,11 @@ mod still_window_mode_key_tests {
 
     fn keep_detached_transition_gap_open(app: &mut App) {
         app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -68868,10 +71063,11 @@ mod still_window_mode_key_tests {
 
         install_detached_transition_gap_for_test(&mut app, window_id, move |bundle| {
             bundle.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -68894,28 +71090,6 @@ mod still_window_mode_key_tests {
             );
         })
         .expect("the deferred reopen owner must stay mounted");
-    }
-
-    fn thread_window_entry(
-        hwnd_raw: u64,
-        is_main: bool,
-        class_name: &str,
-    ) -> crate::dwm_transitions::ThreadWindowSnapshotEntry {
-        crate::dwm_transitions::ThreadWindowSnapshotEntry {
-            hwnd_raw,
-            is_main,
-            visible: true,
-            iconic: false,
-            rect_ok: true,
-            rect: windows::Win32::Foundation::RECT {
-                left: 0,
-                top: 0,
-                right: 800,
-                bottom: 600,
-            },
-            class_name: class_name.to_string(),
-            title: String::new(),
-        }
     }
 
     #[test]
@@ -69016,9 +71190,20 @@ mod still_window_mode_key_tests {
         DetachedRightDragEvent {
             sequence,
             kind: DetachedRightDragEventKind::Input {
-                secondary_pressed,
+                button_events: secondary_pressed
+                    .then_some(egui::PointerButtonEvent::Pressed {
+                        button: egui::PointerButton::Secondary,
+                        pos,
+                    })
+                    .into_iter()
+                    .chain(
+                        secondary_released.then_some(egui::PointerButtonEvent::Released {
+                            button: egui::PointerButton::Secondary,
+                            pos: Some(pos),
+                        }),
+                    )
+                    .collect(),
                 secondary_down,
-                secondary_released,
                 pointer_pos: Some(pos),
             },
         }
@@ -69264,7 +71449,9 @@ mod still_window_mode_key_tests {
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let pos = egui::pos2(120.0, 90.0);
-        app.build_window_context_for_test(79, |context| {
+        app.settings.ring_shortcuts.right_drag_image =
+            Some(crate::ring_shortcut::RightDragMode::MouseGesture);
+        app.push_window_context_for_test(&ctx, 79, |context| {
             configure_passive_right_drag_image(context, r"C:\pics\deferred-primary-cancel.jpg");
         });
         let window = contextless_test_window(&ctx, 79);
@@ -69274,35 +71461,39 @@ mod still_window_mode_key_tests {
             false,
         );
         let shared = DeferredDetachedImageWindowShared::new(view);
+        app.transition_detached_window_state(79, DetachedWindowState::Parked, "test");
 
-        assert!(matches!(
-            capture_deferred_pointer_button(
-                &shared,
-                &ctx,
-                pos,
-                egui::PointerButton::Secondary,
-                true,
-            )
-            .map(|event| event.kind),
-            Some(DetachedRightDragEventKind::Input {
-                secondary_pressed: true,
-                secondary_down: true,
-                secondary_released: false,
-                ..
-            })
-        ));
+        let pressed = capture_deferred_pointer_button(
+            &shared,
+            &ctx,
+            pos,
+            egui::PointerButton::Secondary,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(&pressed.kind, DetachedRightDragEventKind::Input {
+            button_events, secondary_down: true, ..
+        } if *button_events == vec![egui::PointerButtonEvent::Pressed { button: egui::PointerButton::Secondary, pos }]));
+        app.process_passive_detached_right_drag_events_for_test(&ctx, vec![(79, pressed)]);
+        assert!(app.mouse_gesture.is_some());
+        let primary =
+            capture_deferred_pointer_button(&shared, &ctx, pos, egui::PointerButton::Primary, true)
+                .unwrap();
         assert_eq!(
-            capture_deferred_pointer_button(
-                &shared,
-                &ctx,
-                pos,
-                egui::PointerButton::Primary,
-                true,
-            )
-            .map(|event| event.kind),
-            Some(DetachedRightDragEventKind::Cancel {
-                reason: DetachedRightDragCancelReason::PrimaryButtonPressed,
-            })
+            primary.kind,
+            DetachedRightDragEventKind::Input {
+                button_events: vec![egui::PointerButtonEvent::Pressed {
+                    button: egui::PointerButton::Primary,
+                    pos
+                }],
+                secondary_down: true,
+                pointer_pos: Some(pos),
+            }
+        );
+        app.process_passive_detached_right_drag_events_for_test(&ctx, vec![(79, primary)]);
+        assert!(
+            app.mouse_gesture.is_none(),
+            "the transported primary press must cancel the owning right drag"
         );
     }
 
@@ -69916,49 +72107,6 @@ mod still_window_mode_key_tests {
     }
 
     #[test]
-    fn detached_hwnd_diff_accepts_single_created_egui_window() {
-        let before = vec![thread_window_entry(0x10, true, "Window Class")];
-        let after = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x20, false, "Window Class"),
-        ];
-
-        assert_eq!(
-            App::select_detached_created_hwnd(&before, &after),
-            DetachedWindowHwndDiff::Created(0x20)
-        );
-    }
-
-    #[test]
-    fn detached_hwnd_diff_retries_on_no_change_or_ambiguous_created_windows() {
-        let before = vec![thread_window_entry(0x10, true, "Window Class")];
-        let no_change = before.clone();
-        assert_eq!(
-            App::select_detached_created_hwnd(&before, &no_change),
-            DetachedWindowHwndDiff::NoChange
-        );
-
-        let ambiguous = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x20, false, "Window Class"),
-            thread_window_entry(0x30, false, "Window Class"),
-        ];
-        assert_eq!(
-            App::select_detached_created_hwnd(&before, &ambiguous),
-            DetachedWindowHwndDiff::Ambiguous(vec![0x20, 0x30])
-        );
-
-        let wrong_class = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x40, false, "Other Class"),
-        ];
-        assert_eq!(
-            App::select_detached_created_hwnd(&before, &wrong_class),
-            DetachedWindowHwndDiff::NoChange
-        );
-    }
-
-    #[test]
     fn detached_hwnd_registry_clears_dead_hwnd_and_retries_generation_diff() {
         let mut app = setup_app();
         app.detached_window_hwnd_set(7, 0x700);
@@ -69969,23 +72117,6 @@ mod still_window_mode_key_tests {
         assert_eq!(app.detached_window_hwnd_alive(7), None);
         assert_eq!(app.detached_window_hwnd_clear_if_dead(7), Some(0x700));
         assert_eq!(app.detached_window_hwnd_get_raw(7), None);
-    }
-
-    #[test]
-    fn detached_hwnd_snapshot_is_skipped_while_registered_hwnd_is_alive() {
-        let mut app = setup_app();
-        set_detached_host_for_test(&mut app, 12, 0x1200, true);
-        app.main_hwnd = None;
-
-        assert!(
-            app.detached_window_hwnd_snapshot_before_show(
-                12,
-                "test",
-                App::detached_image_window_viewport_id(12),
-            )
-            .is_none(),
-            "live registry entries must avoid per-frame thread-window snapshots"
-        );
     }
 
     #[test]
@@ -70004,14 +72135,11 @@ mod still_window_mode_key_tests {
         set_detached_host_for_test(&mut app, 12, 0x1200, false);
         app.main_hwnd = None;
 
-        assert!(
-            app.detached_window_hwnd_snapshot_before_show(
-                12,
-                "passive",
-                App::detached_image_window_viewport_id(12),
-            )
-            .is_none(),
-            "without a main HWND the test stops after the dead-host ownership transition"
+        app.register_detached_window_hwnd_after_show(
+            &ctx,
+            12,
+            "passive",
+            App::detached_image_window_viewport_id(12),
         );
         assert_eq!(
             app.detached_window_state(12),
@@ -70042,24 +72170,28 @@ mod still_window_mode_key_tests {
     }
 
     #[test]
-    fn watcher_repair_rejects_when_target_hwnd_is_still_alive() {
+    fn backend_adoption_keeps_own_hwnd_without_rect_guessing() {
         let mut app = setup_app();
+        let ctx = egui::Context::default();
         app.detached_window_hwnd_set(7, 0x7000);
-        app.transition_detached_window_state(7, DetachedWindowState::Parked, "test_repair");
+        app.transition_detached_window_state(7, DetachedWindowState::Parked, "test");
+        let _backend = backend_window_for_test(&ctx, 7, 0x7000);
+        let _sibling = backend_window_for_test(&ctx, 9, 0x9000);
         app.set_detached_window_live_hwnds_for_test([0x7000, 0x9000]);
-        let snapshot = [
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x9000, false, App::EGUI_VIEWPORT_CLASS),
-        ];
-
-        assert!(
-            !app.repair_detached_window_hwnd_from_watcher_with_snapshot(
-                &egui::Context::default(),
-                7,
-                0x9000,
-                &snapshot,
-            ),
-            "watcher repair must not replace a live registered HWND with a geometry-derived one"
+        assert!(app.adopt_backend_detached_window_hwnd(
+            &ctx,
+            7,
+            "passive",
+            App::detached_image_window_viewport_id(7)
+        ));
+        assert_eq!(
+            eframe::native_window_input::native_window_allocation(
+                &ctx,
+                App::detached_image_window_viewport_id(9)
+            )
+            .unwrap()
+            .windows_hwnd,
+            Some(0x9000)
         );
         assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0x7000);
         assert_eq!(
@@ -70069,42 +72201,37 @@ mod still_window_mode_key_tests {
     }
 
     #[test]
-    fn watcher_hwnd_repair_does_not_demote_parked_live_media() {
+    fn backend_adoption_does_not_demote_parked_live_media() {
         let mut app = setup_app();
-        app.transition_detached_window_state(7, DetachedWindowState::ParkedLive, "test_setup");
-
-        assert!(app.repair_detached_window_hwnd_from_watcher_unchecked(
-            &egui::Context::default(),
+        let ctx = egui::Context::default();
+        app.transition_detached_window_state(7, DetachedWindowState::ParkedLive, "test");
+        let _backend = backend_window_for_test(&ctx, 7, 0x7000);
+        assert!(app.adopt_backend_detached_window_hwnd(
+            &ctx,
             7,
-            0x7000,
+            "passive",
+            App::detached_image_window_viewport_id(7)
         ));
         assert_eq!(
             app.detached_window_state(7),
-            Some(DetachedWindowState::ParkedLive),
-            "HWND repair changes the OS host identity, not the media lifecycle"
+            Some(DetachedWindowState::ParkedLive)
         );
     }
 
     #[test]
-    fn watcher_repair_adopts_observed_hwnd_when_registered_hwnd_is_dead() {
+    fn backend_adoption_replaces_dead_registered_hwnd() {
         let mut app = setup_app();
+        let ctx = egui::Context::default();
         app.detached_window_hwnd_set(7, 0x7000);
-        app.transition_detached_window_state(7, DetachedWindowState::Opening, "test_repair");
+        app.transition_detached_window_state(7, DetachedWindowState::Opening, "test");
+        let _backend = backend_window_for_test(&ctx, 7, 0x9000);
         app.set_detached_window_live_hwnds_for_test([0x9000]);
-        let snapshot = [
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x9000, false, App::EGUI_VIEWPORT_CLASS),
-        ];
-
-        assert!(
-            app.repair_detached_window_hwnd_from_watcher_with_snapshot(
-                &egui::Context::default(),
-                7,
-                0x9000,
-                &snapshot,
-            ),
-            "watcher repair remains valid when the registered HWND is genuinely stale"
-        );
+        assert!(app.adopt_backend_detached_window_hwnd(
+            &ctx,
+            7,
+            "passive",
+            App::detached_image_window_viewport_id(7)
+        ));
         assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0x9000);
         assert_eq!(
             app.detached_window_state(7),
@@ -70133,18 +72260,6 @@ mod still_window_mode_key_tests {
             Some(0x4200),
             "active->passive handoff keeps the same live OS window registered"
         );
-        let mut another_unknown_already_claimed = true;
-        assert!(
-            app.deferred_detached_window_registration_allowed(
-                42,
-                &mut another_unknown_already_claimed
-            ),
-            "a parked window with a live HWND must never be delayed by deferred creation serialization"
-        );
-        assert!(
-            another_unknown_already_claimed,
-            "confirmed windows must not consume the per-frame unknown-window slot"
-        );
         assert_eq!(
             app.detached_image_window_cursor_show_pending,
             vec![42],
@@ -70154,126 +72269,6 @@ mod still_window_mode_key_tests {
         assert!(
             !app.cursor_hidden(),
             "active viewer auto-hide state must not leak into the passive or next viewer"
-        );
-    }
-
-    #[test]
-    fn detached_hwnd_unclaimed_adopts_single_unregistered_egui_window() {
-        let mut app = setup_app();
-        app.detached_window_hwnd_set(7, 0x700);
-        app.detached_window_hwnd_set(8, 0x800);
-        app.set_detached_window_live_hwnds_for_test([0x800]);
-        assert_eq!(app.detached_window_hwnd_clear_if_dead(7), Some(0x700));
-
-        let after = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x800, false, "Window Class"),
-            thread_window_entry(0x900, false, "Window Class"),
-        ];
-        let claimed = app.detached_window_registered_hwnds();
-
-        assert_eq!(
-            App::select_detached_unclaimed_hwnd(&after, &claimed),
-            DetachedWindowHwndDiff::Created(0x900)
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn unclaimed_hwnd_adoption_ignores_hidden_and_iconic_viewports() {
-        // review-v2.3.0 hunt P2 (BA-1/BA-4): hidden / minimized / rect 取得不能な stale
-        // egui viewport を「唯一の未登録窓」として detached host に誤採用しない。
-        let claimed = std::collections::HashSet::from([0x800_u64]);
-        let mut hidden = thread_window_entry(0x900, false, "Window Class");
-        hidden.visible = false;
-        let mut iconic = thread_window_entry(0xa00, false, "Window Class");
-        iconic.iconic = true;
-        let mut rect_err = thread_window_entry(0xb00, false, "Window Class");
-        rect_err.rect_ok = false;
-        let after = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x800, false, "Window Class"),
-            hidden,
-            iconic,
-            rect_err,
-        ];
-        assert_eq!(
-            App::select_detached_unclaimed_hwnd(&after, &claimed),
-            DetachedWindowHwndDiff::NoChange,
-            "不可視 viewport はフォールバック採用しない (次フレーム再試行に任せる)"
-        );
-
-        // 可視の未登録窓が 1 つだけなら、hidden が同居していても曖昧化せず採用する。
-        let mut hidden2 = thread_window_entry(0x900, false, "Window Class");
-        hidden2.visible = false;
-        let after_with_visible = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x800, false, "Window Class"),
-            hidden2,
-            thread_window_entry(0xc00, false, "Window Class"),
-        ];
-        assert_eq!(
-            App::select_detached_unclaimed_hwnd(&after_with_visible, &claimed),
-            DetachedWindowHwndDiff::Created(0xc00)
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn detached_hwnd_no_change_path_adopts_single_unclaimed_egui_window() {
-        let mut app = setup_app();
-        app.transition_detached_window_state(7, DetachedWindowState::Opening, "test");
-        app.detached_window_hwnd_set(8, 0x800);
-        app.set_detached_window_live_hwnds_for_test([0x800]);
-
-        let after = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x800, false, "Window Class"),
-            thread_window_entry(0x900, false, "Window Class"),
-        ];
-
-        assert!(app.adopt_unclaimed_detached_window_hwnd_after_show(
-            &egui::Context::default(),
-            7,
-            "active_render",
-            App::detached_image_window_viewport_id(7),
-            &after,
-            None,
-        ));
-        assert_eq!(
-            app.detached_window_hwnd_raw_for_window_id(7),
-            0x900,
-            "a no-diff show frame must still claim the one unregistered egui viewport"
-        );
-        assert_eq!(
-            app.detached_window_state(7),
-            Some(DetachedWindowState::Opening),
-            "HWND adoption alone must not complete the content lifecycle"
-        );
-    }
-
-    #[test]
-    fn detached_hwnd_unclaimed_retries_on_zero_or_multiple_unregistered_egui_windows() {
-        let mut claimed = std::collections::HashSet::new();
-        claimed.insert(0x800);
-        let none = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x800, false, "Window Class"),
-        ];
-        assert_eq!(
-            App::select_detached_unclaimed_hwnd(&none, &claimed),
-            DetachedWindowHwndDiff::NoChange
-        );
-
-        let ambiguous = vec![
-            thread_window_entry(0x10, true, "Window Class"),
-            thread_window_entry(0x900, false, "Window Class"),
-            thread_window_entry(0xa00, false, "Window Class"),
-            thread_window_entry(0xb00, false, "Other Class"),
-        ];
-        assert_eq!(
-            App::select_detached_unclaimed_hwnd(&ambiguous, &claimed),
-            DetachedWindowHwndDiff::Ambiguous(vec![0x900, 0xa00])
         );
     }
 
@@ -70488,6 +72483,8 @@ mod still_window_mode_key_tests {
 
     #[test]
     fn still_image_root_f11_toggles_window_mode_without_closing_fullscreen() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -70515,6 +72512,8 @@ mod still_window_mode_key_tests {
 
     #[test]
     fn still_image_window_mode_follows_keymap_override() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -70656,6 +72655,8 @@ mod still_window_mode_key_tests {
     }
     #[test]
     fn still_image_root_f11_repeat_is_ignored() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -72991,6 +74992,7 @@ mod still_window_mode_key_tests {
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
             mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: first.clone(),
@@ -73027,7 +75029,7 @@ mod still_window_mode_key_tests {
         );
 
         scan_tx
-            .send(Ok(physical_scan))
+            .send(app.folder_open_scan_reply_for_test(Ok(physical_scan)))
             .expect("release controlled physical scan");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -73177,7 +75179,9 @@ mod still_window_mode_key_tests {
             .window_id;
 
         let (scan_tx, scan_rx) = mpsc::channel();
-        scan_tx.send(Ok(physical_scan)).unwrap();
+        scan_tx
+            .send(app.folder_open_scan_reply_for_test(Ok(physical_scan)))
+            .unwrap();
         app.with_active_viewer_context(|mounted| {
             let real_pending = mounted
                 .folder_pane_open_pending
@@ -73185,6 +75189,7 @@ mod still_window_mode_key_tests {
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
             mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: folder.clone(),
@@ -73626,6 +75631,10 @@ mod still_window_mode_key_tests {
             rx,
             started_at: std::time::Instant::now(),
             toast_shown: false,
+            scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+            input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                StartupOpenPathSource::InitialStartup,
+            ),
             held_resolve_for_activation_admission: None,
         });
 
@@ -73665,6 +75674,10 @@ mod still_window_mode_key_tests {
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             })
             .is_err(),
             "late resolver completion must not resurrect the retired shell"
@@ -73866,6 +75879,7 @@ mod still_window_mode_key_tests {
             context.viewer_presentation = ViewerPresentation::DetachedWindow;
             context.detached_viewer_independent_active = true;
             context.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: folder,
@@ -73895,8 +75909,12 @@ mod still_window_mode_key_tests {
         .expect("loading owner must remain mountable until retirement");
         assert!(cancel_probe.load(std::sync::atomic::Ordering::Relaxed));
         assert!(
-            tx.send(Err(std::io::Error::other("late detached scan")))
-                .is_err()
+            tx.send(
+                app.folder_open_scan_reply_for_test(Err(std::io::Error::other(
+                    "late detached scan"
+                )))
+            )
+            .is_err()
         );
         assert_eq!(
             app.detached_window_state(window_id),
@@ -74054,6 +76072,7 @@ mod still_window_mode_key_tests {
             #[cfg(windows)]
             lease: crate::app::DetachedSessionLease { window_id },
             source_path: source.clone(),
+            target: crate::app::DetachedZipTarget::RootBook,
             collection_restore: None,
         };
         let (tx, rx) = mpsc::channel();
@@ -74133,7 +76152,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx,
 
-                restore_intent: crate::app::StartupListIntent::ExplicitList,
+                presentation: crate::app::ZipEnumerationPresentation::Existing(
+                    crate::app::StartupListIntent::ExplicitList,
+                ),
             });
             mounted.poll_zip_enumerate();
         })
@@ -74714,7 +76735,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let destination = app.tmp.path().join("normal-destination");
         std::fs::create_dir_all(&destination).unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.archive_convert.is_none());
@@ -74835,7 +76856,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             DetachedBuild::Built(DetachedGridItemOpenPlan::Descriptor {
                 descriptor: ViewerContextDescriptor::Zip {
                     path,
-                    entry_name: None,
+                    target: crate::app::DetachedZipTarget::RootBook,
                     archive_source_override: None,
                 },
                 ..
@@ -75124,6 +77145,67 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn detached_scanned_folder_binding_session_follows_new_open_setting() {
+        for independent in [false, true] {
+            let mut app = setup_app();
+            app.settings.detached_viewer_enabled = true;
+            app.settings.detached_viewer_open_images_in_window = independent;
+            let folder = app.tmp.path().join("prepared-folder-session");
+            std::fs::create_dir(&folder).unwrap();
+            image::RgbImage::new(8, 12)
+                .save(folder.join("page.png"))
+                .unwrap();
+            let before = (
+                app.items.clone(),
+                app.selected,
+                app.current_folder.clone(),
+                app.items_generation,
+            );
+            assert!(
+                app.start_active_detached_book_context_from_scanned_folder_with_restore(
+                    folder.clone(),
+                    scan_directory(&folder),
+                    &egui::Context::default(),
+                    None,
+                    None,
+                )
+            );
+            app.with_active_viewer_context(|viewer| {
+                assert_eq!(
+                    viewer.viewer_presentation,
+                    ViewerPresentation::DetachedWindow
+                );
+                assert_eq!(viewer.detached_viewer_independent_active, independent);
+                let window = viewer.detached_viewer_window_id().unwrap();
+                assert_eq!(
+                    viewer
+                        .detached_window_manager
+                        .runtime(window)
+                        .unwrap()
+                        .linked,
+                    !independent
+                );
+                assert_eq!(
+                    viewer.viewer_context_window(viewer.projected_viewer_context_id()),
+                    Some(window)
+                );
+                assert_eq!(viewer.current_folder.as_deref(), Some(folder.as_path()));
+            })
+            .unwrap();
+            assert_eq!(
+                (
+                    app.items.clone(),
+                    app.selected,
+                    app.current_folder.clone(),
+                    app.items_generation
+                ),
+                before
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn mixed_folder_completion_uses_request_collection_anchor_after_selection_moves() {
         let mut app = setup_app();
         app.settings.detached_viewer_open_images_in_window = true;
@@ -75244,6 +77326,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .expect("the main bundle must own the Folder candidate scan");
         real_pending.cancel.store(true, Ordering::Relaxed);
         app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
             path: child.clone(),
@@ -75275,7 +77358,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         .unwrap();
         assert!(app.folder_pane_open_pending.is_some());
 
-        scan_tx.send(Ok(physical_scan)).unwrap();
+        scan_tx
+            .send(app.folder_open_scan_reply_for_test(Ok(physical_scan)))
+            .unwrap();
         let ready = app
             .poll_folder_pane_open(&ctx)
             .expect("the completed main-owned candidate scan");
@@ -75355,6 +77440,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let real_pending = app.folder_pane_open_pending.take().unwrap();
         real_pending.cancel.store(true, Ordering::Relaxed);
         app.folder_pane_open_pending = Some(FolderPaneOpenPending {
+            started_at: std::time::Instant::now(),
             navigation: None,
             epub_restore: None,
             path: child.clone(),
@@ -75374,7 +77460,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         assert_eq!(app.current_folder, Some(parent));
 
-        scan_tx.send(Ok(scan_directory(&child))).unwrap();
+        scan_tx
+            .send(app.folder_open_scan_reply_for_test(Ok(scan_directory(&child))))
+            .unwrap();
         let ready = app
             .poll_folder_pane_open(&ctx)
             .expect("the completed main-owned candidate scan");
@@ -75442,7 +77530,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .map(|pending| Arc::clone(&pending.cancel))
             .unwrap();
 
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
 
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.folder_pane_open_pending.is_none());
@@ -75596,6 +77684,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     ));
                     assert!(
                         app.with_active_viewer_context(|mounted| {
+                            assert_eq!(mounted.viewer_presentation, ViewerPresentation::DetachedWindow);
+                            assert!(mounted.detached_viewer_independent_active);
+                            let window = mounted.detached_viewer_window_id().unwrap();
+                            assert!(!mounted.detached_window_manager.runtime(window).unwrap().linked,
+                                "the loading shell publishes its initial independent runtime before any page opens");
                             mounted.folder_pane_open_pending.is_none()
                         })
                         .unwrap_or(false)
@@ -75706,7 +77799,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             } else {
                 assert!(app.active_detached_session.is_none());
                 assert!(
-                    matches!(app.accept_grid_container_open(&ctx, idx), Some(crate::ui_main::AddressBarNav::Direct(path, _)) if path == folder),
+                    matches!(app.accept_grid_container_open(&ctx, idx), Some(crate::ui_main::AddressBarNav::GridFolder(intent)) if intent.path == folder),
                     "Enter keeps its existing physical-folder open after branch admission declines"
                 );
             }
@@ -75775,7 +77868,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                             );
                         } else {
                             assert!(matches!(app.accept_grid_container_open(&ctx, 0),
-                                Some(crate::ui_main::AddressBarNav::Direct(path, _)) if path == folder));
+                                Some(crate::ui_main::AddressBarNav::GridFolder(intent)) if intent.path == folder));
                             assert_eq!(
                                 app.global_search.drill.as_ref().unwrap().current_path,
                                 root,
@@ -75852,7 +77945,17 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             .get_or_open_catalog(&folder)
             .expect("open folder catalog");
         catalog
-            .save("keep.jpg", 1, 1, 1, 1, None, b"cached-thumbnail")
+            .save(
+                "keep.jpg",
+                1,
+                1,
+                1,
+                1,
+                None,
+                b"cached-thumbnail",
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
             .unwrap();
         assert!(catalog.load_one("keep.jpg").unwrap().is_some());
 
@@ -75868,10 +77971,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         let (scan_tx, scan_rx) = mpsc::channel();
         scan_tx
-            .send(Err(std::io::Error::new(
+            .send(app.folder_open_scan_reply_for_test(Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "simulated listing failure",
-            )))
+            ))))
             .unwrap();
         app.with_active_viewer_context(|mounted| {
             let real_pending = mounted
@@ -75880,6 +77983,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .expect("real detached image scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
             mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: folder,
@@ -75927,7 +78031,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert!(app.open_grid_container_in_detached_book_context(&ctx, requested_idx));
         let (scan_tx, scan_rx) = mpsc::channel();
-        scan_tx.send(Ok(physical_scan)).unwrap();
+        scan_tx
+            .send(app.folder_open_scan_reply_for_test(Ok(physical_scan)))
+            .unwrap();
         app.with_active_viewer_context(|mounted| {
             let real_pending = mounted
                 .folder_pane_open_pending
@@ -75935,6 +78041,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 .expect("real physical scan must have started");
             real_pending.cancel.store(true, Ordering::Relaxed);
             mounted.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: folder.clone(),
@@ -76165,7 +78272,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let (_event_tx, event_rx) = mpsc::channel();
         let (priority_tx, _priority_rx) = mpsc::channel();
         app.details_meta_pending = Some(DetailsMetaPending {
+            pool_revision: crate::susie_loader::pool_revision(),
             scan_scope: DetailsMetaScanScope::AllRequirements,
+            listing_meta_scan: None,
             visible_revision: app.details_lazy_visible_revision,
             selection_target_key: None,
             normal_target_keys: Default::default(),
@@ -76380,8 +78489,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             }
         }
         fn scan_pending(cancel: Arc<AtomicBool>) -> FolderPaneOpenPending {
-            let (_tx, rx) = mpsc::channel::<std::io::Result<ScannedDir>>();
+            let (_tx, rx) = mpsc::channel::<FolderOpenScanResult>();
             FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: PathBuf::from(r"C:\detached"),
@@ -76502,10 +78612,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -76541,10 +78652,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let window_id = 22u64;
         let viewport_id = install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -77043,7 +79155,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx: zip_rx,
 
-                restore_intent: crate::app::StartupListIntent::ExplicitList,
+                presentation: crate::app::ZipEnumerationPresentation::Existing(
+                    crate::app::StartupListIntent::ExplicitList,
+                ),
             });
         });
         run_active_detached_frame_for_test(&mut app, &ctx);
@@ -77072,11 +79186,12 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let window_id = 26u64;
-        let (scan_tx, scan_rx) = mpsc::channel::<std::io::Result<ScannedDir>>();
+        let (scan_tx, scan_rx) = mpsc::channel::<FolderOpenScanResult>();
 
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.current_folder = Some(PathBuf::from(r"C:\books\images"));
             bundle.folder_pane_open_pending = Some(FolderPaneOpenPending {
+                started_at: std::time::Instant::now(),
                 navigation: None,
                 epub_restore: None,
                 path: PathBuf::from(r"C:\books\images"),
@@ -77147,10 +79262,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         install_detached_transition_gap_for_test(&mut app, window_id, |bundle| {
             bundle.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -77684,7 +79800,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             assert_eq!(
                 app.settings
                     .video_resume_positions
-                    .get(&crate::adjustment_db::normalize_path(&path)),
+                    .get(&crate::adjustment_db::normalize_path(&path))
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&30.0)
             );
 
@@ -77763,7 +79880,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&video_path)),
+                .get(&crate::adjustment_db::normalize_path(&video_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&17.5)
         );
         assert!(!app.slideshow_playing);
@@ -78022,6 +80140,66 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    fn suffix_directory_classification_survives_fixture_loads_until_remote_acquire() {
+        use crate::remote_ipc::session::RemoteControlPhase;
+
+        #[derive(Clone, Copy, Debug)]
+        enum LoadRoute {
+            Folder,
+            Scan,
+            OwnedScan,
+        }
+
+        for route in [LoadRoute::Folder, LoadRoute::Scan, LoadRoute::OwnedScan] {
+            for suffix in ["epub", "7z"] {
+                let mut app = setup_app();
+                let ctx = egui::Context::default();
+                let target = app.tmp.path().join(format!("classified.{suffix}"));
+                std::fs::create_dir(&target).unwrap();
+                // Even a ready negative record index cannot replace suffix classification.
+                assert!(
+                    app.folder_order_handle()
+                        .unwrap()
+                        .record_is_known_absent(&target)
+                );
+                match route {
+                    LoadRoute::Folder => app.load_folder(target.clone()),
+                    LoadRoute::Scan => app.load_folder_with_scan(target.clone(), None),
+                    LoadRoute::OwnedScan => assert!(app.load_folder_with_scan_owned(
+                        target.clone(),
+                        None,
+                        OpenRequestOwner::Navigation,
+                        crate::app::StartupListIntent::ExplicitList,
+                    )),
+                }
+                let candidate = app
+                    .top_level_grid_view
+                    .open_path_classification()
+                    .unwrap_or_else(|| panic!("classifier was consumed: {route:?}, {suffix}"));
+                assert_eq!(candidate.path.to_path_buf(), target);
+                let cancel = Arc::clone(&candidate.cancel);
+                assert!(!cancel.load(Ordering::Acquire));
+                let handle = crate::remote_ipc::session::SessionHandle::new();
+                app.set_remote_session_handle(handle.clone());
+                handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                    client_id: "phone".to_owned(),
+                    peer: mimageviewer_ipc::SessionPeerInfo {
+                        connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                        device_name: None,
+                    },
+                });
+                app.poll_mounted_document_open_owners(&ctx);
+                app.poll_remote_session(&ctx);
+                assert_eq!(handle.snapshot().phase, RemoteControlPhase::RemoteActive);
+                assert!(app.top_level_grid_view.open_path_classification().is_none());
+                assert!(cancel.load(Ordering::Acquire));
+                app.poll_open_path_classification(&ctx);
+                assert_ne!(app.current_folder.as_deref(), Some(target.as_path()));
+            }
+        }
+    }
+
+    #[test]
     fn remote_acquire_retires_main_path_classification_before_its_result_can_open() {
         use crate::remote_ipc::session::RemoteControlPhase;
 
@@ -78182,6 +80360,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(app.current_folder.is_none());
         handle.local_disconnect();
         app.poll_remote_session(&ctx);
+        app.finish_startup_open_path_resolve_for_test();
         assert!(crate::folder_tree::path_eq(
             app.current_folder.as_deref().unwrap(),
             &target
@@ -78255,11 +80434,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 navigation: None,
                 diagnostic: None,
                 requested: crate::pdf_loader::LeasedEpubPath::try_new(target.clone()).unwrap(),
-                owner: StartupOpenPathOwner::Activation,
+                owner: StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences()),
                 cancel: std::sync::Arc::clone(&cancel),
                 rx,
                 started_at: std::time::Instant::now(),
                 toast_shown: false,
+                scan_phase: std::sync::Arc::new(crate::app::startup_ops::StartupScanPhase::new()),
+                input_kind: crate::app::startup_ops::StartupResolveInputKind::Explicit(
+                    StartupOpenPathSource::InitialStartup,
+                ),
                 held_resolve_for_activation_admission: None,
             });
             let result = || StartupOpenPathResolveResult {
@@ -78273,6 +80456,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 bookmark_relative_page_openable: None,
                 elapsed_ms: 1.0,
                 direct_media: None,
+                folder_scan: None,
+                scan_policy: None,
+                scan_policy_mixed: false,
+                default_target: None,
             };
             if completion_time == "published" {
                 tx.send(result()).unwrap();
@@ -78594,6 +80781,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             ai_upscale_pending: 3,
             retained_final_ai_orphans: 4,
             local_adjust_segmentation_pending: true,
+            mask_detect_pending: false,
             book_op_pending: true,
             local_ai_activity: 5,
             trt_worker_starting: true,
@@ -78779,7 +80967,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             assert_eq!(
                 app.settings
                     .video_resume_positions
-                    .get(&crate::adjustment_db::normalize_path(path)),
+                    .get(&crate::adjustment_db::normalize_path(path))
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&position)
             );
         }
@@ -78822,7 +81011,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             assert_eq!(
                 app.settings
                     .video_resume_positions
-                    .get(&crate::adjustment_db::normalize_path(&path)),
+                    .get(&crate::adjustment_db::normalize_path(&path))
+                    .map(crate::settings::VideoResumePosition::stored_secs),
                 Some(&42.0)
             );
 
@@ -78894,13 +81084,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&active_path)),
+                .get(&crate::adjustment_db::normalize_path(&active_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&51.0)
         );
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&parked_path)),
+                .get(&crate::adjustment_db::normalize_path(&parked_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&63.0)
         );
     }
@@ -79820,6 +82012,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -79909,6 +82102,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -80094,7 +82288,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             crate::folder_thumb_pins::FolderPinSource::File {
                 rel: "clip.mp4".to_string(),
                 kind: crate::folder_thumb_pins::FileKind::Video,
-            },
+            }
+            .into(),
         );
         let dirty: std::collections::HashSet<std::path::PathBuf> =
             [video.clone()].into_iter().collect();
@@ -80137,6 +82332,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -80163,9 +82359,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.transition_detached_window_state(61, DetachedWindowState::ParkedLive, "test_setup");
 
         let resume_key = crate::adjustment_db::normalize_path(std::path::Path::new(video_path));
-        app.settings
-            .video_resume_positions
-            .insert(resume_key.clone(), 12.5);
+        app.settings.video_resume_positions.insert(
+            resume_key.clone(),
+            crate::settings::VideoResumePosition::Media(12.5),
+        );
         app.video_resume_thumb_last_request
             .insert(resume_key.clone(), 1);
 
@@ -80211,6 +82408,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -80334,16 +82532,19 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.comic_page_keys.insert(format!("{old_k}::p1.jpg"));
         app.export_crop_page_keys
             .insert(format!("{old_k}/cropped.jpg"));
-        app.settings
-            .video_resume_positions
-            .insert(format!("{old_k}/v.mp4"), 12.0);
+        app.settings.video_resume_positions.insert(
+            format!("{old_k}/v.mp4"),
+            crate::settings::VideoResumePosition::Media(12.0),
+        );
         // 新キー側に既存値 (リネーム後に先へ再生した想定) → 既存優先。
-        app.settings
-            .video_resume_positions
-            .insert(format!("{old_k}/w.mp4"), 5.0);
-        app.settings
-            .video_resume_positions
-            .insert(format!("{new_k}/w.mp4"), 99.0);
+        app.settings.video_resume_positions.insert(
+            format!("{old_k}/w.mp4"),
+            crate::settings::VideoResumePosition::Media(5.0),
+        );
+        app.settings.video_resume_positions.insert(
+            format!("{new_k}/w.mp4"),
+            crate::settings::VideoResumePosition::Media(99.0),
+        );
 
         app.rewrite_page_edit_presence_for_rename(old, new);
         app.migrate_video_resume_positions_for_renamed_path(old, new);
@@ -80368,14 +82569,16 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&format!("{new_k}/v.mp4")),
+                .get(&format!("{new_k}/v.mp4"))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&12.0),
             "再生位置が新キーへ移る"
         );
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&format!("{new_k}/w.mp4")),
+                .get(&format!("{new_k}/w.mp4"))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&99.0),
             "新キー側の既存値を優先する"
         );
@@ -80693,6 +82896,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             rx,
         });
         tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
             rows: 1,
             errors: Vec::new(),
             store_mutations: Default::default(),
@@ -80735,6 +82939,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             rx,
         });
         tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
             rows: 1,
             errors: Vec::new(),
             store_mutations: Default::default(),
@@ -80774,6 +82979,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -80806,6 +83012,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             rx,
         });
         tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
             rows: 1,
             errors: Vec::new(),
             store_mutations: Default::default(),
@@ -80847,6 +83054,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.persist_rename_migration_journal();
         tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
             rows: 0,
             errors: vec!["worker panicked".to_string()],
             store_mutations: Default::default(),
@@ -81084,6 +83292,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -81188,7 +83397,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 audio_track_choice: None,
             },
         ];
-        let mut resume = std::collections::HashMap::from([(finished.clone(), 10.0)]);
+        let mut resume = std::collections::HashMap::from([(
+            finished.clone(),
+            crate::settings::VideoResumePosition::Media(10.0),
+        )]);
         let mut watched = std::collections::HashSet::from([kept.clone()]);
 
         let removed = apply_viewer_context_media_resume_updates(
@@ -81199,7 +83411,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             0,
         );
 
-        assert_eq!(resume.get(&kept), Some(&37.5));
+        assert_eq!(
+            resume.get(&kept),
+            Some(&crate::settings::VideoResumePosition::Media(37.5))
+        );
         assert!(!resume.contains_key(&finished));
         assert!(!watched.contains(&kept));
         assert!(watched.contains(&finished));
@@ -81354,6 +83569,179 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn saved_resume_pending_metadata_survives_periodic_and_save_all() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for saved in [LegacyRaw(36012.0), Media(12.0), Media(28.0)] {
+            for audio_mode in [false, true] {
+                let mut app = setup_app();
+                app.video_tile_cache = None;
+                let path = app.tmp.path().join("loading-resume.ts");
+                let idx = push_video(&mut app, path.to_str().unwrap());
+                let key = crate::adjustment_db::normalize_path(&path);
+                let (player, _tx, _info) =
+                    crate::video::VideoPlayer::loading_resume_disconnected_for_test(
+                        path, saved, false,
+                    );
+                app.fs_cache.insert(
+                    idx,
+                    FsCacheEntry::Video {
+                        player: Box::new(player),
+                        load_seq: 0,
+                    },
+                );
+                app.video_audio_mode = audio_mode.then_some(idx);
+                app.settings
+                    .video_resume_positions
+                    .insert(key.clone(), saved);
+                app.settings.video_watched_to_end.insert(key.clone());
+                app.video_resume_thumb_last_request
+                    .insert(key.clone(), 12_000);
+                let positions = app.settings.video_resume_positions.clone();
+                let watched = app.settings.video_watched_to_end.clone();
+                let thumbnails = app.video_resume_thumb_last_request.clone();
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    app.video_resume_last_save = None;
+                    app.poll_video(&ctx);
+                    app.save_all_video_resume_positions();
+                    assert_eq!(app.settings.video_resume_positions, positions, "{saved:?}");
+                    assert_eq!(app.settings.video_watched_to_end, watched, "{saved:?}");
+                    assert_eq!(app.video_resume_thumb_last_request, thumbnails, "{saved:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn saved_resume_metadata_resolution_enables_periodic_migration() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for saved in [LegacyRaw(36012.0), Media(12.0)] {
+            let mut app = setup_app();
+            app.video_tile_cache = None;
+            let path = app.tmp.path().join("resolved-resume.ts");
+            let idx = push_video(&mut app, path.to_str().unwrap());
+            let key = crate::adjustment_db::normalize_path(&path);
+            let (player, tx, mut info) =
+                crate::video::VideoPlayer::loading_resume_disconnected_for_test(path, saved, false);
+            info.timeline_origin_secs = 36000.0;
+            app.fs_cache.insert(
+                idx,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            app.settings
+                .video_resume_positions
+                .insert(key.clone(), saved);
+            let ctx = egui::Context::default();
+            app.poll_video(&ctx);
+            assert_eq!(app.settings.video_resume_positions.get(&key), Some(&saved));
+            tx.send(Ok(info)).unwrap();
+            app.video_resume_last_save = None;
+            app.poll_video(&ctx);
+            assert_eq!(
+                app.settings.video_resume_positions.get(&key),
+                Some(&Media(12.0))
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn saved_resume_pending_metadata_survives_detached_exit_and_passive_teardown() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for saved in [LegacyRaw(36012.0), Media(12.0), Media(28.0)] {
+            let mut app = setup_app();
+            app.video_tile_cache = None;
+            let ctx = egui::Context::default();
+            let active_path = app.tmp.path().join("loading-active.ts");
+            let parked_path = app.tmp.path().join("loading-parked.ts");
+            let (active_player, _active_tx, _) =
+                crate::video::VideoPlayer::loading_resume_disconnected_for_test(
+                    active_path.clone(),
+                    saved,
+                    false,
+                );
+            let (parked_player, _parked_tx, _) =
+                crate::video::VideoPlayer::loading_resume_disconnected_for_test(
+                    parked_path.clone(),
+                    saved,
+                    false,
+                );
+            app.build_active_context_for_test(None, DetachedSource::Video, move |active| {
+                active.items.push(GridItem::Video(active_path));
+                active.fullscreen_idx = Some(0);
+                active.fs_cache.insert(
+                    0,
+                    FsCacheEntry::Video {
+                        player: Box::new(active_player),
+                        load_seq: 0,
+                    },
+                );
+            });
+            let parked_key = crate::adjustment_db::normalize_path(&parked_path);
+            app.push_window_context_for_test(&ctx, 613, move |parked| {
+                parked.items.push(GridItem::Video(parked_path));
+                parked.fullscreen_idx = Some(0);
+                parked.fs_cache.insert(
+                    0,
+                    FsCacheEntry::Video {
+                        player: Box::new(parked_player),
+                        load_seq: 0,
+                    },
+                );
+            });
+            let active_key = app
+                .with_active_viewer_context(|active| match &active.items[0] {
+                    GridItem::Video(path) => crate::adjustment_db::normalize_path(path),
+                    _ => unreachable!(),
+                })
+                .unwrap();
+            for key in [&active_key, &parked_key] {
+                app.settings
+                    .video_resume_positions
+                    .insert(key.clone(), saved);
+                app.settings.video_watched_to_end.insert(key.clone());
+                app.video_resume_thumb_last_request
+                    .insert(key.clone(), 12_000);
+            }
+            let positions = app.settings.video_resume_positions.clone();
+            let watched = app.settings.video_watched_to_end.clone();
+            let thumbnails = app.video_resume_thumb_last_request.clone();
+            app.save_detached_video_resume_positions_for_exit();
+            assert_eq!(
+                app.settings.video_resume_positions, positions,
+                "exit {saved:?}"
+            );
+            assert_eq!(app.settings.video_watched_to_end, watched, "exit {saved:?}");
+            assert_eq!(
+                app.video_resume_thumb_last_request, thumbnails,
+                "exit {saved:?}"
+            );
+            assert!(
+                app.teardown_paused_media_bundles_for_window_ids(
+                    &[613],
+                    "test_pending_saved_resume_teardown",
+                )
+                .is_ok()
+            );
+            assert!(app.locate_window_context(613).is_none());
+            assert_eq!(
+                app.settings.video_resume_positions, positions,
+                "drop {saved:?}"
+            );
+            assert_eq!(app.settings.video_watched_to_end, watched, "drop {saved:?}");
+            assert_eq!(
+                app.video_resume_thumb_last_request, thumbnails,
+                "drop {saved:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn save_all_video_resume_removes_eof_even_when_duration_is_zero() {
         let mut app = setup_app();
         let eof_path = PathBuf::from(r"C:\clips\mpeg-ps-eof.mpg");
@@ -81380,9 +83768,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 load_seq: 0,
             },
         );
-        app.settings
-            .video_resume_positions
-            .insert(eof_key.clone(), 13.046);
+        app.settings.video_resume_positions.insert(
+            eof_key.clone(),
+            crate::settings::VideoResumePosition::Media(13.046),
+        );
         app.settings.video_watched_to_end.insert(mid_key.clone());
 
         app.save_all_video_resume_positions();
@@ -81391,7 +83780,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(app.settings.video_watched_to_end.contains(&eof_key));
         assert!(!app.settings.video_watched_to_end.contains(&mid_key));
         assert_eq!(
-            app.settings.video_resume_positions.get(&mid_key),
+            app.settings
+                .video_resume_positions
+                .get(&mid_key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&40.0),
             "normal midpoint remains saved when the player is not at EOF"
         );
@@ -81419,7 +83811,13 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.video_watched_to_end.insert(key.clone());
 
         app.save_all_video_resume_positions();
-        assert_eq!(app.settings.video_resume_positions.get(&key), Some(&40.0));
+        assert_eq!(
+            app.settings
+                .video_resume_positions
+                .get(&key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
+            Some(&40.0)
+        );
         assert!(!app.settings.video_watched_to_end.contains(&key));
 
         let items = app.items.clone();
@@ -81499,13 +83897,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&active_path)),
+                .get(&crate::adjustment_db::normalize_path(&active_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&41.0)
         );
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&parked_path)),
+                .get(&crate::adjustment_db::normalize_path(&parked_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&52.0)
         );
         assert!(app.active_viewer_context_id().is_some());
@@ -81545,7 +83945,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(plan.resume_updates.len(), 1);
         assert!(plan.resume_updates[0].at_eof);
         assert_eq!(plan.resume_updates[0].duration, 0.0);
-        let mut resume = std::collections::HashMap::from([(key.clone(), 13.046)]);
+        let mut resume = std::collections::HashMap::from([(
+            key.clone(),
+            crate::settings::VideoResumePosition::Media(13.046),
+        )]);
         let mut watched = std::collections::HashSet::new();
 
         let removed = apply_viewer_context_media_resume_updates(
@@ -81640,9 +84043,10 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.transition_detached_window_state(98, DetachedWindowState::ParkedLive, "test_setup");
         let old_key = crate::adjustment_db::normalize_path(&old_path);
         let new_key = crate::adjustment_db::normalize_path(&new_path);
-        app.settings
-            .video_resume_positions
-            .insert(old_key.clone(), 32.5);
+        app.settings.video_resume_positions.insert(
+            old_key.clone(),
+            crate::settings::VideoResumePosition::Media(32.5),
+        );
 
         app.release_viewer_surfaces_for_removed_paths(
             &ctx,
@@ -81650,14 +84054,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "test_rename_close",
         );
         assert_eq!(
-            app.settings.video_resume_positions.get(&old_key),
+            app.settings
+                .video_resume_positions
+                .get(&old_key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&37.5),
             "close 時点の最終位置が旧 path へ先に保存される"
         );
 
         app.migrate_video_resume_positions_for_renamed_path(&old_path, &new_path);
         assert_eq!(
-            app.settings.video_resume_positions.get(&new_key),
+            app.settings
+                .video_resume_positions
+                .get(&new_key)
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&37.5)
         );
         assert!(!app.settings.video_resume_positions.contains_key(&old_key));
@@ -81731,6 +84141,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -81783,6 +84194,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -81916,7 +84328,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         std::fs::write(folder.join("002.png"), b"dummy").unwrap();
         app.pending_auto_fs_open = true;
 
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         app.finish_page_identity_preparation_for_test();
 
         assert_eq!(app.current_folder.as_deref(), Some(folder.as_path()));
@@ -81981,11 +84393,16 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.settings.detached_viewer_open_images_in_window = true;
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.5,
-            -0.25,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.5,
+                    -0.25,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         app.pano_toast_shown_for_current_fs = true;
         app.analysis_mode = true;
         app.analysis_zoom = 2.0;
@@ -82000,7 +84417,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         assert_eq!(app.fullscreen_idx, Some(second));
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "a newly opened detached still window should start in normal image mode"
         );
         assert!(!app.pano_toast_shown_for_current_fs);
@@ -82038,7 +84455,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.open_fullscreen(second, crate::app::HistoryTrigger::UserChosen);
 
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "新しい窓は通常表示で始まる (既存の契約)"
         );
         assert!(
@@ -82059,11 +84476,16 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fullscreen_idx = Some(first);
         app.viewer_presentation = ViewerPresentation::DetachedWindow;
         app.detached_viewer_independent_active = true;
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            0.5,
-            -0.25,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    0.5,
+                    -0.25,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         app.fs_viewport_shown = true;
         app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
         app.fs_open_intent_from_grid = true;
@@ -82088,7 +84510,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         ));
         assert!(app.detached_image_windows[0].reopen_sync_stamp.is_some());
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "opening the follow-up window should still reset foreground panorama mode"
         );
         let second_window_id = app
@@ -82113,7 +84535,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "always-new detached image windows remain independent after reactivation"
         );
         assert!(
-            app.panorama_state.is_none(),
+            app.panorama_state().is_none(),
             "reactivated plain image windows should return in normal display mode so V can start panorama anew"
         );
         assert_eq!(app.detached_image_windows.len(), 1);
@@ -82265,10 +84687,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.visible_indices = vec![0];
 
         app.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -82311,13 +84734,14 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.visible_indices = vec![0];
 
         let outcome = app.open_deferred_fullscreen_after_enumerate(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: crate::app::HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::Required(crate::snapshot::SnapshotTarget::PdfPage {
                 pdf_path: pdf,
                 page_num: 9,
             }),
-            resume_to_last_page: true,
+            resume_to_last_page: (true).into(),
             from_explicit_open: true,
             preserve_after_password_prompt: true,
         });
@@ -82907,11 +85331,20 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.thumbnails = vec![ThumbnailState::Pending];
             app.image_metas = vec![None];
             app.visible_indices = vec![0];
+            // This raw build fixture bypasses descriptor admission. Initialize the
+            // reserved binding as a new book open does, before deferred page open.
+            let independent = app.new_detached_open_is_independent(0);
+            app.commit_viewer_session(
+                ViewerPresentation::DetachedWindow,
+                independent,
+                "test_new_book_binding",
+            );
             app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger: crate::app::HistoryTrigger::UserChosen,
                 resume_slideshow: false,
                 target: DeferredFsTarget::None,
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: true,
                 preserve_after_password_prompt: true,
             });
@@ -83046,6 +85479,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -83194,6 +85628,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -83408,6 +85843,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -85383,11 +87819,16 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.viewer_presentation = ViewerPresentation::DetachedWindow;
             app.detached_viewer_independent_active = true;
             app.set_detached_window_binding_for_test(Some(42));
-            app.panorama_state = Some(crate::panorama::PanoramaState::new(
-                1.0,
-                -0.5,
-                crate::panorama::PanoProjection::Perspective,
-            ));
+            app.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                    crate::panorama::PanoramaState::new(
+                        1.0,
+                        -0.5,
+                        crate::panorama::PanoProjection::Perspective,
+                    ),
+                ),
+                "panorama_on",
+            );
             app.pano_toast_shown_for_current_fs = true;
             app.analysis_mode = true;
             app.analysis_zoom = 2.5;
@@ -85441,7 +87882,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         let paused_id = app.detached_image_windows[0].id;
         app.with_window_viewer_context(paused_id, |paused| {
             assert!(
-                paused.panorama_state.is_none(),
+                paused.panorama_state().is_none(),
                 "paused detached windows should freeze normal image display, not keep panorama mode active"
             );
             assert!(!paused.pano_toast_shown_for_current_fs);
@@ -85524,6 +87965,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             );
         });
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 99,
@@ -85561,38 +88003,48 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     #[test]
     fn active_detached_context_uses_its_own_panorama_mode_state() {
         let mut app = setup_app();
-        app.panorama_state = Some(crate::panorama::PanoramaState::new(
-            1.0,
-            0.0,
-            crate::panorama::PanoProjection::Perspective,
-        ));
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                crate::panorama::PanoramaState::new(
+                    1.0,
+                    0.0,
+                    crate::panorama::PanoProjection::Perspective,
+                ),
+            ),
+            "panorama_on",
+        );
         app.pano_toast_shown_for_current_fs = true;
 
         app.build_active_context_for_test(None, DetachedSource::Image, |bundle| {
-            bundle.panorama_state = None;
+            bundle.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::None;
             bundle.pano_toast_shown_for_current_fs = false;
         });
 
         let _ = app.with_active_viewer_context(|mounted| {
             assert!(
-                mounted.panorama_state.is_none(),
+                mounted.panorama_state().is_none(),
                 "a detached window must not inherit panorama mode from another viewer context"
             );
             assert!(
                 !mounted.pano_toast_shown_for_current_fs,
                 "panorama guide state is also per fullscreen viewer context"
             );
-            mounted.panorama_state = Some(crate::panorama::PanoramaState::new(
-                0.25,
-                -0.1,
-                crate::panorama::PanoProjection::Perspective,
-            ));
+            mounted.set_fs_exclusive_view(
+                crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                    crate::panorama::PanoramaState::new(
+                        0.25,
+                        -0.1,
+                        crate::panorama::PanoProjection::Perspective,
+                    ),
+                ),
+                "panorama_on",
+            );
             mounted.pano_toast_shown_for_current_fs = true;
         });
 
         app.with_active_viewer_context(|active| {
             assert!(
-                active.panorama_state.is_some(),
+                active.panorama_state().is_some(),
                 "panorama mode enabled in the detached window must be stored with that window"
             );
             assert!(active.pano_toast_shown_for_current_fs);
@@ -85820,6 +88272,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn detached_viewer_root_key_input_is_left_for_main_window() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -86127,10 +88581,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.fs_viewport_recreate_after_hide = true;
         set_detached_host_for_test(&mut app, 42, 0x1234, true);
         app.begin_active_detached_session(42, DetachedSource::Image);
+        let close_lease = App::detached_session_lease(42);
+        let close_owner = app
+            .capture_detached_close_owner(close_lease, ViewerCloseCause::User)
+            .unwrap();
 
         app.finalize_closed_active_detached_viewport(
             &ctx,
             App::detached_image_window_viewport_id(42),
+            close_owner,
         );
 
         assert!(
@@ -86962,6 +89421,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -86996,6 +89456,62 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             app.detached_window_runtime_placement(43),
             Some(third),
             "parking again must keep tracking the same window runtime placement"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn initial_placement_detached_resume_restored_zero_pan_explicitly_clears_request() {
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let idx = push_image(&mut app, r"C:\pics\initial-placement-resume.jpg");
+        app.selected = Some(idx);
+        app.settings.fullscreen_page_start_position =
+            crate::settings::FullscreenPageStartPosition::ReadingStart;
+        app.settings.fullscreen_fit_mode = crate::settings::FullscreenFitMode::Width;
+        let stamp = app
+            .viewer_sync_stamp_for_idx(idx)
+            .expect("plain image sync stamp");
+        let texture = ctx.load_texture(
+            "initial-placement-resume-snapshot",
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        app.transition_detached_window_state(1726, DetachedWindowState::Parked, "test_parked");
+        app.detached_image_windows
+            .push(DetachedImageWindowSnapshot {
+                id: 1726,
+                display: crate::gpu_lanczos::FullscreenPaintResource::direct(texture).into(),
+                title: "resume".into(),
+                location_display: "resume".into(),
+                image_dims: Some((1500, 2000)),
+                rotation: crate::rotation_db::Rotation::None,
+                // Equal to open's reset values: the CAS guard cannot distinguish
+                // this explicit saved-position restoration from untouched input.
+                zoom_pan: Some((1.0, egui::Vec2::ZERO)),
+                automatic_initial_view: None,
+                free_rotation: 0.0,
+                image_rect_norm: egui::Rect::from_min_max(
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(1.0, 1.0),
+                ),
+                image_content_bbox: None,
+                image_underlay: DetachedImageWindowUnderlay::Solid(egui::Color32::BLACK),
+                frozen_continuous_pages: Vec::new(),
+                reopen_descriptor: None,
+                reopen_sync_stamp: Some(stamp),
+                reopen_collection_root: None,
+                activation_ready_frame: 0,
+                activation_armed: true,
+                focused_last_frame: false,
+                initial_placement_applied: false,
+            });
+        assert!(app.activate_detached_image_window_snapshot(&ctx, 1726));
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert_eq!((app.fs_zoom, app.fs_pan), (1.0, egui::Vec2::ZERO));
+        assert!(
+            app.fs_initial_placement_request.is_none(),
+            "restored transform must retire the request even when values equal open's base"
         );
     }
 
@@ -87086,6 +89602,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -87226,6 +89743,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -87256,6 +89774,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -87514,6 +90033,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -87788,7 +90308,9 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             )),
             None,
             VisibleInstallAuthority::Ordinary,
-            crate::app::StartupListIntent::ExplicitList,
+            crate::app::ZipEnumerationPresentation::Existing(
+                crate::app::StartupListIntent::ExplicitList,
+            ),
         );
 
         app.finish_page_identity_preparation_for_test();
@@ -87851,6 +90373,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -88766,7 +91289,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert!(app.prepare_detached_context_for_grid_open(&ctx, second_video));
         assert_eq!(app.fullscreen_idx, None);
         assert!(app.detached_image_windows.iter().any(|w| w.id == 71));
-        app.prepare_viewer_presentation_open(second_video, true);
+        app.prepare_viewer_presentation_open(
+            second_video,
+            true,
+            crate::app::ViewerOpenAdoption::ContextContinuation,
+        );
 
         let new_id = app
             .detached_viewer_window_id()
@@ -89132,6 +91659,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -89161,7 +91689,11 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             "different media must continue into the normal park/close/open path"
         );
         assert!(app.park_active_detached_context_for_new_grid_open(&ctx, new_video));
-        app.prepare_viewer_presentation_open(new_video, true);
+        app.prepare_viewer_presentation_open(
+            new_video,
+            true,
+            crate::app::ViewerOpenAdoption::ContextContinuation,
+        );
 
         assert!(app.detached_image_windows.is_empty());
         assert_eq!(app.detached_window_state(71), None);
@@ -89193,6 +91725,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -90267,6 +92800,28 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
+    fn section1476_tag_field_waits_only_for_a_source_swap_owned_by_the_mounted_context() {
+        let mut app = setup_app();
+        let video = push_video(&mut app, r"C:\clips\tag-field-swap.mp4");
+        app.fullscreen_idx = None;
+        // The shared stamp (no parked window) while this context is a parked live input:
+        // the established predicate counts it, the tag field does not.
+        app.native_video_parked_live_input_window_id = Some(111);
+        app.native_video_source_swap_pending =
+            Some(source_swap_pending_for_test(&app, video, None));
+        assert!(app.projected_viewer_session_open());
+        assert!(!app.tag_view_edit_waits_for_submit());
+        // The same swap owned by this context's parked window waits for a submit.
+        app.native_video_source_swap_pending =
+            Some(source_swap_pending_for_test(&app, video, Some(111)));
+        assert!(app.tag_view_edit_waits_for_submit());
+        app.native_video_source_swap_pending = None;
+        app.native_video_parked_live_input_window_id = None;
+        assert!(!app.tag_view_edit_waits_for_submit());
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn parked_source_swap_presenter_closed_requests_owner_close_after_poll() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
@@ -90460,13 +93015,15 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&first_path)),
+                .get(&crate::adjustment_db::normalize_path(&first_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&21.0)
         );
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&second_path)),
+                .get(&crate::adjustment_db::normalize_path(&second_path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&42.0)
         );
         assert!(
@@ -90553,7 +93110,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         assert_eq!(
             app.settings
                 .video_resume_positions
-                .get(&crate::adjustment_db::normalize_path(&path)),
+                .get(&crate::adjustment_db::normalize_path(&path))
+                .map(crate::settings::VideoResumePosition::stored_secs),
             Some(&33.0)
         );
         assert!(
@@ -90933,7 +93491,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.begin_active_detached_session(5, DetachedSource::Book);
         app.transition_detached_window_state(82, DetachedWindowState::ParkedLive, "test_setup");
 
-        assert!(app.prepare_parked_live_audio_continuous_target(audio_b));
+        assert!(app.prepare_parked_live_media_target(audio_b));
 
         let session = app
             .active_detached_session
@@ -90969,6 +93527,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: None,
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -92885,701 +95444,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     #[cfg(windows)]
-    fn deferred_detached_registration_serializes_unconfirmed_hwnds_per_frame() {
-        let mut app = setup_app();
-        app.detached_window_hwnd_set(10, 0x1010);
-        app.set_detached_window_live_hwnds_for_test([0x1010]);
-
-        let mut unconfirmed_claimed = false;
-        assert!(
-            app.deferred_detached_window_registration_allowed(10, &mut unconfirmed_claimed),
-            "an already confirmed deferred viewport may be registered even after another unknown one"
-        );
-        assert!(!unconfirmed_claimed);
-        assert!(
-            app.deferred_detached_window_registration_allowed(11, &mut unconfirmed_claimed),
-            "the first unknown deferred viewport in a frame is allowed to create its HWND"
-        );
-        assert!(unconfirmed_claimed);
-        assert!(
-            app.deferred_detached_window_registration_allowed(10, &mut unconfirmed_claimed),
-            "confirmed deferred viewports must not be delayed even after another unknown viewport claimed the frame"
-        );
-        assert!(
-            !app.deferred_detached_window_registration_allowed(12, &mut unconfirmed_claimed),
-            "a second unknown deferred viewport in the same frame would make unclaimed HWND adoption ambiguous"
-        );
-
-        let mut next_frame_claim = false;
-        assert!(
-            app.deferred_detached_window_registration_allowed(12, &mut next_frame_claim),
-            "serialization is per-frame; the delayed viewport is allowed on the next root pass"
-        );
-    }
-
-    #[cfg(windows)]
-    fn activation_target_rect(eligible: bool) -> DetachedActivationWatchTargetRect {
-        activation_target_rect_with_close_hit_test(
-            eligible,
-            DetachedActivationCloseHitTest::ImageBar,
-        )
-    }
-
-    #[cfg(windows)]
-    fn activation_target_rect_with_close_hit_test(
-        eligible: bool,
-        close_hit_test: DetachedActivationCloseHitTest,
-    ) -> DetachedActivationWatchTargetRect {
-        DetachedActivationWatchTargetRect {
-            window_id: 7,
-            hwnd: 0x1000,
-            eligible,
-            close_hit_test,
-            left: 100,
-            top: 100,
-            right: 300,
-            bottom: 240,
-        }
-    }
-
-    #[cfg(windows)]
-    fn activation_sample(
-        left_button_down: bool,
-        foreground_hwnd: u64,
-        cursor_root_hwnd: u64,
-        cursor_pos: Option<(i32, i32)>,
-    ) -> DetachedActivationWatchSample {
-        DetachedActivationWatchSample {
-            left_button_down,
-            foreground_hwnd,
-            cursor_root_hwnd,
-            native_close_hit_hwnd: 0,
-            cursor_pos,
-        }
-    }
-
-    #[cfg(windows)]
-    fn activation_sample_native_close(
-        left_button_down: bool,
-        foreground_hwnd: u64,
-        cursor_root_hwnd: u64,
-        native_close_hit_hwnd: u64,
-        cursor_pos: Option<(i32, i32)>,
-    ) -> DetachedActivationWatchSample {
-        DetachedActivationWatchSample {
-            left_button_down,
-            foreground_hwnd,
-            cursor_root_hwnd,
-            native_close_hit_hwnd,
-            cursor_pos,
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_commits_click_release_inside_passive_window() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 130))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((123, 132))),
-                &targets,
-            ),
-            Some(7),
-            "down/up with a small movement inside the passive HWND should activate"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_ignores_alt_tab_focus_without_mouse_down() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((120, 130))),
-                &targets,
-            ),
-            None,
-            "focus changes without a physical left-button down edge must not activate"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_drops_title_bar_drag_release() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 112))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((160, 112))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((160, 112))),
-                &targets,
-            ),
-            None,
-            "large movement from the passive title bar is treated as a window drag, not activation"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_commits_content_drag_release() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 170))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((190, 210))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((190, 210))),
-                &targets,
-            ),
-            Some(7),
-            "content-area pointer movement is still an activation click because passive content has no drag operation"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_close_button_sends_close_not_activation() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step_result(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((270, 120))),
-                &targets,
-            ),
-            DetachedActivationWatchStepResult::default()
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample(false, 0x1000, 0x1000, Some((270, 120))),
-            &targets,
-        );
-        assert_eq!(result.activation, None);
-        assert_eq!(result.close, Some(DetachedCloseRequest { window_id: 7 }));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_close_button_release_outside_is_ignored() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step_result(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((270, 120))),
-                &targets,
-            ),
-            DetachedActivationWatchStepResult::default()
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample(false, 0x1000, 0x1000, Some((250, 120))),
-            &targets,
-        );
-        assert_eq!(result.activation, None);
-        assert_eq!(result.close, None);
-        assert_eq!(
-            result.diagnostic.map(|diagnostic| diagnostic.reason),
-            Some("up_close_outside"),
-            "a close-button press released outside the button is a canceled button click"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_native_caption_close_sends_close_not_activation() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step_result(
-                &mut state,
-                activation_sample_native_close(true, 0x2000, 0x1000, 0x1000, Some((294, 106))),
-                &targets,
-            ),
-            DetachedActivationWatchStepResult::default()
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample_native_close(false, 0x1000, 0x1000, 0x1000, Some((294, 106))),
-            &targets,
-        );
-        assert_eq!(
-            result.close,
-            Some(DetachedCloseRequest { window_id: 7 }),
-            "the OS caption close button must close a passive window even before it activates"
-        );
-        assert_eq!(
-            result.activation, None,
-            "native caption close must win over passive activation"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_native_caption_close_release_outside_is_ignored() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step_result(
-                &mut state,
-                activation_sample_native_close(true, 0x2000, 0x1000, 0x1000, Some((294, 106))),
-                &targets,
-            ),
-            DetachedActivationWatchStepResult::default()
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample_native_close(false, 0x1000, 0x1000, 0, Some((294, 106))),
-            &targets,
-        );
-        assert_eq!(result.close, None);
-        assert_eq!(result.activation, None);
-        assert_eq!(
-            result.diagnostic.map(|diagnostic| diagnostic.reason),
-            Some("up_close_outside"),
-            "native caption close is canceled when release no longer hits HTCLOSE"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_native_caption_close_works_before_activation_ready() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(false)];
-
-        assert_eq!(
-            App::detached_activation_watch_step_result(
-                &mut state,
-                activation_sample_native_close(true, 0x2000, 0x1000, 0x1000, Some((294, 106))),
-                &targets,
-            ),
-            DetachedActivationWatchStepResult::default()
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample_native_close(false, 0x1000, 0x1000, 0x1000, Some((294, 106))),
-            &targets,
-        );
-        assert_eq!(
-            result.close,
-            Some(DetachedCloseRequest { window_id: 7 }),
-            "window manager close must not be gated by passive activation readiness"
-        );
-        assert_eq!(result.activation, None);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn detached_window_close_button_hit_uses_bar_layout_rect() {
-        let target = activation_target_rect(true);
-        assert!(App::detached_activation_close_button_contains(
-            target,
-            Some((target.right - 10, target.top + 10))
-        ));
-        assert!(!App::detached_activation_close_button_contains(
-            target,
-            Some((target.right - 50, target.top + 10))
-        ));
-        assert!(!App::detached_activation_close_button_contains(
-            target,
-            Some((target.right - 10, target.top + 50))
-        ));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn detached_music_window_close_button_hit_uses_music_chrome_slot() {
-        let target = activation_target_rect_with_close_hit_test(
-            true,
-            DetachedActivationCloseHitTest::MusicChrome,
-        );
-        let full = egui::Rect::from_min_max(
-            egui::pos2(target.left as f32, target.top as f32),
-            egui::pos2(target.right as f32, target.bottom as f32),
-        );
-        let close = App::parked_live_music_close_slot_rect(
-            full,
-            crate::ui_helpers::panel_edge_trigger_px(full.width()),
-        )
-        .expect("normal music parked window should have a close slot");
-
-        assert!(App::detached_activation_close_button_contains(
-            target,
-            Some((close.center().x as i32, close.center().y as i32))
-        ));
-        assert!(
-            !App::detached_activation_close_button_contains(
-                target,
-                Some((target.right - 10, target.top + 10))
-            ),
-            "music parked windows must not reuse the legacy image close-bar hit rect"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn detached_music_window_close_button_hit_ignores_invalid_layout() {
-        let target = DetachedActivationWatchTargetRect {
-            window_id: 7,
-            hwnd: 0x7000,
-            left: 100,
-            top: 100,
-            right: 140,
-            bottom: 140,
-            eligible: true,
-            close_hit_test: DetachedActivationCloseHitTest::MusicChrome,
-        };
-
-        assert!(
-            App::parked_live_music_close_slot_rect(
-                egui::Rect::from_min_max(
-                    egui::pos2(target.left as f32, target.top as f32),
-                    egui::pos2(target.right as f32, target.bottom as f32),
-                ),
-                crate::ui_helpers::panel_edge_trigger_px((target.right - target.left) as f32),
-            )
-            .is_none(),
-            "the tiny music window layout has no valid close slot"
-        );
-        assert!(
-            !App::detached_activation_close_button_contains(
-                target,
-                Some((
-                    (target.left + target.right) / 2,
-                    (target.top + target.bottom) / 2
-                ))
-            ),
-            "invalid music chrome layout must not treat the whole window as the close button"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_ignores_down_edge_outside_passive_hwnd() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x2000, 0x2000, Some((20, 30))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x2000, 0x2000, Some((20, 30))),
-                &targets,
-            ),
-            None,
-            "clicks whose cursor root HWND is not a passive window are ignored"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_resolves_overlapping_targets_by_cursor_root_hwnd() {
-        // findings-19 実機バグ: parked 窓が重なっているとき、targets のリスト順
-        // (≠ z-order) の矩形あたり判定が背面窓を照準に選び、前面窓へのクリックが
-        // hwnd 不一致で丸ごと棄却されていた。OS の cursor_root_hwnd と一致する
-        // target を優先して解決することを固定する。
-        let back = DetachedActivationWatchTargetRect {
-            window_id: 3,
-            hwnd: 0x3000,
-            eligible: true,
-            close_hit_test: DetachedActivationCloseHitTest::ImageBar,
-            left: 50,
-            top: 50,
-            right: 350,
-            bottom: 300,
-        };
-        let front = DetachedActivationWatchTargetRect {
-            window_id: 6,
-            hwnd: 0x6000,
-            eligible: true,
-            close_hit_test: DetachedActivationCloseHitTest::ImageBar,
-            left: 100,
-            top: 100,
-            right: 400,
-            bottom: 350,
-        };
-        // 背面窓がリスト先頭 = 実機で踏んだ順序。クリック点は両矩形の重なり内。
-        let targets = [back, front];
-        let mut state = DetachedActivationWatchState::default();
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x6000, 0x6000, Some((200, 200))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x6000, 0x6000, Some((200, 200))),
-                &targets,
-            ),
-            Some(6),
-            "a click on the front window must activate it even when a back window's \
-             rect also contains the cursor and precedes it in the target list"
-        );
-
-        // 逆方向: 同じ重なり点でも root が背面窓なら背面窓が照準になる。
-        let mut state = DetachedActivationWatchState::default();
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x3000, 0x3000, Some((200, 200))),
-                &targets,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x3000, 0x3000, Some((200, 200))),
-                &targets,
-            ),
-            Some(3),
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_rejects_repair_candidate_claimed_by_other_runtime() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-        let result = App::detached_activation_watch_step_result_with_context(
-            &mut state,
-            activation_sample(true, 0x4000, 0x4000, Some((120, 170))),
-            &targets,
-            0,
-            &[0x4000],
-        );
-        assert_eq!(result.activation, None);
-        assert_eq!(
-            result.diagnostic.map(|diagnostic| diagnostic.reason),
-            Some("down_claimed_window"),
-            "rect fallback must not attribute clicks on an already-claimed HWND to another parked window"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_rejects_repair_candidate_on_main_window() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-        let result = App::detached_activation_watch_step_result_with_context(
-            &mut state,
-            activation_sample(true, 0x5000, 0x5000, Some((120, 170))),
-            &targets,
-            0x5000,
-            &[],
-        );
-        assert_eq!(result.activation, None);
-        assert_eq!(
-            result.diagnostic.map(|diagnostic| diagnostic.reason),
-            Some("down_main_window"),
-            "rect fallback must not treat a main-window click as a parked-window repair candidate"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_allows_foreground_lag_on_down_edge() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x2000, 0x1000, Some((120, 130))),
-                &targets,
-            ),
-            None,
-            "down edge should use the cursor root HWND, not the still-stale foreground HWND"
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((122, 131))),
-                &targets,
-            ),
-            Some(7),
-            "up edge validates foreground after Windows has completed activation"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_rejects_when_foreground_never_moves_to_target() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x2000, 0x1000, Some((120, 130))),
-                &targets,
-            ),
-            None
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample(false, 0x2000, 0x1000, Some((122, 131))),
-            &targets,
-        );
-        assert_eq!(result.activation, None);
-        assert_eq!(
-            result.diagnostic.map(|diagnostic| diagnostic.reason),
-            Some("up_foreground_mismatch"),
-            "up edge remains the safety gate when foreground did not settle on the clicked window"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_requests_hwnd_repair_for_stale_registry() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x2000, 0x3000, Some((120, 130))),
-                &targets,
-            ),
-            None,
-            "down edge may see a newly recreated HWND under the cursor before the registry updates"
-        );
-        let result = App::detached_activation_watch_step_result(
-            &mut state,
-            activation_sample(false, 0x3000, 0x3000, Some((122, 131))),
-            &targets,
-        );
-        assert_eq!(
-            result.activation,
-            Some(DetachedActivationRequest {
-                window_id: 7,
-                repair_hwnd: Some(0x3000),
-            }),
-            "up edge should preserve activation and carry the observed HWND for App-side validation"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_consumes_park_origin_click_while_ineligible() {
-        let mut state = DetachedActivationWatchState::default();
-        let ineligible = [activation_target_rect(false)];
-        let eligible = [activation_target_rect(true)];
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 130))),
-                &ineligible,
-            ),
-            None
-        );
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(false, 0x1000, 0x1000, Some((120, 130))),
-                &eligible,
-            ),
-            None,
-            "the click that caused park is consumed before activation becomes eligible"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn activation_watcher_resets_when_no_passive_targets_exist() {
-        let mut state = DetachedActivationWatchState::default();
-        let targets = [activation_target_rect(true)];
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 130))),
-                &targets,
-            ),
-            None
-        );
-        assert!(state.left_button_was_down);
-
-        assert_eq!(
-            App::detached_activation_watch_step(
-                &mut state,
-                activation_sample(true, 0x1000, 0x1000, Some((120, 130))),
-                &[],
-            ),
-            None
-        );
-        assert_eq!(
-            state,
-            DetachedActivationWatchState::default(),
-            "passive zero stops the watcher state instead of carrying a stale press"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
     fn parked_hwnd_liveness_recreation_returns_to_activatable_parked() {
         let mut app = setup_app();
         let ctx = egui::Context::default();
@@ -93598,6 +95462,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 image_dims: Some((1, 1)),
                 rotation: crate::rotation_db::Rotation::None,
                 zoom_pan: None,
+                automatic_initial_view: None,
                 free_rotation: 0.0,
                 image_rect_norm: egui::Rect::from_min_max(
                     egui::pos2(0.0, 0.0),
@@ -93643,12 +95508,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             Some(DetachedWindowState::Parked),
             "passive post-show registration must return a recreated host to Parked"
         );
-        assert!(
-            app.deferred_detached_activation_watch_targets()
-                .iter()
-                .any(|target| target.window_id == 7),
-            "the recreated passive window must re-enter activation watcher ownership"
-        );
+        assert!(app.detached_window_can_activate(7));
     }
 
     #[test]
@@ -93686,6 +95546,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             image_dims: Some((1, 1)),
             rotation: crate::rotation_db::Rotation::None,
             zoom_pan: None,
+            automatic_initial_view: None,
             free_rotation: 0.0,
             image_rect_norm: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             image_content_bbox: None,
@@ -93721,8 +95582,93 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             right_drag: None,
         });
 
+        ctx.set_embed_viewports(false);
+        let viewport = App::detached_image_window_viewport_id(7);
+        let template =
+            app.detached_activation_request(&ctx, 7, DetachedActivationSource::ClientClick);
+        let callback_shared = shared.clone();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let callback_shared = callback_shared.clone();
+            let template = template.clone();
+            ui.ctx().show_viewport_deferred(
+                viewport,
+                egui::ViewportBuilder::default(),
+                move |ui, _| {
+                    let ctx = ui.ctx();
+                    let geometry = crate::touch_input::TapZoneGeometry {
+                        surface: egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 300.0),
+                        ),
+                        excluded: Vec::new(),
+                        behavior: crate::touch_input::TouchSurfaceBehavior::Viewer {
+                            accepts_pinch: true,
+                            tap_zones: true,
+                        },
+                    };
+                    let mut request = template.clone();
+                    request.registration = ctx.viewport_registration(viewport);
+                    if callback_shared
+                        .capture_client_activation(
+                            ctx,
+                            geometry,
+                            detached_activation_gesture::ClientActivationAvailability::Available,
+                            request.clone(),
+                            egui::Rect::NOTHING,
+                        )
+                        .is_some()
+                    {
+                        callback_shared
+                            .push_event(DeferredDetachedImageWindowEvent::Activation { request });
+                    }
+                },
+            );
+        });
+        let callback = output.viewport_output[&viewport]
+            .viewport_ui_cb
+            .clone()
+            .unwrap();
+        output.drop_without_applying_deltas();
+        let pos = egui::pos2(100.0, 100.0);
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                ..Default::default()
+            },
+        );
+        ctx.run_ui(input, |ui| callback(ui))
+            .drop_without_applying_deltas();
         app.process_deferred_detached_image_window_events_for_test(&ctx);
-        app.queue_deferred_detached_window_activation(7, "test_watcher");
+        // A late passive render in this root frame must not commit the queued
+        // client request after the active viewer's update has already finished.
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.render_detached_image_windows(ui.ctx());
+        })
+        .drop_without_applying_deltas();
 
         assert_eq!(
             app.detached_image_windows.len(),
@@ -93788,6 +95734,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             image_dims: Some((1, 1)),
             rotation: crate::rotation_db::Rotation::None,
             zoom_pan: None,
+            automatic_initial_view: None,
             free_rotation: 0.0,
             image_rect_norm: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             image_content_bbox: None,
@@ -93934,6 +95881,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_root_f12_toggles_detached_viewer_mode_without_closing_fullscreen() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -93954,6 +95903,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_root_f12_repeat_is_ignored() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -93970,6 +95921,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_root_f12_is_ignored_during_overlay_edit_mode() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -93990,6 +95943,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn fullscreen_shift_right_large_jump_respects_rtl_direction() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         for i in 0..30 {
@@ -94024,6 +95979,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn fullscreen_plain_right_can_follow_seek_bar_instead_of_rtl_page_direction() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         for (cursor_direction, expected_delta) in [
             (
                 crate::settings::FullscreenHorizontalCursorDirection::FollowPage,
@@ -94061,6 +96018,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn fullscreen_shift_left_large_jump_respects_rtl_direction() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         for i in 0..30 {
@@ -94097,18 +96056,21 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                 path: dir.join("post_0.jpg"),
                 mtime: 0,
                 size: Some(1),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                 is_video: false,
             },
             StackMember {
                 path: dir.join("post_1.jpg"),
                 mtime: 0,
                 size: Some(1),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                 is_video: false,
             },
             StackMember {
                 path: dir.join("solo.jpg"),
                 mtime: 0,
                 size: Some(1),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(1)),
                 is_video: false,
             },
         ];
@@ -94131,6 +96093,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn stack_flat_fullscreen_shift_down_jumps_to_next_stack_head() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         install_flat_stack_view(&mut app);
@@ -94156,6 +96120,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn stack_flat_fullscreen_shift_up_jumps_to_previous_stack_head() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         install_flat_stack_view(&mut app);
@@ -94176,6 +96142,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_root_backspace_closes_to_grid() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let idx = push_image(&mut app, r"C:\pics\a.jpg");
@@ -94201,6 +96169,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn direct_rar_root_backspace_returns_to_page_list() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let rar = PathBuf::from(r"C:\books\direct.rar");
@@ -94233,6 +96203,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_fullscreen_shift_fkey_rates_converted_archive_root_source_key() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let cache = PathBuf::from(r"C:\cache\converted\nested_rar_test.zip");
@@ -94269,6 +96241,8 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
     #[test]
     fn still_image_fullscreen_shift_fkey_rates_collapsed_converted_child_literal_key() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         let mut app = setup_app();
         let ctx = egui::Context::default();
         let cache = PathBuf::from(r"C:\cache\converted\nested_rar_test.zip");
@@ -94404,7 +96378,10 @@ mod file_operation_selection_tests {
         ctx.end_pass().drop_without_applying_deltas();
 
         assert!(app.show_delete_confirm);
-        assert_eq!(app.delete_targets, vec![(folder, folder_path)]);
+        assert_eq!(
+            app.delete_targets,
+            vec![DeleteTarget::from_grid_item(&GridItem::Folder(folder_path)).unwrap()]
+        );
     }
 
     #[test]
@@ -94650,7 +96627,12 @@ mod tag_view_navigation_tests {
             app.tag_view_pending.is_some(),
             "最上位から戻るとタグ検索結果の再構築を開始する"
         );
-        assert_eq!(app.select_after_load.as_deref(), Some("a.zip"));
+        assert_eq!(
+            app.select_after_load,
+            Some(AfterLoadSelection::ExactPath(PathBuf::from(
+                "C:/books/a.zip"
+            )))
+        );
     }
 
     #[test]
@@ -96117,7 +98099,8 @@ fn metadata_cleanup_result_invalidates_counts_and_presence_sets() {
     app.mask_page_keys.insert(key.clone());
     app.conceal_page_keys.insert(key.clone());
     app.comic_page_keys.insert(key.clone());
-    app.rotation_page_keys.insert(key.clone());
+    app.rotation_page_keys
+        .insert(key.clone(), crate::rotation_db::Rotation::Cw90);
     app.export_crop_page_keys.insert(key.clone());
     app.tags_cache.insert(key.clone(), vec!["old".into()]);
 
@@ -96132,7 +98115,7 @@ fn metadata_cleanup_result_invalidates_counts_and_presence_sets() {
     assert!(!app.mask_page_keys.contains(&key));
     assert!(!app.conceal_page_keys.contains(&key));
     assert!(!app.comic_page_keys.contains(&key));
-    assert!(!app.rotation_page_keys.contains(&key));
+    assert!(!app.rotation_page_keys.contains_key(&key));
     assert!(!app.export_crop_page_keys.contains(&key));
     assert!(!app.tags_cache.contains_key(&key));
 }
@@ -96906,7 +98889,7 @@ mod smart_folder_transition_tests {
         assert!(!app.suppress_folder_nav_record_once);
 
         assert!(matches!(
-            app.load_folder_or_convert_archive(next),
+            app.load_folder_or_convert_archive_and_finish_for_test(next),
             super::FolderOpenOutcome::Loaded
         ));
         assert!(matches!(
@@ -98050,7 +100033,7 @@ mod smart_folder_transition_tests {
         let pdf = parent.join("book.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
         section1339_seed_warm_pdf(&mut app, &parent, &pdf);
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         app.finish_page_identity_preparation_for_test();
         app.settings.facet_filter.exts.insert("pdf".into());
         let before = app.folder_nav_history_snapshot();
@@ -98102,7 +100085,7 @@ mod smart_folder_transition_tests {
         std::fs::write(&warm, b"%PDF-1.4\n").unwrap();
         std::fs::write(&cold, b"%PDF-1.4\n").unwrap();
         section1339_seed_warm_pdf(&mut app, &parent, &warm);
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         app.finish_page_identity_preparation_for_test();
         app.settings.facet_filter.exts.insert("pdf".into());
         assert_eq!(
@@ -98180,7 +100163,7 @@ mod smart_folder_transition_tests {
         std::fs::create_dir_all(&parent).unwrap();
         let pdf = parent.join("locked.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         app.finish_page_identity_preparation_for_test();
         app.settings.facet_filter.exts.insert("pdf".into());
         let history = app.folder_nav_history_snapshot();
@@ -98267,7 +100250,7 @@ mod smart_folder_transition_tests {
                     false,
                 )
                 .unwrap();
-            app.load_folder(parent);
+            app.load_folder_and_finish_for_test(parent);
             app.finish_page_identity_preparation_for_test();
             assert_eq!(
                 app.load_pdf_as_folder_owned(
@@ -98327,7 +100310,7 @@ mod smart_folder_transition_tests {
             );
             let ctx = egui::Context::default();
             if supersede {
-                app.load_folder(other.clone());
+                app.load_folder_and_finish_for_test(other.clone());
                 app.finish_page_identity_preparation_for_test();
                 wait_for_staged_smart_terminal(&mut app, &ctx);
                 assert_eq!(app.current_folder.as_ref(), Some(&other));
@@ -98476,7 +100459,7 @@ mod smart_folder_transition_tests {
             crate::app::smart_folder::SmartHistoryDirection::Back,
         ));
         assert!(matches!(
-            app.load_folder_or_convert_archive(next.clone()),
+            app.load_folder_or_convert_archive_and_finish_for_test(next.clone()),
             super::FolderOpenOutcome::Loaded
         ));
         let ctx = egui::Context::default();
@@ -98703,10 +100686,11 @@ mod smart_folder_transition_tests {
                 owner_context: app.projected_viewer_context_id(),
                 restore_video_tile: false,
                 reopen: DeferredFsReopen {
+                    viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     history_trigger: crate::app::HistoryTrigger::UserChosen,
                     resume_slideshow: false,
                     target: DeferredFsTarget::None,
-                    resume_to_last_page: false,
+                    resume_to_last_page: (false).into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
                 },
@@ -98828,7 +100812,7 @@ mod smart_folder_transition_tests {
         std::fs::write(&source, b"converted source fixture").unwrap();
         write_convert_completion_zip(&cached);
         record_convertible_archive_cache(&mut app, &source, &cached);
-        app.load_folder(parent.clone());
+        app.load_folder_and_finish_for_test(parent.clone());
         let index = select_real_path(&mut app, &source);
         assert!(matches!(
             app.items[index],
@@ -98992,6 +100976,75 @@ mod smart_folder_transition_tests {
         .drop_without_applying_deltas();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn realmachine50_foreign_zip_offer_transfers_main_origin_and_cancel_does_not_handoff() {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = setup_app();
+        app.active_quick_folder_slot = None;
+        app.settings.sidecar_backup_enabled = false;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        app.settings
+            .set_archive_file_handling(crate::settings::ArchiveFileHandling::Ask);
+        let path = app.tmp.path().join("main-origin-foreign.zip");
+        write_convert_completion_zip(&path);
+        app.load_folder_and_finish_for_test(path.clone());
+        super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut app);
+        app.finish_page_identity_preparation_for_test();
+        let ctx = egui::Context::default();
+        let old_window = 88_995;
+        let old =
+            app.build_active_context_for_test(Some(old_window), DetachedSource::Image, |viewer| {
+                crate::app::depth_view_tests::install_pages(viewer, &ctx);
+                viewer.viewer_presentation = ViewerPresentation::DetachedWindow;
+                viewer.detached_viewer_independent_active = true;
+                viewer.set_fs_exclusive_view(
+                    crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                        crate::depth_parallax::DepthViewState::new(
+                            viewer.edit_request_owner_context(),
+                        ),
+                    )),
+                    "realmachine50_foreign_offer_before_confirmation",
+                );
+            });
+        let origin = StartupOpenPathOwner::Activation(ViewerOpenRequest::preferences())
+            .viewer_open_adoption();
+        app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: origin,
+            history_trigger: HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::None,
+            resume_to_last_page: false.into(),
+            from_explicit_open: true,
+            preserve_after_password_prompt: true,
+        });
+        app.finish_installed_zip_first_display(true, StartupListIntent::PageContinuation);
+        let Some(HistoryNavigationTransition::Physical(request)) =
+            app.top_level_grid_view.history_navigation_transition()
+        else {
+            panic!("the offer must own the same main viewer adoption");
+        };
+        assert_eq!(request.navigation.viewer_adoption, origin);
+        assert!(app.fs_nav_after_pdf_enumerate.is_none());
+        assert_eq!(app.active_detached_window_id(), Some(old_window));
+        assert_eq!(app.locate_window_context(old_window).unwrap().0, old);
+        app.with_viewer_context(old, |viewer| assert!(viewer.fs_exclusive_view.is_depth()))
+            .unwrap();
+        assert!(app.detached_image_windows.is_empty());
+        assert!(app.cancel_archive_convert_for_navigation("realmachine50_foreign_cancel"));
+        app.poll_collection_history_transition(&ctx);
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert_eq!(app.active_detached_window_id(), Some(old_window));
+        assert_eq!(app.locate_window_context(old_window).unwrap().0, old);
+        app.with_viewer_context(old, |viewer| assert!(viewer.fs_exclusive_view.is_depth()))
+            .unwrap();
+        assert!(app.detached_image_windows.is_empty());
+    }
+
     #[test]
     fn section1339_foreign_zip_conversion_cancel_and_cached_hydration_keep_same_location() {
         let mut app = setup_app();
@@ -99007,12 +101060,13 @@ mod smart_folder_transition_tests {
         let cached = app.tmp.path().join("foreign-offer-cached.zip");
         write_convert_completion_zip(&logical_zip);
         write_convert_completion_zip(&cached);
-        app.load_folder(parent);
+        app.load_folder_and_finish_for_test(parent);
         app.settings.facet_filter.exts.insert("zip".into());
         assert!(app.start_grid_virtual_open(GridVirtualOpenIntent {
             path: logical_zip.clone(),
             source: GridVirtualOpenSource::Direct,
             effects: GridVirtualOpenEffects {
+                rating_suppression: None,
                 auto_fullscreen: false,
                 suppress_rating_filter: false,
                 suppress_facet_filter: true,
@@ -99495,7 +101549,9 @@ mod smart_folder_transition_tests {
             cancel: std::sync::Arc::clone(&old_cancel),
             rx,
 
-            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            presentation: crate::app::ZipEnumerationPresentation::Existing(
+                crate::app::StartupListIntent::ExplicitList,
+            ),
         });
 
         assert!(app.begin_smart_grid_container_navigation(
@@ -99551,7 +101607,9 @@ mod smart_folder_transition_tests {
             cancel: std::sync::Arc::clone(&old_cancel),
             rx,
 
-            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            presentation: crate::app::ZipEnumerationPresentation::Existing(
+                crate::app::StartupListIntent::ExplicitList,
+            ),
         });
 
         assert!(app.begin_smart_grid_container_navigation(
@@ -99620,7 +101678,9 @@ mod smart_folder_transition_tests {
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rx,
 
-            restore_intent: crate::app::StartupListIntent::ExplicitList,
+            presentation: crate::app::ZipEnumerationPresentation::Existing(
+                crate::app::StartupListIntent::ExplicitList,
+            ),
         });
         app.poll_zip_enumerate();
         assert!(app.fs_navigation_sequence_owned_by_smart_folder());
@@ -99747,7 +101807,7 @@ mod smart_folder_transition_tests {
         ));
         let outside = app.tmp.path().join("outside-nested-zip");
         std::fs::create_dir_all(&outside).unwrap();
-        app.load_folder(outside.clone());
+        app.load_folder_and_finish_for_test(outside.clone());
         app.finish_page_identity_preparation_for_test();
         assert!(app.top_level_grid_view.smart_folder_session().is_none());
         app.folder_nav_back_stack =
@@ -99836,7 +101896,7 @@ mod smart_folder_transition_tests {
 
         let outside = app.tmp.path().join("outside-nested-pdf");
         std::fs::create_dir_all(&outside).unwrap();
-        app.load_folder(outside.clone());
+        app.load_folder_and_finish_for_test(outside.clone());
         app.finish_page_identity_preparation_for_test();
         app.folder_nav_back_stack =
             vec![FolderNavHistoryTarget::SmartFolder(saved.clone().into()).into()];
@@ -99919,7 +101979,7 @@ mod smart_folder_transition_tests {
 
         let outside = app.tmp.path().join("outside-nested-archive");
         std::fs::create_dir_all(&outside).unwrap();
-        app.load_folder(outside.clone());
+        app.load_folder_and_finish_for_test(outside.clone());
         app.folder_nav_back_stack =
             vec![FolderNavHistoryTarget::SmartFolder(saved.clone().into()).into()];
         assert!(app.begin_smart_history_navigation(
@@ -100000,7 +102060,7 @@ mod smart_folder_transition_tests {
         // before either the scan or ZIP worker can publish a visible result.
         app.start_folder_pane_open(destination.clone());
         assert!(app.smart_folder_transition.is_none());
-        app.load_folder(destination.clone());
+        app.load_folder_and_finish_for_test(destination.clone());
         assert!(app.zip_enumerate_pending.is_none());
         app.poll_zip_enumerate();
         app.poll_smart_folder(&egui::Context::default());
@@ -100098,7 +102158,7 @@ mod smart_folder_transition_tests {
             std::fs::write(&source, b"archive").unwrap();
             let cached = app.tmp.path().join("direct-count-cache.zip");
             write_convert_completion_zip(&cached);
-            app.load_folder(folder);
+            app.load_folder_and_finish_for_test(folder);
             super::phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(
                 &mut app,
             );
@@ -100165,7 +102225,7 @@ mod smart_folder_transition_tests {
             let cached = app.tmp.path().join("outer-count-converted.zip");
             write_convert_completion_zip(&source);
             write_convert_completion_zip(&cached);
-            app.load_folder(source.clone());
+            app.load_folder_and_finish_for_test(source.clone());
             wait_for_snapshot_archive_listing(&mut app, &source);
             let before = app.test_script_folder_load_requests;
             app.offer_zip_foreign_archive_conversion(
@@ -100586,7 +102646,7 @@ mod smart_folder_transition_tests {
         let snapshot_count_before = app.snapshot_count();
         assert_eq!(app.snapshot_owner_entry(&outside), None);
 
-        app.load_folder(outside);
+        app.load_folder_and_finish_for_test(outside);
 
         assert_eq!(app.current_folder, folder_before);
         assert_eq!(
@@ -100740,7 +102800,7 @@ mod smart_folder_transition_tests {
 
         app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
         app.finish_page_identity_preparation_for_test();
-        app.load_folder(grandchild.clone());
+        app.load_folder_and_finish_for_test(grandchild.clone());
         assert!(
             matches!(
                 app.top_level_grid_view.return_to(),
@@ -100760,7 +102820,7 @@ mod smart_folder_transition_tests {
             Some(grandchild.as_path()),
             "snapshot child navigation must remain in the original smart scope"
         );
-        app.load_folder(child.clone());
+        app.load_folder_and_finish_for_test(child.clone());
         wait_for_smart_folder_scope(&mut app, &ctx, &child);
 
         app.folder_nav_back_stack = vec![FolderNavHistoryTarget::Path(normal.clone()).into()];
@@ -100808,7 +102868,7 @@ mod smart_folder_transition_tests {
                     FolderOpenOutcome::Loaded
                 );
             } else {
-                app.load_folder(entry.clone());
+                app.load_folder_and_finish_for_test(entry.clone());
             }
             assert_eq!(app.test_script_folder_load_requests, before + 1);
             wait_for_staged_smart_terminal(&mut app, &ctx);
@@ -101467,7 +103527,7 @@ mod smart_folder_transition_tests {
             Some(SmartFolderPosition::Container { .. })
         ));
 
-        app.load_folder(normal.clone());
+        app.load_folder_and_finish_for_test(normal.clone());
         assert!(app.top_level_grid_view.smart_folder_session().is_none());
         assert!(
             matches!(app.folder_history_back_target(), Some(FolderNavHistoryTarget::SmartFolder(state)) if matches!(state.position, SmartFolderPosition::Container { .. }))
@@ -101529,7 +103589,7 @@ mod smart_folder_transition_tests {
         wait_for_smart_folder_idle(&mut app, &ctx, id);
         select_real_path(&mut app, &folder);
         app.open_staged_smart_folder_and_wait(&ctx, &folder);
-        app.load_folder(normal);
+        app.load_folder_and_finish_for_test(normal);
         let container_target = match app.folder_history_back_target() {
             Some(FolderNavHistoryTarget::SmartFolder(state)) => state.clone(),
             _ => panic!("folder history target missing"),
@@ -101623,7 +103683,7 @@ mod smart_folder_transition_tests {
         select_real_path(&mut app, &pdf);
         assert!(app.begin_staged_smart_drill(&pdf));
         finish_smart_pdf_enumeration(&mut app, &pdf);
-        app.load_folder(normal.clone());
+        app.load_folder_and_finish_for_test(normal.clone());
         app.finish_page_identity_preparation_for_test();
 
         let before = app.folder_nav_history_snapshot();
@@ -101663,7 +103723,7 @@ mod smart_folder_transition_tests {
         select_real_path(&mut app, &pdf);
         assert!(app.begin_staged_smart_drill(&pdf));
         finish_smart_pdf_enumeration(&mut app, &pdf);
-        app.load_folder(normal.clone());
+        app.load_folder_and_finish_for_test(normal.clone());
 
         let before = app.folder_nav_history_snapshot();
         let back = match app.folder_history_back_target() {
@@ -101720,7 +103780,7 @@ mod smart_folder_transition_tests {
         select_real_path(&mut app, &pdf);
         assert!(app.begin_staged_smart_drill(&pdf));
         finish_smart_pdf_enumeration(&mut app, &pdf);
-        app.load_folder(normal.clone());
+        app.load_folder_and_finish_for_test(normal.clone());
         std::fs::remove_file(&pdf).unwrap();
 
         let before = app.folder_nav_history_snapshot();
@@ -101746,6 +103806,214 @@ mod smart_folder_transition_tests {
         assert_eq!(app.folder_nav_back_stack, before.back_stack);
         assert_eq!(app.folder_nav_forward_stack, before.forward_stack);
         assert!(app.top_level_grid_view.smart_folder_session().is_none());
+    }
+
+    #[test]
+    fn section1763_smart_siblings_share_ctrl_targets_and_zip_stays_outer() {
+        for zip_book in [false, true] {
+            for fullscreen in [false, true] {
+                for sibling in [false, true] {
+                    for forward in [false, true] {
+                        let mut app = setup_app();
+                        app.active_quick_folder_slot = None;
+                        app.settings.sort_order = SortOrder::FileName;
+                        let root = app.tmp.path().join("section1763-smart");
+                        let first = root.join("a-before");
+                        let last = root.join("c-after");
+                        let book = root.join(if zip_book { "b-book.zip" } else { "b-book" });
+                        for folder in [&first, &last] {
+                            std::fs::create_dir_all(folder).unwrap();
+                            image::RgbImage::new(2, 2)
+                                .save(folder.join("page.png"))
+                                .unwrap();
+                        }
+                        if zip_book {
+                            let mut writer =
+                                zip::ZipWriter::new(std::fs::File::create(&book).unwrap());
+                            for name in ["root.jpg", "internal/page.jpg"] {
+                                writer
+                                    .start_file(name, zip::write::SimpleFileOptions::default())
+                                    .unwrap();
+                                std::io::Write::write_all(&mut writer, b"fixture").unwrap();
+                            }
+                            writer.finish().unwrap();
+                        } else {
+                            std::fs::create_dir_all(&book).unwrap();
+                            image::RgbImage::new(2, 2)
+                                .save(book.join("page.png"))
+                                .unwrap();
+                        }
+                        let definition = definition("Sibling order", root);
+                        let id = definition.id;
+                        app.settings.smart_folders = vec![definition];
+                        let ctx = egui::Context::default();
+                        app.open_smart_folder(id, false);
+                        wait_for_smart_folder_idle(&mut app, &ctx, id);
+                        let index = select_real_path(&mut app, &book);
+                        if zip_book {
+                            assert!(app.begin_smart_grid_container_navigation(
+                                index,
+                                book.clone(),
+                                false,
+                                StartupListIntent::ExplicitList
+                            ));
+                            wait_for_staged_smart_terminal(&mut app, &ctx);
+                        } else {
+                            app.open_staged_smart_folder_and_wait(&ctx, &book);
+                        }
+                        let expected = app
+                            .top_level_grid_view
+                            .smart_folder()
+                            .unwrap()
+                            .entry_at_offset(forward)
+                            .unwrap()
+                            .to_path_buf();
+                        let from = app
+                            .items
+                            .iter()
+                            .position(|item| {
+                                matches!(item, GridItem::Image(_) | GridItem::ZipImage { .. })
+                            })
+                            .unwrap();
+                        if fullscreen {
+                            app.fullscreen_idx = Some(from);
+                            if sibling {
+                                app.handle_fullscreen_sibling_nav_context(
+                                    &ctx, from, forward, false,
+                                );
+                            } else {
+                                app.handle_fullscreen_ctrl_nav_context(&ctx, from, forward, false);
+                            }
+                        } else {
+                            section1763_grid_key(
+                                &mut app,
+                                match (sibling, forward) {
+                                    (true, true) => egui::Key::PageDown,
+                                    (true, false) => egui::Key::PageUp,
+                                    (false, true) => egui::Key::ArrowDown,
+                                    (false, false) => egui::Key::ArrowUp,
+                                },
+                            );
+                        }
+                        if zip_book && !sibling && forward {
+                            assert!(app.folder_nav_pending.is_none());
+                            assert!(app.items.iter().any(|item| matches!(item, GridItem::ZipImage { entry_name, .. } if entry_name == "internal/page.jpg")));
+                        } else {
+                            assert!(matches!(
+                                app.folder_nav_pending.as_ref().map(|pending| &pending.mode),
+                                Some(FolderNavMode::SmartFolder { .. })
+                            ));
+                            drain_smart_folder_nav(&mut app, &ctx);
+                            assert_eq!(app.effective_folder(), Some(expected));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn section1763_grid_key(app: &mut App, key: egui::Key) {
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers::CTRL;
+        ctx.begin_pass(egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+            ..Default::default()
+        });
+        app.handle_keyboard(&ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section1763_smart_mixed_burst_lock_and_root_boundary() {
+        for fullscreen in [false, true] {
+            let mut app = setup_app();
+            app.active_quick_folder_slot = None;
+            app.settings.sort_order = SortOrder::FileName;
+            let root = app.tmp.path().join("section1763-smart-burst");
+            let entries = ["a", "b", "c"].map(|name| root.join(name));
+            for folder in &entries {
+                std::fs::create_dir_all(folder).unwrap();
+                image::RgbImage::new(2, 2)
+                    .save(folder.join("page.png"))
+                    .unwrap();
+            }
+            let definition = definition("Sibling burst", root);
+            let id = definition.id;
+            app.settings.smart_folders = vec![definition];
+            let ctx = egui::Context::default();
+            app.open_smart_folder(id, false);
+            wait_for_smart_folder_idle(&mut app, &ctx, id);
+            section1763_grid_key(&mut app, egui::Key::PageDown);
+            assert!(
+                app.folder_nav_pending.is_none(),
+                "root list keeps its no-op"
+            );
+            app.open_staged_smart_folder_and_wait(&ctx, &entries[0]);
+            if fullscreen {
+                app.fullscreen_idx = Some(0);
+                app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false);
+                let cancel = Arc::clone(&app.folder_nav_pending.as_ref().unwrap().cancel);
+                app.handle_fullscreen_ctrl_nav_context(&ctx, 0, true, false);
+                app.handle_fullscreen_sibling_nav_context(&ctx, 0, false, false);
+                assert_eq!(app.pending_folder_nav_steps, 0);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let result = loop {
+                    if let Some(result) = app.poll_folder_nav() {
+                        break result;
+                    }
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                };
+                app.apply_folder_nav_result(&ctx, result);
+                assert!(app.staged_smart_fullscreen_ctrl_step_available());
+                app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false);
+                assert!(!cancel.load(Ordering::Relaxed));
+            } else {
+                for key in [
+                    egui::Key::PageDown,
+                    egui::Key::ArrowDown,
+                    egui::Key::PageUp,
+                    egui::Key::PageDown,
+                ] {
+                    section1763_grid_key(&mut app, key);
+                }
+            }
+            if !fullscreen {
+                assert_eq!(app.pending_folder_nav_steps, 1);
+            }
+            drain_smart_folder_nav(&mut app, &ctx);
+            assert_eq!(app.effective_folder().as_ref(), Some(&entries[2]));
+            app.finish_fs_navigation_sequence(FsNavigationSequenceFinish::RequestFailed);
+            if fullscreen {
+                app.fullscreen_idx = Some(0);
+                app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false);
+            } else {
+                section1763_grid_key(&mut app, egui::Key::PageDown);
+            }
+            drain_smart_folder_nav(&mut app, &ctx);
+            assert_eq!(app.effective_folder().as_ref(), Some(&entries[2]));
+            if fullscreen {
+                assert!(matches!(
+                    app.fs_boundary_hint,
+                    Some(crate::ui_fullscreen::FsBoundaryHint::SearchEnd { forward: true, .. })
+                ));
+            } else {
+                assert!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .any(|(text, _)| text == "スマートフォルダ内の次のフォルダはありません")
+                );
+            }
+        }
     }
 
     #[test]
@@ -102177,7 +104445,7 @@ mod smart_folder_transition_tests {
         wait_for_smart_folder_idle(&mut app, &ctx, id);
 
         app.open_staged_smart_folder_and_wait(&ctx, &entry);
-        app.load_folder(outside);
+        app.load_folder_and_finish_for_test(outside);
         assert!(app.top_level_grid_view.smart_folder_session().is_none());
 
         let synthetic = crate::app::smart_folder::smart_folder_synthetic_path(id);
@@ -104435,6 +106703,8 @@ fn assert_fullscreen_tab_round_trip(app: &mut App, idx: usize) {
 
 #[test]
 fn fullscreen_i_key_toggles_side_panel_mode() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items
@@ -104463,6 +106733,8 @@ fn fullscreen_i_key_toggles_side_panel_mode() {
 
 #[test]
 fn plain_a_has_no_bookmark_panel_fullscreen_action() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items
@@ -105180,6 +107452,8 @@ fn ime_alt_focus_loss_keeps_bookmark_editor_ownership_and_blocks_panel_toggle() 
 
 #[test]
 fn still_seek_strip_toggle_key_uses_shared_setting_and_obeys_keymap() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items.push(GridItem::Image(PathBuf::new()));
@@ -105226,6 +107500,8 @@ fn still_seek_strip_toggle_key_uses_shared_setting_and_obeys_keymap() {
 
 #[test]
 fn fullscreen_i_and_tab_return_to_hover_once_and_ignore_same_press_repeat() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items.push(GridItem::Image(PathBuf::new()));
@@ -105258,6 +107534,8 @@ fn fullscreen_i_and_tab_return_to_hover_once_and_ignore_same_press_repeat() {
 
 #[test]
 fn music_fullscreen_i_key_toggles_side_panel_mode() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items
@@ -105286,6 +107564,8 @@ fn music_fullscreen_i_key_toggles_side_panel_mode() {
 
 #[test]
 fn music_fullscreen_i_and_tab_return_to_hover_without_repeat_retoggle() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = phase_c_support::setup_app();
     let idx = app.items.len();
     app.items.push(GridItem::Audio(PathBuf::new()));
@@ -105722,6 +108002,8 @@ fn video_audio_transition_resets_music_left_session_but_keeps_same_file_right_st
 #[test]
 fn pdf_page_count_auth_result_becomes_stale_after_saved_credential_changes() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     let pdf_path = PathBuf::from(r"C:\Books\protected.pdf");
     app.install_new_items(
         vec![GridItem::PdfFile(pdf_path.clone())],
@@ -105734,6 +108016,7 @@ fn pdf_page_count_auth_result_becomes_stale_after_saved_credential_changes() {
         source_mtime: 1_700_000_000,
         source_size: 4096,
         page_count_checked: true,
+        page_count_fingerprint,
         page_count_failed: true,
         page_count_pdf_password_revision: Some(0),
         ..Default::default()
@@ -105817,6 +108100,8 @@ fn page_count_only_target_is_staged_unless_explicitly_allowed() {
 #[test]
 fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     app.install_new_items(
         vec![
             GridItem::ZipFile(PathBuf::from(r"C:\Books\first.cbz")),
@@ -105840,6 +108125,7 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
             source_size: 10,
             page_count: Some(10),
             page_count_checked: true,
+            page_count_fingerprint,
             ..Default::default()
         },
     );
@@ -105852,7 +108138,9 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
     .unwrap();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
+        pool_revision: crate::susie_loader::pool_revision(),
         scan_scope: DetailsMetaScanScope::AllRequirements,
+        listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
         selection_target_key: None,
         normal_target_keys: Default::default(),
@@ -105884,6 +108172,8 @@ fn details_lazy_session_stays_active_between_consecutive_page_count_jobs() {
 #[test]
 fn details_lazy_session_completes_after_post_grid_scope_is_satisfied() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     app.install_new_items(
         vec![GridItem::ZipFile(PathBuf::from(r"C:\Books\book.cbz"))],
         vec![Some((1, 10))],
@@ -105899,6 +108189,7 @@ fn details_lazy_session_completes_after_post_grid_scope_is_satisfied() {
             source_size: 10,
             page_count: Some(10),
             page_count_checked: true,
+            page_count_fingerprint,
             ..Default::default()
         },
     );
@@ -105920,6 +108211,8 @@ fn details_lazy_session_completes_after_post_grid_scope_is_satisfied() {
 #[test]
 fn details_lazy_session_cancel_resume_preserves_cache_and_revision() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     app.install_new_items(
         vec![GridItem::ZipFile(PathBuf::from(r"C:\Books\book.cbz"))],
         vec![Some((1, 10))],
@@ -105934,6 +108227,7 @@ fn details_lazy_session_cancel_resume_preserves_cache_and_revision() {
             source_size: 10,
             page_count: Some(10),
             page_count_checked: true,
+            page_count_fingerprint,
             ..Default::default()
         },
     );
@@ -106111,6 +108405,7 @@ fn thumbnail_selection_info_keeps_single_target_fast_path() {
     let mut app = phase_c_support::setup_app();
     app.settings.thumb_show_media_duration = false;
     app.settings.thumb_show_resume_meter = false;
+    app.settings.thumb_show_page_count = false;
     app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
     app.settings.selection_info_display_mode = crate::settings::SelectionInfoDisplayMode::BottomBar;
     app.settings.thumb_tooltip_show_created = false;
@@ -106154,7 +108449,7 @@ fn image_folder_page_count_is_available_without_auto_open() {
 }
 
 #[test]
-fn child_archive_page_count_uses_warm_zip_tree_total() {
+fn child_archive_page_count_reads_zip_tree_total_without_worker_target() {
     let mut app = phase_c_support::setup_app();
     let zip_path = PathBuf::from(r"C:\Books\outer.zip");
     let entries = [
@@ -106186,10 +108481,16 @@ fn child_archive_page_count_uses_warm_zip_tree_total() {
         .position(|item| matches!(item, GridItem::ZipDir { dir_prefix, .. } if dir_prefix == "book-a.zip/"))
         .expect("child ZIP cell");
     assert!(app.details_item_supports_page_count(idx));
-    let target = app
-        .details_meta_target_for_idx(idx, &std::collections::HashSet::from([idx]), true)
-        .expect("child ZIP page-count target");
-    assert_eq!(target.warm_page_count, Some(3));
+    assert!(!app.details_item_page_count_needs_fetch(idx));
+    assert!(
+        app.details_meta_target_for_idx(idx, &std::collections::HashSet::from([idx]), true)
+            .is_none()
+    );
+    assert_eq!(
+        app.details_page_count_value(idx),
+        Some(PageCountValue::Known(3))
+    );
+    assert_eq!(app.details_page_count_text(idx), "3");
 }
 
 #[test]
@@ -106210,7 +108511,6 @@ fn direct_rar_is_a_background_page_count_target() {
         .details_meta_target_for_idx(0, &std::collections::HashSet::from([0]), true)
         .expect("RAR page-count target");
     assert!(target.load_page_count);
-    assert_eq!(target.warm_page_count, None);
     assert_eq!(target.catalog_key.as_deref(), Some("book.rar"));
 }
 
@@ -106260,7 +108560,9 @@ fn leaving_page_count_sort_cancels_full_load_and_returns_to_staged_loading() {
     let (_tx, rx) = std::sync::mpsc::channel();
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
+        pool_revision: crate::susie_loader::pool_revision(),
         scan_scope: DetailsMetaScanScope::AllRequirements,
+        listing_meta_scan: None,
         visible_revision: app.details_lazy_visible_revision,
         selection_target_key: None,
         normal_target_keys: Default::default(),
@@ -106350,7 +108652,9 @@ fn changing_lazy_columns_discards_old_finished_event_and_requeues_new_requiremen
     .expect("queue old Finished event");
     let (priority_tx, _priority_rx) = std::sync::mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
+        pool_revision: crate::susie_loader::pool_revision(),
         scan_scope: DetailsMetaScanScope::AllRequirements,
+        listing_meta_scan: None,
         visible_revision: old_revision,
         selection_target_key: None,
         normal_target_keys: Default::default(),
@@ -106556,6 +108860,8 @@ fn pdf_page_count_does_not_use_session_only_password() {
 #[test]
 fn saving_pdf_password_invalidates_cached_page_count_result() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     let pdf_path = PathBuf::from(r"C:\Books\protected.pdf");
     app.install_new_items(
         vec![GridItem::PdfFile(pdf_path.clone())],
@@ -106571,6 +108877,7 @@ fn saving_pdf_password_invalidates_cached_page_count_result() {
             source_mtime: 1_700_000_000,
             source_size: 4096,
             page_count_checked: true,
+            page_count_fingerprint,
             page_count_failed: true,
             page_count_pdf_password_revision: Some(0),
             ..Default::default()
@@ -106586,6 +108893,8 @@ fn saving_pdf_password_invalidates_cached_page_count_result() {
 #[test]
 fn details_cell_content_revisions_follow_only_changed_cache_columns() {
     let mut app = phase_c_support::setup_app();
+    let page_count_fingerprint =
+        crate::app::folder_scan::image_page_recognition_fingerprint(&app.settings);
     let initial = app.details_cell_content_revisions;
 
     assert!(app.set_tags_cache_entry("tag-key".to_string(), vec!["long-tag".to_string()]));
@@ -106606,6 +108915,7 @@ fn details_cell_content_revisions_follow_only_changed_cache_columns() {
             source_size: 2,
             page_count: Some(123_456),
             page_count_checked: true,
+            page_count_fingerprint,
             ..Default::default()
         },
         DetailsLazyFieldFlags {
@@ -107236,7 +109546,7 @@ mod rating_folder_r2_tests {
             }));
         });
         crate::rating_sort::with_test_rating_order(rating_request(), || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         assert_eq!(app.rating_cache.get(&0), Some(&5));
         assert_eq!(
@@ -107271,7 +109581,7 @@ mod rating_folder_r2_tests {
             .unwrap();
         RATING_INSTALL_UI_PREWARMS.with(|calls| calls.set(0));
         crate::rating_sort::with_test_rating_order(rating_request(), || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         assert_eq!(
             app.items
@@ -107309,7 +109619,7 @@ mod rating_folder_r2_tests {
         app.settings.rating_filter = [false, false, false, false, false, true];
         RATING_INSTALL_UI_PREWARMS.with(|calls| calls.set(0));
         crate::rating_sort::with_test_rating_order(rating_request(), || {
-            app.load_folder_with_scan(folder.clone(), None)
+            app.load_folder_and_finish_for_test(folder.clone())
         });
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.items[0].name(), "p0000.jpg");
@@ -107329,7 +109639,7 @@ mod rating_folder_r2_tests {
             .collect::<Vec<_>>();
         RATING_INSTALL_UI_PREWARMS.with(|calls| assert_eq!(calls.get(), 1));
         app.settings.sort_order = crate::settings::SortOrder::FileName;
-        app.load_folder_with_scan(folder, None);
+        app.load_folder_and_finish_for_test(folder);
         app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.items
@@ -107361,7 +109671,7 @@ mod rating_folder_r2_tests {
             .set_user_rating(&b_key, 5, None)
             .unwrap();
         crate::rating_sort::with_test_rating_order(rating_request(), || {
-            app.load_folder_with_scan(folder.clone(), None)
+            app.load_folder_and_finish_for_test(folder.clone())
         });
         app.finish_page_identity_preparation_for_test();
         assert!(matches!(&app.items[0], GridItem::Image(path) if path == &b));
@@ -107373,7 +109683,7 @@ mod rating_folder_r2_tests {
             .set_user_rating(&a_key, 5, None)
             .unwrap();
         crate::rating_sort::with_test_rating_order(rating_request(), || {
-            app.load_folder_with_scan(folder, None)
+            app.load_folder_and_finish_for_test(folder)
         });
         app.finish_page_identity_preparation_for_test();
         assert!(matches!(&app.items[0], GridItem::Image(path) if path == &a));
@@ -107399,7 +109709,7 @@ mod rating_folder_r2_tests {
         RATING_INSTALL_UI_PREWARMS.with(|calls| calls.set(0));
         for expected_prewarm in 1..=2 {
             crate::rating_sort::with_test_rating_order(rating_request(), || {
-                app.load_folder_with_scan(folder.clone(), None)
+                app.load_folder_and_finish_for_test(folder.clone())
             });
             app.finish_page_identity_preparation_for_test();
             assert_eq!(
@@ -108270,8 +110580,8 @@ mod ring_picker_owner_tests {
 
     /// 一覧側の行も同じ所有者で確定する。並べ替えは**開いた窓の一覧**を組み直す。
     ///
-    /// `apply_sort_change_reload` は最後に `load_folder` へ落ちる。所有 context を mount した
-    /// まま `load_folder` を通しても、その context の一覧が組み上がって戻ることを固定する
+    /// `apply_sort_change_reload` の worker を所有 context で採用する。要求と完了の
+    /// 間に mount を跨いでも、その context の一覧が組み上がることを固定する
     /// (`with_viewer_context` を跨いだ再読込は 2026-09-03 に一度取りこぼした経緯がある)。
     #[test]
     #[cfg(windows)]
@@ -108283,14 +110593,15 @@ mod ring_picker_owner_tests {
         for name in ["a.jpg", "b.jpg"] {
             std::fs::write(folder.join(name), b"not decoded by this test").unwrap();
         }
-        app.load_folder(folder.clone());
+        app.load_folder_and_finish_for_test(folder.clone());
         app.finish_page_identity_preparation_for_test();
         assert_eq!(app.items.len(), 2, "前提: 開いた窓に一覧がある");
         app.settings.sort_order = crate::settings::SortOrder::FileName;
 
         let mut picker = app.build_ring_picker_state(RingShortcutContext::Grid);
         picker.dirty_rows.push(RingPickerRowId::GridSortOrder);
-        picker.sort_order = crate::settings::SortOrder::DateDesc;
+        picker.grid_sort_choice =
+            crate::app::FolderSortChoice::Standard(crate::settings::SortOrder::DateDesc);
         app.ring_picker = Some(picker);
         // 組み直しが所有窓へ届いたかを見るため、いったん空にする。
         app.items.clear();
@@ -108309,6 +110620,9 @@ mod ring_picker_owner_tests {
             crate::settings::SortOrder::DateDesc,
             "並べ替えの設定自体は App 共通"
         );
+        let ready = mutation_refresh_wait_for_order_scan(&mut app);
+        mutation_refresh_resolve_order_scan(&mut app, ready);
+        app.finish_page_identity_preparation_for_test();
         assert_eq!(
             app.items.len(),
             2,
@@ -108636,7 +110950,7 @@ fn same_name_test_folder_reports_its_folded_and_unsupported_entries() {
     std::fs::write(folder.join("C165_206.TXT"), b"dummy").unwrap();
     app.settings.skip_duplicate_images = true;
 
-    app.load_folder(folder.clone());
+    app.load_folder_and_finish_for_test(folder.clone());
 
     assert_eq!(app.items.len(), 2, "同名ステムは 1 件ずつに畳まれる");
     let counts = app
@@ -109047,20 +111361,49 @@ fn the_close_and_retire_seam_finishes_the_transition_it_starts() {
     let body = method_body("take_and_close_current_active_viewer_context_with_metadata_boundary");
     assert!(body.contains("self.take_and_close_active_context_with_cause(ctx, reason, boundary, ViewerCloseCause::User)"),
         "metadata境界付きseamがUser causeを持つterminal ownerへ配送されていない");
-    let body = method_body("take_and_close_active_context_with_cause");
+    let active = method_body("take_and_close_active_context_with_cause");
+    let resolve = active
+        .find("let id = self.active_viewer_context_id()?;")
+        .expect("active wrapper must resolve its owner");
+    let delegate = active
+        .find("self.take_and_close_context_with_cause(ctx, id, reason, boundary, cause)")
+        .expect("active wrapper must delegate its resolved id and typed cause");
+    assert!(
+        resolve < delegate,
+        "resolve the active id before delegation"
+    );
+    let body = method_body("take_and_close_context_with_cause");
+    assert!(
+        body.contains("id: ViewerContextId"),
+        "terminal owner accepts the explicit context id"
+    );
+    assert!(
+        !body.contains("self.active_viewer_context_id()"),
+        "terminal owner must not retarget the supplied id"
+    );
+    let compact = body
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace(",)", ")");
+    assert!(compact.contains("self.viewer_context_window(id)"));
+    assert!(compact.contains("Self::detached_session_lease(window_id),cause)"));
+    assert!(
+        compact.contains("self.close_and_retire_context_with_close_owner(id,reason,close_owner,")
+    );
     let body = body.as_str();
     let transfer = body
         .find("self.transfer_terminal_close_return(id, cause);")
         .expect("teardown前の帰還移譲がない");
     let retire = body
-        .find("self.close_and_retire_context(")
+        .find("self.close_and_retire_context_with_close_owner(")
         .expect("typed cause ownerがretire seamを通っていない");
     assert!(
         transfer < retire,
         "帰還の所有値はviewer teardownより前に移譲する"
     );
     let terminal_closure = body
-        .split_once("self.close_and_retire_context(")
+        .split_once("self.close_and_retire_context_with_close_owner(")
         .expect("共有 seam が close-and-retire owner を通っていない")
         .1
         .split_once("|app| {")
@@ -109091,7 +111434,9 @@ fn the_close_and_retire_seam_finishes_the_transition_it_starts() {
     }
 
     // 残余 context の回収も同じ terminal close seam を通る。
-    let production_seams = src.matches("close_and_retire_context(").count();
+    let production_seams = src
+        .matches("close_and_retire_context_with_close_owner(")
+        .count();
     assert_eq!(
         production_seams, 2,
         "close_and_retire_context の呼び出しが {production_seams} 箇所ある。 増えた側も terminal effects を完遂しているか確認し、この検査を更新すること"
@@ -109106,6 +111451,42 @@ fn the_close_and_retire_seam_finishes_the_transition_it_starts() {
             .unwrap()
             .0
             .contains("close_fullscreen_to_completion")
+    );
+
+    // Resume handoff retains the source resolved before the destination is taken.
+    let handoff = method_body("park_detached_viewer_for_handoff");
+    assert!(handoff.contains("source: Option<ViewerContextId>"));
+    assert!(handoff.contains("else if let Some(id) = source_at_rest"));
+    let explicit_args = handoff
+        .split_once(".take_and_close_context_with_cause(")
+        .expect("snapshot-less handoff must use the same explicit-id terminal owner")
+        .1
+        .split_once(')')
+        .expect("handoff terminal call must close its argument list")
+        .0
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>();
+    assert!(explicit_args.starts_with("ctx,id,"));
+    assert!(explicit_args.contains("FsMetadataBoundary::Manual"));
+    assert!(explicit_args.contains("ViewerCloseCause::Replaced"));
+    assert_eq!(
+        src.matches("take_and_close_context_with_cause(").count(),
+        3,
+        "explicit-id terminal owner has its definition, active wrapper and handoff caller; audit any new entry"
+    );
+    let activation = method_body("take_detached_snapshot_for_activation");
+    let park = activation
+        .find(
+            "self.park_detached_viewer_for_handoff(ctx, source, preserve_fullfeature_linked_still)",
+        )
+        .expect("activation must hand off its captured source through the shared owner");
+    let take = activation
+        .find("self.detached_image_windows.remove(pos)")
+        .expect("activation must take its destination snapshot");
+    assert!(
+        park < take,
+        "handoff the captured source before taking the destination"
     );
 }
 
@@ -109893,7 +112274,13 @@ fn detached_host_change_wakes_root_without_touching_sibling_context() {
     app.transition_detached_window_state(7, DetachedWindowState::ParkedLive, "test_setup");
     app.pending_detached_video_host_resync = true;
 
-    assert!(app.repair_detached_window_hwnd_from_watcher_unchecked(&ctx, 7, 0x7000));
+    let _backend = backend_window_for_test(&ctx, 7, 0x7000);
+    assert!(app.adopt_backend_detached_window_hwnd(
+        &ctx,
+        7,
+        "passive",
+        App::detached_image_window_viewport_id(7)
+    ));
 
     assert!(requests.lock().unwrap().iter().any(|request| {
         request.viewport_id == egui::ViewportId::ROOT && request.delay.is_zero()
@@ -110082,6 +112469,8 @@ mod sns_split_p2_transition_tests {
 
     #[test]
     fn sns_split_key_entry_shows_rotation_reason_and_does_not_enter() {
+        #[cfg(windows)]
+        let _input = crate::key_input::lock_test_input();
         use crate::rotation_db::Rotation;
         use crate::ui_sns_split::SNS_SPLIT_ROTATION_DISABLED_REASON;
 
@@ -110257,7 +112646,7 @@ mod sns_split_p2_transition_tests {
 
         app.toggle_panorama_mode(1);
 
-        assert!(app.panorama_state.is_some());
+        assert!(app.panorama_state().is_some());
         assert_sns_split_transient_state_cleared(&app);
         assert_eq!(app.spread_mode, crate::settings::SpreadMode::Single);
         assert_eq!(app.fullscreen_idx, Some(1));
@@ -110501,6 +112890,7 @@ fn setup_media_duration_thumbnail_app() -> phase_c_support::AppTestEnv {
     let mut app = phase_c_support::setup_app();
     app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
     app.settings.thumb_show_media_duration = true;
+    app.settings.thumb_show_page_count = false;
     app.settings.selection_info_display_mode = crate::settings::SelectionInfoDisplayMode::Hidden;
     app.install_new_items(
         vec![
@@ -110536,6 +112926,7 @@ fn media_duration_thumbnail_targets_only_near_video_and_audio() {
     }
     app.settings.thumb_show_media_duration = false;
     app.settings.thumb_show_resume_meter = false;
+    app.settings.thumb_show_page_count = false;
     assert!(!app.details_lazy_columns_visible());
     for idx in 0..5 {
         assert!(app.details_meta_target_for_idx(idx, &near, true).is_none());
@@ -110561,7 +112952,11 @@ fn install_fake_media_duration_pending(app: &mut App) -> Arc<AtomicBool> {
     let (_tx, rx) = mpsc::channel();
     let (priority_tx, _priority_rx) = mpsc::channel();
     app.details_meta_pending = Some(DetailsMetaPending {
+        pool_revision: crate::susie_loader::pool_revision(),
         scan_scope: DetailsMetaScanScope::AllRequirements,
+        listing_meta_scan: app
+            .whole_listing_meta_scan_wanted()
+            .then(|| app.listing_meta_scan_snapshot()),
         visible_revision: app.details_lazy_visible_revision,
         selection_target_key: app.selection_info_lazy_target_key(),
         normal_target_keys: HashSet::new(),
@@ -110650,6 +113045,10 @@ fn media_duration_badge_reads_memory_without_changing_details_format() {
 #[test]
 fn media_duration_thumbnail_ai_ready_stage_requests_new_range_without_reloading_ai() {
     let mut app = setup_media_duration_thumbnail_app();
+    // Target construction distinguishes projected rows from whole-listing-only
+    // rows, so establish the real projection before requesting AI metadata.
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, [0, 1, 2, 3, 4]);
     app.ai_model_facet_requested = true;
     app.keep_set = HashSet::from([4]);
     app.details_tag_prewarm_indices = vec![0, 1];
@@ -110666,6 +113065,9 @@ fn media_duration_thumbnail_ai_ready_stage_requests_new_range_without_reloading_
             ..Default::default()
         },
     );
+    let scan = app.listing_meta_scan_snapshot();
+    app.complete_listing_meta_scan(Some(scan));
+    assert!(app.ai_model_facet_ready());
     app.refresh_thumbnail_details_stage(&egui::Context::default());
     assert!(app.details_lazy_uses_visible_stages());
     assert!(app.details_visible_stage_needs_load());
@@ -110676,6 +113078,95 @@ fn media_duration_thumbnail_ai_ready_stage_requests_new_range_without_reloading_
             .load_video_meta
     );
     assert!(app.details_meta_target_for_idx(2, &near, true).is_none());
+}
+
+#[test]
+fn ai_facet_loading_preserves_other_filters_and_ignore() {
+    use crate::settings::{FacetDatePreset, FacetEditFlag, FacetSizePreset};
+
+    for ai_field in [FacetField::AiModel, FacetField::AiTool] {
+        let mut app = setup_media_duration_thumbnail_app();
+        app.ai_model_facet_requested = true;
+        app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 1 };
+        match ai_field {
+            FacetField::AiModel => app.settings.facet_filter.ai_models.insert("wanted".into()),
+            FacetField::AiTool => app.settings.facet_filter.ai_tools.insert("wanted".into()),
+            _ => unreachable!(),
+        };
+        assert!(!app.ai_model_facet_ready());
+        assert!(app.passes_facet_filter(2, None), "AI alone waits for ready");
+
+        let GridItem::Image(path) = &app.items[2] else {
+            unreachable!();
+        };
+        let tag_key = crate::tags_db::item_key_for_path(path);
+        app.tags_cache.insert(tag_key, vec!["other".into()]);
+        app.settings.facet_filter.tags.insert("wanted".into());
+        assert!(!app.passes_facet_filter(2, None));
+        assert!(app.passes_facet_filter(2, Some(FacetField::Tags)));
+        assert!(!app.passes_facet_filter(2, Some(ai_field)));
+        app.settings.facet_filter.tags.clear();
+
+        app.settings.facet_filter.size_preset = Some(FacetSizePreset::MiB1To10);
+        assert!(!app.passes_facet_filter(2, None));
+        assert!(app.passes_facet_filter(2, Some(FacetField::Size)));
+        app.settings.facet_filter.size_preset = Some(FacetSizePreset::Under1MiB);
+        assert!(app.passes_facet_filter(2, None));
+        app.settings.facet_filter.size_preset = None;
+
+        app.settings.facet_filter.date_preset = Some(FacetDatePreset::Last7Days);
+        assert!(!app.passes_facet_filter(2, None));
+        assert!(app.passes_facet_filter(2, Some(FacetField::Date)));
+        app.settings.facet_filter.date_preset = None;
+
+        app.settings.facet_filter.edits.insert(FacetEditFlag::Mask);
+        assert!(!app.passes_facet_filter(2, None));
+        assert!(app.passes_facet_filter(2, Some(FacetField::Edits)));
+        app.mask_pages.insert(2);
+        assert!(app.passes_facet_filter(2, None));
+    }
+}
+
+#[test]
+fn ai_facet_ready_applies_model_and_tool_filters_and_ignore() {
+    let mut app = setup_media_duration_thumbnail_app();
+    app.ai_model_facet_requested = true;
+    app.settings.facet_filter.ai_models.insert("Model".into());
+    app.settings.facet_filter.ai_tools.insert("Tool".into());
+    let key = app.details_lazy_cache_key(2).unwrap();
+    app.details_lazy_meta.insert(
+        key.clone(),
+        DetailsLazyMeta {
+            source_mtime: 100,
+            source_size: 2048,
+            ai_metadata_checked: true,
+            ai_models: vec!["Other model".into()],
+            ai_tool: Some("Other tool".into()),
+            ..Default::default()
+        },
+    );
+    app.details_image_dims_state = LazyColumnState::Loading { done: 0, total: 1 };
+    assert!(!app.ai_model_facet_ready());
+    assert!(app.passes_facet_filter(2, None));
+
+    app.details_image_dims_state = LazyColumnState::Ready { failed: 0 };
+    assert!(!app.ai_model_facet_ready(), "Ready alone cannot prove AI");
+    let scan = app.listing_meta_scan_snapshot();
+    app.complete_listing_meta_scan(Some(scan));
+    assert!(app.ai_model_facet_ready());
+    assert!(!app.passes_facet_filter(2, None));
+    assert!(!app.passes_facet_filter(2, Some(FacetField::AiModel)));
+    assert!(!app.passes_facet_filter(2, Some(FacetField::AiTool)));
+
+    app.details_lazy_meta.get_mut(&key).unwrap().ai_tool = Some("Tool".into());
+    assert!(!app.passes_facet_filter(2, None));
+    assert!(app.passes_facet_filter(2, Some(FacetField::AiModel)));
+    app.details_lazy_meta.get_mut(&key).unwrap().ai_tool = Some("Other tool".into());
+    app.details_lazy_meta.get_mut(&key).unwrap().ai_models = vec!["Model".into()];
+    assert!(!app.passes_facet_filter(2, None));
+    assert!(app.passes_facet_filter(2, Some(FacetField::AiTool)));
+    app.details_lazy_meta.get_mut(&key).unwrap().ai_tool = Some("Tool".into());
+    assert!(app.passes_facet_filter(2, None));
 }
 
 #[test]
@@ -110705,6 +113196,9 @@ fn media_duration_thumbnail_completed_ai_scan_followup_is_bounded() {
     }
     app.keep_set = HashSet::from([media_idx]);
     app.details_image_dims_state = LazyColumnState::Ready { failed: 0 };
+    let scan = app.listing_meta_scan_snapshot();
+    app.complete_listing_meta_scan(Some(scan));
+    assert!(app.ai_model_facet_ready());
     app.last_prefetch_scroll_at = Some(std::time::Instant::now() - PREFETCH_IDLE_THRESHOLD);
     let ctx = egui::Context::default();
     app.refresh_thumbnail_details_stage(&ctx);
@@ -110755,8 +113249,11 @@ fn media_duration_preference_off_cancels_ai_pending_and_preserves_other_requirem
 fn media_duration_video_only_stage_preserves_ready_ai_choices_and_count_cache() {
     let mut app = setup_media_duration_thumbnail_app();
     app.ai_model_facet_requested = true;
+    let scan = app.listing_meta_scan_snapshot();
+    app.complete_listing_meta_scan(Some(scan));
     let _cancel = install_fake_media_duration_pending(&mut app);
     app.details_meta_pending.as_mut().unwrap().scan_scope = DetailsMetaScanScope::VisibleStage;
+    app.details_meta_pending.as_mut().unwrap().listing_meta_scan = None;
     app.facet_ai_model_counts_cache = Some(std::collections::BTreeMap::from([("Model".into(), 3)]));
     app.facet_ai_tool_counts_cache = Some(std::collections::BTreeMap::from([("Tool".into(), 3)]));
     assert!(app.ai_model_facet_ready());
@@ -110824,6 +113321,7 @@ fn media_duration_running_stage_yields_to_first_all_item_ai_request() {
     let mut app = setup_media_duration_thumbnail_app();
     let cancel = install_fake_media_duration_pending(&mut app);
     app.details_meta_pending.as_mut().unwrap().scan_scope = DetailsMetaScanScope::VisibleStage;
+    app.details_meta_pending.as_mut().unwrap().listing_meta_scan = None;
     assert!(!app.ai_model_facet_requested);
     app.request_ai_model_facet_load();
     assert!(cancel.load(Ordering::Relaxed));
@@ -110852,6 +113350,7 @@ fn media_duration_mode_switch_discards_queued_thumbnail_completion_and_plans_all
     let (old_tx, old_rx) = mpsc::channel();
     if let Some(pending) = app.details_meta_pending.as_mut() {
         pending.scan_scope = DetailsMetaScanScope::VisibleStage;
+        pending.listing_meta_scan = None;
         let DetailsMetaPendingPhase::Loading { rx, .. } = &mut pending.phase else {
             panic!("expected worker receiver");
         };
@@ -110865,7 +113364,10 @@ fn media_duration_mode_switch_discards_queued_thumbnail_completion_and_plans_all
         .unwrap();
     let revision = app.details_lazy_visible_revision;
     app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
-    app.apply_grid_view_mode_runtime(crate::settings::GridViewMode::Details);
+    app.apply_grid_view_mode_runtime(
+        crate::settings::GridViewMode::Thumbnail,
+        crate::settings::GridViewMode::Details,
+    );
     assert!(cancel.load(Ordering::Relaxed));
     assert!(app.details_meta_pending.is_none());
     assert_ne!(revision, app.details_lazy_visible_revision);
@@ -110902,7 +113404,10 @@ fn media_duration_mode_switch_discards_queued_thumbnail_completion_and_plans_all
 
     let details_cancel = Arc::clone(&pending.cancel);
     app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
-    app.apply_grid_view_mode_runtime(crate::settings::GridViewMode::Thumbnail);
+    app.apply_grid_view_mode_runtime(
+        crate::settings::GridViewMode::Details,
+        crate::settings::GridViewMode::Thumbnail,
+    );
     assert!(details_cancel.load(Ordering::Relaxed));
     assert!(app.details_meta_pending.is_none());
     assert_eq!(app.details_image_dims_state, LazyColumnState::NotRequested);
@@ -110922,6 +113427,7 @@ fn media_duration_timeout_retries_after_other_folder_and_reopen() {
     let (tx, rx) = mpsc::channel();
     let pending = app.details_meta_pending.as_mut().unwrap();
     pending.scan_scope = DetailsMetaScanScope::VisibleStage;
+    pending.listing_meta_scan = None;
     pending.normal_target_keys = HashSet::from([key.clone()]);
     let DetailsMetaPendingPhase::Loading { rx: receiver, .. } = &mut pending.phase else {
         panic!("expected worker receiver");
@@ -111176,6 +113682,7 @@ fn selection_info_lazy_mode_switch_preserves_dedicated_duration_with_page_count_
     let (old_tx, old_rx) = mpsc::channel();
     let pending = app.details_meta_pending.as_mut().unwrap();
     pending.scan_scope = DetailsMetaScanScope::VisibleStage;
+    pending.listing_meta_scan = None;
     let DetailsMetaPendingPhase::Loading { rx, .. } = &mut pending.phase else {
         unreachable!()
     };
@@ -111187,7 +113694,10 @@ fn selection_info_lazy_mode_switch_preserves_dedicated_duration_with_page_count_
         })
         .unwrap();
     app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
-    app.apply_grid_view_mode_runtime(crate::settings::GridViewMode::Details);
+    app.apply_grid_view_mode_runtime(
+        crate::settings::GridViewMode::Thumbnail,
+        crate::settings::GridViewMode::Details,
+    );
     assert!(cancel.load(Ordering::Relaxed));
     assert!(!app.selection_info_only_lazy_load());
     assert!(
@@ -111199,6 +113709,8 @@ fn selection_info_lazy_mode_switch_preserves_dedicated_duration_with_page_count_
             .is_err()
     );
     let ctx = egui::Context::default();
+    // Acquire AI for the listing before testing the later selected-only stage.
+    app.ai_model_facet_requested = true;
     app.poll_details_meta_load(&ctx);
     assert_eq!(
         app.details_meta_pending
@@ -111217,9 +113729,9 @@ fn selection_info_lazy_mode_switch_preserves_dedicated_duration_with_page_count_
         assert!(app.details_image_dims_state.is_ready());
     };
     await_ready(&mut app);
+    assert!(app.ai_model_facet_ready());
     assert_eq!(app.details_video_duration_sort_value(1), Some(65000));
     // A selected-only follow-up after full completion is bounded and keeps ready AI facets.
-    app.ai_model_facet_requested = true;
     app.selected = Some(2);
     app.poll_details_meta_load(&ctx);
     assert_eq!(
@@ -111370,7 +113882,7 @@ fn section1335_direct_zip_exit_restart_keeps_explicit_parent_list() {
     zip.finish().unwrap();
     env.settings.startup_folder_mode = crate::settings::StartupFolderMode::Previous;
     env.settings.auto_fullscreen_zip_pdf = true;
-    env.load_folder(parent.clone());
+    env.load_folder_and_finish_for_test(parent.clone());
     env.finish_page_identity_preparation_for_test();
     assert_eq!(env.settings.last_folder.as_ref(), Some(&parent));
     assert!(matches!(
@@ -111391,8 +113903,11 @@ fn section1335_direct_zip_exit_restart_keeps_explicit_parent_list() {
         Some(&book),
         "probe: current released write"
     );
-    env.app = App::new_from_settings(saved);
+    env.app = env
+        .ai_runtime_cleanup
+        .app_from_settings_after_drop(saved, AiRuntimeFixture::NotStarted);
     env.open_default_startup_target();
+    env.finish_startup_open_path_resolve_for_test();
     phase_c_folder_nav_history_tests::finish_staged_physical_history_for_test(&mut env);
     assert!(
         env.fullscreen_idx.is_none(),
@@ -111512,6 +114027,19 @@ fn visibility_detached_collection_root_adopts_its_captured_policy_and_identity()
         None
     ));
     app.with_active_viewer_context(|active| {
+        assert_eq!(
+            active.viewer_presentation,
+            ViewerPresentation::DetachedWindow
+        );
+        assert!(active.detached_viewer_independent_active);
+        let window = active.detached_viewer_window_id().unwrap();
+        assert!(
+            !active
+                .detached_window_manager
+                .runtime(window)
+                .unwrap()
+                .linked
+        );
         assert_eq!(active.page_identity_index.policy, accepted_policy);
         assert!(Arc::ptr_eq(&active.page_identity_index, &accepted_map));
         assert_eq!(
@@ -111539,7 +114067,8 @@ fn file_type_visibility_thumbnail_request_routes_policy_before_pin_resolution() 
         crate::folder_thumb_pins::FolderPinSource::File {
             rel: "hidden.png".into(),
             kind: crate::folder_thumb_pins::FileKind::Image,
-        },
+        }
+        .into(),
     );
     let mut policy = crate::file_type_visibility::FileTypeVisibility::default();
     policy.excluded_extensions.insert("png".into());
@@ -111576,6 +114105,7 @@ fn excluded_png_zip_parent_seed_never_becomes_first_visible_jpg_cache() {
     let parent = app.tmp.path().join("projected-parent-seed");
     std::fs::create_dir_all(&parent).unwrap();
     let zip_path = parent.join("book.zip");
+    std::fs::write(&zip_path, b"source stamp fixture").unwrap();
     let cache_dir = crate::catalog::default_cache_dir();
     let parent_db = crate::catalog::CatalogDb::open(&cache_dir, &parent).unwrap();
     let target_db = crate::catalog::CatalogDb::open(&cache_dir, &zip_path).unwrap();
@@ -111592,7 +114122,17 @@ fn excluded_png_zip_parent_seed_never_becomes_first_visible_jpg_cache() {
     )
     .unwrap();
     parent_db
-        .save(&old_key, 1, 1, 2, 2, None, &old_png)
+        .save(
+            &old_key,
+            1,
+            1,
+            2,
+            2,
+            None,
+            &old_png,
+            &crate::cover_identity::CoverIdentity::Legacy,
+            crate::cover_auto_material::AutoMaterial::NotAutomatic,
+        )
         .unwrap();
     app.settings
         .file_type_visibility
@@ -111611,14 +114151,25 @@ fn excluded_png_zip_parent_seed_never_becomes_first_visible_jpg_cache() {
         &app.settings.file_type_visibility,
     );
     assert_eq!(
-        app.virtual_folder_writeback.as_ref().unwrap().parent_key,
+        app.virtual_folder_parent.as_ref().unwrap().parent_key,
         scoped
     );
     let first_jpg = crate::catalog::CacheEntry {
         ..parent_db.load_one(&old_key).unwrap().unwrap()
     };
-    map.write().unwrap().insert("2.jpg".into(), first_jpg);
-    app.fire_virtual_folder_writeback_if_ready(0);
+    app.image_metas = vec![Some((first_jpg.mtime, first_jpg.file_size))];
+    target_db
+        .save_thumb_bytes(
+            "2.jpg",
+            first_jpg.mtime,
+            first_jpg.file_size,
+            first_jpg.source_dims,
+            &first_jpg.jpeg_data,
+            &first_jpg.cover,
+            first_jpg.auto_material,
+        )
+        .unwrap();
+    book_close_s1::writeback(&app, 0, &target_db, (first_jpg.mtime, first_jpg.file_size));
     assert_eq!(
         parent_db.load_one(&old_key).unwrap().unwrap().jpeg_data,
         old_png
@@ -111655,10 +114206,18 @@ mod background_click_scroll_regression_tests {
     }
 
     fn harness_with_size(app: AppTestEnvForTest, size: egui::Vec2) -> Harness<'static, State> {
+        harness_with_size_and_step_dt(app, size, 0.01)
+    }
+
+    fn harness_with_size_and_step_dt(
+        app: AppTestEnvForTest,
+        size: egui::Vec2,
+        step_dt: f32,
+    ) -> Harness<'static, State> {
         let mut fonts_set = false;
         crate::test_ui::builder()
             .with_size(size)
-            .with_step_dt(0.01)
+            .with_step_dt(step_dt)
             .build_ui_state(
                 move |root_ui, state| {
                     let ctx = &root_ui.ctx().clone();
@@ -111733,6 +114292,74 @@ mod background_click_scroll_regression_tests {
         harness.step();
     }
 
+    #[test]
+    fn grid_line_wheel_scroll_and_column_limit_stop_repainting_within_three_passes() {
+        use crate::wheel_input::tests::repaint_delay;
+        for ctrl in [false, true] {
+            let mut app = setup_app_for_test();
+            let folder = app.tmp.path().join("wheel-tail-grid");
+            install_items(&mut app, &folder, 240);
+            app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+            app.settings.grid_cols = crate::settings::MAX_GRID_COLS;
+            let mut harness =
+                harness_with_size_and_step_dt(app, egui::vec2(1200.0, 480.0), 1.0 / 165.0);
+            harness.hover_at(egui::pos2(500.0, 200.0));
+            harness.run_steps(10);
+            assert_ne!(repaint_delay(harness.output()), std::time::Duration::ZERO);
+            let before = harness.state().app.grid_scroll.offset();
+            let row_h = harness.state().app.last_cell_h;
+            let speed = harness.ctx.options(|o| o.input_options.line_scroll_speed);
+            let modifiers = egui::Modifiers {
+                ctrl,
+                ..egui::Modifiers::NONE
+            };
+            // Direct insertion gives exactly one input pass, with no queued pointer event.
+            harness.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            let mut stopped = None;
+            for pass in 1..=3 {
+                if pass > 1 {
+                    assert!(
+                        harness.input_mut().events.is_empty(),
+                        "idle input must be empty"
+                    );
+                }
+                harness.step();
+                if pass == 1 {
+                    assert_eq!(harness.state().wheels_consumed.len(), 1);
+                    assert_eq!(
+                        harness.state().app.settings.grid_cols,
+                        crate::settings::MAX_GRID_COLS
+                    );
+                    let expected = if ctrl {
+                        before
+                    } else {
+                        crate::ui_main::grid_wheel_scroll_offset(before, -speed, row_h)
+                    };
+                    assert_eq!(harness.state().app.grid_scroll.offset(), expected);
+                } else {
+                    harness.ctx.input(|i| {
+                        assert!(i.events.is_empty());
+                        assert_eq!(i.smooth_scroll_delta, egui::Vec2::ZERO);
+                        assert_eq!(i.zoom_delta(), 1.0);
+                    });
+                }
+                if repaint_delay(harness.output()) != std::time::Duration::ZERO {
+                    stopped.get_or_insert(pass);
+                }
+            }
+            assert!(
+                stopped.is_some_and(|passes| passes <= 3),
+                "ctrl={ctrl}, stopped={stopped:?}"
+            );
+        }
+    }
+
     fn wheel_breaks_pair(view: crate::settings::GridViewMode) {
         for ctrl in [false, true] {
             let mut app = setup_app_for_test();
@@ -111789,14 +114416,25 @@ mod background_click_scroll_regression_tests {
         app.settings.grid_cols = 4;
         app.settings.grid_background_double_click_parent = true;
         app.grid_scroll.set_position(100_000.0);
-        let mut harness = harness(app);
+        // Fit a complete thumbnail row so the snapped tail has real background below it.
+        let mut harness = if view == crate::settings::GridViewMode::Thumbnail {
+            harness_with_size(app, egui::vec2(1200.0, 480.0))
+        } else {
+            harness(app)
+        };
         harness
             .ctx
             .options_mut(|options| options.input_options.max_double_click_delay = 5.0);
         harness.run_steps(6);
         let old_offset = harness.state().app.grid_scroll.offset();
         assert!(old_offset > 100.0);
-        // The snapped end extent includes unowned background below the last row.
+        let geometry = harness.state().app.grid_scroll.geometry();
+        assert_eq!(old_offset, geometry.max_offset);
+        assert!(
+            geometry.row_h < geometry.viewport_h,
+            "background probe needs a whole row in view: {geometry:?}"
+        );
+        // Probe below the last painted row, not an empty row created by an invalid extent.
         let body_top = if view == crate::settings::GridViewMode::Details {
             38.0
         } else {
@@ -111804,6 +114442,22 @@ mod background_click_scroll_regression_tests {
         };
         let pos = egui::pos2(30.0, body_top + harness.state().app.last_viewport_h - 1.0);
         assert!(pos.y < 480.0);
+        let last_index = *harness.state().app.current_grid_order().last().unwrap();
+        let last_cell = harness
+            .ctx
+            .data(|data| {
+                data.get_temp::<egui::Response>(egui::Id::unique((
+                    "grid_cell_input_response",
+                    harness.state().app.grid_scroll_context_id(),
+                    last_index,
+                )))
+            })
+            .expect("last row must be painted at the end")
+            .rect;
+        assert!(
+            pos.y > last_cell.max.y,
+            "background probe {pos:?} must be below the last cell {last_cell:?}"
+        );
         click(&mut harness, pos);
         assert_eq!(
             harness.state().app.current_folder.as_ref(),
@@ -111820,6 +114474,10 @@ mod background_click_scroll_regression_tests {
         );
         assert_eq!(harness.state().app.grid_scroll.offset(), 0.0);
         harness.run_steps(6);
+        assert!(
+            harness.state().app.grid_scroll.geometry().max_offset > old_offset,
+            "the old offset must remain valid in the restored list to expose stale readback"
+        );
         assert_eq!(
             harness.state().app.grid_scroll.offset(),
             0.0,
@@ -112145,6 +114803,7 @@ mod background_click_scroll_regression_tests {
                 false,
                 None,
                 None,
+                None,
                 app.settings.thumb_show_resume_meter,
                 crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                 false,
@@ -112343,11 +115002,24 @@ mod background_click_scroll_regression_tests {
         for ppp in [1.0, 1.25, 2.0] {
             let mut harness = letterbox_harness([40, 120]);
             harness.ctx.set_pixels_per_point(ppp);
-            harness
-                .state_mut()
-                .app
-                .rotation_cache
-                .insert(0, crate::rotation_db::Rotation::Cw90);
+            let app = &mut harness.state_mut().app;
+            let GridItem::ZipFile(path) = &app.items[0] else {
+                panic!("letterbox fixture must be a book tile");
+            };
+            let cover_key = crate::adjustment_db::zip_entry_key(path, "cover.png");
+            let ThumbnailState::Loaded { cover, .. } = &mut app.thumbnails[0] else {
+                panic!("letterbox fixture must have pixels");
+            };
+            // §1.718 §4.2: book tiles use the material's page and the shared owner.
+            // The index cache retains its page-item semantics and cannot rotate a book.
+            *cover = crate::cover_source_scope::LoadedCoverIdentity::Page(cover_key.clone());
+            app.rotation_cache
+                .insert(0, crate::rotation_db::Rotation::None);
+            app.update_rotation_page_owner([(cover_key, crate::rotation_db::Rotation::Cw90)]);
+            assert_eq!(
+                app.grid_tile_rotation(0),
+                crate::rotation_db::Rotation::Cw90
+            );
             harness.run_steps(6);
             let rect = cell_rect(&harness);
             // Rotated landscape texture leaves a top letterbox rather than a side letterbox.
@@ -112442,6 +115114,7 @@ mod background_click_scroll_regression_tests {
             app.settings.video_thumbnail_indicator,
             app.settings.audio_thumbnail_indicator,
             false,
+            None,
             None,
             None,
             app.settings.thumb_show_resume_meter,
@@ -112671,7 +115344,7 @@ mod background_click_scroll_regression_tests {
                 assert!(harness.state().navs.is_empty());
             } else {
                 assert!(matches!(harness.state().navs.as_slice(),
-                    [crate::ui_main::AddressBarNav::Direct(path, _)] if path == &folder));
+                    [crate::ui_main::AddressBarNav::GridFolder(intent)] if &intent.path == &folder));
             }
         }
     }
@@ -112749,7 +115422,7 @@ mod background_click_scroll_regression_tests {
             touch_event(&mut harness, phase, pos);
         }
         assert!(matches!(harness.state().navs.as_slice(),
-            [crate::ui_main::AddressBarNav::Direct(path, _)] if path == &folder));
+            [crate::ui_main::AddressBarNav::GridFolder(intent)] if &intent.path == &folder));
     }
 
     #[test]
@@ -112923,6 +115596,7 @@ mod background_click_scroll_regression_tests {
                 app.settings.video_thumbnail_indicator,
                 app.settings.audio_thumbnail_indicator,
                 check,
+                None,
                 None,
                 None,
                 app.settings.thumb_show_resume_meter,
@@ -113284,13 +115958,21 @@ fn front_popup_presentation_open_keeps_page_owner_until_the_display_target_chang
     app.settings.video_in_window_mode = false;
     app.viewer_presentation = ViewerPresentation::Fullscreen;
     app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
-    app.prepare_viewer_presentation_open(0, false);
+    app.prepare_viewer_presentation_open(
+        0,
+        false,
+        crate::app::ViewerOpenAdoption::ContextContinuation,
+    );
     assert!(
         app.fs_front_pointer.is_active(),
         "a same-viewer page open is not a display handoff"
     );
     app.settings.video_in_window_mode = true;
-    app.prepare_viewer_presentation_open(0, false);
+    app.prepare_viewer_presentation_open(
+        0,
+        false,
+        crate::app::ViewerOpenAdoption::ContextContinuation,
+    );
     assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
     assert!(!app.fs_front_pointer.is_active());
     app.fs_front_pointer = crate::ui_fullscreen::FsFrontPointerOwnership::primary_for_test();
@@ -113303,3 +115985,1064 @@ fn front_popup_presentation_open_keeps_page_owner_until_the_display_target_chang
 
 mod collection_return;
 mod edit_history_1681;
+
+#[cfg(all(test, windows))]
+mod section1732_folder_selection_tests {
+    use super::phase_c_support::setup_app;
+    use super::*;
+    use crate::app::top_level_grid_view::{SmartFolderViewState, TopLevelGridSurface};
+    use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+
+    fn install_items(app: &mut App, root: &Path) {
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::write(root.join("first.jpg"), b"first").unwrap();
+        std::fs::write(root.join("last.jpg"), b"last").unwrap();
+        app.current_folder = Some(root.to_path_buf());
+        app.current_folder_last_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+        app.items = vec![
+            GridItem::Image(root.join("first.jpg")),
+            GridItem::Folder(root.join("folder")),
+            GridItem::Image(root.join("last.jpg")),
+            GridItem::Folder(root.join("hidden-folder")),
+            GridItem::ZipDir {
+                zip_path: root.join("book.zip"),
+                dir_prefix: "chapter/".to_string(),
+                is_archive: false,
+                representative: None,
+            },
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+        app.image_metas = vec![None; app.items.len()];
+        app.visible_indices = vec![0, 1, 2, 4];
+        app.selected = Some(0);
+        app.checked.clear();
+    }
+
+    fn key(app: &mut App, modifiers: egui::Modifiers, key: egui::Key) {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+            ..Default::default()
+        });
+        let _owner = app.keyboard_owner_for_pass(&ctx);
+        if modifiers == egui::Modifiers::CTRL && key == egui::Key::A {
+            app.input_main_grid_shortcuts(&ctx, false);
+        } else if key == egui::Key::Delete {
+            app.handle_delete_key(&ctx);
+        } else {
+            let _ = app.handle_keyboard(&ctx);
+        }
+        ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn folders_are_checkable_across_list_kinds_except_drives() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("predicate");
+        for view in [
+            "normal",
+            "rating",
+            "tag",
+            "history",
+            "item-search",
+            "name-search",
+            "favorite-search",
+            "collection",
+            "smart",
+            "search-bar",
+            "snapshot",
+        ] {
+            install_items(&mut app, &root);
+            app.items_are_rating_view = view == "rating";
+            app.items_are_tag_view = view == "tag";
+            app.items_are_reading_history_view = view == "history";
+            app.items_are_global_search_view = view == "item-search";
+            app.global_search.active = view == "item-search";
+            app.show_search_bar = matches!(view, "name-search" | "search-bar");
+            app.search_filter = (view == "name-search").then(|| HashSet::from([0, 1]).into());
+            app.favsearch.active = view == "favorite-search";
+            app.top_level_grid_view
+                .replace_surface(TopLevelGridSurface::Folder);
+            match view {
+                "collection" => {
+                    super::install_collection_item_for_detached_plan(
+                        &mut app,
+                        &root.join("folder"),
+                        crate::collection_store::CollectionResolvedKind::Folder,
+                    );
+                }
+                "smart" => {
+                    app.top_level_grid_view
+                        .replace_surface(TopLevelGridSurface::SmartFolder(
+                            SmartFolderViewState::root(
+                                uuid::Uuid::nil(),
+                                vec![root.join("folder")],
+                            ),
+                        ));
+                }
+                "snapshot" => app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed),
+                _ => {}
+            }
+            let folder = app
+                .items
+                .iter()
+                .position(|item| matches!(item, GridItem::Folder(_)))
+                .unwrap();
+            assert!(app.grid_folders_checkable(), "{view}");
+            assert!(app.grid_item_can_be_checked(folder), "{view}");
+            assert!(
+                !app.grid_item_can_be_checked(app.items.len()),
+                "{view}: invalid index"
+            );
+            for (index, item) in app.items.iter().enumerate() {
+                if matches!(item, GridItem::ZipDir { .. }) {
+                    assert!(
+                        !app.grid_item_can_be_checked(index),
+                        "{view}: ZIP directory"
+                    );
+                }
+            }
+        }
+        app.items_are_drive_list = true;
+        assert!(!app.grid_folders_checkable());
+        let folder = app
+            .items
+            .iter()
+            .position(|item| matches!(item, GridItem::Folder(_)))
+            .unwrap();
+        assert!(!app.grid_item_can_be_checked(folder));
+    }
+
+    #[test]
+    fn ctrl_a_and_gamepad_select_all_include_visible_folders_in_rating_and_collection() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("select-all");
+        for view in ["rating", "collection", "drive"] {
+            install_items(&mut app, &root);
+            app.items_are_rating_view = view == "rating";
+            app.items_are_drive_list = view == "drive";
+            app.top_level_grid_view
+                .replace_surface(TopLevelGridSurface::Folder);
+            if view == "drive" {
+                app.items[0] = GridItem::Folder(root.join("first-drive"));
+                app.items[2] = GridItem::Folder(root.join("last-drive"));
+            }
+            if view == "collection" {
+                super::install_collection_item_for_detached_plan(
+                    &mut app,
+                    &root.join("folder"),
+                    crate::collection_store::CollectionResolvedKind::Folder,
+                );
+            }
+            key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+            let expected = match view {
+                "drive" => HashSet::new(),
+                "collection" => HashSet::from([0]),
+                _ => HashSet::from([0, 1, 2]),
+            };
+            assert_eq!(app.checked, expected, "{view}: Ctrl+A");
+            app.checked.clear();
+            let _ = app.apply_ring_action(
+                &egui::Context::default(),
+                RingShortcutContext::Grid,
+                RingActionId::GridSelectAll,
+                "section1732-test",
+            );
+            assert_eq!(app.checked, expected, "{view}: gamepad select all");
+        }
+    }
+
+    #[test]
+    fn shift_arrow_and_space_check_folders_in_rating_and_collection_but_not_drives() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("keyboard");
+        for view in ["rating", "collection", "drive"] {
+            install_items(&mut app, &root);
+            app.items_are_rating_view = view == "rating";
+            app.items_are_drive_list = view == "drive";
+            app.top_level_grid_view
+                .replace_surface(TopLevelGridSurface::Folder);
+            let folder = if view == "collection" {
+                super::install_collection_item_for_detached_plan(
+                    &mut app,
+                    &root.join("folder"),
+                    crate::collection_store::CollectionResolvedKind::Folder,
+                );
+                key(&mut app, egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+                assert_eq!(app.checked, HashSet::from([0]), "collection: Shift+Right");
+                0
+            } else {
+                key(&mut app, egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+                assert_eq!(app.selected, Some(1), "{view}: cursor reached folder");
+                assert_eq!(
+                    app.checked.contains(&1),
+                    view != "drive",
+                    "{view}: Shift+Right"
+                );
+                1
+            };
+            app.checked.clear();
+            app.selected = Some(folder);
+            key(&mut app, egui::Modifiers::NONE, egui::Key::Space);
+            assert_eq!(
+                app.checked.contains(&folder),
+                view != "drive",
+                "{view}: Space"
+            );
+            key(&mut app, egui::Modifiers::NONE, egui::Key::Space);
+            assert!(app.checked.is_empty(), "{view}: Space toggles off");
+        }
+    }
+
+    #[test]
+    fn ctrl_a_subfolder_expansion_roots_are_checked_folders_only() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("expansion");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        install_items(&mut app, &root);
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        assert_eq!(app.checked, HashSet::from([0, 1, 2]));
+        assert_eq!(
+            app.selected_subfolder_expansion_roots(),
+            vec![root.join("folder")]
+        );
+        app.toggle_subfolder_expansion_view();
+        let pending = app
+            .subfolder_expansion_pending
+            .as_ref()
+            .expect("checked folder scan");
+        assert_eq!(pending.root, root);
+        assert_eq!(pending.roots, vec![root.join("folder")]);
+        pending.cancel();
+    }
+
+    #[test]
+    fn collection_root_ctrl_a_delete_requests_unregistration_and_preserves_folder() {
+        let mut app = setup_app();
+        let folder = app.tmp.path().join("registered-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("keep.txt"), b"preserve").unwrap();
+        super::install_collection_item_for_detached_plan(
+            &mut app,
+            &folder,
+            crate::collection_store::CollectionResolvedKind::Folder,
+        );
+        app.collection_ui.set_read_phase_for_test(false);
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        assert_eq!(app.checked, HashSet::from([0]));
+        assert!(matches!(
+            app.collection_root_delete_resolution(app.selected, true),
+            crate::app::collection_grid::CollectionRootDeleteResolution::Ready(ref target)
+                if target.entry_ids.len() == 1
+        ));
+        assert!(!app.any_dialog_open());
+        key(&mut app, egui::Modifiers::NONE, egui::Key::Delete);
+        assert!(app.any_dialog_open(), "registration removal confirmation");
+        assert!(!app.show_delete_confirm);
+        assert!(app.delete_pending.is_none());
+        assert!(app.delete_targets.is_empty());
+        assert_eq!(std::fs::read(folder.join("keep.txt")).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn collection_physical_child_delete_keeps_folder_confirmation_with_skip_enabled() {
+        let mut app = setup_app();
+        let folder = app.tmp.path().join("registered-folder");
+        std::fs::create_dir_all(folder.join("child")).unwrap();
+        super::install_collection_item_for_detached_plan(
+            &mut app,
+            &folder,
+            crate::collection_store::CollectionResolvedKind::Folder,
+        );
+        let owner = app.collection_grid_physical_load_owner(0, &folder).unwrap();
+        assert!(app.commit_collection_grid_physical_load(&owner, &folder));
+        app.items = vec![GridItem::Folder(folder.join("child"))];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.selected = Some(0);
+        app.settings.skip_recycle_bin_delete_confirmation = true;
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        key(&mut app, egui::Modifiers::NONE, egui::Key::Delete);
+        assert!(app.show_delete_confirm);
+        assert_eq!(
+            app.delete_targets,
+            vec![DeleteTarget::from_grid_item(&GridItem::Folder(folder.join("child"))).unwrap()]
+        );
+        assert!(app.delete_pending.is_none());
+        assert!(folder.join("child").is_dir());
+    }
+
+    #[test]
+    fn ctrl_a_bookmark_delete_includes_missing_page_folder_proxy_without_deleting_files() {
+        use crate::book_bookmarks::{
+            BookBookmarkEvent, BookBookmarkService, BookContainerKind, NewBookBookmark,
+            PageIdentity,
+        };
+        use crate::bookmark_browser::{BookmarkBrowserRow, BookmarkRowSource};
+        let mut app = setup_app();
+        let folder = app.tmp.path().join("book-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let page = folder.join("keep.jpg");
+        std::fs::write(&page, b"keep page").unwrap();
+        let service = BookBookmarkService::spawn().unwrap();
+        let mut rows = Vec::new();
+        for (request_id, name) in [(173201, "keep.jpg"), (173202, "missing.jpg")] {
+            service.add(
+                request_id,
+                NewBookBookmark {
+                    container_path: folder.clone(),
+                    container_kind: BookContainerKind::ImageFolder,
+                    page_identity: PageIdentity::RelativePath(name.into()),
+                    page_index_hint: 0,
+                },
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let bookmark = loop {
+                if let Ok(BookBookmarkEvent::Added {
+                    request_id: completed,
+                    result,
+                }) = service.try_recv()
+                {
+                    if completed == request_id {
+                        break result.unwrap().0;
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline, "bookmark insert");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            };
+            let missing = name == "missing.jpg";
+            rows.push(BookmarkBrowserRow {
+                source: BookmarkRowSource::Book(bookmark),
+                item: if missing {
+                    GridItem::Folder(folder.clone())
+                } else {
+                    GridItem::Image(page.clone())
+                },
+                relative_page_provenance: None,
+                image_meta: None,
+                marker_thumbnail: None,
+                created_at_ms: request_id as i64,
+                missing,
+            });
+        }
+        drop(service);
+        assert_eq!(
+            crate::book_bookmarks::load_all_from_disk().unwrap().len(),
+            2
+        );
+        app.items_are_bookmark_view = true;
+        app.items = rows.iter().map(|row| row.item.clone()).collect();
+        app.bookmark_browser_rows = rows;
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        app.visible_indices = vec![0, 1];
+        app.selected = Some(0);
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        assert_eq!(app.checked, HashSet::from([0, 1]));
+        key(&mut app, egui::Modifiers::NONE, egui::Key::Delete);
+        let pending = app
+            .bookmark_delete_pending
+            .take()
+            .expect("bookmark-only delete worker");
+        assert_eq!(pending.keys.len(), 2);
+        pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(
+            crate::book_bookmarks::load_all_from_disk()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!app.show_delete_confirm);
+        assert!(app.delete_pending.is_none());
+        assert_eq!(std::fs::read(page).unwrap(), b"keep page");
+    }
+
+    #[test]
+    fn main_folder_checks_survive_detached_drive_context_creation_and_retirement() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("contexts");
+        install_items(&mut app, &root);
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        let expected_items = app.items.clone();
+        let expected_checks = app.checked.clone();
+        let id =
+            app.build_active_context_for_test(Some(173201), DetachedSource::Image, |detached| {
+                install_items(detached, &root.join("drive-context"));
+                detached.items_are_drive_list = true;
+            });
+        assert_eq!(app.items, expected_items);
+        assert_eq!(app.checked, expected_checks);
+        app.with_window_context_for_test(id, |detached| {
+            assert!(!detached.grid_folders_checkable());
+            assert!(!detached.grid_item_can_be_checked(1));
+            let _ = detached.apply_ring_action(
+                &egui::Context::default(),
+                RingShortcutContext::Grid,
+                RingActionId::GridSelectAll,
+                "section1732-context-test",
+            );
+            assert!(!detached.checked.contains(&1));
+        });
+        assert_eq!(app.items, expected_items);
+        assert_eq!(app.checked, expected_checks);
+        app.close_and_retire_context(id, "section1732-test-close", |_| {}, |_| ())
+            .unwrap();
+        assert_eq!(app.items, expected_items);
+        assert_eq!(app.checked, expected_checks);
+        assert!(app.grid_item_can_be_checked(1));
+    }
+
+    #[test]
+    fn ctrl_a_external_tool_excludes_mixed_folders_and_preserves_container_target() {
+        use crate::external_tool::{
+            ExternalOperation, ExternalTargetSource, ExternalTool, ExternalToolLaunch,
+            LaunchTarget, PayloadPolicy, SelectionPolicy, resolve_external_targets,
+        };
+        let mut app = setup_app();
+        let root = app.tmp.path().join("external");
+        install_items(&mut app, &root);
+        app.visible_indices = vec![0, 1];
+        key(&mut app, egui::Modifiers::CTRL, egui::Key::A);
+        assert_eq!(app.checked, HashSet::from([0, 1]));
+        assert_eq!(
+            resolve_external_targets(
+                &app.items,
+                &app.visible_indices,
+                &app.checked,
+                ExternalTargetSource::GridKey {
+                    selected: app.selected
+                },
+            ),
+            vec![LaunchTarget::ImagePage(root.join("first.jpg"))]
+        );
+        assert_eq!(
+            resolve_external_targets(
+                &app.items,
+                &app.visible_indices,
+                &app.checked,
+                ExternalTargetSource::Container {
+                    path: Some(root.join("folder"))
+                },
+            ),
+            vec![LaunchTarget::RealFile(root.join("folder"))]
+        );
+        for (selection, max_targets) in [
+            (SelectionPolicy::Single, 10),
+            (SelectionPolicy::Each, 10),
+            (SelectionPolicy::Batch, 10),
+            (SelectionPolicy::Each, 1),
+            (SelectionPolicy::Batch, 1),
+        ] {
+            let mut tool = ExternalTool::defaults_for_viewing();
+            tool.launch = ExternalToolLaunch::Executable(root.join("never-launched.exe"));
+            tool.payload = PayloadPolicy::OriginalFile;
+            tool.selection = selection;
+            tool.confirmation_threshold = 1;
+            tool.max_targets = max_targets;
+            app.settings.external_tools = vec![tool];
+            app.fs_feedback_toast = None;
+            let ctx = egui::Context::default();
+            app.launch_grid_external_tool_slot(&ctx, 1);
+            for _ in 0..12 {
+                if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+                    break;
+                }
+                app.frame_counter += 1;
+                ctx.run_pass(Default::default(), |ctx| app.show_external_tool_modals(ctx))
+                    .drop_without_applying_deltas();
+            }
+            assert!(
+                matches!(
+                    app.external_tool_operation,
+                    ExternalOperation::Materializing(_)
+                ),
+                "{selection:?}: one file must pass Single / threshold / limit"
+            );
+            assert!(app.fs_feedback_toast.is_none());
+            // Never authorize the worker's external-process launch boundary.
+            // The next request retires and cancels it through the normal owner.
+        }
+        app.settings.external_tools[0].selection = SelectionPolicy::Single;
+        app.request_grid_external_tool_picker();
+        for _ in 0..12 {
+            if !matches!(app.external_tool_operation, ExternalOperation::Preparing(_)) {
+                break;
+            }
+            app.frame_counter += 1;
+            let ctx = egui::Context::default();
+            ctx.run_pass(Default::default(), |ctx| app.show_external_tool_modals(ctx))
+                .drop_without_applying_deltas();
+        }
+        assert!(matches!(
+            app.external_tool_operation,
+            ExternalOperation::Picker(_)
+        ));
+    }
+}
+
+#[cfg(windows)]
+mod ring_saved_group_fullscreen_tests {
+    use super::*;
+    use crate::ring_shortcut::{RingActionId, RingDirection, RingShortcutContext};
+
+    fn image_viewer(app: &mut App) {
+        seed_snapshot_context(app, "C:/ring-source", &["C:/ring-source/page.jpg"]);
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+    }
+
+    fn open_book(app: &mut App, ctx: &egui::Context) {
+        assert!(
+            app.apply_ring_action(
+                ctx,
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::OpenBook1,
+                "ring-saved-group-test",
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn ring_saved_group_closes_fullscreen_before_creating_main_grid_request() {
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        image_viewer(&mut app);
+        let source = app.smart_folder_source_lease().unwrap();
+        assert!(app.projected_viewer_session_open());
+
+        open_book(&mut app, &ctx);
+
+        assert!(!app.projected_viewer_session_open());
+        assert!(app.saved_group_open_request_id_for_test().is_some());
+        assert_eq!(app.smart_folder_source_lease(), Some(source));
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        assert!(app.saved_group_open_modal_visible());
+    }
+
+    #[test]
+    fn ring_saved_group_drains_video_terminal_effects_before_request() {
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        let idx = install_native_deadline_player(
+            &mut app,
+            PathBuf::from("C:/clips/ring-transition.mp4"),
+            10.0,
+            30.0,
+            false,
+        );
+        app.fullscreen_idx = Some(idx);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        begin_test_video_presentation_transition(
+            &mut app,
+            ViewerPresentation::DetachedWindow,
+            false,
+        );
+        app.spread_popup_open = true;
+        assert!(app.video_presentation_transition.is_transitioning());
+
+        assert!(
+            app.apply_ring_action(
+                &ctx,
+                RingShortcutContext::VideoFullscreen,
+                RingActionId::OpenBook1,
+                "ring-saved-group-test",
+            )
+            .is_none()
+        );
+
+        assert!(!app.projected_viewer_session_open());
+        assert!(!app.video_presentation_transition.is_transitioning());
+        assert!(app.video_presentation_transition.take_effects().is_empty());
+        assert!(!app.spread_popup_open);
+        assert!(
+            !app.fs_cache
+                .values()
+                .any(|entry| matches!(entry, FsCacheEntry::Video { .. }))
+        );
+        assert!(app.saved_group_open_modal_visible());
+    }
+
+    #[test]
+    fn ring_saved_group_snapshot_and_other_navigation_refuse_before_close() {
+        for snapshot in [true, false] {
+            let mut app = phase_c_support::setup_app();
+            let ctx = egui::Context::default();
+            image_viewer(&mut app);
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            if snapshot {
+                app.activate_snapshot(crate::snapshot::SnapshotSourceLabel::Mixed);
+                assert!(app.is_snapshot_active());
+            } else {
+                app.folder_nav_pending = Some(FolderNavPending {
+                    cancel: Arc::clone(&cancel),
+                    rx,
+                    forward: true,
+                    mode: FolderNavMode::Grid,
+                });
+            }
+            let source = app.smart_folder_source_lease();
+            app.spread_popup_open = true;
+
+            open_book(&mut app, &ctx);
+
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.spread_popup_open, "refusal must not run teardown");
+            assert_eq!(app.smart_folder_source_lease(), source);
+            assert!(app.saved_group_open.is_none());
+            assert!(!cancel.load(Ordering::Relaxed));
+            if !snapshot {
+                assert!(app.folder_nav_pending.is_some());
+            }
+        }
+    }
+
+    fn pending_undo(
+        app: &mut App,
+        root: &Path,
+    ) -> std::sync::mpsc::Sender<Result<crate::books::BookOpResult, String>> {
+        let folder = root.join("undo-book");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut builder =
+            crate::book_append_undo::AppendReceiptBuilder::begin(root, &folder, "undo-book".into())
+                .unwrap();
+        let page = folder.join("0001.jpg");
+        std::fs::write(&page, b"appended page").unwrap();
+        builder.record(&page).unwrap();
+        let receipt = crate::book_append_undo::BookAppendUndoReceipt {
+            files: builder.finish().unwrap(),
+            operation_id: 17,
+            source_context: app.projected_viewer_context_id(),
+            accepted_revision: app.book_append_undo_revision,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            shelf_scope: None,
+            intent: crate::books::BookOpIntent::UndoAppend { receipt },
+        });
+        tx
+    }
+
+    #[test]
+    fn ring_saved_group_pending_append_undo_keeps_viewer_and_rejects_requests() {
+        for action in [RingActionId::OpenBook1, RingActionId::OpenCollection1] {
+            let mut app = phase_c_support::setup_app();
+            let ctx = egui::Context::default();
+            image_viewer(&mut app);
+            let root = app.tmp.path().join("undo-books");
+            std::fs::create_dir_all(&root).unwrap();
+            let _tx = pending_undo(&mut app, &root);
+            assert!(app.book_append_undo_in_progress());
+            // Collections pass the shelf-update admission check, reaching the real
+            // terminal-close Err; books are refused before invoking close.
+            if action == RingActionId::OpenCollection1 {
+                assert!(
+                    app.saved_group_open_source_if_allowed(
+                        crate::keymap::KeyAction::GridOpenCollection1,
+                    )
+                    .is_some()
+                );
+                assert_eq!(
+                    app.close_fullscreen_to_completion(&ctx),
+                    Err(LocalViewerCloseFailure::FullscreenTeardown)
+                );
+            }
+
+            assert!(
+                app.apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::ImageFullscreen,
+                    action,
+                    "ring-saved-group-test",
+                )
+                .is_none()
+            );
+
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.projected_viewer_session_open());
+            assert!(app.saved_group_open.is_none());
+            assert!(app.book_append_undo_in_progress());
+        }
+    }
+
+    #[test]
+    fn ring_saved_group_rejects_remaining_deferred_viewer_even_when_close_returns_ok() {
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        app.items = vec![GridItem::Video(PathBuf::from("C:/clips/vst-pending.mp4"))];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.fullscreen_idx = None;
+        app.vst3_deferred_media_open = Some(0);
+        let root = app.tmp.path().join("undo-books");
+        std::fs::create_dir_all(&root).unwrap();
+        let _tx = pending_undo(&mut app, &root);
+        assert!(app.projected_viewer_session_open());
+        assert!(
+            app.saved_group_open_source_if_allowed(crate::keymap::KeyAction::GridOpenCollection1,)
+                .is_some()
+        );
+        // Terminal navigation retirement clears EPUB reopen, but VST startup is
+        // content-owned. Undo blocks that content teardown; no fullscreen index
+        // remains for close_fullscreen_to_completion's Err check to detect.
+        assert_eq!(app.close_fullscreen_to_completion(&ctx), Ok(()));
+        assert!(app.projected_viewer_session_open());
+        let source = app.smart_folder_source_lease();
+
+        assert!(
+            app.apply_ring_action(
+                &ctx,
+                RingShortcutContext::VideoFullscreen,
+                RingActionId::OpenCollection1,
+                "ring-saved-group-test",
+            )
+            .is_none()
+        );
+
+        assert_eq!(app.fullscreen_idx, None);
+        assert_eq!(app.vst3_deferred_media_open, Some(0));
+        assert!(app.projected_viewer_session_open());
+        assert_eq!(app.smart_folder_source_lease(), source);
+        assert!(app.saved_group_open.is_none());
+        assert!(app.book_append_undo_in_progress());
+    }
+
+    #[test]
+    fn ring_saved_group_linked_f12_uses_main_lease_and_normal_terminal_cleanup() {
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        image_viewer(&mut app);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.fs_viewport_shown = true;
+        app.fs_viewport_presentation = Some(ViewerPresentation::DetachedWindow);
+        app.begin_mounted_detached_session_for_test(173301, DetachedSource::Image);
+        let close_owner = app
+            .projected_detached_close_owner(ViewerCloseCause::User)
+            .unwrap();
+        let source = app
+            .smart_folder_source_lease()
+            .expect("linked F12 retains main source");
+        assert_eq!(app.projected_viewer_context_id(), app.viewer_context_main());
+        assert_eq!(
+            app.locate_window_context(173301).unwrap().0,
+            app.viewer_context_main()
+        );
+
+        open_book(&mut app, &ctx);
+
+        assert!(!app.projected_viewer_session_open());
+        assert!(app.saved_group_open_request_id_for_test().is_some());
+        assert_eq!(app.smart_folder_source_lease(), Some(source));
+        assert!(
+            app.saved_group_open_modal_visible(),
+            "wait belongs to the visible main grid"
+        );
+        app.finalize_closed_active_detached_viewport(
+            &ctx,
+            App::detached_image_window_viewport_id(173301),
+            close_owner,
+        );
+        assert!(app.active_detached_session.is_none());
+        assert_eq!(app.detached_viewer_window_id(), None);
+        assert!(app.locate_window_context(173301).is_none());
+        assert!(!app.fs_viewport_shown);
+        assert!(app.saved_group_open_modal_visible());
+    }
+
+    #[test]
+    fn ring_saved_group_independent_context_refusal_preserves_main_and_sibling() {
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        image_viewer(&mut app);
+        app.fullscreen_idx = None;
+        let main_source = app.smart_folder_source_lease();
+        let main_items = app.items.iter().map(GridItem::perf_key).collect::<Vec<_>>();
+        let main_generation = app.items_generation;
+        let independent = app.build_window_context_for_test(173302, |bundle| {
+            bundle.items = vec![GridItem::Image(PathBuf::from("C:/independent/a.jpg"))];
+            bundle.current_folder = Some(PathBuf::from("C:/independent"));
+            bundle.fullscreen_idx = Some(0);
+            bundle.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        let sibling = app.build_window_context_for_test(173303, |bundle| {
+            bundle.items = vec![GridItem::Image(PathBuf::from("C:/sibling/b.jpg"))];
+            bundle.fullscreen_idx = Some(0);
+            bundle.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        let sibling_before = app
+            .with_owner_viewer_context(sibling, |app| {
+                (
+                    app.items_generation,
+                    app.fullscreen_idx,
+                    app.items[0].perf_key(),
+                    app.detached_viewer_window_id(),
+                )
+            })
+            .unwrap();
+
+        app.with_owner_viewer_context(independent, |app| {
+            assert!(app.smart_folder_source_lease().is_none());
+            let generation = app.items_generation;
+            let binding = app.detached_viewer_window_id();
+            open_book(app, &ctx);
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.items_generation, generation);
+            assert_eq!(app.detached_viewer_window_id(), binding);
+            assert_eq!(
+                app.current_folder.as_deref(),
+                Some(Path::new("C:/independent"))
+            );
+            assert!(app.saved_group_open.is_none());
+        })
+        .unwrap();
+
+        assert_eq!(app.smart_folder_source_lease(), main_source);
+        assert_eq!(app.items_generation, main_generation);
+        assert_eq!(
+            app.items.iter().map(GridItem::perf_key).collect::<Vec<_>>(),
+            main_items
+        );
+        assert_eq!(app.fullscreen_idx, None);
+        assert!(app.saved_group_open.is_none());
+        assert_eq!(
+            app.with_owner_viewer_context(sibling, |app| {
+                (
+                    app.items_generation,
+                    app.fullscreen_idx,
+                    app.items[0].perf_key(),
+                    app.detached_viewer_window_id(),
+                )
+            })
+            .unwrap(),
+            sibling_before
+        );
+        assert!(app.locate_window_context(173302).is_some());
+        assert!(app.locate_window_context(173303).is_some());
+    }
+
+    #[test]
+    fn ring_saved_group_native_video_x_release_delivers_collection_to_main_dispatcher() {
+        use crate::gamepad::{PadButton, PadEvent};
+        let _foreground = crate::test_native_focus::scoped(1, 1, true);
+        let mut app = phase_c_support::setup_app();
+        let ctx = egui::Context::default();
+        let runtime = crate::collection_store::CollectionStoreRuntime::start_at(
+            app.tmp.path().join("ring-collections.db"),
+        )
+        .unwrap();
+        let client = runtime.client();
+        app.install_collection_runtime(runtime);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.collection_action_catalog().is_err() {
+            app.poll_collection_ui(&ctx);
+            assert!(std::time::Instant::now() < deadline, "initial catalog");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let collection = client
+            .create_collection("X ring target".into())
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let target = collection.collection_id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app
+            .collection_action_catalog()
+            .is_ok_and(|(ids, _)| ids == [target])
+        {
+            app.poll_collection_ui(&ctx);
+            assert!(std::time::Instant::now() < deadline, "created catalog");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let idx = install_native_deadline_player(
+            &mut app,
+            PathBuf::from("C:/clips/ring-native.mp4"),
+            10.0,
+            30.0,
+            false,
+        );
+        app.fullscreen_idx = Some(idx);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.settings.gamepad_enabled = true;
+        app.detached_window_manager
+            .note_input_surface(crate::app::ActionSurface::Viewer);
+        app.settings.ring_shortcuts.video.slots[RingDirection::Up.slot_index()] =
+            RingActionId::OpenCollection1;
+        assert!(app.native_video_fullscreen_active_for_main_backdrop());
+        for event in [
+            PadEvent::ButtonPressed(PadButton::West),
+            PadEvent::ButtonPressed(PadButton::DPadUp),
+        ] {
+            app.gamepad.push_for_test(event);
+        }
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            assert!(app.dispatch_gamepad_batch(ctx, batch).nav.is_none());
+        })
+        .drop_without_applying_deltas();
+        assert!(app.gamepad.state.west_ring_active());
+        assert_eq!(
+            app.gamepad.state.west_ring_direction(),
+            Some(RingDirection::Up)
+        );
+        app.gamepad
+            .push_for_test(PadEvent::ButtonReleased(PadButton::West));
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            let outcome = app.dispatch_gamepad_batch(ctx, batch);
+            assert!(matches!(outcome.nav, Some(crate::ui_main::AddressBarNav::CollectionOpen(id)) if id == target));
+            assert!(!app.projected_viewer_session_open());
+            // App::update evaluates this gate after dispatch: CollectionOpen must reach
+            // the ordinary dispatcher instead of the native backdrop's early return.
+            assert!(!app.native_video_fullscreen_active_for_main_backdrop());
+            app.post_render_main_navigation(ctx, crate::app::update_phases::MainFrameNavigation {
+                fav_nav: None, toolbar_fav_nav: None, fullscreen_close_nav: None,
+                keyboard_nav: None, keyboard_nav_from_fullscreen_close: false,
+                gamepad_nav: outcome.nav, address_nav: None, open_folder_nav: None,
+                context_nav: None, folder_pane_nav: None, grid_nav: None,
+            });
+        }).drop_without_applying_deltas();
+
+        assert_eq!(
+            app.top_level_grid_view
+                .collection_session()
+                .unwrap()
+                .identity
+                .collection_id,
+            target
+        );
+        assert!(!app.gamepad.state.west_ring_active());
+        assert!(app.saved_group_open.is_none());
+        app.shutdown_collection_runtime_for_exit();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn detached_backend_hwnd_authority_is_per_viewport_and_recreation_keeps_sibling() {
+    let mut app = phase_c_support::setup_app();
+    let ctx = egui::Context::default();
+    for id in [7, 8] {
+        app.transition_detached_window_state(id, DetachedWindowState::Opening, "test");
+    }
+    app.set_detached_window_live_hwnds_for_test([0x7000, 0x7100, 0x8000]);
+    let mut old = backend_window_for_test(&ctx, 7, 0x7000);
+    let _sibling = backend_window_for_test(&ctx, 8, 0x8000);
+    let vp = App::detached_image_window_viewport_id(7);
+    app.register_detached_window_hwnd_after_show(&ctx, 7, "active_render", vp);
+    app.adopt_deferred_detached_window_hwnd_after_callback(
+        &ctx,
+        8,
+        App::detached_image_window_viewport_id(8),
+    );
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0x7000);
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(8), 0x8000);
+    old.retire();
+    let _new = backend_window_for_test(&ctx, 7, 0x7100);
+    app.register_detached_window_hwnd_after_show(&ctx, 7, "active_render", vp);
+    drop(old);
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0x7100);
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(8), 0x8000);
+    assert_eq!(
+        app.detached_window_state(7),
+        Some(DetachedWindowState::Opening)
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn detached_backend_hwnd_adoption_requires_current_logical_lifetime() {
+    let mut app = phase_c_support::setup_app();
+    let ctx = egui::Context::default();
+    app.transition_detached_window_state(7, DetachedWindowState::Opening, "test");
+    let mut old = backend_window_for_test(&ctx, 7, 0x7000);
+    let viewport = App::detached_image_window_viewport_id(7);
+    let old_registration = ctx.viewport_registration(viewport).unwrap();
+    ctx.retire_viewport(viewport);
+    ctx.show_viewport_deferred(viewport, Default::default(), |_, _| {});
+    assert_ne!(ctx.viewport_registration(viewport), Some(old_registration));
+    // Logical retirement precedes the backend's native cleanup. An old physical
+    // allocation may still be queried, but it cannot become the new host.
+    app.adopt_deferred_detached_window_hwnd_after_callback(&ctx, 7, viewport);
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0);
+    old.retire();
+    let _new = backend_window_for_test(&ctx, 7, 0x7100);
+    app.adopt_deferred_detached_window_hwnd_after_callback(&ctx, 7, viewport);
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0x7100);
+}
+
+#[test]
+#[cfg(windows)]
+fn detached_backend_hwnd_reuse_retires_host_claim_and_reseeds_same_handle() {
+    use super::detached_window_manager::PlacementOutcome;
+    let mut app = phase_c_support::setup_app();
+    let ctx = egui::Context::default();
+    app.push_window_context_for_test(&ctx, 7, |_| {});
+    let placement = app.default_detached_viewer_window_placement();
+    app.detached_window_manager
+        .set_placement(7, placement, false);
+    app.set_detached_window_live_hwnds_for_test([0x7000]);
+    let mut old = backend_window_for_test(&ctx, 7, 0x7000);
+    let viewport = App::detached_image_window_viewport_id(7);
+    app.register_detached_window_hwnd_after_show(&ctx, 7, "passive", viewport);
+    let old_claim = app.detached_window_manager.host_claim_alive(7).unwrap();
+    app.detached_window_manager
+        .mark_host_placed(old_claim, PlacementOutcome::Exact);
+    app.detached_image_windows
+        .iter_mut()
+        .find(|window| window.id == 7)
+        .unwrap()
+        .initial_placement_applied = true;
+    assert!(app.detached_window_host_is_placed(7));
+    old.retire();
+    // IsWindow alone still reports this numeric handle alive (e.g. a retained
+    // old Arc<Window>); the native owner has nevertheless ended synchronously.
+    assert!(app.detached_window_hwnd_is_alive(0x7000));
+    assert_eq!(app.detached_window_hwnd_raw_for_window_id(7), 0);
+    assert_eq!(app.detached_window_hwnd_alive(7), None);
+    assert!(!app.detached_window_manager.host_claim_is_alive(old_claim));
+    assert!(!app.detached_window_host_is_placed(7));
+    let _new = backend_window_for_test(&ctx, 7, 0x7000);
+    app.register_detached_window_hwnd_after_show(&ctx, 7, "passive", viewport);
+    let new_claim = app.detached_window_manager.host_claim_alive(7).unwrap();
+    assert_ne!(old_claim.incarnation, new_claim.incarnation);
+    assert!(!app.detached_window_manager.host_claim_is_alive(old_claim));
+    assert_eq!(
+        app.detached_window_manager.runtime(7).unwrap().placement,
+        Some(placement)
+    );
+    assert!(
+        !app.detached_image_windows
+            .iter()
+            .find(|window| window.id == 7)
+            .unwrap()
+            .initial_placement_applied
+    );
+    drop(old);
+    assert!(app.detached_window_manager.host_claim_is_alive(new_claim));
+}
+
+mod duration_762;
+mod facet_835;
+mod page_badge_883;
+mod page_sort_883;
+
+#[path = "tests/prepared_search_adoption.rs"]
+mod prepared_search_adoption;
+
+#[path = "tests/image_combine_equal_refresh.rs"]
+mod image_combine_equal_refresh;

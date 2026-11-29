@@ -1,0 +1,790 @@
+//! HUD reads job identity and the provenance of completed displayed material.
+use super::tests::phase_c_support::{AppTestEnv, setup_app};
+use super::*;
+
+fn fixture(ctx: &egui::Context) -> AppTestEnv {
+    fixture_with_source_size(ctx, [4, 6])
+}
+
+fn fixture_with_source_size(ctx: &egui::Context, source_size: [usize; 2]) -> AppTestEnv {
+    let mut app = setup_app();
+    app.items = vec![GridItem::Image(PathBuf::from("C:/hud/page.png"))];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.visible_indices = vec![0];
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+    app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+    let pixels = Arc::new(egui::ColorImage::filled(source_size, egui::Color32::WHITE));
+    let tex = ctx.load_texture(
+        "hud-source",
+        (*pixels).clone(),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.fs_cache.insert(
+        0,
+        FsCacheEntry::Static {
+            pdf_rerender_failures: Vec::new(),
+            pdf_metadata: None,
+            tex,
+            pixels,
+            source_dims: Some(source_size),
+            load_seq: 0,
+            animation: crate::fs_animation::StaticAnimationState::Still,
+        },
+    );
+    app
+}
+
+fn ai_key(app: &App) -> FinalAiKey {
+    app.final_ai_key_for_pixels(
+        app.current_edit_result_key(0),
+        [4, 6],
+        app.effective_params(0),
+    )
+    .unwrap()
+}
+
+fn pending() -> FinalAiPending {
+    FinalAiPending {
+        feedback_request: Default::default(),
+        job_id: 1,
+        cancel: Arc::new(AtomicBool::new(false)),
+        retained_key: None,
+        retained_epoch: 0,
+        allow_retained_orphan: false,
+        cancel_on_drop: true,
+    }
+}
+
+fn ai_entry() -> FinalAiEntry {
+    FinalAiEntry {
+        info: Default::default(),
+        diagnostic_metadata: None,
+        canonical_dims: None,
+        source_size: [4, 6],
+        pixels: Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::WHITE)),
+        used_upscale: true,
+    }
+}
+
+fn assert_job(app: &App, expected: FinalAiJobState, done: bool) {
+    assert_eq!(app.final_ai_job_state(0), expected);
+    assert_eq!(app.is_idx_final_ai_done_or_skipped(0), done);
+}
+
+#[test]
+fn final_ai_status_job_states_preserve_done_or_skipped_and_exact_identity() {
+    use FinalAiJobState as J;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    assert_job(&app, J::Waiting, false);
+    let key = ai_key(&app);
+    let mut old_key = key;
+    old_key.edit_key.source_gen = old_key.edit_key.source_gen.wrapping_add(1);
+    app.final_ai_cache.insert(old_key, ai_entry());
+    app.final_ai_pending.insert(old_key, pending());
+    assert_job(&app, J::Waiting, false);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        DisplayedFinalAiState::Waiting
+    );
+    app.final_ai_pending.insert(key, pending());
+    assert_job(&app, J::Running, false);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        DisplayedFinalAiState::Processing
+    );
+    app.final_ai_pending[&key]
+        .cancel
+        .store(true, Ordering::Relaxed);
+    assert_job(&app, J::Waiting, false);
+    app.final_ai_failed.insert(key);
+    assert_job(&app, J::Failed, true);
+    app.final_ai_cache.insert(key, ai_entry());
+    assert_job(&app, J::Ready, true);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        DisplayedFinalAiState::Processing
+    );
+    app.final_ai_cache.remove(&key);
+    assert!(app.insert_retained_final_ai(0, key, [4, 6], ai_entry().pixels));
+    assert_job(&app, J::Ready, true);
+    app.settings.global_preset.upscale_model = None;
+    assert_job(&app, J::NotRequested, true);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        DisplayedFinalAiState::NotRequested
+    );
+    app.fs_cache.remove(&0);
+    assert_job(&app, J::SourcePending, false);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        DisplayedFinalAiState::NotRequested
+    );
+}
+
+#[test]
+fn final_ai_status_displayed_uses_completed_provenance_and_actual_texture_dimensions() {
+    use DisplayedFinalAiState as D;
+    use NotAppliedReason as R;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let final_key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        [4, 6],
+        app.effective_params(0),
+    );
+    let pixels = Arc::new(egui::ColorImage::filled([16, 24], egui::Color32::WHITE));
+    let tex = ctx.load_texture(
+        "hud-clamped-final",
+        egui::ColorImage::filled([7, 9], egui::Color32::WHITE),
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+    );
+    app.bind_display_texture_identity(&tex, final_key.edit_key.item_id);
+    let mut entry = FinalCompositeEntry::raster(
+        None,
+        [4, 6],
+        pixels,
+        tex,
+        DISPLAY_IMAGE_TEXTURE_OPTIONS,
+        true,
+    );
+    entry.ai_applied = Some(FinalAiStages {
+        info: Default::default(),
+        denoise: false,
+        upscale: true,
+    });
+    app.final_composite_cache.insert(final_key, entry);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Applied {
+            width: 7,
+            height: 9,
+            stages: FinalAiStages {
+                info: Default::default(),
+                denoise: false,
+                upscale: true
+            }
+        }
+    );
+    let source = app.fs_cache.remove(&0).unwrap();
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Applied {
+            width: 7,
+            height: 9,
+            stages: FinalAiStages {
+                info: Default::default(),
+                denoise: false,
+                upscale: true
+            }
+        }
+    );
+    app.final_composite_cache
+        .get_mut(&final_key)
+        .unwrap()
+        .complete = false;
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Waiting
+    );
+    let mut entry = app.final_composite_cache.remove(&final_key).unwrap();
+    entry.complete = true;
+    let mut stale_key = final_key;
+    stale_key.params_hash ^= 1;
+    app.final_composite_cache.insert(stale_key, entry);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Waiting
+    );
+    let entry = app.final_composite_cache.remove(&stale_key).unwrap();
+    app.final_composite_cache.insert(final_key, entry);
+    app.final_composite_cache
+        .get_mut(&final_key)
+        .unwrap()
+        .ai_applied = None;
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotApplied(R::Unavailable)
+    );
+    // Restore the source to let the existing failed-key owner be consulted.
+    app.fs_cache.insert(0, source);
+    let key = ai_key(&app);
+    app.final_ai_failed.insert(key);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotApplied(R::Failed)
+    );
+    app.final_composite_cache.clear();
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotApplied(R::Failed)
+    );
+}
+
+#[test]
+fn final_ai_status_size_limit_animation_and_source_waiting() {
+    use DisplayedFinalAiState as D;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.ai_upscale_size_limit = Some(crate::ai::upscale::AiProcessSizeLimit::square(1));
+    assert_job(&app, FinalAiJobState::OutOfRange, true);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotApplied(NotAppliedReason::SizeLimit)
+    );
+    app.fs_cache.insert(
+        0,
+        FsCacheEntry::Animated {
+            frames: Vec::new(),
+            current_frame: 0,
+            frame_pixels: Vec::new(),
+            playback: crate::fs_animation::AnimationPlayback::Paused,
+            load_seq: 0,
+        },
+    );
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotApplied(NotAppliedReason::Animated)
+    );
+    app.settings.global_preset.upscale_model = None;
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::NotRequested
+    );
+    app.settings.global_preset.upscale_model = Some("realesr_general_v3".into());
+    app.fs_cache.remove(&0);
+    assert_job(&app, FinalAiJobState::SourcePending, false);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Waiting
+    );
+}
+
+#[test]
+fn final_ai_status_original_display_overrides_ready_and_completed_ai() {
+    use DisplayedFinalAiState as D;
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let key = ai_key(&app);
+    app.final_ai_cache.insert(key, ai_entry());
+    assert_eq!(app.final_ai_job_state(0), FinalAiJobState::Ready);
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Processing
+    );
+    app.analysis_mode = true;
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, true)),
+        D::NotApplied(NotAppliedReason::OriginalShown)
+    );
+    app.analysis_mode = false;
+    let _ = app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(matches!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+        D::Applied { .. }
+    ));
+    // Original comparison has the same display bypass, with no real key input.
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, true)),
+        D::NotApplied(NotAppliedReason::OriginalShown)
+    );
+    app.settings.global_preset.upscale_model = None;
+    assert_eq!(
+        app.displayed_final_ai_state(0, app.fs_display_stage(0, true)),
+        D::NotRequested
+    );
+}
+
+#[test]
+fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.denoise_model =
+        Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+    app.settings.ai_upscale_size_limit = Some(crate::ai::upscale::AiProcessSizeLimit::square(1024));
+    app.settings.ai_denoise_size_limit = Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+    let params = app.effective_params(0);
+    for (size, expected) in [
+        (
+            // Limits are exclusive (`should_process_rect`), so stay below 1024.
+            [1000, 1000],
+            FinalAiStages {
+                info: Default::default(),
+                denoise: true,
+                upscale: true,
+            },
+        ),
+        (
+            [1200, 1600],
+            FinalAiStages {
+                info: Default::default(),
+                denoise: true,
+                upscale: false,
+            },
+        ),
+        (
+            [5000, 5000],
+            FinalAiStages {
+                info: Default::default(),
+                denoise: false,
+                upscale: false,
+            },
+        ),
+    ] {
+        assert_eq!(app.final_ai_stages_in_range(params, size), expected);
+        assert_eq!(
+            app.final_ai_key_for_pixels(app.current_edit_result_key(0), size, params)
+                .is_some(),
+            expected.denoise || expected.upscale
+        );
+    }
+    let source = egui::ColorImage::filled([1200, 1600], egui::Color32::WHITE);
+    let selected = crate::ai::final_pipeline::select_final_ai_models(
+        &source,
+        params,
+        app.settings.ai_feature_mode,
+        app.settings.ai_upscale_limit(),
+        app.settings.ai_denoise_limit(),
+        None,
+        app.mangajanai_addon.snapshot(),
+    )
+    .unwrap();
+    assert_eq!(
+        selected.denoise,
+        Some(crate::ai::ModelKind::DenoiseRealplksr)
+    );
+    assert_eq!(selected.upscale, None);
+    // A result that did not upscale cannot acquire an upscale label later.
+    assert_eq!(
+        app.final_ai_result_stages(params, [1200, 1600], false, Default::default(),),
+        FinalAiStages {
+            info: Default::default(),
+            denoise: true,
+            upscale: false
+        }
+    );
+    assert_eq!(
+        app.final_ai_result_stages(params, [4, 6], false, Default::default(),),
+        FinalAiStages {
+            info: Default::default(),
+            denoise: true,
+            upscale: false
+        }
+    );
+}
+
+fn finish_effect_worker(app: &mut App, ctx: &egui::Context, ai_applied: bool) {
+    let final_key = *app.final_effect_pending.keys().next().unwrap();
+    let pending = app.final_effect_pending.get_mut(&final_key).unwrap();
+    assert_eq!(pending.ai_applied.is_some(), ai_applied);
+    let FinalEffectState::Computing(FinalEffectReceiver::Legacy(rx)) = &pending.state else {
+        panic!("legacy worker expected")
+    };
+    let result = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+    pending.state = FinalEffectState::CpuReady(FinalEffectReady::Legacy(result));
+    app.poll_final_effects(ctx);
+}
+
+#[test]
+fn final_ai_status_composite_records_selected_ai_base_for_sync_and_worker_paths() {
+    for worker in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        if worker {
+            app.settings.global_preset.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+        }
+        let key = ai_key(&app);
+        app.final_ai_cache.insert(key, ai_entry());
+        app.ensure_final_composite_texture(&ctx, 0);
+        if worker {
+            finish_effect_worker(&mut app, &ctx, true);
+        }
+        assert!(
+            app.exact_complete_final_composite_entry(0)
+                .unwrap()
+                .1
+                .ai_applied
+                .is_some()
+        );
+        assert!(matches!(
+            app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+            DisplayedFinalAiState::Applied {
+                width: 8,
+                height: 12,
+                stages: FinalAiStages {
+                    info: _,
+                    denoise: false,
+                    upscale: true
+                }
+            }
+        ));
+    }
+}
+
+#[test]
+fn final_ai_status_denoise_only_result_records_input_range_through_final_effect() {
+    for worker in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = fixture_with_source_size(&ctx, [1200, 1600]);
+        app.settings.global_preset.denoise_model =
+            Some(crate::ai::ModelKind::DenoiseRealplksr.as_str().into());
+        app.settings.ai_upscale_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(1024));
+        app.settings.ai_denoise_size_limit =
+            Some(crate::ai::upscale::AiProcessSizeLimit::square(4096));
+        if worker {
+            app.settings.global_preset.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+        }
+        let key = app
+            .final_ai_key_for_pixels(
+                app.current_edit_result_key(0),
+                [1200, 1600],
+                app.effective_params(0),
+            )
+            .unwrap();
+        let expected = Some(FinalAiStages {
+            info: Default::default(),
+            denoise: true,
+            upscale: false,
+        });
+        app.final_ai_cache.insert(
+            key,
+            FinalAiEntry {
+                info: Default::default(),
+                diagnostic_metadata: None,
+                canonical_dims: None,
+                source_size: [1200, 1600],
+                pixels: ai_entry().pixels,
+                used_upscale: false,
+            },
+        );
+        app.ensure_final_composite_texture(&ctx, 0);
+        if worker {
+            let pending = app.final_effect_pending.values().next().unwrap();
+            assert_eq!(pending.ai_applied, expected);
+            finish_effect_worker(&mut app, &ctx, true);
+        }
+        assert_eq!(
+            app.exact_complete_final_composite_entry(0)
+                .unwrap()
+                .1
+                .ai_applied,
+            expected
+        );
+        assert!(matches!(
+            app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
+            DisplayedFinalAiState::Applied {
+                stages: FinalAiStages {
+                    info: _,
+                    denoise: true,
+                    upscale: false
+                },
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn final_ai_status_composite_failed_and_no_key_bases_are_not_ai_applied() {
+    for worker in [false, true] {
+        for failed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx);
+            if worker {
+                app.settings.global_preset.colorize.mode = crate::colorize::ColorizeMode::AllImages;
+            }
+            if failed {
+                let key = ai_key(&app);
+                app.final_ai_failed.insert(key);
+            } else {
+                app.settings.global_preset.upscale_model = None;
+            }
+            app.ensure_final_composite_texture(&ctx, 0);
+            if worker {
+                finish_effect_worker(&mut app, &ctx, false);
+            }
+            assert!(
+                !app.exact_complete_final_composite_entry(0)
+                    .unwrap()
+                    .1
+                    .ai_applied
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn mangajanai_hash_compatibility_and_availability_invalidation() {
+    use crate::mangajanai_addon::{InstallationState, Snapshot};
+    use std::hash::Hash;
+    let snapshots = [
+        Snapshot {
+            generation: 0,
+            state: InstallationState::Checking,
+        },
+        Snapshot::installed_for_test(1),
+        Snapshot {
+            generation: 2,
+            state: InstallationState::Missing,
+        },
+        Snapshot {
+            generation: 3,
+            state: InstallationState::RemovalPending,
+        },
+    ];
+    for mode in [
+        crate::settings::AiFeatureMode::Disabled,
+        crate::settings::AiFeatureMode::Light,
+        crate::settings::AiFeatureMode::HighQuality,
+    ] {
+        let mut params = crate::adjustment::AdjustParams::default();
+        for base in [None, Some("auto"), Some("realesr_general_v3")] {
+            params.upscale_model = base.map(str::to_owned);
+            // Frozen released stream, deliberately omitting the new overlay.
+            let legacy = runtime_hash_with(|h| {
+                params.brightness.to_bits().hash(h);
+                params.contrast.to_bits().hash(h);
+                params.gamma.to_bits().hash(h);
+                params.saturation.to_bits().hash(h);
+                params.temperature.to_bits().hash(h);
+                params.black_point.hash(h);
+                params.white_point.hash(h);
+                params.midtone.to_bits().hash(h);
+                params.auto_mode.map(|v| format!("{v:?}")).hash(h);
+                params.upscale_model.hash(h);
+                params.denoise_model.hash(h);
+                mode.hash(h);
+            });
+            for snapshot in &snapshots {
+                assert_eq!(hash_adjust_color_ai_params(&params, mode, snapshot), legacy);
+            }
+        }
+        params.manga_upscale = Some("mono:auto".into());
+        let keys: Vec<_> = snapshots
+            .iter()
+            .map(|state| hash_adjust_color_ai_params(&params, mode, state))
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_ne!(keys[0], keys[2]);
+        assert_eq!(keys[2], keys[3]);
+        let mut newer = snapshots[1].clone();
+        newer.generation += 1;
+        assert_eq!(hash_adjust_color_ai_params(&params, mode, &newer), keys[1]);
+    }
+}
+
+#[test]
+fn mangajanai_checking_display_stays_provisional_until_scan_admission() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.manga_upscale = Some("mono:auto".into());
+    let params = app.effective_params(0).clone();
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), [4, 6], &params)
+        .unwrap();
+    assert_eq!(app.final_ai_job_state(0), FinalAiJobState::Waiting);
+    assert!(app.maybe_start_final_ai(
+        0,
+        key,
+        Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE)),
+        params,
+        true
+    ));
+    assert!(app.final_ai_pending.is_empty());
+    assert!(!app.final_ai_failed.contains(&key));
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let settled = app
+        .final_ai_key_for_pixels(
+            app.current_edit_result_key(0),
+            [4, 6],
+            app.effective_params(0),
+        )
+        .unwrap();
+    assert_ne!(key, settled);
+}
+
+#[test]
+fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
+    use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+    let ctx = egui::Context::default();
+    let mut app = fixture_with_source_size(&ctx, [2, 1761]);
+    app.items[0] = GridItem::PdfPage {
+        pdf_path: app.tmp.path().join("manga.pdf"),
+        page_num: 0,
+        content_type: Some(crate::pdf_loader::PdfPageContentType::Raster { w: 2, h: 1760 }),
+    };
+    app.settings.retained_final_ai_cache_max_entries = 8;
+    app.settings.retained_final_ai_cache_max_mib = 8;
+    app.settings.global_preset.manga_upscale = Some("all:2x".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let params = app.effective_params(0).clone();
+    let size = [2, 1761];
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), size, &params)
+        .unwrap();
+    let retained = app.retained_final_ai_key_for(0, key, size).unwrap();
+    let info = AiResultInfo {
+        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+        manga_unavailable: Some(MangaUnavailable::NotInstalled),
+    };
+    let pixels = Arc::new(egui::ColorImage::filled([4, 3522], egui::Color32::WHITE));
+    assert!(app.insert_retained_pdf_final_ai_with_dimensions(
+        0,
+        retained,
+        pixels.clone(),
+        true,
+        None,
+        info
+    ));
+    let (restored_key, result, edit_size) = app
+        .lookup_retained_pdf_final_ai(0, "mangajanai_test")
+        .unwrap();
+    assert_eq!(restored_key, key);
+    assert_eq!(edit_size, size);
+    assert_eq!(result.info, info);
+    assert!(Arc::ptr_eq(&result.pixels, &pixels));
+    assert_eq!(result.source_size, [2, 1761]);
+}
+
+#[test]
+fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let params = crate::adjustment::AdjustParams {
+        manga_upscale: Some("mono:auto".into()),
+        saturation: -100.0,
+        ..Default::default()
+    };
+    let raw = Arc::new(egui::ColorImage::filled([2, 1761], egui::Color32::RED));
+    let adjusted = Arc::new(crate::adjustment::apply_adjustments_fast(&raw, &params));
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), raw.size, &params)
+        .unwrap();
+    let mut outputs = Vec::new();
+    for (priority, source, adjust_before_ai) in [
+        (AiJobPriority::Display, adjusted.clone(), None),
+        (AiJobPriority::Prefetch, raw, Some(params.clone())),
+    ] {
+        let job = AiJob {
+            diagnostic: None,
+            canonical_dims: None,
+            job_id: 925,
+            key,
+            priority,
+            cancel: Arc::new(AtomicBool::new(false)),
+            retained_key: None,
+            retained_epoch: 0,
+            runtime: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("no model is needed"),
+            manager: app.ai_model_manager.clone(),
+            source,
+            adjust_before_ai,
+            selection: crate::ai::upscale_selection::FinalAiSelection {
+                params: params.clone(),
+                mode: app.settings.ai_feature_mode,
+                upscale_limit: app.settings.ai_upscale_limit(),
+                denoise_limit: app.settings.ai_denoise_limit(),
+                snapshot: app.mangajanai_addon.snapshot(),
+            },
+            _local_activity: app.local_ai_activity_lease(),
+        };
+        match run_final_ai_job(&job) {
+            FinalAiResult::Ready {
+                image,
+                info,
+                source_size,
+                used_upscale,
+                ..
+            } => {
+                assert_eq!(source_size, [2, 1761]);
+                assert!(!used_upscale);
+                assert!(info.note().is_some());
+                outputs.push((image, info));
+            }
+            _ => panic!("valid completed fallback"),
+        }
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0].0, *adjusted);
+}
+
+#[test]
+fn final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable() {
+    for overlay in [None, Some("future:8x")] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("known initialization failure");
+        for _ in 0..2 {
+            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let (_, entry) = app.exact_complete_final_composite_entry(0).unwrap();
+            assert!(entry.ai_applied.is_none());
+            assert!(app.final_ai_pending.is_empty());
+            assert!(app.ai_job_queue.is_none());
+        }
+        let first = app
+            .exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .texture
+            .id();
+        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        assert_eq!(
+            app.exact_complete_final_composite_entry(0)
+                .unwrap()
+                .1
+                .texture
+                .id(),
+            first
+        );
+    }
+}
+
+#[test]
+fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.upscale_model = None;
+    app.settings.global_preset.manga_upscale = Some("all:auto".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+        "no runtime is needed for the unavailable overlay note",
+    );
+    let key = ai_key(&app);
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(app.final_ai_pending.contains_key(&key));
+    let terminal = app
+        .final_ai_rx
+        .as_ref()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("overlay-only worker terminal");
+    assert!(
+        matches!(&terminal, FinalAiResult::Ready { key: ready_key, used_upscale: false, info, .. }
+        if *ready_key == key && info.upscale_model.is_none() && info.note().is_some())
+    );
+    app.final_ai_result_backlog.push(terminal);
+    app.poll_final_ai(&ctx);
+    assert!(app.final_ai_pending.is_empty());
+    assert!(!app.final_ai_failed.contains(&key));
+    assert!(app.final_ai_cache[&key].info.note().is_some());
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(
+        app.exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .ai_applied
+            .unwrap()
+            .info
+            .note()
+            .is_some()
+    );
+}

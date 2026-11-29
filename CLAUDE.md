@@ -270,7 +270,7 @@ Rust (edition 2024、MSVC) + eframe / egui 0.37 (wgpu 30)。画像は `image` cr
 - `vendor/` は git 管理外。不足は `cargo build` のエラーが復旧手順付きで示す。エージェントは
   `bash scripts/bootstrap-vendor.sh` で揃える。`vendor/models/` と `vendor/vst3-host/` は再取得できないので、
   追加・再ビルドしたら `C:\home\mimageviewer_vendor_backup\` へ実ファイルでコピーし直す。
-- リリースビルドは core → remote → EPUB worker → MCP → editor → launcher の順 (`scripts/build-release.ps1` が行う)。
+- リリースビルドは core → remote → EPUB worker → MCP → editor → browser-host → launcher の順 (`scripts/build-release.ps1` が行う)。
   出力は `<repo>\target\release` に固定する。release wrapper は追加 Cargo 引数を allow-list で停止/build 前に検査し、
   各 build の Cargo artifact の出力先も照合する。環境変数・利用者の Cargo 設定で変わっても署名/内包へ進めない。
   launcher は `-p mimageviewer-launcher --bin mimageviewer` が必要。配布物は必ず `scripts/build-dist.ps1`。
@@ -287,8 +287,8 @@ UI 回帰テストを置いている。配色・レイアウトを変える修�
 「意図しない見た目変化」を `cargo test` 段階で検知するのが目的。
 
 ```bash
-cargo test --test ui_snapshot              # 既存スナップショットと比較
-UPDATE_SNAPSHOTS=1 cargo test --test ui_snapshot  # 意図的な見た目変更の反映
+cargo test -p mimageviewer --test integration ui_snapshot::  # 既存スナップショットと比較
+UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::  # 意図的な見た目変更の反映
 ```
 
 更新後は `tests/snapshots/*.png` を目視で確認してから PNG とコード変更を
@@ -319,11 +319,18 @@ mIV は Windows 専用。非 Windows でのコンパイル検査は行わず、2
 通常の編集ループで毎回 `cargo test --workspace` を実行しない。まず変更範囲に応じて
 次の最小targetを使い、共有境界を変更したときや最終確認時だけ範囲を広げる。
 
+**テストの段階分け (2026-11-20 利用者決定)**: ブランチでは、変えたモジュール・足したテスト・指示書が
+名指しした関連テストだけを流し、本体 lib 全件をブランチごとに流さない (`test-focused.ps1` が広域の
+exit 2 を返しても、それだけで全件へ広げない)。全件は統括が master への取り込みの後に 1 回、
+リリース前は従来どおり test-full と test-script 版の lib 全件。共有の土台 (App の状態・非同期・
+複数ウィンドウ・vendor の egui 等・テストの共通基盤) を変えるブランチだけは例外で全件を流す。
+詳細は [開発ビルドとテスト](docs/development-build-and-test.md#テストの段階分け-2026-11-20-利用者決定)。
+
 ```powershell
 cargo check -p mimageviewer --bin mimageviewer-core
 .\scripts\test-focused.ps1          # 変更ファイルから選んだテストを nextest で実行
 cargo nextest run -p mimageviewer --lib -E 'test(/<filter>/)'
-cargo test -p mimageviewer --test <integration-test-name>
+cargo test -p mimageviewer --test integration <file>::
 .\scripts\build-dev.ps1
 ```
 
@@ -331,8 +338,9 @@ cargo test -p mimageviewer --test <integration-test-name>
 `cargo test -p mimageviewer --lib` を直接打たない** (2026-10-16)。cargo-nextest でテストを 1 件ずつ
 別プロセスに分けるので約 6〜7 分で終わり (cargo test では App テストが共有ロックで直列になり約 28 分)、
 同じソース・環境・DLL の状態で成功済みなら記録を返して再実行しない。レビュー担当も、同じ状態の
-成功記録があれば全件を再実行しない。`test-focused.ps1` が対応先の無い変更 (スクリプト・Cargo.lock 等) を
-見つけて exit 2 を返したら、`test-lib-full.ps1` に回す。cargo-nextest が無い環境では
+成功記録があれば全件を再実行しない。`test-focused.ps1` が対応先の無い変更を見つけて exit 2 を返したとき、
+全件に回すのは Cargo.lock・build 設定・vendor・テストの共通基盤など共有の土台の変更だけ (`src/app.rs` への機能追加は
+指示書の filter で流す。上の「テストの段階分け」)。cargo-nextest が無い環境では
 `cargo install cargo-nextest --locked` で入れる。経緯と計測は
 [docs/test-speed-report.md](docs/test-speed-report.md)。
 
@@ -344,18 +352,19 @@ cargo test -p mimageviewer --test <integration-test-name>
 
 ⚠️ **`test-full.ps1` は `target\release\mimageviewer-core.exe` と
 `target\release\mimageviewer-remote.exe`、`target\release\mimageviewer-epub-pdf.exe`、
-`target\release\mimageviewer-mcp.exe`、`target\release\mimageviewer-musicvideo.exe` の5本が既に在ることを前提にする**。`--workspace` が
+`target\release\mimageviewer-mcp.exe`、`target\release\mimageviewer-musicvideo.exe`、`target\release\mimageviewer-browser-host.exe` の6本が既に在ることを前提にする**。`--workspace` が
 launcher package を含み、その build.rs が内包対象 exe の存在を検査するため、いずれかが
 無いと**テストが 1 件も走らないままビルドエラーで落ちる**。新しい clone や
-`cargo clean` 直後は、先に 5 本を作ってから走らせる (どちらでもよい):
+`cargo clean` 直後は、先に 6 本を作ってから走らせる (どちらでもよい):
 
 ```powershell
-.\scripts\build-release.ps1     # core -> remote -> EPUB worker -> MCP -> editor -> launcher を正しい順で作る
+.\scripts\build-release.ps1     # core -> remote -> EPUB worker -> MCP -> editor -> browser-host -> launcher を正しい順で作る
 cargo build --release --bin mimageviewer-core
 cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --features embedded-web-assets
 cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf
 cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp
 cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo
+cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host
 ```
 
 `build-dist.ps1` は test-full を `cargo clean` の**前**に回すので、直前のビルド成果物が
@@ -408,6 +417,20 @@ VST3 bridge、署名、packagingなどrelease構成そのものを確認する�
   試験用 portable ビルドを使い捨ての path で起動することは、毎回の承認なしに常設で許可されている。範囲と条件は
   [docs/interactive-release-verification.md](docs/interactive-release-verification.md) の該当節と
   [docs/nightly-combination-test-plan.md](docs/nightly-combination-test-plan.md) §11。Sandbox の外には広げない。
+- **例外 (2026-11-15 利用者決定)**: サブ PC では、製品のインストーラ (配布版・開発中の版) を確認のために継続して
+  使ってよい。サブ PC にインストール済みの mIV は、確認のために更新・アンインストールしてよい (利用者の言葉:
+  「サブPCについて、製品のインストーラを継続的につかってもよいとしたいと思います。サブPCにインストール済みのｍIVは、
+  確認のために更新・削除したりしても問題ありません。」)。データは試験用の場所 (`--data-dir` 等) に向け、アンインストールの
+  「設定とキャッシュを削除しますか」は本物の `%APPDATA%` を指すので「いいえ」を選ぶ。メイン PC には広げない。
+- **ノート PC (サブ PC2) にも同じ扱い (2026-11-22 利用者決定)**: 確認用に追加するノート PC (サブ PC2) は、上の
+  サブ PC の例外 (Sandbox での試験用ビルドの起動・製品インストーラの使用・インストール済み mIV の更新と削除) と同じ範囲で
+  使ってよい (利用者の言葉: 「サブPCと同様、ノートPCも同じ権限でつかって良いこととしたいと思います。」)。条件 (試験用の
+  データの場所、アンインストール時の「いいえ」、メイン PC には広げない) も同じ。
+- **サブ PC とノート PC の `%APPDATA%` も使ってよい (2026-11-22 利用者決定)**: 確認に必要なら、サブ PC・サブ PC2 の
+  既定のデータフォルダ (`%APPDATA%\mimageviewer`) で mIV を動かしてよい (利用者の言葉: 「必要であればサブPCのAPPDATA以下も
+  つかってもらっても大丈夫です。どちらもメインではつかっておらず、動作確認程度にしかつかっていない環境です。」)。
+  既定のデータフォルダでしか確かめられない確認 (ブラウザ連携の登録など) に使い、それ以外は今までどおり使い捨ての
+  `--data-dir` を使う。メイン PC には広げない。
 - ユニットテストで再現できない Windows ネイティブ挙動を変えたら、実機確認を頼む前に検証用バイナリを用意する
   (core 内の挙動は `.\scripts\build-dev.ps1`、release 構成に依存する挙動は `.\scripts\build-release.ps1`)。
   エージェントのツールから呼ぶときは `*>&1` を付けない。

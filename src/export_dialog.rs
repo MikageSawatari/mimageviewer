@@ -204,7 +204,7 @@ mod composite_tests {
         let compose = started.elapsed();
 
         let started = Instant::now();
-        let scaled = scale_export_pixels(Cow::Owned(composed), ExportScale::Full)
+        let scaled = scale_export_pixels(Cow::Owned(composed.image), ExportScale::Full)
             .unwrap()
             .into_owned();
         let scale = started.elapsed();
@@ -277,9 +277,9 @@ mod composite_tests {
         assert_eq!(
             entries
                 .iter()
-                .map(|entry| (entry.label.as_str(), entry.suffix))
+                .map(|entry| (entry.label.as_str(), entry.suffix.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("1 / 3", 1), ("2 / 3", 2), ("3 / 3", 3)]
+            vec![("1 / 3", "1"), ("2 / 3", "2"), ("3 / 3", "3")]
         );
         assert_eq!(entries[1].crop_override, Some((frames[1], [832, 400])));
         assert!(entries.iter().all(|entry| entry.conceal_preset.is_none()));
@@ -305,12 +305,12 @@ mod composite_tests {
         assert_eq!(
             entries
                 .iter()
-                .map(|entry| (entry.label.as_str(), entry.suffix))
+                .map(|entry| (entry.label.as_str(), entry.suffix.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                ("現在の設定", 0),
-                ("プリセット1: one", 1),
-                ("プリセット4", 4),
+                ("現在の設定", "0"),
+                ("プリセット1: one", "1"),
+                ("プリセット4", "4"),
             ]
         );
         assert!(entries[0].conceal_preset.is_none());
@@ -323,15 +323,61 @@ mod composite_tests {
     }
 
     #[test]
+    fn sns_split_filename_numbers_follow_total_digits_and_reserve_every_target() {
+        for total in [3, 9, 10, 12, 20] {
+            let frames = vec![crate::export_crop::CropRect::full(10, 10); total];
+            let entries = plan_export_entries(
+                &frames,
+                Some([10, 10]),
+                &[true; 5],
+                true,
+                &[None, None, None, None],
+            )
+            .unwrap();
+            let suffixes: Vec<&str> = entries.iter().map(|entry| entry.suffix.as_str()).collect();
+            let expected: Vec<String> = (1..=total)
+                .map(|n| {
+                    if total < 10 {
+                        n.to_string()
+                    } else {
+                        format!("{n:02}")
+                    }
+                })
+                .collect();
+            assert_eq!(suffixes, expected);
+            for suffix in &suffixes {
+                let temp = tempfile::tempdir().unwrap();
+                assert_eq!(
+                    resolve_session_basename(temp.path(), "split", "png", &suffixes).unwrap(),
+                    "split"
+                );
+                let occupied = temp.path().join(format!("split_{suffix}.png"));
+                assert_eq!(target_path(temp.path(), "split", suffix, "png"), occupied);
+                std::fs::write(&occupied, b"occupied").unwrap();
+                std::fs::write(
+                    temp.path().join(format!("split_0001_{suffix}.png")),
+                    b"occupied",
+                )
+                .unwrap();
+                assert_eq!(
+                    resolve_session_basename(temp.path(), "split", "png", &suffixes).unwrap(),
+                    "split_0002"
+                );
+                assert_eq!(std::fs::read(occupied).unwrap(), b"occupied");
+            }
+        }
+    }
+
+    #[test]
     fn session_basename_keeps_a_free_name_and_reserves_every_suffix() {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(
-            resolve_session_basename(temp.path(), "sample", "png", &[0, 1]).unwrap(),
+            resolve_session_basename(temp.path(), "sample", "png", &["0", "1"]).unwrap(),
             "sample"
         );
         std::fs::write(temp.path().join("sample_1.png"), b"occupied").unwrap();
         assert_eq!(
-            resolve_session_basename(temp.path(), "sample", "png", &[0, 1]).unwrap(),
+            resolve_session_basename(temp.path(), "sample", "png", &["0", "1"]).unwrap(),
             "sample_0001"
         );
     }
@@ -421,7 +467,8 @@ pub enum ExportSource {
 #[derive(Clone)]
 pub struct ExportEntry {
     pub label: String,
-    pub suffix: u8,
+    /// File-name number, including any zero padding decided by `plan_export_entries`.
+    pub suffix: String,
     pub conceal_preset: Option<ConcealPreset>,
     /// SNS 分割の枠と、その枠を作成したときの合成画像サイズ。
     pub crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
@@ -469,6 +516,7 @@ impl ExportPageComposite {
 }
 
 pub enum ExportComposite {
+    PlaneView(crate::plane_view_wgpu::PlaneFrameRequest),
     Single(ExportPageComposite),
     Spread {
         left: ExportPageComposite,
@@ -477,9 +525,22 @@ pub enum ExportComposite {
 }
 
 impl ExportComposite {
+    pub(crate) fn output_size(&self, scale: ExportScale, fallback: [usize; 2]) -> [usize; 2] {
+        match self {
+            Self::PlaneView(request) => {
+                let size = request
+                    .with_choice(crate::plane_view_wgpu::PlaneOutputChoice::Export(scale))
+                    .size;
+                [size[0] as usize, size[1] as usize]
+            }
+            _ => scale.scaled_size(fallback),
+        }
+    }
+
     /// プリセット出力 (`_1`〜`_4`) を作れるか = 隠蔽マスクを持つページがあるか。
     pub fn has_conceal_mask(&self) -> bool {
         match self {
+            Self::PlaneView(_) => false,
             Self::Single(page) => page.has_conceal_mask,
             Self::Spread { left, right } => left.has_conceal_mask || right.has_conceal_mask,
         }
@@ -487,6 +548,7 @@ impl ExportComposite {
 
     pub(crate) fn includes_ai_stage(&self) -> bool {
         match self {
+            Self::PlaneView(_) => false,
             Self::Single(page) => page.edits.stage.includes_ai(),
             Self::Spread { left, right } => {
                 left.edits.stage.includes_ai() || right.edits.stage.includes_ai()
@@ -503,6 +565,7 @@ impl ExportComposite {
         crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     ) -> Result<[usize; 2], String> {
         match self {
+            Self::PlaneView(request) => Ok([request.size[0] as usize, request.size[1] as usize]),
             Self::Single(page) => page.render_size_with_crop(crop_override),
             Self::Spread { left, right } => {
                 let [left_w, left_h] = left.render_size_with_crop(crop_override)?;
@@ -574,6 +637,7 @@ pub(crate) fn plan_export_entries(
         let source_size = sns_split_source_size
             .ok_or_else(|| "SNS 分割枠の基準サイズがありません".to_string())?;
         let total = sns_split_frames.len();
+        let width = total.to_string().len();
         if total > usize::from(u8::MAX) {
             return Err("SNS 分割の枚数が多すぎます".to_string());
         }
@@ -583,7 +647,7 @@ pub(crate) fn plan_export_entries(
             .enumerate()
             .map(|(index, crop)| ExportEntry {
                 label: format!("{} / {total}", index + 1),
-                suffix: (index + 1) as u8,
+                suffix: format!("{:0width$}", index + 1),
                 conceal_preset: None,
                 crop_override: Some((crop, source_size)),
             })
@@ -594,7 +658,7 @@ pub(crate) fn plan_export_entries(
     if selection[0] {
         entries.push(ExportEntry {
             label: "現在の設定".to_string(),
-            suffix: 0,
+            suffix: "0".to_string(),
             conceal_preset: None,
             crop_override: None,
         });
@@ -613,7 +677,7 @@ pub(crate) fn plan_export_entries(
         };
         entries.push(ExportEntry {
             label,
-            suffix: (slot_idx + 1) as u8,
+            suffix: (slot_idx + 1).to_string(),
             conceal_preset: Some(preset),
             crop_override: None,
         });
@@ -623,6 +687,7 @@ pub(crate) fn plan_export_entries(
 
 #[derive(Clone, Debug)]
 pub struct ExportSuccess {
+    pub ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
     pub label: String,
     pub path: PathBuf,
 }
@@ -635,14 +700,50 @@ pub struct ExportFailure {
 
 #[derive(Clone, Debug)]
 pub enum ExportEvent {
-    Started { label: String },
+    Started {
+        label: String,
+    },
+    /// Combine card completed; advances work without counting an output.
+    Step {
+        label: String,
+    },
     Completed(ExportSuccess),
     Failed(ExportFailure),
+    Skipped {
+        label: String,
+        path: PathBuf,
+    },
+    ThumbnailNotice {
+        label: String,
+        path: PathBuf,
+        kinds: crate::save_with_metadata::ThumbnailNoticeKinds,
+    },
     Cancelled,
     AllDone,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportEnd {
+    Done,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportThumbnailNotice {
+    pub label: String,
+    pub path: PathBuf,
+    pub kinds: crate::save_with_metadata::ThumbnailNoticeKinds,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportOrigin {
+    Single,
+    Batch,
+    Combine,
+}
+
 pub struct ExportPending {
+    pub origin: ExportOrigin,
     pub cancel: Arc<AtomicBool>,
     pub rx: mpsc::Receiver<ExportEvent>,
     pub total: usize,
@@ -650,7 +751,9 @@ pub struct ExportPending {
     pub last_message: String,
     pub successes: Vec<ExportSuccess>,
     pub errors: Vec<ExportFailure>,
-    pub finished: bool,
+    pub skipped: Vec<ExportSuccess>,
+    pub thumbnail_notices: Vec<ExportThumbnailNotice>,
+    pub end: Option<ExportEnd>,
     pub cancel_requested: bool,
 }
 
@@ -667,6 +770,7 @@ pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, Stri
         .spawn(move || run_export(request, worker_cancel, tx))
         .map_err(|e| format!("エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {
+        origin: ExportOrigin::Single,
         cancel,
         rx,
         total,
@@ -674,7 +778,9 @@ pub fn spawn_export_worker(request: ExportRequest) -> Result<ExportPending, Stri
         last_message: "準備中".to_string(),
         successes: Vec::new(),
         errors: Vec::new(),
-        finished: false,
+        skipped: Vec::new(),
+        thumbnail_notices: Vec::new(),
+        end: None,
         cancel_requested: false,
     })
 }
@@ -683,7 +789,7 @@ pub fn resolve_session_basename(
     output_dir: &Path,
     requested_basename: &str,
     extension: &str,
-    suffixes: &[u8],
+    suffixes: &[&str],
 ) -> Result<String, String> {
     let base = crate::capture::basename_from_text(requested_basename);
     if suffixes.is_empty() {
@@ -704,7 +810,7 @@ pub fn resolve_session_basename(
     ))
 }
 
-pub fn target_path(output_dir: &Path, basename: &str, suffix: u8, extension: &str) -> PathBuf {
+pub fn target_path(output_dir: &Path, basename: &str, suffix: &str, extension: &str) -> PathBuf {
     output_dir.join(format!("{basename}_{suffix}.{extension}"))
 }
 
@@ -712,15 +818,21 @@ fn session_targets_available(
     output_dir: &Path,
     basename: &str,
     extension: &str,
-    suffixes: &[u8],
+    suffixes: &[&str],
 ) -> bool {
     suffixes
         .iter()
         .all(|suffix| !target_path(output_dir, basename, *suffix, extension).exists())
 }
 
-fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<ExportEvent>) {
+fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<ExportEvent>) {
     // ローカル AI 利用中であることを worker 終端まで remote の acquire barrier へ見せる。
+    let plane_view = matches!(&request.composite, ExportComposite::PlaneView(_));
+    if let ExportComposite::PlaneView(frame) = &mut request.composite {
+        *frame = frame.with_choice(crate::plane_view_wgpu::PlaneOutputChoice::Export(
+            request.scale,
+        ));
+    }
     let _local_ai_activity = request.local_ai_activity;
     let output_src_format = request.output_format.to_src_format();
     // 元 WebP がアニメーション WebP かを検査するため、original が WebP のときは
@@ -798,7 +910,7 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
         && request.original_format.supports_metadata_writeback()
         && request.original_format == output_src_format
         && (source_path.is_some() || source_bytes.is_some());
-    let options = SaveOptions {
+    let mut options = SaveOptions {
         jpeg_quality: 95,
         include_metadata,
         // source compositor の decode は通常ファイルも ZIP 内画像も EXIF Orientation を
@@ -806,6 +918,21 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
         // 外部ビューアでの二重回転を避ける。
         caller_applied_orientation: true,
         ..Default::default()
+    };
+    let page_has_hidden_edits = |page: &ExportPageComposite| {
+        let edits = &page.edits;
+        edits.erase.is_some()
+            || edits.conceal.is_some()
+            || edits.export_crop.is_some()
+            || edits.comic.is_some()
+            || edits.local_adjust.is_some()
+    };
+    let composite_has_hidden_edits = match &request.composite {
+        ExportComposite::PlaneView(_) => false,
+        ExportComposite::Single(page) => page_has_hidden_edits(page),
+        ExportComposite::Spread { left, right } => {
+            page_has_hidden_edits(left) || page_has_hidden_edits(right)
+        }
     };
     let extension = request.output_format.extension();
     let decoded = match decode_export_composite(&request.composite, &cancel, request.raw.as_ref()) {
@@ -839,7 +966,7 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
         let path = target_path(
             &request.output_dir,
             &request.basename,
-            entry.suffix,
+            &entry.suffix,
             extension,
         );
         // 複数バリエーションでは前の entry のために decode 結果を残す必要があるが、
@@ -884,7 +1011,13 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
             let _ = tx.send(ExportEvent::Cancelled);
             return;
         }
-        let pixels = match scale_export_pixels(Cow::Owned(pixels), request.scale) {
+        let ai_results = pixels.ai_results;
+        let pixels = pixels.image;
+        let pixels = match if plane_view {
+            Ok(Cow::Owned(pixels))
+        } else {
+            scale_export_pixels(Cow::Owned(pixels), request.scale)
+        } {
             Ok(pixels) => pixels,
             Err(message) => {
                 let _ = tx.send(ExportEvent::Failed(ExportFailure {
@@ -902,6 +1035,8 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
             let _ = tx.send(ExportEvent::Cancelled);
             return;
         }
+        options.thumbnail_notice_for_hidden_edits =
+            composite_has_hidden_edits || entry.crop_override.is_some();
         match save_image_with_metadata(
             pixels.as_ref(),
             source_path,
@@ -910,11 +1045,23 @@ fn run_export(request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<
             output_src_format.clone(),
             &options,
         ) {
-            Ok(()) => {
+            Ok(kinds) => {
                 let _ = tx.send(ExportEvent::Completed(ExportSuccess {
-                    label: entry.label,
-                    path,
+                    ai_results,
+                    label: entry.label.clone(),
+                    path: path.clone(),
                 }));
+                if !kinds.is_empty() {
+                    let _ = tx.send(ExportEvent::ThumbnailNotice {
+                        label: entry.label,
+                        path: path.clone(),
+                        kinds,
+                    });
+                    crate::logger::log(&format!(
+                        "export thumbnail metadata: {}: {kinds:?}",
+                        path.display(),
+                    ));
+                }
             }
             Err(SaveError::IoError(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let _ = tx.send(ExportEvent::Failed(ExportFailure {
@@ -963,6 +1110,7 @@ pub(crate) struct DecodedExportPage<'a> {
 /// decode 結果と、その結果を作ったページ要求を同じ variant に束ねる。
 /// これにより Single / Spread の組み合わせ不一致を型で表現不能にする。
 pub(crate) enum DecodedExportComposite<'a> {
+    PlaneView(crate::plane_view_wgpu::PlaneFrameRequest),
     Single(DecodedExportPage<'a>),
     Spread {
         left: DecodedExportPage<'a>,
@@ -1014,6 +1162,9 @@ pub(crate) fn decode_export_composite<'a>(
     raw: Option<&crate::raw::RawDecodeContext>,
 ) -> Result<DecodedExportComposite<'a>, ExportRenderError> {
     match composite {
+        ExportComposite::PlaneView(request) => {
+            Ok(DecodedExportComposite::PlaneView(request.clone()))
+        }
         ExportComposite::Single(page) => Ok(DecodedExportComposite::Single(decode_export_page(
             page, cancel, raw,
         )?)),
@@ -1024,13 +1175,53 @@ pub(crate) fn decode_export_composite<'a>(
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderedExportImage {
+    pub(crate) image: egui::ColorImage,
+    pub(crate) ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+}
+impl std::ops::Deref for RenderedExportImage {
+    type Target = egui::ColorImage;
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+impl RenderedExportImage {
+    fn plain(image: egui::ColorImage) -> Self {
+        Self {
+            image,
+            ai_results: Vec::new(),
+        }
+    }
+    fn spread(left: Self, right: Self) -> Result<Self, String> {
+        let image = crate::capture::combine_spread_color_images(&left, &right)?;
+        let mut ai_results = left.ai_results;
+        ai_results.extend(right.ai_results);
+        Ok(Self { image, ai_results })
+    }
+}
+impl PartialEq<egui::ColorImage> for RenderedExportImage {
+    fn eq(&self, other: &egui::ColorImage) -> bool {
+        self.image == *other
+    }
+}
+impl PartialEq<RenderedExportImage> for egui::ColorImage {
+    fn eq(&self, other: &RenderedExportImage) -> bool {
+        *self == other.image
+    }
+}
+
 fn render_export_composite(
     decoded: &DecodedExportComposite<'_>,
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     match decoded {
+        DecodedExportComposite::PlaneView(request) => request
+            .color_image()
+            .map(RenderedExportImage::plain)
+            .map_err(ExportRenderError::Failed),
         DecodedExportComposite::Single(decoded) => render_export_page(
             decoded.edits,
             decoded.image.clone(),
@@ -1053,7 +1244,7 @@ fn render_export_composite(
                 crop_override,
                 cancel,
             )?;
-            Ok(crate::capture::combine_spread_color_images(&left, &right)?)
+            Ok(RenderedExportImage::spread(left, right)?)
         }
     }
 }
@@ -1063,8 +1254,12 @@ pub(crate) fn render_export_composite_owned(
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     match decoded {
+        DecodedExportComposite::PlaneView(request) => request
+            .color_image()
+            .map(RenderedExportImage::plain)
+            .map_err(ExportRenderError::Failed),
         DecodedExportComposite::Single(decoded) => {
             render_export_page(decoded.edits, decoded.image, preset, crop_override, cancel)
         }
@@ -1072,7 +1267,7 @@ pub(crate) fn render_export_composite_owned(
             let left = render_export_page(left.edits, left.image, preset, crop_override, cancel)?;
             let right =
                 render_export_page(right.edits, right.image, preset, crop_override, cancel)?;
-            Ok(crate::capture::combine_spread_color_images(&left, &right)?)
+            Ok(RenderedExportImage::spread(left, right)?)
         }
     }
 }
@@ -1083,8 +1278,12 @@ fn render_export_page(
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     crate::books::compose_export_entry(decoded, edits, preset, crop_override, Arc::clone(cancel))
+        .map(|result| RenderedExportImage {
+            image: result.image,
+            ai_results: vec![result.info],
+        })
         .map_err(|message| {
             if cancel.load(Ordering::Relaxed) {
                 ExportRenderError::Cancelled
@@ -1108,6 +1307,24 @@ pub(crate) fn scale_export_pixels<'a>(
     if [new_w, new_h] == [w, h] {
         return Ok(pixels);
     }
+    resize_export_pixels(
+        pixels,
+        [new_w, new_h],
+        crate::fast_resize::Quality::Lanczos3,
+    )
+}
+
+/// Shared resize implementation; legacy callers retain their Lanczos3 behavior.
+pub(crate) fn resize_export_pixels<'a>(
+    pixels: Cow<'a, egui::ColorImage>,
+    target: [usize; 2],
+    quality: crate::fast_resize::Quality,
+) -> Result<Cow<'a, egui::ColorImage>, String> {
+    let [w, h] = pixels.size;
+    let [new_w, new_h] = target;
+    if target == pixels.size {
+        return Ok(pixels);
+    }
     let src_w = u32::try_from(w).map_err(|_| "エクスポート画像の幅が大きすぎます".to_string())?;
     let src_h = u32::try_from(h).map_err(|_| "エクスポート画像の高さが大きすぎます".to_string())?;
     let dst_w =
@@ -1117,12 +1334,7 @@ pub(crate) fn scale_export_pixels<'a>(
     let rgba = crate::capture::color_image_to_rgba(pixels.as_ref());
     let src = image::RgbaImage::from_raw(src_w, src_h, rgba)
         .ok_or_else(|| "エクスポート画像の RGBA バッファが不正です".to_string())?;
-    let resized = crate::fast_resize::resize_rgba8_exact(
-        &src,
-        dst_w,
-        dst_h,
-        crate::fast_resize::Quality::Lanczos3,
-    );
+    let resized = crate::fast_resize::resize_rgba8_exact(&src, dst_w, dst_h, quality);
     Ok(Cow::Owned(egui::ColorImage::from_rgba_unmultiplied(
         [new_w, new_h],
         resized.as_raw(),

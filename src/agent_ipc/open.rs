@@ -1,7 +1,7 @@
-//! One agent UI admission owner for Open, tags and ratings. Open keeps the
-//! existing activation path; metadata targets are prepared on workers.
+//! One agent UI admission owner for Open, state reads, tags and ratings. Open
+//! keeps the existing activation path; metadata targets are prepared on workers.
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -47,12 +47,48 @@ impl Drop for OpenPermit {
 #[derive(Debug)]
 pub(crate) enum UiOpenOutcome {
     Admitted,
+    Read(mimageviewer_agent_ipc::ViewState),
+    Settings(mimageviewer_agent_ipc::SettingsPage),
+    Operations(mimageviewer_agent_ipc::OperationsPage),
+    StackScriptAdmitted {
+        enabled: bool,
+    },
+    OperationScriptAdmitted {
+        snapshot: super::operation_script::AdmissionSnapshot,
+        queued: Result<(), String>,
+    },
+    SoundChainAdmitted(crate::effetune::sound_service::SoundTicket),
     Written(Result<mimageviewer_agent_ipc::Payload, AgentError>),
     Refused(AgentError),
 }
 
 pub(crate) enum UiRequestKind {
     Open(ActivationOpenPath),
+    GetViewState {
+        default_books_root: std::path::PathBuf,
+    },
+    GetSettings {
+        query: Option<String>,
+        keys: Option<Vec<String>>,
+        page: Option<u32>,
+    },
+    GetOperations(mimageviewer_agent_ipc::OperationsQuery),
+    SetOperations {
+        args: mimageviewer_agent_ipc::OperationEdits,
+        client_name: String,
+    },
+    SetSettings {
+        changes: serde_json::Map<String, serde_json::Value>,
+        client_name: String,
+    },
+    SetFavorite(super::favorite::PreparedFavorite),
+    StackScriptAdmission,
+    OperationScript(crate::operation_script::AgentScriptRequest),
+    SoundChain {
+        request: crate::effetune::sound_service::SoundRequest,
+        client_name: String,
+        permit: Option<Weak<super::Permit>>,
+    },
     TagWrite(super::metadata_write::PreparedTags),
     RatingWrite(super::metadata_write::PreparedRatings),
 }
@@ -79,6 +115,12 @@ impl UiOpenRequest {
 
     pub(crate) fn complete(self, outcome: UiOpenOutcome) {
         let _ = self.reply.send(outcome);
+    }
+
+    /// Transfer the prepared request without cloning its parameter document
+    /// on the UI thread. The handler still completes in this one UI turn.
+    pub(crate) fn complete_with(self, handle: impl FnOnce(UiRequestKind) -> UiOpenOutcome) {
+        let _ = self.reply.send(handle(self.kind));
     }
 }
 
@@ -188,9 +230,288 @@ impl OpenController {
         client_name: String,
         dispatch: Arc<UiRequestDispatch>,
     ) -> Result<UiOpenOutcome, AgentError> {
-        self.dispatch_request(&ctx.cancel, dispatch, UI_REPLY_TIMEOUT, || {
-            super::metadata_write::prepare(command, ctx, client_name).map(UiRequestKind::from)
+        self.dispatch_request(&ctx.cancel, dispatch, UI_REPLY_TIMEOUT, || match command {
+            mimageviewer_agent_ipc::Command::SetOperations(args) => {
+                args.validate()
+                    .map_err(|message| AgentError::new(ErrorCode::BadRequest, message))?;
+                ctx.checkpoint()?;
+                Ok(UiRequestKind::SetOperations { args, client_name })
+            }
+            mimageviewer_agent_ipc::Command::SetSettings { changes } => {
+                if changes.is_empty() || changes.len() > mimageviewer_agent_ipc::MAX_SETTINGS_KEYS {
+                    return Err(super::error(
+                        mimageviewer_agent_ipc::ErrorCode::BadRequest,
+                        "設定は 1～32 項目で指定してください",
+                    ));
+                }
+                crate::settings_transfer::validate_stage1_paths(&changes).map_err(|message| {
+                    super::error(mimageviewer_agent_ipc::ErrorCode::BadRequest, &message)
+                })?;
+                ctx.checkpoint()?;
+                Ok(UiRequestKind::SetSettings {
+                    changes,
+                    client_name,
+                })
+            }
+            mimageviewer_agent_ipc::Command::SetFavorite {
+                path,
+                name,
+                item_index,
+                container_index,
+            } => {
+                super::favorite::prepare(path, name, item_index, container_index, client_name, ctx)
+                    .map(UiRequestKind::SetFavorite)
+            }
+            other => {
+                super::metadata_write::prepare(other, ctx, client_name).map(UiRequestKind::from)
+            }
         })
+    }
+
+    pub(super) fn execute_operations_read(
+        self: &Arc<Self>,
+        args: mimageviewer_agent_ipc::OperationsQuery,
+        ctx: &super::ReadContext,
+    ) -> Result<mimageviewer_agent_ipc::OperationsPage, AgentError> {
+        args.validate()
+            .map_err(|message| AgentError::new(ErrorCode::BadRequest, message))?;
+        ctx.checkpoint()?;
+        match self.dispatch_request(
+            &ctx.cancel,
+            Arc::new(UiRequestDispatch::pending()),
+            UI_REPLY_TIMEOUT,
+            || Ok(UiRequestKind::GetOperations(args)),
+        )? {
+            UiOpenOutcome::Operations(page) => Ok(page),
+            UiOpenOutcome::Refused(error) => Err(error),
+            _ => Err(super::internal()),
+        }
+    }
+
+    pub(super) fn execute_settings_read(
+        self: &Arc<Self>,
+        query: Option<String>,
+        keys: Option<Vec<String>>,
+        page: Option<u32>,
+        ctx: &super::ReadContext,
+    ) -> Result<mimageviewer_agent_ipc::SettingsPage, AgentError> {
+        ctx.checkpoint()?;
+        let result = self.dispatch_request(
+            &ctx.cancel,
+            Arc::new(UiRequestDispatch::pending()),
+            UI_REPLY_TIMEOUT,
+            || Ok(UiRequestKind::GetSettings { query, keys, page }),
+        )?;
+        match result {
+            UiOpenOutcome::Settings(page) => Ok(page),
+            UiOpenOutcome::Refused(error) => Err(error),
+            _ => Err(super::internal()),
+        }
+    }
+
+    pub(super) fn execute_stack_script(
+        self: &Arc<Self>,
+        source: Option<String>,
+        part: Option<u32>,
+        expected_sha256: Option<String>,
+        ctx: &super::ReadContext,
+        client_name: String,
+        dispatch: Arc<UiRequestDispatch>,
+        changes: &super::changes::ChangeController,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        super::stack_script::validate_arguments(
+            source.as_deref(),
+            part,
+            expected_sha256.as_deref(),
+        )?;
+        ctx.checkpoint()?;
+        let admission = self.stack_script_admission(&ctx.cancel, dispatch)?;
+        match admission {
+            UiOpenOutcome::StackScriptAdmitted { enabled } => {
+                // The claimed request owns its result. Only this agent worker
+                // waits for file work; the UI has already returned admission.
+                Ok(UiOpenOutcome::Written(super::stack_script::execute(
+                    source,
+                    part,
+                    expected_sha256,
+                    enabled,
+                    &client_name,
+                    changes,
+                )))
+            }
+            UiOpenOutcome::Refused(error) => Ok(UiOpenOutcome::Refused(error)),
+            _ => Err(super::internal()),
+        }
+    }
+
+    pub(super) fn execute_operation_script(
+        self: &Arc<Self>,
+        source: Option<String>,
+        part: Option<u32>,
+        expected_sha256: Option<String>,
+        ctx: &super::ReadContext,
+        client_name: String,
+        dispatch: Arc<UiRequestDispatch>,
+        changes: &super::changes::ChangeController,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        super::operation_script::validate_arguments(
+            source.as_deref(),
+            part,
+            expected_sha256.as_deref(),
+        )?;
+        let writing = source.is_some();
+        if writing {
+            super::operation_script::check_write_budget()?;
+        }
+        ctx.checkpoint()?;
+        let (reply, receive) = mpsc::channel();
+        let job = crate::operation_script::AgentScriptRequest {
+            source,
+            expected_sha256: expected_sha256.clone(),
+            reply,
+        };
+        let admission = self.dispatch_request(&ctx.cancel, dispatch, UI_REPLY_TIMEOUT, || {
+            Ok(UiRequestKind::OperationScript(job))
+        })?;
+        match admission {
+            UiOpenOutcome::OperationScriptAdmitted { snapshot, queued } => {
+                // Only this worker waits. Claimed requests retain their eventual
+                // result even if the outer deadline or cancellation has passed.
+                let outcome = queued.and_then(|()| {
+                    receive.recv().map_err(|_| {
+                        "操作のスクリプトのworkerが結果を返さず終了しました".to_owned()
+                    })?
+                });
+                let result = if writing {
+                    super::operation_script::complete_write(
+                        outcome.and_then(|value| match value {
+                            crate::operation_script::AgentScriptOutcome::Write(value) => Ok(value),
+                            _ => Err("操作のスクリプトの書き込み結果を確認できません".into()),
+                        }),
+                        &snapshot,
+                        &client_name,
+                        changes,
+                    )
+                } else {
+                    match outcome {
+                        Ok(crate::operation_script::AgentScriptOutcome::Read(document)) => {
+                            super::operation_script::read_result(
+                                &document,
+                                &snapshot,
+                                part,
+                                expected_sha256.as_deref(),
+                            )
+                            .map(mimageviewer_agent_ipc::Payload::OperationScript)
+                        }
+                        _ => {
+                            crate::logger::log("agent_ipc: tool=operation_script read_failed");
+                            Err(super::error(
+                                ErrorCode::Internal,
+                                "操作のスクリプトを読み込めませんでした",
+                            ))
+                        }
+                    }
+                };
+                Ok(UiOpenOutcome::Written(result))
+            }
+            UiOpenOutcome::Refused(error) => Ok(UiOpenOutcome::Refused(error)),
+            _ => Err(super::internal()),
+        }
+    }
+
+    pub(super) fn execute_sound_chain(
+        self: &Arc<Self>,
+        args: mimageviewer_agent_ipc::SoundChainRequest,
+        ctx: &super::ReadContext,
+        client_name: String,
+        dispatch: Arc<UiRequestDispatch>,
+        permit: Arc<super::Permit>,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        let request = super::sound_chain::prepare_request(args)?;
+        ctx.checkpoint()?;
+        // Keep the strong owner on this worker while the UI decides. Pending
+        // queue entries must not retain a slot after cancellation. If claim
+        // wins the shared CAS, dispatch_request waits for the UI reply, keeping
+        // this owner alive until the UI upgrades it and submits the job.
+        let admission = self.dispatch_request(&ctx.cancel, dispatch, UI_REPLY_TIMEOUT, || {
+            Ok(UiRequestKind::SoundChain {
+                request,
+                client_name,
+                permit: Some(Arc::downgrade(&permit)),
+            })
+        })?;
+        match admission {
+            UiOpenOutcome::SoundChainAdmitted(ticket) => {
+                // UI has already submitted the accepted request to the FIFO.
+                // Only this worker waits, within the parent tool's deadline.
+                let result = super::sound_chain::wire_result(
+                    ticket.with_wait_budget(ctx.remaining()).wait(),
+                )?;
+                Ok(UiOpenOutcome::Written(Ok(
+                    mimageviewer_agent_ipc::Payload::SoundChain(result),
+                )))
+            }
+            UiOpenOutcome::Refused(error) => Ok(UiOpenOutcome::Refused(error)),
+            _ => Err(super::internal()),
+        }
+    }
+
+    fn stack_script_admission(
+        self: &Arc<Self>,
+        cancel: &AtomicBool,
+        dispatch: Arc<UiRequestDispatch>,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        self.dispatch_request(cancel, dispatch, UI_REPLY_TIMEOUT, || {
+            Ok(UiRequestKind::StackScriptAdmission)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stack_script_admission_for_test(
+        self: &Arc<Self>,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        self.stack_script_admission(
+            &AtomicBool::new(false),
+            Arc::new(UiRequestDispatch::pending()),
+        )
+    }
+
+    pub(super) fn execute_view_state(
+        self: &Arc<Self>,
+        ctx: &super::ReadContext,
+    ) -> Result<mimageviewer_agent_ipc::ViewState, AgentError> {
+        ctx.checkpoint()?;
+        self.execute_view_state_read(&ctx.cancel)
+    }
+
+    fn execute_view_state_read(
+        self: &Arc<Self>,
+        cancel: &AtomicBool,
+    ) -> Result<mimageviewer_agent_ipc::ViewState, AgentError> {
+        let outcome = self.dispatch_request(
+            cancel,
+            Arc::new(UiRequestDispatch::pending()),
+            UI_REPLY_TIMEOUT,
+            // Known-folder resolution may call the shell. Keep it on this
+            // worker; the UI chooses its live explicit book_root if present.
+            || {
+                Ok(UiRequestKind::GetViewState {
+                    default_books_root: crate::books::default_books_root(),
+                })
+            },
+        )?;
+        match outcome {
+            UiOpenOutcome::Read(state) => Ok(state),
+            UiOpenOutcome::Refused(error) => Err(error),
+            _ => Err(super::internal()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_view_state_for_test(
+        self: &Arc<Self>,
+    ) -> Result<mimageviewer_agent_ipc::ViewState, AgentError> {
+        self.execute_view_state_read(&AtomicBool::new(false))
     }
 
     #[cfg(test)]
@@ -202,6 +523,32 @@ impl OpenController {
         timeout: Duration,
     ) -> Result<UiOpenOutcome, AgentError> {
         self.dispatch_request(cancel, dispatch, timeout, || Ok(prepared.into()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_settings_for_test(
+        self: &Arc<Self>,
+        kind: UiRequestKind,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        self.dispatch_request(
+            &AtomicBool::new(false),
+            Arc::new(UiRequestDispatch::pending()),
+            UI_REPLY_TIMEOUT,
+            || Ok(kind),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_favorite_for_test(
+        self: &Arc<Self>,
+        favorite: super::favorite::PreparedFavorite,
+    ) -> Result<UiOpenOutcome, AgentError> {
+        self.dispatch_request(
+            &AtomicBool::new(false),
+            Arc::new(UiRequestDispatch::pending()),
+            UI_REPLY_TIMEOUT,
+            || Ok(UiRequestKind::SetFavorite(favorite)),
+        )
     }
 
     fn dispatch_request(
@@ -235,8 +582,8 @@ impl OpenController {
             return Err(cancelled());
         }
         let (reply, receiver) = mpsc::sync_channel(1);
-        // Only Open restores/foregrounds the window. Metadata requests wake the
-        // UI through repaint below, including minimized and tray-hidden windows.
+        // Only Open restores/foregrounds the window. Reads and metadata requests
+        // wake the UI through repaint, including minimized/tray-hidden windows.
         if matches!(&kind, UiRequestKind::Open(_)) {
             #[cfg(not(test))]
             crate::single_instance::signal_activate_existing();
@@ -302,7 +649,13 @@ fn outcome_result(reply: UiOpenOutcome) -> Result<OpenResult, AgentError> {
             message: "mIV で開く処理を始めました".to_owned(),
         }),
         UiOpenOutcome::Refused(error) => Err(error),
-        UiOpenOutcome::Written(_) => Err(open_failed()),
+        UiOpenOutcome::Written(_)
+        | UiOpenOutcome::Read(_)
+        | UiOpenOutcome::Operations(_)
+        | UiOpenOutcome::Settings(_)
+        | UiOpenOutcome::StackScriptAdmitted { .. }
+        | UiOpenOutcome::OperationScriptAdmitted { .. }
+        | UiOpenOutcome::SoundChainAdmitted(_) => Err(open_failed()),
     }
 }
 

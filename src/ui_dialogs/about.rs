@@ -5,6 +5,7 @@ use eframe::egui;
 
 const EGUI_LICENSE_MIT: &str = include_str!("../../vendor/egui-wgpu/LICENSE-MIT");
 const EGUI_LICENSE_APACHE: &str = include_str!("../../vendor/egui-wgpu/LICENSE-APACHE");
+const PDFIUM_LICENSE: &str = include_str!("../../PDFIUM-LICENSE.txt");
 const LIBAVIF_LICENSE: &str = include_str!("../../LIBAVIF-LICENSE.txt");
 const DAV1D_LICENSE: &str = include_str!("../../DAV1D-LICENSE.txt");
 const LIBYUV_LICENSE: &str = include_str!("../../LIBYUV-LICENSE.txt");
@@ -14,6 +15,7 @@ const RUST_DEFLATE_NOTICES: &str = include_str!("../../RUST-DEFLATE-NOTICES.txt"
 const EVERYTHING_IPC_NOTICE: &str = include_str!("../../EVERYTHING-IPC-NOTICE.txt");
 const LIBJPEG_TURBO_LICENSE: &str = include_str!("../../LIBJPEG-TURBO-LICENSE.txt");
 const VLM_WORKER_LICENSE: &str = include_str!("../../VLM-WORKER-LICENSE.txt");
+const YUNET_LICENSE: &str = include_str!("../../YUNET-LICENSE.txt");
 // HarmNet の推論と重みは core に埋め込むため、portable を含む全構成で表示する。
 const HARMNET_NOTICE: (&str, &str, &str) = (
     "EffeTune Note Spectrogram (HarmNet L)",
@@ -22,6 +24,8 @@ const HARMNET_NOTICE: (&str, &str, &str) = (
 );
 const IJG_ATTRIBUTION: &str =
     "This software is based in part on the work of the Independent JPEG Group.";
+const FREETYPE_ATTRIBUTION: &str =
+    "This software is based in part on the work of the FreeType Team.";
 
 fn draw_miv_sound_credits(ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("mIV Sound (MIT)").strong());
@@ -32,6 +36,19 @@ fn draw_miv_sound_credits(ui: &mut egui::Ui) {
     ] {
         ui.add(egui::Label::new(text).wrap());
     }
+}
+
+fn draw_ai_worker_credits(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("AI 説明文・文字起こし").strong());
+    ui.label("llama.cpp / whisper.cpp / ggml (MIT) を使用しています。");
+    draw_license_text(
+        ui,
+        "AI 説明文・文字起こしのライセンス・著作権表記 全文",
+        "about_vlm_worker_license",
+        VLM_WORKER_LICENSE,
+    );
+    ui.label("追加モデル: Qwen3.5-4B (Apache License 2.0)。モデルの LICENSE と NOTICE は環境設定の「AI 説明文」から保存先フォルダを開いて確認できます。");
+    ui.label(r"追加モデル: Whisper large-v3-turbo (MIT) の派生物。whisper.cpp で ggml 形式へ変換し、Q5_0 に量子化しています。再学習は行っていません。モデルの LICENSE と NOTICE は、データフォルダ内の addons\asr\ に保存されます。");
 }
 
 fn draw_license_text(ui: &mut egui::Ui, title: &str, id: &str, text: &str) {
@@ -194,6 +211,10 @@ impl App {
                         ui.label("LGPLv3-or-later — FFmpeg project");
                         ui.end_row();
 
+                        ui.label("PDFium");
+                        ui.label("BSD-3-Clause — The PDFium Authors");
+                        ui.end_row();
+
                         ui.label("AVIF (libavif / dav1d / libyuv)");
                         ui.label("BSD — AOMedia / VideoLAN / libyuv authors");
                         ui.end_row();
@@ -247,12 +268,26 @@ impl App {
                         ui.label("MIT — bloc97");
                         ui.end_row();
 
+                        // §1.931: Machado 2009 matrices taken from DaltonLens-Python,
+                        // Brettel 1997 tritan values from libDaltonLens.
+                        ui.label("DaltonLens-Python");
+                        ui.label("MIT — DaltonLens");
+                        ui.end_row();
+
+                        ui.label("libDaltonLens");
+                        ui.label("Unlicense (public domain)");
+                        ui.end_row();
+
                         ui.label("4x-NMKD-Siax-200k");
                         ui.label("WTFPL — Nmkd");
                         ui.end_row();
 
                         ui.label("MI-GAN");
                         ui.label("MIT");
+                        ui.end_row();
+
+                        ui.label("YuNet face detector");
+                        ui.label("MIT License, Copyright (c) 2020 Shiqi Yu");
                         ui.end_row();
 
                         ui.label("1xDeJPG_realplksr_otf");
@@ -296,14 +331,26 @@ impl App {
                 );
 
                 ui.add_space(8.0);
+                ui.add(egui::Label::new(FREETYPE_ATTRIBUTION).wrap());
+                draw_license_text(
+                    ui,
+                    "PDFium と内部部品のライセンス・著作権表記 全文",
+                    "about_pdfium_license",
+                    PDFIUM_LICENSE,
+                );
                 draw_raw_license_snapshot_fixture(ui);
                 ui.separator();
                 draw_avif_license_snapshot_fixture(ui);
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("AI 説明文").strong());
-                ui.label("llama.cpp / ggml (MIT) を使用しています。");
-                draw_license_text(ui, "AI 説明文のライセンス・著作権表記 全文", "about_vlm_worker_license", VLM_WORKER_LICENSE);
-                ui.label("追加モデル: Qwen3.5-4B (Apache License 2.0)。モデルの LICENSE と NOTICE は環境設定の「AI 説明文」から保存先フォルダを開いて確認できます。");
+                draw_ai_worker_credits(ui);
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("3D 写真").strong());
+                ui.label("追加モデル: Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物。重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています。再学習は行っていません。");
+                ui.label("モデルの LICENSE と NOTICE は、環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("任意で追加できる白黒漫画モデル").strong());
+                crate::ui_mangajanai::draw_credits(ui);
+                ui.label("モデルの LICENSE・LICENSE-1.0.0・NOTICE は、環境設定の「白黒漫画モデル」から保存先フォルダを開いて確認できます。");
 
                 draw_license_text(
                     ui,
@@ -316,6 +363,12 @@ impl App {
                     &format!("{} — MIT License 全文", HARMNET_NOTICE.0),
                     "about_harmnet_license",
                     HARMNET_NOTICE.2,
+                );
+                draw_license_text(
+                    ui,
+                    "YuNet face detector — MIT License 全文",
+                    "about_yunet_license",
+                    YUNET_LICENSE,
                 );
 
                 ui.add_space(6.0);
@@ -471,14 +524,32 @@ mod tests {
     }
 
     use super::{
-        DAV1D_LICENSE, EGUI_LICENSE_APACHE, EGUI_LICENSE_MIT, IJG_ATTRIBUTION, LIBAVIF_LICENSE,
-        LIBJPEG_TURBO_LICENSE, LIBRAW_LICENSE, LIBYUV_LICENSE, ZLIB_LICENSE,
+        DAV1D_LICENSE, EGUI_LICENSE_APACHE, EGUI_LICENSE_MIT, FREETYPE_ATTRIBUTION,
+        IJG_ATTRIBUTION, LIBAVIF_LICENSE, LIBJPEG_TURBO_LICENSE, LIBRAW_LICENSE, LIBYUV_LICENSE,
+        PDFIUM_LICENSE, ZLIB_LICENSE,
     };
+
+    #[test]
+    fn detect_yunet_license_matches_bundled_notice() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            super::YUNET_LICENSE,
+            std::fs::read_to_string(root.join("YUNET-LICENSE.txt")).unwrap()
+        );
+        assert_eq!(
+            super::YUNET_LICENSE,
+            std::fs::read_to_string(root.join("vendor/models/face_detection_yunet_LICENSE.txt"))
+                .unwrap()
+        );
+        assert!(super::YUNET_LICENSE.contains("MIT License"));
+        assert!(super::YUNET_LICENSE.contains("Copyright (c) 2020 Shiqi Yu"));
+    }
 
     #[test]
     fn embedded_raw_notices_equal_tracked_files_with_bsd_and_ijg_attribution() {
         for (file, embedded) in [
             ("LIBRAW-LICENSE.txt", LIBRAW_LICENSE),
+            ("PDFIUM-LICENSE.txt", PDFIUM_LICENSE),
             ("LIBAVIF-LICENSE.txt", LIBAVIF_LICENSE),
             ("DAV1D-LICENSE.txt", DAV1D_LICENSE),
             ("LIBYUV-LICENSE.txt", LIBYUV_LICENSE),
@@ -495,9 +566,29 @@ mod tests {
         assert!(ZLIB_LICENSE.contains("1995-2022 Jean-loup Gailly and Mark Adler"));
         assert!(ZLIB_LICENSE.contains("This notice may not be removed or altered"));
         assert!(LIBJPEG_TURBO_LICENSE.contains(IJG_ATTRIBUTION));
+        assert!(PDFIUM_LICENSE.contains(FREETYPE_ATTRIBUTION));
         assert!(LIBJPEG_TURBO_LICENSE.contains("Copyright (C)2009-2024 D. R. Commander."));
         assert!(LIBJPEG_TURBO_LICENSE.contains("Redistributions in binary form must reproduce"));
         assert!(LIBJPEG_TURBO_LICENSE.contains("LEGAL ISSUES"));
+    }
+
+    #[test]
+    fn pdfium_notices_match_all_vendor_files_and_version() {
+        // Keep the format in one place: generation and checking use the same script.
+        let regenerate = "python scripts/generate-pdfium-license.py";
+        let output = std::process::Command::new("python")
+            .args(["scripts/generate-pdfium-license.py", "--check"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap_or_else(|error| {
+                panic!("Cannot check PDFium notices: {error}; run {regenerate}")
+            });
+        assert!(
+            output.status.success(),
+            "PDFium notices are stale or could not be checked. Run {regenerate}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]
@@ -505,6 +596,50 @@ mod tests {
         assert!(EGUI_LICENSE_MIT.contains("Copyright (c) 2018-2021 Emil Ernerfeldt"));
         assert!(EGUI_LICENSE_APACHE.contains("Apache License"));
         assert!(EGUI_LICENSE_APACHE.contains("Version 2.0, January 2004"));
+    }
+
+    #[test]
+    fn ai_worker_credits_snapshot_light_and_dark() {
+        use super::VLM_WORKER_LICENSE;
+        use egui_kittest::kittest::Queryable;
+        let mut snapshots = egui_kittest::SnapshotResults::default();
+        for (name, theme) in [
+            (
+                "ai_worker_credits_light",
+                crate::os_theme::ResolvedTheme::Light,
+            ),
+            (
+                "ai_worker_credits_dark",
+                crate::os_theme::ResolvedTheme::Dark,
+            ),
+        ] {
+            let mut fonts_ready = false;
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(520.0, 300.0))
+                .build_ui(move |ui| {
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ui.ctx());
+                        fonts_ready = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    crate::os_theme::apply_resolved(ui.ctx(), theme);
+                    super::draw_ai_worker_credits(ui);
+                });
+            harness.run();
+            harness.get_by_label("AI 説明文・文字起こし");
+            harness.get_by_label("llama.cpp / whisper.cpp / ggml (MIT) を使用しています。");
+            harness.snapshot(name);
+            snapshots.extend(harness.take_snapshot_results());
+            // 同じ全文を開き、静的リンクした whisper.cpp の表記まで含むことを確認する。
+            harness
+                .get_by_label("AI 説明文・文字起こしのライセンス・著作権表記 全文")
+                .click();
+            harness.run();
+            harness.get_by_label(VLM_WORKER_LICENSE);
+            assert!(VLM_WORKER_LICENSE.contains("whisper.cpp source: v1.9.5"));
+        }
+        snapshots.unwrap();
     }
 
     #[test]
@@ -564,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn harmnet_notice_is_drawn_and_full_license_can_be_opened_in_every_build_flavor() {
+    fn pdfium_and_harmnet_notices_are_drawn_and_can_be_opened_in_every_build_flavor() {
         use egui_kittest::kittest::Queryable;
 
         let mut app = crate::app::setup_app_for_test();
@@ -590,16 +725,31 @@ mod tests {
                 app,
             );
         harness.run();
+        harness.get_by_label("PDFium");
+        harness.get_by_label("BSD-3-Clause — The PDFium Authors");
+        harness.get_by_label(FREETYPE_ATTRIBUTION);
         harness.get_by_label("EffeTune Note Spectrogram (HarmNet L)");
-        assert!(
-            harness.query_by_label(super::HARMNET_NOTICE.2).is_none(),
-            "the full text starts collapsed"
-        );
-        harness
-            .get_by_label("EffeTune Note Spectrogram (HarmNet L) — MIT License 全文")
-            .click_accesskit();
-        harness.run();
-        harness.get_by_label(super::HARMNET_NOTICE.2);
+        for (title, license) in [
+            (
+                "PDFium と内部部品のライセンス・著作権表記 全文",
+                PDFIUM_LICENSE,
+            ),
+            (
+                "EffeTune Note Spectrogram (HarmNet L) — MIT License 全文",
+                super::HARMNET_NOTICE.2,
+            ),
+        ] {
+            assert!(
+                harness.query_by_label(license).is_none(),
+                "the full text starts collapsed: {title}"
+            );
+            harness.get_by_label(title).click_accesskit();
+            harness.run();
+            harness.get_by_label(license);
+            // Close it again so later notices stay in the visible dialog area.
+            harness.get_by_label(title).click_accesskit();
+            harness.run();
+        }
     }
 
     #[test]

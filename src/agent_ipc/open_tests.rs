@@ -36,9 +36,9 @@ fn only_open_activates_and_every_ui_request_wakes_without_desktop_input() {
     }
 }
 
-fn prepared_ui_requests() -> [UiRequestKind; 4] {
+fn prepared_ui_requests() -> Vec<UiRequestKind> {
     use super::super::metadata_write::{PreparedRatings, PreparedTags};
-    [
+    vec![
         UiRequestKind::Open(ActivationOpenPath::received("C:\\fixture.jpg".into(), None)),
         UiRequestKind::TagWrite(PreparedTags {
             items: Vec::new(),
@@ -57,6 +57,33 @@ fn prepared_ui_requests() -> [UiRequestKind; 4] {
             stars: 3,
             client_name: "fixture".into(),
         }),
+        UiRequestKind::GetViewState {
+            default_books_root: "C:/books".into(),
+        },
+        UiRequestKind::GetSettings {
+            query: None,
+            keys: None,
+            page: None,
+        },
+        UiRequestKind::SetSettings {
+            changes: serde_json::Map::new(),
+            client_name: "fixture".into(),
+        },
+        UiRequestKind::SetFavorite(super::super::favorite::PreparedFavorite {
+            path: "C:/favorite".into(),
+            folder_check: Ok(()),
+            name: None,
+            item_index: None,
+            container_index: None,
+            default_books_root: "C:/books".into(),
+            client_name: "fixture".into(),
+        }),
+        UiRequestKind::StackScriptAdmission,
+        UiRequestKind::GetOperations(mimageviewer_agent_ipc::OperationsQuery::default()),
+        UiRequestKind::SetOperations {
+            args: mimageviewer_agent_ipc::OperationEdits::default(),
+            client_name: "fixture".into(),
+        },
     ]
 }
 

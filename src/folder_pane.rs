@@ -49,6 +49,276 @@ pub(crate) enum FolderPaneCommand {
     Open(PathBuf),
 }
 
+/// The last name activation in one pass replaces every earlier name activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FolderPaneActivation {
+    Open(PathBuf),
+    RefreshActive(PathBuf),
+}
+
+/// Diagnostic causes only; none of these participate in gesture adjudication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPaneGestureReset {
+    FocusGrid,
+    SuspendDisplay,
+    ReloadForActive,
+    SelectDrive,
+    SelectedDriveRemoved,
+    DisplayNotVisible,
+    DisplayNotFresh,
+    TreeFocusLost,
+    TreeKeyPressed,
+    ContinuationMainChromeBlocked { block_reason: Option<&'static str> },
+    PointerWitnessMissing,
+    PointerWitnessMismatch,
+    ReleaseWitnessMissing,
+    ReleaseButtonMismatch,
+    ExtraPointerOrReleaseWitness,
+    PaneDisabled,
+    SingleMainChromeBlocked { block_reason: Option<&'static str> },
+    ArrowMainChromeBlocked { block_reason: Option<&'static str> },
+    ToggleMainChromeBlocked { block_reason: Option<&'static str> },
+    NonPrimaryArrowActivation,
+    NonPrimaryLabelActivation,
+    InputCancelled,
+    PressRejected,
+    ReleaseRejected,
+    TouchSingleCompleted,
+    ArrowCompleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPaneGestureNotContinued {
+    MixedInputSourceWhilePressed,
+    ArrowWidgetHit,
+    ArrowRectHit,
+    InputSourceNotMouse,
+    ContinueNotAllowed,
+    DistanceExceeded,
+    ReleaseTimeOutsideDoubleClickDelay,
+    PreviousPressNotReleased,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPaneGestureInputDiscard {
+    NonRootViewport,
+    PassAlreadyRecognized,
+    WindowFocusLost,
+    TouchCancelled,
+    NonPrimaryButton,
+    AmbiguousTouchBatch,
+    SuppressedPointerEdge,
+}
+
+/// Diagnostic explanation of the UI-side continuation gate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FolderPaneGestureContinuationGate {
+    MainChromeBlocked,
+    LayerRejected,
+    OutsideDisplayRect,
+    HitRejected,
+}
+
+/// The sole owner of an ordered primary-pointer gesture in the tree.
+#[derive(Debug, Default)]
+enum FolderPaneLabelGesture {
+    #[default]
+    Idle,
+    FirstPress {
+        path: PathBuf,
+        pos: egui::Pos2,
+        source: FolderPanePointerSource,
+    },
+    AwaitingPress {
+        anchor: FolderPaneLabelAnchor,
+        time: egui::EdgeTime,
+    },
+    PressAccepted(FolderPaneLabelAnchor),
+    ArrowPress {
+        path: PathBuf,
+        source: FolderPanePointerSource,
+    },
+}
+
+impl FolderPaneLabelGesture {
+    fn diagnostic_target(&self) -> Option<(&'static str, &Path)> {
+        match self {
+            Self::Idle => None,
+            Self::FirstPress { path, .. } => Some(("FirstPress", path)),
+            Self::AwaitingPress { anchor, .. } => Some(("AwaitingPress", &anchor.path)),
+            Self::PressAccepted(anchor) => Some(("PressAccepted", &anchor.path)),
+            Self::ArrowPress { path, .. } => Some(("ArrowPress", path)),
+        }
+    }
+
+    /// Mirrors the first rejecting branch in Press, using only pure comparisons.
+    /// The actual transition below deliberately keeps its original conditions.
+    fn not_continued(
+        &self,
+        source: FolderPanePointerSource,
+        hit: &FolderPanePointerHit,
+        arrow_rect: bool,
+        continue_allowed: bool,
+        pos: egui::Pos2,
+        time: egui::EdgeTime,
+        max_dist: f32,
+        max_delay: f64,
+    ) -> Option<FolderPaneGestureNotContinued> {
+        use FolderPaneGestureNotContinued::*;
+        match self {
+            Self::Idle => return None,
+            Self::FirstPress {
+                source: previous, ..
+            }
+            | Self::ArrowPress {
+                source: previous, ..
+            } if source != *previous => {
+                return Some(MixedInputSourceWhilePressed);
+            }
+            Self::PressAccepted(_) if source != FolderPanePointerSource::Mouse => {
+                return Some(MixedInputSourceWhilePressed);
+            }
+            _ => {}
+        }
+        if matches!(hit, FolderPanePointerHit::Arrow(_)) {
+            return Some(ArrowWidgetHit);
+        }
+        if arrow_rect {
+            return Some(ArrowRectHit);
+        }
+        if let Self::AwaitingPress {
+            anchor,
+            time: released,
+        } = self
+        {
+            if source != FolderPanePointerSource::Mouse {
+                Some(InputSourceNotMouse)
+            } else if !continue_allowed {
+                Some(ContinueNotAllowed)
+            } else if !(pos.distance(anchor.pos) <= max_dist) {
+                Some(DistanceExceeded)
+            } else if !(0.0..=max_delay).contains(&(time.since(*released))) {
+                Some(ReleaseTimeOutsideDoubleClickDelay)
+            } else {
+                None
+            }
+        } else {
+            Some(PreviousPressNotReleased)
+        }
+    }
+}
+
+fn log_folder_pane_gesture(
+    kind: &str,
+    reason: impl std::fmt::Debug,
+    previous: &str,
+    path: &Path,
+    pass: Option<u64>,
+    time: Option<f64>,
+    details: std::fmt::Arguments<'_>,
+) {
+    let reason = format!("{reason:?}");
+    let details = details.to_string();
+    crate::logger::log(format!(
+        "folder pane gesture {}: {} prev={} path={} pass={:?} t={:?} {}",
+        kind.replace('_', " "),
+        reason,
+        previous,
+        path.display(),
+        pass,
+        time,
+        details,
+    ));
+    if crate::perf::is_enabled() {
+        let path = path.to_string_lossy();
+        crate::perf::event(
+            "folder_pane",
+            &format!("gesture_{kind}"),
+            Some(path.as_ref()),
+            0,
+            &[
+                ("reason", reason.into()),
+                ("prev", previous.into()),
+                ("pass", serde_json::json!(pass)),
+                ("input_time", serde_json::json!(time)),
+                ("details", details.into()),
+            ],
+        );
+    }
+}
+
+#[derive(Debug)]
+struct FolderPaneLabelAnchor {
+    path: PathBuf,
+    first_expanded: bool,
+    pos: egui::Pos2,
+    toggled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderPanePointerSource {
+    Mouse,
+    Touch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FolderPanePointerHit {
+    Label(PathBuf),
+    Arrow(PathBuf),
+    None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FolderPaneLabelResult {
+    Single(PathBuf),
+    Arrow(PathBuf),
+    Toggle { path: PathBuf, expanded: bool },
+}
+
+/// Rebuilt at the tree drawing boundary; never used after a skipped frame.
+pub(crate) struct FolderPaneLabelDisplay {
+    pub pass: u64,
+    pub layer: egui::LayerId,
+    pub pane_rect: egui::Rect,
+    pub rect: egui::Rect,
+    pub rows: Vec<FolderPaneLabelWidgets>,
+}
+
+pub(crate) struct FolderPaneLabelWidgets {
+    pub path: PathBuf,
+    pub row_rect: egui::Rect,
+    pub label: egui::Id,
+    pub label_rect: egui::Rect,
+    pub arrow: egui::Id,
+    pub arrow_rect: egui::Rect,
+}
+
+#[derive(Default)]
+struct FolderPaneLabelInputPass {
+    pass: Option<u64>,
+    results: Vec<FolderPaneLabelResult>,
+    pointer_activations: HashSet<egui::Id>,
+}
+
+/// Witness acceptance, modal eligibility and touch provenance come from ROOT input.
+pub(crate) enum FolderPaneLabelInput {
+    Press {
+        pos: egui::Pos2,
+        hit: FolderPanePointerHit,
+        start_allowed: bool,
+        continue_allowed: bool,
+        arrow_rect: bool,
+        source: FolderPanePointerSource,
+    },
+    Release {
+        hit: FolderPanePointerHit,
+        start_allowed: bool,
+        clicked: bool,
+        source: FolderPanePointerSource,
+    },
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FolderPaneRow {
     pub path: PathBuf,
@@ -65,8 +335,38 @@ pub(crate) struct FolderPaneRow {
 #[derive(Debug, Clone)]
 struct CachedListing {
     children: Vec<PathBuf>,
+    child_keys: HashSet<String>,
     membership: HashSet<String>,
     options: FolderPaneListingOptions,
+}
+
+impl CachedListing {
+    fn new(
+        children: Vec<PathBuf>,
+        membership: HashSet<String>,
+        options: FolderPaneListingOptions,
+    ) -> Self {
+        let child_keys = children.iter().map(|child| key_for(child)).collect();
+        Self {
+            children,
+            child_keys,
+            membership,
+            options,
+        }
+    }
+}
+
+/// One index shared by the tree's egui temp data and its lifecycle owner.
+/// Only drawing adds IDs; display suspension, drive changes and reload clear it.
+#[derive(Clone, Default)]
+pub(crate) struct FolderPaneRowIds(
+    pub(crate) Arc<std::sync::Mutex<HashMap<egui::accesskit::NodeId, Arc<PathBuf>>>>,
+);
+
+impl FolderPaneRowIds {
+    fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
 }
 
 struct FolderPaneNode {
@@ -213,6 +513,17 @@ pub(crate) struct FolderPaneState {
     participation: PaneParticipation,
     listing_options: FolderPaneListingOptions,
     last_drive_refresh: Option<std::time::Instant>,
+    label_gesture: FolderPaneLabelGesture,
+    pub(crate) row_ids: FolderPaneRowIds,
+    pub(crate) label_display: Option<FolderPaneLabelDisplay>,
+    label_input: FolderPaneLabelInputPass,
+    // Latest ROOT input.time (also set by direct state tests), never read by
+    // adjudication. Lifecycle resets outside recognition use this last sample.
+    label_diagnostic_time: Option<f64>,
+    #[cfg(test)]
+    last_gesture_reset: Option<FolderPaneGestureReset>,
+    #[cfg(test)]
+    last_gesture_not_continued: Option<FolderPaneGestureNotContinued>,
     #[cfg(test)]
     scan_backend: Option<TestScanBackend>,
 }
@@ -238,6 +549,15 @@ impl Default for FolderPaneState {
             participation: PaneParticipation::Suspended,
             listing_options: FolderPaneListingOptions::default(),
             last_drive_refresh: None,
+            label_gesture: FolderPaneLabelGesture::Idle,
+            row_ids: FolderPaneRowIds::default(),
+            label_diagnostic_time: None,
+            #[cfg(test)]
+            last_gesture_reset: None,
+            #[cfg(test)]
+            last_gesture_not_continued: None,
+            label_display: None,
+            label_input: FolderPaneLabelInputPass::default(),
             #[cfg(test)]
             scan_backend: None,
         }
@@ -245,12 +565,421 @@ impl Default for FolderPaneState {
 }
 
 impl FolderPaneState {
+    #[track_caller]
+    pub(crate) fn clear_label_click(&mut self, reason: FolderPaneGestureReset) {
+        self.log_gesture_reset(reason);
+        self.label_gesture = FolderPaneLabelGesture::Idle;
+    }
+
+    #[track_caller]
+    fn log_gesture_reset(&mut self, reason: FolderPaneGestureReset) {
+        if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
+            log_folder_pane_gesture(
+                "reset",
+                reason,
+                previous,
+                path,
+                self.label_input.pass,
+                self.label_diagnostic_time,
+                format_args!(
+                    "has_focus={} display_pass={:?} caller={}",
+                    self.has_focus,
+                    self.label_display.as_ref().map(|display| display.pass),
+                    std::panic::Location::caller(),
+                ),
+            );
+            #[cfg(test)]
+            {
+                self.last_gesture_reset = Some(reason);
+            }
+        }
+    }
+
+    pub(crate) fn set_label_diagnostic_time(&mut self, time: f64) {
+        self.label_diagnostic_time = Some(time);
+    }
+
+    pub(crate) fn log_label_input_discard(
+        &self,
+        reason: FolderPaneGestureInputDiscard,
+        pass: u64,
+        time: f64,
+        details: std::fmt::Arguments<'_>,
+    ) {
+        if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
+            log_folder_pane_gesture(
+                "input_discard",
+                reason,
+                previous,
+                path,
+                Some(pass),
+                Some(time),
+                details,
+            );
+        }
+    }
+
+    pub(crate) fn log_label_continuation_gate(
+        &self,
+        reason: FolderPaneGestureContinuationGate,
+        details: &str,
+    ) {
+        if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
+            log_folder_pane_gesture(
+                "continuation_gate",
+                reason,
+                previous,
+                path,
+                self.label_input.pass,
+                self.label_diagnostic_time,
+                format_args!("{details}"),
+            );
+        }
+    }
+
+    pub(crate) fn label_gesture_requires_tree_focus(&self) -> bool {
+        matches!(
+            self.label_gesture,
+            FolderPaneLabelGesture::AwaitingPress { .. } | FolderPaneLabelGesture::PressAccepted(_)
+        )
+    }
+
+    #[track_caller]
+    pub(crate) fn invalidate_label_display(&mut self, reason: FolderPaneGestureReset) {
+        if matches!(
+            reason,
+            FolderPaneGestureReset::SuspendDisplay
+                | FolderPaneGestureReset::SelectedDriveRemoved
+                | FolderPaneGestureReset::SelectDrive
+                | FolderPaneGestureReset::ReloadForActive
+        ) {
+            self.row_ids.clear();
+        }
+        self.clear_label_click(reason);
+        self.label_display = None;
+        self.label_input.results.clear();
+        self.label_input.pointer_activations.clear();
+    }
+
+    pub(crate) fn begin_label_input(&mut self, pass: u64) -> bool {
+        if self.label_input.pass == Some(pass) {
+            return false;
+        }
+        self.label_input = FolderPaneLabelInputPass {
+            pass: Some(pass),
+            ..Default::default()
+        };
+        true
+    }
+
+    pub(crate) fn take_label_results(&mut self, pass: u64) -> Vec<FolderPaneLabelResult> {
+        if self.label_input.pass == Some(pass) {
+            std::mem::take(&mut self.label_input.results)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn finish_label_input(&mut self) {
+        self.label_input.results.clear();
+        self.label_input.pointer_activations.clear();
+    }
+
+    pub(crate) fn record_label_pointer_activation(&mut self, widget: egui::Id) {
+        self.label_input.pointer_activations.insert(widget);
+    }
+
+    pub(crate) fn label_pointer_activation_owned(&self, widget: egui::Id) -> bool {
+        self.label_input.pointer_activations.contains(&widget)
+    }
+
+    /// Recognition only: expansion, focus, cursor and navigation belong to drawing.
+    pub(crate) fn process_label_input(
+        &mut self,
+        input: FolderPaneLabelInput,
+        time: impl Into<egui::EdgeTime>,
+        max_dist: f32,
+        max_delay: f64,
+    ) -> bool {
+        let time = time.into();
+        use FolderPaneLabelGesture::*;
+        use FolderPanePointerHit as Hit;
+        self.label_diagnostic_time = Some(time.pass);
+        if let FolderPaneLabelInput::Press {
+            pos,
+            ref hit,
+            source,
+            arrow_rect,
+            continue_allowed,
+            start_allowed,
+        } = input
+            && let Some(reason) = self.label_gesture.not_continued(
+                source,
+                hit,
+                arrow_rect,
+                continue_allowed,
+                pos,
+                time,
+                max_dist,
+                max_delay,
+            )
+        {
+            if let Some((previous, path)) = self.label_gesture.diagnostic_target() {
+                let (distance, delay) = match &self.label_gesture {
+                    AwaitingPress {
+                        anchor,
+                        time: released,
+                    } => (Some(pos.distance(anchor.pos)), Some(time.since(*released))),
+                    _ => (None, None),
+                };
+                log_folder_pane_gesture(
+                    "not_continued",
+                    reason,
+                    previous,
+                    path,
+                    self.label_input.pass,
+                    Some(time.pass),
+                    format_args!(
+                        "source={source:?} hit={hit:?} pos={pos:?} start_allowed={start_allowed} continue_allowed={continue_allowed} arrow_rect={arrow_rect} distance={distance:?} max_dist={max_dist} delay={delay:?} max_delay={max_delay}"
+                    ),
+                );
+            }
+            #[cfg(test)]
+            {
+                self.last_gesture_not_continued = Some(reason);
+            }
+        }
+        let mut idle_reason = match &input {
+            FolderPaneLabelInput::Cancel => FolderPaneGestureReset::InputCancelled,
+            FolderPaneLabelInput::Press { .. } => FolderPaneGestureReset::PressRejected,
+            FolderPaneLabelInput::Release { .. } => FolderPaneGestureReset::ReleaseRejected,
+        };
+        let input_details = self.label_gesture.diagnostic_target().map(|_| match &input {
+            FolderPaneLabelInput::Cancel => "input=Cancel".to_string(),
+            FolderPaneLabelInput::Press {
+                pos, hit, source, start_allowed, continue_allowed, arrow_rect,
+            } => format!(
+                "input=Press source={source:?} hit={hit:?} pos={pos:?} start_allowed={start_allowed} continue_allowed={continue_allowed} arrow_rect={arrow_rect}"
+            ),
+            FolderPaneLabelInput::Release { hit, source, start_allowed, clicked } => format!(
+                "input=Release source={source:?} hit={hit:?} start_allowed={start_allowed} clicked={clicked}"
+            ),
+        });
+        let prior_results = self.label_input.results.len();
+        let mut continuation_owned = false;
+        let previous = std::mem::take(&mut self.label_gesture);
+        let previous_target = previous
+            .diagnostic_target()
+            .map(|(kind, path)| (kind, path.to_path_buf()));
+        self.label_gesture = match input {
+            FolderPaneLabelInput::Cancel => Idle,
+            FolderPaneLabelInput::Press {
+                pos,
+                hit,
+                start_allowed,
+                continue_allowed,
+                arrow_rect,
+                source,
+            } => {
+                // A second input source cannot acquire an unreleased press.
+                // A completed mouse click may still be followed by an ordinary tap.
+                let mixed_press = match &previous {
+                    FirstPress {
+                        source: pressed_source,
+                        ..
+                    }
+                    | ArrowPress {
+                        source: pressed_source,
+                        ..
+                    } => source != *pressed_source,
+                    PressAccepted(_) => source != FolderPanePointerSource::Mouse,
+                    _ => false,
+                };
+                // Arrow geometry also terminates a name gesture when disabled
+                // widgets have no accepted witness during sidecar restore.
+                if mixed_press {
+                    Idle
+                } else if let Hit::Arrow(path) = hit {
+                    if start_allowed {
+                        ArrowPress { path, source }
+                    } else {
+                        Idle
+                    }
+                } else if arrow_rect {
+                    Idle
+                } else if let AwaitingPress {
+                    mut anchor,
+                    time: released,
+                } = previous
+                    && source == FolderPanePointerSource::Mouse
+                    && continue_allowed
+                    && pos.distance(anchor.pos) <= max_dist
+                    && (0.0..=max_delay).contains(&(time.since(released)))
+                {
+                    continuation_owned = true;
+                    if !anchor.toggled {
+                        self.label_input
+                            .results
+                            .push(FolderPaneLabelResult::Toggle {
+                                path: anchor.path.clone(),
+                                expanded: !anchor.first_expanded,
+                            });
+                        log_folder_pane_gesture(
+                            "toggle",
+                            "SecondPressAccepted",
+                            "AwaitingPress",
+                            &anchor.path,
+                            self.label_input.pass,
+                            Some(time.pass),
+                            format_args!(
+                                "expanded={} source={source:?} pos={pos:?} distance={} delay={}",
+                                !anchor.first_expanded,
+                                pos.distance(anchor.pos),
+                                time.since(released),
+                            ),
+                        );
+                        anchor.toggled = true;
+                    } else {
+                        log_folder_pane_gesture(
+                            "continued",
+                            "AlreadyToggled",
+                            "AwaitingPress",
+                            &anchor.path,
+                            self.label_input.pass,
+                            Some(time.pass),
+                            format_args!("source={source:?}"),
+                        );
+                    }
+                    PressAccepted(anchor)
+                } else if start_allowed && let Hit::Label(path) = hit {
+                    FirstPress { path, pos, source }
+                } else {
+                    Idle
+                }
+            }
+            FolderPaneLabelInput::Release {
+                hit,
+                start_allowed,
+                clicked,
+                source,
+            } => match previous {
+                PressAccepted(anchor) if source == FolderPanePointerSource::Mouse => {
+                    continuation_owned = true;
+                    AwaitingPress { anchor, time }
+                }
+                FirstPress {
+                    path,
+                    pos,
+                    source: pressed_source,
+                } if source == pressed_source
+                    && clicked
+                    && start_allowed
+                    && matches!(&hit, Hit::Label(hit) if crate::folder_tree::path_eq(hit, &path)) =>
+                {
+                    let first_expanded = self.is_expanded_key(&key_for(&path));
+                    self.label_input
+                        .results
+                        .push(FolderPaneLabelResult::Single(path.clone()));
+                    log_folder_pane_gesture(
+                        "single",
+                        "FirstReleaseAccepted",
+                        "FirstPress",
+                        &path,
+                        self.label_input.pass,
+                        Some(time.pass),
+                        format_args!(
+                            "source={source:?} pos={pos:?} first_expanded={first_expanded}"
+                        ),
+                    );
+                    if source == FolderPanePointerSource::Touch {
+                        idle_reason = FolderPaneGestureReset::TouchSingleCompleted;
+                        Idle
+                    } else {
+                        AwaitingPress {
+                            anchor: FolderPaneLabelAnchor {
+                                path,
+                                first_expanded,
+                                pos,
+                                toggled: false,
+                            },
+                            time,
+                        }
+                    }
+                }
+                ArrowPress {
+                    path,
+                    source: pressed_source,
+                } if source == pressed_source
+                    && clicked
+                    && start_allowed
+                    && matches!(&hit, Hit::Arrow(hit) if crate::folder_tree::path_eq(hit, &path)) =>
+                {
+                    self.label_input
+                        .results
+                        .push(FolderPaneLabelResult::Arrow(path));
+                    idle_reason = FolderPaneGestureReset::ArrowCompleted;
+                    Idle
+                }
+                _ => Idle,
+            },
+        };
+        if matches!(self.label_gesture, Idle)
+            && let Some((previous, path)) = previous_target
+        {
+            log_folder_pane_gesture(
+                "reset",
+                idle_reason,
+                previous,
+                &path,
+                self.label_input.pass,
+                Some(time.pass),
+                format_args!("{}", input_details.as_deref().unwrap_or_default()),
+            );
+            #[cfg(test)]
+            {
+                self.last_gesture_reset = Some(idle_reason);
+            }
+        }
+        continuation_owned || self.label_input.results.len() > prior_results
+    }
+
+    /// The only expansion writer shared by arrows, tree keys and mouse gestures.
+    /// It owns pane listings, never focus, cursor, reveal or viewer navigation.
+    pub(crate) fn set_branch_expanded(&mut self, path: &Path, expanded: bool) {
+        let key = key_for(path);
+        if self.is_expanded_key(&key) == expanded {
+            return;
+        }
+        if expanded {
+            self.user_expanded.insert(key.clone());
+            self.user_collapsed.remove(&key);
+            self.ensure_node(path.to_path_buf());
+            self.request_recheck(path);
+        } else {
+            self.user_expanded.remove(&key);
+            if self.auto_expanded.contains(&key) {
+                self.user_collapsed.insert(key.clone());
+            }
+            // The root stays demanded, but reopening it must recheck too.
+            if let Some(node) = self.nodes.get_mut(&key) {
+                node.scan = NodeScan::Unverified;
+            }
+        }
+        self.reconcile_demand();
+    }
+
     pub(crate) fn selected_drive(&self) -> Option<&Path> {
         self.selection.position().drive.as_deref()
     }
 
     fn cursor_path(&self) -> Option<&Path> {
         self.selection.position().cursor.as_deref()
+    }
+
+    fn clear_row_ids_on_drive_change(&self, drive: Option<&Path>) {
+        if self.selected_drive().map(key_for) != drive.map(key_for) {
+            self.row_ids.clear();
+        }
     }
 
     fn resolve_follow_position(&mut self) {
@@ -261,6 +990,7 @@ impl FolderPaneState {
             .or_else(|| self.selection.position().drive.clone())
             .or_else(|| self.drives.first().cloned());
         let cursor = self.active_path.clone().or_else(|| drive.clone());
+        self.clear_row_ids_on_drive_change(drive.as_deref());
         self.selection = FolderPaneSelection::FollowActive(FolderPanePosition { drive, cursor });
     }
     pub(crate) fn drives(&self) -> &[PathBuf] {
@@ -280,7 +1010,9 @@ impl FolderPaneState {
         self.participation = PaneParticipation::Displayed;
     }
 
+    #[track_caller]
     pub(crate) fn suspend_display(&mut self) {
+        self.invalidate_label_display(FolderPaneGestureReset::SuspendDisplay);
         if self.participation == PaneParticipation::Suspended {
             return;
         }
@@ -313,7 +1045,14 @@ impl FolderPaneState {
         self.set_focus_tree();
     }
 
+    #[track_caller]
     pub(crate) fn set_focus_grid(&mut self) {
+        self.clear_label_click(FolderPaneGestureReset::FocusGrid);
+        self.release_tree_keyboard_focus();
+    }
+
+    /// Apply a key already adjudicated before this pass's pointer sequence.
+    pub(crate) fn release_tree_keyboard_focus(&mut self) {
         self.has_focus = false;
         // Preserve the shown cursor until the next location change, as before.
         self.selection.follow_next_active_change();
@@ -359,6 +1098,7 @@ impl FolderPaneState {
         }) {
             return;
         }
+        self.invalidate_label_display(FolderPaneGestureReset::SelectedDriveRemoved);
         if !self.selection.has_explicit_position() && self.active_path.is_some() {
             self.resolve_follow_position();
         } else {
@@ -371,7 +1111,9 @@ impl FolderPaneState {
         self.cursor_scroll = FolderPaneCursorScroll::Requested;
     }
 
+    #[track_caller]
     pub(crate) fn select_drive(&mut self, drive: PathBuf) {
+        self.invalidate_label_display(FolderPaneGestureReset::SelectDrive);
         self.has_focus = true;
         // An actual selection, including the selected drive, is an explicit recheck.
         // Invalidate all participants, so an unchanged root also refreshes its open branches.
@@ -386,11 +1128,13 @@ impl FolderPaneState {
         self.reconcile_demand();
     }
 
+    #[track_caller]
     pub(crate) fn reload_for_active(
         &mut self,
         active: Option<&Path>,
         options: FolderPaneListingOptions,
     ) {
+        self.invalidate_label_display(FolderPaneGestureReset::ReloadForActive);
         self.cancel_pending();
         let retired = std::mem::take(&mut self.nodes);
         rayon::spawn(move || drop(retired));
@@ -475,15 +1219,24 @@ impl FolderPaneState {
                     }
                     break;
                 }
-                if !cache
-                    .children
-                    .iter()
-                    .any(|child| crate::folder_tree::path_eq(child, &pair[1]))
-                {
+                if !cache.child_keys.contains(&key_for(&pair[1])) {
                     break;
                 }
             }
             self.ensure_node(pair[1].clone());
+        }
+    }
+
+    /// Recheck only the existing displayed demand. Keep cached rows and every
+    /// presentation/input owner intact, including a pending double-click gesture.
+    pub(crate) fn recheck_displayed(&mut self) {
+        let paths: Vec<_> = self
+            .demand
+            .iter()
+            .filter_map(|key| self.nodes.get(key).map(|node| node.path.clone()))
+            .collect();
+        for path in paths {
+            self.request_recheck(&path);
         }
     }
 
@@ -531,11 +1284,7 @@ impl FolderPaneState {
                 return false;
             }
             if let Some(cache) = self.nodes.get(&key).and_then(|node| node.cache.as_ref()) {
-                if !cache
-                    .children
-                    .iter()
-                    .any(|child| crate::folder_tree::path_eq(child, &pair[1]))
-                {
+                if !cache.child_keys.contains(&key_for(&pair[1])) {
                     return false;
                 }
             } else if !self.auto_expanded.contains(&key_for(&pair[1]))
@@ -765,11 +1514,28 @@ impl FolderPaneState {
     }
 
     pub(crate) fn visible_rows(&self) -> Vec<FolderPaneRow> {
+        self.visible_rows_indexed().0
+    }
+
+    /// Reuse DFS's normalized-key deduplication table as this draw's row index.
+    /// Keys move into the table once; focus/accessibility lookups need no second
+    /// normalization of the logical rows and no cache across passes.
+    pub(crate) fn visible_rows_indexed(&self) -> (Vec<FolderPaneRow>, HashMap<String, usize>) {
         let mut rows = Vec::new();
+        let mut row_indices = HashMap::new();
         if let Some(root) = self.selected_drive() {
-            self.push_visible_rows(root, 0, &mut rows, &mut HashSet::new());
+            let active = self.active_path.as_deref().map(key_for);
+            let cursor = self.cursor_path().map(key_for);
+            self.push_visible_rows(
+                root,
+                0,
+                &mut rows,
+                &mut row_indices,
+                active.as_deref(),
+                cursor.as_deref(),
+            );
         }
-        rows
+        (rows, row_indices)
     }
 
     pub(crate) fn set_cursor(&mut self, path: PathBuf) {
@@ -778,6 +1544,7 @@ impl FolderPaneState {
             .filter(|root| path_is_same_or_descendant(&path, root))
             .map(Path::to_path_buf)
             .or_else(|| root_of_path(&path));
+        self.clear_row_ids_on_drive_change(drive.as_deref());
         self.selection = FolderPaneSelection::Explicit(FolderPanePosition {
             drive,
             cursor: Some(path),
@@ -834,15 +1601,7 @@ impl FolderPaneState {
         self.selection.make_explicit();
         let key = key_for(&cursor);
         if self.is_expanded_key(&key) {
-            self.user_expanded.remove(&key);
-            if self.auto_expanded.contains(&key) {
-                self.user_collapsed.insert(key);
-            }
-            // The root is always demanded, but its next expansion must also recheck.
-            if let Some(node) = self.nodes.get_mut(&key_for(&cursor)) {
-                node.scan = NodeScan::Unverified;
-            }
-            self.reconcile_demand();
+            self.set_branch_expanded(&cursor, false);
             self.cursor_scroll = FolderPaneCursorScroll::Requested;
         } else if let Some(parent) = cursor
             .parent()
@@ -859,11 +1618,7 @@ impl FolderPaneState {
         self.selection.make_explicit();
         let key = key_for(&cursor);
         if !self.is_expanded_key(&key) {
-            self.user_expanded.insert(key.clone());
-            self.user_collapsed.remove(&key);
-            self.ensure_node(cursor.clone());
-            self.request_recheck(&cursor);
-            self.reconcile_demand();
+            self.set_branch_expanded(&cursor, true);
             self.cursor_scroll = FolderPaneCursorScroll::Requested;
         } else if let Some(child) = self
             .nodes
@@ -880,17 +1635,24 @@ impl FolderPaneState {
         path: &Path,
         depth: usize,
         rows: &mut Vec<FolderPaneRow>,
-        seen: &mut HashSet<String>,
+        row_indices: &mut HashMap<String, usize>,
+        active: Option<&str>,
+        cursor: Option<&str>,
     ) {
         if depth > 64 {
             return;
         }
         let key = key_for(path);
-        if !seen.insert(key.clone()) {
-            return;
-        }
         let expanded = self.is_expanded_key(&key);
         let node = self.nodes.get(&key);
+        let is_active = active == Some(key.as_str());
+        let is_cursor = cursor == Some(key.as_str());
+        match row_indices.entry(key) {
+            std::collections::hash_map::Entry::Occupied(_) => return,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(rows.len());
+            }
+        }
         let loading =
             node.is_some_and(|node| matches!(node.scan, NodeScan::Queued | NodeScan::Running(..)));
         let error = node.and_then(|node| match &node.scan {
@@ -905,18 +1667,13 @@ impl FolderPaneState {
             expanded,
             loading,
             has_children_or_unknown,
-            is_active: self
-                .active_path
-                .as_ref()
-                .is_some_and(|active| crate::folder_tree::path_eq(active, path)),
-            is_cursor: self
-                .cursor_path()
-                .is_some_and(|cursor| crate::folder_tree::path_eq(cursor, path)),
+            is_active,
+            is_cursor,
             error,
         });
         if expanded && let Some(node) = node {
             for child in node.children() {
-                self.push_visible_rows(child, depth + 1, rows, seen);
+                self.push_visible_rows(child, depth + 1, rows, row_indices, active, cursor);
             }
         }
     }
@@ -1092,14 +1849,14 @@ fn scan_real_subfolders_inner(
     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
     }
-    Ok(CachedListing {
-        children: keyed_dirs.into_iter().map(|(path, _, _)| path).collect(),
+    Ok(CachedListing::new(
+        keyed_dirs.into_iter().map(|(path, _, _)| path).collect(),
         membership,
-        options: FolderPaneListingOptions {
+        FolderPaneListingOptions {
             sort_order,
             show_hidden_files,
         },
-    })
+    ))
 }
 
 fn emit_folder_pane_scan_perf(
@@ -1245,19 +2002,12 @@ impl FolderPaneState {
                     .find(|ancestor| ancestor.parent() == Some(path))
                     .unwrap();
                 let children = vec![child.to_path_buf()];
-                Ok(CachedListing {
-                    membership: children.iter().map(|child| key_for(child)).collect(),
-                    children,
-                    options,
-                })
+                let membership = children.iter().map(|child| key_for(child)).collect();
+                Ok(CachedListing::new(children, membership, options))
             } else if path_is_same_or_descendant(path, &root) {
                 scan_complete_listing(path, options, Some(cancel)).map_err(|err| err.to_string())
             } else {
-                Ok(CachedListing {
-                    children: vec![],
-                    membership: HashSet::new(),
-                    options,
-                })
+                Ok(CachedListing::new(vec![], HashSet::new(), options))
             }
         }));
     }
@@ -1310,11 +2060,8 @@ impl FolderPaneState {
         expanded: bool,
     ) {
         let key = key_for(path);
-        let cache = CachedListing {
-            membership: children.iter().map(|child| key_for(child)).collect(),
-            children,
-            options: self.listing_options,
-        };
+        let membership = children.iter().map(|child| key_for(child)).collect();
+        let cache = CachedListing::new(children, membership, self.listing_options);
         self.nodes.insert(
             key.clone(),
             FolderPaneNode {
@@ -1367,8 +2114,1033 @@ impl FolderPaneState {
 mod tests {
     use super::*;
 
+    fn label_press(state: &mut FolderPaneState, path: &str, x: f32, time: f64) {
+        pointer_press(
+            state,
+            FolderPanePointerHit::Label(p(path)),
+            x,
+            time,
+            FolderPanePointerSource::Mouse,
+            true,
+            true,
+            false,
+        );
+    }
+
+    fn pointer_press(
+        state: &mut FolderPaneState,
+        hit: FolderPanePointerHit,
+        x: f32,
+        time: f64,
+        source: FolderPanePointerSource,
+        start_allowed: bool,
+        continue_allowed: bool,
+        arrow_rect: bool,
+    ) -> bool {
+        state.process_label_input(
+            FolderPaneLabelInput::Press {
+                pos: egui::pos2(x, 0.0),
+                hit,
+                start_allowed,
+                continue_allowed,
+                arrow_rect,
+                source,
+            },
+            time,
+            6.0,
+            0.3,
+        )
+    }
+
+    fn label_release(state: &mut FolderPaneState, path: &str, time: f64, clicked: bool) {
+        pointer_release(
+            state,
+            FolderPanePointerHit::Label(p(path)),
+            time,
+            FolderPanePointerSource::Mouse,
+            true,
+            clicked,
+        );
+    }
+
+    fn pointer_release(
+        state: &mut FolderPaneState,
+        hit: FolderPanePointerHit,
+        time: f64,
+        source: FolderPanePointerSource,
+        start_allowed: bool,
+        clicked: bool,
+    ) -> bool {
+        state.process_label_input(
+            FolderPaneLabelInput::Release {
+                hit,
+                start_allowed,
+                clicked,
+                source,
+            },
+            time,
+            6.0,
+            0.3,
+        )
+    }
+
+    #[test]
+    fn label_click_first_release_uses_egui_adjudication_and_normalized_path() {
+        for clicked in [false, true] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/tree/branch", 0.0, 1.0);
+            assert!(state.label_input.results.is_empty());
+            assert!(!state.label_gesture_requires_tree_focus());
+            label_release(&mut state, "c:/TREE/branch", 1.01, clicked);
+            assert_eq!(state.label_input.results.len(), usize::from(clicked));
+            assert_eq!(state.label_gesture_requires_tree_focus(), clicked);
+        }
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_reports_double_click_delay_rejection() {
+        for time in [1.0, 1.32] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            label_press(&mut state, "C:/a", 0.0, time);
+            assert_eq!(
+                state.last_gesture_not_continued,
+                Some(FolderPaneGestureNotContinued::ReleaseTimeOutsideDoubleClickDelay)
+            );
+            assert!(matches!(
+                state.label_gesture,
+                FolderPaneLabelGesture::FirstPress { .. }
+            ));
+            assert_eq!(
+                state.label_input.results,
+                vec![FolderPaneLabelResult::Single(p("C:/a"))]
+            );
+        }
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_reports_continuation_gate_rejection() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        pointer_press(
+            &mut state,
+            FolderPanePointerHit::Label(p("C:/a")),
+            0.0,
+            1.1,
+            FolderPanePointerSource::Mouse,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(
+            state.last_gesture_not_continued,
+            Some(FolderPaneGestureNotContinued::ContinueNotAllowed)
+        );
+        assert!(matches!(
+            state.label_gesture,
+            FolderPaneLabelGesture::FirstPress { .. }
+        ));
+        assert_eq!(
+            state.label_input.results,
+            vec![FolderPaneLabelResult::Single(p("C:/a"))]
+        );
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_distinguishes_source_distance_and_arrow() {
+        use FolderPaneGestureNotContinued::*;
+        for (source, hit, x, arrow_rect, expected) in [
+            (
+                FolderPanePointerSource::Touch,
+                FolderPanePointerHit::None,
+                0.0,
+                false,
+                InputSourceNotMouse,
+            ),
+            (
+                FolderPanePointerSource::Mouse,
+                FolderPanePointerHit::None,
+                7.0,
+                false,
+                DistanceExceeded,
+            ),
+            (
+                FolderPanePointerSource::Mouse,
+                FolderPanePointerHit::Arrow(p("C:/a")),
+                0.0,
+                false,
+                ArrowWidgetHit,
+            ),
+            (
+                FolderPanePointerSource::Mouse,
+                FolderPanePointerHit::None,
+                0.0,
+                true,
+                ArrowRectHit,
+            ),
+        ] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            pointer_press(&mut state, hit, x, 1.1, source, true, true, arrow_rect);
+            assert_eq!(state.last_gesture_not_continued, Some(expected));
+            assert_eq!(
+                state.label_input.results,
+                vec![FolderPaneLabelResult::Single(p("C:/a"))]
+            );
+        }
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_focus_grid_resets_only_an_active_gesture() {
+        let mut state = FolderPaneState::default();
+        state.set_focus_grid();
+        assert_eq!(state.last_gesture_reset, None);
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        state.set_focus_grid();
+        assert_eq!(
+            state.last_gesture_reset,
+            Some(FolderPaneGestureReset::FocusGrid)
+        );
+        assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+        // Clearing Idle must not publish another reset reason.
+        state.clear_label_click(FolderPaneGestureReset::TreeKeyPressed);
+        assert_eq!(
+            state.last_gesture_reset,
+            Some(FolderPaneGestureReset::FocusGrid)
+        );
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_invalidation_retains_the_callers_reason() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        state.invalidate_label_display(FolderPaneGestureReset::DisplayNotFresh);
+        assert_eq!(
+            state.last_gesture_reset,
+            Some(FolderPaneGestureReset::DisplayNotFresh)
+        );
+        assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+    }
+
+    #[test]
+    fn label_gesture_diagnostic_successful_continuation_has_no_rejection() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        label_press(&mut state, "C:/a", 0.0, 1.1);
+        assert_eq!(state.last_gesture_not_continued, None);
+        assert_eq!(state.last_gesture_reset, None);
+        assert!(matches!(
+            state.label_gesture,
+            FolderPaneLabelGesture::PressAccepted(_)
+        ));
+        assert_eq!(state.label_input.results.len(), 2);
+    }
+
+    #[test]
+    fn label_click_second_press_owns_first_row_and_never_reissues_navigation() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        label_press(&mut state, "C:/other", 4.0, 1.1);
+        assert_eq!(
+            state.label_input.results,
+            vec![
+                FolderPaneLabelResult::Single(p("C:/a")),
+                FolderPaneLabelResult::Toggle {
+                    path: p("C:/a"),
+                    expanded: true
+                },
+            ]
+        );
+        // Even a dragged or long-held accepted continuation never becomes a single.
+        label_release(&mut state, "C:/other", 9.0, false);
+        for time in [9.2, 9.4, 9.6, 9.8] {
+            label_press(&mut state, "C:/other", 4.0, time);
+            label_release(&mut state, "C:/other", time + 0.01, true);
+        }
+        assert_eq!(state.label_input.results.len(), 2);
+    }
+
+    #[test]
+    fn label_click_timeout_or_distance_starts_the_next_single() {
+        for (x, time) in [(6.01, 1.1), (0.0, 1.311)] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            label_press(&mut state, "C:/b", x, time);
+            label_release(&mut state, "C:/b", time + 0.01, true);
+            assert_eq!(
+                state.label_input.results,
+                vec![
+                    FolderPaneLabelResult::Single(p("C:/a")),
+                    FolderPaneLabelResult::Single(p("C:/b")),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn label_click_arrow_and_cancel_break_only_the_gesture_not_prior_results() {
+        for arrow in [false, true] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            if arrow {
+                pointer_press(
+                    &mut state,
+                    FolderPanePointerHit::Arrow(p("C:/a")),
+                    0.0,
+                    1.02,
+                    FolderPanePointerSource::Mouse,
+                    true,
+                    true,
+                    true,
+                );
+            } else {
+                state.process_label_input(FolderPaneLabelInput::Cancel, 1.02, 6.0, 0.3);
+            }
+            label_press(&mut state, "C:/b", 0.0, 1.03);
+            label_release(&mut state, "C:/b", 1.04, true);
+            assert_eq!(
+                state.label_input.results,
+                vec![
+                    FolderPaneLabelResult::Single(p("C:/a")),
+                    FolderPaneLabelResult::Single(p("C:/b")),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn label_click_release_rechecks_admission_target_and_source() {
+        for (path, allowed, source) in [
+            ("C:/a", false, FolderPanePointerSource::Mouse),
+            ("C:/b", true, FolderPanePointerSource::Mouse),
+            ("C:/a", true, FolderPanePointerSource::Touch),
+        ] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            pointer_release(
+                &mut state,
+                FolderPanePointerHit::Label(p(path)),
+                1.01,
+                source,
+                allowed,
+                true,
+            );
+            assert!(state.label_input.results.is_empty());
+            assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+        }
+    }
+
+    #[test]
+    fn label_click_first_display_owns_target_without_mutating_pane_state() {
+        for first in [false, true] {
+            for current in [false, true] {
+                let root = p("C:/");
+                let a = p("C:/a");
+                let mut state = FolderPaneState::test_tree(&root, vec![a.clone()]);
+                if first {
+                    state.user_expanded.insert(key_for(&a));
+                }
+                label_press(&mut state, "C:/a", 0.0, 1.0);
+                label_release(&mut state, "C:/a", 1.01, true);
+                if current {
+                    state.user_expanded.insert(key_for(&a));
+                } else {
+                    state.user_expanded.remove(&key_for(&a));
+                }
+                let cursor = state.cursor_path().map(Path::to_path_buf);
+                let focus = state.has_focus;
+                let scroll = state.cursor_scroll;
+                let demand = state.demand.clone();
+                let nodes = state.nodes.len();
+                label_press(&mut state, "C:/other", 4.0, 1.1);
+                assert_eq!(
+                    state.label_input.results.last(),
+                    Some(&FolderPaneLabelResult::Toggle {
+                        path: a.clone(),
+                        expanded: !first,
+                    })
+                );
+                assert_eq!(state.is_expanded_key(&key_for(&a)), current);
+                assert_eq!(state.cursor_path(), cursor.as_deref());
+                assert_eq!(state.has_focus, focus);
+                assert_eq!(state.cursor_scroll, scroll);
+                assert_eq!(state.demand, demand);
+                assert_eq!(state.nodes.len(), nodes);
+            }
+        }
+    }
+
+    #[test]
+    fn label_click_results_belong_only_to_the_input_pass_and_are_taken_once() {
+        let mut state = FolderPaneState::default();
+        assert!(state.begin_label_input(1));
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        assert!(!state.begin_label_input(1));
+        assert!(state.take_label_results(0).is_empty());
+        assert_eq!(state.take_label_results(1).len(), 1);
+        assert!(state.take_label_results(1).is_empty());
+        label_press(&mut state, "C:/b", 20.0, 1.1);
+        label_release(&mut state, "C:/b", 1.11, true);
+        assert!(state.begin_label_input(2));
+        assert!(state.take_label_results(2).is_empty());
+        label_press(&mut state, "C:/c", 40.0, 1.2);
+        label_release(&mut state, "C:/c", 1.21, true);
+        state.finish_label_input();
+        assert!(state.take_label_results(2).is_empty());
+    }
+
+    #[test]
+    fn label_click_arrow_results_preserve_edge_order_and_do_not_mutate_expansion() {
+        let mut state = FolderPaneState::default();
+        pointer_press(
+            &mut state,
+            FolderPanePointerHit::Arrow(p("C:/a")),
+            0.0,
+            1.0,
+            FolderPanePointerSource::Mouse,
+            true,
+            true,
+            true,
+        );
+        pointer_release(
+            &mut state,
+            FolderPanePointerHit::Arrow(p("c:/A")),
+            1.01,
+            FolderPanePointerSource::Mouse,
+            true,
+            true,
+        );
+        label_press(&mut state, "C:/a", 4.0, 1.02);
+        label_release(&mut state, "C:/a", 1.03, true);
+        label_press(&mut state, "C:/a", 4.0, 1.04);
+        assert_eq!(
+            state.label_input.results,
+            vec![
+                FolderPaneLabelResult::Arrow(p("C:/a")),
+                FolderPaneLabelResult::Single(p("C:/a")),
+                FolderPaneLabelResult::Toggle {
+                    path: p("C:/a"),
+                    expanded: true
+                },
+            ]
+        );
+        assert!(!state.is_expanded_key(&key_for(Path::new("C:/a"))));
+    }
+
+    #[test]
+    fn label_click_arrow_release_requires_matching_accepted_click() {
+        for (hit, source, allowed, clicked) in [
+            (
+                FolderPanePointerHit::Label(p("C:/a")),
+                FolderPanePointerSource::Mouse,
+                true,
+                true,
+            ),
+            (
+                FolderPanePointerHit::Arrow(p("C:/b")),
+                FolderPanePointerSource::Mouse,
+                true,
+                true,
+            ),
+            (
+                FolderPanePointerHit::Arrow(p("C:/a")),
+                FolderPanePointerSource::Touch,
+                true,
+                true,
+            ),
+            (
+                FolderPanePointerHit::Arrow(p("C:/a")),
+                FolderPanePointerSource::Mouse,
+                false,
+                true,
+            ),
+            (
+                FolderPanePointerHit::Arrow(p("C:/a")),
+                FolderPanePointerSource::Mouse,
+                true,
+                false,
+            ),
+        ] {
+            let mut state = FolderPaneState::default();
+            pointer_press(
+                &mut state,
+                FolderPanePointerHit::Arrow(p("C:/a")),
+                0.0,
+                1.0,
+                FolderPanePointerSource::Mouse,
+                true,
+                true,
+                true,
+            );
+            pointer_release(&mut state, hit, 1.01, source, allowed, clicked);
+            assert!(state.label_input.results.is_empty());
+            assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+        }
+    }
+
+    #[test]
+    fn label_click_touch_taps_never_start_or_continue_a_double_gesture() {
+        for arrow in [false, true] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            for time in [1.1, 1.2] {
+                let hit = if arrow {
+                    FolderPanePointerHit::Arrow(p("C:/a"))
+                } else {
+                    FolderPanePointerHit::Label(p("C:/a"))
+                };
+                pointer_press(
+                    &mut state,
+                    hit.clone(),
+                    0.0,
+                    time,
+                    FolderPanePointerSource::Touch,
+                    true,
+                    true,
+                    arrow,
+                );
+                pointer_release(
+                    &mut state,
+                    hit,
+                    time + 0.01,
+                    FolderPanePointerSource::Touch,
+                    true,
+                    true,
+                );
+                assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+            }
+            assert_eq!(state.label_input.results.len(), 3);
+            assert!(
+                !state
+                    .label_input
+                    .results
+                    .iter()
+                    .any(|result| matches!(result, FolderPaneLabelResult::Toggle { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn label_click_disabled_arrow_geometry_and_modal_admission_cancel_continuations() {
+        for (hit, arrow_rect) in [
+            (FolderPanePointerHit::None, true),
+            (FolderPanePointerHit::Label(p("C:/a")), false),
+        ] {
+            let mut state = FolderPaneState::default();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            pointer_press(
+                &mut state,
+                hit,
+                0.0,
+                1.1,
+                FolderPanePointerSource::Mouse,
+                false,
+                arrow_rect,
+                arrow_rect,
+            );
+            assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+            assert_eq!(state.label_input.results.len(), 1);
+        }
+    }
+
+    #[test]
+    fn label_click_sidecar_continuation_accepts_without_new_click_admission() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        pointer_press(
+            &mut state,
+            FolderPanePointerHit::None,
+            0.0,
+            1.1,
+            FolderPanePointerSource::Mouse,
+            false,
+            true,
+            false,
+        );
+        pointer_release(
+            &mut state,
+            FolderPanePointerHit::None,
+            1.11,
+            FolderPanePointerSource::Mouse,
+            false,
+            false,
+        );
+        assert_eq!(
+            state.label_input.results.last(),
+            Some(&FolderPaneLabelResult::Toggle {
+                path: p("C:/a"),
+                expanded: true,
+            })
+        );
+        assert!(state.label_gesture_requires_tree_focus());
+    }
+
+    #[test]
+    fn label_click_display_invalidation_discards_unapplied_results_and_gesture() {
+        let mut state = FolderPaneState::default();
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        state.label_display = Some(FolderPaneLabelDisplay {
+            pass: 1,
+            layer: egui::LayerId::background(),
+            pane_rect: egui::Rect::NOTHING,
+            rect: egui::Rect::NOTHING,
+            rows: vec![],
+        });
+        state.invalidate_label_display(FolderPaneGestureReset::DisplayNotFresh);
+        assert!(state.label_display.is_none());
+        assert!(state.label_input.results.is_empty());
+        assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+    }
+
+    #[test]
+    fn label_click_key_application_preserves_a_new_gesture_recognized_after_key_cancel() {
+        let mut state = FolderPaneState::test_tree(Path::new("C:/"), vec![p("C:/a")]);
+        label_press(&mut state, "C:/a", 0.0, 1.0);
+        label_release(&mut state, "C:/a", 1.01, true);
+        // The key cancels before the new pointer sequence, not during key application.
+        state.clear_label_click(FolderPaneGestureReset::TreeKeyPressed);
+        assert_eq!(
+            state.label_input.results,
+            vec![FolderPaneLabelResult::Single(p("C:/a"))]
+        );
+        state.label_input.results.clear();
+        label_press(&mut state, "C:/a", 0.0, 1.1);
+        label_release(&mut state, "C:/a", 1.11, true);
+        state.handle_tree_key(FolderPaneTreeKey::Down);
+        state.set_focus_tree();
+        state.set_cursor(p("C:/a"));
+        assert_eq!(
+            state.label_input.results,
+            vec![FolderPaneLabelResult::Single(p("C:/a"))]
+        );
+        assert!(state.label_gesture_requires_tree_focus());
+    }
+
+    #[test]
+    fn label_click_shared_expansion_writer_preserves_selection_and_reveal() {
+        let root = Path::new("C:/");
+        let a = p("C:/a");
+        let mut state = FolderPaneState::test_tree(root, vec![a.clone()]);
+        state.auto_expanded.insert(key_for(&a));
+        let cursor = state.cursor_path().map(Path::to_path_buf);
+        let focus = state.has_focus;
+        let scroll = state.cursor_scroll;
+        for expanded in [false, true] {
+            state.set_branch_expanded(&a, expanded);
+            assert_eq!(state.is_expanded_key(&key_for(&a)), expanded);
+            assert_eq!(state.cursor_path(), cursor.as_deref());
+            assert_eq!(state.has_focus, focus);
+            assert_eq!(state.cursor_scroll, scroll);
+            let demand = state.demand.clone();
+            state.set_branch_expanded(&a, expanded);
+            assert_eq!(state.demand, demand);
+        }
+    }
+
+    #[test]
+    fn label_click_explicit_focus_loss_cancels_press_but_key_application_preserves_it() {
+        for explicit_loss in [false, true] {
+            let mut state = FolderPaneState::default();
+            state.set_focus_tree();
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            if explicit_loss {
+                state.set_focus_grid();
+            } else {
+                state.release_tree_keyboard_focus();
+            }
+            label_release(&mut state, "C:/a", 1.01, true);
+            assert_eq!(state.label_input.results.len(), usize::from(!explicit_loss));
+        }
+    }
+
+    #[test]
+    fn label_click_hide_drive_switch_and_reload_retire_display_input() {
+        for lifecycle in 0..3 {
+            let mut state = FolderPaneState::default();
+            state.last_drive_refresh = Some(std::time::Instant::now());
+            label_press(&mut state, "C:/a", 0.0, 1.0);
+            label_release(&mut state, "C:/a", 1.01, true);
+            state.label_display = Some(FolderPaneLabelDisplay {
+                pass: 1,
+                layer: egui::LayerId::background(),
+                pane_rect: egui::Rect::NOTHING,
+                rect: egui::Rect::NOTHING,
+                rows: vec![],
+            });
+            match lifecycle {
+                0 => state.suspend_display(),
+                1 => state.select_drive(p("C:/")),
+                _ => state.reload_for_active(None, FolderPaneListingOptions::default()),
+            }
+            assert!(state.label_display.is_none());
+            assert!(state.label_input.results.is_empty());
+            assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+        }
+    }
+
+    #[test]
+    fn label_click_pointer_ownership_requires_commit_or_accepted_continuation() {
+        let mut state = FolderPaneState::default();
+        let hit = FolderPanePointerHit::Label(p("C:/a"));
+        assert!(!pointer_press(
+            &mut state,
+            hit.clone(),
+            0.0,
+            1.0,
+            FolderPanePointerSource::Mouse,
+            true,
+            true,
+            false
+        ));
+        assert!(pointer_release(
+            &mut state,
+            hit.clone(),
+            1.01,
+            FolderPanePointerSource::Mouse,
+            true,
+            true
+        ));
+        for time in [1.1, 1.2] {
+            assert!(pointer_press(
+                &mut state,
+                hit.clone(),
+                0.0,
+                time,
+                FolderPanePointerSource::Mouse,
+                true,
+                true,
+                false
+            ));
+            assert!(pointer_release(
+                &mut state,
+                hit.clone(),
+                time + 0.01,
+                FolderPanePointerSource::Mouse,
+                true,
+                false
+            ));
+        }
+        assert_eq!(state.label_input.results.len(), 2);
+        state.clear_label_click(FolderPaneGestureReset::TreeKeyPressed);
+        assert!(!pointer_press(
+            &mut state,
+            hit.clone(),
+            0.0,
+            1.3,
+            FolderPanePointerSource::Mouse,
+            true,
+            true,
+            false
+        ));
+        assert!(!pointer_release(
+            &mut state,
+            hit,
+            1.31,
+            FolderPanePointerSource::Mouse,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn label_click_widget_activation_ownership_is_local_and_pass_scoped() {
+        let mut state = FolderPaneState::default();
+        let arrow = egui::Id::new("arrow");
+        let label = egui::Id::new("label");
+        state.begin_label_input(1);
+        state.record_label_pointer_activation(arrow);
+        assert!(state.label_pointer_activation_owned(arrow));
+        assert!(!state.label_pointer_activation_owned(label));
+        state.take_label_results(1);
+        assert!(state.label_pointer_activation_owned(arrow));
+        state.begin_label_input(2);
+        assert!(!state.label_pointer_activation_owned(arrow));
+        state.record_label_pointer_activation(label);
+        state.finish_label_input();
+        assert!(!state.label_pointer_activation_owned(label));
+        state.record_label_pointer_activation(arrow);
+        state.invalidate_label_display(FolderPaneGestureReset::DisplayNotFresh);
+        assert!(!state.label_pointer_activation_owned(arrow));
+    }
+
+    #[test]
+    fn label_click_unreleased_mixed_source_presses_cancel_across_passes() {
+        for first_source in [
+            FolderPanePointerSource::Mouse,
+            FolderPanePointerSource::Touch,
+        ] {
+            let second_source = match first_source {
+                FolderPanePointerSource::Mouse => FolderPanePointerSource::Touch,
+                FolderPanePointerSource::Touch => FolderPanePointerSource::Mouse,
+            };
+            for first_arrow in [false, true] {
+                for second_arrow in [false, true] {
+                    let mut state = FolderPaneState::default();
+                    let first_hit = if first_arrow {
+                        FolderPanePointerHit::Arrow(p("C:/a"))
+                    } else {
+                        FolderPanePointerHit::Label(p("C:/a"))
+                    };
+                    let second_hit = if second_arrow {
+                        FolderPanePointerHit::Arrow(p("C:/a"))
+                    } else {
+                        FolderPanePointerHit::Label(p("C:/a"))
+                    };
+                    state.begin_label_input(1);
+                    assert!(!pointer_press(
+                        &mut state,
+                        first_hit.clone(),
+                        0.0,
+                        1.0,
+                        first_source,
+                        true,
+                        true,
+                        first_arrow
+                    ));
+                    state.begin_label_input(2);
+                    assert!(!pointer_press(
+                        &mut state,
+                        second_hit.clone(),
+                        0.0,
+                        1.1,
+                        second_source,
+                        true,
+                        true,
+                        second_arrow
+                    ));
+                    assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+                    assert!(!pointer_release(
+                        &mut state,
+                        second_hit,
+                        1.11,
+                        second_source,
+                        true,
+                        true
+                    ));
+                    assert!(!pointer_release(
+                        &mut state,
+                        first_hit,
+                        1.12,
+                        first_source,
+                        true,
+                        true
+                    ));
+                    assert!(state.label_input.results.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn label_click_mixed_source_cancel_keeps_committed_result_prefix() {
+        for pending_phase in 0..3 {
+            for touch_arrow in [false, true] {
+                for same_pass in [false, true] {
+                    let mut state = FolderPaneState::default();
+                    state.begin_label_input(1);
+                    label_press(&mut state, "C:/a", 0.0, 1.0);
+                    label_release(&mut state, "C:/a", 1.01, true);
+                    match pending_phase {
+                        0 => label_press(&mut state, "C:/b", 20.0, 1.1),
+                        1 => {
+                            pointer_press(
+                                &mut state,
+                                FolderPanePointerHit::Arrow(p("C:/b")),
+                                20.0,
+                                1.1,
+                                FolderPanePointerSource::Mouse,
+                                true,
+                                true,
+                                true,
+                            );
+                        }
+                        _ => label_press(&mut state, "C:/a", 0.0, 1.1),
+                    }
+                    let mut expected = Vec::new();
+                    if same_pass {
+                        expected.push(FolderPaneLabelResult::Single(p("C:/a")));
+                        if pending_phase == 2 {
+                            expected.push(FolderPaneLabelResult::Toggle {
+                                path: p("C:/a"),
+                                expanded: true,
+                            });
+                        }
+                    } else {
+                        state.begin_label_input(2);
+                    }
+                    let touch_hit = if touch_arrow {
+                        FolderPanePointerHit::Arrow(p("C:/b"))
+                    } else {
+                        FolderPanePointerHit::Label(p("C:/b"))
+                    };
+                    assert!(!pointer_press(
+                        &mut state,
+                        touch_hit.clone(),
+                        0.0,
+                        1.11,
+                        FolderPanePointerSource::Touch,
+                        true,
+                        true,
+                        touch_arrow
+                    ));
+                    assert!(matches!(state.label_gesture, FolderPaneLabelGesture::Idle));
+                    assert!(!pointer_release(
+                        &mut state,
+                        touch_hit,
+                        1.12,
+                        FolderPanePointerSource::Touch,
+                        true,
+                        true
+                    ));
+                    assert!(!pointer_release(
+                        &mut state,
+                        FolderPanePointerHit::Label(p("C:/a")),
+                        1.13,
+                        FolderPanePointerSource::Mouse,
+                        true,
+                        true
+                    ));
+                    assert_eq!(state.label_input.results, expected);
+                }
+            }
+        }
+    }
+
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn virtual_tree_row_flags_keep_case_and_separator_equivalence() {
+        let root = p(r"C:\Data");
+        let child = root.join("Pictures");
+        let mut state = FolderPaneState::test_tree(&root, vec![child.clone()]);
+        state.active_path = Some(p("c:/data/PICTURES"));
+        state.set_cursor(p("C:/DATA/pictures"));
+        let rows = state.visible_rows();
+        assert_eq!(
+            rows.iter().map(|row| &row.path).collect::<Vec<_>>(),
+            vec![&root, &child]
+        );
+        for row in rows {
+            assert_eq!(
+                row.is_active,
+                crate::folder_tree::path_eq(&row.path, state.active_path().unwrap())
+            );
+            assert_eq!(
+                row.is_cursor,
+                crate::folder_tree::path_eq(&row.path, state.cursor_path().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn virtual_tree_row_index_reuses_normalized_identity_and_first_duplicate() {
+        let root = p(r"C:\Data");
+        let first = root.join("Pictures");
+        let duplicate = p("c:/DATA/PICTURES");
+        let state = FolderPaneState::test_tree(&root, vec![first.clone(), duplicate]);
+        let (rows, indices) = state.visible_rows_indexed();
+        assert_eq!(
+            rows.iter().map(|row| &row.path).collect::<Vec<_>>(),
+            vec![&root, &first]
+        );
+        assert_eq!(indices.len(), rows.len());
+        assert_eq!(indices.get(&key_for(&p("C:/data/pictures"))), Some(&1));
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(indices.get(&key_for(&row.path)), Some(&index));
+        }
+    }
+
+    #[test]
+    fn virtual_tree_hidden_membership_does_not_reveal_or_reach_hidden_children() {
+        let root = p(r"C:\");
+        let hidden = root.join("hidden");
+        let active = hidden.join("active");
+        let mut state = FolderPaneState::test_tree(&root, vec![]);
+        state.nodes.get_mut(&key_for(&root)).unwrap().cache = Some(CachedListing::new(
+            vec![],
+            [key_for(&hidden)].into_iter().collect(),
+            state.listing_options,
+        ));
+        state.active_path = Some(active);
+        state.reveal_active(false);
+        assert!(!state.nodes.contains_key(&key_for(&hidden)));
+        assert!(!state.reachable(&hidden));
+        let cache = state.nodes[&key_for(&root)].cache.as_ref().unwrap();
+        assert!(cache.membership.contains(&key_for(&hidden)));
+        assert!(!cache.child_keys.contains(&key_for(&hidden)));
+    }
+
+    #[test]
+    fn virtual_tree_row_id_index_lifetime_ignores_freshness_and_logical_removal() {
+        for reset in [
+            FolderPaneGestureReset::DisplayNotFresh,
+            FolderPaneGestureReset::PaneDisabled,
+            FolderPaneGestureReset::SuspendDisplay,
+            FolderPaneGestureReset::SelectDrive,
+            FolderPaneGestureReset::SelectedDriveRemoved,
+            FolderPaneGestureReset::ReloadForActive,
+        ] {
+            let mut state = FolderPaneState::test_tree(&p(r"C:\"), vec![]);
+            let id = egui::Id::unique("row lifetime").accesskit_id();
+            state
+                .row_ids
+                .0
+                .lock()
+                .unwrap()
+                .insert(id, Arc::new(p(r"C:\child")));
+            state.test_seed_listing(&p("C:/"), vec![], true);
+            assert!(state.row_ids.0.lock().unwrap().contains_key(&id));
+            state.invalidate_label_display(reset);
+            let retained = matches!(
+                reset,
+                FolderPaneGestureReset::DisplayNotFresh | FolderPaneGestureReset::PaneDisabled
+            );
+            assert_eq!(
+                state.row_ids.0.lock().unwrap().contains_key(&id),
+                retained,
+                "{reset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn virtual_tree_row_id_index_clears_on_explicit_and_followed_drive_changes() {
+        let mut state = FolderPaneState::test_tree(&p(r"C:\"), vec![]);
+        let id = egui::Id::unique("drive lifetime").accesskit_id();
+        state
+            .row_ids
+            .0
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new(p(r"C:\child")));
+        state.set_cursor(p("c:/CHILD"));
+        assert!(state.row_ids.0.lock().unwrap().contains_key(&id));
+        state.set_cursor(p(r"D:\child"));
+        assert!(state.row_ids.0.lock().unwrap().is_empty());
+        state
+            .row_ids
+            .0
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new(p(r"D:\child")));
+        state.active_path = Some(p(r"C:\child"));
+        state.resolve_follow_position();
+        assert!(state.row_ids.0.lock().unwrap().is_empty());
     }
 
     #[test]

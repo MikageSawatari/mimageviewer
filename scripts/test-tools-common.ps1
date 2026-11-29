@@ -86,6 +86,27 @@ function Invoke-MivTool {
     }
 }
 
+function Invoke-MivViewerContextAudit {
+    param([string] $RepoRoot)
+    foreach ($stage in @('test', 'run')) {
+        $auditArgs = @($stage, '--locked', '-p', 'viewer_context_audit')
+        try {
+            $result = Invoke-MivTool 'cargo' $auditArgs $RepoRoot
+            if ($result.ExitCode -ne 0) {
+                if ($result.StdOut) { Write-Host $result.StdOut.TrimEnd() }
+                if ($result.StdErr) { Write-Host $result.StdErr.TrimEnd() }
+                Write-Host "[viewer-context-audit] FAIL: cargo $stage exited $($result.ExitCode)."
+                return $result.ExitCode
+            }
+        } catch {
+            Write-Host "[viewer-context-audit] FAIL: cargo $stage could not complete: $_"
+            return 1
+        }
+    }
+    Write-Host '[viewer-context-audit] PASS: tests and source audit.'
+    return 0
+}
+
 function Invoke-MivGit {
     param([string] $RepoRoot, [string[]] $Arguments)
     $result = Invoke-MivTool 'git' $Arguments $RepoRoot
@@ -236,7 +257,7 @@ function Get-MivSourceManifestId {
     param([string] $RepoRoot, $Cache)
     $trackedAndNew = Invoke-MivGit $RepoRoot @('ls-files', '-z', '--cached', '--others', '--exclude-standard')
     # Include ignored native inputs and optional real fixtures, but no build outputs.
-    $ignoredInputs = Invoke-MivGit $RepoRoot @('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.cargo', '.config', 'src', 'tests', 'scripts', 'crates', 'vendor', 'testdata', 'testimage', 'test_images', 'assets', 'resources')
+    $ignoredInputs = Invoke-MivGit $RepoRoot @('ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.cargo', '.config', 'src', 'tests', 'scripts', 'crates', 'vendor', 'testdata', 'testimage', 'test_images', 'assets', 'resources', 'htdocs/mimageviewer/manual')
     $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
     foreach ($path in ($trackedAndNew + $ignoredInputs).Split([char]0)) {
         if (-not $path) { continue }
@@ -323,12 +344,17 @@ function Get-MivEnvironmentId {
     return Get-MivTextHash ($parts -join "`n")
 }
 
+function Get-MivCargoProfileDirectory {
+    param([ValidatePattern('^[A-Za-z0-9_-]+$')] [string] $CargoProfile)
+    switch ($CargoProfile) { 'test' { 'debug' } 'dev' { 'debug' } 'bench' { 'release' } default { $CargoProfile } }
+}
+
 function Get-MivNativeRuntimeId {
     param([string] $RepoRoot, [string] $CargoProfile)
     $meta = Invoke-MivTool 'cargo' @('metadata', '--no-deps', '--format-version', '1') $RepoRoot
     if ($meta.ExitCode -ne 0) { throw "Cannot locate native runtime directory: $($meta.StdErr)" }
     $target = (ConvertFrom-Json $meta.StdOut).target_directory
-    $profileDir = switch ($CargoProfile) { 'test' { 'debug' } 'dev' { 'debug' } 'bench' { 'release' } default { $CargoProfile } }
+    $profileDir = Get-MivCargoProfileDirectory $CargoProfile
     $roots = @($target)
     # Explicit target triples put executables one directory below target_directory.
     if ([IO.Directory]::Exists($target)) { $roots += @(Get-ChildItem -LiteralPath $target -Directory | Select-Object -ExpandProperty FullName) }
@@ -424,6 +450,59 @@ function Get-MivChangedPaths {
     return @(($changed + $new).Split([char]0) | Where-Object { $_ } | Sort-Object -Unique)
 }
 
+# Add a field's drawing/input/result-adoption files here when adding a typing adapter.
+$script:MivTypingProductPaths = @(
+    "src/ui_dialogs/image_combine.rs",
+    "src/ui_dialogs/image_combine/options_ui.rs",
+    "src/ui_dialogs/image_combine/presets.rs",
+    "src/image_combine/worker.rs",
+    'src/ui_dialogs/preferences/browser_integration.rs',
+    'src/browser_integration/mod.rs',
+    'src/browser_integration/backend.rs',
+    'src/app.rs',
+    'src/app/pinned_search.rs',
+    'src/app/update_phases.rs',
+    'src/app/main_chrome.rs',
+    'src/app/facet_name_filter.rs',
+    'src/ui_main.rs',
+    'src/ui_pinned_search.rs',
+    'src/ui_toolbar_layout.rs',
+    'src/ui_history_field.rs',
+    'src/global_search_ui.rs',
+    'src/global_search_ui/everything.rs',
+    'src/global_search_ui/everything/ui.rs',
+    'src/global_search_ui/everything/shortcut.rs',
+    'src/global_search.rs',
+    'src/indexer_manager.rs',
+    'src/search_index_db.rs',
+    'src/tag_view.rs',
+    'src/tags_db.rs',
+    'src/ui_dialogs/tag_apply.rs',
+    'src/ui_dialogs/tag_editor.rs',
+    'src/ui_dialogs/collections.rs',
+    'src/ui_dialogs/smart_folder_editor.rs',
+    'src/ime_focus.rs',
+    'src/egui_focus_policy.rs',
+    'src/keyboard_input.rs',
+    'src/key_input.rs',
+    'src/keymap.rs',
+    'src/key_debug.rs'
+)
+
+function Test-MivTypingSource {
+    param([string] $Path, [string] $Absolute)
+    if ($script:MivTypingProductPaths -contains $Path -or
+        $Path -match '^src/app/tests/typing/|^crates/egui-ime/') { return $true }
+    if ($Path -match '\.rs$' -and [IO.File]::Exists($Absolute)) {
+        $text = [IO.File]::ReadAllText($Absolute, [Text.Encoding]::UTF8)
+        # Conservative for new callers: qualified/super/bare helper calls and
+        # imported aliases. Comments may select extra tests but never hide a caller.
+        return ($text -match '\b(show_singleline|add_singleline|add_singleline_sensitive|add_sized_singleline)\s*\(' -or
+            $text -match '(?s)\buse\s+[^;]*\bime_focus\b[^;]*;')
+    }
+    return $false
+}
+
 function Get-MivFocusedPlan {
     param([string] $RepoRoot, [string[]] $Paths)
     $meta = Invoke-MivTool 'cargo' @('metadata', '--no-deps', '--format-version', '1') $RepoRoot
@@ -436,7 +515,24 @@ function Get-MivFocusedPlan {
         $path = $original.Replace('\', '/') -replace '^\./', ''
         $absolute = [IO.Path]::GetFullPath((Join-Path $RepoRoot $path))
         if (-not $absolute.StartsWith(($RepoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) { throw "Path outside repository: $original" }
-        if ($path -match '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^src/(lib|main|app)\.rs$|^src/app/tests\.rs$|^(\.cargo/|\.config/|vendor/|tests/(support|snapshots)/)') {
+        if (Test-MivTypingSource $path $absolute) {
+            $typingFilter = 'test(/(^|::)typing_/)'
+            if ($seen.Add('typing-1832')) {
+                $entries.Add([pscustomobject]@{ Path = $path; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $typingFilter })
+            }
+            # The probe and facet debounce/cache module have no inline tests.
+            # Their coverage belongs to the common typing family.
+            if ($path -match '^src/app/tests/typing/|^src/app/facet_name_filter\.rs$') { continue }
+        }
+        # The bundled manual is a build/test input of the standalone MCP crate.
+        if ($path -cmatch '^htdocs/mimageviewer/manual/(sound/)?(?!changelog\.html$)[^/]+\.html$') {
+            $selection = @('-p', 'mimageviewer-mcp')
+            if ($seen.Add('-p|mimageviewer-mcp|all()')) {
+                $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = 'all()' })
+            }
+            continue
+        }
+        if ($path -match '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^src/(lib|main|app)\.rs$|^src/app/tests\.rs$|^tests/integration\.rs$|^(\.cargo/|\.config/|vendor/|tests/(support|common|snapshots)/)') {
             $broad.Add($path); continue
         }
         $package = $null
@@ -459,8 +555,8 @@ function Get-MivFocusedPlan {
             $selection += '--lib'
             $filter = 'test(~' + ($components -join '::') + '::)'
         } elseif ($path -match '^tests/([A-Za-z_][A-Za-z0-9_-]*)\.rs$') {
-            $selection += @('--test', $Matches[1])
-            $filter = 'kind(test)'
+            $selection += @('--test', 'integration')
+            $filter = 'test(/^' + $Matches[1] + '::/)'
         } elseif ($path -match '^tests/') {
             $broad.Add($path); continue
         } else { $broad.Add($path); continue }

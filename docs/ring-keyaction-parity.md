@@ -5,6 +5,21 @@
 > 「リング/パッド/ジェスチャ (`RingActionId`) には登録したが、キーボード (`KeyAction`) には
 > 登録し忘れた」操作を洗い出し、再発を防ぐための対応表。
 
+## スクリプト操作の対応（§1.363 段1〜5）
+
+| RingActionId | KeyAction | 文脈 | 保存ID |
+| --- | --- | --- | --- |
+| `ScriptSlot1..20` | `ScriptSlot1..20`（同じ番号） | Global / Press、既定キーなし | `script_slot_1`〜`script_slot_20` |
+
+表示名は固定の「スクリプト操作 N」。`label` は環境設定のスロット一覧と右クリックだけに表示する。`script_slot_key_action` と
+`for_script_slot_key_action` で双方向に対応し、操作カスタマイズでは同じキー操作の行にまとめる。
+リング・ジェスチャ・マウス3ボタン・ゲームパッド X リングは一覧／画像FS／動画FSの候補として
+保存できる。ページ一覧では実行不可。一覧の `apply_ring_action`、描画前の
+`apply_ring_action_before_fullscreen_render`、全画面の所有pass末尾、動画・音声の共用実行とnative転送を接続済み。
+通常native動画の右クリックからの実行は未対応。有効化と初回確認は環境設定のOKで確定する。
+描画前後の呼出し元と段5の設定UI・ファイル処理の境界は設計書§4.1.1・§5.2を参照。
+恒久テストは20個の番号、保存・復元、全割り当て文脈、既定の維持と双方向対応を検査する。
+
 ## コピー5種の対応（§1.477、2026-10-29）
 
 **実装済み・実機未確認。** 次の5操作はGrid / ImageFullscreenの両方で候補とし、
@@ -96,6 +111,7 @@ global chord snapshot 方式 (`install_global_native_video_shortcuts` /
 `ImageToggleMetadata`→`FsToggleMetadata`、`ImageSlideshow`→`FsSlideshow`、`ImagePixelGrid`→`FsPixelGrid`、
 `ImageBackgroundCycle`→`FsBgCycle`、`ImageComparePin`→`FsCompareToggle`(比較系・近似)、
 `ImageSpreadShiftLeft/Right/Prev/Next`→`FsSpreadShiftLeft/Right/Prev/Next`、
+`ImageSpreadStepPrev/Next`→`FsSpreadStepPrev/Next`（読み順固定、既定なし、画像 FS）、
 `ImageZoomMode`→`FsZoomMode` (KeyHold の照準表示は一発アクションではスキップ)。
 動画 FS: `VideoCapture/Mute/Loop/Bookmark/MarkerPrev/MarkerNext/TileMode/ExternalPlayer` は同名 `KeyAction` あり。
 

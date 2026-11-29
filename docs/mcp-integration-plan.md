@@ -9,6 +9,17 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
 
 ## 0. 要約
 
+**2026-11-14 利用者決定（backlog §1.786、区切り6）**: `tools/list` は許可・coreの起動状態によらず、
+公開の機能名・説明・schema（現行19 tool）を常にすべて返す。Disabledでも同じ一覧だが、ファイル・ライブラリの情報は渡さない。
+呼出し時はcoreの要求受付で現在の許可を検査し、不足する許可と設定場所を名指すtool error（`isError=true`、code `disabled`）を返す。
+GPS・AI説明文はtool自体の有無ではなく応答内容の許可のまま。送信前のsnapshot/epoch照合も変えない。
+理由はサブPC依頼52・53（Claude Code 2.1.72）で、`tools.listChanged=true` と変更通知があっても途中の許可変更で一覧が更新されず、
+新しい会話でしか使える機能が増えなかったため。公開済みの縮小画像・open・整理toolにも同じ影響があった。
+一覧をcoreへ問い合わせずadapterで生成する。集合が不変になったので、旧版の5秒Status照会・PermissionObserver・revision・
+list_changed通知・listChanged広告は削除する。再試行・push・別の認可は追加しない。
+以下の旧実装・検証履歴にある「許可で隠す」「offlineはmiv_statusだけ」「poll/通知で一覧を更新」は、この決定で置き換わる。
+実装と棚卸し・検証は [常時一覧の報告](mcp-always-list-report.md) を参照。
+
 - 目的: mIV の操作を AI (Claude / ChatGPT) からも使えるようにする。最初の用途は
   画像・本の整理 (検索・タグ付け・コレクション整理)、後段で音楽ビデオエディタの編集代行。
 - 推奨構成: **本体とは別の小さな exe `mimageviewer-mcp.exe` を AI アプリが PC 内で起動する
@@ -118,7 +129,7 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
       │ stdio (JSON-RPC, MCP)
       ▼
 [mimageviewer-mcp.exe]  … AI アプリが起動・終了する。業務上の状態を持たない
-      │ named pipe  \\.\pipe\mimageviewer-agent-v1-<user SID>-<data dir hash> (§4.2)
+      │ named pipe  \\.\pipe\mimageviewer-agent-v4-<user SID>-<data dir hash> (§4.2)
       ▼                (current user only, PIPE_REJECT_REMOTE_CLIENTS)
 [mimageviewer-core.exe]  agent lane (新設 src/agent_ipc/)
       ├─ 読み取り: worker thread で既存 reader を呼ぶ
@@ -158,11 +169,27 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
 - agent lane の型は新しい crate `crates/agent-ipc` (package `mimageviewer-agent-ipc`) に置き、
   **Remote の `PROTOCOL_VERSION` (現在 72) とは独立した `AGENT_PROTOCOL_VERSION`** を持つ。
   Remote 側の版上げ (他 branch と頻繁に衝突し、max+1 で合わせる運用、web-remote-plan §13.5) に
-  巻き込まない。
-- 照合は Remote と同じ厳密一致。MCP exe と core は同じビルドで作り同じフォルダに置くので、
-  ずれるのは古い exe を指す設定が残った時だけ。ずれたら tool の結果を
-  「mIV と AI 連携の版が違います。設定の案内に従って登録し直してください」の error にする。
-- pipe 名は `\\.\pipe\mimageviewer-agent-v1-<user SID>-<data dir hash>`。data dir hash は
+  巻き込まない。T1文字起こしの追加でagentの版は3から4へ上げた。
+  現在は **8**（§1.363 の `Command::OperationScript` / `Payload::OperationScript` の追加）。
+  版7の電文は `v6_wire` と同じ形で凍結 fixture を保持する。§1.843 の後続ブランチが次に上げるときは9とする
+  （[操作スクリプト設計 §17.5](operation-script-plan.md) の順序確認）。
+  [next-release-backlog.md §1.789](next-release-backlog.md) の A-2 に従い、
+  `MIN_ADAPTER_PROTOCOL_VERSION = 3` から現在の版までの adapter を core が受け付ける。
+- 接続の最初の frame は業務用 `Request` を deserialize する前に、固定 envelope の
+  `id`・`command.type == "hello"`・`command.version` だけを読む。範囲内ならその版の残りの
+  Hello を読み、adapter が送った版をそのまま返す。範囲外なら残りを業務型で読まず
+  Hello に core の現在の版を返し、その接続の業務要求を `VersionMismatch` で拒否する。
+  Hello 前の業務 frame は切断する。2 回目の Hello は拒否し、版と名乗りを変更しない。
+  取り決めた版は要求ごとの `ReadContext.adapter_protocol_version` に渡す。
+- adapter は自分の版と同じ Hello の応答だけで業務要求へ進む。古い core の版不一致 error や
+  読めない応答も agent-ipc の `VERSION_MISMATCH_MESSAGE` に置き換える:
+  「mIV と AI 連携の版が違います。mIV を終了して起動し直し、AI アプリを再起動 (Claude Code は MCP の再接続) してください。直らない時は、AI アプリを終了してから mIV のファイルを置き換え直してください」。
+  切断と利用者の取消は従来の扱いを維持する。
+- 握手の形は 4 byte LE 本文長 + UTF-8 JSON、上限 `MAX_FRAME_BYTES`、要求
+  `{"id":…,"command":{"type":"hello","version":N,…}}`、応答
+  `{"id":…,"result":{"Ok":{"type":"hello","data":{"version":N}}}}` を固定する。
+- pipe 名は `\\.\pipe\mimageviewer-agent-v3-<user SID>-<data dir hash>` に固定する。
+  `AGENT_PIPE_NAMESPACE` の `v3` は業務 IPC の版とは無関係な名前空間の識別子で、変えない。data dir hash は
   **解決済み絶対 data dir を常に hash 化**する (既定 dir でも省略しない)。二重起動用の
   `single_instance::data_dir_namespace_suffix` は各 flavor の既定 dir で suffix を省略し、通常版と
   portable 版を基底名で分けているため、そのままは流用しない (独立レビュー P2-6)。名前の導出は
@@ -193,6 +220,12 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
   worker の協調取消とは別。Tantivy の 1 ページ検索は同期処理なので、worker が実際に止まるまで
   同時実行枠を保持する。枠は接続ごと 1 件 + core 全体で 2 件。2026-07-28 の stdio では
   取消後にその要求の応答を送らない。
+  `sound_chain` は `get` を含め、受付済みの `SoundJob` が応答処理と同じ `Arc<Permit>` を保持する。
+  未claimのUIキューには `Weak<Permit>` だけを渡し、強参照はworkerに残す。既存のclaim/cancelのCASでclaimが勝ったときだけ
+  UIが強参照を取得してジョブへ渡す。cancelが勝った未受付要求は、キューに残っていてもworker終了時に枠を解放する。
+  20秒で `Pending` を返した後も、取消・切断・EOFでも、ロード待ち・FIFO待ち・実行中の枠を解放しない。
+  成功後の保存・通知・記録、失敗・拒否、bridge終了による `Aborted` またはキュー破棄でジョブが終わり、
+  応答処理側も終わった時点で枠を解放する。
 - 検索の時間予算は既定 20 秒で、超えたら途中までの結果と `truncated` を返す。Codex CLI の既定
   tool timeout が 60 秒のため。Ctrl+G 検索が数分かかった実績がある (2026-10、`glasses -genshin`)。
 - **cursor と出力量** (独立レビュー P2-8): 既存の reader は毎回先頭から最大件数まで作る
@@ -200,8 +233,11 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
   cursor は `(版, tool, 正規化した引数, 並び順, 返した件数, 受付の許可の版)` を符号化した文字列とし、続きは同じ
   問い合わせを再実行して既出分を飛ばす。索引の更新や mIV の再起動で結果がずれ得ることは
   tool の説明に書き、cursor の版が合わなければ「最初からやり直してください」の error にする。
-  件数とは別に**応答全体の文字数上限 (text の JSON を含めて約 40,000 文字)** を設け、超える前に
+  件数とは別に**データ応答全体の文字数上限 (text の JSON を含めて 40,000 文字)** を設け、超える前に
   打ち切って cursor を返す (Claude Code は既定 25k token、50,000 文字超はファイル退避)。
+  tools/listだけは別のdiscovery予算56,000文字（既存の余裕512文字もこの枠で検査）とする。
+  toolの数に比例するセッション開始時の一覧であり、操作条件の削減による誤用を避け、T2の検索拡張等も見込む
+  （初回 48,000 は 2026-11-14、52,000 への改定は 2026-11-25、56,000 への改定は 2026-11-27 の設計担当決定。詳細は §15.4）。データ応答のページ計算とbyte上限は変えない。
   MCP 用には必要な列だけを返す投影を作る (TagItems のサムネイル用 sidecar 走査は通さない。
   headless 検索の `stars` は常に 0 なので★は rating DB から別に引く)。
 - まれな失敗 (DB を開けない等) は既定の割り切り: tool error として理由を返し、ログに残す。
@@ -224,6 +260,33 @@ master は v4 系に保ち、v5 の公開時期は別途判断する。[統合�
 
 ### 5.2 設定 (既定は無効)
 
+現在の使い方案内・閲覧場所・設定・お気に入りの拡張は
+[§1.843 の設計](mcp-guide-settings-plan.md)を正本とする。独立した「AI 連携」の窓で、
+「今開いている場所を AI に見せる」(`agent_show_current_view`) と「設定の確認と変更を AI に任せる」
+(`agent_allow_settings`) を選ぶ。どちらも既定 OFF。「読み取りのみ」以上と各チェックで許可し、
+設定とお気に入りの変更に「整理まで」は要らない。AI 自身は許可と Remote PIN を変えられない。
+使い方の説明は無効・本体未起動でも読める。スタック用スクリプトのオン・オフは `set_settings`、
+本文の読み書きは同じ設定許可の `stack_script` が担当する（§1.863 の取り込み後に追加）。
+本文は分割して読み、2 part 目以降の読取りと書込みは本文全体の SHA-256 を照合する。
+AI 書込みの上限は UTF-8 で 256 KiB、直接編集したファイルと読取りの上限は 1 MiB。
+AI は書く前の本文を保持し、256 KiB 以内なら同じ tool で書き戻して取り消す。超える元の本文は別に保存し、エディタで戻す。
+transport 上限は広げず、特殊文字のエスケープで要求が上限を超えた場合は既存の上限エラーで拒む。
+通知・変更記録・ログは行数だけで、本文は記録しない。
+AI 書込み・環境設定のリセット・エディタで開く操作は単一 FIFO worker を通し、UI は待たない。
+表示中のスタックには即時反映せず、開き直し・フォルダ再読込時に使う。
+
+操作スクリプトの本文は同じ設定許可の `operation_script` が扱う（§1.363、詳細は
+[設定拡張 §6.9.1](mcp-guide-settings-plan.md)）。
+`source` なしで分割取得し、続きと書き込みは本文全体の SHA-256 を照合する。上限は読み書きとも UTF-8 256 KiB。
+無いファイルを読むときは雛形を返して作成しない。UIで受付とloaderのFIFOへの投入を同時に行い、
+Load / Open / Reset / AI読み取り / AI書き込みを受け付け順に処理する。
+書き込みは照合・コンパイル・`slots()` 評価・置き換えが成功した本文だけを別種のAiWrite結果で返す。
+受付でloaderの状態・世代を変えず、現世代かつReady / Failedで採用する。通常のLoadのLoading条件と混ぜない。
+拒否・失敗は稼働本文を保ち、後のReload / OFF / 再ONは古い結果を失効させる。OFF中は保存だけで、有効化時に読む。
+有効化と初回確認の2設定は転送・AI設定変更の対象外で、利用者だけが環境設定で確定する。
+スロットの割り当ては `set_operations` を使う。本文はAIアプリの提供元へ渡り、有効時はAIの書き換えで
+イベントの自動表示操作や1入力の複合操作も変わる。通知・変更記録・ログは行数だけで本文を出さない。
+
 環境設定に「AI 連携 (MCP)」を置き、利用者が**事前に許可の範囲を選ぶ** (2026-10-30 利用者決定、§11 U3)。
 **2026-10-31 に「読み取りと、mIV で開く」の段を足して 6 段にした (§15.2、U8)。** 下の 5 段の一覧は初版のまま残す。
 許可の範囲は**順序のある 1 つの選択**にする (上の段は下の段をすべて含む)。独立したチェック欄の
@@ -241,8 +304,8 @@ tool ごとの許可表は持たない。**mIV が保証するのはこの許可
 AI アプリの設定に依存する (独立レビュー P1-2)。`readOnlyHint=false` は確認を促すヒントに過ぎず、
 Codex の `auto` や tool 単位の承認設定、Claude の「常に許可」で確認は省ける。設定画面にそう書く。
 有効化と範囲変更の画面で、AI アプリに渡る情報 (§5.4) と、その AI の提供元へ送られることを明示する。
-許可の範囲より上の tool は `tools/list` に出さず、呼ばれても拒否する。範囲を変えたら
-`notifications/tools/list_changed` を送る (送れない版では次の要求から反映)。
+許可の範囲より上のtoolも `tools/list` に常に出す。呼出し時はcoreが不足する許可を名指して拒否する。
+Disabledも公開の機能説明だけは同じ一覧を返す（2026-11-14、§0の利用者決定）。一覧変更の監視・通知は不要となり削除する。
 
 **削除の注意 (コードで確認)**: mIV の既存のごみ箱移動 (`src/delete_worker.rs`) は、移動に成功した
 項目の mIV 側の情報 (タグ・★・回転・補正・ブックマーク等、`rename_key_migration` の purge) を
@@ -261,7 +324,7 @@ Codex の `auto` や tool 単位の承認設定、Claude の「常に許可」�
 - 渡るものの一覧は §5.6。段階 0 で渡るもの: ファイルの場所 (絶対パス)、ファイル名、種類、タグ、★、
   コレクション名と登録内容、検索結果。**画像そのもの・サムネイルは渡さない**。段階 1 から、利用者が
   「AI に縮小画像を見せる」を ON にした時だけ縮小画像 (本体のサムネイル生成経路の WebP、§15.4) を
-  返す tool を出す (§11.1 U2)。
+  `get_thumbnail` から返す (§11.1 U2)。toolの名前・説明は許可によらず常に一覧に出す（2026-11-14、§0）。
   AI 生成画像の生成プロンプト (PNG tEXt / EXIF UserComment 由来の索引テキスト) を返すかは段階 1 で判断する。
 - mIV は AI からの検索語と結果を履歴・診断ログへ保存しない (Everything 検索と同じ方針)。
   agent lane のログに残すのは tool 名・所要時間・件数・error 種別だけ。共有している既存処理の
@@ -270,6 +333,8 @@ Codex の `auto` や tool 単位の承認設定、Claude の「常に許可」�
   段階 2 の書き込みは UI と共有の処理を通るので、利用者の操作と同じく変更した path・タグ名が
   通常のログに残る (§21.4。2026-11-01 に「利用者が有効にした診断ログ」という前提を直した)。
 - AI アプリ側の会話保存・ログ・結果ファイルは mIV の非保存方針の対象外 (各 AI アプリの扱いに従う)。
+- 設定許可では環境設定・操作カスタマイズの割り当て・スタック用スクリプトに加え、`operation_script` で
+  操作スクリプトの本文も渡る。privacy の日英と製品ページの「安心して使えます」で、提供元へ送られる情報を揃える。
 
 ### 5.5 プロンプトインジェクション
 
@@ -297,13 +362,18 @@ Codex の `auto` や tool 単位の承認設定、Claude の「常に許可」�
   種類・大きさ・寸法・日時、タグ・★・コレクション・本棚・閲覧履歴、画像に埋め込まれたメタ情報
   (撮影日時・機種などの EXIF、AI 生成画像の生成情報 (PNG tEXt チャンク・EXIF UserComment))。
   段階 0 の試験実装はこのうち索引・タグ・コレクションの範囲。
-- **設定で選ぶもの**: 縮小画像 (既定 OFF、§11.1 U2)、撮影位置 (GPS、既定 OFF、§11.1 U6)、AI 説明文 (既定 OFF、local-vlm-caption-plan §21.18)。
+- **設定で選ぶもの**: 縮小画像 (既定 OFF、§11.1 U2)、撮影位置 (GPS、既定 OFF、§11.1 U6)、AI 説明文 (既定 OFF、local-vlm-caption-plan §21.18)、文字起こし (既定 OFF、local-asr-transcript-plan §10)、
+  今開いている場所と表示中の項目、環境設定の項目と値 (後者 2 つも既定 OFF、[§1.843](mcp-guide-settings-plan.md) §3・§16)。
+  環境設定には場所、外部ツールの実行ファイルと引数を含む。許可の状態は返すが AI から変えられない。
   AI 説明文は説明文・画像内の文字・検索語・モデル名・作成日時を含む。表紙に固定した本文のページや ZIP 内の画像から読み取った文字も含む。
   OFF では内容で検索せず内容も返さないが、名前に当たった書庫・フォルダの本が検索に出ることで、説明文の存在を推測できる場合がある。
-- **見せないもの**: 画像・動画・音声の元データ、PDF / ZIP の本文そのもの (ページの画像や文章を直接取り出すこと)、mIV の設定・PDF の
-  パスワード・リモート接続の暗証番号。
+- 文字起こしをONにすると、保存済みの音声の文字起こし本文と要約を渡す。話された氏名・私的な会話も文字のままAIアプリへ渡る。
+  AI説明文とは独立した許可であり、OFFでは文字起こしDBを開かず、本文toolの受付でも拒む。
+- **見せないもの**: 画像・動画・音声・PDF / ZIP の元データ、保存した PDF のパスワード・リモート接続の暗証番号。
+  今開いている場所と環境設定は、それぞれのチェックが OFF なら渡さない。
+  **常に渡すもの**: 公開マニュアルと同じ使い方の説明。無効・未起動でも読め、利用者の情報は含まない。
 - 有効化の画面は「AI に見せるもの」「見せないもの」「AI に許す操作」の 3 つの区画を枠付きで縦に並べ、
-  見出し + 箇条書きで示す。選んだ許可の範囲と縮小画像・撮影位置・AI 説明文の設定から生成し、範囲を変えると
+  見出し + 箇条書きで示す。選んだ許可の範囲と縮小画像・撮影位置・AI 説明文・文字起こし・今開いている場所・設定変更のチェックから生成し、範囲を変えると
   その場で変わる。3 区画は行の対応が無い独立した一覧なので表 (Grid) にはせず、横並びの無罫線 3 列は
   読みにくいとの利用者の指摘 (2026-11-05) と、狭い幅で項目が何行にも折り返すことを踏まえた配置とする。
   下に「この情報は、お使いの AI アプリ (Claude / ChatGPT) の提供元へ送られます。
@@ -331,7 +401,7 @@ Codex の `auto` や tool 単位の承認設定、Claude の「常に許可」�
 | tool | 内容 | 本体側の既存経路 |
 |---|---|---|
 | `miv_status` | mIV の版、AI 連携の設定、索引の状態、Remote 操作中か | 設定・`IndexerManager`・`SessionHandle` |
-| `search_items` | Ctrl+G と同じ構文で検索。種類の絞り込み、件数上限、cursor | `global_search::run` (headless caller、`wake=None`) |
+| `search_items` | Ctrl+G と同じ構文で検索。種類の絞り込み、件数上限、cursor。保存済みの説明文・文字起こしは各許可がONのときだけ対象 | `global_search::run` (headless caller、`wake=None`)。admissionの同じpermission snapshotから候補収集・STORED最終照合のtargetを作る。文字起こしで一致しても通常のItemを返し、応答型・IPC版は変えない |
 | `list_tags` | ピン留め / 最近 / よく使う / すべて のタグと件数 | `CollectionEngine` の TagBrowse |
 | `items_by_tag` | タグの付いた項目 | `CollectionEngine` の TagItems |
 | `list_collections` | コレクションの一覧と件数 | `CollectionStoreClient::list_catalog` |
@@ -801,16 +871,11 @@ Cargo artifact を通して行い、起動先には使い捨て fixture の `--d
 `4b3c9da43..28664e3dd` に対する独立レビュー (gpt-6.1-sol / xhigh、read-only) の
 P2 3件・P3 2件を設計担当がすべて受理した。
 
-- **legacy の tool 一覧更新**: 実際の agent wire 応答には permission epoch が含まれないため、
-  adapter が既存 Status IPC を legacy Ready 中に1秒間隔で照会し、有効な tool 集合の変化を観測する。
-  Stage 0 の集合は Disabled/ReadOnly の2通りだけなので wire の epoch 追加は不要。
-  第二の設定 reader や core 側の subscription/接続所有を作らず、idle 中も照会できるこの方式を選ぶ。
-  legacy handshake では `tools.listChanged=true` を広告し、変化時に
-  `notifications/tools/list_changed` を送る。監視停止時は timer を止め、未完了の同期 IPC を join しない。
-  古い poll 結果が新しい tools/list・Disabled 観測を上書きしないよう、Session 内の局所 revision で照合する。
-- **modern の更新**: `subscriptions/listen` には filter・ack・終了/cancel の所有が追加で必要になる。
-  Stage 0 ではこれを増やさず、2026-07-28 の tools/list は引き続き `ttlMs=0` / `cacheScope=private`
-  とし、必要時の再一覧取得で更新する。modern に `listChanged` を広告せず、未購読の通知も送らない。
+- **legacy のtool一覧（2026-11-14変更）**: 許可変更の通知を受けてもClaude Code 2.1.72では一覧が更新されなかった（依頼52・53）。
+  利用者決定で全toolを固定表示し、従来のStatus poll（初期1秒・後に5秒）と集合比較・revision・通知を削除した。
+  initializeの `capabilities.tools` は空objectで、`listChanged` を広告しない。実行可否は毎回coreで判定する。
+- **modern の一覧**: subscriptionは足さず、同じ全toolをadapterだけで返す。`ttlMs=0` / `cacheScope=private` は互換のため維持する。
+  modernにも `listChanged` は広告せず、未購読の通知は送らない。
   [公式 SDK の版移行説明](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28) の
   subscription による change 通知の扱いを確認した。
   [公式 caching](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching) は
@@ -1154,19 +1219,21 @@ U8 で 1 段足して 6 段にする。順序のある 1 つの選択のまま (
 - 設定画面には実装済みの段だけを出す (段階 1 では 1〜3)。設定値は未リリース (2026-10-31 時点で
   `v4.10.1` までのタグに `agent_level` は無い、独立レビューで確認) なので移行は要らない。
   `AgentLevel` に `ReadAndOpen` を足し、保存値は `"read_and_open"`。
-- 縮小画像・撮影位置・AI 説明文 (すべて既定 OFF) のチェックは段とは別に置く (U2・U6、local-vlm-caption-plan §21.18)。
-- **権限 snapshot**: 段・縮小画像・撮影位置・AI 説明文の 4 つを 1 つの値として読み、どれが変わっても epoch を進める。
+- 縮小画像・撮影位置・AI 説明文・文字起こし (すべて既定 OFF) のチェックは段とは別に置く (U2・U6、local-vlm-caption-plan §21.18)。
+- **権限 snapshot**: 段・縮小画像・撮影位置・AI 説明文・文字起こしの 5 つを 1 つの値として読み、どれが変わっても epoch を進める。
   段階 0 の「受付ごとの判定」と「送信直前の再照合」はこの snapshot 全体で行う。生成中に縮小画像・
-  撮影位置・AI 説明文を OFF にしたら、その結果は送らず拒否に置き換える (独立レビュー P1-1)。
-- 旧版の握手の通知監視は、有効/無効の bool ではなく「その snapshot で出す tool の集合」を比べ、
-  変わったら `notifications/tools/list_changed` を送る。
-- 設定の自動転送では、3 つのチェックも `agent_level` と同じく移行対象外にする。
+  撮影位置・AI 説明文・文字起こしを OFF にしたら、その結果は送らず拒否に置き換える (独立レビュー P1-1)。
+- tool一覧はsnapshotを参照しない固定の公開情報。旧版の握手の通知監視は2026-11-14の決定で削除（§0・§8）。
+  許可snapshotはcoreの要求受付・実行中・送信前の認可に使い続ける。
+- 設定の自動転送では、4 つのチェックも `agent_level` と同じく移行対象外にする。
 - V3: `ReadContext` は受付の `(PermissionSnapshot, epoch)` を一組で保持し、`Cursor` と `FolderCursor` の作成・検査にその版を使う。
   cursor の版は 3。続きの受付で許可の版が違えば `PermissionChanged`、連携全体が無効なら `Disabled`、旧版は `BadRequest`。
-  ただし、ツール自体の許可 (縮小画像) が外れた場合は、cursor の検査より前の受付で `Disabled` になる。
+  ただし、ツール自体の許可 (縮小画像・文字起こし) が外れた場合は、cursor の検査より前の受付で `Disabled` になる。
   縮小画像 ON で取得した `get_thumbnail` の cursor でも、連携が有効なまま縮小画像だけ OFF にした続きはこの例外に当たる。
   版はプロセス内の番号なので再起動後に一致することはあるが、検索対象は現在の許可から作る。再起動を越えた件数ずれは既定の割り切りとする。
-  `PermissionSnapshot.ai_captions` は serde の既定 false。未リリースで core/adapter を同時配布するため agent protocol は 2 のまま、tool の一覧も変えない。
+  T1文字起こし追加時は `PermissionSnapshot.transcripts`（serde既定false）を足し、agent IPCを3→4へ上げる。
+  core/adapterは同梱でstrict-equalityのまま。旧設定JSON/DBにkeyが無い場合もOFF。
+  以下はV3追加当時の記録: `PermissionSnapshot.ai_captions` は serde の既定 false。未リリースで core/adapter を同時配布するため agent protocol は 2 のまま、tool の一覧も変えない。
 
 ### 15.3 読み取り tool の拡充 (1a)
 
@@ -1176,7 +1243,29 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
 |---|---|---|
 | `get_collection` | コレクションの中身 (`id` か名前)。並びは一覧画面と同じ | collection actor の `load_collection` + `prepare_collection_snapshot_while` (全項目の stat を伴うが画像の decode はしない)。Remote の view cache (`PersistentCollectionEngine::snapshot`) は使わない |
 | `list_library` | `kind` = `favorites` / `reading_history` / `bookshelf` / `bookmarks` / `rated` | 下の表 |
-| `get_item_info` | 1 回 50 件まで。名前・種類・大きさ・更新日時・寸法・★・タグ・撮影情報・AI 生成情報 | 列ごとの専用の読み取り (下) |
+| `get_item_info` | 1 回 50 件まで。名前・種類・大きさ・更新日時・寸法・★・タグ・撮影情報・AI 生成情報。文字起こしは権限付き要約のみ | 列ごとの専用の読み取り (下) |
+| `get_transcript` | 1本の保存済み文字起こし。`item`、`start_secs?`、`cursor?`。区間・モデル・作成日・音声track・古さを返す | `transcript.db`のread-only取得＋rev/epoch付きcursor。応答worker上のみ |
+
+`get_transcript`（T1区切り4）は `item:{path,subresource?}`、`start_secs?`（既定0）、`cursor?` を受ける。
+時刻は保存済みのメディア秒（mIVに表示される再生時刻）で、開始秒より後まで続く区間
+（開始秒に重なる区間も含む）を返す。抽出側と再生側で共通のMediaTimelineを使い、MCPで原点を加減算しない。
+続きは同じitemを指定し、開始秒は省略または初回と同じ値にする。動画/音声の実ファイルのみ対象。
+本文の取得・要約は `agent-read-worker` 上のread-only DB操作で、UI描画や作成ジョブに処理を送らない。
+
+- `get_item_info.transcript` は `present`（model、UTC Unix msのcreated_at、audio_stream、duration_secs、segment_count、char_count、stale）/
+  `none` / `failed` / `not_permitted`。本文は含めない。画像・本・部分指定はcaption同様の空値、DBを読まない。
+- `get_transcript` は `present`（同じ要約＋区間とcursor）/ `none` / `failed` / `not_applicable`。
+  作成中は未保存ならnone、旧行があれば旧行を読む。失敗理由の文字列は返さない。生成や検索は行わない。
+- 区間はstart_secs/end_secsと `text:{text,truncated}`。通常は区間境界でページを切る。
+  1区間だけで項目上限を超える場合のみ本文をUTF-8文字境界で切り、truncatedを付けて次の区間へ進める。
+  ページはcursorを含め `mcp_content_chars` の既存予算内にする。
+- cursorは許可epoch、対象キーと初回開始秒の引数digest、行rev、次の区間位置、初回開始秒を持つ。
+  FolderCursorと同様に要求ごとに行を読み直し、rev変更/削除なら取り直し、epoch変更ならPermissionChanged。
+  文字起こしのチェックOFFはcursor検査前の受付でDisabledとなる（縮小画像と同じ）。
+  FolderCursorと同じhex JSONで、引数digest・rev・epoch・位置の範囲を照合する。認可はcursorと独立に行い、
+  許可された同じ本文内の位置の書き換えには署名を使わない。プロセス鍵・行snapshot・cursor台帳は保持せず、
+  再起動だけを理由とする失効条件も足さない。本文は他のtool文字列と同じuntrusted dataとして扱う。
+- 検索対象Transcript・索引はT2、open_in_viewerの開始時刻はT3。今回追加しない。
 
 `list_library` の各 kind (独立レビュー P2-4):
 
@@ -1230,7 +1319,43 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
 
 ### 15.4 出力予算・期限・取消 (1a、全 tool 共通)
 
-- **予算** (独立レビュー P2-6、2 巡目 P2-4、3 巡目 P2-1)。**大きさは最終の MCP 形式で数える**: 同じ JSON を
+40,000文字はデータ応答の肥大化を防ぐmIVの予算であり、MCP規格の制限ではない。toolの操作条件（引数の制約、
+返す内容の意味、権限、untrusted dataの注意）は各toolのdescriptionに残す。
+initializeのinstructionsをモデルへ渡すかはclient任意なので、そこへ条件を移して依存しない。
+instructionsには共通のページ上限・cursor・too_long等の補足を集約し、予算調整は条件を保った重複削減で行う。
+tools/listにはadapterの `MAX_MCP_DISCOVERY_CHARS = 56_000` を別に適用する（2026-11-25 に §1.843 第 2 段で 48,000 → 52,000、2026-11-27 に第 3 段で 52,000 → 56,000 に改定）。
+get_operations / set_operations の追加に必要な枠を確保する。第 1 段では既存説明の重複を削減済みで、条件をさらに削らずに増やす設計担当の決定。
+tool数に比例するセッション開始時の一覧なので、操作条件を削るより、T2等の拡張を含む別枠を確保する。
+全権限・プロトコル・IDの組合せで実際の送信形の最終JSONを測り、56,000文字以内に既存の512文字の余裕も確保する。
+種別はtools/listの結果を作る経路からwriterへ渡し、本文のキーや文字列では推測しない。
+initialize・server/discover・通知・エラー・tools/callにはこの別枠を適用しない。全種別でbyte上限も引き続き検査する。
+
+§1.843 第3段では `sound_effects` / `sound_chain` の2本を追加する。agent IPC は8→9とし、直前の版8の
+型・握手・tool と schema・出力処理を凍結fixtureに保存する。全許可・全対応MCP版・IDの組合せの最終JSONに
+512文字の余裕を足して一覧予算を測り直した（`stage2_complete_tool_discovery_fits_final_envelope_budget`、共有runner、2026-11-27）。
+最大は 52,962 文字、512 文字の余裕を足して 53,474 で、旧上限 52,000 を超えた（2 本で約 2,950 文字の増加。目標 2,600）。
+設計担当の決定 (2026-11-27): 上限を 56,000 にする。説明に残す操作条件（下の行）を削ると、instructions を渡さない client で
+ロック・取り消しの範囲・残響の切れが伝わらないため、第 2 段と同じく条件を保って枠を足す。残りは約 2,500 文字。
+§21.4.1.1 の保存形式・`display` の説明は英語 83 文字の 1 文 (区切りの空白込み 84 文字) を追加。
+上の既存計測値への加算では最大 53,046、512 文字の余裕込み 53,558、残り 2,442 文字となる。今回の指示により Rust の一覧予算テストは未実行。
+一覧の説明にはロック、同じロック内だけの取り消し、残響の切れ、外部資産の選択不可、遅延上限の条件を残す。
+データ応答は共通計算で40,000文字以内とし、一覧は32段ずつ、値は最大8段を指定する。
+
+client側の根拠は [Claude Code公式MCP文書](https://code.claude.com/docs/en/mcp.md) の
+[MCP output limits and warnings](https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings) と
+[Tool search for MCP server authors](https://code.claude.com/docs/en/mcp#tool-search-for-mcp-server-authors)
+（2026-11-14確認）。`MAX_MCP_OUTPUT_TOKENS` の既定25,000トークンと、既定50,000文字超でのファイル退避は
+tools/callの結果に対する扱いであり、tools/list総量に同じ文字数上限が文書化されているわけではない。
+これを踏まえ、mIVではデータ応答40,000文字と、操作条件を保つdiscovery 56,000文字を分ける。
+
+一方、server instructionsと最初から読み込まれる各toolのdescriptionは、既定4,096文字で切り詰められる。
+tool searchで後から読むdescriptionは16,384文字だが、検索時にも短い方の範囲が使われるため、その大きい枠には依存しない。
+古い版の短い上限は2,048文字。重要な引数の制約・権限・untrustedの注意が欠けないよう、
+`client_text_limits_*` テストで各descriptionとinitializeのINSTRUCTIONSを4,096文字以内に固定する。
+各descriptionは2,048文字以内も互換性の目標とし、超えたtoolを出力するが、その目標超過だけでは失敗にしない。
+最長descriptionとinstructionsの長さをテスト出力に残す。非BMP文字にも保守的になるようUnicode文字数に加えてUTF-16長でも検査する。
+
+- **データ応答の予算** (独立レビュー P2-6、2 巡目 P2-4、3 巡目 P2-1)。**大きさは最終の MCP 形式で数える**: 同じ JSON を
   `structuredContent` (そのまま) と text (JSON 文字列として escape) の 2 か所に入れるので、ある JSON の
   「MCP での大きさ」= 直列化した長さ + それを JSON 文字列にした長さ。この計算は agent-ipc crate の 1 関数に置き、
   core (ページと cursor を確定する側) と MCP exe (確かめる側) が同じ関数を使う。core は cursor を含めたページの
@@ -1242,7 +1367,8 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
   |---|---|---|
   | 項目 | 12,000 文字 | 1 項目の MCP での大きさ |
   | ページ (core) | 40,000 − envelope の予約 (2,000) 文字 | cursor・`truncated` を含むページ全体の MCP での大きさ |
-  | 非画像の最終 JSON (MCP exe) | 40,000 文字 | `structuredContent`・text・escape・envelope を含む全体。画像 block の data は除く |
+  | データ応答の非画像の最終 JSON (MCP exe) | 40,000 文字 | `structuredContent`・text・escape・envelope を含む全体。画像 block の data は除く |
+  | tools/list の最終 JSON (MCP exe) | 56,000 文字 | toolの説明・schema・envelope・modernのttlMs/cacheScopeを含む。検査では512文字の余裕も確保 |
   | 画像 1 件 | 256 KiB | WebP の bytes |
   | 画像の合計 | 1 MiB | WebP の bytes の合計 (base64 で約 1.4 MB) |
   | agent IPC の frame | 4 MiB | 段階 0 の 1 MiB から引き上げ |
@@ -1260,6 +1386,8 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
 - 期限と取消: 段階 0 では 20 秒の応答期限は検索だけだった。**全 tool に 20 秒の応答期限を付け、期限に達したら
   worker へ協調取消を出す**。取消の後も worker が実際に止まるまで同時実行枠を保持する。フォルダ走査など取消を
   受け取らない既存関数は、取消を受ける形にしてから使う (1b)。
+  受付済みの `sound_chain` は応答期限とジョブの終端を分ける。期限では `Pending` を返し、受付済みジョブは取り消さず、
+  上記のジョブ所有のPermitで同時実行枠を終端まで保持する。
 - 期限に達した時の結果 (独立レビュー 2 巡目 P2-5):
   - 正しい順序の先頭部分 (prefix) が確定している tool (検索、`get_item_info` のように指定順に 1 件ずつ作るもの) は、
     確定済みの部分 + 進む cursor + `truncated` を返す。
@@ -1349,7 +1477,7 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
 類似索引の prefill・`pdf_meta` の更新・Susie などの副作用と取消を受けない読み取りを内側に持ち、agent 用に抑止する
 箇所が巡ごとに増えたため、使わない):
 
-- 「AI に縮小画像を見せる」が ON の時だけ `tools/list` に出し、OFF なら拒否する。
+- `tools/list` には常に出す。「縮小画像を AI に見せる」がOFFなら、coreの受付で設定名を示して拒否する。
 - **指定された 1 枚から直接作る。thumbnail cache (catalog) は読みも書きもしない。** 本の構成の編集画面の縮小画像
   (`app/book_composition_editor_thumbnails.rs` の `decode_thumbnail`。cache なし・取消付き・回転 DB を読み取り専用) と
   同じ考え方。これで代表の解決、ドライブの違う同名フォルダの cache の取り違え、cache の保存方針との整合、
@@ -1528,8 +1656,9 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
   **`Hello` は版と名乗りを受け取るだけの軽い処理にし、許可の判定と同時実行の枠を外す** (今は `Hello` で許可を判定し、
   無効なら adapter が tool の要求を送らずに終わるので、拒否を記録できない。設計レビュー 12 巡目 P2-3)。許可・混雑の判定は
   tool の要求の側で行う (今の要求の判定と同じ場所)。MCP exe は、旧版の握手では `initialize` の `clientInfo` (名前・版) を接続の間持ち、2026-07-28 版では
-  各要求の `_meta` から取る。**5 秒ごとの状態の照会と `tools/list` から作る照会は `internal`**、AI が呼んだ tool
-  (`miv_status` を含む) は `tool`。
+  各要求の `_meta` から取る。AIが呼んだtool（`miv_status`を含む）は `tool`。
+  2026-11-14に5秒照会とtools/listからのStatus IPCを削除したため、adapterからの定期的な `internal` 要求は無い。
+  既存agent wireの `internal` 区分自体は変更しない。
 - core は `Connection` に名前・版・種類を持ち、`tool` の要求の結果を記録する所 (既存の `record`) で、共有の
   「最近の AI アプリ」の表 (`Arc<Mutex<..>>`) の時刻を更新する。拒否 (無効・混雑を含む)・時間切れも「実行した」に数える
   (呼ばれた事実を示す)。`Hello`・`Cancel`・`internal` は数えない。MCP exe の中で終わる引数の検証の拒否 (core に届かない) も
@@ -1565,15 +1694,20 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
 - **登録・解除の流れ**:
   1. 押すと確認の窓 (TensorRT の pack の削除と同じ形) に、書き換えるファイルの path と、足す / 消す内容を出す。
   2. 「書き換える」で worker が次を順に行う: (a) 対象のアプリが動いていないことを確かめる。動いていれば書かずに
-     「<アプリ> を終了してから押してください」(終了の待ち合わせ・自動終了はしない)。(b) ファイルを読み直す。(c) 前の内容を
-     `<ファイル>.mimageviewer.bak` に上書きで 1 つ残す。(d) 一時ファイルに書いて既存の `replace_file_atomic` で置き換える。
-  3. 結果を行に出す。成功なら「<アプリ> を起動して、新しいチャットで mIV の tool が出るか確かめてください」。
+     「<アプリ> を終了してから押してください」(終了の待ち合わせ・自動終了はしない)。(b) 登録先を解決し直し、確認の窓の path と違えば書かずに止める。(c) ファイルを読み直す。(d) `<ファイル>.mimageviewer.orig.bak`
+     が無ければ最も古い控えとして先に作り (中身は以前の版の `.mimageviewer.bak` が在ればそれ、無ければ今の内容)、続けて前の内容を
+     `<ファイル>.mimageviewer.bak` に上書きで残す。無いファイルは空の控えになる (§1.895 で 1 つから 2 つへ。規則と、登録先を書き込みの直前に解決し直すことは [agent-registration-895-plan.md](agent-registration-895-plan.md) §3.1・§3.4)。(e) 一時ファイルに書いて既存の `replace_file_atomic` で置き換える。
+  3. 結果を行に出す。登録の成功は「<アプリ> を起動して、新しいチャットで mIV の tool が出るか確かめてください」(Claude Desktop には
+     再確認の案内を続ける)、解除の成功は「登録を外しました。<アプリ> を起動し直すと mIV の tool は出なくなります」(§1.895)。
   - 失敗はまれな失敗の既定の割り切り (ログ + 表示、再試行しない)。ログに設定ファイルの中身は出さない。
+  - 解除で `mimageviewer` を実際に消し、親の `mcpServers` / `mcp_servers` が空になった場合は親ごと消す (対象項目が無い場合は変更しない)。
+    ChatGPT の親に利用者のコメントが付いている場合は、空でも親を残す ([agent-registration-895-plan.md §9](agent-registration-895-plan.md#9-追加修正-解除で空になった親を残さない-2026-11-26))。
 - **Claude Desktop**:
   - **インストール形態と設定ファイルを対応させる** (設計レビュー 12 巡目 P2-4):
     - Squirrel 版 (`%LOCALAPPDATA%\AnthropicClaude` が在る) → `%APPDATA%\Claude\claude_desktop_config.json`。
-    - MSIX 版 (`%LOCALAPPDATA%\Packages\Claude_*` が 1 つだけ在る) → その package の
-      `LocalCache\Roaming\Claude\claude_desktop_config.json`。
+    - MSIX 版 (`%LOCALAPPDATA%\Packages\Claude_*` が 1 つだけ在る) → `%LOCALAPPDATA%\Claude-Data\<package のフォルダ名>\` が在れば
+      その下の `claude_desktop_config.json` (今の版)、無ければ その package の `LocalCache\Roaming\Claude\claude_desktop_config.json`
+      (以前の版)、どちらも無ければ自動で登録しない (§1.895 で変更。[agent-registration-895-plan.md](agent-registration-895-plan.md) §3.1)。
     - 両方が在る・`Claude_*` が複数在る → 自動の登録・解除をせず「Claude が複数の形で入っています。手順を見て、お使いの
       Claude の設定ファイルに書いてください」と出し、候補の path を「手順を見る」に並べる。
     - どちらも無い → 「見つからない」。
@@ -1603,7 +1737,9 @@ tool の数を増やしすぎない (AI アプリの文脈を圧迫し、選び�
   - 「設定を開く」ボタンで `codex://settings` を開く (既存の `open_url` は http(s) だけを通すので、この固定の 1 つだけを
     `opener` で開く)。
 - **手順を見る**: 自動登録を使わない人向けに、設定ファイルの path、足す内容 (JSON / TOML、選択できる表示 + コピー)、
-  各アプリの画面での手順 (Claude: 終了 → 書く → 起動、ChatGPT: Settings > MCP servers > Add server > STDIO → 再起動) を出す。
+  各アプリの画面での手順 (Claude: 終了 → 書く → 起動。Claude が読むファイルは 設定 →「デスクトップアプリ」→「拡張機能」の「管理」→「ローカル MCP サーバー」の
+  「設定を編集」で開ける。ChatGPT: 設定 →「連携」→「プラグイン」の「MCP」のタブで追加 (STDIO) → 再起動) を出す。メニュー名は §1.895 の
+  サブ PC の確認 (2026-11-25) による。
 - 段階 0 の試験で使った `mimageviewer-trial` の項目は扱わない (利用者が手で消し済み)。
 - Grok は対象外で、行も置かない (§11.1 U5)。
 
@@ -1649,7 +1785,7 @@ MCP の exe は console subsystem・CRT 静的リンク (DLL 不要)・引数は
   古い版の掃除が消さない。掃除は動いている process の image がある木も残す既存の守りもある)。`Handoff` (core の起動完了の合図) は
   使わない。
 - **`--mcp` の間は名前付き mutex `Global\mImageViewerMcp_v1` を持つ** (子が終わるまで。設計レビュー 15 巡目 P2-2)。AI アプリが MCP を
-  使っている間は launcher も動き続け、インストール先の `mimageviewer.exe` が使用中になる。インストーラはこの mutex で検出する (下)。
+  使っている間は launcher も動き続け、インストール先の `mimageviewer.exe` が使用中になる。アンインストーラはこの mutex で検出する (下)。
   **権限** (設計レビュー 16 巡目 P2-1): 生きていることの印として使うだけなので、DACL は「Everyone に `SYNCHRONIZE`、作った人に全権」に
   し、作る時も既存を開く時も `SYNCHRONIZE` だけを求める (`CreateMutexExW`)。こうすると別のユーザーの launcher も同じ object に
   handle を足せ、最後の handle が閉じるまで検出される。core の既存の `Global\mImageViewerInstance_v1` が同じ問題を解いていれば
@@ -1687,19 +1823,41 @@ MCP の exe は console subsystem・CRT 静的リンク (DLL 不要)・引数は
   他の名前だけに残す)。`build-release.sh` の名前だけの `taskkill`、release・portable の `PreserveRuntime` の判定 (今は path で絞る前の
   一覧を見ている)、`build-dist.ps1` の拒む一覧も同じ規則にそろえる。テスト: インストール先の launcher・MCP の親子は対象外、
   build の出力の exe は対象、path 不明は対象外、を mock の process 一覧で確かめる。
-- **インストーラ** (`installer/mimageviewer.iss`): 既存の独自の確認 (core の mutex を開いて終了を頼む) の後に、
-  `Global\mImageViewerMcp_v1` を `OpenMutexW(SYNCHRONIZE)` で確かめる。開けたら「AI アプリ (Claude・ChatGPT など) が
-  mImageViewer を使っています。AI アプリを終了してから、もう一度実行してください」と出して中止する。**不在と扱うのは
-  `ERROR_FILE_NOT_FOUND` の時だけ**で、それ以外の失敗 (アクセス拒否など) は「確認できませんでした。AI アプリを終了してから、
-  もう一度実行してください」と出して中止する (設計レビュー 16 巡目 P2-1) (更新とアンインストールの両方。自動の終了・再接続は作らない。
-  通常の操作で起こる組み合わせを、終了してもらう契約で無くす)。内包する exe を列挙したコメントも直す。
-  単体 exe 版を手で置き換える時と portable を置き換える時も同じ契約で、`installer/readme.txt`・`installer/readme_portable.txt` に
-  「AI アプリを終了してから置き換えてください」と書き、ファイル一覧に MCP の exe を足す。
+- **インストーラ** (`installer/mimageviewer.iss`、共通処理 `installer/launcher_swap.iss`):
+  [次のリリースの課題](next-release-backlog.md) §1.789 の A-1 (2026-11-15 利用者決定) により、
+  更新では MCP の mutex を確認しない。
+  `PrepareToInstall` で既存の `SignalAppShutdown` により本体の終了を確認してから、launcher があれば
+  `{app}\mimageviewer.exe.<GUID>.old` へ改名する。無ければ新規インストールとして続け、改名に失敗したら
+  AI アプリを終了してから再実行するよう案内して止める。`CloseApplicationsFilterExcludes=mimageviewer.exe` により
+  launcher を Restart Manager の対象から外し、AI アプリが使っている process は閉じない。
+  設計担当の隔離試験ログでは、退避後は元の名前を登録しても使用者が見つからず、launcher は閉じられなかった。
+  除外は退避前に RM が動く構成へ変わった場合などの二重の守りとして残す。
+  退避ファイルは成功まで残し、`CurStepChanged(ssPostInstall)` の先頭で成功を記録した後、
+  `{app}\mimageviewer.exe.*.old` をすべて削除してみる。使用中などで消せなかったものは次の更新かアンインストールまで残す。
+  取消・失敗では、Inno のロールバック後の `DeinitializeSetup` で、成功の印が無く、今回の退避ファイルがあり、
+  正規の名前の launcher が無い場合だけ元に戻す。復元できなければ再インストールを案内して終える。
+  `[InstallDelete]`、再起動時の削除予約、再試行や多段の回復は使わない。
+  **アンインストールは従来どおり**、本体へ終了を頼んだ後 `Global\mImageViewerMcp_v1` を
+  `OpenMutexW(SYNCHRONIZE)` で確かめ、開けたら AI アプリの終了を案内して止める。**不在と扱うのは
+  `ERROR_FILE_NOT_FOUND` の時だけ**で、それ以外の失敗も確認できなかった旨を出して止める (設計レビュー 16 巡目 P2-1)。
+  `[UninstallDelete]` で残っている `.old` も削除する。
+  単体 exe 版を手で置き換える時と portable の更新は従来どおり AI アプリを終了してから行う
+  (`installer/readme.txt`・`installer/readme_portable.txt`)。
+  `scripts/test-installer-launcher-swap.ps1` は同じ include と試験専用の識別子・保存先を使い、製品を起動せずに
+  新規・通常/使用中/連続の更新・失敗による取消後の復元・アンインストールを Inno Setup で確かめる。
+  RM 除外の試験では `/LOGCLOSEAPPLICATIONS` を付け、セッション開始と `RmGetList` 成功を必須にする。
+  未使用の試験用 DLL を照会対象として残し、除外した launcher は登録されないことをログで確認する。
+  除外だけを外した試験用 installer でも使用中の更新を行い、launcher の正規の path が RM に登録されることを確認する。
+  対照試験もセッション開始・照会成功を必須とし、launcher の検出・終了は期待しない。
+  RM が動かなかった実行は除外の確認を PASS にせず、ほかの試験と後片付けを終えて非 0 で終了する。
 - `test-full.ps1` の前提 (`target\release` の exe) が 3 本から 4 本になる。CLAUDE.md・`development-build-and-test.md`・
   `native-dependencies.md`・`release-checklist.md`・`release-operations.md`・`portable-build-plan.md` の該当の記述 (ビルドの順序・
   前提の本数・署名の一覧・内包の木) を同時に直す。
 - MSIX・winget の manifest は無く、CI は release の exe を作らない (変更不要)。Store はインストーラの提出なので変更不要。
 - 1e までは配布物に入れて作れるところまでで、公開しない (U10)。公開文書 (§6) は段階 2 で直す。
+
+**旧仕様の記録（2026-11-14に§0の決定で変更）**: 下記のoffline/Disabledの一覧とpollは当時の判断。
+現在はcoreの起動状態・許可によらず全19 toolをadapterだけで返し、未起動のerrorはtoolの呼出し時に返す。
 
 **mIV が起動していない時の `tools/list`** (1e の実装レビューの見解を受けて ClaudeCode が判断、2026-11-01): 段階 0 から、core に
 繋がらない時の `tools/list` は JSON-RPC の error (-32603) だった。AI アプリを先に起動して mIV を後から起動するのは通常の使い方で
@@ -1931,6 +2089,9 @@ Susie の初期化の待ちを既存の枠の保持で扱うことは妥当と�
 | P2-1 止める・拒む一覧が名前だけの経路 (`.sh`・`PreserveRuntime`・build-dist) を含み、常駐の launcher も拒まれる | 妥当。launcher と MCP は出力の path と一致するものだけ、path 不明は対象外 | §15.8 スクリプト |
 | P2-2 常駐の launcher で更新・アンインストールの時にファイルが使用中 | 妥当。`--mcp` の間 mutex を持ち、インストーラが検出して「AI アプリを終了して」と中止 | §15.8 launcher・インストーラ |
 | P2-3 core を起動しない検証では tool の成功を確かめられない | 妥当。launcher 単独と、起動済みの portable の core への接続に分ける。通常の登録を読まない | §15.8 確かめ方 |
+
+上表は当時の判断の記録。P2-2 の更新時の中止は §1.789 A-1 (2026-11-15 利用者決定) で置き換えた。
+現在の確認手順は §15.8 のとおり、更新は AI アプリと launcher を閉じずに成功し、アンインストールは従来どおり拒否する。
 
 16 巡目: 15 巡目の P2-1・P2-2・P2-3 は解消 (P2-2 は契約として)。新しい指摘 P2 2 件: (1) 固定名の Global の mutex の既定の DACL では
 別のユーザーの launcher が開けず、`OpenMutexW` の失敗は不在と拒否を区別しない → `SYNCHRONIZE` だけの共有と、不在は
@@ -5224,7 +5385,7 @@ CSS、画像、製品コード、実際の登録先ファイルは変更して�
 | 主張 | 限定と照合理由 |
 |---|---|
 | 既定では無効、縮小画像/GPS も既定でオフ | `AgentLevel` と各 bool の default。登録しただけで許可を上げる処理はない |
-| 無効なら情報を渡さず操作しない | core の毎回の許可検査と adapter の空の tool 一覧。挨拶の受付を、ライブラリ情報の取得とは扱わない |
+| 無効ならファイル・ライブラリ情報を渡さず操作しない | coreの毎回の許可検査。挨拶と固定の機能名・説明・schemaは公開情報として返す（2026-11-14、§1.786） |
 | 本体の画像 AI は PC 内 | アップスケール等の機能に限定。画像 AI のための非アップロードを、AI アプリ連携の縮小画像まで含む主張にはしない |
 | mIV 自身は通信しない、開発者へ送らない | 「この AI 連携」に限定。同じ PC の接続先へ返し、その AI アプリが提供元へ送る。アプリ全体の非通信は主張しない |
 | 開発者による非収集・非受信・非提供 | AI アプリから提供元への送信は開発者を経由しない。既存の説明は成立するので、privacy の文言を弱めず原文を保持 (§30.5 / §30.6) |
@@ -5927,3 +6088,524 @@ cached / 再表示時の Focus、選択可能ラベルの捕捉・キー・Escap
 6 件目 (2026-11-06): 設計担当が、ChatGPT.exe の子・孫として `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe` が動き、MCP server を起動することを確認した。この場所の `codex.exe` をアプリ側へ分類し直し、アプリだけの利用時に CLI・IDE 拡張の終了を求めない。他の場所の `codex.exe` と daemon 除外、何かが動いていれば書かない条件は維持する。
 
 6 件目の検証 (`2724818f5` 上の未コミット差分): 指定 focused は exit 0、59/59 成功 (`target/agent-codex-app-bin-focused.log`)。`cargo fmt` / `cargo fmt --check` / 差分の空白検査は成功、独立レビュー ACCEPT。指定どおり build-dev・製品起動・commit・ブランチ切替は行っていない。
+
+## 42. フォルダ一覧の★・種類・タグ (§1.735、2026-11-08、v5.1.0)
+
+### A. きっかけと範囲
+
+v5.0.0 の利用者の試験で、Claude Desktop に「G:\...\フォルダ の★2 から 3 枚選んで★4 に」と頼むと、AI アプリが★2 だけを
+取り出せず、300 件余りの `list_folder` と 50 件ずつの `get_item_info` を組み合わせる遠回りになった (利用者の観測)。
+`list_folder` の行に★が無く、★で絞る手段は索引 (`search_items`) かライブラリ全体 (`list_library` の rated、★N 以上) しかない。
+
+利用者の方針 (2026-11-07・11-08): MCP ツール全体を、いろいろな依頼に柔軟に応えられるよう拡充する。v5.1.0 にはこの節の範囲を入れ、
+それ以外の拡充は backlog (§1.740) に起票して後で進める。
+
+v5.1.0 の範囲 (利用者決定 2026-11-08):
+
+1. `list_folder` の各行に `rating` と `tags` を付ける。
+2. `list_folder` に★の範囲 (`min_stars` / `max_stars`) と種類 (`kinds`) の絞り込みを足す。
+3. `list_library` の rated に `max_stars` を足し、「ちょうど★N」を取れるようにする。
+
+### B. `list_folder` の入力
+
+既存の `path` / `subresource` / `limit` / `cursor` に、省略可能な 3 つを足す。省略時は v5.0.0 と同じ一覧を返す。
+
+- `min_stars` / `max_stars`: 0〜5 の整数または null。どちらか一方でも指定すると、★を付けられない行 (`rating` が null) は除く。
+  `min_stars` だけなら「★N 以上」、`max_stars` だけなら「★N 以下 (0 なら未評価だけ)」、両方同じなら「ちょうど★N」。
+  `min_stars > max_stars` は `bad_request`。`list_library` の `stars` と違い、0 を 1 に読み替えない (0 は未評価を表す)。
+- `kinds`: 行の `kind` の enum (`folder` `image` `video` `audio` `zip` `pdf` `epub` `archive` `zip_folder` `pdf_page` `zip_entry`) の配列、
+  1 件以上・重複なし。指定した種類の行だけを返す。null・省略は全種類。
+- 複数の条件は AND。絞り込みは基本一覧 (保存済みの種類の表示・並び・本の構成・隠したページ・重複の畳み込み) を作った後、ページ分けの前に行う。
+  一覧画面の検索・ファセット・色・しおり・履歴の絞り込みには従わない (今と同じ)。
+
+### C. `list_folder` の出力
+
+- 行に `rating` を足す: 0〜5 の整数、または★を付けられない行 (`GridItem::accepts_rating()` が偽) なら null。
+  key は `item_info.rs` の `enrich` と 1 つの解決関数を共有する (同じ意味を 2 か所に書かない)。入力は「現在の key」と「旧 key の候補 (省略可)」で、
+  現在の key に行があればその値 (明示の★0 も含む) を使い、無ければ旧 key の値、どちらも無ければ 0。
+  - 現在の key: ZIP 内のフォルダ・入れ子の ZIP の本は `zip_directory_rating_key`、ZIP 内の画像・PDF のページ・画像は `page_key_for_grid_item`、
+    それ以外は `normalize_path` (今の `enrich` と同じ)。
+  - ZIP 内の画像の旧 key (CP932 対応前の名前、v1.3.x まで): `list_folder` は列挙結果の `ZipEnumeration::legacy_renames` (旧名 → 現在名) を
+    `PreparedZipEnumeration::prepare` に渡す前に取り出して持ち、行の現在名から旧名を引いて `zip_entry_key(path, 旧名)` を候補にする。
+    画面側はこの対応で旧 key を移行している (`zip_key_migration`) ので、これで `get_item_info` と画面の両方に一致する。
+  - ZIP 内のフォルダ (`ZipDir`) の旧 key は `list_folder` では読まない。画面も読まず移行もしない (`zip_key_migration.rs` の「対象外」)。
+    旧名の境界は CP932 の 0x5c のため列挙結果からは安全に切り出せない (`item_info.rs` の `zip_directory_entry_identity`)。
+    このため、v1.3.x までに★を付け、その後付け直していない ZIP 内フォルダだけは、`get_item_info` (旧 key も読む) と `list_folder` (画面と同じ) で★が食い違い得る。
+    この食い違いは既知の制限として記録し、`get_item_info` の既存の挙動は変えない。
+  - 検査で一致を保証するのは「`get_item_info` と同じ値」(ZipDir の旧 key だけの行を除く) と「画面の★と同じ key」。
+- 行に `tags` を足す: 物理 path の行 (subresource が null) は表示用のタグの配列 (`display_tags_for_item(item_key_for_path)`、`search_items` と同じ)。
+  subresource のある行 (ZIP 内・PDF のページ) は null (タグはファイル単位で、ページや ZIP 内の項目には付かない)。
+  タグの多い行は、既存の行の上限 (`MAX_ITEM_CHARS`) により今と同じ `too_long` の行になる。
+- ZIP / PDF そのもののタグ (container の tags) は `list_folder` に入れない。AI は `get_item_info` にその ZIP / PDF の path を 1 件渡して読む。
+  ページに共通の欄を置くと、タグが多いときに行を削っても上限に収まらない出口が要るため (独立レビュー指摘)。
+- 既存の `size` / `modified` / `book_composition_applied` の意味は変えない。
+
+### D. ページ分けと cursor
+
+- **cursor は絞り込み前の基本一覧の位置を持つ**。次のページは、その位置から先の基本一覧を順に見て、条件に合う行を `limit` 件まで返す。
+  実装は `(基本一覧の index, 行)` の組で絞り込み、返した最後の行の index + 1 を cursor に入れる。
+  これで、保存済みの並びが★に依らないなら、ページの間に AI が★を変えても (例: ★2 の一覧の途中で何枚かを★4 にする)、
+  次のページの取得は失敗せず、残りの★2 を飛ばさず、重複もしない。
+- `listing_digest` は今と同じく基本一覧の行の識別子 (path + subresource) を並び順のまま使う。
+  **保存済みの並びが★順のとき**は、★の変更で基本一覧の並びが変わるので、次のページは今と同じ「一覧が変わりました。最初から取り直してください」
+  (`bad_request`) になる (既存の契約のまま)。初回の並びを保持する仕組みは足さない (状態を増やさない。★で絞る一覧は通常 1 ページに収まり、
+  取り直しで足りる)。この制限はツールの説明の「一覧が変わると cursor は無効」で既に伝わっている。
+- `args_digest` には `min_stars` / `max_stars` / `kinds` を正規化して含める (`kinds` は並べ替えて重複なし)。条件を変えて続きを取ろうとすると、
+  今と同じ「最初からやり直してください」(`bad_request`)。
+- `truncated` は「この位置より後に条件に合う行が残っているか」。最後に返した行の後に合う行が無ければ false で cursor は null。
+  条件に合う行が 1 件も無い場合は、空の `items`・`truncated` false・cursor null を返す (エラーにしない)。
+- ページの文字数の上限 (`MAX_PAGE_CHARS`) で行を落とすときも、cursor は最後に返した行の基本一覧での次の位置にする。
+- cursor の版 (`FolderCursor.version`) を 3 → 4 に上げる。旧版の cursor は `bad_request` で拒否する (cursor は短命で、移行は要らない)。
+
+### E. 読み取りの経路
+
+- ★・タグの読み取りは、今の `list_folder` と同じ agent の読み取り worker (`ReadContext`) の中で、`RatingDb::open_readonly` と
+  `TagsDb::open_readonly` (`optional_tags`) を 1 回ずつ開いて行う。DB が無ければ★は 0 (★を付けられる行)、タグは空。UI スレッドは通らない。
+- ★は一覧全体 (絞り込みの判定に要る) を `get_many` でまとめて読む。タグは返す行の分だけ読む (`get_many_display_tags` が使えれば使う)。
+  どちらも一括取得の API を使い、内部の照会は 500 キー単位 (`rating_db.rs` の `get_many`)。行ごとに DB を開き直さない。読み取りは DB を変えない (旧 key の移行もしない)。
+- 物理フォルダの基本一覧は、★の並べ替えのために既に RatingDb を読むことがある (`materialize_local_folder_listing_with_order`)。
+  これは並べ替えの経路のまま残し、行の★の値は C の共有の key 解決関数で読む (並べ替えの結果を行の★として流用しない。ZIP の旧キー等の扱いが違うため)。
+- 権限: `list_folder` は今と同じ「読み取りのみ」以上で使える。★・タグは `search_items` / `get_item_info` で既に読み取り段に見せている情報で、
+  新しい許可項目は要らない。GPS・AI 説明文・縮小画像の許可には触れない。
+- 処理中の取り消し (`ctx.checkpoint()`) は DB の読み取りの前後にも置く。
+
+### F. `list_library` の rated
+
+- `max_stars` (0〜5 または null) を足す。kind が rated のときだけ使い、他の kind で指定したら `bad_request`。
+- 返す範囲は「`stars` (既存の意味のまま、既定 1・0 は 1) 以上、`max_stars` 以下」。`max_stars` が実効の最小値より小さい (0 を含む) なら `bad_request`。
+  rated は★1 以上の行しか持たないので、未評価は返さない (未評価の取り出しは `list_folder` の `max_stars: 0`)。
+- 並び (★の多い順・新しい評価時刻・path) と cursor の形は今と同じ。`args` に `max_stars` を含める。
+- DB 側は既存の `list_at_least_stars` の結果を `max_stars` で絞るか、範囲の照会を足す (実装担当が選ぶ。結果は同じ)。
+
+### G. 版と互換
+
+- 本体と MCP の exe は同梱で、組で更新される。行の形 (`outputSchema` の `additionalProperties: false`) が変わるので、
+  当時 `AGENT_PROTOCOL_VERSION` を 2 → 3 に上げた。その後の互換は
+  [next-release-backlog.md §1.789](next-release-backlog.md) の A-2 と §4.2 を正本とする。
+  pipe 名は業務 IPC の版によらず `mimageviewer-agent-v3-…` のままで、Hello で版を取り決める。
+  core は版 3〜4 の adapter を受け付け、adapter は自分と同じ版の Hello だけを受け付ける。
+  AI アプリへの登録の形 (launcher の `--mcp`) は変えない。launcher が内包する MCP の exe は通常のリリースビルドで新しくなる。
+- wire の変更は追加だけとする。古い要求の省略時 default と、古い adapter が未知の応答項目を
+  無視することを分け、古い adapter が受け取り得る enum 値を増やす場合は接続の版で読み替える。
+  frame・画像・行・ページの上限も維持し、adapter は自分の型から structuredContent を作る。
+  互換の契約は agent-ipc の先頭コメント、出荷済み版の型・握手・出力処理は tests/v3_wire に凍結する。
+  MIN の引き上げは計画した仕様変更として設計で決める。
+- 新しい core の起動後は古い adapter で従来の tool を使い続けられ、AI アプリの再起動は不要。
+  増えた tool は AI アプリの再起動または MCP の再接続後に使える。更新中の要求の再送、adapter の交換、
+  initialize の流し直しは作らない。cursor が失効したら一覧を取り直す。
+- 永続データ (DB の schema・保存内容) は変えない。読むだけ。
+- ツールの説明 (AI アプリが読む文) を更新する。`list_folder` の「★などの絞り込みを除く」は「一覧画面の検索・ファセット・色・しおり・履歴の絞り込みは除く。
+  ★の範囲と種類では絞れる。行に★とタグを付ける」の趣旨に改める。`list_library` は `max_stars` を説明する。説明の変更は AI アプリの再読み込み後に効く。
+- 入力の検査は MCP 側 (`crates/mcp-server/src/lib.rs` の `FolderArgs` / `LibraryArgs`・`parse_tool`・wire の `Command` への転送) と
+  本体側 (`folder.rs` / `library.rs`) の両方で、今のツールと同じ方針で行う。新しい引数の省略・null は v5.0.0 と同じ動きにする。
+- 公開文書: マニュアル「AI アプリとの連携」に、フォルダの中を★の範囲・種類・未評価で取り出せることと、索引の検索 (お気に入りの「アイテム索引」の場所だけ)
+  との違いを書く。製品ページのカード (「検索やタグ・★・コレクションの整理を頼めます」) は今も正しく、文字数の上限もあるので変えない (確認済み)。
+  頼めることの例の表は「テスト用の画像で動作を確かめた頼み方」なので、利用者の実機確認の後に足す。
+
+### H. 検査
+
+- ★の値: 物理フォルダ・ZIP (直下・中のフォルダ・入れ子の ZIP の本・CP932 の旧 key だけの画像・現在 key の明示の★0 が旧 key に勝つ)・PDF のページで、
+  `list_folder` の `rating` が同じ参照の `get_item_info` の `rating` と一致すること (ZipDir の旧 key だけの行は C の制限どおり食い違うことを固定する)。
+  ★を付けられない行は null。読み取りの前後で rating DB が変わらないこと。
+- 絞り込み: 以上・以下・ちょうど・未評価 (`max_stars: 0`)、`kinds` 単独と★との AND、0 件、`min_stars > max_stars` の拒否、`kinds` の空配列・重複の拒否。
+- cursor: 絞り込み付きで複数ページにわたり、★に依らない並びでは、ページの間に既出の行・未返却の行の★を変えても続きが取れ、残りを飛ばさず重複もしないこと。
+  ★順 (昇順・降順) の並びで★を変えると「一覧が変わりました」になること。条件を変えた cursor・旧版の cursor の拒否。
+  まばらに一致する行・末尾の不一致の行・`too_long` の行・`MAX_PAGE_CHARS` で行を落とした後の続き。
+- タグ: 物理の行のタグ、subresource の行の null、タグの多い行の `too_long`。
+- MCP 側: 新しい引数の転送、省略・null が v5.0.0 と同じ wire になること。版の不一致で中立の案内の `version_mismatch` になり、業務要求を送らないこと (§1.789)。
+- `list_library` rated: `max_stars` の範囲、他の kind での拒否、範囲の逆転の拒否、cursor の継続。
+- schema: tools/list の `inputSchema` / `outputSchema` と実際の応答の一致 (既存の schema の検査に足す)。
+
+### I. 採らなかった案
+
+(設計レビュー 2 巡目 `f41ddf784` で ready、残りの P3 (読み取りの説明) を反映。1 巡目 `a9f7292ce` の指摘 P2×3・P3×3 を反映: ★順の cursor、ZIP の旧 key の出どころ、container のタグの上限、版の不一致の実際のエラー、MCP 側の変更先、公開文書。)
+
+- `list_library` の rated に path の接頭辞を足す案: 「このフォルダの★N」はこの節の `list_folder` の絞り込みで足りる。
+  サブフォルダを含む★の取り出しは、rating DB のキー (ZIP 内・合成の本のキー) と path の接頭辞の照合を別に設計する必要があり、§1.740 へ回した。
+- container のタグを行ごと (`search_items` の形) またはページに 1 回置く案: 行ごとは同じ値の繰り返し、ページに置くとタグが多いとき上限の出口が要る。
+  `get_item_info` で 1 回読めば足りるので入れない。
+- ★順の一覧で初回の並びを cursor に保持する案: 状態が増え、★で絞った一覧は通常 1 ページに収まるので、既存の取り直しの契約にした。
+- ZIP 内フォルダの旧 key を `list_folder` でも読む案: 画面が読まない値を AI にだけ見せることになり、境界の切り出しも安全にできないため採らない。
+- 状態の組み合わせの検討 (CLAUDE.md): 読み取り専用で、書き込み・非同期の割り込みは増えない。ページの間の★の変更は D の cursor の作りで扱い、
+  専用の再試行や回復の仕組みは足さない。まれな失敗 (DB が読めない等) は既存どおり `internal` で返す (既定の割り切り)。
+
+### J. 実装と検証の記録 (2026-11-09)
+
+- 実装: Codex GPT-6.1 Sol / high。`c76ad4d57` (本体)、`e7195eda9` (説明文の製品名)、`dff903da3` (テストの準備)。
+  共有の key 解決は `src/agent_ipc/rating.rs` (`RatingKey`)。仕様からの逸脱はない。
+- 設計担当の検収で見つけた点: 実装担当は tools/list の文字数上限 (40,000 文字・余裕 512) に収めるため、`list_folder` と `list_library` の
+  説明の書き出しを「mIV」に縮めていた。§34 の製品名による道具の選択に反するので「mImageViewer (mIV)」に戻し、
+  `get_item_info` 以外の全ツールの書き出しに製品名があることを検査に足した。tools/list の最大 (整理まで) は 39,464 文字で、余裕は 536 文字。
+  **次にツールや説明を足すときは、文字数の上限に余裕がほとんど無い** (§1.740 の拡充では schema の重複を `$defs` にまとめる等を先に行う)。
+- 独立レビュー: Codex GPT-6.1 Sol / xhigh。設計は 2 巡で ready、実装は `c76ad4d57` で指摘なし、追加の 2 コミットも指摘なしで accept。
+- テスト (設計担当がサンドボックスの外で実行): `cargo test -p mimageviewer-agent-ipc -p mimageviewer-mcp` 17 + 71 件成功 (実 pipe の 2 件を含む)、
+  `cargo nextest run -p mimageviewer --lib -E 'test(/agent/)'` 271 件成功。`cargo check -p mimageviewer --bin mimageviewer-core` 成功 (新しい警告なし)。
+  初回の本体テストでは新しい ZIP の旧 key の検査 2 件が、データフォルダ作成直後の設定 DB の初期化書き込みを「書き込み」と判定して落ちた。
+  v5.0.0 からの設定読み込みの動きで、既存の検査と同じく設定を先に一度保存してから検査するよう直した。
+- MCP 経由の確認 (2026-11-09、観測者 = 設計担当 ClaudeCode): `build-dev.ps1` の core を隔離データフォルダ (`--data-dir target\dev-runtime\data-1735`) で起動し、
+  `scripts/mcp_stdio_check.py` で `target\dev-runtime\mimageviewer-mcp.exe --data-dir …` に stdio でつないだ。PNG 8 枚と子フォルダ 1 つの試験フォルダに
+  `set_rating` で★2 を 3 枚・★4 を 1 枚付け、`add_tags` でタグを 1 つ付けたあと、`list_folder` の `min_stars: 2, max_stars: 2` は★2 の 3 枚だけ (タグ付き 1 枚を含む)、
+  `max_stars: 0, kinds: ["image"]` は未評価の画像 4 枚、`kinds: ["folder"]` は子フォルダだけ、`min_stars: 2, limit: 2` は 2 件と基本一覧の位置 4 を持つ cursor を返した。
+  `list_library` rated の `stars: 2, max_stars: 2` は★2 の 3 枚だけを返した。範囲の逆転・空の `kinds`・`max_stars` が最小より小さい rated は `-32602` で拒否された。
+  起動中の本体は許可をメモリに持つので、設定 DB を直接書き換えた後は再起動が要った (確認手順上の注意で、製品の挙動の変更ではない)。
+  AI アプリからの確認 (サブ PC 担当、依頼 28 第 2 部、2026-11-10、ビルド `7ca83f645` = master を取り込んだ後、codex-cli 0.166.0、`C:\miv-subpc\results-28\1735\`): Codex を「整理まで」で登録し、`codex exec` で 1 回ずつ新しい会話として頼んだ。4 回とも期待どおりで、★の絞り込みを自分で使った。「C:\miv-test-v5\rate1735 の★2 の画像から 3 枚選んで★4 に」は `list_folder` (`min_stars: 2, max_stars: 2`) 1 回 + `set_rating` 1 回 (3 件) で 19 秒。★2 と★4 の枚数は `list_folder` 2 回、未評価の枚数 (283) は `list_folder` (`max_stars: 0`) を cursor で続けて取得、ライブラリ全体のちょうど★3 は `list_library` rated (`stars: 3, max_stars: 3`) 1 回。一覧を取り直しながら★を読む遠回りは無かった。設計担当が rating.db の写しを数え、★2 = 9・★3 = 5・★4 = 3 で一致。登録を外した後の config.toml のハッシュは登録前と一致。ERROR / WARN / panic なし。 Claude Desktop・ChatGPT アプリ (画面) からは未確認。
+
+## 43. 読み取りの拡充 (§1.740 案 A、2026-11-19、v5.5.0 目標)
+
+### A. きっかけと範囲
+
+候補と利用者の決定の正本は [mcp-tool-expansion-candidates.md](mcp-tool-expansion-candidates.md) §6・§7.1 (2026-11-11)。
+v5.5.0 の目標に入れる (利用者 2026-11-19)。この節は案 A を設計する。
+
+1. **M15 ツール説明の軽量化** (先に行う)
+2. **M1 サブフォルダ込みの一覧**: `list_folder` の `recursive` / `max_depth`
+3. **M2 フォルダの要約**: 新しいツール `summarize_folder`
+4. **M3 確認用の大きめの画像**: `get_thumbnail` の長辺を 1568 まで
+5. **M7 索引の対象の案内**: `miv_status` に検索の対象の場所
+6. **M6 の小さい部分**: `list_folder` の `name_contains` / `extensions` / `tagged`
+
+入れないもの: 更新系 (AI 説明文の生成・本棚への追加・画像の書き出しなど、利用者決定どおり案 A の後で判断)、M4・M5 (案 B)、
+M6 の並びの指定と寸法、M8〜M14。ツールの統合 (候補 §5.2 の 5) は利用者が許可したが、下の B の実測で余裕が足りるので**行わない**
+(AI がツールを選ぶ動きを変えない。§34)。
+
+### B. M15 ツール説明の軽量化
+
+実測 (2026-11-19、設計担当、`schema::tools()` を JSON にして数えた。master `ca6686d93`): 19 ツールの合計 42,168 文字、
+tools/list 応答の最大 43,915 文字 (検査 `stage2_complete_tool_discovery_fits_final_envelope_budget`)。
+予算は §1.786 で一覧専用の `MAX_MCP_DISCOVERY_CHARS` = 48,000 (余裕 512 を引いて 47,488) に分かれており、今の余裕は約 3,570 文字。
+ツール別では `get_item_info` 7,245、`list_folder` 2,851、`get_transcript` 2,722、`get_thumbnail` 2,650、他は 1,000〜2,300。
+
+内訳で大きいもの (実測):
+
+- 出力 schema の `"additionalProperties":false`: 3,248 文字 (入力 schema の分は数えていない)。
+- 全ツール共通の失敗の分岐 (`error.code` の 10 値の enum と `additionalProperties`): 1 ツール 340 文字 × 19 = 6,460 文字。
+
+方法:
+
+1. **出力 schema (`outputSchema`) から `additionalProperties:false` を除く**。入力 schema には残す (未知の引数の拒否は AI の誤りを早く知らせる)。
+   出力の行に列を足しても schema の違反にならなくなる。AI アプリが `structuredContent` を `outputSchema` で検証する場合も、緩める変更なので
+   既存の応答は通る。adapter は自分の型から `structuredContent` を作るので (§1.789)、実際の出力に未知の列が混ざることはない。
+2. **失敗の分岐を短くする**: `{"error":{"code":string,"message":string}}` (`required` は残す)。`code` の値の集合は schema に書かない。
+   実際の値と意味は変えない。AI が読むのは `message` (日本語の案内) で、値の一覧は判断に使われていない見立て (未確認)。
+3. **説明文の重複を減らす**: 冒頭の「mImageViewer (mIV) Read permission or higher required.」と本文の「List mImageViewer (mIV) …」の
+   製品名の繰り返しをやめ、本文の最初の文に製品名を 1 回、許可は文末の短い形 (例: `Needs mIV Read.` / `Needs mIV Read + thumbnail sharing.`)
+   にする。§34 の「最初の文に mImageViewer (mIV)」の検査は残す。権限・上限・untrusted の注意の意味は変えない。
+
+見積り (1・2 は実測): 1 で −3,248、2 で −2,603、3 で −300 前後。合計約 −6,100 で、新しい追加 (D〜G、約 +2,500 見積り) の後も
+47,488 に対して約 7,000 の余裕が残る。実装後に実測して記録する。tools/list の最大は検査で固定し、上限を上げない。
+
+互換: tools/list は adapter が作る (§1.786 以後はcoreへ問い合わせない)。core との wire は変えない。古い AI アプリの会話に残る古い一覧は
+再接続で入れ替わる (ttlMs=0)。
+
+### C. 版
+
+- `AGENT_PROTOCOL_VERSION` を 4 → 5。core は 3〜5 の adapter を受け付ける (`MIN_ADAPTER_PROTOCOL_VERSION` は 3 のまま)。adapter は 5 の Hello だけを受け付ける (今の規則)。
+- wire の変更は追加だけ (§1.789): `ListFolder` に省略可能な欄、`SummarizeFolder` の新しい命令と応答、`StatusPayload` に応答の欄。
+  古い adapter が受け取り得る enum の値は増やさない。古い adapter (版 3・4) への応答は今の上限 (縮小画像の長辺 512・バイト数) を守る。
+- `tests/v3_wire` の凍結した版の型で、版 5 の core が古い要求を今と同じに扱うことを検査する (既存の形に足す)。
+
+### D. M1 サブフォルダ込みの一覧 (`list_folder`)
+
+入力 (省略時は今と同じ):
+
+- `recursive`: bool (既定 false)。true は**物理フォルダ**の path のときだけ受け付ける。ZIP・PDF の path、`subresource` 付きとの組み合わせは `bad_request`
+  (「サブフォルダ込みはフォルダのときだけ指定できます」)。
+- `max_depth`: 1〜32 の整数または null。`recursive` が true のときだけ使い、false で指定したら `bad_request`。1 は「直下のフォルダの中まで」、
+  null は 32 と同じ。
+
+走査:
+
+- 物理フォルダの基本一覧 (今の `physical_folder`) を、指定のフォルダから深さ優先・**行き掛け順**で並べる。あるフォルダの行の直後にその中の行を置き、
+  その後に兄弟の行を続ける。各フォルダの中の順・種類の表示は、そのフォルダを一覧画面で開いたときと同じ (保存済みの並び・種類の表示、
+  お気に入りの保存済みの表示の重ね合わせを**フォルダごとに**決める)。
+  - フォルダごとの設定は、**要求の始めに読んだ共通の設定 (重ね合わせ前) の写しに、そのフォルダの重ね合わせだけを当てて**作る。前のフォルダの結果を
+    使い回さない (今の `overlay_saved_favorite_view` は該当が無いとき前の重ね合わせを解除しないため、A の並びが保存状態の無い兄弟 B に残る。
+    設計レビュー 1 巡目 P2-3)。保存済みの表示状態の一覧 (`load_all_favorite_view_states`) は要求の中で 1 回だけ読む。
+- 下りるのは `kind = folder` の行だけ。ZIP・PDF・EPUB・書庫は行として返し、中へは下りない (中は `list_folder` でその path を指定して読む)。
+  これで rating DB の key (ZIP 内・合成の本) と path の接頭辞の照合が要らない (候補 §3 M1)。
+- **名前を転送する再解析点 (ジャンクション・シンボリックリンク等、`IsReparseTagNameSurrogate` が真のタグ) のフォルダは行として返すが中へは下りない**。
+  循環を作らないため。それ以外の再解析点 (OneDrive 等のクラウドのプレースホルダ) は通常のフォルダとして下りる (設計レビュー 1 巡目 P2-2)。
+  判定は属性に再解析点があるフォルダだけ、タグを読む (`FILE_FLAG_OPEN_REPARSE_POINT` で開き `GetFileInformationByHandleEx(FileAttributeTagInfo)`)。
+  タグを読めない (安全に判定できない) ときは、走査を続けず全体を失敗にする (`PermissionDenied` は下のアクセス拒否と同じ path 付きの案内、
+  それ以外は `internal`)。下りない側に倒して成功として返さない (設計レビュー 2 巡目 P2-1)。ツールの説明に「links/junctions are listed but not entered」の趣旨を書く。
+- 上限 (初期値。下の性能の受け入れ条件で確定する): 訪れるフォルダ 1,000 (指定のフォルダを含む)、基本一覧の行の合計 50,000。超えたら途中の結果を返さず `bad_request`
+  (「サブフォルダ込みの対象が多すぎます (フォルダ 1,000・項目 50,000 まで)。max_depth を小さくするか、下のフォルダを指定してください」)。
+  途中までの結果と「続きは見ていない」を返す形は採らない (走査の途中状態を cursor に持たせる仕組みが要り、組み合わせが増える)。
+- **性能の受け入れ条件** (設計レビュー 1 巡目 P2-6): 実装後、本体のテスト (debug ビルド、開発機の SSD の一時フォルダ) で、上限付近の木
+  (指定のフォルダを含む 1,000 フォルダ × 各 49 ファイル = フォルダの行 999 + ファイル 49,000 = 49,999 行、★の付いた行を含む) に対し、初回のページ・続きのページ・★順の保存済みの並び・`tagged` 付き・
+  `summarize_folder` の 1 要求の時間を測り、要求が成功して想定した件数・cursor を返したことと合わせて記録する (上限超過の拒否は別の検査。
+  設計レビュー 2 巡目 P2-2)。**1 要求 10 秒以下**を条件とし、超えるなら共有の読み取りを整理した後に上限を下げる
+  (例: 行 20,000)。全ページの取得は既定の limit 100 で 500 回の走査になり得るので、ツールの説明で「大きな木は絞り込みか summarize_folder を使う」
+  と案内する。UNC・ネットワークのフォルダはエージェントが測れないので、実機の確認で見る (未確認として記録)。
+- 期限 (20 秒) と取消は今の `ctx.checkpoint()` をフォルダごとに通す。時間切れは今と同じ `timeout`。
+- rating DB・tags DB は走査全体で 1 回ずつ開く (並べ替え用の `get_many_complete` も、フォルダごとに開き直さない)。io の許可も今と同じく 1 回取る。
+- 下のフォルダが**アクセス拒否** (`PermissionDenied`) で読めないときは、通常の使い方でも起こり得る (共有・他の利用者の領域) ので、
+  全体を失敗にした上で、その path を示して範囲を狭める案内を返す: `bad_request`「サブフォルダ <path> を読めません。そのフォルダを含まない範囲
+  (下のフォルダごと、または max_depth) を指定してください」(path は 1,000 文字を超えたら先頭を省く)。フォルダを飛ばして続ける分岐・再試行・
+  途中状態は作らない (設計レビュー 1 巡目 P2-5)。指定のフォルダ自身が読めないときと、それ以外の読み取りの失敗は今と同じ `internal`
+  (まれな失敗の既定の割り切り)。
+
+絞り込み・ページ・cursor:
+
+- §42 の絞り込みと F の新しい絞り込みは、走査で作った全体の基本一覧に対して同じに適用する。
+- cursor は §42 D と同じ形 (全体の基本一覧の位置、`listing_digest` は全体の行の識別子)。ページごとに全体を走査し直す (状態を持たない今の契約のまま)。
+  `args_digest` に `recursive` / `max_depth` (null は 32 に正規化) を含める。cursor の版を 4 → 5。
+- `book_composition_applied` は `recursive` のとき false (ZIP・PDF の中を返さないため)。
+- 行の形は変えない (`path` は各行の絶対 path)。古い adapter の受け取る形と同じ。
+
+### E. M2 フォルダの要約 (`summarize_folder`、新しいツール)
+
+入力: `path` (必須)、`subresource`、`recursive`、`max_depth`、F と §42 の絞り込み (`min_stars` / `max_stars` / `kinds` / `name_contains` / `extensions` / `tagged`)。
+意味と検査は `list_folder` と同じ (同じ関数で基本一覧を作り、同じ絞り込みを通す)。cursor と limit は無い。許可は「読み取りのみ」以上。
+
+集計の対象は、**絞り込みの後、ページ分けと `too_long` の置き換えの前の論理行** (同じ引数の `list_folder` が全ページで返すはずの行の元)。
+`too_long` の行も、元の `kind`・`rating` で数える。複数の要求をまたぐ一致は、その間に対象 (ファイル・★・タグ) が変わらない場合に限る
+(設計レビュー 1 巡目 P2-4)。
+
+出力:
+
+- `total`: 条件に合う行の数。
+- `kinds`: 行の `kind` ごとの数 (`list_folder` の 11 値の名前を key にした object。0 の種類は省く)。
+- `stars`: 長さ 6 の配列 [★0, ★1, … ★5]。★を付けられる行 (`rating` が null でない) だけを数える。
+- `folders`: `recursive` のときだけ、指定のフォルダの**直下**のフォルダごとに `{path, name, total}` (その中で条件に合う行の数。フォルダの行自身は含まない)。
+  基本一覧の順。`recursive` が false なら null。200 件を超えたら先頭 200 件で切り、`folders_truncated` を true にする。
+  応答の文字数の上限 (`MAX_PAGE_CHARS`) を超える場合も末尾から落として `folders_truncated` を true にする。
+- `book_composition_applied`: `list_folder` と同じ意味。
+
+上限・期限・失敗は D と同じ。tags DB は `tagged` を指定したときだけ全行分を読む (指定しないときは読まない)。
+
+### F. M6 の小さい部分 (`list_folder` / `summarize_folder` の絞り込み)
+
+- `name_contains`: 1〜200 文字の文字列または null。行の `name` に含まれる (大文字小文字を区別しない。Unicode の小文字化で比べる)。
+- `extensions`: 1〜20 個の文字列の配列または null、重複なし。`.` を付けない拡張子 (例 `png`)、大文字小文字を区別しない。
+  行の `name` の最後の `.` より後と比べる。拡張子の無い行 (フォルダ等) は合わない。空文字・`.` を含む値は `bad_request`。
+- `tagged`: bool または null。true はタグが 1 つ以上ある行、false はタグが無い行。`tags` が null の行 (ZIP 内・PDF のページ) は
+  どちらにも合わない。`tagged` を指定したときだけ、絞り込みの前に全体の物理の行のタグを一括で読む (`get_many_display_tags`)。
+  指定しないときは今と同じくページの行だけ読む。
+- 全条件は AND。`args_digest` に正規化した値 (`extensions` は小文字化して並べ替え、`name_contains` はそのまま) を含める。
+
+### G. M3 確認用の大きめの画像 (`get_thumbnail`)
+
+- 版 5 の接続では `long_side` を 256〜1568 で受け付ける (1568 を超える値は 1568 に丸める。256 未満は今と同じく `bad_request`)。
+  版 3・4 の接続は今と同じ 512 に丸め、今の上限を使う (古い adapter の上限を守る)。
+- 長辺が 512 以下は今と同じ上限 (1 枚 256 KiB・合計 1 MiB・20 枚)。**512 を超えるとき**は、1 枚 1 MiB・合計 2 MiB・1 回の応答で画像 4 枚まで。
+  超える分は今と同じく途中までの行と cursor (入力の位置) で返す。1 枚が 1 MiB を超える画像は `too_large`。
+  合計 2 MiB は IPC の frame (4 MiB、画像は base64 で約 1.33 倍) に余裕を持って収まる。
+- 元の画像より大きくしない (今の縮小の経路のまま)。WebP の画質は今と同じ `settings.thumb_quality`。
+- 1568 は Claude の画像の推奨の長辺の上限に合わせた (公開資料の値。他の AI アプリの受け取れる大きさは未確認で、実機確認で見る)。
+- 許可は今の「縮小画像を AI に見せる」の下 (利用者決定 2026-11-11)。「隠す編集のある画像は返さない」等の検査は今と同じ経路を通る。
+- 上限は 2 層に分ける (設計レビュー 1 巡目 P3-7):
+  - **wire の絶対の上限**: IPC の base64 の読み取り (`folder_types.rs` の `webp_base64`、今は 256 KiB で拒否) を 1 枚 1 MiB に広げる。
+    凍結した版 3・4 の型 (`tests/v3_wire`) は 256 KiB のまま。core は版 3・4 の接続へ 256 KiB を超える画像を送らない (512 に丸めるので今と同じ)。
+  - **要求ごとの予算**: 接続の版と丸めた後の `long_side` から 1 つの関数で決め (`ThumbnailBudget { max_image_bytes, max_total_bytes, max_images }`)、
+    core の `ThumbnailBuilder` と adapter の応答の検査 (`valid_thumbnail_attachments`) の両方が同じ関数を使う。adapter は自分が送った要求の
+    丸めた後の `long_side` を検査へ渡す。
+  - 「4 枚」は**添付する画像の数**で、`too_large`・`unsupported` 等の画像の無い行は数えない。入力の件数 (1〜20) は今と同じ。
+
+### H. M7 索引の対象の案内 (`miv_status`)
+
+- `StatusPayload` に `search_scope: Vec<String>` (お気に入りのうち「アイテム索引」(`auto_index_metadata`) が ON の場所の path、お気に入りの順) と
+  `search_scope_truncated: bool` を足す。100 件を超えたら先頭 100 件。さらに応答全体の文字数 (`mcp_content_chars`) が `MAX_PAGE_CHARS` を
+  超えるなら末尾から落とし、`search_scope_truncated` を true にする。path 自体は切らない (設計レビュー 1 巡目 P2-1。長い path 100 件で 42,260 文字の例)。
+  古い adapter は未知の欄を捨てる。
+- `search_items` の説明に「Searches favorites listed in miv_status search_scope (more exist if search_scope_truncated); use list_folder elsewhere.」の
+  趣旨を足す。`list_folder` の説明にも、索引の無い場所で使えることを短く足す。
+- 渡る情報が増える: どの場所を索引にしているか (お気に入りの path 自体は `list_library` favorites で既に渡る)。設定画面の「AI に見せるもの」、
+  マニュアルの「mIV の状態」の行、privacy の「状態確認では…」に足す。設定画面の「見せないもの」の「mIV の設定」は、渡すもの (許可の設定・
+  検索の対象の場所) を除く趣旨に改める (設計レビュー 1 巡目 P3-8)。
+
+### I. 説明文と公開文書
+
+- ツールの説明: `list_folder` (recursive・新しい絞り込み・索引の外で使える。再帰は各フォルダの表示の規則・深さ・リンクを除く範囲で、
+  大きな木は絞り込みか要約を使う)、`summarize_folder` (新)、`get_thumbnail` (長辺 1568 と大きいときの上限)、
+  `search_items` (H)、`miv_status` (search_scope)。B の 3 の形に揃える。
+- 設定画面 (`ui_dialogs/agent_integration.rs`) の「AI に見せるもの」: 縮小画像の行に「長辺 1568 まで。小さな文字も読める大きさになる」の趣旨、
+  状態の行に検索の対象の場所。「見せないもの」の「PDF / ZIP の本文そのもの (ページの画像や文章を直接取り出すこと)」は、
+  縮小画像の許可でページの大きめの画像が渡ることと食い違って読めるので、「元のファイルのデータ」の趣旨に改める (縮小画像は上の設定の範囲)。
+  文言を変えたら `scripts/check_ui_glyphs.py` と UI スナップショットを更新する。
+- マニュアル `manual/ai-integration.html`: 渡る情報の表 (縮小画像の大きさ、mIV の状態)、140 行目の「渡さない」の文、頼み方の例の補足
+  (サブフォルダ込みの★・件数の要約・細部を見て選ぶ)。頼めることの例の表は実機確認の後に足す (§42 G と同じ方針)。
+- `privacy.html`: 「状態確認では」に検索の対象の場所、縮小画像に大きさ (小さな文字も読める) の趣旨。
+- 製品ページ `index.html` のカード「AI アプリから検索・整理」と「安心して使えます」の注記は、渡る情報の種類が変わらないので今の文で正しいか確認し、
+  必要なら直す (`check_site_cards.py`)。
+
+### J. 検査
+
+- B: tools/list の最大の文字数 (今の検査) と、ツール別の文字数を記録する検査。出力 schema に `additionalProperties` が無く、入力 schema には有ること。
+  失敗の分岐の形。全ツールの最初の文に製品名 (今の検査)。実際の応答が新しい schema に合うこと (今の schema 照合の検査)。
+- D: 行き掛け順、フォルダごとの並びと種類の表示、ZIP・PDF に下りない、名前を転送する再解析点に下りない、`max_depth`、上限超過の `bad_request`、
+  絞り込み付きの複数ページ (ページ間で★を変えても続く。§42 D と同じ)、recursive と ZIP/PDF/subresource の組み合わせの拒否、`max_depth` 単独の拒否、
+  cursor の版、args の違う cursor の拒否、rating/tags DB を開く回数 (走査全体で 1 回)。
+  お気に入りの重ね合わせの A→B→A (保存状態のあるお気に入り A、無い兄弟 B、再び A の配下) で B に A の並びが残らないこと。
+  名前を転送する再解析点 (ジャンクション) に下りないこと (テストで作れる範囲。クラウドのプレースホルダは判定関数の単体の検査)。
+  再解析点のタグを読めないときに成功・件数 0 にならず失敗すること (判定関数の単体の検査)。
+  下のフォルダのアクセス拒否の `bad_request` と path (テストで ACL を変えられない場合は、読み取りの失敗の種類を判定する関数の単体の検査)。
+  D の性能の受け入れ条件の計測と記録。
+- E: 集計の一致 (同じ引数で作った論理行を数えた結果と `total`・`kinds`・`stars` が一致。`too_long` になる行を含む)、`folders` の数・200 件と文字数の切り捨て、
+  recursive false の `folders` null、ZIP/PDF の path、許可 (Disabled の拒否)。
+- F: 部分一致 (大文字小文字・日本語)、拡張子の正規化と拒否、`tagged` の true/false と subresource の行、AND、args_digest。
+- G: 版 5 の 1568 と丸め、版 3・4 の接続で 512 に丸め今の上限になること、大きいときの 4 枚・1 MiB・2 MiB と cursor の続き、
+  画像の無い行が 4 枚に数えられないこと、wire の 1 MiB の読み取りと凍結型の 256 KiB、core と adapter が同じ予算の関数を使うこと。
+- H: `search_scope` の内容と 100 件、長い path で文字数による切り捨てと `search_scope_truncated`、版 3・4 の adapter の型で読めること。
+- 公開文書の検査 (`check_site_cards.py`・`check_ui_glyphs.py`) と UI スナップショット。
+- 実機の確認 (サブ PC、恒久登録の miv-test): 実装後に依頼する。Codex CLI に加え、可能なら Claude Desktop で大きめの画像が受け取れるか。
+
+### K. 状態を減らす検討・採らなかった案
+
+- 再帰の走査の途中状態を cursor やメモリに持つ案: ページを速くできるが、走査の途中で一覧が変わったときの扱いが増える。今の「毎回作り直して digest で照合」の
+  契約のままにし、上限で 1 回の費用を抑える。
+- 上限を超えたときに途中まで返す案: 「どこまで見たか」を AI に伝える欄と cursor の意味が増える。`bad_request` と案内にし、AI は下のフォルダごとに頼み直す。
+- `list_library` rated に path の範囲を足す案 (候補 M1 の別案): ZIP 内・合成の本の key の照合が要り、未評価が取れない。採らない。
+- 要約を `list_folder` の引数にする案: 出力の形が 2 つになり schema が分岐する。新しいツールにした。
+- 大きめの画像を別の許可にする案: 利用者決定 (2026-11-11) で既存の許可に含める。
+- ツールの統合: 余裕が足りるので行わない (A)。
+- 状態の組み合わせ: すべて読み取りで、書き込み・非同期の割り込みは増えない。ページ間の変更は既存の cursor の契約で扱う。
+  まれな失敗 (DB が読めない、D で定めたアクセス拒否を除くフォルダの読み取りの失敗) は既存どおり `internal` (既定の割り切り)。
+- 永続データ: schema・保存内容は変えない (読むだけ)。
+
+### L. 設計レビューの記録
+
+- 1 巡目 (2026-11-20、gpt-6.1-sol / xhigh、thread `01a1f44c-5e12-7693-b0ff-1bd8c2fa3c2c`、設計 `113ca578a`): not ready。P1 なし、P2×6・P3×2。
+  すべて妥当と判断して反映した: search_scope の文字数による切り捨て (H)、名前を転送する再解析点だけ下りない (D)、フォルダごとの重ね合わせを
+  共通の設定から作る (D)、要約の集計の対象を論理行と定義 (E)、下のフォルダのアクセス拒否は path 付きの `bad_request` (D)、性能の受け入れ条件 (D)、
+  縮小画像の上限の 2 層 (G)、公開の説明の範囲と切り捨て (H・I)。
+- 2 巡目 (2026-11-20、同じ thread、設計 `506f56360`): not ready。P2×2・P3×1。タグを読めない再解析点は全体の失敗 (D)、性能の計測の木を 49,999 行に (D)、
+  J・K の古い書き方を揃えた。
+- 3 巡目 (2026-11-20、同じ thread、設計 `a5674408c`): **ready**。追加の指摘なし。性能の計測・互換テスト・実機の確認は実装後の受け入れ条件。
+
+### M. 実装の記録 (2026-11-20)
+
+作業ツリー `G:\home\mimageviewer-mcp740`、branch `mcp-tools-740` (実装 2ac61e720)。下の「検証結果と残り」は実装担当のサンドボックスでの記録、
+設計担当がサンドボックスの外で流した結果は末尾の「設計担当の検証」。
+以下は実装時点の記録 (未コミット差分の時点の文言を残す)。
+公開文書 (`htdocs/`)・永続データの schema・保存形式は変更していない。コミット・製品バイナリの起動は行っていない。
+
+#### 実装上の選択
+
+- wire は protocol 5 / minimum 3。`ListFolder` の追加欄は省略時 default、要約は新命令
+  `SummarizeFolder` / 新応答 `FolderSummary`。出荷済みの `tests/v3_wire` は変更していない。
+- 一覧と要約は `folder_listing` と `FolderFilters` を共有する。深さ優先の行き掛け順で基本一覧を作り、
+  物理行の★を一括付与し、`tagged` が指定された場合だけ全体のタグを読む。未指定の一覧はページのタグだけを読む。
+  要約は `too_long` に変換する前の論理行を数える。
+- rating DB は要求で一度だけ開いて、各フォルダの★順の照会と最終の★付与に同じ接続を渡す。
+  tags DB も必要時に一度だけ開く。テスト専用の開いた回数の計数で両方を検査する。
+- お気に入りの表示状態は要求で一度読み、フォルダごとに共通設定の clone に該当 overlay だけを適用する。
+  直下のフォルダの集計には基本一覧の子孫の index 範囲と一致件数の累積和を使い、path の接頭辞では判定しない。
+- 再解析点属性のあるフォルダだけタグを読み、name-surrogate bit (`0x20000000`) があれば下りない。
+  `FILE_FLAG_OPEN_REPARSE_POINT` / `GetFileInformationByHandleEx(FileAttributeTagInfo)` の失敗は伝播し、
+  `PermissionDenied` は子の path 付き `bad_request`、他は `internal` とする。root 自身の読取失敗は従来の `internal`。
+- cursor は版 5、基本一覧の位置と全体の識別子 digest を保持し、毎要求で再走査する。途中状態・再試行・部分成功は追加していない。
+- `clamp_thumbnail_side` / `thumbnail_budget` を wire crate に置き、core と adapter で共有する。
+  adapter は進行中の要求の長辺を保持して応答の添付を検査する。wire の絶対上限は 1 MiB、
+  要求別の上限は版と長辺で決める。画像の無い行は4画像の枠を使わない。
+- status の検索対象は保存済みのお気に入り順。100件と応答全体の文字数の両方で path 単位に落とす。
+  設定画面は1568・検索対象・元データの説明を反映した。
+- 独立コードレビューのP3（入力schemaで `max_depth` 単独・`recursive` と `subresource` の組合せを制約する案）は、tools/listの文字数が増え、adapterとcoreが分かりやすい文で拒否するため採らない（利用者決定）。
+
+設計からの仕様上の逸脱はない。参照先 `next-release-backlog.md` の §1.789 は現ツリーでは完了項目の削除により存在しなかったため、
+agent-ipc 冒頭の契約と本書 §4.2・§42・§43 に従った。上限1,000フォルダ・50,000行は設計値のまま。
+性能の受入確認が済んだという意味ではない。
+
+#### B の文字数の実測
+
+`stage2_complete_tool_discovery_fits_final_envelope_budget` と schema の検査で測定。20ツールの JSON 合計 **40,076文字**。
+tools/list 応答の全許可・全対応MCP版・IDの最大は **41,824文字**、余裕512を足して **42,336 / 48,000文字**。
+modern・64文字ASCII IDは40,352文字。最長descriptionは `list_folder` の1,045文字 / UTF-16 units。
+設計時の19ツール42,168文字・最大43,915文字に対し、追加後もそれぞれ2,092文字・2,091文字減った。
+
+| tool | JSON文字数 |
+| --- | ---: |
+| miv_status | 1,322 |
+| search_items | 1,921 |
+| list_tags | 1,286 |
+| items_by_tag | 1,690 |
+| list_collections | 1,249 |
+| get_collection | 1,831 |
+| list_library | 2,035 |
+| get_item_info | 6,360 |
+| get_transcript | 2,367 |
+| list_folder | 3,330 |
+| summarize_folder | 2,824 |
+| get_thumbnail | 2,420 |
+| open_in_viewer | 932 |
+| create_collection | 816 |
+| rename_collection | 938 |
+| add_to_collection | 1,796 |
+| remove_from_collection | 1,763 |
+| add_tags | 1,736 |
+| remove_tags | 1,743 |
+| set_rating | 1,717 |
+
+#### 検証結果と残り
+
+| command | 結果 |
+| --- | --- |
+| `cargo test -p mimageviewer-agent-ipc -p mimageviewer-mcp --no-fail-fast -- --nocapture` | 初回MCPは81成功・6失敗。旧schema/長辺の期待4件を更新。実pipe2件はfixture threadの開始前にOS error 5 |
+| 同上に `--skip real_pipe_cancel_reaches_core_while_stdio_stdout_is_blocked --skip real_pipe_receives_cancel_while_hello_or_tool_response_is_withheld` | **exit 0、IPC 20・凍結互換15・MCP 86成功**。実pipe2件は除外。`target/mcp740-adapter-final.log` |
+| `cargo check -p mimageviewer --bin mimageviewer-core` | **exit 101**。依存 `turbojpeg-sys` の CMake → MSBuild が終了コード1。本体Rustの検査前で停止。`target/mcp740-core-check.log` |
+| `cargo nextest run -p mimageviewer --lib -E 'test(/agent/) & not test(stdio_exe_uses_real_core_fixture_handlers)' --no-fail-fast --success-output final` | **exit 101、テスト実行0件**。同じ `turbojpeg-sys` の MSBuild 失敗で compile 停止。`target/mcp740-core-tests.log` |
+| `python scripts/check_ui_glyphs.py` | 成功、危険なglyph 0 |
+| `cargo fmt` (引数なし) / `git diff --check` | 最終整形・空白検査を実行 |
+
+本体の上記2コマンドには runner timeout を設定しておらず、Cargo自身の非ゼロ終了を確認した。
+小さい2 crateのテストは `CARGO_BUILD_JOBS=1` で実行した。本体2コマンドは既存の並列度を変更していない。
+MSBuildの出力はバージョン表示と `Checking Build System` の後で止まり、具体的なアクセス拒否・C1041は出力されていない。
+原因を残存プロセスと断定せず、回避のための設定変更・プロセス停止は行っていない。
+`stdio_exe_uses_real_core_fixture_handlers` は実MCP adapter exeを起動するため、今回の「製品バイナリを起動しない」指示に従い初めから除外した。
+
+**D の性能測定値は未取得**。追加した
+`agent_ipc::folder::tests::recursive::recursive_near_limit_performance_and_over_limit_rejection`
+は debug・SSD一時領域に1,000フォルダ×49ファイル（49,999行、★/タグ各1,000行）を作り、初回・続き・保存した★順・tagged・要約を
+`MCP740_PERF` として出力し、各要求10秒以内、要約49,999行・★3が1,000行、ページのcursor、両上限超過の拒否を検査する。
+初回・続き等は既定limit100で要求し、ページの文字数上限による行数減少も許す。実測の行数もログに残す。
+本体のcompileが依存物で停止したため、所要時間・上限の妥当性・UNC/ネットワークは未確認。
+
+独立コードレビューは GPT-6.1 Sol / xhigh の別contextで実施し、製品コードへの重要な指摘なし（cargo・UI実行の成功証拠とは分ける）。
+compile不能後の追補確認で、長い一時pathでは文字予算により200フォルダ未満になるテストの期待の不備を指摘され、
+実pathの検査と短い合成pathでの200件上限の検査に分けて修正した。
+設計担当に残す確認は、本体のcompileとagent限定回帰、上記性能受入（超過時はDの方針で共有読取整理→上限再判断）、
+実pipe2件、本体lib全件・build-dev、実AIアプリ・UNCでの確認、公開文書の更新。
+UI snapshot は指示どおり設計担当が実行するため **PNG更新なし**。対象候補は
+`agent_integration_window_{disabled,read,open,organize,records}_{light,dark}.png` の10枚。
+差分が出た場合に `UPDATE_SNAPSHOTS=1` で更新・目視確認する。
+
+#### 設計担当の検証 (2026-11-20、サンドボックスの外・共有の重いジョブ runner 経由)
+
+サンドボックスでは本体が compile できなかったため、設計担当が流した。compile して初めて分かった不備はテスト側だけで、製品コードは変えていない (c8106c286)。
+
+- `Command::ListFolder` を組み立てる既存テスト 3 か所 (`logging_tests`・`media_read_tests`・`tests`) に追加欄の初期化が無かった。
+- ジャンクションのテストで `join("child/back")` を `mklink` が switch と読んだ。`join("child").join("back")` に直した。
+- 長辺 513 の期待: 縦横比を正確に保つ縮小は 2:1 の元画像に 513 を求めると 512×256 を選ぶ (仕様どおり)。期待側の不備なので、正方形の元画像に変えた。
+
+| command | 結果 |
+| --- | --- |
+| `cargo test -p mimageviewer-agent-ipc -p mimageviewer-mcp` (実 pipe 2 件を含む) | **成功**。IPC 20・凍結互換 15・MCP 88 |
+| `cargo check -p mimageviewer --bin mimageviewer-core` | **成功** |
+| `cargo nextest run -p mimageviewer --lib -E 'test(/agent/)'` | **成功、321 件** |
+| `cargo test -p mimageviewer --test ui_snapshot` | 想定どおり設定画面の 10 枚が文言の変更で差分。`UPDATE_SNAPSHOTS=1` で更新し目視確認 (bfe32b44c)。更新後 **261 件成功** |
+| `.\scripts\test-lib-full.ps1` | **PASS、19,032 件成功・88 件 skip** (1,645 秒、nextest 12 本) |
+| `.\scripts\build-dev.ps1` | **成功** (core・remote・EPUB worker・MCP・music-video editor の 5 本)。サブ PC の確認用に渡す |
+
+D の性能 (`recursive_near_limit_performance_and_over_limit_rejection`、debug、1,000 フォルダ × 49 ファイル = 49,999 行、★・タグ各 1,000 行):
+
+| 要求 | 所要時間 | 行 |
+| --- | ---: | --- |
+| 初回 (recursive、limit 100) | 1,055 ms | 83 行 + cursor |
+| 続き | 1,025 ms | 83 行 + cursor |
+| 保存した★順 | 1,330 ms | 83 行 + cursor |
+| `tagged: true` | 1,468 ms | 80 行 + cursor |
+| `summarize_folder` | 1,205 ms | total 49,999 |
+
+受け入れ条件 (各 10 秒以内) を大きく下回るため、D の上限 1,000 フォルダ・50,000 行と「毎要求で再走査」はそのままにする。
+1 ページが 100 行未満なのはページの文字数上限による (設計どおり)。
+
+未確認: UNC / ネットワークフォルダでの再帰の所要時間、実際の AI クライアントが長辺 1568 の画像を受け取って読めるか
+(サブ PC の確認に回す)。
+
+#### 変更ファイル
+
+- `crates/agent-ipc/src/{lib,folder_types}.rs`、`crates/agent-ipc/tests/v3_compatibility.rs`
+- `crates/mcp-server/src/{lib,schema,tests,always_list_tests,pipe_compatibility_tests}.rs`
+- `src/agent_ipc/{mod,folder,folder_tests,folder_recursive_tests,status,status_tests,thumbnail,thumbnail_tests,compatibility_tests,logging_tests,media_read_tests,read_tests}.rs`
+- `src/ui_dialogs/agent_integration.rs`、`src/ui_dialogs/agent_integration/tests.rs`
+- `docs/mcp-integration-plan.md`（本節）

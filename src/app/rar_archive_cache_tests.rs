@@ -108,7 +108,7 @@ fn record_cache(app: &App, first: &Path, cached: &Path) {
 }
 
 fn load_settled_folder(app: &mut App, folder: PathBuf) {
-    app.load_folder(folder);
+    app.load_folder_and_finish_for_test(folder);
     let ctx = egui::Context::default();
     let deadline = Instant::now() + WORKER_TIMEOUT;
     // The ordinary UI finishes identity preparation/first display before exposing the next
@@ -232,6 +232,7 @@ fn open_entry(app: &mut App, source: &Path, entry: Entry) {
                 cursor: None,
             });
             app.open_previous_startup_list();
+            app.finish_startup_open_path_resolve_for_test();
         }
         Entry::Bookmark => {
             let row = crate::bookmark_browser::BookmarkBrowserRow {
@@ -657,7 +658,7 @@ fn rar_archive_cache_direct_first_volume_has_priority_over_old_conversion_cache(
     app.record_book_resume(0);
     assert_eq!(
         app.last_book_resume.as_ref().map(|(key, _, _, _)| key),
-        Some(&first)
+        Some(&crate::book_resume_key::BookResumeKey::legacy(&first))
     );
     assert_eq!(app.try_archive_cache_lookup(&first), Some(cached));
 }
@@ -695,7 +696,7 @@ fn rar_archive_cache_completed_probe_cancelled_before_adoption_keeps_new_folder(
     let replacement = app.tmp.path().join("replacement-folder");
     std::fs::create_dir_all(&replacement).unwrap();
     assert!(app.cancel_archive_convert_for_navigation("test_rar_cancel_after_scan"));
-    app.load_folder(replacement.clone());
+    app.load_folder_and_finish_for_test(replacement.clone());
     tick(&mut app, &egui::Context::default());
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     assert!(app.archive_convert.is_none());
@@ -873,6 +874,6 @@ fn rar_archive_cache_single_volume_with_later_looking_filename_still_opens_direc
     app.record_book_resume(0);
     assert_eq!(
         app.last_book_resume.as_ref().map(|(key, _, _, _)| key),
-        Some(&single)
+        Some(&crate::book_resume_key::BookResumeKey::legacy(&single))
     );
 }

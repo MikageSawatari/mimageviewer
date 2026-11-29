@@ -60,7 +60,7 @@ pub enum WorkerCmd {
 ///
 /// 各値は ms。worker → parent に Resp で返される。Phase 3 のオーバーヘッド
 /// 分析用、本番でも軽く出すコストなので常時付与する。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct WorkerInferBreakdown {
     /// 入力共有メモリの read + Vec<f32> 構築
     pub read_input_ms: f64,
@@ -93,6 +93,10 @@ pub struct WorkerResp {
     /// `ok=false` の原因分類。親は detail の文言ではなくこの型だけで retry を決める。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<WorkerFailureKind>,
+    /// Startup handshake only: actual resolved worker data directory.
+    /// Optional so ordinary use can still accept an older worker; isolated diagnostics require it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +115,7 @@ impl WorkerResp {
             breakdown: None,
             error: None,
             failure_kind: None,
+            data_dir: None,
         }
     }
 
@@ -126,6 +131,7 @@ impl WorkerResp {
             breakdown: Some(breakdown),
             error: None,
             failure_kind: None,
+            data_dir: None,
         }
     }
 
@@ -137,6 +143,7 @@ impl WorkerResp {
             breakdown: None,
             error: Some(msg.into()),
             failure_kind: Some(WorkerFailureKind::CommandRejected),
+            data_dir: None,
         }
     }
 
@@ -148,6 +155,7 @@ impl WorkerResp {
             breakdown: None,
             error: Some(msg.into()),
             failure_kind: Some(WorkerFailureKind::RuntimeInit),
+            data_dir: None,
         }
     }
 }
@@ -170,6 +178,22 @@ pub fn shm_name(role: &str, pid: u32, seq: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upscale_926_handshake_data_dir_is_optional_and_roundtrips() {
+        let legacy: WorkerResp = serde_json::from_str(r#"{"ok":true,"elapsed_ms":0}"#).unwrap();
+        assert!(legacy.data_dir.is_none());
+        let mut response = WorkerResp::ok_simple(0);
+        response.data_dir = Some(std::env::current_dir().unwrap().join("isolated bench data"));
+        let encoded = serde_json::to_string(&response).unwrap();
+        let decoded: WorkerResp = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.data_dir, response.data_dir);
+        assert!(
+            !serde_json::to_string(&WorkerResp::ok_simple(0))
+                .unwrap()
+                .contains("data_dir")
+        );
+    }
 
     #[test]
     fn cmd_roundtrip_load_model() {

@@ -116,6 +116,7 @@ pub(crate) enum FacetField {
     Tags,
     Date,
     Size,
+    Duration,
     Edits,
 }
 
@@ -292,11 +293,11 @@ pub(super) fn is_ai_metadata_path(path: &std::path::Path) -> bool {
 /// ZipImage は ZIP エントリを 1 回だけ開いて 3 パーサー間で bytes を共有する。
 /// それ以外 (Image / Video) はファイルを直接パーサーに渡す。パーサー側で
 /// 必要に応じて I/O を行う。XMP の JPEG/PNG/WebP は見出し・payload の部分読み。
+/// EXIF は非表示で絞らない。表示・コピー側が利用時の設定で絞る。
 pub(super) fn run_metadata_load(
     key: String,
     item: GridItem,
     relative_page_provenance: Option<crate::book_bookmarks::RelativePageProvenance>,
-    hidden: &[String],
     cancel: &AtomicBool,
 ) -> Option<MetadataLoadResult> {
     // 各段で cancel チェック。ZIP の bytes 読み → AI → EXIF → XMP の順で重い。
@@ -328,8 +329,8 @@ pub(super) fn run_metadata_load(
                 return None;
             }
             let exif = match verified_bytes.as_ref() {
-                Some(bytes) => crate::exif_reader::read_exif_from_bytes(bytes, hidden),
-                None => crate::exif_reader::read_exif(p, hidden),
+                Some(bytes) => crate::exif_reader::read_exif_from_bytes(bytes, &[]),
+                None => crate::exif_reader::read_exif(p, &[]),
             };
             if cancel.load(Ordering::Relaxed) {
                 return None;
@@ -366,7 +367,7 @@ pub(super) fn run_metadata_load(
             }
             let exif = bytes
                 .as_ref()
-                .and_then(|b| crate::exif_reader::read_exif_from_bytes(b, hidden));
+                .and_then(|b| crate::exif_reader::read_exif_from_bytes(b, &[]));
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
@@ -442,6 +443,7 @@ enum DetailsMetaCancelReason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailsMetaEventKind {
+    Stale,
     Item,
     Progress,
     Finished,
@@ -450,6 +452,7 @@ enum DetailsMetaEventKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailsMetaWorkerExit {
     Completed,
+    Stale,
     Cancelled(DetailsMetaCancelReason),
     ReceiverDisconnected(DetailsMetaEventKind),
 }
@@ -457,7 +460,90 @@ enum DetailsMetaWorkerExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailsPageCountError {
     Failed,
+    Stale,
     Cancelled(DetailsMetaCancelReason),
+}
+
+fn ensure_page_count_revision(
+    config: &DetailsPageCountConfig,
+) -> Result<(), DetailsPageCountError> {
+    ensure_page_count_revision_at(config, crate::susie_loader::pool_revision())
+}
+
+fn ensure_page_count_revision_at(
+    config: &DetailsPageCountConfig,
+    current: u64,
+) -> Result<(), DetailsPageCountError> {
+    if config.pool_revision == current {
+        Ok(())
+    } else {
+        Err(DetailsPageCountError::Stale)
+    }
+}
+
+fn finish_stale_details_session(
+    generation: u64,
+    tx: &mpsc::Sender<DetailsMetaEvent>,
+) -> DetailsMetaWorkerExit {
+    if tx.send(DetailsMetaEvent::Stale { generation }).is_err() {
+        DetailsMetaWorkerExit::ReceiverDisconnected(DetailsMetaEventKind::Stale)
+    } else {
+        DetailsMetaWorkerExit::Stale
+    }
+}
+
+const PAGE_COUNT_KINDS: [&str; 6] = ["zip", "zip_nested", "folder", "rar", "pdf", "epub"];
+
+#[derive(Default)]
+struct DetailsPageCountTrace {
+    cache_hit: bool,
+    nested_zip: bool,
+}
+
+#[derive(Default)]
+struct DetailsPageCountPerf {
+    targets: [usize; 6],
+    cache_hits: [usize; 6],
+    counted: [usize; 6],
+    failed: usize,
+    ms: f64,
+}
+
+impl DetailsPageCountPerf {
+    fn kind(item: &GridItem, trace: &DetailsPageCountTrace) -> usize {
+        match item {
+            GridItem::ZipFile(_) => usize::from(trace.nested_zip),
+            GridItem::Folder(_) => 2,
+            GridItem::ConvertibleArchive { .. } => 3,
+            GridItem::PdfFile(path)
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("epub")) =>
+            {
+                5
+            }
+            _ => 4,
+        }
+    }
+
+    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let by_kind = |values: &[usize; 6]| {
+            serde_json::Value::Object(
+                PAGE_COUNT_KINDS
+                    .iter()
+                    .zip(values)
+                    .map(|(kind, value)| ((*kind).to_owned(), serde_json::Value::from(*value)))
+                    .collect(),
+            )
+        };
+        vec![
+            ("page_targets", by_kind(&self.targets)),
+            ("page_cache_hits", by_kind(&self.cache_hits)),
+            ("page_counted", by_kind(&self.counted)),
+            ("page_failed", self.failed.into()),
+            ("page_ms", self.ms.into()),
+        ]
+    }
 }
 
 impl From<()> for DetailsPageCountError {
@@ -477,9 +563,13 @@ fn details_pdf_catalog_stamp(
     }
 }
 
-fn record_details_meta_worker_exit(generation: u64, exit: DetailsMetaWorkerExit) {
+fn record_details_meta_worker_exit(
+    generation: u64,
+    exit: DetailsMetaWorkerExit,
+    page_perf: &DetailsPageCountPerf,
+) {
     match exit {
-        DetailsMetaWorkerExit::Completed => {}
+        DetailsMetaWorkerExit::Completed | DetailsMetaWorkerExit::Stale => {}
         DetailsMetaWorkerExit::Cancelled(reason) => {
             let reason = format!("{reason:?}");
             crate::logger::log(format!(
@@ -491,7 +581,10 @@ fn record_details_meta_worker_exit(generation: u64, exit: DetailsMetaWorkerExit)
                     "load_cancelled",
                     None,
                     generation,
-                    &[("reason", serde_json::Value::from(reason))],
+                    &[("reason", serde_json::Value::from(reason))]
+                        .into_iter()
+                        .chain(page_perf.fields())
+                        .collect::<Vec<_>>(),
                 );
             }
         }
@@ -519,6 +612,7 @@ pub(super) fn run_details_meta_load(
     priority_rx: mpsc::Receiver<Vec<DetailsMetaTarget>>,
     page_count_config: DetailsPageCountConfig,
 ) {
+    let mut page_perf = DetailsPageCountPerf::default();
     let exit = run_details_meta_load_inner(
         generation,
         visible_targets,
@@ -533,8 +627,9 @@ pub(super) fn run_details_meta_load(
         tx,
         priority_rx,
         page_count_config,
+        &mut page_perf,
     );
-    record_details_meta_worker_exit(generation, exit);
+    record_details_meta_worker_exit(generation, exit, &page_perf);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -552,6 +647,7 @@ fn run_details_meta_load_inner(
     tx: mpsc::Sender<DetailsMetaEvent>,
     priority_rx: mpsc::Receiver<Vec<DetailsMetaTarget>>,
     page_count_config: DetailsPageCountConfig,
+    page_perf: &mut DetailsPageCountPerf,
 ) -> DetailsMetaWorkerExit {
     const SLOW_AI_METADATA_ITEM_MS: f64 = 100.0;
 
@@ -650,17 +746,54 @@ fn run_details_meta_load_inner(
         };
         let mut video_probe = DetailsMediaProbeOutcome::Unreadable;
         if target.load_page_count {
-            match load_details_page_count(
+            let page_t0 = perf_on.then(std::time::Instant::now);
+            let mut trace = DetailsPageCountTrace::default();
+            let result = load_details_page_count_traced(
                 &target,
                 &cache_dir,
                 &mut container_catalogs,
                 &io_sem,
                 &cancel,
                 &page_count_config,
-            ) {
+                &mut trace,
+            );
+            if let Some(t0) = page_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let kind = DetailsPageCountPerf::kind(&target.item, &trace);
+                page_perf.targets[kind] += 1;
+                page_perf.ms += ms;
+                if trace.cache_hit {
+                    page_perf.cache_hits[kind] += 1;
+                } else if result.is_ok() {
+                    page_perf.counted[kind] += 1;
+                }
+                if matches!(result, Err(DetailsPageCountError::Failed)) {
+                    page_perf.failed += 1;
+                }
+                if ms >= 200.0 {
+                    crate::perf::event(
+                        "details_meta",
+                        "page_count_slow",
+                        None,
+                        generation,
+                        &[
+                            ("kind", PAGE_COUNT_KINDS[kind].into()),
+                            ("ms", ms.into()),
+                            ("cache", trace.cache_hit.into()),
+                        ],
+                    );
+                }
+            }
+            if ensure_page_count_revision(&page_count_config).is_err() {
+                return finish_stale_details_session(generation, &tx);
+            }
+            match result {
                 Ok(count) => {
                     page_count = count;
                     page_count_checked = true;
+                }
+                Err(DetailsPageCountError::Stale) => {
+                    return finish_stale_details_session(generation, &tx);
                 }
                 Err(DetailsPageCountError::Cancelled(reason)) => {
                     return DetailsMetaWorkerExit::Cancelled(reason);
@@ -992,6 +1125,10 @@ fn run_details_meta_load_inner(
             meta.page_count_checked = page_count_checked;
             meta.page_count_failed = page_count_failed;
             meta.page_count_pdf_password_revision = target.pdf_password_revision;
+            meta.page_count_fingerprint = page_count_config.fingerprint;
+            meta.page_count_generation = matches!(&target.item, GridItem::PdfFile(path)
+                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("epub")))
+            .then_some(generation);
         }
         if target.load_image_dims {
             meta.image_dims = dims;
@@ -1005,6 +1142,9 @@ fn run_details_meta_load_inner(
                     DetailsMediaMeta::RetryLater { generation }
                 }
             };
+        }
+        if ensure_page_count_revision(&page_count_config).is_err() {
+            return finish_stale_details_session(generation, &tx);
         }
         if tx
             .send(DetailsMetaEvent::Item {
@@ -1039,6 +1179,9 @@ fn run_details_meta_load_inner(
 
     if cancel.load(Ordering::Relaxed) {
         return DetailsMetaWorkerExit::Cancelled(DetailsMetaCancelReason::BeforeFinished);
+    }
+    if ensure_page_count_revision(&page_count_config).is_err() {
+        return finish_stale_details_session(generation, &tx);
     }
     if let Some(t0) = worker_t0 {
         crate::perf::event(
@@ -1089,7 +1232,11 @@ fn run_details_meta_load_inner(
                     serde_json::Value::from(ai_extract_ms_max),
                 ),
                 ("ai_slow_items", serde_json::Value::from(ai_slow_items)),
-            ],
+            ]
+            .into_iter()
+            .chain(page_perf.fields())
+            .collect::<Vec<_>>()
+            .as_slice(),
         );
     }
     if tx
@@ -1148,7 +1295,6 @@ mod relative_page_tests {
             "safe".to_string(),
             item.clone(),
             Some(provenance.clone()),
-            &[],
             &cancel,
         )
         .unwrap();
@@ -1163,8 +1309,7 @@ mod relative_page_tests {
             return;
         }
         let rejected =
-            run_metadata_load("rejected".to_string(), item, Some(provenance), &[], &cancel)
-                .unwrap();
+            run_metadata_load("rejected".to_string(), item, Some(provenance), &cancel).unwrap();
         assert!(rejected.metadata.is_none());
         assert!(rejected.exif.is_none());
         assert!(rejected.xmp.is_none());
@@ -1203,7 +1348,6 @@ mod relative_page_tests {
             catalog_folder: None,
             catalog_key: None,
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: false,
             load_created_at: false,
@@ -1227,6 +1371,7 @@ mod relative_page_tests {
             tx,
             mpsc::channel().1,
             DetailsPageCountConfig {
+                pool_revision: crate::susie_loader::pool_revision(),
                 fingerprint: 0,
                 image_folder_options: None,
                 pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -1244,6 +1389,7 @@ mod relative_page_tests {
     }
 }
 
+#[cfg(test)]
 fn load_details_page_count(
     target: &DetailsMetaTarget,
     cache_dir: &Path,
@@ -1252,13 +1398,36 @@ fn load_details_page_count(
     cancel: &Arc<AtomicBool>,
     config: &DetailsPageCountConfig,
 ) -> Result<Option<u32>, DetailsPageCountError> {
-    load_details_page_count_with_pdf_enumerator(
+    load_details_page_count_traced(
         target,
         cache_dir,
         catalogs,
         io_sem,
         cancel,
         config,
+        &mut DetailsPageCountTrace::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_details_page_count_traced(
+    target: &DetailsMetaTarget,
+    cache_dir: &Path,
+    catalogs: &mut ContainerCatalogCache,
+    io_sem: &crate::io_semaphore::GlobalIoSemaphore,
+    cancel: &Arc<AtomicBool>,
+    config: &DetailsPageCountConfig,
+    trace: &mut DetailsPageCountTrace,
+) -> Result<Option<u32>, DetailsPageCountError> {
+    load_details_page_count_with_pdf_enumerator_traced(
+        target,
+        cache_dir,
+        catalogs,
+        io_sem,
+        cancel,
+        config,
+        trace,
+        crate::susie_loader::pool_revision,
         |path, read, password, cancel| {
             let pages = if let Some(read) = read {
                 crate::pdf_loader::enumerate_pages_with_read_target(
@@ -1301,6 +1470,7 @@ fn visible_archive_page_count(
     .map_err(|_| DetailsPageCountError::Failed)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn load_details_page_count_with_pdf_enumerator(
     target: &DetailsMetaTarget,
@@ -1316,14 +1486,42 @@ fn load_details_page_count_with_pdf_enumerator(
         &Arc<AtomicBool>,
     ) -> Result<u32, ()>,
 ) -> Result<Option<u32>, DetailsPageCountError> {
+    load_details_page_count_with_pdf_enumerator_traced(
+        target,
+        cache_dir,
+        catalogs,
+        io_sem,
+        cancel,
+        config,
+        &mut DetailsPageCountTrace::default(),
+        crate::susie_loader::pool_revision,
+        enumerate_pdf,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_details_page_count_with_pdf_enumerator_traced(
+    target: &DetailsMetaTarget,
+    cache_dir: &Path,
+    catalogs: &mut ContainerCatalogCache,
+    io_sem: &crate::io_semaphore::GlobalIoSemaphore,
+    cancel: &Arc<AtomicBool>,
+    config: &DetailsPageCountConfig,
+    trace: &mut DetailsPageCountTrace,
+    current_pool_revision: impl Fn() -> u64,
+    enumerate_pdf: impl FnOnce(
+        &Path,
+        Option<&crate::pdf_loader::ReadTarget>,
+        Option<&str>,
+        &Arc<AtomicBool>,
+    ) -> Result<u32, ()>,
+) -> Result<Option<u32>, DetailsPageCountError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(DetailsPageCountError::Cancelled(
             DetailsMetaCancelReason::BeforeTarget,
         ));
     }
-    if let Some(count) = target.warm_page_count {
-        return Ok(Some(count));
-    }
+    ensure_page_count_revision_at(config, current_pool_revision())?;
     let default_visibility = crate::file_type_visibility::FileTypeVisibility::default();
     let visibility = config
         .image_folder_options
@@ -1369,6 +1567,8 @@ fn load_details_page_count_with_pdf_enumerator(
                     )
                 };
                 if let Ok(Some(meta)) = cached {
+                    trace.cache_hit = true;
+                    ensure_page_count_revision_at(config, current_pool_revision())?;
                     return Ok(meta.page_count);
                 }
             }
@@ -1394,6 +1594,10 @@ fn load_details_page_count_with_pdf_enumerator(
                     DetailsMetaCancelReason::AfterIo(DetailsMetaIoStage::ZipEnumerate),
                 ));
             }
+            trace.nested_zip = entries
+                .entries
+                .iter()
+                .any(|entry| !entry.container_ancestry.is_empty());
             let count = visible_archive_page_count(&entries.entries, visibility)?;
             if let Some(catalog) = catalog {
                 let Some(_permit) = io_sem.acquire_cancellable(target.priority, cancel) else {
@@ -1401,6 +1605,7 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::ZipCatalogWrite),
                     ));
                 };
+                ensure_page_count_revision_at(config, current_pool_revision())?;
                 let _ = catalog.set_container_page_meta(
                     key,
                     crate::catalog::ContainerPageKind::Zip,
@@ -1432,6 +1637,8 @@ fn load_details_page_count_with_pdf_enumerator(
                     )
                 };
                 if let Ok(Some(meta)) = cached {
+                    trace.cache_hit = true;
+                    ensure_page_count_revision_at(config, current_pool_revision())?;
                     return Ok(meta.page_count);
                 }
             }
@@ -1441,7 +1648,20 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::FolderCount),
                     ));
                 };
-                crate::app::folder_scan::image_folder_page_count(path, options).map_err(|_| ())?
+                crate::app::folder_scan::image_folder_page_count_with_cancel(
+                    path,
+                    options,
+                    Some(cancel),
+                )
+                .map_err(|_| {
+                    if cancel.load(Ordering::Relaxed) {
+                        DetailsPageCountError::Cancelled(DetailsMetaCancelReason::AfterIo(
+                            DetailsMetaIoStage::FolderCount,
+                        ))
+                    } else {
+                        DetailsPageCountError::Failed
+                    }
+                })?
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err(DetailsPageCountError::Cancelled(
@@ -1454,6 +1674,7 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::FolderCatalogWrite),
                     ));
                 };
+                ensure_page_count_revision_at(config, current_pool_revision())?;
                 let _ = catalog.set_container_page_meta(
                     key,
                     crate::catalog::ContainerPageKind::Folder,
@@ -1485,6 +1706,8 @@ fn load_details_page_count_with_pdf_enumerator(
                     )
                 };
                 if let Ok(Some(meta)) = cached {
+                    trace.cache_hit = true;
+                    ensure_page_count_revision_at(config, current_pool_revision())?;
                     return Ok(meta.page_count);
                 }
             }
@@ -1494,8 +1717,18 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::RarInspect),
                     ));
                 };
-                let inspection =
-                    crate::rar_loader::inspect_for_direct_read(path).map_err(|_| ())?;
+                let inspection = crate::rar_loader::inspect_for_direct_read_cancelable(
+                    path, cancel,
+                )
+                .map_err(|_| {
+                    if cancel.load(Ordering::Relaxed) {
+                        DetailsPageCountError::Cancelled(DetailsMetaCancelReason::AfterIo(
+                            DetailsMetaIoStage::RarInspect,
+                        ))
+                    } else {
+                        DetailsPageCountError::Failed
+                    }
+                })?;
                 if inspection.decision != crate::rar_loader::RarDirectReadDecision::Direct {
                     None
                 } else if visibility.is_all_visible() {
@@ -1530,6 +1763,7 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::RarCatalogWrite),
                     ));
                 };
+                ensure_page_count_revision_at(config, current_pool_revision())?;
                 let _ = catalog.set_container_page_meta(
                     key,
                     crate::catalog::ContainerPageKind::Archive,
@@ -1569,11 +1803,13 @@ fn load_details_page_count_with_pdf_enumerator(
                     catalog.get_pdf_meta(key, stamp_mtime, stamp_size)
                 };
                 if let Ok(Some((count, password_required))) = cached {
-                    if password_required && pdf_password.is_none() {
-                        return Ok(None);
-                    }
-                    if count > 0 {
-                        return Ok(Some(count));
+                    if (password_required && pdf_password.is_none()) || count > 0 {
+                        trace.cache_hit = true;
+                        ensure_page_count_revision_at(config, current_pool_revision())?;
+                        return Ok(
+                            (count > 0 && (!password_required || pdf_password.is_some()))
+                                .then_some(count),
+                        );
                     }
                 }
             }
@@ -1599,6 +1835,7 @@ fn load_details_page_count_with_pdf_enumerator(
                         DetailsMetaCancelReason::PermitWait(DetailsMetaIoStage::PdfCatalogWrite),
                     ));
                 };
+                ensure_page_count_revision_at(config, current_pool_revision())?;
                 let _ = catalog.set_pdf_meta(
                     key,
                     stamp_mtime,
@@ -2062,7 +2299,7 @@ struct MetadataSearchItemResult {
 struct MetadataSearchPass2<'a> {
     tokens: &'a [crate::search_query::Token],
     xmp_snapshot: &'a std::collections::HashMap<String, Option<crate::xmp_reader::XmpTweetInfo>>,
-    caption_texts: &'a std::collections::HashMap<usize, String>,
+    derived_texts: &'a std::collections::HashMap<usize, String>,
     mode: crate::search_query::MatchMode,
     cancel: &'a AtomicBool,
     progress: Option<&'a SearchProgressShared>,
@@ -2086,7 +2323,7 @@ impl MetadataSearchPass2<'_> {
             GridItem::Video(path) => (path, false),
             _ => return None,
         };
-        if !self.fallback_contributes && !self.caption_texts.contains_key(&idx) {
+        if !self.fallback_contributes && !self.derived_texts.contains_key(&idx) {
             mark_ctrl_f_progress(self.progress, false);
             return Some(MetadataSearchItemResult {
                 idx,
@@ -2114,7 +2351,7 @@ impl MetadataSearchPass2<'_> {
         } else {
             (String::new(), None)
         };
-        if let Some(caption) = self.caption_texts.get(&idx) {
+        if let Some(caption) = self.derived_texts.get(&idx) {
             meta_text.push('\n');
             meta_text.push_str(caption);
         }
@@ -2259,51 +2496,69 @@ pub(super) fn run_metadata_search(
     )
 }
 
-/// The connection and all caption reads stay on the current-folder search worker.
-fn metadata_search_captions(
+/// 派生テキストの接続・読取は現在地フィルタのworkerだけが持つ。
+fn metadata_search_derived_text(
     items: &[GridItem],
     eligible: Option<&[bool]>,
     caption_db_path: &Path,
     cancel: &AtomicBool,
+    target: &crate::fts_index::SearchTarget,
 ) -> std::collections::HashMap<usize, String> {
-    let mut captions = std::collections::HashMap::new();
-    let db = match crate::ai_caption_db::CaptionDb::open_read_only(caption_db_path) {
-        Ok(Some(db)) => db,
-        Ok(None) => return captions,
-        Err(error) => {
-            crate::logger::log(format!("metadata search: failed to open captions: {error}"));
-            return captions;
-        }
-    };
-    for (idx, item) in items.iter().enumerate() {
+    use crate::derived_text::{DerivedTextKind, DerivedTextPaths, Reader};
+    let mut texts = std::collections::HashMap::<usize, String>::new();
+    let paths = DerivedTextPaths::with_caption_path(caption_db_path.to_owned());
+    for (kind, path) in paths
+        .iter()
+        .filter(|(kind, _)| target.includes(kind.source()))
+    {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if eligible.is_some_and(|flags| !flags.get(idx).copied().unwrap_or(false)) {
-            continue;
-        }
-        let path = match item {
-            GridItem::Image(path)
-            | GridItem::Folder(path)
-            | GridItem::ZipFile(path)
-            | GridItem::PdfFile(path)
-            | GridItem::ConvertibleArchive { path, .. } => path,
-            _ => continue,
-        };
-        match db.get(&crate::adjustment_db::normalize_path(path)) {
-            Ok(Some(row)) => {
-                let text = crate::ingest_text::caption_search_text(&row);
-                if !text.is_empty() {
-                    captions.insert(idx, text);
-                }
-            }
-            Ok(None) => {}
+        let reader = match Reader::open(kind, path) {
+            Ok(Some(reader)) => reader,
+            Ok(None) => continue,
             Err(error) => {
-                crate::logger::log(format!("metadata search: failed to read caption: {error}"));
+                crate::logger::log(format!("metadata search: opening {kind:?} failed: {error}"));
+                continue;
+            }
+        };
+        for (idx, item) in items.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if eligible.is_some_and(|flags| !flags.get(idx).copied().unwrap_or(false)) {
+                continue;
+            }
+            let path = match (kind, item) {
+                (
+                    DerivedTextKind::Caption,
+                    GridItem::Image(path)
+                    | GridItem::Folder(path)
+                    | GridItem::ZipFile(path)
+                    | GridItem::PdfFile(path)
+                    | GridItem::ConvertibleArchive { path, .. },
+                ) => path,
+                (DerivedTextKind::Transcript, GridItem::Video(path) | GridItem::Audio(path)) => {
+                    path
+                }
+                _ => continue,
+            };
+            match reader.text(&crate::adjustment_db::normalize_path(path)) {
+                Ok(text) if !text.is_empty() => {
+                    let joined = texts.entry(idx).or_default();
+                    if !joined.is_empty() {
+                        joined.push(' ');
+                    }
+                    joined.push_str(&text);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    crate::logger::log(format!("metadata search: reading {kind:?} failed: {error}"))
+                }
             }
         }
     }
-    captions
+    texts
 }
 
 fn run_metadata_search_at(
@@ -2339,14 +2594,15 @@ fn run_metadata_search_at(
     // で共有されるので、ここで対応しないと「サイドカー」絞り込みが無反応・「すべて」が
     // サイドカーを取りこぼす。
     let use_sidecar = target.includes(crate::fts_index::SourceKind::Sidecar);
-    let use_caption = target.includes(crate::fts_index::SourceKind::AiCaption);
-    let caption_texts = if use_caption && !cancel.load(Ordering::Relaxed) {
-        metadata_search_captions(items, eligible, caption_db_path, cancel)
+    let use_derived_text = crate::derived_text::stores()
+        .any(|store| target.includes(store.derived_text.unwrap().source()));
+    let derived_texts = if use_derived_text && !cancel.load(Ordering::Relaxed) {
+        metadata_search_derived_text(items, eligible, caption_db_path, cancel, target)
     } else {
         std::collections::HashMap::new()
     };
     // Image / Video の fallback 経路は name/png/exif/xmp/video_meta/sidecar のいずれかが
-    // 対象外なら、読み込んだ説明文だけで評価できる項目以外の per-file 走査を避ける。
+    // 対象外なら、読み込んだ派生テキストだけで評価できる項目以外の per-file 走査を避ける。
     let fallback_contributes =
         use_name || use_png || use_exif || use_xmp || use_video_meta || use_sidecar;
 
@@ -2371,11 +2627,11 @@ fn run_metadata_search_at(
                 // 子/メンバーは読まず、本自身に保存された説明文だけを名前へ加える。
                 let name = item.name();
                 let hay = hay_of(
-                    caption_texts.get(&idx).map(String::as_str).unwrap_or(""),
+                    derived_texts.get(&idx).map(String::as_str).unwrap_or(""),
                     if use_name { &name } else { "" },
                     None,
                 );
-                if (use_name || caption_texts.contains_key(&idx))
+                if (use_name || derived_texts.contains_key(&idx))
                     && crate::search_query::matches_with_mode(tokens, &hay, mode)
                 {
                     matches.insert(idx);
@@ -2391,7 +2647,7 @@ fn run_metadata_search_at(
             GridItem::PdfFile(path) => {
                 let name = item.name();
                 let name_hay = hay_of(
-                    caption_texts.get(&idx).map(String::as_str).unwrap_or(""),
+                    derived_texts.get(&idx).map(String::as_str).unwrap_or(""),
                     if use_name { &name } else { "" },
                     None,
                 );
@@ -2402,7 +2658,7 @@ fn run_metadata_search_at(
                     .and_then(|extension| extension.to_str())
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))
                 {
-                    if (use_name || caption_texts.contains_key(&idx))
+                    if (use_name || derived_texts.contains_key(&idx))
                         && crate::search_query::matches_with_mode(tokens, &name_hay, mode)
                     {
                         matches.insert(idx);
@@ -2435,7 +2691,7 @@ fn run_metadata_search_at(
                                 }
                             }
                         }
-                    } else if (use_name || caption_texts.contains_key(&idx))
+                    } else if (use_name || derived_texts.contains_key(&idx))
                         && crate::search_query::matches_with_mode(tokens, &name_hay, mode)
                     {
                         // PDF メタが検索対象外 → ファイル名と保存済み説明文で照合。
@@ -2449,8 +2705,16 @@ fn run_metadata_search_at(
                 false
             }
             GridItem::Audio(_) => {
-                // 音声は画像/EXIF メタを持たないので Pass 1 でファイル名のみ照合する。
-                if use_name && crate::search_query::matches_with_mode(tokens, &item.name(), mode) {
+                // 音声は画像メタを読まず、選択された名前と保存済み文字起こしを照合する。
+                let name = item.name();
+                let hay = hay_of(
+                    derived_texts.get(&idx).map(String::as_str).unwrap_or(""),
+                    if use_name { &name } else { "" },
+                    None,
+                );
+                if (use_name || derived_texts.contains_key(&idx))
+                    && crate::search_query::matches_with_mode(tokens, &hay, mode)
+                {
                     matches.insert(idx);
                 }
                 true
@@ -2493,7 +2757,7 @@ fn run_metadata_search_at(
     let pass2 = MetadataSearchPass2 {
         tokens,
         xmp_snapshot,
-        caption_texts: &caption_texts,
+        derived_texts: &derived_texts,
         mode,
         cancel,
         progress,
@@ -2680,6 +2944,136 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exif_copy_worker_keeps_raw_tags_for_file_and_zip_and_pdf_has_no_exif() {
+        use std::io::Write as _;
+        let temp = tempfile::tempdir().unwrap();
+        let bytes = crate::exif_reader::tests::gps_fixture_bytes(35, 139);
+        let image = temp.path().join("photo.tiff");
+        std::fs::write(&image, &bytes).unwrap();
+        let zip_path = temp.path().join("photos.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        zip.start_file("photo.tiff", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&bytes).unwrap();
+        zip.finish().unwrap();
+        let cancel = AtomicBool::new(false);
+        for item in [
+            GridItem::Image(image),
+            GridItem::ZipImage {
+                zip_path,
+                entry_name: "photo.tiff".into(),
+            },
+        ] {
+            let info = run_metadata_load("photo".into(), item, None, &cancel)
+                .unwrap()
+                .exif
+                .unwrap();
+            assert!(info.gps_coordinates().is_some());
+            let visible = info.visible(&["GPSLatitude".into()]).unwrap();
+            assert!(visible.gps_coordinates().is_none());
+            assert!(
+                !crate::exif_reader::exif_clipboard_text(&visible)
+                    .unwrap()
+                    .contains("緯度: ")
+            );
+            assert!(info.visible(&[]).unwrap().gps_coordinates().is_some());
+        }
+        let pdf = GridItem::PdfPage {
+            pdf_path: temp.path().join("book.pdf"),
+            page_num: 0,
+            content_type: None,
+        };
+        assert!(
+            run_metadata_load("pdf".into(), pdf, None, &cancel)
+                .unwrap()
+                .exif
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ctrl_f_transcript_media_only_and_source_filters_share_async_caption_path() {
+        use crate::fts_index::{SearchTarget, SourceKind};
+        let temp = tempfile::tempdir().unwrap();
+        let db =
+            crate::transcript_db::TranscriptDb::open_at(temp.path().join("transcript.db")).unwrap();
+        let items = [
+            GridItem::Video(temp.path().join("mango.mp4")),
+            GridItem::Audio(temp.path().join("music.mp3")),
+            GridItem::Audio(temp.path().join("failed.mp3")),
+            GridItem::Image(temp.path().join("image.png")),
+        ];
+        for (index, item) in items.iter().enumerate() {
+            crate::derived_text::test_support::save(
+                &db,
+                item.file_operation_path().unwrap(),
+                if index == 2 {
+                    None
+                } else {
+                    Some("Orchard garden")
+                },
+            );
+        }
+        std::fs::write(
+            items[0].file_operation_path().unwrap(),
+            b"stale saved signature",
+        )
+        .unwrap();
+        let passwords = crate::pdf_passwords::PdfPasswordStore::empty_for_test();
+        let run = |query: &str, target: SearchTarget, eligible: Option<&[bool]>| {
+            let SearchThreadResult::Done { matches, .. } = run_metadata_search_at(
+                &crate::search_query::parse(query),
+                &items,
+                eligible,
+                &std::collections::HashMap::new(),
+                &passwords,
+                &target,
+                crate::search_query::MatchMode::And,
+                &AtomicBool::new(false),
+                None,
+                &temp.path().join("ai_caption.db"),
+            );
+            matches
+        };
+        let target = || SearchTarget::Only(vec![SourceKind::Transcript]);
+        assert_eq!(run("orchard", target(), None), [0, 1].into_iter().collect());
+        assert_eq!(
+            run("mango orchard", SearchTarget::All, None),
+            [0].into_iter().collect()
+        );
+        assert_eq!(
+            run("music orchard", SearchTarget::All, None),
+            [1].into_iter().collect()
+        );
+        assert!(run("orchard -garden", target(), None).is_empty());
+        assert!(
+            run(
+                "orchard",
+                SearchTarget::Only(vec![SourceKind::Filename]),
+                None
+            )
+            .is_empty()
+        );
+        assert!(
+            run(
+                "orchard",
+                SearchTarget::Only(vec![SourceKind::AiCaption]),
+                None
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            run("orchard", target(), Some(&[false, true])),
+            [1].into_iter().collect()
+        );
+        db.delete(&crate::transcript_db::TranscriptDb::normalize_path(
+            items[1].file_operation_path().unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(run("orchard", target(), None), [0].into_iter().collect());
+    }
+
+    #[test]
     fn ctrl_f_searches_ok_captions_for_images_and_books_with_combined_hay() {
         use crate::fts_index::{SearchTarget, SourceKind};
         let temp = tempfile::tempdir().unwrap();
@@ -2779,11 +3173,25 @@ mod tests {
             [1].into_iter().collect()
         );
         assert!(
-            metadata_search_captions(&items, None, &db_path, &AtomicBool::new(true)).is_empty()
+            metadata_search_derived_text(
+                &items,
+                None,
+                &db_path,
+                &AtomicBool::new(true),
+                &SearchTarget::All
+            )
+            .is_empty()
         );
         let absent = temp.path().join("absent/ai_caption.db");
         assert!(
-            metadata_search_captions(&items, None, &absent, &AtomicBool::new(false)).is_empty()
+            metadata_search_derived_text(
+                &items,
+                None,
+                &absent,
+                &AtomicBool::new(false),
+                &SearchTarget::All
+            )
+            .is_empty()
         );
         assert!(!absent.parent().unwrap().exists());
         // Ctrl+F reads the current DB on every request; deleting a saved caption
@@ -2926,7 +3334,6 @@ mod tests {
             catalog_folder: Some(folder.to_path_buf()),
             catalog_key: Some(key.into()),
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: true,
             load_created_at: false,
@@ -2939,6 +3346,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
         let config = DetailsPageCountConfig {
+            pool_revision: crate::susie_loader::pool_revision(),
             fingerprint: 0,
             image_folder_options: None,
             pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -3057,7 +3465,6 @@ mod tests {
             catalog_folder: Some(temp.path().to_path_buf()),
             catalog_key: Some("book.zip".to_owned()),
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: true,
             load_created_at: false,
@@ -3071,38 +3478,47 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
         let mut config = DetailsPageCountConfig {
+            pool_revision: crate::susie_loader::pool_revision(),
             fingerprint: 77,
             image_folder_options: None,
             pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
         };
 
+        let mut first_trace = DetailsPageCountTrace::default();
         assert_eq!(
-            load_details_page_count(
+            load_details_page_count_traced(
                 &target,
                 &cache_dir,
                 &mut catalogs,
                 &io_sem,
                 &cancel,
                 &config,
+                &mut first_trace,
             ),
             Ok(Some(2)),
             "外側画像と実 nested ZIP 内画像を同じ閲覧ページ列として数える"
         );
 
+        assert!(first_trace.nested_zip);
+        assert!(!first_trace.cache_hit);
+
         // 元 ZIP を壊しても同じ identity なら永続 catalog hit から値を返す。
         std::fs::write(&path, b"broken after cache").unwrap();
+        let mut cached_trace = DetailsPageCountTrace::default();
         assert_eq!(
-            load_details_page_count(
+            load_details_page_count_traced(
                 &target,
                 &cache_dir,
                 &mut catalogs,
                 &io_sem,
                 &cancel,
                 &config,
+                &mut cached_trace,
             ),
             Ok(Some(2))
         );
 
+        assert!(cached_trace.cache_hit);
         config.fingerprint += 1;
         assert_eq!(
             load_details_page_count(
@@ -3150,7 +3566,6 @@ mod tests {
             catalog_folder: Some(temp.path().to_path_buf()),
             catalog_key: Some("real-split-control.part1.rar".to_owned()),
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: true,
             load_created_at: false,
@@ -3164,6 +3579,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
         let config = DetailsPageCountConfig {
+            pool_revision: crate::susie_loader::pool_revision(),
             fingerprint: 88,
             image_folder_options: None,
             pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -3215,13 +3631,177 @@ mod tests {
             file_type_visibility: policy,
             ..Default::default()
         };
+        let options = crate::app::folder_scan::image_folder_page_count_options(&settings);
         DetailsPageCountConfig {
-            fingerprint: crate::app::folder_scan::image_page_recognition_fingerprint(&settings),
-            image_folder_options: Some(crate::app::folder_scan::image_folder_page_count_options(
-                &settings,
-            )),
+            pool_revision: options.pool_revision,
+            fingerprint: options.fingerprint,
+            image_folder_options: Some(options),
             pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
         }
+    }
+
+    #[test]
+    fn page_count_revision_change_during_enumeration_never_writes_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("book.pdf");
+        std::fs::write(&path, b"pdf source").unwrap();
+        let target = archive_details_target(&path, GridItem::PdfFile(path.clone()));
+        let config = archive_details_config(Default::default());
+        let revision = std::cell::Cell::new(config.pool_revision);
+        let cache_dir = temp.path().join("cache");
+        let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
+        let result = load_details_page_count_with_pdf_enumerator_traced(
+            &target,
+            &cache_dir,
+            &mut catalogs,
+            &crate::io_semaphore::GlobalIoSemaphore::new(1),
+            &Arc::new(AtomicBool::new(false)),
+            &config,
+            &mut DetailsPageCountTrace::default(),
+            || revision.get(),
+            |_, _, _, _| {
+                revision.set(config.pool_revision.wrapping_add(1));
+                Ok(7)
+            },
+        );
+        assert_eq!(result, Err(DetailsPageCountError::Stale));
+        let catalog = crate::catalog::CatalogDb::open(&cache_dir, temp.path()).unwrap();
+        assert_eq!(
+            catalog
+                .get_pdf_meta("book.pdf", target.source_mtime(), target.source_size())
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn page_count_cancelled_during_enumeration_never_writes_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("book.pdf");
+        std::fs::write(&path, b"pdf source").unwrap();
+        let target = archive_details_target(&path, GridItem::PdfFile(path.clone()));
+        let config = archive_details_config(Default::default());
+        let cache_dir = temp.path().join("cache");
+        let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = load_details_page_count_with_pdf_enumerator(
+            &target,
+            &cache_dir,
+            &mut catalogs,
+            &crate::io_semaphore::GlobalIoSemaphore::new(1),
+            &cancel,
+            &config,
+            |_, _, _, token| {
+                token.store(true, Ordering::Relaxed);
+                Ok(7)
+            },
+        );
+        assert!(matches!(result, Err(DetailsPageCountError::Cancelled(_))));
+        let catalog = crate::catalog::CatalogDb::open(&cache_dir, temp.path()).unwrap();
+        assert_eq!(
+            catalog
+                .get_pdf_meta("book.pdf", target.source_mtime(), target.source_size())
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn precancelled_rar_and_folder_page_workers_publish_no_checked_value_or_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let rar = temp.path().join("book.rar");
+        std::fs::write(&rar, crate::rar_loader::direct_read_test_fixture_bytes()).unwrap();
+        let folder = temp.path().join("pages");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("one.jpg"), b"image").unwrap();
+        let cache_dir = temp.path().join("cache");
+        let catalog = crate::catalog::CatalogDb::open(&cache_dir, temp.path()).unwrap();
+        for (path, item, kind) in [
+            (
+                rar.clone(),
+                GridItem::ConvertibleArchive {
+                    path: rar,
+                    format: crate::archive_converter::ArchiveFormat::Rar,
+                },
+                crate::catalog::ContainerPageKind::Archive,
+            ),
+            (
+                folder.clone(),
+                GridItem::Folder(folder),
+                crate::catalog::ContainerPageKind::Folder,
+            ),
+        ] {
+            let target = archive_details_target(&path, item);
+            let source_mtime = target.source_mtime();
+            let source_size = target.source_size();
+            let config = archive_details_config(Default::default());
+            let fingerprint = config.fingerprint;
+            let (tx, rx) = mpsc::channel();
+            run_details_meta_load(
+                82,
+                vec![target],
+                Vec::new(),
+                0,
+                0,
+                1,
+                cache_dir.clone(),
+                crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit(),
+                Arc::new(crate::io_semaphore::GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(true)),
+                tx,
+                mpsc::channel().1,
+                config,
+            );
+            assert!(
+                rx.into_iter().next().is_none(),
+                "a cancelled worker must publish neither checked metadata nor a completion proof"
+            );
+            assert!(
+                catalog
+                    .get_container_page_meta(
+                        path.file_name().unwrap().to_str().unwrap(),
+                        kind,
+                        source_mtime,
+                        source_size,
+                        fingerprint,
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn stale_page_count_worker_emits_no_item_or_finished_proof() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let mut config = archive_details_config(Default::default());
+        config.pool_revision = config.pool_revision.wrapping_add(1);
+        let mut target = no_io_details_target(0);
+        target.load_ai_metadata = false;
+        target.load_page_count = true;
+        let (tx, rx) = mpsc::channel();
+        run_details_meta_load(
+            81,
+            vec![target],
+            Vec::new(),
+            0,
+            0,
+            1,
+            cache_dir.clone(),
+            crate::catalog::CatalogAccess::for_cache_dir(&cache_dir).admit(),
+            Arc::new(crate::io_semaphore::GlobalIoSemaphore::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            mpsc::channel().1,
+            config,
+        );
+        let events: Vec<_> = rx.into_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            DetailsMetaEvent::Stale { generation: 81 }
+        ));
     }
 
     #[test]
@@ -3407,7 +3987,6 @@ mod tests {
             catalog_folder: None,
             catalog_key: None,
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: false,
             load_created_at: false,
@@ -3456,6 +4035,7 @@ mod tests {
                 tx,
                 mpsc::channel().1,
                 DetailsPageCountConfig {
+                    pool_revision: crate::susie_loader::pool_revision(),
                     fingerprint: 0,
                     image_folder_options: None,
                     pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -3522,6 +4102,7 @@ mod tests {
             tx,
             priority_rx,
             DetailsPageCountConfig {
+                pool_revision: crate::susie_loader::pool_revision(),
                 fingerprint: 0,
                 image_folder_options: None,
                 pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -3565,7 +4146,6 @@ mod tests {
             catalog_folder: None,
             catalog_key: None,
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: false,
             load_created_at: true,
@@ -3589,6 +4169,7 @@ mod tests {
             tx,
             mpsc::channel().1,
             DetailsPageCountConfig {
+                pool_revision: crate::susie_loader::pool_revision(),
                 fingerprint: 0,
                 image_folder_options: None,
                 pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
@@ -4094,7 +4675,6 @@ mod tests {
             catalog_folder: Some(folder.to_path_buf()),
             catalog_key: Some(name.into()),
             warm_image_dims: None,
-            warm_page_count: None,
             pdf_password_revision: None,
             load_page_count: false,
             load_created_at: false,

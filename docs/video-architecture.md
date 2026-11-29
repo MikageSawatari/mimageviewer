@@ -1,5 +1,52 @@
 # 動画再生サブシステム アーキテクチャ
 
+## 表示だけの色覚シミュレーション (§1.931)
+
+`SetDisplayColorTransform` は背景色と同じ全プレイヤー配送を使い、独立した latest-slot で
+映像と overlay の変換の写しを渡す。新規 output と placement 再作成の初期値にも引き継ぐ。
+拡縮の準備の signature には含めず、停止中の可視フレームの再提示と overlay dirty で反映する。
+`copy_frame_into_backbuffer` は ON の間だけ V1〜V5 の出力を同寸法・同形式の中間テクスチャへ向け、
+FXC で事前コンパイルした `video_cvd.hlsl` の pass を末尾で 1 回通す。
+背景色は元の色を保持し、背景 surface の clear 時に CPU で変換する。
+ズームの枠外には元の色を渡し、映像の最後の pass で 1 回だけ変換する。
+overlay は本体と同じ `egui_wgpu::DisplayColorPass` を使う。
+DirectComposition 合成後の厳密な変換とは異なる近似であり、DComp 拡縮経路では拡縮より先に変換される。
+出力経路の一覧・色の所有と検証状況は [設計書 §5.4.1〜§5.4.3・§10](cvd-simulation-plan.md) を参照。
+
+## 操作スクリプトと動画キーの共有（§1.363 段3）
+
+`App::execute_video_key_action` は解決済みの `KeyAction` を受け、native・egui動画・egui音楽の
+既存の操作本体を実行する。VK照合とその順序・repeat判定・ログ分類はnativeキー処理側に残す。
+nativeの前後移動・閉じるは既存の即時経路で完了し、スクリプトへ受付可否だけを返す。
+eguiは既存の `FsKeyAction` を所有者へ返す。レーティングは共通の結果付き実行関数で適用し、
+native側のログ対象・HUD更新とegui側のRebased/Closedをそれぞれ既存の形へ戻す。
+音楽表示には既存のキー操作がないキャプチャ・シークストリップ切替を広げない。
+通常native動画の右クリックメニューは、main描画がメニュー処理前に戻る現行経路を変更せず、
+設計担当の判断で段3の実行対象から外す。共通モデルのスクリプト行と選択後のスロット返却は保持する。
+画像専用のコピーKeyActionも動画スクリプトの許可表には加えない。
+詳細は [操作スクリプト設計 §5.2](operation-script-plan.md#52-実行方法-キーと共用の実行関数を同じフレームで呼ぶ)。
+
+## 独立メディアから静止画への表示ホスト交換 (§1.767)
+
+フル機能 + `effective_media_in_media_window()` の独立 Video / Audio から静止画へ進む採用境界で、
+`exchange_independent_media_window_for_still` が同じ context のホスト A を B に交換する。
+旧 player・音声モード・VST 表示・音楽表示と native presentation request/effects は旧メディアの寿命で終端し、
+静止画の cache、一覧、順序、context は保持する。旧 native output の drop 後に request owner を終端するため、
+旧チャネルの完了を待たない。request id は単調増加を維持し、遅着を次の要求へ採用しない。
+placement と F11 の target / restore を旧ホストの Closing 前に捕捉し、B の最初の builder から適用する。
+通常の連動窓、一覧からの open、複数ウィンドウモードの種類変更、独立静止画からメディアへの拒否は維持する。
+
+受理済み Manual が ParkedLive 後に届いた場合、静止画への窓交換を要する結果は採用前にログ付きで捨てる。
+通常 resolver / Collection の request owner は共通の active 判定を通す。同種メディアは従来どおり背景で採用する。
+背景メディアの通常 landing / native swap 不成立時は旧 Audio EOF と共通の context 内採用部品へ渡し、
+active session を公開しない。旧 output の drop は同 context の request を終端し、成功 swap の output は保持する。
+破棄後に残る同 host の native request の完了も、context 内の確定と active session / front / DSP の公開を分ける。
+
+独立性は binding の予約・公開で初期確定し、同じ binding の open は継承する。F12 の明示切替では
+presentation と独立性を一緒に確定する。native の遅延切替は既存 `PresentationRequest` に解決済み独立性を保持し、
+同 host の rect 同期は現在値を継承する。F12 が現在の表示先へ戻る要求は native reducer が確定を省略できるため、
+採用後に独立性だけを同期確定する。詳細と検証は [3D 写真設計 §6.4.5・§17.18](depth-parallax-plan.md)。
+
 2026-11-04 受入 F: 再生位置は音声・動画とも従来の共通保存規則を使うが、続きの画像は
 プレイヤーの`VideoInfo.has_video`が確定している場合だけ要求する。通常flushとcontext終了時の
 退避保存を両方対象にし、後者は既存`MediaResumeUpdate`へプレイヤー生存中の映像能力を
@@ -58,7 +105,103 @@ D1設計受入とI1の自動/実機受入は別であり、[調査・I1台帳](v
 **スコープ外**: NVIDIA RTX VSR / Super Resolution、HDR 表示、外部プレイヤー (この機能はあり)、
 動画編集機能。
 
+## 時刻の原点 (メディア時刻)
+
+mIV の動画・音声の位置はメディア時刻 `t = raw PTS 秒 − O_eff` で統一する。
+表示、seek の引数、clock、engine、native presenter、Remote、ブックマーク・ピン・
+続きから再生の新しい保存値は同じ時刻を使い、位置の範囲は `[0, D]` とする。
+`D` は FFmpeg の format duration で、原点補正では変更しない。
+
+原点を決めて raw との変換を行う唯一の所有者は `src/video/media_timeline.rs` の
+`MediaTimeline`。`MediaTimeline::from_input(&Input)` は demuxer 名が `mpegts`、
+`mpegtsraw`、`mpeg` (MPEG-PS) の場合だけ format の `start_time` を `O_eff` に使う。
+これらは duration が `end − start` であり、時計の値としての PTS を原点へ戻す必要がある。
+開始時刻が不明なら原点は 0。それ以外の形式は `O_eff=0` を維持する。
+`AVFMT_TS_DISCONT` flag から補正対象を推測しない。
+
+format の原点は 1 µs 精度の整数で保持する。より細かい source tick からの変換で生じる
+`(-1 µs, 0)` の負値だけを `MediaTimeline` 内で 0 に揃え、実際の preroll は保つ。
+O_eff=0 はこの丸め補正も行わない。整数 AV_TIME_BASE の seek は整数 API を使い、
+秒との往復で microsecond を失わない。音声トラックの end は start の有効性と独立して判定する。
+
+特に O>0 の Matroska は duration 自体が原点前の空区間を含むので、原点を引かない。
+例えば O=10、内容 12 秒なら、映像は時刻 10〜22、D=22 のまま扱う。
+MP4 の edit list、MP3 の encoder delay、Ogg の pre-skip も既存の扱いを保つ。
+TS の 33 bit PTS 折り返しは FFmpeg の unwrap 後にこの変換を行う。
+
+再生 decoder は demux thread が Input を開いたときに不変の `MediaTimeline` を作り、
+映像・音声 lane へ渡す。独立して Input を開くサムネイル、seek strip、範囲音声 decode、
+Remote の clockless transcode などの worker は、自分の Input から原点を決める。
+入力の frame PTS・チャプター・音声トラック範囲は FFmpeg 境界でメディア時刻へ変換し、
+seek は FFmpeg へ渡す直前に raw locator へ戻す。duration や時刻差、FFmpeg の索引・
+upscale manifest の source seek PTS など内部の raw locator は補正しない。
+`VideoInfo.timeline_origin_secs` は旧続き位置の復元・ログ・診断用で、通常の時刻変換に使わない。
+
+続きから再生の保留値は `VideoPlayer` が `LegacyRaw` / `Media` の型で一度だけ所有し、
+`VideoInfo` 受領後に変換・期間判定して seek を発行する。engine の
+`OpenOptions.initial_position_secs` は初期凍結位置だけで、自動 resume は発行しない。
+Media の値は読み込み中からその位置で凍結し、原点不明の LegacyRaw は 0 で待機する。
+未解決の保存位置を所有している間は、その凍結位置を保存しない。全保存経路は
+`VideoPlayer::resume_position_for_save` で保存可能性と位置を取得し、未解決なら既存行を維持する。
+metadata 前に発行された seek と DSP の明示位置は保存位置より優先する。Remote の開始情報は
+metadata と保留値の処理が完了してから公開し、最初の表示 frame の到着は条件にしない。
+
+Remote は source のメディア時刻から、さらに配信 generation の `source_origin_secs` を
+`StreamTimeline` で引いて session 相対時刻へ写す。`source_origin_secs` は raw PTS ではなく
+メディア時刻であり、端末は `source_origin_secs + currentTime` で元の位置を復元する。
+保存済みの旧続き位置とキャッシュの互換方針、fixture、受入条件の正本は
+[動画の時刻原点の設計](video-timeline-origin-plan.md)。
+
+## TS / PS の seek
+
+`mpegts` / `mpegtsraw` / `mpeg` の timestamp seek は keyframe に着地する保証がない。
+`src/video/keyframe_seek.rs` の `PacketReader` が各 worker の Input ごとに seek と保持 packet の
+読み口を所有する。拡張子や `AVFMT_TS_DISCONT` では判定しない。音声だけの Input と他形式は
+元の seek 引数のまま `Direct` へ進む。時刻原点の変換は引き続き `MediaTimeline` だけで行う。
+
+目標の raw video tick から 1 / 2 / 4 / 8 / 16 / 32 秒ずつ手前へ戻し、着地点から映像 DTS が
+目標を超える packet まで保持する。集合 J は DTS が既知かつ目標以下の映像 key packet だけ。
+「J に既知 PTS が目標以下の key がある」または「MPEG-1/2 で J が2個以上かつすべて PTS 不明」
+で確認する。窓の終端 packet は保持するが J には含めない。先頭へ戻る場合だけ byte 0 を使い、
+stream の start PTS への seek は使わない。確認成功後に再 seek せず、映像の非 key packet や
+side data も含めた保持列を、そのまま decoder の flush 後へ渡す。読み口は保持列を尽くしてから
+同じ Input の続きを読む。
+
+再生 demux thread は Flush の受理と古い pending の破棄の後、保持した映像を順に
+`pending_video_packets` へ非blockingで移す。保持した音声が詰まっても既存の video drain が
+映像を配送できる。stream 内の順序を保ち、stream をまたぐ配送順だけは既存 pending と同様に
+緩める。新要求・serial 不一致・停止で `Aborted` になった古い要求は、準備済みの音声 setup と
+保持列を捨て、forward 再試行・採用・`SeekCompleted` を行わない。通常の trim・音声採用開始と
+frame-step の seek_start / base は要求したメディア時刻のまま。
+
+保持は64 MiB、FFmpeg の `AVIOContext.bytes_read` 増分は全試行で128 MiBに制限する。
+各 seek と read の呼び出し後に予算と取消を確認し、時間の予算は設けない。量超過や32秒の
+確認失敗では元の stream index・単位の locator で seek して `Unverified` と記録する。
+FFmpeg の1回の呼び出しの内部は中断できない。読み取りエラーはその窓の終わりとして扱う。
+H.264 recovery point / intra refresh、途中の時刻不連続、32秒を超える GOP は保証の対象外。
+
+再生・hover・tile・strip の枠・screenshot・Remote の時計なし transcode がこの読み口を使う。
+thumbnail / tile は EOF で decoder を drain し、screenshot は packet/frame の240上限を置かず、
+目標到達・EOF drain・読み取りエラーを区別する。TS/PS の strip 軸は探索点の索引を読まず
+`TimeGrid` にし、索引 warmup も省く。upscale の分割は packet 順と表示順の番号付けの別問題
+(バックログ §1.798) があるため今回変更しない。
+TS/PS の seek 直後は音声 PES の途中から再同期し、先頭の音声 packet が不完全になることがある。
+Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` を最大3 packet記録して読み進める。
+最初の音声 frame が復号できた時点（採用前のprerollを含む）で許可を閉じ、以降のエラー、
+他形式、上限超過、他のエラーは従来どおり終了する。読み飛ばした後、音声 frame が一つも復号できず
+終端に達した場合も成功にしない。音声の採用時刻・DSP・resampler・trim は変更しない。
+契約・割り切りと受入条件の正本は [MPEG keyframe seek の設計](mpeg-keyframe-seek-plan.md)。
+
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
+
+§1.853 C5 の対象変更は `NativeVideoTargetAdmission` で新規入力と受付済みの続きに分ける。
+Home/End は `open_native_video_fullscreen_from_input`、HUD の NavigateItem、通常 wheel、前後キー、
+native HWND の wheel、swap 待ちの出力回収は `navigate_native_video_fullscreen` から同じ `NewInput` の受付を通る。
+selection と swap の変更より前に既存の sequence／nav lock を評価するので、全画面の閉じ戻りと Ctrl+↑↓ の待ちの間も断る。
+検証済みの非同期完了と EOF の続きは既存の `open_native_video_fullscreen_from_navigation` 系から
+`AcceptedContinuation` として再審査せず進める。待ちの無い操作と swap 中の後続 delta の保持は従来どおり。
+native の背景フレームも C5 の pane 完了を回収する。[設計 §6.12](ui-sync-853-plan.md#612-c5-全画面から戻る経路-全画面の-ctrl-の待ちと同じ扱い-利用者決定-61r6)。
+この追補のコンパイル・テスト・native 実機動作は未確認。
 
 旧版では「DX12 wgpu backend なら egui_wgpu callback で zero-copy GPU 描画、それ以外
 なら CPU readback + `ctx.load_texture` で egui::Image 描画」の二経路 + 自動フォール
@@ -331,6 +474,9 @@ live Settings から引き継ぎ、
 
 通常動画の上部バーは × の左に「…」(その他の機能) を置き、デインターレースの
 自動 / 常に有効 / 無効を再生中・一時停止中に切り替えられる (§1.105 / §1.660)。
+「別ウィンドウ表示」行には現在の ON / OFF と `ToggleDetachedViewerMode` の先頭 chord を表示し、
+別ウィンドウ内も同じ `App::toggle_detached_viewer_mode()` へ合流する (§1.830)。
+command / event は source epoch と所有 context の既存経路を通り、ParkedLive では活性化要求だけになる。
 音声のみシェル・タイル一覧・移動プレビューでは表示しない。popup の実描画 rect は HUD
 region に加え、表示中は HUD を維持し、source 切り替え・タイル入場で閉じる。
 鍵の描画・hit rect は「…」の有無を受け取る共通配置計算を使う。
@@ -467,7 +613,12 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 入力 owner を同じ派生判定で一時抑止する。保存済みの open / lock / tag picker state は変更せず、mode 終了後に
 同じ状態へ戻す。上部・下部 HUD はこの抑止に含めない。
 右メタデータパネルは App の per-file `fs_click_info_open` を正本として presenter へ同期し、
-左パネルは上段の「ジャンプ / 画像補正」タブと、画像補正内の「色調 / フィルタ」タブで構成する。
+左パネルは上段の「ジャンプ / 文字起こし / 画像補正」タブと、画像補正内の「色調 / フィルタ」タブで構成する。
+文字起こしは常時タブを出し、Appの共通snapshotだけを受け取る。render threadでDB/ファイルは読まない。
+古い/別trackの本文は警告とともに保持する。全文折返し一覧はmusicと同じrendererで、可視行だけをlayoutし、
+Fenwick高さ索引を使う。再生中の行へ自動送りし、手動scrollで停止、再生位置へ戻る操作で再開する。
+このfollow/scrollはtab・panelの閉鎖/source変更で破棄する一時状態で、設定へは保存しない。
+右metadataにも同snapshotから文字起こしの状態1行を表示する。
 ジャンプの開閉と選択中タブは presenter-local な session 状態、色調と Creative LUT の値は
 viewer-wide な `Settings::video_adjustments` を正本とする。画像補正パネル末尾には動画専用の
 10 個の保存スロットを読込行 / 保存行で表示する。スロット内容は App 側の
@@ -797,6 +948,8 @@ stale なまま返してしまう** (= 動画切替直後に前動画のフレ�
 - `Visible { frame, fence }`: 最後に表示した再提示可能なフレーム。`fence` は別フレームへ
   置換されて retire へ移るときだけ使う
 
+保持フレームの再提示成功は `NativeFrameOutputContext::did_present_current_frame` で可視状態・fence を通常文として更新する (§1.933)。監査・影響範囲・未実施の検証は [記録](native-video-visible-state-933.md) を参照。
+
 `source.queue` は時刻選択前の未提示フレームだけを保持し、`present_retire` は廃棄待ちだけを
 保持する。grade 変更の再提示と placement switch の prime は typed state だけを参照し、
 `present_retire` や `source.queue` を「最後に表示したフレーム」として推測しない。新フレームの
@@ -830,6 +983,21 @@ reader-ready に保つ。したがって held frame の再提示に `AcquireSync
 `recover_shared_output_keyed_mutex` で key 1 を回収して writer key 0 へ戻す。driver 内で
 時間上限を保証できない acquire を pump thread へ持ち込まず、render thread にも再 arm 用の
 追加 acquire を置かない。
+
+取得は `gpu_renderer::keyed_mutex::acquire_keyed_mutex` に集約し、生の HRESULT が **S_OK (0)**
+のときだけ取得とする (§1.934)。windows 0.61.3 の `AcquireSync` wrapper は正の
+WAIT_TIMEOUT / WAIT_ABANDONED も `Ok(())` にするため使わない。timeout / abandoned / その他の
+正の値 / 負の HRESULT は取得失敗であり、producer はその slot へ書き込まない。key 1 の回収に
+失敗したら `ReleaseSync(0)` と `released_to_reader` の更新も行わない。既存 slot の失敗は
+`shared_output_acquire_timeout.reason` (`timed_out` / `abandoned` / `unexpected` / `error`) に残し、
+既存の次 slot / pool 待ちへ進む。新規 slot は既存の handle close / error 経路へ返す。
+presenter は reader guard を作らず、そのフレームを提示しない。新規フレームは既存の
+`native_reset_unpresented_frame` で返し再試行しない。保持フレームの再提示失敗は既存のログへ残す。
+abandoned 専用の slot 作り直し・追い出し・回復は追加しない。
+
+§1.934 の分類・全 `src/` の wrapper 迂回禁止のソース検査と、実 D3D11 の reader-ready
+texture に対する writer key 0 / 0ms が `TimedOut` となる回帰テストを追加。
+コンパイル・テスト・独立レビュー・実機確認は未実施。
 
 grade command は前回 snapshot と render に影響する adjustment / 選択 LUT を比較し、差分があり
 かつ state が `Visible` のときだけ 1 回再提示する。`Empty` / `Hidden` と同一 grade では要求を
@@ -1250,8 +1418,9 @@ keyframe が疎すぎる material unavailable も同じ UI surface と入力 gat
 
 #### `mod.rs` (`VideoPlayer`)
 - 公開 API (`open` / `tick` / `seek` / `set_volume` / `set_loop_enabled` / `shutdown`)
-- 再生するseek APIは必須の `SeekOrigin::User` / `Internal(InternalContinuation)` を受ける。
-  UserはEOF／再生意図なしの受付時、DSP取得より前にUserPlayを登録し、actorの既存start判定を使う。
+- seek APIは必須の `SeekPlayback` と `SeekOrigin::User` / `Internal(InternalContinuation)` を受ける。
+  再生を要求するUser seekだけがEOF／再生意図なしの受付時、DSP取得より前にUserPlayを登録し、
+  actorの既存start判定を使う。位置変更・明示再生・EOFの分類は下の§1.791を参照。
   内部Pauseでは非EOFのSuccessReady／Establishedを保持し、ユーザーPauseによるNoneへの破棄と区別する。
   Loop・音声トラック・DSP・cached openの内部seekはstartを増やさず、seekによる再生強制は従来どおり。
   Now Playingの最終EOFはAppの再生方針／連続navigationの結果確定が判断する。
@@ -2233,6 +2402,57 @@ headless回帰はproductionと同じdriver / wheel planner、実eguiのstrip han
 fixtureの制御時計は単調に進めるが、実GPU出力・USER32配送や実処理時間を検証したことにはしない。
 検証の完了範囲は [v3.7.0 作業台帳](v3.7.0-priority-work.md) を参照。
 
+#### シークの再生意図（§1.791）
+
+`seek` / `seek_relative` / strip 確定用 `seek_immediate` は必須の
+`SeekPlayback::PreserveIntent` / `StartPlayback` と `SeekOrigin` を受ける。
+位置変更は操作時点の意図を引き継ぎ、一時停止中は移動先のフレームを表示して停止を維持する。
+再生中は再生を続ける。例外は engine の published `is_at_eof()` 後で、従来どおり再生を始める。
+demux の先読み EOF はこの例外ではない。
+
+| 呼び出し元 | 指定 |
+| --- | --- |
+| 通常シークバーのクリック・スクラブ | PreserveIntent（coalesce あり） |
+| サムネイル／波形シークストリップの確定 | PreserveIntent（即時 precise seek） |
+| 左右キー・リング・タッチ・ゲームパッドの相対シーク | PreserveIntent |
+| J/K・HUD・ゲームパッドのマーカー前後ジャンプ、前が無いときの先頭 | PreserveIntent |
+| 音楽ビューのバー・timeline・ブックマーク・相対シーク・マーカー移動 | PreserveIntent |
+| HUD「最初から再生」、W、音楽ビューの頭出し | StartPlayback |
+| タイル「この場面から再生」、ブックマークを指定して開く | StartPlayback |
+| 内部 loop / navigation の従来再生 seek | StartPlayback + Internal |
+
+EOF の Space replay、configuration / DSP の `seek_with_play_state`、Remote の
+`seek_for_remote_streaming` は既存の専用経路を維持する。
+停止を維持する seek は UserPlay を予約せず、DSP 取得を始めず、音声バッファと frame-step 目標を
+クリアする。engine へ seek → Pause の順に渡し、途中にも Play を作らない。
+音声のみの停止 seek は、engine が当該 epoch の音声 BufferReady を受けて
+Buffering → Paused に入る点を終端とする。凍結 anchor を確定してから latch の epoch を
+既存の serial CAS へ渡して override を解除する。即時／coalesce／configuration seek で共通とし、
+古い完了で新しい override を外さない。映像ありは従来の提示、再生中の音声は実消費が終端となる。
+
+coalesce の pending は位置だけを所有し、後から発行するときの再生／停止は engine の意図を読む。
+明示再生や EOF replay が新たな再生意図を要求した場合は即時発行して engine に確立する。
+Space 再生は pending を維持し、Space 停止は既存の clear 経路で pending を取り消す。
+DSP 取得が必要な Space 再生では、新規 handoff 開始時に最新 pending 位置を take して既存の
+`LocalDspPosition::Exact` へ移譲する。取得中の内部 Pause を利用者の停止とは解釈せず、同じ
+handoff owner の要求を参照する。pending に別の再生 bool は足さない。
+相対シークは従来どおり新規 DSP 取得を始めず、既存 handoff がある場合だけその要求位置を更新する。
+ほかの local player に DSP の札を渡して素通し再生している context から、相対移動で札を取り返さない。
+取得中に Space／明示 Pause で取り消すときも、選択済み Exact 位置を停止 seek へ引き継ぐ。
+未取得 metadata に依存する CurrentAfterMetadata は保存位置の解決を維持し、0 の seek で上書きしない。
+相対シークの基準は pending → DSP 要求位置 → 未表示の発行済み target → 時計位置の順。
+`configuration_seek_base_secs` の表示前 target の保持と `last_issued` の記録も共用する。
+マーカー前後移動（native／egui の J/K、ゲームパッド選択、音楽ビュー）、現在位置への
+ブックマーク追加、loop 区間の選択、strip／タイルを開く際の初期選択も、この要求位置を基準にする。
+jump panel の現在位置追加は `AddBookmarkCurrent` として App で位置を解決し、
+hover 等の任意時刻を渡す `AddBookmarkAt` と区別する。loop の再生境界監視と baseline、
+表示位置、保存する再生位置は時計を維持する。画面上のフレームを選ぶピン操作と明示 tile の位置も維持する。
+
+モーダル化は通常のスクラブや Space 操作を制限するため採用せず、既存 engine / handoff の
+所有へ集約して状態の組み合わせを減らす。まれな失敗は既定のログ＋通知で割り切る。
+本体窓と F12 別窓は、mount 中の context の `poll_video` → native event handler と同じ
+VideoPlayer API を通る。detached 固有の述語・viewport 経路は変更しない。
+
 #### シーク操作の終端と論理pass（§1.192）
 
 pointer release、またはeguiへ配送するEscape押下を積んだ直後も、同じbatch driverで論理passを
@@ -2788,6 +3008,14 @@ presenter HWND の destroy を確認した時点で `SetForegroundWindow(main_hw
 cloaked にしていた場合は、`close_fullscreen` 内で先に uncloak してから reclaim 候補を
 保存する。
 
+§1.853 C5 の閉じ戻りも、この native reclaim を引き続き使う。一般の採用時 ROOT Focus は専用 still viewport
+だけを対象とし、native presenter／HUD には追加しない。close 関数の型付き結果
+`FullscreenCloseRequestOutcome::DeferredTerminalClose` は、その場ではまだ閉じていないことを表す。
+遅延 `TerminalClose` の teardown は既存の `TerminalSessionClose` effect が所有し、入口は一般の Focus を重ねない。
+画像リングは型付き結果を使い、動画リングのページ一覧 close は既存の native reclaim に任せる。
+C5 待ちの main focus guard の keep 条件だけを拡張し、grace・embedded・root-key と native input owner の
+close／restore の非対称な条件は維持する。[設計 §6.19 と実装記録](ui-sync-853-plan.md#6194-実装の記録)。
+
 ガード条件:
 - 動画フルスクリーンを通った時のみ (`native_video_fullscreen_active_for_main_backdrop()`)
 - close_fullscreen 時点で mIV プロセスが foreground を持っていた場合のみ
@@ -2988,6 +3216,15 @@ viewport へ切り替わる間に新 viewport がフォーカスを取るまで�
 
 ### 動画→音声モード (音楽ビュー)
 
+音楽ビューの左は「ジャンプ / 文字起こし」の2タブ。Appがnative動画と同じsnapshotを作り、
+共通一覧rendererへ渡す。tab/follow/scrollはviewer contextとsourceに属する現在のmusic panel sessionが持ち、
+閉鎖・動画とのmode遷移で破棄する。右情報にも同snapshotの状態1行を出す。
+文字起こしの保存時刻は再生側と同じメディア時刻。抽出のInputに属する `MediaTimeline` が原点を処理し、
+表示の強調と行からのseekは保存時刻を直接使う。UIでの再probe・原点待ち・表示側の加減算は不要。
+TS/PSはO_eff基準、正の開始時刻を持つMKVも再生側と同じ原点0を使い、音声の先頭遅延を保持する。
+既存seekの `[0, duration_secs - 0.1]` 制限を共用し、文字起こし専用のclampや迂回は設けない
+（[ASR計画 §8.3](local-asr-transcript-plan.md#83-時刻の精度)）。
+
 音声ファイル (`GridItem::Audio`) の再生と、動画再生中に映像をカットして音声だけ聴く
 「動画→音声モード」は、どちらも同じ再生エンジンを使い、映像面を egui の音楽ビュー overlay
 (波形 / スペクトラム / 各種パネル) に差し替える。ユーザー視点の画面構成は
@@ -3160,6 +3397,28 @@ stripのhideは既存Hidden / Suspendedのpresent契約に従い、worker / deco
   起きると `VideoPlayer.error` に日本語のエラー文言が入り、フルスクリーンに赤字で
   「動画を再生できません: ...」が表示される (= 旧 egui presenter フォールバックは無い)。
 
+## デコーダ送信待ちの診断 (§1.923)
+
+demux の制御送信・seek-aware packet 送信・video overflow を drain する音声 packet 送信と、
+audio decode の `audio_tx` 送信は、共通の `SendWaitPolicy` で logger / perf の出力を決める。
+engine の `Paused` / `Eof` に加えて `AvClock::is_playing() == false` と
+`is_seeking() == false` を確認した場合だけ、消費側が意図して止まっている待ちとして扱う。
+`Buffering` / `Seeking` / `Loading` は停止時計でも復帰のための配送が必要なので診断を抑えない。
+seek override は request 公開前に立つため、停止中の seek も通常の待ち診断を維持する。
+
+意図的な停止が demux は250ms、音声 frame は500ms続いた時点で
+`intentional_send_wait_begin` を1回出し、送信完了・取消・seek・切断・状態変更で
+`intentional_send_wait_end` を1回出す。開始/終了は状態名、送信待ちの総時間、queue 件数/上限を含み、
+終了には停止区間の時間と終了理由も残す。queue 件数は直近の timeout で観測した値。
+短い停止は開始も終了も出さない。停止を抜けた後はその時点から既存の周期診断を再開する
+(demux perf は250ms周期、logger は送信待ち総時間1秒以降。音声 frame は双方500ms周期)。
+`[demux]` / `[audio-decode]` の prefix と通常の待ち診断 payload は維持する。
+
+変更対象は診断の状態機械だけで、channel の容量、逆圧、送信 timeout、seek/cancel の判定、
+PCM の保持/会計、video overflow の drain は変更しない。再生操作をモーダル化して状態を
+減らす案は、診断の変更に利用者操作の制限を加える必要がないため採らない。
+時間注入による純粋な状態遷移テストは `video::decoder::send_wait_diagnostics::tests` に置く。
+
 ## A/V drift 計装 (動画再生中の音声・映像同期デバッグ)
 
 ### 用途
@@ -3174,8 +3433,9 @@ logs\perf_events.jsonl` を `python scripts/analyze_perf.py <path> av_drift [--p
 
 ### 用語と単位
 
-- **PTS (Presentation Timestamp)**: 動画ファイルに焼き付けられた各 video frame /
-  audio frame の表示時刻 (秒、f64)。FFmpeg avformat が抽出する。
+- **PTS (Presentation Timestamp)**: 各 video frame / audio frame の表示時刻。
+  FFmpeg の raw PTS は stream time base の tick だが、mIV の clock・frame・音声処理へ
+  渡す PTS 秒 (f64) は上記 `MediaTimeline` で変換したメディア時刻。
 - mIV は **音声マスタークロック方式** (mpv / ffplay と同じ)。音声 pump が物理出力した
   サンプルの audible PTS を `AvClock::set_audio_pts` に渡し、video 側は `now_secs()` を
   見て表示・スキップ・待機を決める。
@@ -3300,6 +3560,60 @@ A/V offset を比較。修正前は累積 −20s 級、修正後は ±数十 ms 
   (lock 中は値 copy のみ)
 
 ### perf-log イベント一覧
+
+#### native 動画の初回提示 timeline (§1.916、計装のみ)
+
+`run_native_video_output` の既存 `run_started` (render core 初期化と `render initialized` ログより後)
+から最初のフレーム提示成功までを `native_startup_timeline` が output ごとに集計する。
+通常ログの **`[native-video] startup timeline {JSON}`** と
+`cat="native_presenter", kind="startup_timeline"` を各1回出す。音声のみの shell は対象外。
+`result` は型から得る `first_present` / `timeout` / `stopped`。5秒以上提示できなければ
+次の計測 checkpoint で `timeout`、それ以前の終了・エラーでは `stopped` を出す。
+窓公開待ちは既存の10ms receive Timeout の枝でも、段を変えない期限確認 checkpoint を呼ぶ。
+Published が返らなくても5秒到達後の Timeout の枝で `reason=wait_window_published` の
+ログ / perf を1回出す。待ち・取消・エラー・公開完了の制御フローは変えない。
+placement 切り替え側の公開待ちには timeline を渡さない。他の同期呼び出しは戻った最初の
+checkpoint で、停止していた段を `reason` に残す。別 thread による監視は追加しない。5秒超の成功も `timeout`
+として1回だけ出す。出力後は計測状態を破棄し、新しい時刻取得・集計・出力を行わない。
+
+| 項目 / 段 (`stage_ms` 内、ms) | 計るもの |
+| --- | --- |
+| `elapsed_ms` | `run_started` から出力対象となる成功・期限超過・終了まで。成功時は Present が戻った後 |
+| `vst3_setup`, `video_grade`, `panorama_pose`, `video_zoom` | ループ前の各 setter 呼び出し |
+| `overlay_setup` | audio-only / checked / fallback filename の初期設定 |
+| `initial_overlay` | tile または preparing overlay の最初の描画と HUD region 公開 |
+| `pump_target_ready`, `pump_target_commit`, `wait_window_published`, `pump_target_retire` | pump への各要求送信と、窓が公開されるまでの既存の待ち |
+| `source_setup` | source とループ用ローカル状態の初期化。test-script 時は inventory 公開も含む |
+| `initial_vram_trace`, `adapter_identity` | 初期 VRAM 診断、Anime4K adapter identity 照会と結果送信 |
+| `loop_prelude` | 最初を含む各ループ前半の seek-strip / measurement / lifecycle / probe 処理 |
+| `commands` | render command の drain と実行 (既存の placement / visibility の待ちも含む) |
+| `input_and_overlay` | window event、cursor、overlay の処理 |
+| `receive` | seek serial の検査と `video_rx` からの受信 / queue 採用 |
+| `select_candidate` | 時計に基づく提示候補選択、stale / late frame の処分、既存 resize refresh |
+| `desired_scale_present` | 候補に対する既存 scale 設定の prepare / present。要求なしの判定も含む |
+| `present` | 通常候補の `presenter.present` 呼び出し |
+| `wait_frame`, `wait_clock` | queue が空の場合の frame 待ち、queue 先頭の時刻を待つ pacing |
+| `wait_paused`, `hidden_hold`, `wait_after_present_failure` | 停止中の既存 idle、非表示中の consume-and-hold、提示失敗後の既存 sleep |
+
+段の値はその段に滞在した時間の累計であり、待ちの理由も `StartupStage` で区別する。
+`reason` は出力時の段名。`first_loop_ms` / `first_receive_ms` / `first_candidate_ms` /
+`first_present_call_ms` はそれぞれ最初のループ開始、受信、Display 候補選択、提示呼び出し開始の
+起点からの時刻 (未到達は null)。scale 設定要求時は prepare / present helper 入口を提示呼び出し開始とする。
+hidden drain は最初の取り出し時点を受信として記録する。
+保持フレームの show / scale 適用や placement prime が通常候補より先に提示した場合も、
+その成功を集計の終端にする。helper 経由の `first_present_call_ms` は helper 入口の時刻。
+`present_metrics` は成功した提示の既存 metrics のうち `keyed_mutex_acquire_ms`, `open_shared_ms`,
+`fence_wait_ms`, `copy_call_ms`, `copy_ms`, `present_waitable_ms`, `present_call_ms`, `present_ms`。
+段の時間に含まれる内訳なので加算しない (提示成功がなければ null)。
+
+既存 `startup probe` はその時点の queue / clock、`first present probe` は通常候補の提示開始時刻を
+引き続き記録する。timeline の `elapsed_ms` は完了側なので、両者の差には提示処理時間が含まれる。
+窓作成・render core 初期化など `run_started` より前は既存の window / render initialized ログと
+突き合わせる。pump / detached / viewport / main cloak / fullscreen backdrop の挙動は変更しない。
+コンパイル・テスト・独立レビュー・実機確認は未実施。
+
+窓公開待ち内の期限確認について、5秒直前の未出力・5秒到達時の段の保持と時間集計・
+一度だけの出力権の消費を検査する単体テストを追加。この修正のコンパイル・テスト・独立レビュー・実機確認は未実施。
 
 #### `cat = "video"`
 
@@ -4111,6 +4425,7 @@ ui_snapshotは直列で123件成功し、既存PNGと一致した。cargo fmt / 
 通知の種類、文字数・指定秒数・動画の既定時間、設定の倍率と例外は
 [通知時間ポリシーと棚卸し](notification-duration-policy.md) を正本とする。
 App で寿命とnative fadeを確定して渡し、描画側は倍率を再適用しない。
-標準ではnativeの既存linger/fadeの不一致、保存完了のegui1.2秒/native1.8秒も維持する。
+nativeのfade終端は倍率適用済みの旧1.8秒/中央2.5秒とlingerの大きい方とし、短いlingerの期限は延長しない（§1.871）。
+保存完了のegui1.2秒/native1.8秒も維持する。
 動画内部で発行する通知だけは、既存 chrome snapshot の選択値から同じ関数で一度確定する。
 処理の寿命に連動する進捗表示、ナビゲーション境界の専用ヒントは独立した表示を維持する。

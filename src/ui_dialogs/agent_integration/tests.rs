@@ -1,6 +1,58 @@
 use super::*;
 use egui_kittest::kittest::{NodeT, Queryable};
 
+#[test]
+fn ask_ai_codex_settings_button_opens_once_on_worker_without_waiting() {
+    use crate::external_links::{
+        AiAppLink, ExternalOpenFailure, FailureSink, OpenTarget, TestOpenerGuard,
+    };
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    let settings = Settings::default();
+    let selection = PermissionSelection::from(&settings);
+    let state = injected(&settings);
+    let (tx, rx) = mpsc::channel();
+    let sink = FailureSink {
+        tx,
+        ctx: egui::Context::default(),
+    };
+    let (called_tx, called_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Mutex::new(release_rx);
+    let caller = std::thread::current().id();
+    let _opener = TestOpenerGuard::install(move |target| {
+        assert_ne!(caller, std::thread::current().id());
+        assert!(matches!(
+            target,
+            OpenTarget::AiApp(AiAppLink::CodexSettings)
+        ));
+        called_tx.send(()).unwrap();
+        release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        Err("codex://settings rejected".into())
+    });
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(1000.0, 600.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            move |ui, state| draw_app(ui, &selection, state, AppTarget::ChatGpt, Some(&sink)),
+            state,
+        );
+    harness.run();
+    harness.get_by_label("設定を開く").click();
+    harness.run();
+    called_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(called_rx.try_recv().is_err());
+    release_tx.send(()).unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ExternalOpenFailure::ChatGptApp
+    );
+}
+
 fn painted_text(output: &egui::FullOutput) -> Vec<&egui::epaint::TextShape> {
     fn collect<'a>(shape: &'a egui::Shape, texts: &mut Vec<&'a egui::epaint::TextShape>) {
         match shape {
@@ -50,10 +102,14 @@ fn exposure_descriptions_are_left_aligned_without_justification_and_still_wrap()
             crate::ui_fonts::configure_fonts(&ctx);
             crate::os_theme::apply_resolved(&ctx, theme);
             let settings = PermissionSelection {
+                current_view: false,
+                settings: false,
+
                 level: AgentLevel::Organize,
                 thumbnails: true,
                 gps: true,
                 ai_captions: true,
+                transcripts: true,
             };
             let mut bounds = egui::Rect::NOTHING;
             let output = ctx.run_ui(
@@ -140,7 +196,7 @@ fn exposure_descriptions_are_left_aligned_without_justification_and_still_wrap()
 }
 
 #[test]
-fn ai_caption_description_is_one_indented_wrapping_paragraph() {
+fn caption_and_transcript_descriptions_are_indented_wrapping_paragraphs() {
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
     let mut bounds = egui::Rect::NOTHING;
@@ -159,10 +215,14 @@ fn ai_caption_description_is_one_indented_wrapping_paragraph() {
             draw_images(
                 ui,
                 &mut PermissionSelection {
+                    current_view: false,
+                    settings: false,
+
                     level: AgentLevel::ReadOnly,
                     thumbnails: false,
                     gps: false,
                     ai_captions: false,
+                    transcripts: false,
                 },
             );
         },
@@ -203,6 +263,21 @@ fn ai_caption_description_is_one_indented_wrapping_paragraph() {
     );
     assert!(paragraph.pos.y > checkbox.pos.y);
     let rect = paragraph.visual_bounding_rect();
+    assert!(rect.left() >= bounds.left() && rect.right() <= bounds.right() + 1.0);
+    let transcript_checkbox = texts
+        .iter()
+        .find(|text| text.galley.job.text == "文字起こしを AI に見せる")
+        .unwrap();
+    let transcript_description = texts
+        .iter()
+        .find(|text| text.galley.job.text.contains("私的な会話や氏名"))
+        .unwrap();
+    assert!(transcript_checkbox.pos.y > paragraph.visual_bounding_rect().bottom());
+    assert!(transcript_description.pos.y > transcript_checkbox.pos.y);
+    assert!((transcript_description.pos.x - transcript_checkbox.pos.x).abs() <= 1.0);
+    assert_eq!(transcript_description.fallback_color, normal_color);
+    assert!(transcript_description.galley.rows.len() > 1);
+    let rect = transcript_description.visual_bounding_rect();
     assert!(rect.left() >= bounds.left() && rect.right() <= bounds.right() + 1.0);
     output.drop_without_applying_deltas();
 }
@@ -260,7 +335,158 @@ fn injected(_settings: &Settings) -> AgentIntegrationState {
 }
 
 #[test]
-fn agent_exposure_all_thirty_two_permission_combinations() {
+fn agent_exposure_guide_permissions_follow_checks_at_every_level() {
+    for level in [
+        AgentLevel::Disabled,
+        AgentLevel::ReadOnly,
+        AgentLevel::ReadAndOpen,
+        AgentLevel::Organize,
+    ] {
+        for current_view in [false, true] {
+            for settings in [false, true] {
+                let mut selection = PermissionSelection::from(&Settings::default());
+                selection.level = level;
+                selection.current_view = current_view;
+                selection.settings = settings;
+                let result = exposure(selection);
+                assert!(
+                    result
+                        .shown
+                        .contains(&"使い方の説明 (マニュアルと同じ内容)")
+                );
+                assert!(result.hidden.iter().any(|line| line.contains("暗証番号")));
+                if level == AgentLevel::Disabled {
+                    assert_eq!(result.shown.len(), 1);
+                    assert_eq!(result.actions, ["なし"]);
+                    assert!(
+                        result
+                            .hidden
+                            .iter()
+                            .any(|line| line.contains("mIV の中の情報すべて"))
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    result.shown.contains(&"今開いている場所と表示中の項目"),
+                    current_view
+                );
+                assert_eq!(
+                    result.hidden.contains(&"今開いている場所と表示中の項目"),
+                    !current_view
+                );
+                assert_eq!(
+                    result
+                        .hidden
+                        .contains(&"環境設定の項目と値・操作カスタマイズの割り当て・スタック用・操作スクリプトの本文・mIV Sound の並びと設定値"),
+                    !settings
+                );
+                assert_eq!(
+                    result
+                        .shown
+                        .iter()
+                        .any(|line| line.contains("外部ツールの実行ファイルと引数")),
+                    settings
+                );
+                for prefix in [
+                    "環境設定の変更",
+                    "キー割り当て・リング・マウスボタン・ジェスチャーの変更",
+                    "外部ツールの登録",
+                    "スタック用・操作スクリプトの書き換え",
+                    "mIV Sound の並びの変更とプリセットの保存",
+                    "お気に入りへの登録",
+                ] {
+                    assert_eq!(
+                        result.actions.iter().any(|line| line.starts_with(prefix)),
+                        settings
+                    );
+                }
+                assert!(
+                    result.shown.iter().any(
+                        |line| line.contains("許可の状態は渡しますが、AI からは変えられません")
+                    )
+                );
+                assert_eq!(
+                    result
+                        .shown
+                        .iter()
+                        .any(|line| line.contains("スタック用・操作スクリプトの本文")),
+                    settings
+                );
+                assert_eq!(
+                    result
+                        .shown
+                        .iter()
+                        .any(|line| line.contains("mIV Sound の並びと設定値")),
+                    settings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn agent_operations_exposure_follows_settings_permission_and_keeps_remaining_limits() {
+    for level in [
+        AgentLevel::Disabled,
+        AgentLevel::ReadOnly,
+        AgentLevel::ReadAndOpen,
+        AgentLevel::Organize,
+    ] {
+        for settings in [false, true] {
+            let mut selection = PermissionSelection::from(&Settings::default());
+            selection.level = level;
+            selection.settings = settings;
+            let result = exposure(selection);
+            let enabled = settings && level != AgentLevel::Disabled;
+            assert_eq!(
+                result
+                    .shown
+                    .iter()
+                    .any(|line| line.contains("操作カスタマイズの割り当て")),
+                enabled
+            );
+            assert_eq!(
+                result
+                    .actions
+                    .iter()
+                    .any(|line| line.starts_with("キー割り当て・リング")),
+                enabled
+            );
+            if level != AgentLevel::Disabled {
+                let limits = result
+                    .actions
+                    .iter()
+                    .find(|line| line.contains("まだ変えられません"))
+                    .unwrap();
+                assert!(limits.contains("ツールバー"));
+                assert!(!limits.contains("キー割り当て"));
+            }
+        }
+    }
+}
+
+#[test]
+fn agent_guide_checkboxes_start_off_and_change_the_permission_selection() {
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(900.0, 1000.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(draw_images, PermissionSelection::from(&Settings::default()));
+    harness.run();
+    assert!(!harness.state().current_view);
+    assert!(!harness.state().settings);
+    for label in [
+        "今開いている場所を AI に見せる",
+        "設定の確認と変更を AI に任せる",
+    ] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    assert!(harness.state().current_view);
+    assert!(harness.state().settings);
+}
+
+#[test]
+fn agent_exposure_all_sixty_four_permission_combinations() {
     let mut count = 0;
     for level in [
         AgentLevel::Disabled,
@@ -271,67 +497,212 @@ fn agent_exposure_all_thirty_two_permission_combinations() {
         for thumbnails in [false, true] {
             for gps in [false, true] {
                 for ai_captions in [false, true] {
-                    let result = exposure(PermissionSelection {
-                        level,
-                        thumbnails,
-                        gps,
-                        ai_captions,
-                    });
-                    let enabled = level != AgentLevel::Disabled;
-                    assert_eq!(
-                        result.shown.iter().any(|line| line.contains("絶対パス")),
-                        enabled
-                    );
-                    assert_eq!(
-                        result
-                            .shown
-                            .iter()
-                            .any(|line| line.contains("縮小画像 (補正")),
-                        enabled && thumbnails
-                    );
-                    assert_eq!(result.shown.contains(&"撮影位置 (GPS)"), enabled && gps);
-                    assert_eq!(
-                        result
-                            .shown
-                            .iter()
-                            .any(|line| line.starts_with("AI 説明文")),
-                        enabled && ai_captions
-                    );
-                    assert_eq!(
-                        result
-                            .actions
-                            .contains(&"mIV の画面で開く (表示が切り替わる)"),
-                        level >= AgentLevel::ReadAndOpen
-                    );
-                    assert_eq!(
-                        result
-                            .actions
-                            .contains(&"タグ・★・コレクションの変更 (確認なし。1 回 500 件まで)"),
-                        level == AgentLevel::Organize
-                    );
-                    assert!(result.hidden.contains(&"画像・動画・音声の元データ"));
-                    assert!(result.hidden.contains(
-                        &"PDF / ZIP の本文そのもの (ページの画像や文章を直接取り出すこと)"
-                    ));
-                    assert!(result.hidden.iter().any(|line| line.contains("パスワード")));
-                    if enabled && !gps {
-                        assert!(result.hidden.contains(&"撮影位置 (GPS)"));
+                    for transcripts in [false, true] {
+                        let result = exposure(PermissionSelection {
+                            current_view: false,
+                            settings: false,
+
+                            level,
+                            thumbnails,
+                            gps,
+                            ai_captions,
+                            transcripts,
+                        });
+                        let enabled = level != AgentLevel::Disabled;
+                        assert_eq!(
+                            result.shown.iter().any(|line| line.contains("絶対パス")),
+                            enabled
+                        );
+                        assert_eq!(
+                            result
+                                .shown
+                                .iter()
+                                .any(|line| line.contains("縮小画像 (長辺 1568 まで")),
+                            enabled && thumbnails
+                        );
+                        assert_eq!(result.shown.contains(&"撮影位置 (GPS)"), enabled && gps);
+                        assert_eq!(
+                            result
+                                .shown
+                                .iter()
+                                .any(|line| line.starts_with("AI 説明文")),
+                            enabled && ai_captions
+                        );
+                        assert_eq!(
+                            result
+                                .actions
+                                .contains(&"mIV の画面で開く (表示が切り替わる)"),
+                            level >= AgentLevel::ReadAndOpen
+                        );
+                        assert_eq!(
+                            result.actions.contains(
+                                &"タグ・★・コレクションの変更 (確認なし。1 回 500 件まで)"
+                            ),
+                            level == AgentLevel::Organize
+                        );
+                        assert!(result.hidden.contains(&"画像・動画・音声の元データ"));
+                        assert!(result.hidden.contains(
+                            &"PDF / ZIP の元のファイルのデータ (ページの縮小画像は上の設定の範囲で渡す)"
+                        ));
+                        assert_eq!(
+                            result
+                                .shown
+                                .iter()
+                                .any(|line| line
+                                    .contains("mIV の状態 (許可の設定・検索の対象の場所")),
+                            enabled
+                        );
+                        assert!(result.hidden.iter().any(|line| line.contains("パスワード")));
+                        if enabled && !gps {
+                            assert!(result.hidden.contains(&"撮影位置 (GPS)"));
+                        }
+                        if enabled && !ai_captions {
+                            assert!(result.hidden.contains(&"AI 説明文"));
+                        }
+                        if enabled && ai_captions {
+                            assert!(result.shown.iter().any(|line| {
+                                line.contains("表紙に固定した本文のページ")
+                                    && line.contains("ZIP の中の画像から読み取った文字")
+                            }));
+                        }
+                        assert_eq!(
+                            result
+                                .shown
+                                .iter()
+                                .any(|line| line.starts_with("動画・音声の文字起こし")),
+                            enabled && transcripts
+                        );
+                        if enabled && !transcripts {
+                            assert!(result.hidden.contains(&"文字起こし"));
+                        }
+                        count += 1;
                     }
-                    if enabled && !ai_captions {
-                        assert!(result.hidden.contains(&"AI 説明文"));
-                    }
-                    if enabled && ai_captions {
-                        assert!(result.shown.iter().any(|line| {
-                            line.contains("表紙に固定した本文のページ")
-                                && line.contains("ZIP の中の画像から読み取った文字")
-                        }));
-                    }
-                    count += 1;
                 }
             }
         }
     }
-    assert_eq!(count, 32);
+    assert_eq!(count, 64);
+}
+
+#[test]
+fn agent_registration_instructions_show_confirmed_app_menu_paths() {
+    for (target, instructions) in [
+        (
+            AppTarget::ClaudeDesktop,
+            "Claude を終了 → 設定ファイルに追記 → Claude を起動。Claude が読む設定ファイルは、Claude の 設定 →「デスクトップアプリ」→「拡張機能」の「管理」→「ローカル MCP サーバー」の「設定を編集」で開けます。下のパスと違う場合は、そちらに書いてください。確認の画面が出たら「常に許可」を選んでください。",
+        ),
+        (
+            AppTarget::ChatGpt,
+            "設定 →「連携」→「プラグイン」の「MCP」のタブでサーバーを追加し (STDIO)、再起動してください。",
+        ),
+    ] {
+        let settings = Settings::default();
+        let selection = PermissionSelection::from(&settings);
+        let state = injected(&settings);
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(900.0, 1200.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, state| draw_app(ui, &selection, state, target, None),
+                state,
+            );
+        harness.run_steps(5);
+        assert!(harness.query_by_label(instructions).is_none());
+        harness.get_by_label("手順を見る").click();
+        harness.run_steps(5);
+        assert_eq!(harness.state().instructions, Some(target));
+        assert!(
+            harness
+                .ctx
+                .content_rect()
+                .contains_rect(harness.get_by_label(instructions).rect())
+        );
+        assert_eq!(harness.state().mock_backend.as_ref().unwrap().writes, 0);
+        harness.get_by_label("手順を見る").click();
+        harness.run_steps(3);
+        assert!(harness.state().instructions.is_none());
+        assert!(harness.query_by_label(instructions).is_none());
+    }
+}
+
+#[test]
+fn agent_registration_open_settings_feedback_uses_injected_opener() {
+    let guidance = "設定が開いたら、左の「連携」→「プラグイン」→「MCP」のタブを選んでください";
+    for succeeds in [false, true] {
+        let settings = Settings::default();
+        let selection = PermissionSelection::from(&settings);
+        let mut state = injected(&settings);
+        state.feedback = Some((AppTarget::ClaudeDesktop, Ok("previous feedback".into())));
+        let mut calls = 0;
+        open_codex_settings(&mut state, |target| {
+            calls += 1;
+            assert!(matches!(
+                target,
+                crate::external_links::OpenTarget::AiApp(
+                    crate::external_links::AiAppLink::CodexSettings
+                )
+            ));
+            if succeeds {
+                Ok(())
+            } else {
+                Err("injected failure".into())
+            }
+        });
+        assert_eq!(calls, 1);
+        let expected = if succeeds {
+            Ok(guidance.to_owned())
+        } else {
+            Err("設定を開けませんでした: injected failure".to_owned())
+        };
+        assert_eq!(state.feedback, Some((AppTarget::ChatGpt, expected.clone())));
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                move |ui, state| draw_app(ui, &selection, state, AppTarget::ChatGpt, None),
+                state,
+            );
+        harness.run_steps(5);
+        let message = match &expected {
+            Ok(message) | Err(message) => message,
+        };
+        assert!(
+            harness
+                .ctx
+                .content_rect()
+                .contains_rect(harness.get_by_label(message).rect())
+        );
+        assert!(harness.query_by_label("previous feedback").is_none());
+        assert_eq!(harness.state().mock_backend.as_ref().unwrap().writes, 0);
+    }
+}
+
+#[test]
+fn agent_registration_local_cache_guidance_is_visible_in_the_registered_row_without_writes() {
+    let settings = Settings::default();
+    let selection = PermissionSelection::from(&settings);
+    let mut state = injected(&settings);
+    let guidance = "Claude Desktop を更新した後で mIV の tool が出ない場合は、Claude を一度起動して終了してから「再確認」を押してください";
+    if let DetectionState::Ready(_, detection) = &mut state.detection {
+        detection.apps[0].message = Some(guidance.into());
+    }
+    let mut harness = crate::test_ui::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            move |ui, state| draw_app(ui, &selection, state, AppTarget::ClaudeDesktop, None),
+            state,
+        );
+    harness.run_steps(5);
+    let registered = harness.get_by_label("登録済み").rect();
+    let notice = harness.get_by_label(guidance).rect();
+    let register = harness.get_by_label("登録する").rect();
+    assert!(registered.bottom() <= notice.top());
+    assert!(notice.bottom() <= register.top());
+    assert!(harness.ctx.content_rect().contains_rect(notice));
+    assert!(harness.state().feedback.is_none());
+    assert!(harness.state().instructions.is_none());
+    assert_eq!(harness.state().mock_backend.as_ref().unwrap().writes, 0);
 }
 
 #[test]
@@ -1427,6 +1798,9 @@ fn agent_integration_footer_close_stays_visible_after_scroll_and_preserves_saved
             app.settings.agent_show_thumbnails = true;
             app.settings.agent_show_gps = true;
             app.settings.agent_show_ai_captions = true;
+            app.settings.agent_show_transcripts = true;
+            app.settings.agent_show_current_view = true;
+            app.settings.agent_allow_settings = true;
             assert!(app.settings.save_checked());
             app.open_agent_integration_dialog();
             app.agent_integration_dialog = Some(injected(&app.settings));
@@ -1795,6 +2169,22 @@ fn agent_integration_window_small_200_percent_controls_and_end_reachable() {
             harness.ctx.pixels_per_point(),
         );
         assert!(before.content.x <= before.inner.width() + 1.0);
+        let transcript_permission = harness.get_by_label("文字起こしを AI に見せる").rect();
+        harness.event(egui::Event::PointerMoved(before.inner.center()));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(
+                0.0,
+                before.inner.center().y - transcript_permission.center().y,
+            ),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run_steps(40);
+        let transcript_permission = harness.get_by_label("文字起こしを AI に見せる").rect();
+        assert!(viewport.contains_rect(transcript_permission));
+        assert!(before.inner.contains_rect(transcript_permission));
         harness.event(egui::Event::PointerMoved(before.inner.center()));
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -2156,12 +2546,18 @@ fn agent_integration_is_nonmodal_until_registration_and_preserves_preferences_pe
     app.settings.agent_show_thumbnails = true;
     app.settings.agent_show_gps = true;
     app.settings.agent_show_ai_captions = true;
+    app.settings.agent_show_transcripts = true;
     crate::ui_dialogs::preferences::prepare_preferences_settings_for_commit(
         &mut edited,
         &mut app.app.settings,
     );
     assert_eq!(edited.agent_level, AgentLevel::Organize);
-    assert!(edited.agent_show_thumbnails && edited.agent_show_gps && edited.agent_show_ai_captions);
+    assert!(
+        edited.agent_show_thumbnails
+            && edited.agent_show_gps
+            && edited.agent_show_ai_captions
+            && edited.agent_show_transcripts
+    );
     app.agent_integration_dialog.as_mut().unwrap().confirm(
         AppTarget::ClaudeDesktop,
         Action::Register,
@@ -2179,34 +2575,74 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
     let mut previous = read();
     for selection in [
         PermissionSelection {
+            current_view: false,
+            settings: false,
+
             level: AgentLevel::Organize,
             thumbnails: false,
             gps: false,
             ai_captions: false,
+            transcripts: false,
         },
         PermissionSelection {
+            current_view: false,
+            settings: false,
+
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: false,
             ai_captions: false,
+            transcripts: false,
         },
         PermissionSelection {
+            current_view: false,
+            settings: false,
+
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
             ai_captions: false,
+            transcripts: false,
         },
         PermissionSelection {
+            current_view: false,
+            settings: false,
+
             level: AgentLevel::Organize,
             thumbnails: true,
             gps: true,
             ai_captions: true,
+            transcripts: false,
         },
         PermissionSelection {
+            current_view: false,
+            settings: false,
+
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            gps: true,
+            ai_captions: true,
+            transcripts: true,
+        },
+        PermissionSelection {
+            current_view: false,
+            settings: false,
+
+            level: AgentLevel::Organize,
+            thumbnails: true,
+            gps: true,
+            ai_captions: true,
+            transcripts: false,
+        },
+        PermissionSelection {
+            current_view: false,
+            settings: false,
+
             level: AgentLevel::ReadOnly,
             thumbnails: true,
             gps: true,
             ai_captions: true,
+            transcripts: false,
         },
     ] {
         app.commit_agent_permissions(selection);
@@ -2216,8 +2652,36 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
         assert_eq!(current.0.thumbnails, selection.thumbnails);
         assert_eq!(current.0.gps, selection.gps);
         assert_eq!(current.0.ai_captions, selection.ai_captions);
+        assert_eq!(current.0.transcripts, selection.transcripts);
         assert_ne!(current.1, previous.1);
         previous = current;
+    }
+}
+
+#[test]
+fn agent_integration_guide_permissions_commit_and_survive_existing_control_edits() {
+    let mut app = crate::app::setup_app_for_test();
+    assert!(app.settings.save_checked());
+    let mut selection = PermissionSelection::from(&app.settings);
+    selection.level = AgentLevel::ReadOnly;
+    for (view, settings) in [(true, false), (true, true), (false, true), (false, false)] {
+        let before = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+        selection.current_view = view;
+        selection.settings = settings;
+        app.commit_agent_permissions(selection);
+        assert_eq!(PermissionSelection::from(&app.settings), selection);
+        let saved = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+        assert_eq!(saved.0.current_view, view);
+        assert_eq!(saved.0.settings, settings);
+        assert_ne!(saved.1, before.1);
+        let loaded = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+        assert_eq!(loaded.agent_show_current_view, view);
+        assert_eq!(loaded.agent_allow_settings, settings);
+        selection = PermissionSelection::from(&app.settings);
+        selection.thumbnails = !selection.thumbnails;
+        app.commit_agent_permissions(selection);
+        assert_eq!(app.settings.agent_show_current_view, view);
+        assert_eq!(app.settings.agent_allow_settings, settings);
     }
 }
 
@@ -2280,5 +2744,37 @@ fn agent_integration_checkbox_commits_without_preferences_or_ok() {
     assert!(!harness.state().settings.agent_show_ai_captions);
     let revoked = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
     assert!(!revoked.0.ai_captions);
+    assert_ne!(revoked.1, saved.1);
+    let transcript_permission = harness.get_by_label("文字起こしを AI に見せる").rect();
+    let scroll = harness
+        .state()
+        .agent_integration_dialog
+        .as_ref()
+        .unwrap()
+        .page_scroll
+        .unwrap();
+    harness.event(egui::Event::PointerMoved(scroll.inner.center()));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(
+            0.0,
+            scroll.inner.center().y - transcript_permission.center().y,
+        ),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(40);
+    harness.get_by_label("文字起こしを AI に見せる").click();
+    harness.run_steps(3);
+    assert!(harness.state().settings.agent_show_transcripts);
+    let saved = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert!(saved.0.transcripts);
+    assert_ne!(saved.1, revoked.1);
+    harness.get_by_label("文字起こしを AI に見せる").click();
+    harness.run_steps(3);
+    assert!(!harness.state().settings.agent_show_transcripts);
+    let revoked = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    assert!(!revoked.0.transcripts);
     assert_ne!(revoked.1, saved.1);
 }

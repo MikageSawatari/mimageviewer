@@ -1,5 +1,21 @@
 # §1.257 スマートフォルダの物理子・仮想本ナビゲーション
 
+## §1.763 追補: 本を開いた後の兄弟移動（2026-11-17 利用者決定）
+
+スマートフォルダから開いた Folder / ZIP / PDF / EPUB / 変換書庫では、一覧と全画面の兄弟移動も
+Ctrl+上下と同じ `SmartFolderViewState` / `FolderNavMode::SmartFolder` の順・停止条件・端通知を使う。
+Ctrl+上下は従来の ZIP 内 DFS を先に試し、兄弟移動は ZIP 内 DFS を試さず由来順へ進む。
+Root の一覧そのものは従来どおり兄弟移動を行わない。通常フォルダ・検索・タグ・履歴・★固定等は変更しない。
+
+開始は `start_list_origin_grid_navigation` / `start_list_origin_fullscreen_navigation` に集約し、
+keyboard、ring/gamepad、native video、ページ一覧、stack-refresh の既存入力入口から共有する。
+全画面の追加要求は `accumulate_list_origin_fullscreen_navigation` が generic sequence gate より前で
+既存 Collection pending / Smart worker / staged Smart preflight へ渡す。兄弟と Ctrl+上下の混在も
+同じ owner の加減算と上限を使う。ロック中の display-wait は既存 Smart mode へ解決する。
+
+単純化として、新しい並び・pending・再開状態は作らず、既存 request owner を共有する方式を採った。
+新しい modal は通常ナビゲーションを不便にするため追加しない。まれな失敗は既定の割り切り方針を維持する。
+
 状態（2026-09-20）: **§1.257 本体の利用者実機確認から判明した二件を修正し、独立レビュー・全体自動テスト・確認ビルドが完了。追加分も利用者の実機確認済み**。利用者はスマート一覧の PDF open、Folder→Backspace の位置復帰、画像 Folder 内の Ctrl 上下を確認した。root 直下 PDF からの Ctrl 上下と root scan 中の中央モーダル・入力遮断が追加修正の対象である。下記の本体検証結果と旧 core hash は追加修正前のソースに対するものとして区別する。この開発確認版を配布版とは扱わない。エージェントは GUI と実データを操作していない。
 
 ## 観測と根因
@@ -19,6 +35,13 @@ PDF warm placeholder と準備済み PDF pages の Smart child 可視採用は�
 可視採用直前に source lease、要求 ID、履歴 peek、rule/source、worker 由来の sort/display/grouping・metadata stamp を再照合する。設定の表示差は保存 snapshot から非同期再 prepare、rule/source 差は新 scan に戻す。`VisibleInstallAuthority::Smart` を共通 installer へ明示的に渡し、既存 `OpenRequestOwner` や path/pending presence から採用権限を推測しない。Folder は成功済み `ScannedDir` から直接 install し、fallible な共通 loader 前半へ再入しない。PDF/ZIP は列挙結果を一度だけ materialize する。採用時に旧 receiver と旧 fullscreen defer を同一 path でも先に退役し、その後だけ新 handle/defer を公開する。大きい旧 payload の破棄は retire worker へ渡す。通常/Remote/detached の Ordinary loader 経路は維持する。
 
 採用済み `SmartFolderSession` は Root または Child の排他 phase、Child は元 root を `Visible` move payload か `Offscreen` prepared payload として一つだけ所有する。Root へ戻る際は synthetic 側 favorite を先に確定し、stamp 同値なら選択・scroll・AutoAspect を exact 復元、真の設定差だけ anchor 付き再 prepare する。削除 tombstone も同じ root snapshot accessor を通り、offscreen root で削除した行を復活させない。
+
+§1.853 の close Focus の設計返却 R1 では、この Smart 固有の帰路を非 C5 とした。
+resident root は同期の content close 後、staged root／physical child は全画面を残す成功受付のフレームで、
+既存の close 入口が記録した viewport へ Focus を 1 回送る。実 dispatch 前後で、
+新しい受理済み Smart owner の ID と current navigation を確認した場合だけを従前維持の例外にする。拒否で全画面が残った場合は送らない。
+後の Smart 採用で Focus を追加せず、Smart の待ちと main focus guard の従来の関係も変更しない。
+実装・未検証の記録は [ui-sync-853-plan.md §6.19.4](ui-sync-853-plan.md#6194-実装の記録) を参照。
 
 `SmartFolderViewState` の Root、Container、Scoped は履歴位置の正本である。Container は root 直下 PDF/ZIP/変換書庫である。Scoped は現在地の `SmartChildKind` を同じ位置に保持する。別 Folder への `move_to` は Folder へ戻し、PDF/ZIP/変換書庫の採用時だけ exact kind を記録する。no-resident 履歴はこの kind を使うので、表示元 row の消失後も子フォルダ内の仮想本を Folder scan と誤認しない。変換元 `.7z` 等が履歴・favorite・address の論理 source、cache ZIP は実ロード alias のみである。
 

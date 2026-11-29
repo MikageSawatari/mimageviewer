@@ -93,6 +93,9 @@ SQLite は DB ごとに journal 設定が異なる。特に `spread.db` は WAL 
 「本体が唯一の writer / remote-web は reader」を維持し、書き込みは App 所有ハンドルへ渡す。
 **この境界を崩す変更を入れないこと。**
 
+Remote が読む `spread.db` / `view_trim.db` と、`WorkerContext` の回転・消しゴム・ローカル調整・隠蔽・コミック注釈・crop の DB が後から作られる場合は、未作成の間だけ読むたびにファイルの有無を見て read-only で開き直す。
+開けた接続は以後も使い、open エラーはログとともに保持して再試行しない。この処理は Remote worker 上で行う。
+
 remote-web 専用サムネイルキャッシュは §9 の縦串増分で撤去した。settings / catalog の writer は
 引き続き本体だけであり、remote-web はこれらへ書き込まない。
 
@@ -764,6 +767,20 @@ remote-web は pending 要求を id で解決し、接続断では全 pending �
 共有して重複生成しない。remote-web の `/api/thumb` はこの要求・応答を中継するだけで、IPC 往復
 時間を `ipc_ms` として診断ログへ記録する。
 
+本のタイル (ZIP / PDF / EPUB の表紙、ZipDir、フォルダ代表) は、読み込み結果の画素と一緒に
+`CoverIdentity` を受け取り、`Page(k)` なら読み込み後に worker の read-only `RotationDb` から
+k の角度を引いて回転する。容器自身のパスの回転は使わない。ページのタイルは従来の
+`rotation_for_remote_page` を使う。Remote が作る新しい catalog 行にも identity を保存する。
+旧行 (`Legacy`) は回転せず、その場での作り直しもしない。デスクトップ側で作り直された次の行を
+読めるよう、`RemoteSourceSingleFlight` は `Legacy` の完了済み raster を使い回さない。
+それ以外の完了済み受け渡しでは、source identity が同じなら画素と保存済みの cover identity を
+一緒に再利用し、後から読んだ identity だけを古い画素へ付け替えない。
+
+一覧サムネイルの `/api/thumb` に ETag は無く、`private, max-age=60` と一覧 URL の session epoch を使う。
+回転 DB の変更は Remote の state generation を進めるが、表示中の一覧タイルは貼り替えない。
+本のタイルもページのタイルと同じく、一覧を開き直す等、ブラウザ cache の期限が過ぎた後の
+次の取得で回転が反映される。期限が過ぎただけでは表示中の画像は更新されない。
+
 本体未起動・pipe 未接続時も HTTP サーバ自体は起動する。`/api/thumb` は 503 と機械可読な
 `miv_not_running` を返し、フロントは「mIV 本体が起動していません」と画面内に表示する。
 仮想グリッドの tile は binding 世代と絶対 path + subresource の address identity を応答時に照合し、破棄時は fetch を abort する。
@@ -881,6 +898,34 @@ raw index を検証できない場合は `legacy_position_unverified` を返す�
 ページ選択案内を表示する。別ページを自動で代用しない。フォルダ・ZIP・PDF の再開照合は
 列挙に使った種類ポリシーの snapshot を使う。保存位置なし・全種類表示時の旧 raw の範囲外位置・
 UI reader の Busy / Timeout / Stopped は従来どおり先頭ページへの fallback を保つ。
+
+2026-11-08 の §1.675 S2 では、非rootの書庫内本にも読書位置を保存・復元する。
+worker は raw ZIP tree と要求 prefix から `ZipNavState::restore_prefix` と共通
+`BookResumeKey::for_archive` を使い、表示種類の除外で collapse した表示階層から保存キーを
+推測しない。内部本のキーは logical source と大小文字を保持した raw prefix で作り、
+root は Remote の出荷済み logical path キーを維持する。内部本に保存位置がなければ
+root の位置を代用しない。
+
+Web の progress producer も、保存contextとbatchのidentityには読込時の `requestedAddress` を使う。
+`effective_address` は表示policy適用後にさらにcollapseする場合があるため、内部本の要求prefixや
+rootのFile要求をこの表示住所へ置換しない。表示ページ自体は最終構成のcanonicalなpage addressを
+送る。描画・評価・ブックマーク等の既存操作はeffective contextを維持する。
+
+内部 resume read は typed key を既存の bounded UI queue と writer の FIFO / cutoff に渡す。
+progress はサーバーが検証したキー・既存 PageIdentity・canonical raw index を通常writeと
+区別する内部 payload に保持して UI へ渡す。UI は scope を再列挙せず、その検証結果を保存する。
+内部 resume の保存と外側履歴の位置資格を分け、履歴touchの資格・抑制は維持するが内部の
+ordinal / count を外側履歴に付けない。Remote の resume meter は従来どおり NULL とする。
+
+復元拒否は root では引き続き `open_mode=grid` と一覧選択の通知にする。内部本でページ表示が
+有効なら `open_mode=first_page` と拒否理由を返し、Web は最終構成後の先頭の表示可能ページを
+開いて「先頭ページから表示します」と通知する。Web は拒否理由だけで Grid に上書きしない。
+子本だけの branch は Grid のまま。通知に符号化された保存キーや変換cache path を表示しない。
+RemoteAddress / RecordReadingProgress の JSON 形は維持するが、context_address の意味変更を伴うため
+レビュー R1 で strict IPC を **v73 → v74** に更新した。旧Remoteの接続をhandshakeで拒否する。
+Webも `X-mIV-Remote-Protocol: 74` を付け、progress POSTの版欠落・不一致をHTTP 409
+`protocol_version_mismatch` でcore保存受付前に拒否する。旧Webのasset token照合は自動更新・案内として
+維持するが、storage利用不可等で旧scriptが継続しても異なる意味の進捗を受け入れない。
 
 2026-10-09 の §1.345 レビュー修正で protocol 68 とする。旧 `/api/image-info` と
 `/api/image` は認証済み Home worker の stateless `SourceReadEligibility` を共有し、
@@ -1188,7 +1233,7 @@ change は 180 ms debounce 後にこの判定を再実行する。
 
 `spread.db::get_direction` も本体側で同じ key / fallback から読み、`reading_direction` として応答する。
 LTR / RTL の見開き・横長分割モードは本体と同じく方向をそのモードへ揃え、Single の応答も
-保存済み方向を維持する。シークバーはこの `readingDirection` から向きを決め、入力の左右とは独立する。
+保存済み方向を維持する。シークバーはこの `readingDirection` から向きを決める。
 変換済み EPUB は PDF の本と同じ Remote 経路で開き、本とページの address は元 `.epub` とその
 `PdfPage` subresource を使う。Remote は変換を始めず、未変換時は PC の mImageViewer で一度開くよう
 案内する。一覧は本体の同名 PDF 優先設定を適用し、Web は EPUB バッジと表紙未取得時のプレースホルダーを表示する。
@@ -1197,14 +1242,14 @@ LTR / RTL の見開き・横長分割モードは本体と同じく方向をそ�
 Remote では従来どおり既定方向への反映対象外である。
 Web で RTL から Single へ切り替えた場合も、そのセッションの RTL を request に引き継ぐ。
 横方向入力の反転は `command-core.mjs::inputAdvancesRightToLeft` だけで判定する。本体の
-`SpreadMode::advances_right_to_left` と同じく、Rtl / RtlCover / SplitRtl では反転し、
-Single / Ltr / LtrCover / SplitLtr では反転しない。入力は保存由来の `configured_spread_mode`
-（Web 共通 state の `spreadMode`）を見るため、Single は保存済み方向が RTL でも右 tap zone /
-`ArrowRight` / `›` が次グループになる。縦持ちの表示限定 Single は構成モードを変えないため、
-構成が RTL なら綴じ方向に従って反転を続ける。コンテナ・各コレクションも同じ state 値を使う。
+`App::input_advances_right_to_left` と同じく、保存由来の `configured_spread_mode`
+（Web 共通 state の `spreadMode`）自身に読み方向があればそれを優先し、Single では
+viewer の `readingDirection` を使う。Single + RTL も反転し、Single + LTR は反転しない。
+縦持ちの表示限定 Single は構成モードを変えないため、構成が RTL なら反転を続ける。
+コンテナ・各コレクションのボタン・タップ・スワイプ・キー・ラベル・境界案内は同じ判定を使う。
 表示種別だけを変える要求も、受付時に `spreadModeWithReadingDirection` で要求と同じ読み方向へ正規化してから共通 state と再取得要求へ渡し、応答待ちの間も左右入力とラベルの反転を維持する。
 反転時は左 tap zone / `ArrowLeft` / `‹` が次、右 tap zone / `ArrowRight` / `›` が前になる。
-swipe は指でページを送る向きを維持し、反転時は右 swipe が次・左 swipe が前、Single と LTR は
+swipe は指でページを送る向きを維持し、反転時は右 swipe が次・左 swipe が前、左→右読みでは
 左 swipe が次・右 swipe が前になる。ボタンの aria-label と端ページのタップ案内も同じ判定から
 動作に合わせ、ラベルはモード変更時に更新する。
 上下矢印と PageUp / PageDown は前後という意味を維持する。本体の
@@ -1562,9 +1607,18 @@ topbar の親フォルダ / ホームだけに `navigation-icon` を付け、40�
 
 GET /api/list の remote-web ローカル走査を廃止し、FolderListRequest /
 FolderListPayload を本体 IPC へ追加する。正本は
-app::folder_scan::materialize_local_folder_listing_with_order である。App::load_folder が直接使い、
+app::folder_scan::materialize_local_folder_listing_with_order_and_metadata である。App::load_folder が使い、
 remote container / folder list は ContainerEngine::recompute_folder_listing という scan wrapper
 から同じ関数を使う。remote-web は一覧の分類・sort・sidecar / 重複規則を持たない。
+
+§1.911 のフォルダ手動順も同じ materializer の resolver を使う。本体プロセス内の ContainerEngine worker が
+`SharedReaders` に登録された `FolderOrderHandle` から FIFO Read を待ち、物理一覧専用の入力と inventory を渡す。
+folder_order.db の第 2 の reader は作らない。PC と共有する `FolderOrderState::applies_to_physical_listing` が真なら、
+`RemoteGridSortState` は `selected: "manual"`、value が `"manual"` の単一 option、理由入りの `locked_reason`
+を返す。`SetSortOrder` は一覧を同じ条件で再計算し、既存の sort-lock 経路で Unsupported として拒否する。
+Remote には手動への切替・リセット・並べ替えを追加しない。ページ順固定やスタックによる抑制も共通の対象判定に従う。
+既存の wire の形で表現できるため、この追加で protocol は変更せず **74** のままとする。
+詳細は [フォルダ手動順の設計](folder-manual-order-plan.md) §4.1・§5・§7。
 
 評価順では ContainerEngine の worker が `RemoteListingSettings` に載る並び順と未評価位置を
 一緒に読み、rating.db の対象 key 全件を完全に読んでから一覧を確定する。評価の書き込みは
@@ -2053,12 +2107,13 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe `
   cd crates/remote-web/web && node --test
   ```
 
-- **本体の lib テストは `target/debug/deps` に FFmpeg DLL のコピーが必要。**
-  無いと `STATUS_DLL_NOT_FOUND` で落ちる
+- **本体のテストは `target/debug/` に FFmpeg DLL のコピーが必要** (`.\scripts\setup-test-dlls.ps1`。
+  test-lib-full / test-focused / test-full は自分で呼ぶ)。無いと `STATUS_DLL_NOT_FOUND` で落ちる。
+  Cargo 1.100 から `target/debug/deps` に置いても効かない
 
-  ```bash
-  cp vendor/ffmpeg/bin/*.dll target/debug/deps/
-  cargo test -p mimageviewer --lib
+  ```powershell
+  .\scripts\setup-test-dlls.ps1
+  .\scripts\test-lib-full.ps1
   ```
 
 - 本体 UI (`app.rs` / `ui_fullscreen.rs` 等) に触れた増分では、絞り込みではなく
@@ -2096,7 +2151,18 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe `
 
 ### 13.5 プロトコル版数
 
-2026-11-04 受入 F の現行 strict IPC は **v73**。`RecordVideoProgress` にソースの映像能力
+2026-11-29 §1.925 段Bの現行 strict IPC は **v75**。
+表示専用の `RemoteAdjustmentReadOnlyState.manga_overlay_label` と
+`RemoteAiPageOutcome.model_label` / `note` を追加し、本体・remote-web・Web定数を同時更新する。
+重ね方の編集項目は追加しない。値の編集は保存値を保持し、「標準」は個別設定全体を解除する。
+
+2026-11-08 §1.675 S2 レビュー R1 の strict IPC は v74。
+`RecordReadingProgress.context_address` は表示上のcollapse後の階層ではなく、要求時のraw本scopeを表す。
+JSONのshapeが同じでも意味が異なるためv73を拒否する。Webは同じ版を `X-mIV-Remote-Protocol` で送信し、
+HTTP ownerはprogress POSTだけその一致を必須にする。定数更新時はWebの定数も更新し、一致テストを通す。
+asset tokenは従来どおり配信資産の変更から生成され、session acquire時の更新案内を維持する。
+
+2026-11-04 受入 F の v73 は `RecordVideoProgress` にソースの映像能力
 `has_video` を必須追加し、音声のみの MP4 の再生位置保存が続きの画像生成へ進まないようにする。
 端末の成功した start / state から位置報告へ固定し、stop 後の最終報告でも同じ値を使う。
 下記の v69 等は各増分の実装記録である。
@@ -2788,6 +2854,10 @@ serve が無い間の `public_url` は bind fallback (`http://127.0.0.1:<port>/`
 読まずに scan されるため、端末から届かない宛先を描いてはならない。案内側の probe が設定済みを示していても
 snapshot がまだ古い場合は QR を出さない。これは service を再起動するまで公開 URL が更新されないためで、
 その場合に古い URL を配るより出さない方が正しい。
+
+同じ PC のブラウザ用の `http://127.0.0.1:<port>/` は公開 URL と別の行で、受付中なら
+serve の有無にかかわらず表示し、コピーできるようにする。QR は付けない。ポートは
+`tailscale serve --bg <port>` の案内と同じ service control の `port()` 由来の値を使う。
 
 期限が得られた場合は日付と残り日数を表示し、30 日以内と期限切れを警告色にする。期限切れでは
 PC が tailnet から外れて外出先から接続できないことを明示し、デバイス一覧へ案内する。情報なしでは

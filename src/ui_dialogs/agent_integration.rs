@@ -8,12 +8,66 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
+pub(crate) type RegistrationDetectionResult =
+    Result<(backend::RegistrationEnvironment, backend::Detection), String>;
+pub(crate) type RegistrationDetectionReceiver = mpsc::Receiver<RegistrationDetectionResult>;
+
+/// The window and Help submenu share capture, mock injection and completion handling.
+pub(crate) fn spawn_registration_detection(
+    ctx: &egui::Context,
+    #[cfg(test)] mock: Option<&MockBackend>,
+) -> RegistrationDetectionReceiver {
+    let (tx, rx) = mpsc::channel();
+    #[cfg(test)]
+    {
+        let mock = mock.expect(
+            "headless AI registration detection requires an explicitly injected mock backend",
+        );
+        let _ = tx.send(Ok((mock.env.clone(), mock.detection.clone())));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        return rx;
+    }
+    #[cfg(not(test))]
+    {
+        let repaint = ctx.clone();
+        if std::thread::Builder::new()
+            .name("agent-registration-detect".into())
+            .spawn(move || {
+                let result = backend::RegistrationEnvironment::capture().map(|env| {
+                    let detection = backend::detect(&env);
+                    (env, detection)
+                });
+                let _ = tx.send(result);
+                repaint.request_repaint_of(egui::ViewportId::ROOT);
+            })
+            .is_err()
+        {
+            crate::logger::log("agent-registration detection worker start failed");
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        rx
+    }
+}
+
+pub(crate) fn poll_registration_detection(
+    rx: &RegistrationDetectionReceiver,
+) -> Option<RegistrationDetectionResult> {
+    match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err("確認に失敗しました".into())),
+        Err(mpsc::TryRecvError::Empty) => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PermissionSelection {
     level: AgentLevel,
     thumbnails: bool,
     gps: bool,
     ai_captions: bool,
+    transcripts: bool,
+    current_view: bool,
+    settings: bool,
 }
 
 impl From<&Settings> for PermissionSelection {
@@ -23,6 +77,9 @@ impl From<&Settings> for PermissionSelection {
             thumbnails: s.agent_show_thumbnails,
             gps: s.agent_show_gps,
             ai_captions: s.agent_show_ai_captions,
+            transcripts: s.agent_show_transcripts,
+            current_view: s.agent_show_current_view,
+            settings: s.agent_allow_settings,
         }
     }
 }
@@ -50,11 +107,11 @@ enum RegistrationOperation {
 }
 
 #[cfg(test)]
-struct MockBackend {
-    env: backend::RegistrationEnvironment,
-    detection: backend::Detection,
-    write_result: Result<String, String>,
-    writes: usize,
+pub(crate) struct MockBackend {
+    pub(crate) env: backend::RegistrationEnvironment,
+    pub(crate) detection: backend::Detection,
+    pub(crate) write_result: Result<String, String>,
+    pub(crate) writes: usize,
 }
 
 pub(crate) struct AgentIntegrationState {
@@ -94,44 +151,25 @@ impl AgentIntegrationState {
         if self.operation.is_some() || matches!(self.detection, DetectionState::Checking(_)) {
             return;
         }
-        #[cfg(test)]
-        assert!(
-            self.mock_backend.is_some(),
-            "headless AI registration detection requires an explicitly injected mock backend"
-        );
-        let (tx, rx) = mpsc::channel();
-        self.detection = DetectionState::Checking(rx);
-        #[cfg(test)]
-        if let Some(mock) = &self.mock_backend {
-            let _ = tx.send(Ok((mock.env.clone(), mock.detection.clone())));
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-            return;
-        }
-        let repaint = ctx.clone();
-        let _ = std::thread::Builder::new()
-            .name("agent-registration-detect".into())
-            .spawn(move || {
-                let result = backend::RegistrationEnvironment::capture().map(|env| {
-                    let detection = backend::detect(&env);
-                    (env, detection)
-                });
-                let _ = tx.send(result);
-                repaint.request_repaint_of(egui::ViewportId::ROOT);
-            });
+        self.detection = DetectionState::Checking(spawn_registration_detection(
+            ctx,
+            #[cfg(test)]
+            self.mock_backend.as_ref(),
+        ));
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         if let DetectionState::Checking(rx) = &self.detection {
-            match rx.try_recv() {
-                Ok(Ok((env, result))) => self.detection = DetectionState::Ready(env, result),
-                Ok(Err(error)) => self.detection = DetectionState::Failed(error),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.detection = DetectionState::Failed("確認に失敗しました".into())
-                }
-                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after_for(
+            if let Some(result) = poll_registration_detection(rx) {
+                self.detection = match result {
+                    Ok((env, result)) => DetectionState::Ready(env, result),
+                    Err(error) => DetectionState::Failed(error),
+                };
+            } else {
+                ctx.request_repaint_after_for(
                     std::time::Duration::from_millis(100),
                     egui::ViewportId::ROOT,
-                ),
+                );
             }
         }
         if let Some(RegistrationOperation::Writing { target, rx }) = &self.operation {
@@ -258,6 +296,29 @@ fn draw_images(ui: &mut egui::Ui, settings: &mut PermissionSelection) {
             )).wrap());
         });
     });
+    ui.checkbox(&mut settings.transcripts, "文字起こしを AI に見せる");
+    ui.scope(|ui| {
+        ui.spacing_mut().indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        ui.indent("transcript_description", |ui| {
+            ui.add(egui::Label::new(
+                "ON にすると、AI アプリが動画・音声の文字起こしを受け取ります。私的な会話や氏名が含まれる場合があります。",
+            ).wrap());
+        });
+    });
+    ui.checkbox(&mut settings.current_view, "今開いている場所を AI に見せる");
+    ui.checkbox(&mut settings.settings, "設定の確認と変更を AI に任せる");
+    ui.scope(|ui| {
+        ui.spacing_mut().indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        ui.indent("settings_description", |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(concat!(
+                "環境設定の確認と変更 (外部ツールの登録、スタック用・操作スクリプトの読み書きを含む)、",
+                "キー割り当て・リング・マウスボタン・ジェスチャーの変更、",
+                "mIV Sound の並びの変更とプリセットの保存、",
+                "お気に入りへの登録と索引の切り替えを、確認なしで行います。",
+                "外部ツールは登録までで、実行するのはあなたが mIV で選んだときだけです。",
+            )).weak()).wrap());
+        });
+    });
     ui.add_space(8.0);
 }
 
@@ -270,29 +331,30 @@ struct Exposure {
 
 fn exposure(draft: PermissionSelection) -> Exposure {
     let mut result = Exposure {
-        shown: Vec::new(),
+        shown: vec!["使い方の説明 (マニュアルと同じ内容)"],
         hidden: vec![
             "画像・動画・音声の元データ",
-            "PDF / ZIP の本文そのもの (ページの画像や文章を直接取り出すこと)",
-            "mIV の設定・PDF のパスワード・リモート接続の暗証番号",
+            "PDF / ZIP の元のファイルのデータ (ページの縮小画像は上の設定の範囲で渡す)",
+            "PDF のパスワード・リモート接続の暗証番号",
         ],
         actions: Vec::new(),
     };
     if draft.level == AgentLevel::Disabled {
-        result.shown.push("なし (AI 連携は無効です)");
         result
             .hidden
-            .push("ファイルの情報・縮小画像・撮影位置・AI 説明文を含む、すべての情報");
+            .push("ファイルやライブラリの情報、今開いている場所、環境設定の内容を含む、mIV の中の情報すべて (AI 連携は無効です)");
         result.actions.push("なし");
         return result;
     }
     result.shown.extend([
         "ファイルの場所 (絶対パス)・名前・種類・大きさ・寸法・日時",
         "タグ・★・コレクション・本棚・閲覧履歴",
+        "mIV の状態 (許可の設定・検索の対象の場所など)",
+        "AI 連携の許可の状態は渡しますが、AI からは変えられません",
         "撮影日時・機種などの EXIF、AI 生成画像の生成情報 (PNG tEXt チャンク・EXIF UserComment)",
     ]);
     if draft.thumbnails {
-        result.shown.push("縮小画像 (補正・編集は反映しない。隠す編集をした画像は渡さない。動画・書庫の代表は渡さない)");
+        result.shown.push("縮小画像 (長辺 1568 まで。小さな文字も読める大きさになる。補正・編集は反映しない。隠す編集をした画像は渡さない。動画・書庫の代表は渡さない)");
     } else {
         result.hidden.push("縮小画像");
     }
@@ -306,6 +368,33 @@ fn exposure(draft: PermissionSelection) -> Exposure {
     } else {
         result.hidden.push("AI 説明文");
     }
+    if draft.transcripts {
+        result
+            .shown
+            .push("動画・音声の文字起こし (時刻つきの本文・作成情報)");
+    } else {
+        result.hidden.push("文字起こし");
+    }
+    if draft.current_view {
+        result.shown.push("今開いている場所と表示中の項目");
+    } else {
+        result.hidden.push("今開いている場所と表示中の項目");
+    }
+    if draft.settings {
+        result.shown.push("環境設定の項目と値・操作カスタマイズの割り当て・mIV Sound の並びと設定値 (起動時のフォルダや保存先などの場所、外部ツールの実行ファイルと引数、スタック用・操作スクリプトの本文を含む)");
+        result.actions.extend([
+            "環境設定の変更 (確認なし。環境設定の画面で変えたときと同じ結果になります)",
+            "キー割り当て・リング・マウスボタン・ジェスチャーの変更 (確認なし)",
+            "外部ツールの登録・変更・削除 (実行はしません)",
+            "スタック用・操作スクリプトの書き換え (確認なし)",
+            "mIV Sound の並びの変更とプリセットの保存 (確認なし)",
+            "お気に入りへの登録、索引の切り替え (確認なし)",
+        ]);
+    } else {
+        result
+            .hidden
+            .push("環境設定の項目と値・操作カスタマイズの割り当て・スタック用・操作スクリプトの本文・mIV Sound の並びと設定値");
+    }
     result.actions.push("情報の読み取り・検索");
     if draft.level >= AgentLevel::ReadAndOpen {
         result.actions.push("mIV の画面で開く (表示が切り替わる)");
@@ -315,6 +404,7 @@ fn exposure(draft: PermissionSelection) -> Exposure {
             .actions
             .push("タグ・★・コレクションの変更 (確認なし。1 回 500 件まで)");
     }
+    result.actions.push("AI 連携の許可とリモート接続の暗証番号は変えられません。ツールバーの表示など、環境設定の外で変える設定や、フォントの変更・LUT の一覧の編集など一部の項目は、まだ変えられません");
     result
 }
 
@@ -344,7 +434,7 @@ fn draw_exposure(ui: &mut egui::Ui, settings: &PermissionSelection) {
     ui.label("この情報は、お使いの AI アプリ (Claude / ChatGPT) の提供元へ送られます。各社のプライバシーポリシーに従って扱われます。mIV の開発者には送られません。");
     ui.colored_label(
         ui.visuals().warn_fg_color,
-        "許可の範囲の中の操作は、AI アプリの確認なしで実行されます。ここで選ぶ範囲が唯一の上限です。",
+        "許可の範囲とチェックで許した操作は、AI アプリの確認なしで実行されます。ここで選ぶ範囲とチェックが上限です。",
     );
     ui.add_space(12.0);
 }
@@ -518,11 +608,30 @@ fn selectable_copy(ui: &mut egui::Ui, text: &str) {
     }
 }
 
+fn open_codex_settings(
+    state: &mut AgentIntegrationState,
+    open: impl FnOnce(crate::external_links::OpenTarget) -> Result<(), String>,
+) {
+    // The open itself runs on the external-open worker (no Shell call on the UI
+    // thread); a failure there arrives later as the shared external-open notice.
+    // `open` returning Ok means only that the worker was started, so the
+    // guidance is phrased conditionally ("設定が開いたら").
+    let result = open(crate::external_links::OpenTarget::AiApp(
+        crate::external_links::AiAppLink::CodexSettings,
+    ))
+    .map(|()| {
+        "設定が開いたら、左の「連携」→「プラグイン」→「MCP」のタブを選んでください".to_owned()
+    })
+    .map_err(|error| format!("設定を開けませんでした: {error}"));
+    state.feedback = Some((AppTarget::ChatGpt, result));
+}
+
 fn draw_app(
     ui: &mut egui::Ui,
     settings: &PermissionSelection,
     state: &mut AgentIntegrationState,
     target: AppTarget,
+    sink: Option<&crate::external_links::FailureSink>,
 ) {
     ui.scope(|ui| {
     ui.push_id(target.name(), |ui| {
@@ -553,8 +662,7 @@ fn draw_app(
             if ui.add_enabled(!matches!(state.detection, DetectionState::Checking(_)), egui::Button::new("再確認")).clicked() { state.start_detection(ui.ctx()); }
             if ui.button("手順を見る").clicked() { state.instructions = if state.instructions == Some(target) { None } else { Some(target) }; }
             if target == AppTarget::ChatGpt && ui.button("設定を開く").clicked() {
-                // The only non-http URL accepted here is this fixed settings entry.
-                if let Err(error) = opener::open("codex://settings") { state.feedback = Some((target, Err(format!("設定を開けませんでした: {error}")))); }
+                open_codex_settings(state, |target| crate::external_links::spawn_open(target, sink.cloned()));
             }
         });
         if let Some(action) = requested { state.confirm(target, action, ui.ctx().cumulative_frame_nr()); }
@@ -563,8 +671,8 @@ fn draw_app(
         }
         if state.instructions == Some(target) {
             ui.label(match target {
-                AppTarget::ClaudeDesktop => "Claude を終了 → 設定ファイルに追記 → Claude を起動。初回の確認画面で「常に許可」を選んでください。",
-                AppTarget::ChatGpt => "Settings > MCP servers > Add server > STDIO で登録し、再起動してください。",
+                AppTarget::ClaudeDesktop => "Claude を終了 → 設定ファイルに追記 → Claude を起動。Claude が読む設定ファイルは、Claude の 設定 →「デスクトップアプリ」→「拡張機能」の「管理」→「ローカル MCP サーバー」の「設定を編集」で開けます。下のパスと違う場合は、そちらに書いてください。確認の画面が出たら「常に許可」を選んでください。",
+                AppTarget::ChatGpt => "設定 →「連携」→「プラグイン」の「MCP」のタブでサーバーを追加し (STDIO)、再起動してください。",
             });
             if let DetectionState::Ready(_, detection) = &state.detection {
                 if let Some(row) = detection.apps.iter().find(|row| row.target == target) {
@@ -631,7 +739,8 @@ impl App {
         let escape = self.dialog_escape_pressed(ctx);
         let ime_active = self.ime_input_active(ctx);
         let mut selected = PermissionSelection::from(&self.settings);
-        let open = draw_window(ctx, &mut selected, &mut state, escape, false);
+        let sink = self.external_open_sink(ctx);
+        let open = draw_window(ctx, &mut selected, &mut state, escape, false, Some(&sink));
         if selected != PermissionSelection::from(&self.settings) {
             self.commit_agent_permissions(selected);
         }
@@ -649,6 +758,9 @@ impl App {
         candidate.agent_show_thumbnails = permission.thumbnails;
         candidate.agent_show_gps = permission.gps;
         candidate.agent_show_ai_captions = permission.ai_captions;
+        candidate.agent_show_transcripts = permission.transcripts;
+        candidate.agent_show_current_view = permission.current_view;
+        candidate.agent_allow_settings = permission.settings;
         if candidate.save_checked() {
             self.settings = candidate;
         } else {
@@ -674,10 +786,11 @@ fn draw_body(
     settings: &mut PermissionSelection,
     state: &mut AgentIntegrationState,
     expanded: bool,
+    sink: Option<&crate::external_links::FailureSink>,
 ) {
     let label = ui.label(egui::RichText::new("許可の範囲").strong());
     draw_permission(ui, settings).labelled_by(label.id);
-    ui.label(egui::RichText::new("縮小画像・撮影位置・AI 説明文").strong());
+    ui.label(egui::RichText::new("AI に渡す情報・任せる操作").strong());
     draw_images(ui, settings);
     ui.label(egui::RichText::new("AI に見せる範囲").strong());
     draw_exposure(ui, settings);
@@ -691,7 +804,7 @@ fn draw_body(
     }
     for target in [AppTarget::ClaudeDesktop, AppTarget::ChatGpt] {
         ui.label(egui::RichText::new(target.name()).strong());
-        draw_app(ui, settings, state, target);
+        draw_app(ui, settings, state, target, sink);
     }
 }
 
@@ -701,6 +814,7 @@ fn draw_window(
     state: &mut AgentIntegrationState,
     escape: bool,
     expanded: bool,
+    sink: Option<&crate::external_links::FailureSink>,
 ) -> bool {
     let blocked = state.operation.is_some();
     if blocked {
@@ -733,7 +847,7 @@ fn draw_window(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    draw_body(ui, settings, state, expanded);
+                    draw_body(ui, settings, state, expanded, sink);
                 });
             #[cfg(test)]
             {
@@ -926,10 +1040,14 @@ pub fn draw_agent_registration_snapshot_fixture(ui: &mut egui::Ui) {
 /// No environment capture, filesystem access, process enumeration, or workers.
 pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     let mut settings = PermissionSelection {
+        current_view: false,
+        settings: false,
+
         level: AgentLevel::Disabled,
         thumbnails: false,
         gps: false,
         ai_captions: false,
+        transcripts: false,
     };
     settings.level = match level {
         0 => AgentLevel::Disabled,
@@ -940,6 +1058,9 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     settings.thumbnails = level >= 2;
     settings.gps = level >= 2;
     settings.ai_captions = level >= 2;
+    settings.transcripts = level >= 2;
+    settings.current_view = level >= 2;
+    settings.settings = level >= 2;
     let command = backend::RegistrationCommand {
         command: r"C:\mImageViewer\mimageviewer-mcp.exe".into(),
         args: vec!["--data-dir".into(), r"C:\mImageViewer\data".into()],
@@ -1051,7 +1172,7 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
         });
         state.changes = controller.records().lock().unwrap().entries().to_vec();
     }
-    draw_window(ui.ctx(), &mut settings, &mut state, false, level >= 4);
+    draw_window(ui.ctx(), &mut settings, &mut state, false, level >= 4, None);
 }
 
 #[cfg(test)]

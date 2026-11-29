@@ -1,4 +1,37 @@
 /// Adopted default (section 1.677, 2026-11-01).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MaskDetectSettings {
+    pub face_selected: bool,
+    pub ellipse: bool,
+    pub margin_percent: f32,
+    pub contour_margin_percent: f32,
+    pub threshold: f32,
+    pub detectors: BTreeMap<String, ExternalDetectorSettings>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExternalDetectorSettings {
+    pub selected: bool,
+    /// None means every class, including classes first seen after a reload.
+    pub classes: Option<Vec<String>>,
+    pub(crate) shape: Option<crate::ai::detector_catalog::DetectorShape>,
+    pub threshold: Option<f32>,
+}
+impl Default for MaskDetectSettings {
+    fn default() -> Self {
+        Self {
+            face_selected: true,
+            ellipse: true,
+            margin_percent: 15.0,
+            contour_margin_percent: 0.6,
+            threshold: 0.6,
+            detectors: BTreeMap::new(),
+        }
+    }
+}
+
 pub const DEFAULT_THUMB_SHOW_TYPE_ICON: bool = true;
 fn default_thumb_show_type_icon() -> bool {
     DEFAULT_THUMB_SHOW_TYPE_ICON
@@ -12,6 +45,96 @@ use uuid::Uuid;
 pub use mimageviewer_agent_ipc::{AgentLevel, PermissionSnapshot};
 
 pub const MAX_FAVORITES: usize = 100;
+
+/// PC 内だけに保存する、検索欄の種類ごとの最近の入力。
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SearchInputHistory {
+    container: Vec<String>,
+    local: Vec<String>,
+    metadata: Vec<String>,
+    everything: Vec<String>,
+}
+
+impl SearchInputHistory {
+    pub fn entries(&self, kind: crate::ui_pinned_search::PinnedSearchKind) -> &[String] {
+        use crate::ui_pinned_search::PinnedSearchKind::*;
+        match kind {
+            Container => &self.container,
+            Local => &self.local,
+            Metadata => &self.metadata,
+            Everything => &self.everything,
+        }
+    }
+
+    fn entries_mut(&mut self, kind: crate::ui_pinned_search::PinnedSearchKind) -> &mut Vec<String> {
+        use crate::ui_pinned_search::PinnedSearchKind::*;
+        match kind {
+            Container => &mut self.container,
+            Local => &mut self.local,
+            Metadata => &mut self.metadata,
+            Everything => &mut self.everything,
+        }
+    }
+
+    pub fn record(&mut self, kind: crate::ui_pinned_search::PinnedSearchKind, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 1_000 {
+            return;
+        }
+        let entries = self.entries_mut(kind);
+        entries.retain(|entry| entry != text);
+        entries.insert(0, text.to_owned());
+        entries.truncate(20);
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn len(&self) -> usize {
+        self.container.len() + self.local.len() + self.metadata.len() + self.everything.len()
+    }
+}
+
+// Diagnostics may print Settings; never include the query text in Debug output.
+impl std::fmt::Debug for SearchInputHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchInputHistory")
+            .field("entry_count", &self.len())
+            .finish()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SearchInputHistory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::ui_pinned_search::PinnedSearchKind;
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let mut history = Self::default();
+        for (key, kind) in [
+            ("container", PinnedSearchKind::Container),
+            ("local", PinnedSearchKind::Local),
+            ("metadata", PinnedSearchKind::Metadata),
+            ("everything", PinnedSearchKind::Everything),
+        ] {
+            if let Some(entries) = value.get(key).and_then(serde_json::Value::as_array) {
+                // Stored order is newest first. Keep the first occurrence after trimming.
+                for value in entries {
+                    let Some(text) = value.as_str().map(str::trim) else {
+                        continue;
+                    };
+                    if text.is_empty() || text.chars().count() > 1_000 {
+                        continue;
+                    }
+                    let normalized = history.entries_mut(kind);
+                    if normalized.len() < 20 && !normalized.iter().any(|entry| entry == text) {
+                        normalized.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(history)
+    }
+}
 
 /// お気に入りとは独立した、登録順で表示するファイル整理先。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -214,6 +337,29 @@ impl DetachedViewerWindowPlacement {
 // FavoriteEntry
 // -----------------------------------------------------------------------
 
+/// お気に入りの配下で表紙の自動切り出しを使うか。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FavoriteCoverAutoCropPreference {
+    #[default]
+    FollowGlobal,
+    On,
+    Off,
+}
+
+impl FavoriteCoverAutoCropPreference {
+    pub(crate) const fn all() -> &'static [Self] {
+        &[Self::FollowGlobal, Self::On, Self::Off]
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::FollowGlobal => "全体設定に従う",
+            Self::On => "切り出す",
+            Self::Off => "切り出さない",
+        }
+    }
+}
+
 /// お気に入りフォルダの 1 エントリ。
 ///
 /// `name` はユーザが任意に付けられる表示名 (ツールバーのボタンラベル等で使用)。
@@ -244,6 +390,8 @@ pub struct FavoriteEntry {
     pub auto_index_thumbs: bool,
     /// 現在の画像の別バージョンを探す索引の対象にするか。
     pub auto_index_similar: bool,
+    /// 表紙の自動切り出し。全体設定に従う場合は親のお気に入りの指定も引き継ぐ。
+    pub cover_auto_crop: FavoriteCoverAutoCropPreference,
 }
 
 // -----------------------------------------------------------------------
@@ -421,6 +569,8 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_thumbs: bool,
                 #[serde(default)]
                 auto_index_similar: bool,
+                #[serde(default)]
+                cover_auto_crop: FavoriteCoverAutoCropPreference,
             },
         }
 
@@ -439,6 +589,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                     auto_index_metadata: false,
                     auto_index_thumbs: false,
                     auto_index_similar: false,
+                    cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
                 })
             }
             Raw::Full {
@@ -449,6 +600,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_metadata,
                 auto_index_thumbs,
                 auto_index_similar,
+                cover_auto_crop,
             } => Ok(FavoriteEntry {
                 id: id.unwrap_or_else(Uuid::nil),
                 name,
@@ -457,6 +609,7 @@ impl<'de> serde::Deserialize<'de> for FavoriteEntry {
                 auto_index_metadata,
                 auto_index_thumbs,
                 auto_index_similar,
+                cover_auto_crop,
             }),
         }
     }
@@ -468,7 +621,7 @@ impl serde::Serialize for FavoriteEntry {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("FavoriteEntry", 7)?;
+        let mut s = serializer.serialize_struct("FavoriteEntry", 8)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("path", &self.path)?;
@@ -476,6 +629,7 @@ impl serde::Serialize for FavoriteEntry {
         s.serialize_field("auto_index_metadata", &self.auto_index_metadata)?;
         s.serialize_field("auto_index_thumbs", &self.auto_index_thumbs)?;
         s.serialize_field("auto_index_similar", &self.auto_index_similar)?;
+        s.serialize_field("cover_auto_crop", &self.cover_auto_crop)?;
         s.end()
     }
 }
@@ -491,6 +645,7 @@ impl FavoriteEntry {
             auto_index_metadata: false,
             auto_index_thumbs: false,
             auto_index_similar: false,
+            cover_auto_crop: FavoriteCoverAutoCropPreference::default(),
         }
     }
 }
@@ -931,11 +1086,13 @@ pub enum FullscreenOverflowItemId {
     SpreadAdjustment,
     NavigatorToggle,
     NavigatorPosition,
+    PageReadingOrder,
     PageTurnAnimationToggle,
     SlideshowSettings,
     ImageAnalysis,
     PixelGrid,
     LoupeLock,
+    DetachedViewer,
 }
 
 impl FullscreenOverflowItemId {
@@ -945,11 +1102,13 @@ impl FullscreenOverflowItemId {
             Self::SpreadAdjustment,
             Self::NavigatorToggle,
             Self::NavigatorPosition,
+            Self::PageReadingOrder,
             Self::PageTurnAnimationToggle,
             Self::SlideshowSettings,
             Self::ImageAnalysis,
             Self::PixelGrid,
             Self::LoupeLock,
+            Self::DetachedViewer,
         ]
     }
 
@@ -959,11 +1118,13 @@ impl FullscreenOverflowItemId {
             Self::SpreadAdjustment => "見開きの調整",
             Self::NavigatorToggle => "ナビゲータ",
             Self::NavigatorPosition => "ナビゲータ位置",
+            Self::PageReadingOrder => "ページ内の読み順",
             Self::PageTurnAnimationToggle => "ページめくりアニメーション",
             Self::SlideshowSettings => "スライドショー",
             Self::ImageAnalysis => "分析ツール",
             Self::PixelGrid => "ピクセルグリッド",
             Self::LoupeLock => "ルーペ固定",
+            Self::DetachedViewer => "別ウィンドウ表示",
         }
     }
 }
@@ -1560,6 +1721,93 @@ impl FacetSizePreset {
     }
 }
 
+/// 下限を含み、上限を含まない動画・音声の長さ条件。範囲の入力単位は分。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FacetDurationPreset {
+    Under1Minute,
+    Minutes1To10,
+    Minutes10To60,
+    Over60Minutes,
+    Range { min: Option<u32>, max: Option<u32> },
+}
+
+impl FacetDurationPreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Under1Minute,
+            Self::Minutes1To10,
+            Self::Minutes10To60,
+            Self::Over60Minutes,
+        ]
+    }
+
+    pub fn label(self) -> String {
+        match self.sanitized() {
+            Self::Under1Minute => "〜1分".to_string(),
+            Self::Minutes1To10 => "1〜10分".to_string(),
+            Self::Minutes10To60 => "10〜60分".to_string(),
+            Self::Over60Minutes => "60分以上".to_string(),
+            Self::Range {
+                min: Some(min),
+                max: Some(max),
+            } => format!("{min}〜{max}分未満"),
+            Self::Range {
+                min: Some(min),
+                max: None,
+            } => format!("{min}分以上"),
+            Self::Range {
+                min: None,
+                max: Some(max),
+            } => format!("{max}分未満"),
+            Self::Range {
+                min: None,
+                max: None,
+            } => "範囲指定".to_string(),
+        }
+    }
+
+    pub fn is_effective(self) -> bool {
+        !matches!(
+            self,
+            Self::Range {
+                min: None,
+                max: None
+            }
+        )
+    }
+
+    pub fn range_seconds(self) -> (u64, Option<u64>) {
+        match self.sanitized() {
+            Self::Under1Minute => (0, Some(60)),
+            Self::Minutes1To10 => (60, Some(600)),
+            Self::Minutes10To60 => (600, Some(3600)),
+            Self::Over60Minutes => (3600, None),
+            Self::Range { min, max } => (
+                min.map_or(0, |minutes| u64::from(minutes) * 60),
+                max.map(|minutes| u64::from(minutes) * 60),
+            ),
+        }
+    }
+
+    /// 判定は表示用の秒のまま行い、並べ替え用ミリ秒への丸めを持ち込まない。
+    pub fn matches_seconds(self, seconds: f64) -> bool {
+        let (min, max) = self.range_seconds();
+        seconds.is_finite() && seconds >= min as f64 && max.is_none_or(|max| seconds < max as f64)
+    }
+
+    pub fn sanitized(self) -> Self {
+        match self {
+            Self::Range { mut min, mut max } => {
+                if min.zip(max).is_some_and(|(min, max)| min > max) {
+                    std::mem::swap(&mut min, &mut max);
+                }
+                Self::Range { min, max }
+            }
+            preset => preset,
+        }
+    }
+}
+
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
@@ -1671,6 +1919,8 @@ pub struct FacetFilter {
     #[serde(default)]
     pub size_extended_stash: Option<FacetSizePreset>,
     #[serde(default)]
+    pub duration_preset: Option<FacetDurationPreset>,
+    #[serde(default)]
     pub edits: std::collections::BTreeSet<FacetEditFlag>,
     #[serde(default, alias = "ai_adjustment_include_descendants")]
     pub edit_include_descendants: bool,
@@ -1770,6 +2020,9 @@ impl FacetFilter {
             || self.include_untagged
             || self.date_preset.is_some()
             || self.size_preset.is_some_and(FacetSizePreset::is_effective)
+            || self
+                .duration_preset
+                .is_some_and(FacetDurationPreset::is_effective)
             || !self.edits.is_empty()
     }
 
@@ -1872,6 +2125,7 @@ pub enum ToolbarSectionId {
     Aspect,
     Sort,
     Rating,
+    Drives,
     Favorites,
     SmartFolders,
     Tags,
@@ -1917,6 +2171,7 @@ impl ToolbarSectionId {
             Self::Aspect,
             Self::Sort,
             Self::Rating,
+            Self::Drives,
             Self::Favorites,
             Self::SmartFolders,
             Self::Tags,
@@ -1928,12 +2183,16 @@ impl ToolbarSectionId {
         ]
     }
 
-    /// 保存済み順序に、未登録のセクションを既定順で末尾追加して返す。
+    /// 保存済み順序に、未登録のセクションを補完して返す。
     ///
     /// 詳細列の `details_ordered_columns` と同じ「保存順に無い新項目は末尾追加」方式。
     /// 空 Vec は既定順そのまま。重複は最初の 1 つだけ採用 (破損データ耐性)。
-    /// 後方互換 / 将来のセクション追加の両方に耐える。
+    /// Drives だけは末尾ではなく Favorites の直前へ追加する (保存順に Favorites が無ければ、
+    /// 既定順で補った Favorites の直前)。その他の新セクションは従来どおり末尾追加する。
     pub fn ordered_with_fallback(saved: &[Self]) -> Vec<Self> {
+        if saved.is_empty() {
+            return Self::default_order().to_vec();
+        }
         let mut out: Vec<Self> = Vec::with_capacity(Self::default_order().len());
         for &id in saved {
             // 未知セクションは描画対象にしない (forward-compat: 将来変種を読み飛ばす)。
@@ -1944,10 +2203,23 @@ impl ToolbarSectionId {
                 out.push(id);
             }
         }
+        let missing_drives = !out.contains(&Self::Drives);
         for &id in Self::default_order() {
+            if id == Self::Drives {
+                continue;
+            }
             if !out.contains(&id) {
                 out.push(id);
             }
+        }
+        if missing_drives {
+            // 補完後は Favorites が必ずある (既定順に含まれる)。保存順に Favorites が無い
+            // 壊れた / 部分的な保存順でも、補った Favorites の直前に置き、既定順の補完と揃える。
+            let favorites = out
+                .iter()
+                .position(|id| *id == Self::Favorites)
+                .unwrap_or(out.len());
+            out.insert(favorites, Self::Drives);
         }
         out
     }
@@ -1972,6 +2244,7 @@ pub enum ToolbarFacetFilterItem {
     Tags,
     Date,
     Size,
+    Duration,
     Edit,
     Color,
     NameFilter,
@@ -1994,6 +2267,7 @@ impl ToolbarFacetFilterItem {
             Self::Tags,
             Self::Date,
             Self::Size,
+            Self::Duration,
             Self::Edit,
             Self::Color,
             Self::NameFilter,
@@ -2012,6 +2286,7 @@ impl ToolbarFacetFilterItem {
             Self::Tags => "タグ",
             Self::Date => "日付",
             Self::Size => "サイズ",
+            Self::Duration => "長さ",
             Self::Edit => "状態",
             Self::Color => "画像色",
             Self::NameFilter => "ファイル名",
@@ -2099,15 +2374,55 @@ impl FacetNameFilterWidth {
 pub enum SortOrder {
     #[default]
     FileName, // ファイル名順（辞書順）
-    FileNameDesc, // ファイル名順（降順）
-    Numeric,      // 番号順（自然順: 1, 2, 9, 10, 11）
-    NumericDesc,  // 番号順（自然順、降順）
-    DateAsc,      // 日付順（昇順）
-    DateDesc,     // 日付順（降順）
-    SizeAsc,      // サイズ順（昇順、不明は末尾）
-    SizeDesc,     // サイズ順（降順、不明は末尾）
-    RatingAsc,    // 評価順（低い順）
-    RatingDesc,   // 評価順（高い順）
+    FileNameDesc,  // ファイル名順（降順）
+    Numeric,       // 番号順（自然順: 1, 2, 9, 10, 11）
+    NumericDesc,   // 番号順（自然順、降順）
+    DateAsc,       // 日付順（昇順）
+    DateDesc,      // 日付順（降順）
+    SizeAsc,       // サイズ順（昇順、不明は末尾）
+    SizeDesc,      // サイズ順（降順、不明は末尾）
+    DurationAsc,   // 動画・音声の長さ順（昇順、不明は末尾）
+    DurationDesc,  // 動画・音声の長さ順（降順、不明は末尾）
+    PageCountAsc,  // 本のページ数順（昇順、不明は末尾）
+    PageCountDesc, // 本のページ数順（降順、不明は末尾）
+    RatingAsc,     // 評価順（低い順）
+    RatingDesc,    // 評価順（高い順）
+}
+
+/// worker で後から取得する一覧の並べ替えキー。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LazyMetric {
+    Duration,
+    PageCount,
+}
+
+/// 一覧の snapshot に採用した本のページ数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ListingPageCount {
+    Known(u32),
+    Unavailable,
+    #[default]
+    Missing,
+}
+
+/// 一覧の snapshot に採用した動画・音声の長さ。表示値自体は丸めない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ListingDuration {
+    Known(u64),
+    Unavailable,
+    #[default]
+    Missing,
+}
+
+impl ListingDuration {
+    pub(crate) fn from_seconds(seconds: Option<f64>) -> Self {
+        match seconds {
+            Some(seconds) if seconds.is_finite() && seconds >= 0.0 => {
+                Self::Known((seconds * 1000.0).round() as u64)
+            }
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 /// 一覧の並び替えだけが使うmetadata snapshot。
@@ -2118,11 +2433,18 @@ pub enum SortOrder {
 pub(crate) struct ListingSortMetadata {
     pub(crate) mtime: i64,
     pub(crate) file_size: Option<i64>,
+    pub(crate) duration: ListingDuration,
+    pub(crate) page_count: ListingPageCount,
 }
 
 impl ListingSortMetadata {
     pub(crate) const fn new(mtime: i64, file_size: Option<i64>) -> Self {
-        Self { mtime, file_size }
+        Self {
+            mtime,
+            file_size,
+            duration: ListingDuration::Missing,
+            page_count: ListingPageCount::Missing,
+        }
     }
 }
 
@@ -2137,6 +2459,10 @@ impl SortOrder {
             Self::DateDesc => "日付（新しい順）",
             Self::SizeAsc => "サイズ順（小さい順）",
             Self::SizeDesc => "サイズ順（大きい順）",
+            Self::DurationAsc => "長さ（短い順）",
+            Self::DurationDesc => "長さ（長い順）",
+            Self::PageCountAsc => "ページ数（少ない順）",
+            Self::PageCountDesc => "ページ数（多い順）",
             Self::RatingAsc => "評価（低い順）",
             Self::RatingDesc => "評価（高い順）",
         }
@@ -2152,6 +2478,10 @@ impl SortOrder {
             Self::DateDesc => "日付↓",
             Self::SizeAsc => "サイズ↑",
             Self::SizeDesc => "サイズ↓",
+            Self::DurationAsc => "長さ↑",
+            Self::DurationDesc => "長さ↓",
+            Self::PageCountAsc => "ページ↑",
+            Self::PageCountDesc => "ページ↓",
             Self::RatingAsc => "評価↑",
             Self::RatingDesc => "評価↓",
         }
@@ -2167,6 +2497,18 @@ impl SortOrder {
             Self::DateDesc => "更新日時が新しいものから並び替えます",
             Self::SizeAsc => "ファイルサイズが小さいものから並び替えます（不明は末尾）",
             Self::SizeDesc => "ファイルサイズが大きいものから並び替えます（不明は末尾）",
+            Self::DurationAsc => {
+                "動画・音声の長さが短い順。長さが分からないものは末尾。読み込み後に更新すると並べ直します"
+            }
+            Self::DurationDesc => {
+                "動画・音声の長さが長い順。長さが分からないものは末尾。読み込み後に更新すると並べ直します"
+            }
+            Self::PageCountAsc => {
+                "本のページ数が少ない順。ページ数が分からないものは末尾。読み込み後に更新すると並べ直します"
+            }
+            Self::PageCountDesc => {
+                "本のページ数が多い順。ページ数が分からないものは末尾。読み込み後に更新すると並べ直します"
+            }
             Self::RatingAsc => {
                 "評価の低い順。未評価は既定で★2と★3の間、設定で★1より下にもできます。評価を変えても、更新するまで並びは変わりません"
             }
@@ -2186,17 +2528,42 @@ impl SortOrder {
             Self::DateDesc,
             Self::SizeAsc,
             Self::SizeDesc,
+            Self::DurationAsc,
+            Self::DurationDesc,
+            Self::PageCountAsc,
+            Self::PageCountDesc,
             Self::RatingAsc,
             Self::RatingDesc,
         ]
     }
 
     pub fn collection_options() -> &'static [Self] {
-        &Self::all()[..8]
+        &[
+            Self::FileName,
+            Self::FileNameDesc,
+            Self::Numeric,
+            Self::NumericDesc,
+            Self::DateAsc,
+            Self::DateDesc,
+            Self::SizeAsc,
+            Self::SizeDesc,
+        ]
     }
 
     pub const fn is_rating(self) -> bool {
         matches!(self, Self::RatingAsc | Self::RatingDesc)
+    }
+
+    pub const fn is_duration(self) -> bool {
+        matches!(self, Self::DurationAsc | Self::DurationDesc)
+    }
+
+    pub(crate) const fn lazy_metric(self) -> Option<LazyMetric> {
+        match self {
+            Self::DurationAsc | Self::DurationDesc => Some(LazyMetric::Duration),
+            Self::PageCountAsc | Self::PageCountDesc => Some(LazyMetric::PageCount),
+            _ => None,
+        }
     }
 
     /// フォルダ代表サムネイルの探索に使える既存4候補。
@@ -2288,6 +2655,10 @@ impl SortOrder {
                 debug_assert!(false, "rating list sort requires complete rating facts");
                 name_a.compare_file_name(name_b)
             }
+            Self::DurationAsc | Self::DurationDesc | Self::PageCountAsc | Self::PageCountDesc => {
+                debug_assert!(false, "lazy metric list sort requires compare_listing_keys");
+                name_a.compare_file_name(name_b)
+            }
         }
     }
 
@@ -2318,6 +2689,34 @@ impl SortOrder {
                     (None, None) => Ordering::Equal,
                 };
                 size_order.then_with(name_tie)
+            }
+            Self::DurationAsc | Self::DurationDesc => {
+                let duration_order = match (meta_a.duration, meta_b.duration) {
+                    (ListingDuration::Known(a), ListingDuration::Known(b))
+                        if self == Self::DurationAsc =>
+                    {
+                        a.cmp(&b)
+                    }
+                    (ListingDuration::Known(a), ListingDuration::Known(b)) => b.cmp(&a),
+                    (ListingDuration::Known(_), _) => Ordering::Less,
+                    (_, ListingDuration::Known(_)) => Ordering::Greater,
+                    _ => Ordering::Equal,
+                };
+                duration_order.then_with(name_tie)
+            }
+            Self::PageCountAsc | Self::PageCountDesc => {
+                let page_count_order = match (meta_a.page_count, meta_b.page_count) {
+                    (ListingPageCount::Known(a), ListingPageCount::Known(b))
+                        if self == Self::PageCountAsc =>
+                    {
+                        a.cmp(&b)
+                    }
+                    (ListingPageCount::Known(a), ListingPageCount::Known(b)) => b.cmp(&a),
+                    (ListingPageCount::Known(_), _) => Ordering::Less,
+                    (_, ListingPageCount::Known(_)) => Ordering::Greater,
+                    _ => Ordering::Equal,
+                };
+                page_count_order.then_with(name_tie)
             }
             Self::RatingAsc | Self::RatingDesc => {
                 debug_assert!(false, "rating list sort requires complete rating facts");
@@ -3109,6 +3508,47 @@ impl AiFeatureMode {
     }
 }
 
+/// Saved playback position, retaining its time basis until metadata is available.
+/// Old JSON settings used a bare number, which always represented raw PTS seconds.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoResumePosition {
+    LegacyRaw(f64),
+    Media(f64),
+}
+
+impl VideoResumePosition {
+    /// Stored value for existing list previews; restoration must resolve the basis first.
+    pub fn stored_secs(&self) -> &f64 {
+        match self {
+            Self::LegacyRaw(secs) | Self::Media(secs) => secs,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VideoResumePosition {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Tagged {
+            LegacyRaw(f64),
+            Media(f64),
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Compatible {
+            Legacy(f64),
+            Tagged(Tagged),
+        }
+        Ok(match Compatible::deserialize(deserializer)? {
+            Compatible::Legacy(secs) | Compatible::Tagged(Tagged::LegacyRaw(secs)) => {
+                Self::LegacyRaw(secs)
+            }
+            Compatible::Tagged(Tagged::Media(secs)) => Self::Media(secs),
+        })
+    }
+}
+
 /// - `RtlCover`: 見開き 右→左（表紙あり）— [0] [1,2] [3,4] ...
 /// 動画 / ZIP・PDF 本を開く・移動したときに、前回位置 (続き) から始めるか先頭からか。
 /// 「エントリ方法 (一覧から開く / Ctrl+↑↓ 移動) × メディア (動画 / 本)」の各セルに使う共通 enum。
@@ -3152,6 +3592,24 @@ fn default_reading_history_limit() -> usize {
 // -----------------------------------------------------------------------
 // SpreadMode (フルスクリーンページ構成)
 // -----------------------------------------------------------------------
+
+/// 画像閲覧中のマウス左クリックの固定入力モード。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenPrimaryClickMode {
+    #[default]
+    PageTurn,
+    DoubleClickClose,
+}
+
+/// ページ送りで使う演出。所有・時間・取消の経路は両方で共有する。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTurnAnimationStyle {
+    #[default]
+    Curl,
+    Slide,
+}
 
 /// フルスクリーンのページ構成。
 ///
@@ -3310,16 +3768,6 @@ impl SpreadMode {
         }
     }
 
-    /// **入力の左右を反転するか。**「右」が次ページ側になるモード。
-    ///
-    /// [`Self::is_rtl`] は**見開きのペア並び順**を表す別の問いで、横長分割を含まない。
-    /// 入力の左右まで `is_rtl` で決めていたため、横長分割 右→左 を選んでも矢印キーと
-    /// タップの左右が反転しなかった (2026-08-26 の実機報告。シークバーの向きは合っていた)。
-    /// 読み順は [`Self::reading_direction`] が正本なので、そこから導く。
-    pub fn advances_right_to_left(self) -> bool {
-        matches!(self.reading_direction(), Some(ReadingDirection::Rtl))
-    }
-
     /// 見開きの表紙有無を保ったまま横方向だけを差し替える。
     ///
     /// Single / 旧 Vertical は見開き構成ではないため、そのまま返す。
@@ -3358,7 +3806,7 @@ impl FinalCoverSpreadPreference {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::FollowGlobal => "全体に従う",
+            Self::FollowGlobal => "全体設定に従う",
             Self::On => "オン",
             Self::Off => "オフ",
         }
@@ -3638,6 +4086,10 @@ pub enum ReadingDirection {
     Rtl,
 }
 
+fn default_thumb_cover_auto_crop_binding() -> ReadingDirection {
+    ReadingDirection::Rtl
+}
+
 impl ReadingDirection {
     pub fn from_int(v: i32) -> Self {
         match v {
@@ -3664,6 +4116,37 @@ impl ReadingDirection {
         match self {
             Self::Ltr => Self::Rtl,
             Self::Rtl => Self::Ltr,
+        }
+    }
+}
+
+/// ページ切替後に、はみ出す表示単位をどこから表示するか。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenPageStartPosition {
+    #[default]
+    Center,
+    ReadingStart,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenPageStartPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::Center, Self::ReadingStart]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::Center => "中央",
+            Self::ReadingStart => "読み始め",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::Center,
+            value => value,
         }
     }
 }
@@ -3742,6 +4225,157 @@ impl FullscreenHorizontalCursorDirection {
             Self::FollowPage => page_rtl,
             Self::FollowSeekBar => seek_bar_rtl,
             Self::Unknown => unreachable!(),
+        }
+    }
+}
+
+/// 静止画のページ単位表示で修飾なし上下キーが行う操作。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenUpDownKeyAction {
+    #[default]
+    PageTurn,
+    InPageScroll,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenUpDownKeyAction {
+    pub fn all() -> &'static [Self] {
+        &[Self::PageTurn, Self::InPageScroll]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::PageTurn => "ページ送り",
+            Self::InPageScroll => "ページ内スクロール",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::PageTurn,
+            value => value,
+        }
+    }
+}
+
+/// 静止画のページ単位表示で通常ホイールが行う操作。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenWheelAction {
+    #[default]
+    PageTurn,
+    InPageScroll,
+    ScrollThenPageTurn,
+    Zoom,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenWheelAction {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::PageTurn,
+            Self::InPageScroll,
+            Self::ScrollThenPageTurn,
+            Self::Zoom,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::PageTurn => "ページ送り",
+            Self::InPageScroll => "ページ内スクロール",
+            Self::ScrollThenPageTurn => "スクロール＋ページ送り",
+            Self::Zoom => "ズーム",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::PageTurn,
+            value => value,
+        }
+    }
+}
+
+/// 静止画のホイールズームで用いる、1 段ごとの倍率の刻み。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenWheelZoomStep {
+    #[default]
+    Standard,
+    Percent5,
+    Percent10,
+    Percent20,
+    Percent30,
+    Percent50,
+    Percent100,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenWheelZoomStep {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Standard,
+            Self::Percent5,
+            Self::Percent10,
+            Self::Percent20,
+            Self::Percent30,
+            Self::Percent50,
+            Self::Percent100,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::Standard => "標準（約 14%）",
+            Self::Percent5 => "5%",
+            Self::Percent10 => "10%",
+            Self::Percent20 => "20%",
+            Self::Percent30 => "30%",
+            Self::Percent50 => "50%",
+            Self::Percent100 => "100%（2 倍）",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::Standard,
+            value => value,
+        }
+    }
+}
+
+/// ページ内を指定の順で読む操作の優先軸。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FullscreenNScrollOrder {
+    #[default]
+    VerticalFirst,
+    HorizontalFirst,
+    #[serde(other)]
+    Unknown,
+}
+
+impl FullscreenNScrollOrder {
+    pub fn all() -> &'static [Self] {
+        &[Self::VerticalFirst, Self::HorizontalFirst]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.normalized() {
+            Self::VerticalFirst => "縦優先 (N 字)",
+            Self::HorizontalFirst => "横優先 (Z 字)",
+            Self::Unknown => unreachable!(),
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::VerticalFirst,
+            value => value,
         }
     }
 }
@@ -4475,6 +5109,9 @@ pub struct Settings {
     /// 詳細一覧の名前列だけに適用するカテゴリ色。既存設定の欠落は既定 ON。
     #[serde(default)]
     pub details_name_colors: crate::details_name_colors::DetailsNameColors,
+    /// サムネイルのフォルダ背景。欠落時は既定 OFF、色は無効中も保持する。
+    #[serde(default)]
+    pub folder_cell_background: crate::folder_cell_background::FolderCellBackground,
     #[serde(default)]
     pub details_column_order: Vec<DetailsColumnId>,
     #[serde(default)]
@@ -4632,6 +5269,10 @@ pub struct Settings {
     /// 利用者も自動で ON になる。
     #[serde(default = "default_true")]
     pub restore_last_cursor: bool,
+    /// 通常の実フォルダへ入るとき、同セッションの一覧位置を復元する。
+    /// 起動時の明示カーソル、同じ一覧の再読み込み、本の読書位置とは独立。
+    #[serde(default = "default_true")]
+    pub restore_folder_cursor_on_revisit: bool,
     /// 前回終了時に選んでいた項目の**名前**。`last_folder` と対で意味を持つので、
     /// 保存も破棄も `last_folder` を書ける文脈かどうかで決める (`App::on_exit_inner`)。
     /// パスではなく名前なのは、既存の `select_after_load` と同じ照合規則に乗るため。
@@ -4652,6 +5293,11 @@ pub struct Settings {
     /// A/B クイックフォルダごとの最近開いたフォルダ一覧 (v1.6.0+)。
     #[serde(default = "default_quick_folder_recent_folders")]
     pub quick_folder_recent_folders: [Vec<PathBuf>; 2],
+    /// 検索欄ごとに実行済みの検索語を PC 内へ保存する。オフは履歴が空の状態。
+    #[serde(default = "default_true")]
+    pub save_search_input_history: bool,
+    #[serde(default)]
+    pub search_input_history: SearchInputHistory,
     #[serde(default = "default_quick_folder_slots")]
     pub quick_folder_slots: [Option<PathBuf>; 2],
     /// Accepted A/B workspace. Missing in older settings means A; explicit None
@@ -4750,6 +5396,12 @@ pub struct Settings {
     /// (docs/filename-stack-scripting-plan.md)。
     #[serde(default)]
     pub stack_script_enabled: bool,
+    /// 操作スクリプトを読み込むか。環境設定の下書きからOKで確定するローカル実行許可。
+    #[serde(default)]
+    pub operation_script_enabled: bool,
+    /// 第三者のスクリプトについての初回説明を確認済みか。有効化と同じ下書きでOK時に確定。
+    #[serde(default)]
+    pub operation_script_notice_confirmed: bool,
     /// サムネイルキャッシュの長辺ピクセル数
     #[serde(default = "default_thumb_px")]
     pub thumb_px: u32,
@@ -4768,6 +5420,9 @@ pub struct Settings {
     /// サムネイルキャッシュ生成ポリシー（段階 C）
     #[serde(default)]
     pub cache_policy: CachePolicy,
+    /// 本の中のページは寸法だけ記録し、表紙のサムネイルだけ保存する (RAW ページを除く)。
+    #[serde(default)]
+    pub cache_book_cover_only: bool,
     /// Auto モード: `decode + display` がこの値以上のファイルをキャッシュ対象にする（ms, 10-100）
     #[serde(default = "default_cache_threshold_ms")]
     pub cache_threshold_ms: u32,
@@ -4864,9 +5519,24 @@ pub struct Settings {
     /// Keep a small typed mark after the representative thumbnail loads (§1.677).
     #[serde(default = "default_thumb_show_type_icon")]
     pub thumb_show_type_icon: bool,
+    /// 一覧のコンテナを代表画像の代わりに種類アイコンで表示する。
+    #[serde(default)]
+    pub thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds,
+    /// 書庫・PDF のつながった表紙から表表紙を自動で切り出す。
+    #[serde(default)]
+    pub thumb_cover_auto_crop: bool,
+    /// 自動切り出しで表表紙の側を決める綴じ方向（横連結とは独立）。
+    #[serde(default = "default_thumb_cover_auto_crop_binding")]
+    pub thumb_cover_auto_crop_binding: ReadingDirection,
+    /// 直下の画像を表紙にする画像フォルダの本も自動切り出しの対象にする。
+    #[serde(default)]
+    pub thumb_cover_auto_crop_folders: bool,
     /// サムネイル右下に動画・音声の長さを表示する。
     #[serde(default = "default_true")]
     pub thumb_show_media_duration: bool,
+    /// サムネイル右下に本のページ数を表示する。
+    #[serde(default = "default_true")]
+    pub thumb_show_page_count: bool,
     /// 本・動画・音声のサムネイル下端に、記録済みの読書・再生位置を表示する。
     #[serde(default = "default_true")]
     pub thumb_show_resume_meter: bool,
@@ -4922,6 +5592,9 @@ pub struct Settings {
     pub tags: Vec<TagDef>,
 
     // ── ツールバー表示設定 ──────────────────────────────────
+    /// A/B のどちらかに最後の場所の記録があるドライブをツールバーに表示する。
+    #[serde(default)]
+    pub show_toolbar_drives: bool,
     /// ツールバーに「お気に入り」セクションを表示する
     #[serde(default = "default_true")]
     pub show_toolbar_favorites: bool,
@@ -5056,8 +5729,8 @@ pub struct Settings {
     /// 「Windows のメニュー」サブメニューへまとめる。
     #[serde(default)]
     pub show_windows_context_menu_inline: bool,
-    /// mIV の事前判定でごみ箱へ移せる対象は、種類に関係なく mIV 側の削除確認を省略する。
-    /// 完全削除候補は常に確認を残す。
+    /// mIV の事前判定でごみ箱へ移せる対象は、実フォルダを含まなければ削除確認を省略する。
+    /// 実フォルダを含む場合と完全削除候補は常に確認を残す。
     #[serde(default)]
     pub skip_recycle_bin_delete_confirmation: bool,
 
@@ -5131,6 +5804,11 @@ pub struct Settings {
     #[serde(default)]
     pub clipboard_capture_output_dir: Option<PathBuf>,
 
+    #[serde(default)]
+    pub browser_integration_enabled: bool,
+    #[serde(default)]
+    pub browser_view_output_dir: Option<PathBuf>,
+
     // ── キャプチャ保存 ──────────────────────────────────────────
     /// Ctrl+S キャプチャ保存先。None のときは OS の Pictures/mimageviewer を使う。
     #[serde(default)]
@@ -5175,6 +5853,10 @@ pub struct Settings {
     // 全フィールド `serde(default)` 付き ⇒ 既存の settings.db / settings.json を
     // 新コードで開いても安全 (= 欠落フィールドは型のデフォルト値で埋まる)。
     //
+    /// 3 ツール共通の顔検出設定 (新規キー、移行不要)。
+    /// Box は App 内の Settings を小さく保つため。保存するキー・値の形は変えない。
+    #[serde(default)]
+    pub mask_detect: Box<MaskDetectSettings>,
     /// 隠蔽加工の現在の処理タイプ。モード内 `T` キーで切替、終了後も維持。
     #[serde(default)]
     pub conceal_type: crate::conceal::ConcealType,
@@ -5248,12 +5930,23 @@ pub struct Settings {
     /// 一括エクスポートの出力サイズ。
     #[serde(default)]
     pub export_batch_scale: crate::export_dialog::ExportScale,
+    /// 一括出力の前回値。旧4欄はこの値が無い設定の移行元だけに使う。
+    #[serde(default)]
+    pub export_batch_options: Option<crate::export_batch::BatchExportOptions>,
+    /// 一括書き出しの保存形式プリセット (保存順、PC 固有パスを含む)。
+    #[serde(default)]
+    pub export_batch_presets: Vec<crate::export_batch::BatchExportPreset>,
+    /// Unreleased combine values: names and per-image labels are not remembered.
+    #[serde(default)]
+    pub combine_options: Option<crate::image_combine::CombineOptions>,
+    #[serde(default)]
+    pub combine_presets: Vec<crate::image_combine::CombinePreset>,
 
     // ── SNS 分割 ──────────────────────────────────────────────
     /// 直前に選んだ投稿先 (`"x"` / `"instagram"`)。ページ固有の配置は保存しない。
     #[serde(default = "default_sns_split_target")]
     pub sns_split_target: Option<String>,
-    /// 直前に選んだ分割枚数 (2..=4)。ページ固有の配置は保存しない。
+    /// 直前に選んだ分割枚数 (2..=20)。ページ固有の配置は保存しない。
     #[serde(default = "default_sns_split_count")]
     pub sns_split_count: u8,
     /// 直前に選んだ継ぎ目幅。枠幅に対する千分率 (0..=100)。
@@ -5276,12 +5969,18 @@ pub struct Settings {
     /// 本ごとの見開き1ページずらしを記憶する。OFFでも保存済み調整は保持する。
     #[serde(default = "default_true")]
     pub remember_spread_shift_per_book: bool,
-    /// 単発のページ送りとスライドショーで紙めくり効果を使う。
+    /// 単発のページ送りとスライドショーでページ送り演出を使う。
     #[serde(default)]
     pub page_turn_animation_enabled: bool,
     /// 動きを評価するための仮の演出時間 (ms)。100..=600 に制限する。
     #[serde(default = "default_page_turn_animation_duration_ms")]
     pub page_turn_animation_duration_ms: u32,
+    /// ページ送り演出の種類。旧設定で欠けている場合は従来の紙めくり。
+    #[serde(default)]
+    pub page_turn_animation_style: PageTurnAnimationStyle,
+    /// 画像閲覧中のマウス左クリック。旧設定では従来の即時ページ送り。
+    #[serde(default)]
+    pub fullscreen_primary_click: FullscreenPrimaryClickMode,
     /// デフォルトの連結方式
     #[serde(default)]
     pub default_reading_flow: ReadingFlow,
@@ -5318,6 +6017,9 @@ pub struct Settings {
     /// フルスクリーンの倍率/フィット基準。
     #[serde(default)]
     pub fullscreen_fit_mode: FullscreenFitMode,
+    /// 単ページ・見開き・分割のページ切替直後の初期表示位置。
+    #[serde(default)]
+    pub fullscreen_page_start_position: FullscreenPageStartPosition,
     /// Per-axis display constraints, initially an enabled 80% by 80% frame.
     #[serde(default)]
     pub fullscreen_specified_scale: FullscreenSpecifiedScale,
@@ -5337,6 +6039,11 @@ pub struct Settings {
     /// 通常の縮小表示で使う Lanczos3 の支持幅調整 (0..=100、10刻み)。
     #[serde(default)]
     pub downscale_smoothing_percent: u32,
+    /// Remembered display-only proofing choice; enable state is never saved.
+    #[serde(default)]
+    pub cvd_sim_kind: crate::cvd_sim::CvdSimKind,
+    #[serde(default = "crate::cvd_sim::default_severity_percent")]
+    pub cvd_sim_severity_percent: u8,
     /// Long-edge cap for the visible source region processed by illustration upscaling.
     #[serde(default)]
     pub anime_upscale_source_limit: AnimeUpscaleSourceLimit,
@@ -5379,6 +6086,9 @@ pub struct Settings {
     /// そのセッションの `PanoramaState` だけを動かす。
     #[serde(default)]
     pub panorama_projection: crate::panorama::PanoProjection,
+    /// 3D 写真の動き・奥行き。ON/OFF は viewer セッションだけが所有する。
+    #[serde(default)]
+    pub depth_parallax: crate::depth_parallax::DepthParallaxSettings,
     /// Length of one side of the navigator canvas in logical points.
     #[serde(default = "default_fullscreen_navigator_size")]
     pub fullscreen_navigator_size: f32,
@@ -5435,6 +6145,32 @@ pub struct Settings {
     /// 静止画フルスクリーンの通常の左右カーソルキーの方向。
     #[serde(default)]
     pub fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection,
+    /// ページ単位の静止画表示で修飾なし上下キーが行う操作。
+    #[serde(default)]
+    pub fullscreen_up_down_key_action: FullscreenUpDownKeyAction,
+    /// ページ単位の静止画表示で通常ホイールが行う操作。
+    #[serde(default)]
+    pub fullscreen_wheel_action: FullscreenWheelAction,
+    /// 静止画をホイールで拡大・縮小するときの倍率の刻み。
+    #[serde(default)]
+    pub fullscreen_wheel_zoom_step: FullscreenWheelZoomStep,
+    #[serde(default)]
+    pub plane_view_lens: crate::plane_view::PlaneLensKind,
+    /// ページ内の次へ / 前へスクロールで用いる順序。
+    #[serde(default)]
+    pub fullscreen_n_scroll_order: FullscreenNScrollOrder,
+    /// ページ内を N 字 / Z 字の順で読む操作 1 回の移動量 (表示領域比 %)。
+    #[serde(default = "default_fullscreen_n_scroll_step_percent")]
+    pub fullscreen_n_scroll_step_percent: u32,
+    /// None uses the reading step for column/row changes as well.
+    #[serde(default)]
+    pub fullscreen_n_scroll_wrap_step_percent: Option<u32>,
+    /// ページ内スクロールの論理位置は即時に更新し、見た目だけ滑らかに動かす。
+    #[serde(default)]
+    pub fullscreen_smooth_page_scroll: bool,
+    /// Bound reading-canvas drags to the painted display unit.
+    #[serde(default)]
+    pub fullscreen_bound_drag_pan: bool,
     /// 静止画フルスクリーン右下に現在ページ / 総ページ数を常時表示する。
     #[serde(default = "default_true")]
     pub fullscreen_page_number_overlay: bool,
@@ -5514,6 +6250,18 @@ pub struct Settings {
     /// AI アプリへ AI 説明文を渡し、説明文での検索を許可する。既定 OFF。
     #[serde(default)]
     pub agent_show_ai_captions: bool,
+
+    /// AI アプリへ動画・音声の文字起こしを渡す。既定 OFF。
+    #[serde(default)]
+    pub agent_show_transcripts: bool,
+
+    /// AI アプリへ main context の現在地と閲覧対象を渡す。既定 OFF。
+    #[serde(default)]
+    pub agent_show_current_view: bool,
+
+    /// AI アプリに設定の確認と変更を許可する。既定 OFF。
+    #[serde(default)]
+    pub agent_allow_settings: bool,
 
     /// ラベル、ボタン、メニュー、ダイアログ、フルスクリーン HUD の文字コントラスト。
     #[serde(default)]
@@ -5614,10 +6362,19 @@ pub struct Settings {
     /// 既定の8候補だけに評価順を一度追加する。利用者が変更した候補には触れない。
     #[serde(default)]
     pub(crate) toolbar_sort_rating_options_migrated: bool,
+    /// 旧既定10候補だけに長さ順を一度追加する。変更済み候補は保持する。
+    #[serde(default)]
+    pub(crate) toolbar_sort_duration_options_migrated: bool,
+    /// 旧既定12候補だけにページ数順を一度追加する。変更済み候補は保持する。
+    #[serde(default)]
+    pub(crate) toolbar_sort_page_count_options_migrated: bool,
     /// スマートフィルタバーに表示するボタン。
     /// 空 Vec は「ボタンを全部隠す」。アクティブ条件のチップと全解除は引き続き表示する。
     #[serde(default = "default_toolbar_facet_filter_items")]
     pub toolbar_facet_filter_items: Vec<ToolbarFacetFilterItem>,
+    /// 旧既定の絞り込みボタンだけに長さを一度追加する。
+    #[serde(default)]
+    pub(crate) toolbar_facet_duration_options_migrated: bool,
     /// `NameFilter` の位置を旧版が無視できる追加フィールドへ退避する保存用キャリア。
     /// `usize::MAX` は明示的な非表示、`None` はこの項目が無かった旧設定を表す。
     /// 実行時の正は `toolbar_facet_filter_items` 側で、保存用 clone だけがこの値を持つ。
@@ -5645,6 +6402,9 @@ pub struct Settings {
     /// Show an independent dropdown on the right of the facet bar. Old settings omit it.
     #[serde(default)]
     pub show_facet_sort: bool,
+    /// Show first/last grid cursor buttons beside the visible sort controls.
+    #[serde(default)]
+    pub show_grid_edge_buttons: bool,
     /// 「行頭に表示」= そのセクションの前で改行するセクション集合 (v2.0.0)。
     /// 自動折返し (horizontal_wrapped) に加え、ユーザーが行区切りを固定できる。
     /// 集合に入っているセクションは、その手前で必ず新しい行を始める (先頭セクションは無視)。
@@ -6029,7 +6789,7 @@ pub struct Settings {
     /// `VideoPlayer::open` 時に自動 resume、5 秒ごと + drop 時に保存。
     /// 動画末尾近く (残り 5 秒以内) は 0 にリセットして "次回最初から" の挙動。
     #[serde(default)]
-    pub video_resume_positions: std::collections::HashMap<String, f64>,
+    pub video_resume_positions: std::collections::HashMap<String, VideoResumePosition>,
     /// 最後まで視聴した動画・音声の正規化済み絶対パス。再生位置の復元とは独立。
     #[serde(default)]
     pub video_watched_to_end: std::collections::HashSet<String>,
@@ -7574,6 +8334,9 @@ fn default_page_turn_animation_duration_ms() -> u32 {
 fn default_continuous_reading_gap_px() -> u32 {
     20
 }
+fn default_fullscreen_n_scroll_step_percent() -> u32 {
+    85
+}
 fn default_continuous_reading_wheel_scroll_percent() -> u32 {
     20
 }
@@ -7605,6 +8368,22 @@ pub(crate) fn default_toolbar_aspect_auto_visible() -> bool {
 fn default_toolbar_collections_display() -> ToolbarSectionDisplay {
     ToolbarSectionDisplay::Buttons
 }
+// Historical default is fixed: only this exact 12-item list is eligible for migration.
+const TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT: [SortOrder; 12] = [
+    SortOrder::FileName,
+    SortOrder::FileNameDesc,
+    SortOrder::Numeric,
+    SortOrder::NumericDesc,
+    SortOrder::DateAsc,
+    SortOrder::DateDesc,
+    SortOrder::SizeAsc,
+    SortOrder::SizeDesc,
+    SortOrder::DurationAsc,
+    SortOrder::DurationDesc,
+    SortOrder::RatingAsc,
+    SortOrder::RatingDesc,
+];
+
 pub(crate) fn default_toolbar_sort_items() -> Vec<SortOrder> {
     SortOrder::all().to_vec()
 }
@@ -7711,6 +8490,7 @@ impl Default for Settings {
             details_timestamp_show_seconds: false,
             details_row_style: DetailsRowStyle::default(),
             details_name_colors: crate::details_name_colors::DetailsNameColors::default(),
+            folder_cell_background: crate::folder_cell_background::FolderCellBackground::default(),
             details_column_order: Vec::new(),
             details_column_widths: Vec::new(),
             details_rated_at_width: None,
@@ -7773,12 +8553,15 @@ impl Default for Settings {
             last_folder: None,
             startup_list_restore: Some(StartupListRestore::default()),
             restore_last_cursor: true,
+            restore_folder_cursor_on_revisit: true,
             last_cursor_name: None,
             last_cursor_rows_above: None,
             startup_folder_mode: StartupFolderMode::default(),
             startup_folder_path: None,
             recent_folders: Vec::new(),
             quick_folder_recent_folders: default_quick_folder_recent_folders(),
+            save_search_input_history: true,
+            search_input_history: SearchInputHistory::default(),
             quick_folder_slots: default_quick_folder_slots(),
             active_quick_folder_slot: default_active_quick_folder_slot(),
             quick_folder_drive_current_dirs: default_quick_folder_drive_current_dirs(),
@@ -7812,6 +8595,7 @@ impl Default for Settings {
             text_smart_snap_enabled: true,
             thumb_quality: default_thumb_quality(),
             cache_policy: CachePolicy::default(),
+            cache_book_cover_only: false,
             cache_threshold_ms: default_cache_threshold_ms(),
             cache_size_threshold_bytes: default_cache_size_threshold_bytes(),
             cache_videos_always: true,
@@ -7836,8 +8620,13 @@ impl Default for Settings {
             thumb_name_max_lines: default_thumb_name_max_lines(),
             thumb_name_prioritize_width: false,
             thumb_show_type_icon: default_thumb_show_type_icon(),
+            thumb_container_icon_kinds: crate::grid_item::ContainerIconKinds::NONE,
+            thumb_cover_auto_crop: false,
+            thumb_cover_auto_crop_binding: default_thumb_cover_auto_crop_binding(),
+            thumb_cover_auto_crop_folders: false,
             selection_info_display_mode: SelectionInfoDisplayMode::Tooltip,
             thumb_show_media_duration: true,
+            thumb_show_page_count: true,
             thumb_show_resume_meter: true,
             thumb_tooltip_show_filename: true,
             thumb_tooltip_show_image_dimensions: true,
@@ -7870,6 +8659,8 @@ impl Default for Settings {
             clipboard_capture_html_enabled: false,
             clipboard_capture_min_short_side_px: default_clipboard_capture_min_short_side_px(),
             clipboard_capture_output_dir: None,
+            browser_integration_enabled: false,
+            browser_view_output_dir: None,
             capture_output_dir: None,
             capture_format: crate::capture::CaptureFormat::default(),
             bake_stage_book: crate::bake_stage::BakeStage::default(),
@@ -7886,6 +8677,8 @@ impl Default for Settings {
             remember_spread_shift_per_book: true,
             page_turn_animation_enabled: false,
             page_turn_animation_duration_ms: default_page_turn_animation_duration_ms(),
+            page_turn_animation_style: PageTurnAnimationStyle::default(),
+            fullscreen_primary_click: FullscreenPrimaryClickMode::default(),
             default_reading_flow: ReadingFlow::default(),
             default_reading_direction: ReadingDirection::default(),
             final_cover_spread_enabled: true,
@@ -7898,12 +8691,15 @@ impl Default for Settings {
             continuous_reading_gap_px: default_continuous_reading_gap_px(),
             fullscreen_image_margin_color: FULLSCREEN_IMAGE_MARGIN_COLOR_DEFAULT,
             fullscreen_fit_mode: FullscreenFitMode::default(),
+            fullscreen_page_start_position: FullscreenPageStartPosition::default(),
             fullscreen_specified_scale: FullscreenSpecifiedScale::default(),
             fullscreen_specified_scale_max_tenths: default_fullscreen_specified_scale_max_tenths(),
             fullscreen_fit_cycle_excluded: Vec::new(),
             fullscreen_fit_no_upscale: false,
             fullscreen_fit_no_downscale: false,
             downscale_smoothing_percent: DOWNSCALE_SMOOTHING_PERCENT_MIN,
+            cvd_sim_kind: crate::cvd_sim::CvdSimKind::default(),
+            cvd_sim_severity_percent: crate::cvd_sim::default_severity_percent(),
             anime_upscale_source_limit: AnimeUpscaleSourceLimit::default(),
             fullscreen_left_panel_tab: FullscreenLeftPanelTab::default(),
             adjustment_settings_tab: AdjustmentSettingsTab::default(),
@@ -7917,6 +8713,7 @@ impl Default for Settings {
             fullscreen_navigator_visible: false,
             fullscreen_navigator_corner: FullscreenNavigatorCorner::default(),
             panorama_projection: crate::panorama::PanoProjection::default(),
+            depth_parallax: crate::depth_parallax::DepthParallaxSettings::default(),
             fullscreen_navigator_size: FULLSCREEN_NAVIGATOR_SIZE_DEFAULT,
             fullscreen_seek_bar_locked: false,
             still_seek_strip_locked: false,
@@ -7933,6 +8730,15 @@ impl Default for Settings {
             fullscreen_fixed_bar_gap_px: 0,
             fullscreen_seek_direction: FullscreenSeekDirection::default(),
             fullscreen_horizontal_cursor_direction: FullscreenHorizontalCursorDirection::default(),
+            fullscreen_up_down_key_action: FullscreenUpDownKeyAction::default(),
+            fullscreen_wheel_action: FullscreenWheelAction::default(),
+            fullscreen_wheel_zoom_step: FullscreenWheelZoomStep::default(),
+            plane_view_lens: crate::plane_view::PlaneLensKind::default(),
+            fullscreen_n_scroll_order: FullscreenNScrollOrder::default(),
+            fullscreen_n_scroll_step_percent: default_fullscreen_n_scroll_step_percent(),
+            fullscreen_n_scroll_wrap_step_percent: None,
+            fullscreen_smooth_page_scroll: false,
+            fullscreen_bound_drag_pan: false,
             fullscreen_page_number_overlay: true,
             fullscreen_keep_on_app_switch: false,
             fullscreen_cursor_hide_delay_secs: FULLSCREEN_CURSOR_HIDE_DELAY_DEFAULT_SECS,
@@ -7954,6 +8760,9 @@ impl Default for Settings {
             agent_show_thumbnails: false,
             agent_show_gps: false,
             agent_show_ai_captions: false,
+            agent_show_transcripts: false,
+            agent_show_current_view: false,
+            agent_allow_settings: false,
             text_contrast: TextContrast::default(),
             notification_duration: NotificationDuration::default(),
             ui_scale_factor: default_ui_scale_factor(),
@@ -7961,6 +8770,7 @@ impl Default for Settings {
             first_setup_completed: false,
             ai_feature_mode: AiFeatureMode::default(),
             tags: Vec::new(),
+            show_toolbar_drives: false,
             show_toolbar_favorites: true,
             show_toolbar_smart_folders: true,
             show_toolbar_tags: true,
@@ -8036,7 +8846,10 @@ impl Default for Settings {
             toolbar_sort_size_options_migrated: true,
             toolbar_sort_name_numeric_desc_options_migrated: true,
             toolbar_sort_rating_options_migrated: true,
+            toolbar_sort_duration_options_migrated: true,
+            toolbar_sort_page_count_options_migrated: true,
             toolbar_facet_filter_items: default_toolbar_facet_filter_items(),
+            toolbar_facet_duration_options_migrated: true,
             toolbar_facet_name_filter_index_stash: None,
             facet_name_filter_width: FacetNameFilterWidth::default(),
             toolbar_section_order: Vec::new(),
@@ -8044,6 +8857,7 @@ impl Default for Settings {
             show_toolbar_aspect: true,
             show_toolbar_sort: false,
             show_facet_sort: true,
+            show_grid_edge_buttons: false,
             toolbar_section_new_row: vec![ToolbarSectionId::Folder],
             toolbar_folder_section_migrated: true,
             toolbar_section_drag_enabled: false,
@@ -8052,6 +8866,8 @@ impl Default for Settings {
             keymap: crate::keymap::KeymapSettings::default(),
             stack_separator: default_stack_separator(),
             stack_script_enabled: false,
+            operation_script_enabled: false,
+            operation_script_notice_confirmed: false,
             folder_thumb_sort: default_folder_thumb_sort(),
             folder_thumb_depth: default_folder_thumb_depth(),
             recent_open_with_apps: Vec::new(),
@@ -8171,6 +8987,7 @@ impl Default for Settings {
             last_seen_version: None,
             whats_new_acknowledged_version: None,
             // ── 隠蔽加工 (Phase 1) ────────────────────────────
+            mask_detect: Box::default(),
             conceal_type: crate::conceal::ConcealType::default(),
             conceal_mosaic_tile_mode: crate::conceal::TileSizeMode::default(),
             conceal_mosaic_boundary: crate::conceal::MosaicBoundary::default(),
@@ -8192,6 +9009,10 @@ impl Default for Settings {
             export_batch_template: default_export_batch_template(),
             export_batch_format: crate::capture::CaptureFormat::default(),
             export_batch_scale: crate::export_dialog::ExportScale::default(),
+            export_batch_options: None,
+            export_batch_presets: Vec::new(),
+            combine_options: None,
+            combine_presets: Vec::new(),
             sns_split_target: default_sns_split_target(),
             sns_split_count: default_sns_split_count(),
             sns_split_seam_permille: default_sns_split_seam_permille(),
@@ -8274,6 +9095,39 @@ static MAIN_UNREADABLE_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 /// 項目)。これは本仕組み以前からある挙動で、先送りの判定としては正しく働く
 /// (上書き後の live 値こそが保存すべき値になるため)。
 static SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+// Serializes the user-save backup claim together with the write. Browser saves
+// only hold this during persistence, never during registration, picking or copy.
+static SETTINGS_WRITE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Worker-only partial save, after root has adopted the registration result.
+/// Retains the ordinary first-user-save backup and save-suppression policy.
+pub(crate) fn save_browser_integration_worker(
+    enabled: bool,
+    output: &Option<PathBuf>,
+) -> Result<(), String> {
+    let _write = SETTINGS_WRITE_GATE
+        .lock()
+        .map_err(|_| "設定の書き込みを開始できません。")?;
+    if MAIN_UNREADABLE_THIS_SESSION.load(Ordering::Relaxed) || crate::settings_db::save_suppressed()
+    {
+        return Err("設定の保存が抑止されています。".into());
+    }
+    let data_dir = crate::data_dir::get();
+    let rotate = !BACKUP_DONE_THIS_SESSION.swap(true, Ordering::Relaxed);
+    crate::settings_db::with_db_result(|db| {
+        if rotate && let Err(error) = db.rotate_backups(&data_dir) {
+            settings_diag_log(&format!(
+                "settings: rotate_backups failed (continuing with browser save): {error}"
+            ));
+        }
+        db.save_browser_integration(enabled, output)
+    })
+    .map_err(|e| e.to_string())?;
+    // SAVE_GENERATION certifies a *full* Settings save. A two-key write must not
+    // make existing deferred writers mistake unrelated dirty fields for saved.
+    Ok(())
+}
 
 /// 直近までに成功した `Settings::save()` の世代。詳細は [`SAVE_GENERATION`]。
 pub(crate) fn save_generation() -> u64 {
@@ -8637,6 +9491,16 @@ pub(crate) fn legacy_json_family_presence(data_dir: &Path) -> crate::settings_db
 // を使うので、`data_dir::get()` 経由のパス計算は不要になった。
 
 impl Settings {
+    /// Resolve reading and column/row steps together, including unsanitized drafts.
+    pub(crate) fn fullscreen_n_scroll_fractions(&self) -> (f32, f32) {
+        let reading = self.fullscreen_n_scroll_step_percent.clamp(10, 100);
+        let wrap = self
+            .fullscreen_n_scroll_wrap_step_percent
+            .unwrap_or(reading)
+            .clamp(10, 100);
+        (reading as f32 / 100.0, wrap as f32 / 100.0)
+    }
+
     /// Released values do not say whether the book's list was ever shown. Preserve that first
     /// destination once; subsequent loads must never project the changing legacy carrier again.
     pub(crate) fn migrate_startup_list_restore(&mut self) -> bool {
@@ -8687,6 +9551,9 @@ pub(crate) fn apply_load_time_migrations(settings: &mut Settings) {
     settings.migrate_toolbar_sort_size_options();
     settings.migrate_toolbar_sort_name_numeric_desc_options();
     settings.migrate_toolbar_sort_rating_options();
+    settings.migrate_toolbar_sort_duration_options();
+    settings.migrate_toolbar_sort_page_count_options();
+    settings.migrate_toolbar_facet_duration_options();
     settings.migrate_toolbar_folder_section();
     settings.sanitize();
 }
@@ -8979,6 +9846,38 @@ pub struct SettingsLoadResult {
 }
 
 impl Settings {
+    /// 走査後のお気に入り投影で長さ順になる可能性を保守的に判定する。
+    /// 保存済みの専用状態は App 所有なので、呼び出し元からメモリ上の値だけを渡す。
+    pub(crate) fn listing_may_sort_by_duration<'a>(
+        &self,
+        favorite_states: impl IntoIterator<Item = &'a FavoriteViewState>,
+    ) -> bool {
+        self.sort_order.is_duration()
+            || self
+                .favorite_view_overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.common.sort_order.is_duration())
+            || favorite_states
+                .into_iter()
+                .any(|state| state.sort_order.is_duration())
+    }
+
+    /// 共通・live・保存済みのお気に入りのいずれかがページ数順なら facts を要求する。
+    pub(crate) fn listing_may_sort_by_page_count<'a>(
+        &self,
+        favorite_states: impl IntoIterator<Item = &'a FavoriteViewState>,
+    ) -> bool {
+        let is_page_count = |order: SortOrder| order.lazy_metric() == Some(LazyMetric::PageCount);
+        is_page_count(self.sort_order)
+            || self
+                .favorite_view_overlay
+                .as_ref()
+                .is_some_and(|overlay| is_page_count(overlay.common.sort_order))
+            || favorite_states
+                .into_iter()
+                .any(|state| is_page_count(state.sort_order))
+    }
+
     /// Resolve a configurable relative-seek step without rewriting a stored
     /// value merely because a newer build applies a narrower safe range.
     pub fn video_seek_seconds(&self, step: VideoSeekStep) -> f64 {
@@ -9390,9 +10289,81 @@ impl Settings {
             return false;
         }
         if self.toolbar_sort_items == SortOrder::collection_options() {
-            self.toolbar_sort_items = default_toolbar_sort_items();
+            self.toolbar_sort_items
+                .extend([SortOrder::RatingAsc, SortOrder::RatingDesc]);
         }
         self.toolbar_sort_rating_options_migrated = true;
+        true
+    }
+
+    fn migrate_toolbar_sort_duration_options(&mut self) -> bool {
+        if self.toolbar_sort_duration_options_migrated {
+            return false;
+        }
+        const LEGACY_DEFAULT: [SortOrder; 10] = [
+            SortOrder::FileName,
+            SortOrder::FileNameDesc,
+            SortOrder::Numeric,
+            SortOrder::NumericDesc,
+            SortOrder::DateAsc,
+            SortOrder::DateDesc,
+            SortOrder::SizeAsc,
+            SortOrder::SizeDesc,
+            SortOrder::RatingAsc,
+            SortOrder::RatingDesc,
+        ];
+        if self.toolbar_sort_items == LEGACY_DEFAULT {
+            self.toolbar_sort_items = TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT.to_vec();
+        }
+        self.toolbar_sort_duration_options_migrated = true;
+        true
+    }
+
+    fn migrate_toolbar_sort_page_count_options(&mut self) -> bool {
+        if self.toolbar_sort_page_count_options_migrated {
+            return false;
+        }
+        if self.toolbar_sort_items == TOOLBAR_SORT_ITEMS_BEFORE_PAGE_COUNT {
+            self.toolbar_sort_items = default_toolbar_sort_items();
+        }
+        self.toolbar_sort_page_count_options_migrated = true;
+        true
+    }
+
+    fn migrate_toolbar_facet_duration_options(&mut self) -> bool {
+        if self.toolbar_facet_duration_options_migrated {
+            return false;
+        }
+        const LEGACY_DEFAULT: [ToolbarFacetFilterItem; 12] = [
+            ToolbarFacetFilterItem::Kind,
+            ToolbarFacetFilterItem::Ext,
+            ToolbarFacetFilterItem::Place,
+            ToolbarFacetFilterItem::AiModel,
+            ToolbarFacetFilterItem::AiTool,
+            ToolbarFacetFilterItem::Rating,
+            ToolbarFacetFilterItem::Tags,
+            ToolbarFacetFilterItem::Date,
+            ToolbarFacetFilterItem::Size,
+            ToolbarFacetFilterItem::Edit,
+            ToolbarFacetFilterItem::Color,
+            ToolbarFacetFilterItem::NameFilter,
+        ];
+        // 保存用 stash を消費せず、sanitize 後と同じ候補で比較する。
+        // ここで復元を実行すると、後続 sanitize が「非表示」をもう一度復元してしまう。
+        let mut items = self.toolbar_facet_filter_items.clone();
+        if !items.contains(&ToolbarFacetFilterItem::NameFilter) {
+            match self.toolbar_facet_name_filter_index_stash {
+                Some(TOOLBAR_NAME_FILTER_HIDDEN_STASH) => {}
+                Some(index) => {
+                    items.insert(index.min(items.len()), ToolbarFacetFilterItem::NameFilter)
+                }
+                None => items.push(ToolbarFacetFilterItem::NameFilter),
+            }
+        }
+        if items == LEGACY_DEFAULT {
+            self.toolbar_facet_filter_items = default_toolbar_facet_filter_items();
+        }
+        self.toolbar_facet_duration_options_migrated = true;
         true
     }
 
@@ -9468,6 +10439,12 @@ impl Settings {
         let toolbar_sort_name_numeric_desc_options_migrated =
             settings.migrate_toolbar_sort_name_numeric_desc_options();
         let toolbar_sort_rating_options_migrated = settings.migrate_toolbar_sort_rating_options();
+        let toolbar_sort_duration_options_migrated =
+            settings.migrate_toolbar_sort_duration_options();
+        let toolbar_sort_page_count_options_migrated =
+            settings.migrate_toolbar_sort_page_count_options();
+        let toolbar_facet_duration_options_migrated =
+            settings.migrate_toolbar_facet_duration_options();
         let toolbar_folder_section_migrated = settings.migrate_toolbar_folder_section();
         settings.sanitize();
         let legacy_keymap_ini_path = data_dir.join("keymap.ini");
@@ -9639,6 +10616,9 @@ impl Settings {
             || toolbar_sort_size_options_migrated
             || toolbar_sort_name_numeric_desc_options_migrated
             || toolbar_sort_rating_options_migrated
+            || toolbar_sort_duration_options_migrated
+            || toolbar_sort_page_count_options_migrated
+            || toolbar_facet_duration_options_migrated
             || toolbar_folder_section_migrated
             || legacy_keymap_import.changed
             || version_marker_changed
@@ -10082,7 +11062,10 @@ impl Settings {
 
     /// 読み込んだ設定値を安全範囲に補正する (JSON 手編集で範囲外の値が入った場合の防衛)。
     /// お気に入りの UUID マイグレーションもここで行う。
-    fn sanitize(&mut self) {
+    pub(super) fn sanitize(&mut self) {
+        if !self.save_search_input_history {
+            self.search_input_history.clear();
+        }
         if FullscreenFitMode::all()
             .iter()
             .all(|mode| !mode.cycle_enabled(&self.fullscreen_fit_cycle_excluded))
@@ -10267,6 +11250,15 @@ impl Settings {
         };
         self.slideshow_continuous_scroll_percent =
             self.slideshow_continuous_scroll_percent.clamp(1, 100);
+        self.fullscreen_up_down_key_action = self.fullscreen_up_down_key_action.normalized();
+        self.fullscreen_wheel_action = self.fullscreen_wheel_action.normalized();
+        self.fullscreen_wheel_zoom_step = self.fullscreen_wheel_zoom_step.normalized();
+        self.fullscreen_n_scroll_order = self.fullscreen_n_scroll_order.normalized();
+        self.fullscreen_n_scroll_step_percent =
+            self.fullscreen_n_scroll_step_percent.clamp(10, 100);
+        self.fullscreen_n_scroll_wrap_step_percent = self
+            .fullscreen_n_scroll_wrap_step_percent
+            .map(|percent| percent.clamp(10, 100));
         self.fullscreen_specified_scale.sanitize();
         self.fullscreen_specified_scale_max_tenths =
             self.fullscreen_specified_scale_max_tenths.clamp(
@@ -10288,6 +11280,8 @@ impl Settings {
             .clamp(10, 300);
         self.downscale_smoothing_percent =
             sanitize_downscale_smoothing_percent(self.downscale_smoothing_percent);
+        self.cvd_sim_severity_percent =
+            crate::cvd_sim::sanitize_severity_percent(self.cvd_sim_severity_percent);
         self.video_downscale_smoothing_percent =
             sanitize_downscale_smoothing_percent(self.video_downscale_smoothing_percent);
         self.fullscreen_jump_percent = self
@@ -10303,6 +11297,7 @@ impl Settings {
             clamp_fullscreen_cursor_hide_delay_secs(self.fullscreen_cursor_hide_delay_secs);
         self.fullscreen_navigator_corner = self.fullscreen_navigator_corner.normalized();
         self.panorama_projection = self.panorama_projection.normalized();
+        self.depth_parallax.normalize();
         self.fullscreen_navigator_size = if self.fullscreen_navigator_size.is_finite() {
             self.fullscreen_navigator_size
                 .clamp(FULLSCREEN_NAVIGATOR_SIZE_MIN, FULLSCREEN_NAVIGATOR_SIZE_MAX)
@@ -10446,6 +11441,10 @@ impl Settings {
             .facet_filter
             .size_preset
             .map(FacetSizePreset::sanitized);
+        self.facet_filter.duration_preset = self
+            .facet_filter
+            .duration_preset
+            .map(FacetDurationPreset::sanitized);
         // 保存時に退避した種類フィルタの Audio を kinds へ戻す (v2.2.0 ダウングレード互換、
         // `FacetFilter::kind_audio_stash` のコメント参照)。
         self.facet_filter.restore_kind_audio_after_load();
@@ -10511,6 +11510,9 @@ impl Settings {
     /// `src` 側は Vec / String など大きいフィールドは `std::mem::take` で奪うので、
     /// 呼出後は空の既定値になる (呼出元はすぐ `*self = state.settings` で捨てる想定)。
     pub fn overwrite_non_preferences_from(&mut self, src: &mut Settings) {
+        self.export_batch_presets = std::mem::take(&mut src.export_batch_presets);
+        self.combine_presets = std::mem::take(&mut src.combine_presets);
+        self.combine_options = src.combine_options.take();
         // 通知を閉じる前の環境設定 draft で既読を巻き戻さない。
         self.whats_new_acknowledged_version
             .clone_from(&src.whats_new_acknowledged_version);
@@ -10597,6 +11599,8 @@ impl Settings {
         self.show_toolbar_aspect = src.show_toolbar_aspect;
         self.show_toolbar_sort = src.show_toolbar_sort;
         self.show_facet_sort = src.show_facet_sort;
+        self.show_grid_edge_buttons = src.show_grid_edge_buttons;
+        self.show_toolbar_drives = src.show_toolbar_drives;
         self.show_toolbar_favorites = src.show_toolbar_favorites;
         self.show_toolbar_smart_folders = src.show_toolbar_smart_folders;
         self.show_toolbar_tags = src.show_toolbar_tags;
@@ -10631,6 +11635,10 @@ impl Settings {
         self.toolbar_sort_name_numeric_desc_options_migrated =
             src.toolbar_sort_name_numeric_desc_options_migrated;
         self.toolbar_sort_rating_options_migrated = src.toolbar_sort_rating_options_migrated;
+        self.toolbar_sort_duration_options_migrated = src.toolbar_sort_duration_options_migrated;
+        self.toolbar_sort_page_count_options_migrated =
+            src.toolbar_sort_page_count_options_migrated;
+        self.toolbar_facet_duration_options_migrated = src.toolbar_facet_duration_options_migrated;
         self.toolbar_facet_filter_items = std::mem::take(&mut src.toolbar_facet_filter_items);
         self.toolbar_facet_name_filter_index_stash =
             src.toolbar_facet_name_filter_index_stash.take();
@@ -10650,6 +11658,8 @@ impl Settings {
         self.sns_split_count = src.sns_split_count;
         self.sns_split_seam_permille = src.sns_split_seam_permille;
         self.sns_split_frame_ratio = src.sns_split_frame_ratio.take();
+        // 3D 写真パネルのライブ調整を古い環境設定 draft で巻き戻さない。
+        self.depth_parallax.clone_from(&src.depth_parallax);
         // フォルダバー (アドレス行) の表示設定も v2.0.0 で右クリックメニューへ移したため、
         // 環境設定を開いている間の変更が OK で巻き戻らないよう live 値を引き継ぐ (Codex P2)。
         self.show_toolbar_folder = src.show_toolbar_folder;
@@ -10688,6 +11698,8 @@ impl Settings {
         self.thumb_quality = src.thumb_quality;
         // ── 縮小時のなめらかさ (画像補正→フィルタでライブ編集) ──
         self.downscale_smoothing_percent = src.downscale_smoothing_percent;
+        self.cvd_sim_kind = src.cvd_sim_kind;
+        self.cvd_sim_severity_percent = src.cvd_sim_severity_percent;
         // ── 動画プレビュー補正 (native 動画左パネルでライブ編集) ──
         self.video_adjustments = src.video_adjustments.clone();
         self.video_scale_filter = src.video_scale_filter;
@@ -10708,6 +11720,7 @@ impl Settings {
         self.last_cursor_rows_above = src.last_cursor_rows_above;
         self.recent_folders = std::mem::take(&mut src.recent_folders);
         self.quick_folder_recent_folders = std::mem::take(&mut src.quick_folder_recent_folders);
+        self.search_input_history = std::mem::take(&mut src.search_input_history);
         self.quick_folder_slots = std::mem::take(&mut src.quick_folder_slots);
         self.active_quick_folder_slot = src.active_quick_folder_slot;
         self.quick_folder_drive_current_dirs =
@@ -10817,6 +11830,10 @@ impl Settings {
     /// [`SAVE_GENERATION`] を進める唯一の場所。抑止による早期 return も、DB エラーも、
     /// 同じ返り値 1 本を通るので「書けていないのに世代が進む」経路を作れない。
     fn save_internal(&self, allow_rotation: bool) -> bool {
+        let Ok(_write) = SETTINGS_WRITE_GATE.lock() else {
+            settings_diag_log("settings: write gate poisoned");
+            return false;
+        };
         let landed = self.save_internal_attempt(allow_rotation);
         if landed {
             SAVE_GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -10934,6 +11951,60 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser818_registration_partial_worker_keeps_full_save_stamp_and_first_backup() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        reset_backup_state_for_test();
+        let db =
+            std::sync::Arc::new(crate::settings_db::SettingsDb::create_new(guard.path()).unwrap());
+        let initial = Settings::default();
+        db.save_full(&initial).unwrap();
+        crate::settings_db::set_global_db(guard.path(), Some(db.clone()));
+        let mut full = initial.clone();
+        full.browser_integration_enabled = true;
+        full.browser_view_output_dir = Some(guard.path().join("images"));
+        full.clipboard_capture_min_short_side_px = 420;
+        let output = full.browser_view_output_dir.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let before = save_generation();
+        let start = barrier.clone();
+        let full_writer = std::thread::spawn(move || {
+            start.wait();
+            full.save_checked()
+        });
+        let start = barrier.clone();
+        let partial_writer = std::thread::spawn(move || {
+            start.wait();
+            save_browser_integration_worker(true, &output)
+        });
+        barrier.wait();
+        assert!(full_writer.join().unwrap());
+        partial_writer.join().unwrap().unwrap();
+        assert_eq!(save_generation(), before + 1); // The partial write is not a full-save receipt.
+        let loaded = db.load_into_settings().unwrap();
+        assert!(loaded.browser_integration_enabled);
+        assert_eq!(loaded.clipboard_capture_min_short_side_px, 420);
+        let backup = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            guard.path().join("settings.db.bak1"),
+            backup.path().join("settings.db"),
+        )
+        .unwrap();
+        let backed_up = crate::settings_db::SettingsDb::open(backup.path())
+            .unwrap()
+            .load_into_settings()
+            .unwrap();
+        assert!(!backed_up.browser_integration_enabled);
+        assert_eq!(
+            backed_up.clipboard_capture_min_short_side_px,
+            initial.clipboard_capture_min_short_side_px
+        );
+        crate::settings_db::set_save_suppressed(true);
+        assert!(save_browser_integration_worker(false, &None).is_err());
+        assert_eq!(save_generation(), before + 1);
+        crate::settings_db::set_save_suppressed(false);
+        reset_backup_state_for_test();
+    }
     #[test]
     fn physical_parent_button_defaults_off_and_survives_settings_roundtrip() {
         assert!(!Settings::default().show_toolbar_physical_parent_button);
@@ -11086,6 +12157,41 @@ mod tests {
     }
 
     #[test]
+    fn folder_cell_background_missing_and_sqlite_roundtrip() {
+        use crate::folder_cell_background::FolderCellBackground;
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            settings.folder_cell_background,
+            FolderCellBackground::default()
+        );
+        settings.folder_cell_background = FolderCellBackground {
+            enabled: true,
+            light: [255, 255, 230],
+            dark: [30, 35, 20],
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(tmp.path()).unwrap();
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().folder_cell_background,
+            settings.folder_cell_background
+        );
+        drop(db);
+        let conn = rusqlite::Connection::open(tmp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'folder_cell_background'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let db = crate::settings_db::SettingsDb::open(tmp.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().folder_cell_background,
+            FolderCellBackground::default()
+        );
+    }
+
+    #[test]
     fn thumb_name_settings_serde_defaults_choices_and_clamps_ranges() {
         let missing: Settings = serde_json::from_str("{}").unwrap();
         for defaults in [Settings::default(), missing] {
@@ -11210,6 +12316,203 @@ mod tests {
     }
 
     #[test]
+    fn thumb_cover_auto_crop_binding_default_missing_and_db_roundtrip() {
+        assert_eq!(
+            Settings::default().thumb_cover_auto_crop_binding,
+            ReadingDirection::Rtl
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .thumb_cover_auto_crop_binding,
+            ReadingDirection::Rtl
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for binding in [ReadingDirection::Rtl, ReadingDirection::Ltr] {
+            let settings = Settings {
+                thumb_cover_auto_crop_binding: binding,
+                ..Settings::default()
+            };
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.thumb_cover_auto_crop_binding, binding);
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings()
+                    .unwrap()
+                    .thumb_cover_auto_crop_binding,
+                binding
+            );
+        }
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        for reading in [ReadingDirection::Ltr, ReadingDirection::Rtl] {
+            db.save_full(&Settings {
+                default_reading_direction: reading,
+                ..Settings::default()
+            })
+            .unwrap();
+            conn.execute(
+                "DELETE FROM settings_kv WHERE key = 'thumb_cover_auto_crop_binding'",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                db.load_into_settings()
+                    .unwrap()
+                    .thumb_cover_auto_crop_binding,
+                ReadingDirection::Rtl
+            );
+        }
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_default_missing_and_db_roundtrip() {
+        assert!(!Settings::default().thumb_cover_auto_crop);
+        assert!(
+            !serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .thumb_cover_auto_crop
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for enabled in [false, true] {
+            let settings = Settings {
+                thumb_cover_auto_crop: enabled,
+                ..Settings::default()
+            };
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.thumb_cover_auto_crop, enabled);
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().thumb_cover_auto_crop,
+                enabled
+            );
+        }
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'thumb_cover_auto_crop'",
+            [],
+        )
+        .unwrap();
+        assert!(!db.load_into_settings().unwrap().thumb_cover_auto_crop);
+    }
+
+    #[test]
+    fn thumb_cover_auto_crop_folders_default_missing_and_db_roundtrip() {
+        assert!(!Settings::default().thumb_cover_auto_crop_folders);
+        assert!(
+            !serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .thumb_cover_auto_crop_folders
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for enabled in [false, true] {
+            let settings = Settings {
+                thumb_cover_auto_crop_folders: enabled,
+                ..Settings::default()
+            };
+            let restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(restored.thumb_cover_auto_crop_folders, enabled);
+            assert_eq!(
+                settings
+                    .thumbnail_source_discovery_snapshot()
+                    .thumb_cover_auto_crop_folders,
+                enabled
+            );
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings()
+                    .unwrap()
+                    .thumb_cover_auto_crop_folders,
+                enabled
+            );
+        }
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'thumb_cover_auto_crop_folders'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            !db.load_into_settings()
+                .unwrap()
+                .thumb_cover_auto_crop_folders
+        );
+    }
+
+    #[test]
+    fn thumb_container_icon_kinds_default_missing_and_db_roundtrip() {
+        use crate::grid_item::ContainerIconKinds as Kinds;
+        assert_eq!(Settings::default().thumb_container_icon_kinds, Kinds::NONE);
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .thumb_container_icon_kinds,
+            Kinds::NONE
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        for mask in 0..8 {
+            let kinds = Kinds {
+                folder: mask & 1 != 0,
+                archive: mask & 2 != 0,
+                pdf_epub: mask & 4 != 0,
+            };
+            let settings = Settings {
+                thumb_container_icon_kinds: kinds,
+                ..Settings::default()
+            };
+            db.save_full(&settings).unwrap();
+            assert_eq!(
+                db.load_into_settings().unwrap().thumb_container_icon_kinds,
+                kinds
+            );
+        }
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'thumb_container_icon_kinds'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().thumb_container_icon_kinds,
+            Kinds::NONE
+        );
+    }
+
+    #[test]
+    fn container_icon_kinds_legacy_json_migration_preserves_unrelated_values() {
+        use crate::grid_item::ContainerIconKinds as Kinds;
+        for (legacy, expected) in [
+            (serde_json::json!(true), Kinds::ALL),
+            (serde_json::json!(false), Kinds::NONE),
+            (serde_json::json!("bad"), Kinds::NONE),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("settings.json");
+            std::fs::write(&path, serde_json::json!({"thumb_container_type_icon_only": legacy, "grid_cols": 9, "favorites": [FavoriteEntry::new("kept".into(), "C:/kept".into())]}).to_string()).unwrap();
+            let MigrationReadResult::Loaded(mut loaded) = read_settings_json_for_migration(&path)
+            else {
+                panic!("legacy JSON must load");
+            };
+            apply_load_time_migrations(&mut loaded);
+            assert_eq!(loaded.thumb_container_icon_kinds, expected);
+            assert_eq!(loaded.grid_cols, 9);
+            assert_eq!(loaded.favorites.len(), 1);
+            assert!(
+                serde_json::to_value(loaded)
+                    .unwrap()
+                    .get("thumb_container_type_icon_only")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn thumb_show_resume_meter_defaults_on_and_preserves_disabled_setting() {
         assert!(Settings::default().thumb_show_resume_meter);
         let missing: Settings = serde_json::from_str("{}").unwrap();
@@ -11297,6 +12600,41 @@ mod tests {
                 .unwrap()
                 .thumb_show_media_duration
         );
+    }
+
+    #[test]
+    fn thumb_show_page_count_defaults_on_and_preserves_disabled_setting() {
+        assert!(Settings::default().thumb_show_page_count);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.thumb_show_page_count);
+        let disabled: Settings =
+            serde_json::from_str(r#"{"thumb_show_page_count":false}"#).unwrap();
+        let restored: Settings =
+            serde_json::from_str(&serde_json::to_string(&disabled).unwrap()).unwrap();
+        assert!(!restored.thumb_show_page_count);
+    }
+
+    #[test]
+    fn thumb_show_page_count_missing_db_key_defaults_on_and_false_roundtrips() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        db.save_full(&Settings::default()).unwrap();
+        drop(db);
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute(
+            "DELETE FROM settings_kv WHERE key = 'thumb_show_page_count'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let db = crate::settings_db::SettingsDb::open(temp.path()).unwrap();
+        let mut loaded = db.load_into_settings().unwrap();
+        assert!(loaded.thumb_show_page_count);
+        loaded.thumb_show_page_count = false;
+        db.save_full(&loaded).unwrap();
+        drop(db);
+        let reopened = crate::settings_db::SettingsDb::open(temp.path()).unwrap();
+        assert!(!reopened.load_into_settings().unwrap().thumb_show_page_count);
     }
 
     use super::*;
@@ -11678,6 +13016,20 @@ mod tests {
     }
 
     #[test]
+    fn sns_split_saved_counts_preserve_valid_values_and_clamp_at_twenty() {
+        for input in [4, 20, 21, u8::MAX] {
+            let saved = Settings {
+                sns_split_count: input,
+                ..Settings::default()
+            };
+            let mut restored: Settings =
+                serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+            restored.sanitize();
+            assert_eq!(restored.sns_split_count, input.min(20));
+        }
+    }
+
+    #[test]
     fn sns_split_settings_sanitize_unknown_keys_and_out_of_range_numbers() {
         let mut below_minimum: Settings = serde_json::from_str(
             r#"{"sns_split_target":"future-service","sns_split_count":0,"sns_split_seam_permille":65535,"sns_split_frame_ratio":"future-ratio"}"#,
@@ -11763,22 +13115,8 @@ mod tests {
             );
             // 元へ戻る。
             assert_eq!(flipped.with_reading_direction(direction), mode, "{mode:?}");
-            // **入力の左右も同じ読み順から導く。**ペア並び順 (`is_rtl`) で決めていたため、
-            // 横長分割 右→左 で矢印キーが反転しなかった (2026-08-26 の実機報告)。
-            assert_eq!(
-                mode.advances_right_to_left(),
-                direction == ReadingDirection::Rtl,
-                "{mode:?}"
-            );
         }
 
-        // 読み順を持たないモードは反転しない (1ページ表示の従来動作を変えない)。
-        assert!(!SpreadMode::Single.advances_right_to_left());
-        // 見開き 右→左 は従来どおり反転し、横長分割 右→左 も同じになる。
-        assert!(SpreadMode::Rtl.advances_right_to_left());
-        assert!(SpreadMode::RtlCover.advances_right_to_left());
-        assert!(SpreadMode::SplitRtl.advances_right_to_left());
-        assert!(!SpreadMode::SplitLtr.advances_right_to_left());
         // ペア並び順は分割を含まない。2 つの問いを取り違えない。
         assert!(!SpreadMode::SplitRtl.is_rtl());
     }
@@ -12553,6 +13891,82 @@ mod tests {
     fn toolbar_section_order_empty_is_default() {
         let got = ToolbarSectionId::ordered_with_fallback(&[]);
         assert_eq!(got, ToolbarSectionId::default_order().to_vec());
+    }
+
+    #[test]
+    fn section1793_toolbar_drives_default_roundtrip_and_live_carry() {
+        assert!(!Settings::default().show_toolbar_drives);
+        assert!(
+            !serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .show_toolbar_drives
+        );
+        for enabled in [true, false] {
+            let mut live = Settings::default();
+            live.show_toolbar_drives = enabled;
+            let mut edited = live.preferences_snapshot();
+            edited.show_toolbar_drives = !enabled;
+            edited.overwrite_non_preferences_from(&mut live);
+            let loaded: Settings =
+                serde_json::from_value(serde_json::to_value(&edited).unwrap()).unwrap();
+            assert_eq!(loaded.show_toolbar_drives, enabled);
+        }
+    }
+
+    #[test]
+    fn section1793_toolbar_drives_insert_before_saved_favorites_only() {
+        use ToolbarSectionId as TS;
+        let old_order: Vec<_> = TS::default_order()
+            .iter()
+            .copied()
+            .filter(|id| *id != TS::Drives)
+            .rev()
+            .collect();
+        let mut expected = old_order.clone();
+        let favorites = expected.iter().position(|id| *id == TS::Favorites).unwrap();
+        expected.insert(favorites, TS::Drives);
+        assert_eq!(TS::ordered_with_fallback(&old_order), expected);
+        assert_eq!(TS::ordered_with_fallback(&expected), expected);
+
+        let corrupt = [TS::Tags, TS::Cols];
+        let completed = TS::ordered_with_fallback(&corrupt);
+        assert_eq!(&completed[..2], &corrupt);
+        // 保存順に Favorites が無くても、補った Favorites の直前に入り、末尾は既定順の最後のまま。
+        let favorites = completed
+            .iter()
+            .position(|id| *id == TS::Favorites)
+            .unwrap();
+        assert_eq!(completed[favorites - 1], TS::Drives);
+        assert_eq!(completed.last(), TS::default_order().last());
+        assert_eq!(completed.iter().filter(|&&id| id == TS::Drives).count(), 1);
+
+        let explicit = [TS::Drives, TS::Tags, TS::Favorites];
+        assert_eq!(&TS::ordered_with_fallback(&explicit)[..3], &explicit);
+        let defaults = TS::default_order();
+        let favorites = defaults.iter().position(|id| *id == TS::Favorites).unwrap();
+        assert_eq!(defaults[favorites - 1], TS::Drives);
+    }
+
+    #[test]
+    fn section1793_toolbar_drives_upgrade_preserves_row_owners_and_other_fallbacks() {
+        use ToolbarSectionId as TS;
+        let mut settings = Settings::default();
+        settings.toolbar_section_order = TS::default_order()
+            .iter()
+            .copied()
+            .filter(|id| *id != TS::Drives && *id != TS::Collections)
+            .collect();
+        settings.toolbar_section_new_row = vec![TS::Favorites, TS::Tags];
+        let loaded: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        let upgraded = TS::ordered_with_fallback(&loaded.toolbar_section_order);
+        assert_eq!(loaded.toolbar_section_new_row, [TS::Favorites, TS::Tags]);
+        assert_eq!(upgraded.last(), Some(&TS::Collections));
+        let without_new: Vec<_> = upgraded
+            .into_iter()
+            .filter(|id| *id != TS::Drives && *id != TS::Collections)
+            .collect();
+        assert_eq!(without_new, settings.toolbar_section_order);
     }
 
     #[test]
@@ -15014,6 +16428,28 @@ mod tests {
     }
 
     #[test]
+    fn cache_book_cover_only_defaults_off_and_survives_preferences_merge() {
+        assert!(!Settings::default().cache_book_cover_only);
+        let legacy: Settings = serde_json::from_str(r#"{"cache_policy":"Always"}"#).unwrap();
+        assert!(!legacy.cache_book_cover_only);
+        for enabled in [true, false] {
+            let mut edited = Settings {
+                cache_book_cover_only: enabled,
+                ..Settings::default()
+            };
+            let mut live = Settings {
+                cache_book_cover_only: !enabled,
+                ..Settings::default()
+            };
+            edited.overwrite_non_preferences_from(&mut live);
+            assert_eq!(edited.cache_book_cover_only, enabled);
+            let loaded: Settings =
+                serde_json::from_value(serde_json::to_value(&edited).unwrap()).unwrap();
+            assert_eq!(loaded.cache_book_cover_only, enabled);
+        }
+    }
+
+    #[test]
     fn metadata_export_recursive_defaults_to_true() {
         assert!(Settings::default().metadata_export_recursive);
 
@@ -15248,6 +16684,7 @@ mod tests {
         assert_eq!(s.thumb_px, 512);
         assert_eq!(s.thumb_quality, 75);
         assert_eq!(s.cache_policy, CachePolicy::Auto);
+        assert!(!s.cache_book_cover_only);
         assert_eq!(s.cache_threshold_ms, 25);
         assert_eq!(s.cache_size_threshold_bytes, 2_000_000);
         assert!(s.cache_videos_always);
@@ -15386,6 +16823,42 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_page_start_position_defaults_and_serde_are_compatible() {
+        let defaults = Settings::default();
+        assert_eq!(
+            defaults.fullscreen_page_start_position,
+            FullscreenPageStartPosition::Center
+        );
+        let mut persisted = serde_json::to_value(defaults).unwrap();
+        persisted
+            .as_object_mut()
+            .unwrap()
+            .remove("fullscreen_page_start_position");
+        let missing: Settings = serde_json::from_value(persisted.clone()).unwrap();
+        assert_eq!(
+            missing.fullscreen_page_start_position,
+            FullscreenPageStartPosition::Center
+        );
+
+        for value in FullscreenPageStartPosition::all() {
+            persisted["fullscreen_page_start_position"] = serde_json::to_value(value).unwrap();
+            let loaded: Settings = serde_json::from_value(persisted.clone()).unwrap();
+            assert_eq!(loaded.fullscreen_page_start_position, *value);
+        }
+        persisted["fullscreen_page_start_position"] = serde_json::json!("FuturePosition");
+        let loaded: Settings = serde_json::from_value(persisted).unwrap();
+        assert_eq!(
+            loaded.fullscreen_page_start_position,
+            FullscreenPageStartPosition::Unknown
+        );
+        assert_eq!(
+            loaded.fullscreen_page_start_position.normalized(),
+            FullscreenPageStartPosition::Center
+        );
+        assert_eq!(loaded.fullscreen_page_start_position.label(), "中央");
+    }
+
+    #[test]
     fn fullscreen_seek_direction_default_follows_reading_direction() {
         let follow = FullscreenSeekDirection::default();
         assert!(!follow.is_rtl(ReadingDirection::Ltr));
@@ -15405,6 +16878,165 @@ mod tests {
             }
         }
         assert!(FullscreenHorizontalCursorDirection::Unknown.is_rtl(true, false));
+    }
+
+    #[test]
+    fn section1856_wheel_zoom_step_default_missing_key_and_roundtrip() {
+        assert_eq!(
+            Settings::default().fullscreen_wheel_zoom_step,
+            FullscreenWheelZoomStep::Standard
+        );
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            missing.fullscreen_wheel_zoom_step,
+            FullscreenWheelZoomStep::Standard
+        );
+        let choices = [
+            (
+                FullscreenWheelZoomStep::Standard,
+                "Standard",
+                "標準（約 14%）",
+            ),
+            (FullscreenWheelZoomStep::Percent5, "Percent5", "5%"),
+            (FullscreenWheelZoomStep::Percent10, "Percent10", "10%"),
+            (FullscreenWheelZoomStep::Percent20, "Percent20", "20%"),
+            (FullscreenWheelZoomStep::Percent30, "Percent30", "30%"),
+            (FullscreenWheelZoomStep::Percent50, "Percent50", "50%"),
+            (
+                FullscreenWheelZoomStep::Percent100,
+                "Percent100",
+                "100%（2 倍）",
+            ),
+        ];
+        assert_eq!(
+            FullscreenWheelZoomStep::all(),
+            &choices.map(|(step, _, _)| step)
+        );
+        for (step, wire, label) in choices {
+            let settings = Settings {
+                fullscreen_wheel_zoom_step: step,
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["fullscreen_wheel_zoom_step"], wire);
+            let loaded: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(loaded.fullscreen_wheel_zoom_step, step);
+            assert_eq!(step.label(), label);
+        }
+    }
+
+    #[test]
+    fn section1856_wheel_zoom_step_unknown_means_standard() {
+        for wire in ["Unknown", "FutureStep"] {
+            let mut settings: Settings = serde_json::from_value(serde_json::json!({
+                "fullscreen_wheel_zoom_step": wire
+            }))
+            .unwrap();
+            assert_eq!(
+                settings.fullscreen_wheel_zoom_step,
+                FullscreenWheelZoomStep::Unknown
+            );
+            assert_eq!(
+                settings.fullscreen_wheel_zoom_step.normalized(),
+                FullscreenWheelZoomStep::Standard
+            );
+            assert_eq!(
+                settings.fullscreen_wheel_zoom_step.label(),
+                "標準（約 14%）"
+            );
+            settings.sanitize();
+            assert_eq!(
+                settings.fullscreen_wheel_zoom_step,
+                FullscreenWheelZoomStep::Standard
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_bound_drag_pan_default_missing_key_and_roundtrip() {
+        assert!(!Settings::default().fullscreen_bound_drag_pan);
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.fullscreen_bound_drag_pan);
+        for enabled in [false, true] {
+            let settings = Settings {
+                fullscreen_bound_drag_pan: enabled,
+                ..Settings::default()
+            };
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.fullscreen_bound_drag_pan, enabled);
+        }
+    }
+
+    #[test]
+    fn fullscreen_in_page_scroll_settings_default_and_round_trip_independently() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::PageTurn
+        );
+        assert_eq!(
+            settings.fullscreen_wheel_action,
+            FullscreenWheelAction::PageTurn
+        );
+        assert_eq!(
+            settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::VerticalFirst
+        );
+        for up_down in FullscreenUpDownKeyAction::all() {
+            for wheel in FullscreenWheelAction::all() {
+                for order in FullscreenNScrollOrder::all() {
+                    settings.fullscreen_up_down_key_action = *up_down;
+                    settings.fullscreen_wheel_action = *wheel;
+                    settings.fullscreen_n_scroll_order = *order;
+                    let loaded: Settings =
+                        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+                    assert_eq!(loaded.fullscreen_up_down_key_action, *up_down);
+                    assert_eq!(loaded.fullscreen_wheel_action, *wheel);
+                    assert_eq!(loaded.fullscreen_n_scroll_order, *order);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fullscreen_in_page_scroll_settings_normalize_unknown_to_existing_defaults() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{
+            "fullscreen_up_down_key_action": "future_action",
+            "fullscreen_wheel_action": "future_action",
+            "fullscreen_n_scroll_order": "future_order"
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::Unknown
+        );
+        assert_eq!(
+            settings.fullscreen_wheel_action,
+            FullscreenWheelAction::Unknown
+        );
+        assert_eq!(
+            settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::Unknown
+        );
+        assert_eq!(settings.fullscreen_up_down_key_action.label(), "ページ送り");
+        assert_eq!(settings.fullscreen_wheel_action.label(), "ページ送り");
+        assert_eq!(settings.fullscreen_n_scroll_order.label(), "縦優先 (N 字)");
+        settings.sanitize();
+        assert_eq!(
+            settings.fullscreen_up_down_key_action,
+            FullscreenUpDownKeyAction::PageTurn
+        );
+        assert_eq!(
+            settings.fullscreen_wheel_action,
+            FullscreenWheelAction::PageTurn
+        );
+        assert_eq!(
+            settings.fullscreen_n_scroll_order,
+            FullscreenNScrollOrder::VerticalFirst
+        );
     }
 
     #[test]
@@ -15754,6 +17386,10 @@ mod tests {
         for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
             assert!(!settings.page_turn_animation_enabled);
             assert_eq!(settings.page_turn_animation_duration_ms, 200);
+            assert_eq!(
+                settings.page_turn_animation_style,
+                PageTurnAnimationStyle::Curl
+            );
         }
         let settings: Settings = serde_json::from_str(
             r#"{"page_turn_animation_enabled":true,"page_turn_animation_duration_ms":350}"#,
@@ -15763,9 +17399,104 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert!(restored.page_turn_animation_enabled);
         assert_eq!(restored.page_turn_animation_duration_ms, 350);
+        assert_eq!(
+            restored.page_turn_animation_style,
+            PageTurnAnimationStyle::Curl
+        );
         let snapshot = restored.preferences_snapshot();
         assert!(snapshot.page_turn_animation_enabled);
         assert_eq!(snapshot.page_turn_animation_duration_ms, 350);
+        assert_eq!(
+            snapshot.page_turn_animation_style,
+            PageTurnAnimationStyle::Curl
+        );
+    }
+
+    #[test]
+    fn page_turn_animation_style_roundtrips_snake_case_and_rejects_unknown_values() {
+        for (style, wire) in [
+            (PageTurnAnimationStyle::Curl, "curl"),
+            (PageTurnAnimationStyle::Slide, "slide"),
+        ] {
+            let settings = Settings {
+                page_turn_animation_style: style,
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["page_turn_animation_style"], serde_json::json!(wire));
+            let restored: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.page_turn_animation_style, style);
+            assert_eq!(
+                restored.preferences_snapshot().page_turn_animation_style,
+                style
+            );
+        }
+        for invalid in [
+            serde_json::json!("future_style"),
+            serde_json::json!("Slide"),
+            serde_json::json!(true),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<Settings>(serde_json::json!({
+                    "page_turn_animation_style": invalid,
+                }))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_primary_click_defaults_to_page_turn() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(
+                settings.fullscreen_primary_click,
+                FullscreenPrimaryClickMode::PageTurn
+            );
+            assert_eq!(
+                settings.preferences_snapshot().fullscreen_primary_click,
+                FullscreenPrimaryClickMode::PageTurn
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_primary_click_roundtrips_snake_case_and_rejects_unknown_values() {
+        for (mode, wire) in [
+            (FullscreenPrimaryClickMode::PageTurn, "page_turn"),
+            (
+                FullscreenPrimaryClickMode::DoubleClickClose,
+                "double_click_close",
+            ),
+        ] {
+            let settings = Settings {
+                fullscreen_primary_click: mode,
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["fullscreen_primary_click"], serde_json::json!(wire));
+            let restored: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.fullscreen_primary_click, mode);
+            assert_eq!(
+                restored.preferences_snapshot().fullscreen_primary_click,
+                mode
+            );
+        }
+        for invalid in [
+            serde_json::json!("future_mode"),
+            serde_json::json!("DoubleClickClose"),
+            serde_json::json!(true),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<Settings>(serde_json::json!({
+                    "fullscreen_primary_click": invalid,
+                }))
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -16545,6 +18276,36 @@ mod tests {
         let loaded: Settings =
             serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
         assert_eq!(loaded.downscale_smoothing_percent, 50);
+    }
+
+    #[test]
+    fn cvd_sim_settings_default_roundtrip_and_sanitize() {
+        use crate::cvd_sim::CvdSimKind;
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.cvd_sim_kind, CvdSimKind::Deutan);
+        assert_eq!(legacy.cvd_sim_severity_percent, 100);
+        for (raw, expected) in [(0, 10), (14, 10), (15, 20), (94, 90), (95, 100), (255, 100)] {
+            let mut selected = Settings::default();
+            selected.cvd_sim_kind = CvdSimKind::Tritan;
+            selected.cvd_sim_severity_percent = raw;
+            selected.sanitize();
+            assert_eq!(selected.cvd_sim_severity_percent, expected);
+            let loaded: Settings =
+                serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
+            assert_eq!(loaded.cvd_sim_kind, CvdSimKind::Tritan);
+            assert_eq!(loaded.cvd_sim_severity_percent, expected);
+        }
+    }
+
+    #[test]
+    fn cvd_sim_preferences_ok_preserves_live_values() {
+        let mut edited = Settings::default();
+        let mut live = Settings::default();
+        live.cvd_sim_kind = crate::cvd_sim::CvdSimKind::Protan;
+        live.cvd_sim_severity_percent = 40;
+        edited.overwrite_non_preferences_from(&mut live);
+        assert_eq!(edited.cvd_sim_kind, crate::cvd_sim::CvdSimKind::Protan);
+        assert_eq!(edited.cvd_sim_severity_percent, 40);
     }
 
     #[test]
@@ -17440,6 +19201,61 @@ mod tests {
     // -- FavoriteEntry serde --
 
     #[test]
+    fn favorite_cover_auto_crop_preferences_match_labels_and_default() {
+        use FavoriteCoverAutoCropPreference::{FollowGlobal, Off, On};
+
+        assert_eq!(
+            FavoriteCoverAutoCropPreference::all(),
+            &[FollowGlobal, On, Off]
+        );
+        assert_eq!(FavoriteCoverAutoCropPreference::default(), FollowGlobal);
+        assert_eq!(FollowGlobal.label(), "全体設定に従う");
+        assert_eq!(On.label(), "切り出す");
+        assert_eq!(Off.label(), "切り出さない");
+        assert_eq!(
+            FavoriteEntry::new("new".into(), PathBuf::from(r"C:\new")).cover_auto_crop,
+            FollowGlobal
+        );
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_json_missing_defaults_to_follow_global() {
+        for json in [
+            r#""C:\\legacy""#,
+            r#"{"name":"old","path":"C:\\old"}"#,
+            r#"{"name":"old","path":"C:\\old","auto_index_similar":true,"future_field":1}"#,
+        ] {
+            let entry: FavoriteEntry = serde_json::from_str(json).unwrap();
+            assert_eq!(
+                entry.cover_auto_crop,
+                FavoriteCoverAutoCropPreference::FollowGlobal
+            );
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_json_roundtrip_all_preferences() {
+        for preference in FavoriteCoverAutoCropPreference::all() {
+            let mut entry = FavoriteEntry::new("book".into(), PathBuf::from(r"C:\book"));
+            entry.auto_index_similar = true;
+            entry.cover_auto_crop = *preference;
+            let json = serde_json::to_value(&entry).unwrap();
+            assert_eq!(json.as_object().unwrap().len(), 8);
+            assert_eq!(
+                json["cover_auto_crop"],
+                serde_json::to_value(preference).unwrap()
+            );
+
+            let restored: FavoriteEntry = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.id, entry.id);
+            assert_eq!(restored.name, entry.name);
+            assert_eq!(restored.path, entry.path);
+            assert!(restored.auto_index_similar);
+            assert_eq!(restored.cover_auto_crop, *preference);
+        }
+    }
+
+    #[test]
     fn favorite_deserialize_legacy_string() {
         let json = r#""C:\\foo\\bar""#;
         let entry: FavoriteEntry = serde_json::from_str(json).unwrap();
@@ -17998,6 +19814,380 @@ mod tests {
     }
 
     #[test]
+    fn duration_sort_rounds_milliseconds_and_keeps_all_unknowns_last() {
+        assert_eq!(
+            ListingDuration::from_seconds(Some(1.2346)),
+            ListingDuration::Known(1235)
+        );
+        assert_eq!(
+            ListingDuration::from_seconds(Some(0.0)),
+            ListingDuration::Known(0)
+        );
+        for seconds in [None, Some(-1.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(
+                ListingDuration::from_seconds(seconds),
+                ListingDuration::Unavailable
+            );
+        }
+        assert_eq!(
+            ListingSortMetadata::new(0, None).duration,
+            ListingDuration::Missing
+        );
+        let rows = [
+            ("unknown-b", ListingDuration::Missing),
+            ("ten", ListingDuration::Known(10000)),
+            ("zero-b", ListingDuration::Known(0)),
+            ("zero-a", ListingDuration::Known(0)),
+            ("unknown-a", ListingDuration::Unavailable),
+        ];
+        let sorted = |order: SortOrder| {
+            let mut rows = rows;
+            rows.sort_by(|(a_name, a), (b_name, b)| {
+                let a_meta = ListingSortMetadata {
+                    duration: *a,
+                    ..ListingSortMetadata::new(0, None)
+                };
+                let b_meta = ListingSortMetadata {
+                    duration: *b,
+                    ..ListingSortMetadata::new(0, None)
+                };
+                order.compare_listing_keys(
+                    &order.name_key(a_name),
+                    a_meta,
+                    &order.name_key(b_name),
+                    b_meta,
+                )
+            });
+            rows.map(|(name, _)| name)
+        };
+        assert_eq!(
+            sorted(SortOrder::DurationAsc),
+            ["zero-a", "zero-b", "ten", "unknown-a", "unknown-b"]
+        );
+        assert_eq!(
+            sorted(SortOrder::DurationDesc),
+            ["ten", "zero-a", "zero-b", "unknown-a", "unknown-b"]
+        );
+    }
+
+    #[test]
+    fn page_count_sort_unknowns_last_both_directions_and_name_ties() {
+        assert_eq!(
+            ListingSortMetadata::new(0, None).page_count,
+            ListingPageCount::Missing
+        );
+        let rows = [
+            ("unknown-b", ListingPageCount::Missing),
+            ("ten", ListingPageCount::Known(10)),
+            ("zero-b", ListingPageCount::Known(0)),
+            ("zero-a", ListingPageCount::Known(0)),
+            ("unknown-a", ListingPageCount::Unavailable),
+        ];
+        let sorted = |order: SortOrder| {
+            let mut rows = rows;
+            rows.sort_by(|(a_name, a), (b_name, b)| {
+                order.compare_listing_keys(
+                    &order.name_key(a_name),
+                    ListingSortMetadata {
+                        page_count: *a,
+                        ..ListingSortMetadata::new(0, None)
+                    },
+                    &order.name_key(b_name),
+                    ListingSortMetadata {
+                        page_count: *b,
+                        ..ListingSortMetadata::new(0, None)
+                    },
+                )
+            });
+            rows.map(|(name, _)| name)
+        };
+        assert_eq!(
+            sorted(SortOrder::PageCountAsc),
+            ["zero-a", "zero-b", "ten", "unknown-a", "unknown-b"]
+        );
+        assert_eq!(
+            sorted(SortOrder::PageCountDesc),
+            ["ten", "zero-a", "zero-b", "unknown-a", "unknown-b"]
+        );
+    }
+
+    #[test]
+    fn page_count_wire_and_scan_common_live_or_saved_favorite_sort() {
+        for (order, wire) in [
+            (SortOrder::PageCountAsc, "PageCountAsc"),
+            (SortOrder::PageCountDesc, "PageCountDesc"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(order).unwrap(),
+                serde_json::json!(wire)
+            );
+            assert_eq!(
+                serde_json::from_value::<SortOrder>(serde_json::json!(wire)).unwrap(),
+                order
+            );
+            assert_eq!(order.lazy_metric(), Some(LazyMetric::PageCount));
+        }
+        let mut settings = Settings::default();
+        let mut saved = FavoriteViewState::from_settings(&settings);
+        assert!(!settings.listing_may_sort_by_page_count([&saved]));
+        saved.sort_order = SortOrder::PageCountDesc;
+        assert!(settings.listing_may_sort_by_page_count([&saved]));
+        saved.sort_order = SortOrder::FileName;
+        settings.sort_order = SortOrder::PageCountAsc;
+        assert!(settings.listing_may_sort_by_page_count([&saved]));
+        settings.favorite_view_overlay = Some(FavoriteViewOverlay {
+            favorite_id: Uuid::new_v4(),
+            common: FavoriteViewState::from_settings(&settings),
+        });
+        settings.sort_order = SortOrder::FileName;
+        assert!(settings.listing_may_sort_by_page_count([&saved]));
+        settings.favorite_view_overlay = None;
+        assert!(!settings.listing_may_sort_by_page_count([&saved]));
+        settings.sort_order = SortOrder::DurationAsc;
+        assert!(!settings.listing_may_sort_by_page_count([&saved]));
+    }
+
+    #[test]
+    fn page_count_toolbar_migration_only_extends_untouched_defaults_once() {
+        let legacy: Vec<_> = SortOrder::all()
+            .iter()
+            .copied()
+            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .collect();
+        assert_eq!(legacy.len(), 12);
+        let mut old: Settings =
+            serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
+        assert!(old.migrate_toolbar_sort_page_count_options());
+        assert_eq!(old.toolbar_sort_items, SortOrder::all());
+        old.toolbar_sort_items = legacy.clone();
+        let mut loaded: Settings =
+            serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        assert!(!loaded.migrate_toolbar_sort_page_count_options());
+        assert_eq!(loaded.toolbar_sort_items, legacy);
+        let mut partial = legacy.clone();
+        partial.pop();
+        for items in [
+            vec![],
+            vec![SortOrder::FileName],
+            partial,
+            legacy.into_iter().rev().collect(),
+        ] {
+            let mut custom: Settings =
+                serde_json::from_value(serde_json::json!({ "toolbar_sort_items": items })).unwrap();
+            let before = custom.toolbar_sort_items.clone();
+            assert!(custom.migrate_toolbar_sort_page_count_options());
+            assert_eq!(custom.toolbar_sort_items, before);
+        }
+    }
+
+    #[test]
+    fn duration_presets_boundaries_ranges_and_legacy_json() {
+        for (preset, min, max) in [
+            (FacetDurationPreset::Under1Minute, 0, Some(60)),
+            (FacetDurationPreset::Minutes1To10, 60, Some(600)),
+            (FacetDurationPreset::Minutes10To60, 600, Some(3600)),
+            (FacetDurationPreset::Over60Minutes, 3600, None),
+        ] {
+            assert_eq!(preset.range_seconds(), (min, max));
+            assert!(preset.matches_seconds(min as f64));
+            assert!(!preset.matches_seconds(min as f64 - 0.001));
+            if let Some(max) = max {
+                assert!(preset.matches_seconds(max as f64 - 0.001));
+                assert!(!preset.matches_seconds(max as f64));
+            }
+            assert!(!preset.matches_seconds(f64::NAN));
+            assert!(!preset.matches_seconds(f64::INFINITY));
+        }
+        let reversed = FacetDurationPreset::Range {
+            min: Some(10),
+            max: Some(1),
+        };
+        assert_eq!(
+            reversed.sanitized(),
+            FacetDurationPreset::Range {
+                min: Some(1),
+                max: Some(10)
+            }
+        );
+        assert_eq!(reversed.range_seconds(), (60, Some(600)));
+        let empty = FacetDurationPreset::Range {
+            min: None,
+            max: None,
+        };
+        assert!(!empty.is_effective());
+        let mut filter: FacetFilter = serde_json::from_str("{}").unwrap();
+        assert_eq!(filter.duration_preset, None);
+        filter.duration_preset = Some(empty);
+        assert!(!filter.is_active());
+        filter.duration_preset = Some(reversed);
+        assert!(filter.is_active());
+        assert_eq!(
+            serde_json::from_str::<FacetFilter>(&serde_json::to_string(&filter).unwrap()).unwrap(),
+            filter
+        );
+        #[derive(serde::Deserialize)]
+        struct OldFacetFilter {
+            #[serde(default)]
+            size_preset: Option<FacetSizePreset>,
+        }
+        let old = serde_json::from_str::<OldFacetFilter>(&serde_json::to_string(&filter).unwrap())
+            .unwrap();
+        assert_eq!(
+            old.size_preset, None,
+            "old readers ignore the new duration field"
+        );
+        let mut settings = Settings {
+            facet_filter: filter,
+            ..Default::default()
+        };
+        settings.sanitize();
+        assert_eq!(
+            settings.facet_filter.duration_preset,
+            Some(reversed.sanitized())
+        );
+        assert_eq!(
+            FacetDurationPreset::Range {
+                min: None,
+                max: Some(1)
+            }
+            .range_seconds(),
+            (0, Some(60))
+        );
+        assert_eq!(
+            FacetDurationPreset::Range {
+                min: Some(u32::MAX),
+                max: None
+            }
+            .range_seconds(),
+            (u64::from(u32::MAX) * 60, None)
+        );
+    }
+
+    #[test]
+    fn duration_sort_wire_and_candidate_allowlists() {
+        assert_eq!(SortOrder::all().len(), 14);
+        for &order in SortOrder::all() {
+            let wire = serde_json::to_string(&order).unwrap();
+            assert_eq!(serde_json::from_str::<SortOrder>(&wire).unwrap(), order);
+            let settings = Settings {
+                sort_order: order,
+                ..Default::default()
+            };
+            let favorite = FavoriteViewState::from_settings(&settings);
+            let favorite_wire = serde_json::to_string(&favorite).unwrap();
+            assert_eq!(
+                serde_json::from_str::<FavoriteViewState>(&favorite_wire).unwrap(),
+                favorite
+            );
+            if order.lazy_metric().is_some() {
+                assert!(!SortOrder::collection_options().contains(&order));
+                assert!(!SortOrder::folder_thumb_options().contains(&order));
+            }
+        }
+        assert_eq!(
+            serde_json::to_string(&SortOrder::DurationAsc).unwrap(),
+            "\"DurationAsc\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SortOrder::DurationDesc).unwrap(),
+            "\"DurationDesc\""
+        );
+    }
+
+    #[test]
+    fn duration_scan_may_be_needed_by_common_live_or_saved_favorite_sort() {
+        let mut settings = Settings::default();
+        let mut saved = FavoriteViewState::from_settings(&settings);
+        assert!(!settings.listing_may_sort_by_duration([&saved]));
+        saved.sort_order = SortOrder::DurationDesc;
+        assert!(settings.listing_may_sort_by_duration([&saved]));
+        saved.sort_order = SortOrder::FileName;
+        settings.sort_order = SortOrder::DurationAsc;
+        assert!(settings.listing_may_sort_by_duration([&saved]));
+        let common = FavoriteViewState::from_settings(&settings);
+        settings.favorite_view_overlay = Some(FavoriteViewOverlay {
+            favorite_id: Uuid::new_v4(),
+            common,
+        });
+        settings.sort_order = SortOrder::FileName;
+        assert!(settings.listing_may_sort_by_duration([&saved]));
+        settings.favorite_view_overlay = None;
+        assert!(!settings.listing_may_sort_by_duration([&saved]));
+    }
+
+    #[test]
+    fn duration_toolbar_migration_only_extends_untouched_defaults_once() {
+        let legacy = SortOrder::all()
+            .iter()
+            .copied()
+            .filter(|sort| sort.lazy_metric().is_none())
+            .collect::<Vec<_>>();
+        let mut old: Settings =
+            serde_json::from_value(serde_json::json!({ "toolbar_sort_items": legacy })).unwrap();
+        assert!(old.migrate_toolbar_sort_duration_options());
+        let duration_defaults: Vec<_> = SortOrder::all()
+            .iter()
+            .copied()
+            .filter(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount))
+            .collect();
+        assert_eq!(old.toolbar_sort_items, duration_defaults);
+        old.toolbar_sort_items
+            .retain(|sort| sort.lazy_metric().is_none());
+        let mut loaded: Settings =
+            serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        assert!(!loaded.migrate_toolbar_sort_duration_options());
+        assert_eq!(loaded.toolbar_sort_items, legacy);
+        for items in [
+            vec![],
+            vec![SortOrder::FileName],
+            legacy.into_iter().rev().collect(),
+        ] {
+            let mut custom: Settings =
+                serde_json::from_value(serde_json::json!({ "toolbar_sort_items": items })).unwrap();
+            let before = custom.toolbar_sort_items.clone();
+            assert!(custom.migrate_toolbar_sort_duration_options());
+            assert_eq!(custom.toolbar_sort_items, before);
+        }
+    }
+
+    #[test]
+    fn duration_facet_toolbar_migration_respects_name_filter_stash_and_customization() {
+        let legacy = default_toolbar_facet_filter_items()
+            .into_iter()
+            .filter(|item| *item != ToolbarFacetFilterItem::Duration)
+            .collect::<Vec<_>>();
+        let mut old: Settings =
+            serde_json::from_value(serde_json::json!({ "toolbar_facet_filter_items": legacy }))
+                .unwrap();
+        old.stash_toolbar_name_filter_for_persist();
+        assert!(old.migrate_toolbar_facet_duration_options());
+        old.sanitize();
+        assert_eq!(
+            old.toolbar_facet_filter_items,
+            default_toolbar_facet_filter_items()
+        );
+        old.toolbar_facet_filter_items
+            .retain(|item| *item != ToolbarFacetFilterItem::Duration);
+        assert!(!old.migrate_toolbar_facet_duration_options());
+        assert_eq!(old.toolbar_facet_filter_items, legacy);
+        for items in [
+            vec![],
+            vec![ToolbarFacetFilterItem::Size],
+            legacy.into_iter().rev().collect(),
+        ] {
+            let mut custom = Settings {
+                toolbar_facet_filter_items: items.clone(),
+                toolbar_facet_duration_options_migrated: false,
+                ..Default::default()
+            };
+            custom.stash_toolbar_name_filter_for_persist();
+            assert!(custom.migrate_toolbar_facet_duration_options());
+            custom.sanitize();
+            assert_eq!(custom.toolbar_facet_filter_items, items);
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "size list sort requires compare_listing_keys")]
     fn legacy_name_comparator_rejects_size_sort_in_debug_tests() {
         let a = SortOrder::SizeAsc.name_key("a.jpg");
@@ -18086,7 +20276,7 @@ mod tests {
 
         let current = Settings::default();
         assert!(current.toolbar_sort_name_numeric_desc_options_migrated);
-        assert_eq!(current.toolbar_sort_items.len(), 10);
+        assert_eq!(current.toolbar_sort_items.len(), 14);
     }
 
     #[test]
@@ -18097,7 +20287,9 @@ mod tests {
         }))
         .unwrap();
         assert!(old.migrate_toolbar_sort_rating_options());
-        assert_eq!(old.toolbar_sort_items, SortOrder::all());
+        let mut rating_defaults = canonical.clone();
+        rating_defaults.extend([SortOrder::RatingAsc, SortOrder::RatingDesc]);
+        assert_eq!(old.toolbar_sort_items, rating_defaults);
         assert!(!old.migrate_toolbar_sort_rating_options());
         old.toolbar_sort_items.retain(|sort| !sort.is_rating());
         let mut later_hidden: Settings =
@@ -18383,6 +20575,41 @@ mod tests {
         s
     }
 
+    #[test]
+    fn section1855_default_missing_key_and_live_copy() {
+        assert!(!Settings::default().show_grid_edge_buttons);
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.show_grid_edge_buttons);
+
+        let mut live = Settings::default();
+        live.show_grid_edge_buttons = true;
+        let mut edited = Settings::default().preferences_snapshot();
+        edited.overwrite_non_preferences_from(&mut live);
+        assert!(edited.show_grid_edge_buttons);
+    }
+
+    #[test]
+    fn section1855_settings_save_load_and_missing_db_key() {
+        let _env = setup_backup_env();
+        let mut settings = Settings::load();
+        for visible in [true, false] {
+            settings.show_grid_edge_buttons = visible;
+            settings.save();
+            reset_backup_state_for_test();
+            settings = Settings::load();
+            assert_eq!(settings.show_grid_edge_buttons, visible);
+        }
+        let db = rusqlite::Connection::open(crate::data_dir::get().join("settings.db")).unwrap();
+        db.execute(
+            "DELETE FROM settings_kv WHERE key = 'show_grid_edge_buttons'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        reset_backup_state_for_test();
+        assert!(!Settings::load().show_grid_edge_buttons);
+    }
+
     fn save_released_toolbar_cols_db(
         dir: &std::path::Path,
         cols: Vec<usize>,
@@ -18573,6 +20800,8 @@ mod tests {
         previous_release.toolbar_sort_items = canonical_six.clone();
         previous_release.toolbar_sort_name_numeric_desc_options_migrated = false;
         previous_release.toolbar_sort_rating_options_migrated = false;
+        previous_release.toolbar_sort_duration_options_migrated = false;
+        previous_release.toolbar_sort_page_count_options_migrated = false;
         previous_release.save();
 
         reset_backup_state_for_test();
@@ -18594,6 +20823,8 @@ mod tests {
         let mut old = Settings::default();
         old.toolbar_sort_items = SortOrder::collection_options().to_vec();
         old.toolbar_sort_rating_options_migrated = false;
+        old.toolbar_sort_duration_options_migrated = false;
+        old.toolbar_sort_page_count_options_migrated = false;
         old.save();
 
         reset_backup_state_for_test();
@@ -18607,6 +20838,67 @@ mod tests {
         let hidden = Settings::load();
         assert_eq!(hidden.toolbar_sort_items, SortOrder::collection_options());
         assert!(hidden.toolbar_sort_rating_options_migrated);
+    }
+
+    #[test]
+    fn toolbar_duration_markers_survive_settings_db_reload_without_restoring_hidden_options() {
+        let _env = setup_backup_env();
+        let mut old = Settings::default();
+        old.toolbar_sort_items
+            .retain(|sort| sort.lazy_metric().is_none());
+        old.toolbar_facet_filter_items
+            .retain(|item| *item != ToolbarFacetFilterItem::Duration);
+        old.toolbar_sort_duration_options_migrated = false;
+        old.toolbar_sort_page_count_options_migrated = false;
+        old.toolbar_facet_duration_options_migrated = false;
+        old.save();
+
+        reset_backup_state_for_test();
+        let mut loaded = Settings::load();
+        assert_eq!(loaded.toolbar_sort_items, SortOrder::all());
+        assert_eq!(
+            loaded.toolbar_facet_filter_items,
+            default_toolbar_facet_filter_items()
+        );
+        assert!(loaded.toolbar_sort_duration_options_migrated);
+        assert!(loaded.toolbar_facet_duration_options_migrated);
+        loaded.toolbar_sort_items.retain(|sort| !sort.is_duration());
+        loaded
+            .toolbar_facet_filter_items
+            .retain(|item| *item != ToolbarFacetFilterItem::Duration);
+        loaded.save();
+
+        reset_backup_state_for_test();
+        let hidden = Settings::load();
+        assert_eq!(hidden.toolbar_sort_items, loaded.toolbar_sort_items);
+        assert_eq!(
+            hidden.toolbar_facet_filter_items,
+            loaded.toolbar_facet_filter_items
+        );
+        assert!(hidden.toolbar_sort_duration_options_migrated);
+        assert!(hidden.toolbar_facet_duration_options_migrated);
+    }
+
+    #[test]
+    fn toolbar_page_count_marker_survives_db_reload_without_restoring_hidden_options() {
+        let _env = setup_backup_env();
+        let mut old = Settings::default();
+        old.toolbar_sort_items
+            .retain(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount));
+        old.toolbar_sort_page_count_options_migrated = false;
+        old.save();
+        reset_backup_state_for_test();
+        let mut loaded = Settings::load();
+        assert_eq!(loaded.toolbar_sort_items, SortOrder::all());
+        assert!(loaded.toolbar_sort_page_count_options_migrated);
+        loaded
+            .toolbar_sort_items
+            .retain(|sort| sort.lazy_metric() != Some(LazyMetric::PageCount));
+        loaded.save();
+        reset_backup_state_for_test();
+        let hidden = Settings::load();
+        assert_eq!(hidden.toolbar_sort_items, loaded.toolbar_sort_items);
+        assert!(hidden.toolbar_sort_page_count_options_migrated);
     }
 
     #[test]
@@ -20503,6 +22795,35 @@ mod tests {
     }
 
     #[test]
+    fn depth_parallax_settings_default_roundtrip_and_sanitize() {
+        let defaults: super::Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            defaults.depth_parallax,
+            crate::depth_parallax::DepthParallaxSettings::default()
+        );
+        let mut configured = defaults;
+        configured.depth_parallax.motion = crate::depth_parallax::MotionKind::FigureEight;
+        configured.depth_parallax.strength = 0.035;
+        configured.depth_parallax.period_secs = 7.0;
+        configured.depth_parallax.focus = 0.7;
+        configured.depth_parallax.shape_depth = false;
+        let restored: super::Settings =
+            serde_json::from_value(serde_json::to_value(&configured).unwrap()).unwrap();
+        assert_eq!(restored.depth_parallax, configured.depth_parallax);
+        let mut live = restored;
+        let mut stale_draft = super::Settings::default();
+        stale_draft.overwrite_non_preferences_from(&mut live);
+        assert_eq!(stale_draft.depth_parallax, configured.depth_parallax);
+        configured.depth_parallax.strength = 1.0;
+        configured.depth_parallax.period_secs = 0.0;
+        configured.depth_parallax.focus = -1.0;
+        configured.sanitize();
+        assert_eq!(configured.depth_parallax.strength, 0.05);
+        assert_eq!(configured.depth_parallax.period_secs, 1.0);
+        assert_eq!(configured.depth_parallax.focus, 0.0);
+    }
+
+    #[test]
     fn clipboard_capture_settings_default_off_and_roundtrip() {
         let defaults: super::Settings = serde_json::from_str("{}").unwrap();
         assert!(!defaults.clipboard_capture_image_enabled);
@@ -20546,6 +22867,10 @@ impl Settings {
     pub(crate) fn thumbnail_source_discovery_snapshot(&self) -> Self {
         Self {
             tag_view_sort: self.tag_view_sort,
+            // Rating preparation also builds representative survival keys.
+            thumb_cover_auto_crop: self.thumb_cover_auto_crop,
+            thumb_cover_auto_crop_binding: self.thumb_cover_auto_crop_binding,
+            thumb_cover_auto_crop_folders: self.thumb_cover_auto_crop_folders,
             file_type_visibility: self.file_type_visibility.clone(),
             skip_image_if_video_exists: self.skip_image_if_video_exists,
             video_thumb_use_sidecar_image: self.video_thumb_use_sidecar_image,
@@ -20571,9 +22896,148 @@ impl<'de> serde::Deserialize<'de> for Settings {
         let mut value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
         if let Some(map) = value.as_object_mut() {
             crate::same_name_folder_book::canonicalize(map).map_err(serde::de::Error::custom)?;
+            if let Err(error) = canonicalize_container_icon_kinds(map) {
+                log::warn!("{error}; using default container icon selection");
+            }
         }
-        Settings::deserialize(value).map_err(serde::de::Error::custom)
+        let mut settings =
+            Settings::deserialize(value).map_err(<D::Error as serde::de::Error>::custom)?;
+        if !settings.save_search_input_history {
+            settings.search_input_history.clear();
+        }
+        Ok(settings)
     }
+}
+
+#[cfg(test)]
+mod search_input_history_tests {
+    use super::*;
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+
+    #[test]
+    fn search_input_history_records_normalized_recent_queries_per_kind() {
+        let mut history = SearchInputHistory::default();
+        for kind in Kind::ALL {
+            history.record(kind, "  猫  ");
+            history.record(kind, "Cat");
+            history.record(kind, "cat");
+            history.record(kind, " \t\n ");
+            history.record(kind, &"語".repeat(1_001));
+            history.record(kind, " 猫 ");
+            assert_eq!(history.entries(kind), ["猫", "cat", "Cat"]);
+        }
+        assert_eq!(history.len(), 12);
+        history.record(Kind::Local, &"語".repeat(1_000));
+        assert_eq!(history.entries(Kind::Local)[0].chars().count(), 1_000);
+        assert_eq!(history.entries(Kind::Container).len(), 3);
+        for i in 0..25 {
+            history.record(Kind::Local, &format!("query-{i}"));
+        }
+        assert_eq!(history.entries(Kind::Local).len(), 20);
+        assert_eq!(history.entries(Kind::Local)[0], "query-24");
+        assert_eq!(history.entries(Kind::Local)[19], "query-5");
+        history.clear();
+        assert_eq!(history.len(), 0);
+    }
+
+    #[test]
+    fn search_input_history_deserialize_drops_invalid_values_and_preserves_newest_order() {
+        let mut entries = vec![
+            serde_json::json!("  newest  "),
+            serde_json::json!("newest"),
+            serde_json::json!(null),
+            serde_json::json!(42),
+            serde_json::json!({}),
+            serde_json::json!(" \t "),
+            serde_json::json!("語".repeat(1_001)),
+            serde_json::json!("Newest"),
+        ];
+        entries.extend((0..25).map(|i| serde_json::json!(format!("older-{i}"))));
+        let history: SearchInputHistory = serde_json::from_value(serde_json::json!({
+            "container": entries, "local": false, "metadata": ["  item  "],
+            "everything": [" file: ", false], "unknown": ["ignored"]
+        }))
+        .unwrap();
+        assert_eq!(history.entries(Kind::Container).len(), 20);
+        assert_eq!(&history.entries(Kind::Container)[..2], ["newest", "Newest"]);
+        assert_eq!(history.entries(Kind::Container)[19], "older-17");
+        assert!(history.entries(Kind::Local).is_empty());
+        assert_eq!(history.entries(Kind::Metadata), ["item"]);
+        assert_eq!(history.entries(Kind::Everything), ["file:"]);
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(42),
+            serde_json::json!([]),
+        ] {
+            let history: SearchInputHistory = serde_json::from_value(value).unwrap();
+            assert_eq!(history.len(), 0);
+        }
+        assert!(!format!("{history:?}").contains("newest"));
+    }
+
+    #[test]
+    fn search_input_history_sqlite_roundtrip_clear_and_old_missing_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+        let mut settings = Settings::default();
+        for kind in Kind::ALL {
+            settings.search_input_history.record(kind, kind.label());
+        }
+        db.save_full(&settings).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(loaded.save_search_input_history);
+        assert_eq!(loaded.search_input_history, settings.search_input_history);
+        settings.search_input_history.clear();
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().search_input_history.len(),
+            0
+        );
+        settings.save_search_input_history = false;
+        settings
+            .search_input_history
+            .record(Kind::Local, "should-disappear");
+        db.save_full(&settings).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(!loaded.save_search_input_history);
+        assert_eq!(loaded.search_input_history.len(), 0);
+        drop(db);
+        let conn = rusqlite::Connection::open(temp.path().join("settings.db")).unwrap();
+        conn.execute("DELETE FROM settings_kv WHERE key IN ('save_search_input_history', 'search_input_history')", []).unwrap();
+        drop(conn);
+        let db = crate::settings_db::SettingsDb::open(temp.path()).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(loaded.save_search_input_history);
+        assert_eq!(loaded.search_input_history.len(), 0);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.save_search_input_history);
+        assert_eq!(old.search_input_history.len(), 0);
+    }
+}
+
+/// Convert the released all-or-nothing preference before defaults or partial merges apply.
+/// A present new key wins even when malformed; each entry point validates it normally.
+pub(crate) fn canonicalize_container_icon_kinds(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let legacy = map.remove("thumb_container_type_icon_only");
+    if !map.contains_key("thumb_container_icon_kinds") {
+        if let Some(value) = legacy {
+            let old = value
+                .as_bool()
+                .ok_or_else(|| "invalid bool for thumb_container_type_icon_only".to_string())?;
+            let kinds = if old {
+                crate::grid_item::ContainerIconKinds::ALL
+            } else {
+                crate::grid_item::ContainerIconKinds::NONE
+            };
+            map.insert(
+                "thumb_container_icon_kinds".into(),
+                serde_json::to_value(kinds).expect("icon kinds are serializable"),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -36,6 +36,18 @@ pub(crate) enum StartupListIntent {
 }
 
 impl StartupListIntent {
+    /// A semantic entry may revisit the very same path (e.g. a favorite click).
+    /// Refresh/resume and internal rematerialization keep the current presentation.
+    pub(super) fn enters_folder_list(&self) -> bool {
+        matches!(
+            self.materialization_intent(),
+            Self::ExplicitList
+                | Self::RestoreList { .. }
+                | Self::ClassifyFolder
+                | Self::PageContinuation
+        )
+    }
+
     pub(super) fn replaces_deferred_startup_open(&self) -> bool {
         !matches!(
             self.materialization_intent(),
@@ -82,7 +94,11 @@ impl StartupListIntent {
 
     pub(crate) fn folder_navigation(mode: &FolderNavMode) -> Self {
         match mode {
-            FolderNavMode::Grid | FolderNavMode::SiblingGrid => Self::ExplicitList,
+            FolderNavMode::Grid
+            | FolderNavMode::SiblingGrid
+            | FolderNavMode::ListOrder {
+                fullscreen: false, ..
+            } => Self::ExplicitList,
             FolderNavMode::Favsearch {
                 fullscreen: false, ..
             }
@@ -204,45 +220,11 @@ impl App {
             .map(|_| cursor)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_previous_startup_list(&mut self) {
-        let StartupListRestore::V1 { target, cursor } = self
-            .settings
-            .startup_list_restore
-            .clone()
-            .unwrap_or_default();
-        if target == StartupListTarget::DriveList {
-            self.enter_drive_list(None);
-            return;
-        }
-        let path = match &target {
-            StartupListTarget::PhysicalList { logical_path, .. } => Some(logical_path.as_path()),
-            _ => None,
-        };
-        let Some(folder) = crate::known_folders::startup_folder(
-            crate::settings::StartupFolderMode::Previous,
-            path,
-            None,
-        ) else {
-            return;
-        };
-        let (target, cursor) =
-            if path.is_some_and(|path| crate::folder_tree::path_eq(path, &folder)) {
-                (target, cursor)
-            } else {
-                (
-                    StartupListTarget::PhysicalList {
-                        logical_path: folder.clone(),
-                        zip_prefix: None,
-                    },
-                    None,
-                )
-            };
-        let _ = self.load_folder_or_convert_archive_with_auto_fullscreen_owned(
-            folder,
-            false,
-            OpenRequestOwner::Navigation,
-            StartupListIntent::RestoreList { target, cursor },
-        );
+        let mut settings = self.settings.clone();
+        settings.startup_folder_mode = crate::settings::StartupFolderMode::Previous;
+        self.start_default_startup_input(settings);
     }
 
     fn restorable_current_main_list(&self) -> Option<StartupListTarget> {
@@ -439,6 +421,7 @@ impl App {
     }
 
     pub(crate) fn close_fullscreen_to_page_list(&mut self) {
+        self.cancel_main_fullscreen_close_return_scan();
         self.accept_current_page_list_request();
         self.close_fullscreen();
     }
@@ -484,10 +467,14 @@ impl App {
             )
         {
             self.finish_fullscreen_navigation_for_true_close();
-            self.apply_fullscreen_close_nav_immediate(crate::ui_main::AddressBarNav::Direct(
+            let _ = self.load_folder_or_convert_archive_with_auto_fullscreen_owned_at_scan_route(
                 path,
+                false,
+                OpenRequestOwner::Navigation,
                 StartupListIntent::ResumeList { target, cursor },
-            ));
+                DirectoryScanRoute::UiThread(UiThreadScanReason::TrayClose),
+            );
+            self.clear_pending_folder_nav_steps();
             return;
         }
         self.close_fullscreen();
@@ -510,7 +497,15 @@ impl App {
             }
             if let Some(submitted) = local_search {
                 let ctx = self.edit_preview_repaint_ctx.clone().unwrap_or_default();
-                self.execute_submitted_local_search(&ctx, submitted.clone());
+                if self.folder_manual_order_applied() {
+                    self.execute_submitted_local_search_with_cursor(
+                        &ctx,
+                        submitted.clone(),
+                        LocalSearchCursorPolicy::Retain,
+                    );
+                } else {
+                    self.execute_submitted_local_search(&ctx, submitted.clone());
+                }
             }
         }
     }
@@ -541,7 +536,7 @@ impl App {
             && same_list_target(requested, &target)
             && let Some(cursor) = cursor
         {
-            self.select_after_load = Some(cursor.name.clone());
+            self.select_after_load = Some(cursor.name.clone().into());
             self.grid_scroll.set_row_anchor(cursor.rows_above);
             self.try_select_after_load();
         }
@@ -562,7 +557,7 @@ impl App {
             && self.settings.restore_last_cursor
             && let Some(cursor) = cursor
         {
-            self.select_after_load = Some(cursor.name);
+            self.select_after_load = Some(cursor.name.into());
             self.grid_scroll.set_row_anchor(cursor.rows_above);
             self.try_select_after_load();
         }

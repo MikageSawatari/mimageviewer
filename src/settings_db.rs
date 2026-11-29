@@ -42,8 +42,9 @@ use crate::external_tool::{
     SelectionPolicy, SpreadPolicy, VideoPolicy, classify_legacy_recent_launch,
 };
 use crate::settings::{
-    AgentLevel, FavoriteEntry, LegacyOpenWithApp, PermissionSnapshot, RecentApp, Settings, TagDef,
-    Vst3ChainPresetSlot, Vst3ChainPresetSlots, Vst3PluginEntry,
+    AgentLevel, FavoriteCoverAutoCropPreference, FavoriteEntry, LegacyOpenWithApp,
+    PermissionSnapshot, RecentApp, Settings, TagDef, Vst3ChainPresetSlot, Vst3ChainPresetSlots,
+    Vst3PluginEntry,
 };
 
 const SCHEMA_VERSION: &str = "1";
@@ -341,8 +342,9 @@ pub(crate) struct CaptionSourceSettings {
 /// engine is alive, so one container response reads them together from
 /// `settings_kv` rather than mixing a current final-cover switch with stale
 /// spread defaults or page gap.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RemoteReadingSettings {
+    pub(crate) browser_view_output_dir: Option<PathBuf>,
     pub(crate) remember_spread_shift_per_book: bool,
     pub(crate) apply_default_spread_to_plain_folders: bool,
     pub(crate) default_spread_mode: crate::settings::SpreadMode,
@@ -363,6 +365,7 @@ pub(crate) struct RemoteReadingSettings {
 impl RemoteReadingSettings {
     pub(crate) fn from_settings(settings: &Settings) -> Self {
         Self {
+            browser_view_output_dir: settings.browser_view_output_dir.clone(),
             remember_spread_shift_per_book: settings.remember_spread_shift_per_book,
             apply_default_spread_to_plain_folders: settings.apply_default_spread_to_plain_folders,
             default_spread_mode: settings.default_spread_mode,
@@ -948,7 +951,7 @@ impl SettingsDb {
         })
     }
 
-    /// Read only the scalar settings that determine one Remote book layout.
+    /// Read only the settings that determine one Remote book layout.
     ///
     /// Missing keys in an older DB use the startup snapshot, matching the
     /// serde/default compatibility of a full settings load. The plain-folder opt-in
@@ -961,6 +964,11 @@ impl SettingsDb {
         let inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
         let endpoints = read_singleton_endpoint_settings(&inner.conn)?;
         Ok(RemoteReadingSettings {
+            browser_view_output_dir: read_settings_kv_typed(
+                &inner.conn,
+                "browser_view_output_dir",
+                || fallback.browser_view_output_dir.clone(),
+            )?,
             apply_default_spread_to_plain_folders: read_settings_kv_typed(
                 &inner.conn,
                 "apply_default_spread_to_plain_folders",
@@ -1052,6 +1060,34 @@ impl SettingsDb {
         )
     }
 
+    /// Worker-only browser registration write; never serializes an old Settings
+    /// snapshot over unrelated settings or touches the permission epoch.
+    pub(crate) fn save_browser_integration(
+        &self,
+        enabled: bool,
+        output: &Option<PathBuf>,
+    ) -> Result<(), SettingsDbError> {
+        let mut inner = self.inner.lock().map_err(|_| SettingsDbError::Poisoned)?;
+        if !existing_bootstrap_marker_present(&inner.conn)?
+            || !singleton_endpoint_marker_present(&inner.conn)?
+        {
+            return Err(SettingsDbError::SaveSuppressed);
+        }
+        read_singleton_endpoint_settings(&inner.conn)?;
+        let tx = inner.conn.transaction()?;
+        for (key, value) in [
+            (
+                "browser_integration_enabled",
+                serde_json::to_string(&enabled)?,
+            ),
+            ("browser_view_output_dir", serde_json::to_string(output)?),
+        ] {
+            tx.execute("INSERT INTO settings_kv(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `Settings` を全テーブルに書き出す。
     ///
     /// rotation には触れない (= bootstrap save と user save 両方が共有)。
@@ -1073,6 +1109,9 @@ impl SettingsDb {
                 thumbnails: settings.agent_show_thumbnails,
                 gps: settings.agent_show_gps,
                 ai_captions: settings.agent_show_ai_captions,
+                transcripts: settings.agent_show_transcripts,
+                current_view: settings.agent_show_current_view,
+                settings: settings.agent_allow_settings,
             };
 
         // 1. 事前の差分判定 (transaction 外)。共有 `Arc` の同一性で見るので O(行数)。
@@ -1881,7 +1920,8 @@ fn init_schema_inner(conn: &Connection) -> rusqlite::Result<()> {
             auto_index_structure  INTEGER NOT NULL DEFAULT 0,
             auto_index_metadata   INTEGER NOT NULL DEFAULT 0,
             auto_index_thumbs     INTEGER NOT NULL DEFAULT 0,
-            auto_index_similar    INTEGER NOT NULL DEFAULT 0
+            auto_index_similar    INTEGER NOT NULL DEFAULT 0,
+            cover_auto_crop       INTEGER NOT NULL DEFAULT 0
          );
          CREATE INDEX IF NOT EXISTS favorites_sort ON favorites(sort_index);
 
@@ -1897,7 +1937,8 @@ fn init_schema_inner(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS video_resume_positions (
             path_normalized TEXT PRIMARY KEY,
             position_secs   REAL NOT NULL,
-            updated_at      INTEGER NOT NULL
+            updated_at      INTEGER NOT NULL,
+            media_time      INTEGER NOT NULL DEFAULT 0
          );
 
          CREATE TABLE IF NOT EXISTS video_watched_to_end (
@@ -1980,6 +2021,12 @@ fn init_schema_inner(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    if !table_has_column(conn, "video_resume_positions", "media_time")? {
+        conn.execute(
+            "ALTER TABLE video_resume_positions ADD COLUMN media_time INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     migrate_favorites_table(conn)?;
     // `external_tools` は v3.5.0 で出荷済み。登録を保持したまま列だけを追加する。
     // 開発中に使っていた shape marker による DROP TABLE 経路へ戻してはならない。
@@ -2017,6 +2064,13 @@ fn migrate_favorites_table(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute(
             "ALTER TABLE favorites
              ADD COLUMN auto_index_similar INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "favorites", "cover_auto_crop")? {
+        conn.execute(
+            "ALTER TABLE favorites
+             ADD COLUMN cover_auto_crop INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -2316,8 +2370,8 @@ fn write_favorites(
         "INSERT INTO favorites
             (id, name, path, sort_index,
              auto_index_structure, auto_index_metadata, auto_index_thumbs,
-             auto_index_similar)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             auto_index_similar, cover_auto_crop)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for (idx, fav) in favorites.iter().enumerate() {
         stmt.execute(params![
@@ -2329,6 +2383,11 @@ fn write_favorites(
             fav.auto_index_metadata as i64,
             fav.auto_index_thumbs as i64,
             fav.auto_index_similar as i64,
+            match fav.cover_auto_crop {
+                FavoriteCoverAutoCropPreference::FollowGlobal => 0_i64,
+                FavoriteCoverAutoCropPreference::On => 1,
+                FavoriteCoverAutoCropPreference::Off => 2,
+            },
         ])?;
     }
     Ok(())
@@ -2337,7 +2396,7 @@ fn write_favorites(
 fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbError> {
     let mut stmt = conn.prepare(
         "SELECT id, name, path, auto_index_structure, auto_index_metadata, auto_index_thumbs,
-                auto_index_similar
+                auto_index_similar, cover_auto_crop
          FROM favorites
          ORDER BY sort_index ASC",
     )?;
@@ -2349,6 +2408,7 @@ fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbErr
         let auto_index_metadata: i64 = row.get(4)?;
         let auto_index_thumbs: i64 = row.get(5)?;
         let auto_index_similar: i64 = row.get(6)?;
+        let cover_auto_crop: i64 = row.get(7)?;
         Ok((
             id_bytes,
             name,
@@ -2357,11 +2417,16 @@ fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbErr
             auto_index_metadata != 0,
             auto_index_thumbs != 0,
             auto_index_similar != 0,
+            match cover_auto_crop {
+                1 => FavoriteCoverAutoCropPreference::On,
+                2 => FavoriteCoverAutoCropPreference::Off,
+                _ => FavoriteCoverAutoCropPreference::FollowGlobal,
+            },
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id_bytes, name, path, ais, aim, ait, aiv) = row?;
+        let (id_bytes, name, path, ais, aim, ait, aiv, cover_auto_crop) = row?;
         // Codex P2 v8 (2026-05-13): UUID 長が 16 でないなら row 破損。silently nil に
         // fallback すると save_full 後に「ユーザーが個別 favorite を編集していた状態」
         // が消える。Corrupted で上層に伝え、bak / JSON migration へ倒す。
@@ -2379,6 +2444,7 @@ fn read_favorites(conn: &Connection) -> Result<Vec<FavoriteEntry>, SettingsDbErr
             auto_index_metadata: aim,
             auto_index_thumbs: ait,
             auto_index_similar: aiv,
+            cover_auto_crop,
         });
     }
     Ok(out)
@@ -2468,6 +2534,7 @@ fn favorite_entries_equal(left: &[FavoriteEntry], right: &[FavoriteEntry]) -> bo
                 && left.auto_index_metadata == right.auto_index_metadata
                 && left.auto_index_thumbs == right.auto_index_thumbs
                 && left.auto_index_similar == right.auto_index_similar
+                && left.cover_auto_crop == right.cover_auto_crop
         })
 }
 
@@ -2552,7 +2619,7 @@ fn read_tags(conn: &Connection) -> Result<Vec<TagDef>, SettingsDbError> {
 
 fn write_video_resume_positions(
     tx: &rusqlite::Transaction<'_>,
-    map: &std::collections::HashMap<String, f64>,
+    map: &std::collections::HashMap<String, crate::settings::VideoResumePosition>,
 ) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM video_resume_positions", [])?;
     let now = std::time::SystemTime::now()
@@ -2560,35 +2627,44 @@ fn write_video_resume_positions(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let mut stmt = tx.prepare(
-        "INSERT INTO video_resume_positions (path_normalized, position_secs, updated_at)
-         VALUES (?1, ?2, ?3)",
+        "INSERT INTO video_resume_positions (path_normalized, position_secs, updated_at, media_time)
+         VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for (path, secs) in map.iter() {
+    for (path, position) in map.iter() {
+        let secs = position.stored_secs();
         // f64 が非有限値 (NaN / Inf) で入ってきた場合は弾く (SQLite の REAL は IEEE 754
         // を許容するが、後段で round/clamp する箇所で問題化するため)。
         if !secs.is_finite() {
             continue;
         }
-        stmt.execute(params![path, secs, now])?;
+        let media_time = matches!(position, crate::settings::VideoResumePosition::Media(_));
+        stmt.execute(params![path, secs, now, media_time])?;
     }
     Ok(())
 }
 
 fn read_video_resume_positions(
     conn: &Connection,
-) -> Result<std::collections::HashMap<String, f64>, SettingsDbError> {
-    let mut stmt =
-        conn.prepare("SELECT path_normalized, position_secs FROM video_resume_positions")?;
+) -> Result<std::collections::HashMap<String, crate::settings::VideoResumePosition>, SettingsDbError>
+{
+    let mut stmt = conn
+        .prepare("SELECT path_normalized, position_secs, media_time FROM video_resume_positions")?;
     let rows = stmt.query_map([], |row| {
         let path: String = row.get(0)?;
         let secs: f64 = row.get(1)?;
-        Ok((path, secs))
+        let media_time: bool = row.get(2)?;
+        Ok((path, secs, media_time))
     })?;
     let mut out = std::collections::HashMap::new();
     for row in rows {
-        let (path, secs) = row?;
+        let (path, secs, media_time) = row?;
         if secs.is_finite() {
-            out.insert(path, secs);
+            let position = if media_time {
+                crate::settings::VideoResumePosition::Media(secs)
+            } else {
+                crate::settings::VideoResumePosition::LegacyRaw(secs)
+            };
+            out.insert(path, position);
         }
     }
     Ok(out)
@@ -3360,6 +3436,9 @@ fn read_agent_permission(conn: &Connection) -> Result<PermissionSnapshot, Settin
         thumbnails: read_settings_kv_typed(conn, "agent_show_thumbnails", || false)?,
         gps: read_settings_kv_typed(conn, "agent_show_gps", || false)?,
         ai_captions: read_settings_kv_typed(conn, "agent_show_ai_captions", || false)?,
+        transcripts: read_settings_kv_typed(conn, "agent_show_transcripts", || false)?,
+        current_view: read_settings_kv_typed(conn, "agent_show_current_view", || false)?,
+        settings: read_settings_kv_typed(conn, "agent_allow_settings", || false)?,
     })
 }
 
@@ -4830,6 +4909,7 @@ mod tests {
         assert!(!missing.agent_show_thumbnails);
         assert!(!missing.agent_show_gps);
         assert!(!missing.agent_show_ai_captions);
+        assert!(!missing.agent_show_transcripts);
         let dir = TempDir::new().unwrap();
         let db = SettingsDb::create_new(dir.path()).unwrap();
         assert_eq!(
@@ -4841,6 +4921,7 @@ mod tests {
             agent_show_thumbnails: true,
             agent_show_gps: true,
             agent_show_ai_captions: true,
+            agent_show_transcripts: true,
             ..Settings::default()
         };
         db.save_full(&settings).unwrap();
@@ -4848,10 +4929,14 @@ mod tests {
         assert_eq!(
             admitted.0,
             PermissionSnapshot {
+                current_view: false,
+                settings: false,
+
                 level: AgentLevel::ReadAndOpen,
                 thumbnails: true,
                 gps: true,
                 ai_captions: true,
+                transcripts: true,
             }
         );
         db.save_full(&settings).unwrap();
@@ -4861,29 +4946,36 @@ mod tests {
         assert_eq!(db.load_agent_permission().unwrap(), admitted);
 
         let mut previous = admitted;
-        for (level, thumbnails, gps, ai_captions) in [
-            (AgentLevel::ReadAndOpen, false, true, true),
-            (AgentLevel::ReadAndOpen, true, true, true),
-            (AgentLevel::ReadAndOpen, true, false, true),
-            (AgentLevel::ReadAndOpen, true, true, true),
-            (AgentLevel::ReadAndOpen, true, true, false),
-            (AgentLevel::ReadAndOpen, true, true, true),
-            (AgentLevel::ReadOnly, true, true, true),
-            (AgentLevel::ReadAndOpen, true, true, true),
+        for (level, thumbnails, gps, ai_captions, transcripts) in [
+            (AgentLevel::ReadAndOpen, false, true, true, true),
+            (AgentLevel::ReadAndOpen, true, true, true, true),
+            (AgentLevel::ReadAndOpen, true, false, true, true),
+            (AgentLevel::ReadAndOpen, true, true, true, true),
+            (AgentLevel::ReadAndOpen, true, true, false, true),
+            (AgentLevel::ReadAndOpen, true, true, true, true),
+            (AgentLevel::ReadAndOpen, true, true, true, false),
+            (AgentLevel::ReadAndOpen, true, true, true, true),
+            (AgentLevel::ReadOnly, true, true, true, true),
+            (AgentLevel::ReadAndOpen, true, true, true, true),
         ] {
             settings.agent_level = level;
             settings.agent_show_thumbnails = thumbnails;
             settings.agent_show_gps = gps;
             settings.agent_show_ai_captions = ai_captions;
+            settings.agent_show_transcripts = transcripts;
             db.save_full(&settings).unwrap();
             let current = db.load_agent_permission().unwrap();
             assert_eq!(
                 current.0,
                 PermissionSnapshot {
+                    current_view: false,
+                    settings: false,
+
                     level,
                     thumbnails,
                     gps,
                     ai_captions,
+                    transcripts,
                 }
             );
             assert_ne!(current.1, previous.1);
@@ -4899,12 +4991,13 @@ mod tests {
         assert!(loaded.agent_show_thumbnails);
         assert!(loaded.agent_show_gps);
         assert!(loaded.agent_show_ai_captions);
+        assert!(loaded.agent_show_transcripts);
         db.inner
             .lock()
             .unwrap()
             .conn
             .execute(
-                "DELETE FROM settings_kv WHERE key IN ('agent_show_thumbnails', 'agent_show_gps', 'agent_show_ai_captions')",
+                "DELETE FROM settings_kv WHERE key IN ('agent_show_thumbnails', 'agent_show_gps', 'agent_show_ai_captions', 'agent_show_transcripts')",
                 [],
             )
             .unwrap();
@@ -4913,6 +5006,48 @@ mod tests {
         assert!(!missing.thumbnails);
         assert!(!missing.gps);
         assert!(!missing.ai_captions);
+        assert!(!missing.transcripts);
+        assert!(!db.load_into_settings().unwrap().agent_show_transcripts);
+    }
+
+    #[test]
+    fn agent_guide_permissions_default_off_roundtrip_and_advance_epoch_independently() {
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!missing.agent_show_current_view && !missing.agent_allow_settings);
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings {
+            agent_level: AgentLevel::ReadOnly,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        let mut previous = db.load_agent_permission().unwrap();
+        for (current_view, allow_settings) in
+            [(true, false), (true, true), (false, true), (false, false)]
+        {
+            settings.agent_show_current_view = current_view;
+            settings.agent_allow_settings = allow_settings;
+            db.save_full(&settings).unwrap();
+            let snapshot = db.load_agent_permission().unwrap();
+            assert_eq!(snapshot.0.current_view, current_view);
+            assert_eq!(snapshot.0.settings, allow_settings);
+            assert_ne!(snapshot.1, previous.1);
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.agent_show_current_view, current_view);
+            assert_eq!(loaded.agent_allow_settings, allow_settings);
+            db.save_full(&settings).unwrap();
+            assert_eq!(db.load_agent_permission().unwrap(), snapshot);
+            previous = snapshot;
+        }
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
+        let loaded = db.load_agent_permission().unwrap();
+        assert!(!loaded.0.current_view && !loaded.0.settings);
+        db.inner.lock().unwrap().conn.execute("DELETE FROM settings_kv WHERE key IN ('agent_show_current_view','agent_allow_settings')", []).unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(!loaded.agent_show_current_view && !loaded.agent_allow_settings);
+        let loaded = db.load_agent_permission().unwrap().0;
+        assert!(!loaded.current_view && !loaded.settings);
     }
 
     #[test]
@@ -4929,11 +5064,11 @@ mod tests {
             .unwrap()
             .conn
             .execute_batch(
-                "CREATE TRIGGER reject_agent_ai_captions BEFORE INSERT ON settings_kv
-             WHEN NEW.key = 'agent_show_ai_captions' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+                "CREATE TRIGGER reject_agent_transcripts BEFORE INSERT ON settings_kv
+             WHEN NEW.key = 'agent_show_transcripts' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
             )
             .unwrap();
-        settings.agent_show_ai_captions = true;
+        settings.agent_show_transcripts = true;
         assert!(db.save_full(&settings).is_err());
         assert_eq!(db.load_agent_permission().unwrap(), admitted);
     }
@@ -5023,6 +5158,7 @@ mod tests {
         let settings = Settings {
             page_turn_animation_enabled: true,
             page_turn_animation_duration_ms: 350,
+            page_turn_animation_style: PageTurnAnimationStyle::Slide,
             grid_cols: 7,
             ..Settings::default()
         };
@@ -5030,6 +5166,38 @@ mod tests {
         let loaded = db.load_into_settings().unwrap();
         assert!(loaded.page_turn_animation_enabled);
         assert_eq!(loaded.page_turn_animation_duration_ms, 350);
+        assert_eq!(
+            loaded.page_turn_animation_style,
+            PageTurnAnimationStyle::Slide
+        );
+        let stored_style: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'page_turn_animation_style'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_style, r#""slide""#);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'page_turn_animation_style'",
+                [],
+            )
+            .unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert!(loaded.page_turn_animation_enabled);
+        assert_eq!(loaded.page_turn_animation_duration_ms, 350);
+        assert_eq!(
+            loaded.page_turn_animation_style,
+            PageTurnAnimationStyle::Curl
+        );
         db.inner.lock().unwrap().conn.execute(
             "DELETE FROM settings_kv WHERE key IN ('page_turn_animation_enabled', 'page_turn_animation_duration_ms')",
             [],
@@ -5037,14 +5205,125 @@ mod tests {
         let loaded = db.load_into_settings().unwrap();
         assert!(!loaded.page_turn_animation_enabled);
         assert_eq!(loaded.page_turn_animation_duration_ms, 200);
+        assert_eq!(
+            loaded.page_turn_animation_style,
+            PageTurnAnimationStyle::Curl
+        );
         assert_eq!(loaded.grid_cols, 7);
+    }
+
+    #[test]
+    fn page_turn_animation_unknown_style_returns_incompatible_without_rewriting() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        db.save_full(&Settings::default()).unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'page_turn_animation_style'",
+                [r#""future_style""#],
+            )
+            .unwrap();
+        assert!(matches!(
+            db.load_into_settings(),
+            Err(SettingsDbError::Incompatible(_))
+        ));
+        let value: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'page_turn_animation_style'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, r#""future_style""#);
+    }
+
+    #[test]
+    fn fullscreen_primary_click_roundtrip_and_missing_key() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let settings = Settings {
+            fullscreen_primary_click: FullscreenPrimaryClickMode::DoubleClickClose,
+            grid_cols: 7,
+            ..Settings::default()
+        };
+        db.save_full(&settings).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_primary_click,
+            FullscreenPrimaryClickMode::DoubleClickClose
+        );
+        let stored: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'fullscreen_primary_click'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, r#""double_click_close""#);
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'fullscreen_primary_click'",
+                [],
+            )
+            .unwrap();
+        let loaded = db.load_into_settings().unwrap();
+        assert_eq!(
+            loaded.fullscreen_primary_click,
+            FullscreenPrimaryClickMode::PageTurn
+        );
+        assert_eq!(loaded.grid_cols, 7);
+    }
+
+    #[test]
+    fn fullscreen_primary_click_unknown_value_returns_incompatible_without_rewriting() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        db.save_full(&Settings::default()).unwrap();
+        db.inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE settings_kv SET value = ?1 WHERE key = 'fullscreen_primary_click'",
+                [r#""future_mode""#],
+            )
+            .unwrap();
+        assert!(matches!(
+            db.load_into_settings(),
+            Err(SettingsDbError::Incompatible(_))
+        ));
+        let value: String = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "SELECT value FROM settings_kv WHERE key = 'fullscreen_primary_click'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, r#""future_mode""#);
     }
 
     use super::*;
     use crate::external_tool::{
         ExternalToolLaunch, PayloadPolicy, SelectionPolicy, SpreadPolicy, VideoPolicy, next_id,
     };
-    use crate::settings::{LegacyOpenWithApp, Settings, SortOrder, TagDef};
+    use crate::settings::{
+        FullscreenPrimaryClickMode, LegacyOpenWithApp, PageTurnAnimationStyle, Settings, SortOrder,
+        TagDef,
+    };
     use std::collections::HashMap;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -5071,6 +5350,68 @@ mod tests {
         let loaded = db.load_into_settings().unwrap();
         assert!(!loaded.skip_offline_change_scan);
         assert_eq!(loaded.grid_cols, 7);
+    }
+
+    #[test]
+    fn section1856_full_settings_payload_and_db_without_zoom_step_use_standard() {
+        use crate::settings::{FullscreenWheelAction, FullscreenWheelZoomStep};
+
+        let source = Settings {
+            fullscreen_wheel_zoom_step: FullscreenWheelZoomStep::Percent100,
+            fullscreen_wheel_action: FullscreenWheelAction::Zoom,
+            fullscreen_n_scroll_step_percent: 50,
+            grid_cols: 7,
+            show_hidden_files: true,
+            ..Settings::default()
+        };
+        let assert_missing_step = |loaded: &Settings| {
+            assert_eq!(
+                loaded.fullscreen_wheel_zoom_step,
+                FullscreenWheelZoomStep::Standard
+            );
+            assert_eq!(
+                loaded.fullscreen_wheel_action,
+                source.fullscreen_wheel_action
+            );
+            assert_eq!(
+                loaded.fullscreen_n_scroll_step_percent,
+                source.fullscreen_n_scroll_step_percent
+            );
+            assert_eq!(loaded.grid_cols, source.grid_cols);
+            assert_eq!(loaded.show_hidden_files, source.show_hidden_files);
+        };
+
+        let mut payload = serde_json::to_value(&source).unwrap();
+        assert_eq!(
+            payload
+                .as_object_mut()
+                .unwrap()
+                .remove("fullscreen_wheel_zoom_step"),
+            Some(Value::String("Percent100".into()))
+        );
+        // build_settings_from_db uses this same from_value path for its reconstructed payload.
+        let loaded: Settings = serde_json::from_value(payload).unwrap();
+        assert_missing_step(&loaded);
+
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        db.save_full(&source).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().fullscreen_wheel_zoom_step,
+            source.fullscreen_wheel_zoom_step
+        );
+        let removed = db
+            .inner
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "DELETE FROM settings_kv WHERE key = 'fullscreen_wheel_zoom_step'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_missing_step(&db.load_into_settings().unwrap());
     }
 
     #[test]
@@ -5353,6 +5694,7 @@ mod tests {
                 auto_index_metadata: false,
                 auto_index_thumbs: true,
                 auto_index_similar: true,
+                cover_auto_crop: FavoriteCoverAutoCropPreference::On,
             },
             FavoriteEntry {
                 id: Uuid::new_v4(),
@@ -5362,6 +5704,7 @@ mod tests {
                 auto_index_metadata: true,
                 auto_index_thumbs: false,
                 auto_index_similar: false,
+                cover_auto_crop: FavoriteCoverAutoCropPreference::Off,
             },
         ];
         s.tags = vec![
@@ -5369,8 +5712,14 @@ mod tests {
             TagDef::new("風景".to_string()),
         ];
         let mut resume = HashMap::new();
-        resume.insert(r"C:\v\a.mp4".to_string(), 12.5);
-        resume.insert(r"C:\v\b.mkv".to_string(), 3600.25);
+        resume.insert(
+            r"C:\v\a.mp4".to_string(),
+            crate::settings::VideoResumePosition::Media(12.5),
+        );
+        resume.insert(
+            r"C:\v\b.mkv".to_string(),
+            crate::settings::VideoResumePosition::Media(3600.25),
+        );
         s.video_resume_positions = resume;
         s.video_grid_open_starts_from_beginning = true;
         s.video_playback_speed = 1.75;
@@ -5746,13 +6095,93 @@ mod tests {
     }
 
     #[test]
+    fn video_resume_media_basis_upgrade_is_additive_and_idempotent() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        // A released DB has completed its initial settings transaction.
+        db.save_full(&Settings::default()).unwrap();
+        drop(db);
+        let conn = Connection::open(dir.path().join("settings.db")).unwrap();
+        // Recreate the released three-column shape, including a raw row.
+        conn.execute_batch(
+            "DROP TABLE video_resume_positions;
+             CREATE TABLE video_resume_positions (
+                path_normalized TEXT PRIMARY KEY,
+                position_secs REAL NOT NULL,
+                updated_at INTEGER NOT NULL
+             );
+             INSERT INTO video_resume_positions VALUES ('old.ts', 36004.0, 123);",
+        )
+        .unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let db = SettingsDb::open(dir.path()).unwrap();
+            let mut loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.video_resume_positions["old.ts"], LegacyRaw(36004.0));
+            // An unrelated setting save rewrites the entire map, without migrating unopened rows.
+            loaded.video_volume = 0.25;
+            loaded
+                .video_resume_positions
+                .insert("new.ts".into(), Media(4.0));
+            db.save_full(&loaded).unwrap();
+            let reread = db.load_into_settings().unwrap();
+            assert_eq!(reread.video_resume_positions["old.ts"], LegacyRaw(36004.0));
+            assert_eq!(reread.video_resume_positions["new.ts"], Media(4.0));
+            let inner = db.inner.lock().unwrap();
+            let row: (f64, i64) = inner.conn.query_row(
+                "SELECT position_secs, media_time FROM video_resume_positions WHERE path_normalized = 'old.ts'",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(row, (36004.0, 0));
+        }
+        // The normal periodic-save value replaces the old row with an explicit media basis.
+        let db = SettingsDb::open(dir.path()).unwrap();
+        let mut loaded = db.load_into_settings().unwrap();
+        loaded
+            .video_resume_positions
+            .insert("old.ts".into(), Media(4.0));
+        db.save_full(&loaded).unwrap();
+        drop(db);
+        let db = SettingsDb::open(dir.path()).unwrap();
+        assert_eq!(
+            db.load_into_settings().unwrap().video_resume_positions["old.ts"],
+            Media(4.0)
+        );
+    }
+
+    #[test]
+    fn video_resume_legacy_json_numbers_retain_raw_basis_through_db_roundtrip() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        let legacy: Settings =
+            serde_json::from_str(r#"{"video_resume_positions":{"old.ts":36004.0,"old.mp4":4.0}}"#)
+                .unwrap();
+        assert_eq!(legacy.video_resume_positions["old.ts"], LegacyRaw(36004.0));
+        assert_eq!(legacy.video_resume_positions["old.mp4"], LegacyRaw(4.0));
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        db.save_full(&legacy).unwrap();
+        let mut loaded = db.load_into_settings().unwrap();
+        assert_eq!(loaded.video_resume_positions, legacy.video_resume_positions);
+        loaded
+            .video_resume_positions
+            .insert("new.ts".into(), Media(4.0));
+        let json = serde_json::to_string(&loaded).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.video_resume_positions,
+            loaded.video_resume_positions
+        );
+    }
+
+    #[test]
     fn video_watched_to_end_upgrades_old_db_without_changing_resume_positions() {
         let dir = TempDir::new().unwrap();
         let db = SettingsDb::create_new(dir.path()).unwrap();
         let mut settings = Settings::default();
-        settings
-            .video_resume_positions
-            .insert("c:/media/unfinished.mp4".into(), 123.5);
+        settings.video_resume_positions.insert(
+            "c:/media/unfinished.mp4".into(),
+            crate::settings::VideoResumePosition::Media(123.5),
+        );
         db.save_full(&settings).unwrap();
         drop(db);
         let conn = Connection::open(dir.path().join("settings.db")).unwrap();
@@ -5786,9 +6215,10 @@ mod tests {
             "c:/media/finished.mp4".into(),
             "d:/music/finished.flac".into(),
         ]);
-        settings
-            .video_resume_positions
-            .insert("c:/media/unfinished.mp4".into(), 12.5);
+        settings.video_resume_positions.insert(
+            "c:/media/unfinished.mp4".into(),
+            crate::settings::VideoResumePosition::Media(12.5),
+        );
         db.save_full(&settings).unwrap();
         let loaded = db.load_into_settings().unwrap();
         assert_eq!(loaded.video_watched_to_end, settings.video_watched_to_end);
@@ -6414,6 +6844,103 @@ mod tests {
     }
 
     #[test]
+    fn container_icon_kinds_released_db_and_copied_portable_db_migrate_once() {
+        use crate::grid_item::ContainerIconKinds as Kinds;
+        let partial = Kinds {
+            folder: true,
+            archive: false,
+            pdf_epub: true,
+        };
+        for (legacy, new, expected) in [
+            (Some(serde_json::json!(true)), None, Kinds::ALL),
+            (Some(serde_json::json!(false)), None, Kinds::NONE),
+            (None, None, Kinds::NONE),
+            (Some(serde_json::json!("bad")), None, Kinds::NONE),
+            (Some(serde_json::json!(true)), Some(partial), partial),
+            (Some(serde_json::json!("bad")), Some(partial), partial),
+        ] {
+            let source = TempDir::new().unwrap();
+            let portable = TempDir::new().unwrap();
+            {
+                let db = SettingsDb::create_new(source.path()).unwrap();
+                let mut original = Settings::default();
+                original.grid_cols = 9;
+                original
+                    .favorites
+                    .push(FavoriteEntry::new("kept".into(), PathBuf::from("C:/kept")));
+                db.save_full(&original).unwrap();
+                let inner = db.inner.lock().unwrap();
+                inner
+                    .conn
+                    .execute(
+                        "DELETE FROM settings_kv WHERE key='thumb_container_icon_kinds'",
+                        [],
+                    )
+                    .unwrap();
+                if let Some(new) = new {
+                    inner.conn.execute("INSERT INTO settings_kv(key,value) VALUES('thumb_container_icon_kinds',?1)", [serde_json::to_string(&new).unwrap()]).unwrap();
+                }
+                if let Some(legacy) = legacy {
+                    inner.conn.execute("INSERT INTO settings_kv(key,value) VALUES('thumb_container_type_icon_only',?1)", [legacy.to_string()]).unwrap();
+                }
+                inner
+                    .conn
+                    .execute(
+                        "UPDATE schema_meta SET value='5.1.0' WHERE key='app_version'",
+                        [],
+                    )
+                    .unwrap();
+            }
+            std::fs::copy(
+                source.path().join("settings.db"),
+                portable.path().join("settings.db"),
+            )
+            .unwrap();
+            for dir in [source.path(), portable.path()] {
+                let db = SettingsDb::open(dir).unwrap();
+                let loaded = db.load_into_settings().unwrap();
+                assert_eq!(loaded.thumb_container_icon_kinds, expected);
+                assert_eq!(loaded.grid_cols, 9);
+                assert_eq!(loaded.favorites.len(), 1);
+                assert_eq!(loaded.favorites[0].name, "kept");
+                db.save_full(&loaded).unwrap();
+                let count: i64 = db.inner.lock().unwrap().conn.query_row("SELECT count(*) FROM settings_kv WHERE key='thumb_container_type_icon_only'", [], |row| row.get(0)).unwrap();
+                assert_eq!(count, 0);
+                let mut changed = loaded;
+                changed.thumb_container_icon_kinds = partial;
+                db.save_full(&changed).unwrap();
+                drop(db);
+                assert_eq!(
+                    SettingsDb::open(dir)
+                        .unwrap()
+                        .load_into_settings()
+                        .unwrap()
+                        .thumb_container_icon_kinds,
+                    partial
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn container_icon_kinds_malformed_new_db_value_never_uses_legacy() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        db.save_full(&Settings::default()).unwrap();
+        {
+            let inner = db.inner.lock().unwrap();
+            inner
+                .conn
+                .execute(
+                    "UPDATE settings_kv SET value='\"bad\"' WHERE key='thumb_container_icon_kinds'",
+                    [],
+                )
+                .unwrap();
+            inner.conn.execute("INSERT INTO settings_kv(key,value) VALUES('thumb_container_type_icon_only','true')", []).unwrap();
+        }
+        assert!(db.load_into_settings().is_err());
+    }
+
+    #[test]
     fn same_name_folder_book_released_db_and_copied_portable_db_migrate_once() {
         use crate::same_name_folder_book::{KEY, LEGACY_KEY, SameNameFolderBookPolicy as Policy};
         for (old, expected) in [(true, Policy::PreferBook), (false, Policy::ShowBoth)] {
@@ -6676,6 +7203,27 @@ mod tests {
     }
 
     #[test]
+    fn browser870_remote_reading_settings_tracks_live_output_root_and_default() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut live = Settings {
+            browser_view_output_dir: Some(PathBuf::from("C:/browser-old")),
+            ..Default::default()
+        };
+        db.save_full(&live).unwrap();
+        let fallback = live.clone();
+        for output in [Some(PathBuf::from("D:/browser-new")), None] {
+            live.browser_view_output_dir = output.clone();
+            db.save_browser_integration(false, &output).unwrap();
+            assert_eq!(
+                db.load_remote_reading_settings(&fallback)
+                    .unwrap()
+                    .browser_view_output_dir,
+                output
+            );
+        }
+    }
+
+    #[test]
     fn remote_reading_settings_are_live_and_keep_missing_old_key_defaults() {
         let db = SettingsDb::open_in_memory_for_test().unwrap();
         let mut live = Settings::default();
@@ -6869,6 +7417,7 @@ mod tests {
             auto_index_metadata: false,
             auto_index_thumbs: false,
             auto_index_similar: false,
+            cover_auto_crop: FavoriteCoverAutoCropPreference::FollowGlobal,
         };
         settings.favorites = vec![favorite.clone()];
         settings.global_preset.brightness = 11.0;
@@ -6930,6 +7479,99 @@ mod tests {
             loaded.erase_inpaint_mono_tolerance,
             crate::settings::default_erase_inpaint_mono_tolerance()
         );
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_db_roundtrip_all_preferences() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        settings.favorites = FavoriteCoverAutoCropPreference::all()
+            .iter()
+            .enumerate()
+            .map(|(index, preference)| {
+                let mut favorite = FavoriteEntry::new(
+                    format!("favorite{index}"),
+                    PathBuf::from(format!("C:/books/{index}")),
+                );
+                favorite.cover_auto_crop = *preference;
+                favorite
+            })
+            .collect();
+        db.save_full(&settings).unwrap();
+
+        let loaded = db.load_into_settings().unwrap();
+        assert!(favorite_entries_equal(
+            &settings.favorites,
+            &loaded.favorites
+        ));
+        let inner = db.inner.lock().unwrap();
+        let mut statement = inner
+            .conn
+            .prepare("SELECT cover_auto_crop FROM favorites ORDER BY sort_index")
+            .unwrap();
+        let values = statement
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(values, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_db_unknown_values_follow_global() {
+        let db = SettingsDb::open_in_memory_for_test().unwrap();
+        let mut settings = Settings::default();
+        let mut favorite = FavoriteEntry::new("book".into(), PathBuf::from(r"C:\book"));
+        favorite.cover_auto_crop = FavoriteCoverAutoCropPreference::On;
+        settings.favorites.push(favorite);
+        db.save_full(&settings).unwrap();
+
+        for unknown in [-1, 3, i64::MIN, i64::MAX] {
+            db.inner
+                .lock()
+                .unwrap()
+                .conn
+                .execute("UPDATE favorites SET cover_auto_crop = ?1", [unknown])
+                .unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(
+                loaded.favorites[0].cover_auto_crop,
+                FavoriteCoverAutoCropPreference::FollowGlobal,
+                "unknown stored value: {unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn favorite_cover_auto_crop_reader_observes_preference_only_changes() {
+        let dir = TempDir::new().unwrap();
+        let db = SettingsDb::create_new(dir.path()).unwrap();
+        let mut settings = Settings::default();
+        settings
+            .favorites
+            .push(FavoriteEntry::new("book".into(), PathBuf::from(r"C:\book")));
+        db.save_full(&settings).unwrap();
+        let mut reader = SettingsFavoritesReader::open_existing_read_only_at(
+            &settings_db_path(dir.path()),
+            settings.favorites.clone(),
+        )
+        .unwrap();
+        let mut previous = reader.current().unwrap();
+
+        for preference in [
+            FavoriteCoverAutoCropPreference::On,
+            FavoriteCoverAutoCropPreference::Off,
+            FavoriteCoverAutoCropPreference::FollowGlobal,
+        ] {
+            settings.favorites[0].cover_auto_crop = preference;
+            db.save_full(&settings).unwrap();
+            let current = reader.current().unwrap();
+            assert!(!Arc::ptr_eq(&previous, &current));
+            assert_eq!(current[0].cover_auto_crop, preference);
+            db.save_full(&settings).unwrap();
+            assert!(Arc::ptr_eq(&current, &reader.current().unwrap()));
+            previous = current;
+        }
     }
 
     #[test]
@@ -7092,6 +7734,75 @@ mod tests {
     }
 
     #[test]
+    fn favorite_cover_auto_crop_released_table_migrates_without_quarantine() {
+        let guard = DataDirOverrideGuard::new();
+        let db = SettingsDb::create_new(guard.path()).unwrap();
+        let mut settings = Settings::default();
+        let mut favorite = FavoriteEntry::new(
+            "既存のお気に入り".to_owned(),
+            PathBuf::from(r"C:\Pictures\old"),
+        );
+        favorite.auto_index_structure = true;
+        favorite.auto_index_metadata = true;
+        favorite.auto_index_thumbs = true;
+        favorite.auto_index_similar = true;
+        settings.favorites.push(favorite.clone());
+        db.save_full(&settings).unwrap();
+        drop(db);
+
+        // 自動切り出し列のないリリース済みの表を再現し、元の行を保持して移行する。
+        let conn = Connection::open(guard.path().join("settings.db")).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE favorites RENAME TO favorites_legacy;
+             DROP INDEX favorites_sort;
+             CREATE TABLE favorites (
+                id                    BLOB PRIMARY KEY,
+                name                  TEXT NOT NULL,
+                path                  TEXT NOT NULL,
+                sort_index            INTEGER NOT NULL,
+                auto_index_structure  INTEGER NOT NULL DEFAULT 0,
+                auto_index_metadata   INTEGER NOT NULL DEFAULT 0,
+                auto_index_thumbs     INTEGER NOT NULL DEFAULT 0,
+                auto_index_similar    INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO favorites
+                (id, name, path, sort_index, auto_index_structure,
+                 auto_index_metadata, auto_index_thumbs, auto_index_similar)
+             SELECT id, name, path, sort_index, auto_index_structure,
+                    auto_index_metadata, auto_index_thumbs, auto_index_similar
+             FROM favorites_legacy;
+             DROP TABLE favorites_legacy;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let outcome = boot_settings_db(guard.path());
+        assert_eq!(outcome.source, BootSource::LoadedExistingDb);
+        let db = outcome.db.as_ref().unwrap();
+        assert!(favorite_entries_equal(
+            &outcome.settings.favorites,
+            std::slice::from_ref(&favorite)
+        ));
+        let inner = db.inner.lock().unwrap();
+        assert_eq!(
+            inner
+                .conn
+                .query_row("SELECT cover_auto_crop FROM favorites", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        // 再適用しても列の追加を繰り返さない。
+        migrate_favorites_table(&inner.conn).unwrap();
+        assert!(
+            !std::fs::read_dir(guard.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().contains(".corrupted-"))
+        );
+    }
+
+    #[test]
     fn released_favorites_table_without_similar_flag_migrates_without_quarantine() {
         let guard = DataDirOverrideGuard::new();
         let db = SettingsDb::create_new(guard.path()).unwrap();
@@ -7140,6 +7851,10 @@ mod tests {
         assert!(loaded.auto_index_structure);
         assert!(loaded.auto_index_metadata);
         assert!(!loaded.auto_index_similar);
+        assert_eq!(
+            loaded.cover_auto_crop,
+            FavoriteCoverAutoCropPreference::FollowGlobal
+        );
         assert!(
             !std::fs::read_dir(guard.path())
                 .unwrap()
@@ -7613,8 +8328,14 @@ mod tests {
         let db = SettingsDb::open_in_memory_for_test().unwrap();
         let mut s = Settings::default();
         let mut resume = HashMap::new();
-        resume.insert("ok".to_string(), 10.0);
-        resume.insert("bad".to_string(), f64::NAN);
+        resume.insert(
+            "ok".to_string(),
+            crate::settings::VideoResumePosition::Media(10.0),
+        );
+        resume.insert(
+            "bad".to_string(),
+            crate::settings::VideoResumePosition::Media(f64::NAN),
+        );
         s.video_resume_positions = resume;
         db.save_full(&s).unwrap();
         let loaded = db.load_into_settings().unwrap();
@@ -9101,6 +9822,235 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, "\"FutureRatingDesc\"");
+    }
+
+    #[test]
+    fn duration_settings_roundtrip_and_older_reader_preserves_incompatible_db() {
+        #[derive(serde::Deserialize)]
+        enum OldSortOrder {
+            FileName,
+            FileNameDesc,
+            Numeric,
+            NumericDesc,
+            DateAsc,
+            DateDesc,
+            SizeAsc,
+            SizeDesc,
+            RatingAsc,
+            RatingDesc,
+        }
+        for order in [
+            crate::settings::SortOrder::DurationAsc,
+            crate::settings::SortOrder::DurationDesc,
+        ] {
+            let wire = serde_json::to_string(&order).unwrap();
+            let error = match serde_json::from_str::<OldSortOrder>(&wire) {
+                Ok(_) => panic!("old sort enum must reject duration sort"),
+                Err(error) => error,
+            };
+            assert!(matches!(
+                classify_settings_deserialization_error(error),
+                SettingsDbError::Incompatible(_)
+            ));
+        }
+        let guard = DataDirOverrideGuard::new();
+        let dir = guard.path();
+        {
+            let db = SettingsDb::create_new(dir).unwrap();
+            let mut settings = Settings {
+                sort_order: crate::settings::SortOrder::DurationDesc,
+                ..Default::default()
+            };
+            settings.facet_filter.duration_preset =
+                Some(crate::settings::FacetDurationPreset::Range {
+                    min: Some(1),
+                    max: Some(10),
+                });
+            db.save_full(&settings).unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.sort_order, settings.sort_order);
+            assert_eq!(
+                loaded.facet_filter.duration_preset,
+                settings.facet_filter.duration_preset
+            );
+            assert_eq!(loaded.toolbar_sort_items, settings.toolbar_sort_items);
+            assert!(loaded.toolbar_sort_duration_options_migrated);
+            assert!(loaded.toolbar_facet_duration_options_migrated);
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+        }
+        // This build's unknown variant exercises the same Incompatible boot path as an old build
+        // reading DurationDesc, without compiling a separate historical executable.
+        let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+        conn.execute(
+            "UPDATE settings_kv SET value = '\"FutureDurationDesc\"' WHERE key = 'sort_order'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let before_main = std::fs::read(dir.join("settings.db")).unwrap();
+        let before_backup = std::fs::read(dir.join("settings.db.bak1")).unwrap();
+        let outcome = boot_settings_db(dir);
+        assert_eq!(outcome.source, BootSource::IncompatibleSettings);
+        assert!(outcome.db.is_none());
+        assert!(save_suppressed());
+        assert_eq!(std::fs::read(dir.join("settings.db")).unwrap(), before_main);
+        assert_eq!(
+            std::fs::read(dir.join("settings.db.bak1")).unwrap(),
+            before_backup
+        );
+        assert_eq!(
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupted-"))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn page_count_settings_roundtrip_and_older_reader_preserves_incompatible_db() {
+        #[derive(serde::Deserialize)]
+        enum OldSortOrder {
+            FileName,
+            FileNameDesc,
+            Numeric,
+            NumericDesc,
+            DateAsc,
+            DateDesc,
+            SizeAsc,
+            SizeDesc,
+            DurationAsc,
+            DurationDesc,
+            RatingAsc,
+            RatingDesc,
+        }
+        for order in [
+            crate::settings::SortOrder::PageCountAsc,
+            crate::settings::SortOrder::PageCountDesc,
+        ] {
+            let wire = serde_json::to_string(&order).unwrap();
+            let error = match serde_json::from_str::<OldSortOrder>(&wire) {
+                Ok(_) => panic!("old sort enum must reject page count sort"),
+                Err(error) => error,
+            };
+            assert!(matches!(
+                classify_settings_deserialization_error(error),
+                SettingsDbError::Incompatible(_)
+            ));
+        }
+        let guard = DataDirOverrideGuard::new();
+        let dir = guard.path();
+        {
+            let db = SettingsDb::create_new(dir).unwrap();
+            let settings = Settings {
+                sort_order: crate::settings::SortOrder::PageCountDesc,
+                ..Default::default()
+            };
+            db.save_full(&settings).unwrap();
+            let loaded = db.load_into_settings().unwrap();
+            assert_eq!(loaded.sort_order, settings.sort_order);
+            assert_eq!(loaded.toolbar_sort_items, settings.toolbar_sort_items);
+            assert!(loaded.toolbar_sort_page_count_options_migrated);
+
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+        }
+        // Favorite view state is persisted separately from common settings.
+        let favorite_path = dir.join("adjustment.db");
+        let favorites = [
+            crate::settings::SortOrder::PageCountAsc,
+            crate::settings::SortOrder::PageCountDesc,
+        ]
+        .map(|order| {
+            let mut state = crate::settings::FavoriteViewState::from_settings(&Settings::default());
+            state.sort_order = order;
+            (uuid::Uuid::new_v4(), state)
+        });
+        {
+            let db = crate::adjustment_db::AdjustmentDb::open_at(&favorite_path).unwrap();
+            for (id, state) in &favorites {
+                db.set_favorite_view_state(*id, state).unwrap();
+            }
+        }
+        {
+            let db = crate::adjustment_db::AdjustmentDb::open_at(&favorite_path).unwrap();
+            let loaded = db.load_all_favorite_view_states();
+            for (id, state) in &favorites {
+                assert_eq!(loaded.get(id), Some(state));
+            }
+        }
+        #[derive(serde::Deserialize)]
+        struct OldFavoriteViewState {
+            #[serde(rename = "sort_order")]
+            _sort_order: OldSortOrder,
+        }
+        let before_favorites = std::fs::read(&favorite_path).unwrap();
+        {
+            let conn = rusqlite::Connection::open_with_flags(
+                &favorite_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            for (id, _) in &favorites {
+                let raw: String = conn
+                    .query_row(
+                        "SELECT state_json FROM favorite_view_states WHERE favorite_id = ?1",
+                        [id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let error = match serde_json::from_str::<OldFavoriteViewState>(&raw) {
+                    Ok(_) => panic!("old favorite view reader must reject page count order"),
+                    Err(error) => error,
+                };
+                assert!(matches!(
+                    classify_settings_deserialization_error(error),
+                    SettingsDbError::Incompatible(_)
+                ));
+            }
+        }
+        assert_eq!(std::fs::read(&favorite_path).unwrap(), before_favorites);
+        let before_legacy_reads = std::fs::read(dir.join("settings.db")).unwrap();
+        let conn = rusqlite::Connection::open(dir.join("settings.db")).unwrap();
+        // Use the production typed DB reader with the previous version's enum.
+        assert!(matches!(
+            read_settings_kv_typed::<OldSortOrder>(&conn, "sort_order", || OldSortOrder::FileName),
+            Err(SettingsDbError::Incompatible(_))
+        ));
+        assert!(matches!(
+            read_settings_kv_typed::<Vec<OldSortOrder>>(&conn, "toolbar_sort_items", Vec::new),
+            Err(SettingsDbError::Incompatible(_))
+        ));
+        assert_eq!(
+            std::fs::read(dir.join("settings.db")).unwrap(),
+            before_legacy_reads
+        );
+        // Exercise this build's Incompatible boot path without a historical executable.
+        conn.execute(
+            "UPDATE settings_kv SET value = '\"FuturePageCountDesc\"' WHERE key = 'sort_order'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let before_main = std::fs::read(dir.join("settings.db")).unwrap();
+        let before_backup = std::fs::read(dir.join("settings.db.bak1")).unwrap();
+        let outcome = boot_settings_db(dir);
+        assert_eq!(outcome.source, BootSource::IncompatibleSettings);
+        assert!(outcome.db.is_none());
+        assert!(save_suppressed());
+        assert_eq!(std::fs::read(dir.join("settings.db")).unwrap(), before_main);
+        assert_eq!(
+            std::fs::read(dir.join("settings.db.bak1")).unwrap(),
+            before_backup
+        );
+        assert_eq!(
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupted-"))
+                .count(),
+            0
+        );
     }
 
     #[test]

@@ -123,7 +123,9 @@ fn frame(
     let _scope = backend.enter(ctx, egui::ViewportId::ROOT, ROOT_HWND);
     let focused = app.test_script_display_viewport();
     ctx.run_ui(raw_input(egui::ViewportId::ROOT, focused), |ui| {
-        assert!(!ui_update(ctx, app.test_script_snapshot(ctx)));
+        assert!(!ui_update(ctx, app.test_script_snapshot(ctx), |_| {
+            Err("observation tests send no gamepad input".to_string())
+        }));
         inspect("head", &published(bridge));
         if app.fullscreen_idx.is_some() {
             app.render_fullscreen_viewport(ui);

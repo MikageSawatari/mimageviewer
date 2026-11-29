@@ -150,6 +150,10 @@ export { ADJUSTMENT_PANEL_TABS };
 // このモジュールが実行され始めたということ。この後の遅さはアプリ自身が画面で伝える。
 if (typeof window !== "undefined") window.__mivRemoteAppStarted = true;
 
+// Keep this in sync with remote-ipc. A progress POST must attest that its
+// context_address is the requested raw book scope, even from an already-open tab.
+const REMOTE_PROTOCOL_VERSION = 75;
+
 const app = document.querySelector("#app");
 const hudElement = document.querySelector("#telemetry-hud");
 const sessionOwnerBadgeElement = document.querySelector(
@@ -3707,7 +3711,7 @@ function onGlobalKeyDown(event) {
       repeat: event.repeat,
       editable: isShortcutBlockedTarget(event.target),
       menuOpen: Boolean(state.commandMenu?.isOpen()),
-      rtl: inputAdvancesRightToLeft(state.spreadMode),
+      rtl: inputAdvancesRightToLeft(state.spreadMode, state.readingDirection),
     },
     state.viewer?.isVideoStreamViewer ? "media" : state.screenContext
   );
@@ -4579,7 +4583,7 @@ async function showFolder(path) {
   renderFolder(loaded.metrics, loaded.requestController);
 }
 
-async function showContainer(address) {
+export async function showContainer(address) {
   renderLoading("コンテナを読み込んでいます");
   const loaded = await loadContainer(address);
   if (!loaded) return;
@@ -4620,6 +4624,11 @@ async function showContainer(address) {
     mediaHash(entryAddress(entry))
   );
   renderImageViewer(initialImageIndex, performance.now());
+  const resumeNotice = containerResumeRefusalNotice(
+    state.container?.resumeRefusal,
+    state.container?.openMode
+  );
+  if (resumeNotice) state.viewer?.showBoundaryMessage(resumeNotice);
 }
 
 async function loadContainer(address, options = {}) {
@@ -4817,18 +4826,21 @@ export function containerRuntimeStateForTest() {
   };
 }
 
-export function containerResumeRefusalNotice(reason) {
+export function containerResumeRefusalNotice(reason, openMode = "grid") {
+  const nextStep = openMode === "grid"
+    ? "一覧からページを選んでください。"
+    : "先頭ページから表示します。";
   if (reason === "saved_page_unavailable") {
-    return "保存したページを現在の一覧で確認できません。一覧からページを選んでください。";
+    return `保存したページを現在の一覧で確認できません。${nextStep}`;
   }
   if (reason === "legacy_position_unverified") {
-    return "現在の表示設定では保存した読書位置を確認できません。一覧からページを選んでください。";
+    return `現在の表示設定では保存した読書位置を確認できません。${nextStep}`;
   }
   return "";
 }
 
-export function containerInitialImageIndex({ openMode, resumePage, resumeRefusal, images }) {
-  if (openMode === "grid" || containerResumeRefusalNotice(resumeRefusal) || !images.length) return -1;
+export function containerInitialImageIndex({ openMode, resumePage, images }) {
+  if (openMode === "grid" || !images.length) return -1;
   if (openMode === "resume_page" && resumePage) {
     const resumeIndex = images.findIndex(
       (entry) =>
@@ -5936,17 +5948,20 @@ function currentRemotePageTarget() {
 function readingProgressValue() {
   const target = currentRemotePageTarget();
   if (!target) return null;
+  // Resume belongs to the requested raw book scope. The displayed context can
+  // collapse further after the file-type policy removes direct pages.
+  const contextAddress = state.container?.requestedAddress ?? target.contextAddress;
   const imageIndex = state.images.findIndex(
     (entry) => addressIdentity(entryAddress(entry)) === addressIdentity(target.address)
   );
-  const contextIdentity = addressIdentity(target.contextAddress);
+  const contextIdentity = addressIdentity(contextAddress);
   return {
     contextIdentity,
     identity: `${contextIdentity}\n${addressIdentity(target.address)}`,
     request: {
       kind: "record_reading_progress",
       address: target.address,
-      context_address: target.contextAddress,
+      context_address: contextAddress,
       page_index: target.pageIndex,
       page_number: Math.max(1, imageIndex + 1),
       page_count: state.images.length,
@@ -8077,7 +8092,7 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
   previous.addEventListener("click", (event) => {
     event.stopPropagation();
     dispatchCommand(command(viewerPageButtonState(
-      "left", inputAdvancesRightToLeft(state.spreadMode)
+      "left", inputAdvancesRightToLeft(state.spreadMode, state.readingDirection)
     ).commandName), {
       source: inputSourceFromEvent(event),
       detail: "toolbar",
@@ -8086,7 +8101,7 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
   next.addEventListener("click", (event) => {
     event.stopPropagation();
     dispatchCommand(command(viewerPageButtonState(
-      "right", inputAdvancesRightToLeft(state.spreadMode)
+      "right", inputAdvancesRightToLeft(state.spreadMode, state.readingDirection)
     ).commandName), {
       source: inputSourceFromEvent(event),
       detail: "toolbar",
@@ -8289,7 +8304,7 @@ function changeImage(delta) {
     currentIndex: state.pageGroupIndex,
     count: state.pageGroups.length,
     delta,
-    rtl: inputAdvancesRightToLeft(state.spreadMode),
+    rtl: inputAdvancesRightToLeft(state.spreadMode, state.readingDirection),
   });
   if (message) {
     state.viewer?.showBoundaryMessage(message);
@@ -12012,6 +12027,9 @@ export class ViewerAdjustmentPanel {
     this.aiAvailability.textContent = adjustmentState.effective_ai_enabled
       ? "この設定では、表示時に AI 処理を行います。"
       : "この設定では、表示時に AI 処理を行いません。";
+    if (adjustmentState.read_only?.manga_overlay_label) {
+      this.aiAvailability.textContent += ` ${adjustmentState.read_only.manga_overlay_label}`;
+    }
     this.syncControls();
     this.setDisabled(false);
   }
@@ -14219,7 +14237,7 @@ export class RemoteAiController {
       .filter((index) => Number.isInteger(index) && index >= 0 && index < this.pages.length);
     const notApplicable = (snapshot.page_outcomes ?? [])
       .filter((outcome) => outcome.state === "not_applicable");
-    const completionMessage = remoteAiCompletionMessage({
+    let completionMessage = remoteAiCompletionMessage({
       readyCount: ready.length,
       notApplicableCount: notApplicable.length,
     });
@@ -14227,6 +14245,10 @@ export class RemoteAiController {
       this.hide();
       return;
     }
+    const resultNotes = [...new Set((snapshot.page_outcomes ?? []).flatMap((outcome) =>
+      [outcome.model_label ? `実際のモデル: ${outcome.model_label}` : null, outcome.note].filter(Boolean)
+    ))];
+    if (resultNotes.length) completionMessage += ` ${resultNotes.join("。")}`;
     const appliedIdentity = `${snapshot.job_id}:${this.displayVersion}`;
     if (this.appliedIdentity === appliedIdentity) {
       return;
@@ -14734,7 +14756,7 @@ export class ImageViewer {
   }
 
   syncPagePositionFeedback() {
-    const rtl = inputAdvancesRightToLeft(state.spreadMode);
+    const rtl = inputAdvancesRightToLeft(state.spreadMode, state.readingDirection);
     this.previous?.setAttribute("aria-label", viewerPageButtonState("left", rtl).label);
     this.next?.setAttribute("aria-label", viewerPageButtonState("right", rtl).label);
     const requested = this.requestedPagePresentation;
@@ -15784,7 +15806,7 @@ export class ImageViewer {
       ) {
         const swipeLeft = gesture === ViewerGesture.SWIPE_LEFT;
         dispatchCommand(
-          viewerSwipeCommand(gesture, inputAdvancesRightToLeft(state.spreadMode)),
+          viewerSwipeCommand(gesture, inputAdvancesRightToLeft(state.spreadMode, state.readingDirection)),
           { source, detail: swipeLeft ? "swipe_left" : "swipe_right" }
         );
       } else if (panelAction === ViewerPanelAction.OPEN) {
@@ -15801,7 +15823,7 @@ export class ImageViewer {
         dispatchCommand(viewerTapCommand(
           event.clientX,
           this.root.clientWidth,
-          inputAdvancesRightToLeft(state.spreadMode)
+          inputAdvancesRightToLeft(state.spreadMode, state.readingDirection)
         ), {
           source,
           detail: "tap_zone",
@@ -16476,6 +16498,7 @@ async function pageResourceResponseError(response) {
 
 function remoteHeaders(initial = {}) {
   const headers = new Headers(initial);
+  headers.set("X-mIV-Remote-Protocol", String(REMOTE_PROTOCOL_VERSION));
   headers.set("X-mIV-Remote-Client", REMOTE_CLIENT_ID);
   if (state.remoteSessionId) {
     headers.set("X-mIV-Remote-Session", state.remoteSessionId);

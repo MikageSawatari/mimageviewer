@@ -292,9 +292,13 @@ impl ReadingHistoryDb {
     }
 
     pub fn count(&self) -> usize {
+        self.try_count().unwrap_or(0)
+    }
+
+    /// 件数取得の失敗と空の履歴を区別する操作向け。
+    pub fn try_count(&self) -> Result<usize, rusqlite::Error> {
         self.conn
             .query_row("SELECT COUNT(*) FROM reading_history", [], |row| row.get(0))
-            .unwrap_or(0)
     }
 
     pub fn prune(&self, limit: usize) -> Result<usize, rusqlite::Error> {
@@ -329,6 +333,8 @@ enum ReadingHistoryCommand {
     UpdateMediaProgress(MediaProgressUpdate),
     RemoveKeys(Vec<String>),
     Prune(usize),
+    #[cfg(test)]
+    ReadRecentForTest(mpsc::Sender<Result<Vec<ReadingHistoryEntry>, String>>),
 }
 
 /// DB と閲覧履歴ビューの in-memory 射影へ同じ値を配るための正規化済み更新。
@@ -417,6 +423,14 @@ impl ReadingHistoryWriter {
                             db.remove_keys(&keys).map(|_| ())
                         }
                         ReadingHistoryCommand::Prune(limit) => db.prune(limit).map(|_| ()),
+                        #[cfg(test)]
+                        ReadingHistoryCommand::ReadRecentForTest(reply) => {
+                            let _ = reply.send(
+                                db.list_recent(READING_HISTORY_LIMIT_MAX)
+                                    .map_err(|error| error.to_string()),
+                            );
+                            Ok(())
+                        }
                     };
                     if let Err(e) = result {
                         crate::logger::log(format!("reading-history writer: write failed: {e}"));
@@ -447,6 +461,24 @@ impl ReadingHistoryWriter {
                 self.pending.fetch_sub(1, Ordering::AcqRel);
             }
         }
+    }
+
+    /// Read through the writer's own connection, proving its initialization succeeded.
+    #[cfg(test)]
+    pub(crate) fn read_recent_for_test(
+        &self,
+    ) -> mpsc::Receiver<Result<Vec<ReadingHistoryEntry>, String>> {
+        let (reply, receiver) = mpsc::channel();
+        if let Some(tx) = &self.tx {
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            if tx
+                .send(ReadingHistoryCommand::ReadRecentForTest(reply))
+                .is_err()
+            {
+                self.pending.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        receiver
     }
 
     pub(crate) fn folder_zip_portal(
@@ -716,6 +748,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = ReadingHistoryDb::open_at(dir.path().join("reading_history.db")).unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn try_count_reports_errors_and_preserves_legacy_count_fallback() {
+        let (_dir, db) = temp_db();
+        assert_eq!(db.try_count().unwrap(), 0);
+        db.upsert(entry("C:/Books/count.zip", 1), 1000).unwrap();
+        assert_eq!(db.try_count().unwrap(), 1);
+        db.conn.execute_batch("DROP TABLE reading_history").unwrap();
+        assert!(db.try_count().is_err());
+        assert_eq!(db.count(), 0);
     }
 
     #[test]

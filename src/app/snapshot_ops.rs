@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::{App, FsPageTransfer};
+use crate::app::{App, DirectoryScanRoute, FsPageTransfer};
 use crate::grid_item::GridItem;
 use crate::snapshot::{
     FilterState, SnapshotEntry, SnapshotKey, SnapshotSourceLabel, SnapshotState, is_inside_fs,
@@ -66,6 +66,43 @@ pub(crate) struct SnapshotArchiveSourceProof {
     target: crate::snapshot::SnapshotTarget,
 }
 
+pub(crate) struct SnapshotEntryOpenContinuation {
+    source: SnapshotArchiveSourceProof,
+    pub(super) move_kind: SnapshotEntryMove,
+    pub(super) rescans: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SnapshotEntryMove {
+    Fullscreen {
+        request_id: u64,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+    },
+    GridToLeaf {
+        history_trigger: super::HistoryTrigger,
+    },
+    GridOnly,
+}
+
+impl SnapshotEntryMove {
+    pub(super) fn is_grid(self) -> bool {
+        !matches!(self, Self::Fullscreen { .. })
+    }
+}
+
+impl SnapshotEntryOpenContinuation {
+    pub(super) fn perf_extras(&self) -> (&'static str, &'static str, bool, usize) {
+        match self.move_kind {
+            SnapshotEntryMove::Fullscreen {
+                resume_slideshow, ..
+            } => ("fullscreen", "open", resume_slideshow, self.rescans),
+            SnapshotEntryMove::GridToLeaf { .. } => ("grid", "open", false, self.rescans),
+            SnapshotEntryMove::GridOnly => ("grid", "grid", false, self.rescans),
+        }
+    }
+}
+
 impl SnapshotArchiveSourceProof {
     pub(super) fn is_current(&self, app: &App) -> bool {
         app.snapshot.as_ref().is_some_and(|snapshot| {
@@ -97,6 +134,162 @@ enum SnapshotArchiveCacheDestination {
 }
 
 impl App {
+    fn snapshot_entry_uses_worker_scan(&self, kind: crate::snapshot::SnapshotEntryKind) -> bool {
+        use crate::snapshot::SnapshotEntryKind;
+        self.main_folder_history_available()
+            && !self.navigation_scope.is_detached_physical()
+            && matches!(
+                kind,
+                SnapshotEntryKind::Image
+                    | SnapshotEntryKind::Video
+                    | SnapshotEntryKind::Audio
+                    | SnapshotEntryKind::Folder
+            )
+    }
+
+    fn start_snapshot_entry_scan(
+        &mut self,
+        entry_idx: usize,
+        path: PathBuf,
+        grid_only: bool,
+        resume_slideshow: bool,
+        history_trigger: super::HistoryTrigger,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let Some(entry) = snapshot.items.get(entry_idx) else {
+            return false;
+        };
+        let source = SnapshotArchiveSourceProof {
+            generation_id: snapshot.generation_id,
+            key: entry.key.clone(),
+            kind: entry.kind,
+            target: entry.target.clone(),
+        };
+        // Capture the painted unit before admission can retire the old navigation owner.
+        // This is drawing data only; no close request or ROOT focus is issued.
+        let presentation = self.fullscreen_idx.map(|_| {
+            self.capture_fullscreen_close_return_presentation()
+                .expect("main snapshot reader must have a presentation owner")
+        });
+        let move_kind = if let Some(presentation) = presentation.as_ref() {
+            SnapshotEntryMove::Fullscreen {
+                request_id: presentation.request_id,
+                resume_slideshow,
+                history_trigger,
+            }
+        } else if grid_only {
+            SnapshotEntryMove::GridOnly
+        } else {
+            SnapshotEntryMove::GridToLeaf { history_trigger }
+        };
+        let admission = self.start_folder_open_scan_with_restore_and_navigation_at_stage(
+            path,
+            super::FolderOpenScanPurpose::SnapshotEntryOpen(Box::new(
+                SnapshotEntryOpenContinuation {
+                    source,
+                    move_kind,
+                    rescans: 0,
+                },
+            )),
+            None,
+            None,
+            super::MainListRequestStage::Admission,
+        );
+        if admission == super::FolderOpenScanAdmission::Refused {
+            self.release_fs_nav_lock();
+            if resume_slideshow {
+                self.schedule_next_slideshow_from_now();
+            }
+            return false;
+        }
+        if let Some(presentation) = presentation {
+            self.begin_snapshot_entry_navigation_sequence(&presentation);
+        }
+        true
+    }
+
+    pub(super) fn resume_snapshot_entry_scan(
+        &mut self,
+        path: PathBuf,
+        scan: super::ScannedDir,
+        call: SnapshotEntryOpenContinuation,
+        navigation: Option<super::MainListNavigation>,
+    ) {
+        let fullscreen_current = match call.move_kind {
+            SnapshotEntryMove::Fullscreen { request_id, .. } => {
+                self.fullscreen_idx.is_some()
+                    && self.snapshot_entry_navigation_sequence_is_current(request_id)
+            }
+            _ => true,
+        };
+        if !self.main_folder_history_available()
+            || self.navigation_scope.is_detached_physical()
+            || self.document_open_modal_admission_blocked()
+            || navigation
+                .as_ref()
+                .is_none_or(|nav| !self.main_list_navigation_is_current(nav))
+            || !call.source.is_current(self)
+            || !fullscreen_current
+        {
+            self.finish_folder_open_scan_purpose(
+                &super::FolderOpenScanPurpose::SnapshotEntryOpen(Box::new(call)),
+                super::FsNavigationSequenceFinish::Superseded,
+            );
+            return;
+        }
+        let target = call
+            .source
+            .kind
+            .is_playable_leaf()
+            .then_some(call.source.target);
+        match call.move_kind {
+            SnapshotEntryMove::Fullscreen {
+                request_id,
+                resume_slideshow,
+                history_trigger,
+            } => {
+                let resume_slideshow = resume_slideshow && self.slideshow_playing;
+                self.adopt_snapshot_entry_navigation_sequence(request_id);
+                self.snapshot_load_and_open_with_scan(
+                    path,
+                    resume_slideshow,
+                    target,
+                    history_trigger,
+                    Some(scan),
+                    navigation,
+                );
+            }
+            SnapshotEntryMove::GridToLeaf { history_trigger } => {
+                self.snapshot_load_and_open_with_scan(
+                    path,
+                    false,
+                    target,
+                    history_trigger,
+                    Some(scan),
+                    navigation,
+                );
+            }
+            SnapshotEntryMove::GridOnly => {
+                self.snapshot_load_grid_with_scan(path, Some(scan), navigation)
+            }
+        }
+    }
+
+    pub(super) fn capture_snapshot_folder_order(
+        &self,
+    ) -> Box<crate::folder_order::FolderOrderState> {
+        let mut saved = self.folder_order.clone();
+        // The fixed list keeps recorded positions with its saved physical rows. The
+        // transient unrecorded selection ends when leaving that physical listing.
+        if saved.mode == crate::folder_order::FolderOrderMode::ManualUnrecorded {
+            saved.mode = crate::folder_order::FolderOrderMode::Normal;
+            saved.input = saved.listing_input();
+        }
+        saved
+    }
+
     #[cfg(windows)]
     fn remap_snapshot_native_pending_indices(&mut self, old_to_new: &HashMap<usize, usize>) {
         let remap = |idx: usize| old_to_new.get(&idx).copied();
@@ -234,6 +427,7 @@ impl App {
 
     pub(super) fn capture_snapshot_viewing_state(&self) -> crate::snapshot::SnapshotViewingState {
         crate::snapshot::SnapshotViewingState {
+            spread_presentation_source: self.spread_presentation_source.clone(),
             mode: self.spread_mode,
             direction: self.reading_direction,
             flow: self.reading_flow,
@@ -246,6 +440,8 @@ impl App {
     }
 
     fn restore_snapshot_viewing_state(&mut self, state: crate::snapshot::SnapshotViewingState) {
+        let previous_mode = self.spread_mode;
+        self.spread_presentation_source = state.spread_presentation_source;
         self.spread_mode = state.mode;
         self.reading_direction = state.direction;
         self.reading_flow = state.flow;
@@ -255,6 +451,9 @@ impl App {
         self.final_cover_spread_preference = state.final_cover;
         self.singleton_spread_endpoint_preferences = state.endpoints;
         self.page_alone_preferences = state.page_alone;
+        if self.spread_mode != previous_mode {
+            self.request_fs_initial_placement_after_composition_change();
+        }
     }
 
     fn finish_snapshot_viewer_index_swap(&mut self, swap: Option<SnapshotViewerIndexSwap>) {
@@ -924,6 +1123,15 @@ impl App {
             self.show_feedback_warning("固定する items がありません".into());
             return;
         }
+        let continue_local = self.local_page_edit_survives_items_adoption(
+            self.visible_indices
+                .iter()
+                .copied()
+                .filter(|idx| self.direct_media_basis_allows_index(*idx))
+                .filter_map(|idx| self.items.get(idx))
+                .filter(|item| snapshot_key_from_grid_item(item).is_some()),
+        );
+        self.end_page_edit_tools_for_item_adoption("snapshot_activate", continue_local);
         self.normalize_direct_media_basis_for_snapshot();
         let accepted_policy = self.page_identity_index.policy.clone();
         let source_had_exact_page_edits = self.page_edit_snapshot.is_some();
@@ -1016,7 +1224,7 @@ impl App {
                 ))
             });
         }
-        // Tagの終了処理はreturn originも消費するので、戻り先とrouteを終了前に対で確定する。
+        // 検索の終了処理はreturn originも消費するので、戻り先とrouteを終了前に対で確定する。
         let top_level_return = top_level_return.map(|restore| {
             let route = self
                 .top_level_grid_view
@@ -1070,6 +1278,8 @@ impl App {
         // (= BS で snapshot list 復帰した時に Pending リセットせず再利用するため)。
         let list_view_items = captured_items_grid.clone();
         let list_view_thumbnails = captured_thumbnails.clone();
+        let list_view_converted_archive_sources = self.converted_archive_cache_paths.clone();
+        let saved_converted_archive_sources = self.converted_archive_cache_paths.clone();
         let list_view_image_metas = captured_image_metas.clone();
         let saved_page_identity_index = self.page_identity_index.clone();
         // Fixing this list is an explicit display request; late initial opens must retire.
@@ -1082,6 +1292,8 @@ impl App {
                 super::book_materialization::ExtractedSurface::Snapshot,
             ),
         );
+        let saved_folder_order = self.capture_snapshot_folder_order();
+        self.retire_folder_order_for_listing();
         let saved_items = std::mem::replace(&mut self.items, captured_items_grid);
         let saved_thumbnails = std::mem::replace(&mut self.thumbnails, captured_thumbnails);
         let saved_image_metas = std::mem::replace(&mut self.image_metas, captured_image_metas);
@@ -1128,10 +1340,12 @@ impl App {
             source_label,
             generation_id,
             saved_items,
+            saved_folder_order,
             saved_page_identity_index,
             saved_projection_recipe,
             saved_viewing_state,
             saved_thumbnails,
+            saved_converted_archive_sources,
             saved_image_metas,
             saved_visible_indices,
             saved_scroll_offset_y,
@@ -1140,6 +1354,7 @@ impl App {
             list_view_items,
             list_view_projection_recipe: self.projection_recipe.clone(),
             list_view_thumbnails,
+            list_view_converted_archive_sources,
             list_view_image_metas,
             list_view_page_identity_index: Default::default(),
             pre_snapshot_search_origin,
@@ -1327,9 +1542,16 @@ impl App {
     ///
     /// Fix-D (Codex P1-3): user が snapshot 内 child folder の中に居る状態で解除した
     /// 場合、saved_items を強制復元すると address/grid 不整合になる。current_folder が
-    /// origin と一致する場合のみ復元、不一致の場合は current_folder の通常 reload を
-    /// 行う (= snapshot state を捨てるだけ)。
+    /// origin と一致する場合のみ復元、不一致の場合は current_folder の items を維持する。
+    /// 物理 child に手動順の記録が有り得る場合だけ、Read 後の通常 reload へ渡す。
     pub(crate) fn deactivate_snapshot(&mut self) {
+        if let Some(snapshot) = self.snapshot.as_ref() {
+            let continue_local = self.current_folder.as_ref().is_some_and(|path| {
+                snapshot_key_from_path(path) == snapshot_key_from_path(&snapshot.origin)
+            }) && snapshot.pre_snapshot_search_origin.is_none()
+                && self.local_page_edit_survives_items_adoption(&snapshot.saved_items);
+            self.end_page_edit_tools_for_item_adoption("snapshot_deactivate", continue_local);
+        }
         let Some(snap) = self.snapshot.take() else {
             return;
         };
@@ -1337,10 +1559,6 @@ impl App {
         if self.main_folder_history_available() {
             self.cancel_unresolved_open_for_navigation(true);
         }
-        let top_level_origin = self.top_level_grid_view.take_return_origin();
-        let top_level_return = top_level_origin
-            .as_ref()
-            .map(|origin| origin.restore.clone());
         // filter suppress も解除 (= snapshot 内 folder enter で発動していた可能性がある)
         let _ = self.restore_rating_filter_suppression();
         // current_folder が snapshot origin と一致するか
@@ -1352,6 +1570,16 @@ impl App {
                     == crate::snapshot::snapshot_key_from_path(&snap.origin)
             })
             .unwrap_or(false);
+        let top_level_origin = if at_origin {
+            self.top_level_grid_view.take_return_origin()
+        } else {
+            // Keep the return owner until the child branch decides whether it can
+            // release these rows immediately or needs a worker Read before adoption.
+            self.top_level_grid_view.return_origin().cloned()
+        };
+        let top_level_return = top_level_origin
+            .as_ref()
+            .map(|origin| origin.restore.clone());
         if let Some(super::top_level_grid_view::TopLevelGridRestore::SmartFolder(mut state)) =
             top_level_return.as_ref().cloned()
         {
@@ -1363,6 +1591,9 @@ impl App {
                 }
             });
             if at_origin || current_in_scope {
+                if !at_origin {
+                    let _ = self.top_level_grid_view.take_return_origin();
+                }
                 let route = if at_origin {
                     top_level_origin.as_ref().unwrap().route.clone()
                 } else {
@@ -1478,10 +1709,22 @@ impl App {
                 }
             }
             self.grid_scroll.renew_session();
+            let mut folder_order = snap.saved_folder_order;
+            folder_order.order_revision = self
+                .folder_order
+                .order_revision
+                .max(folder_order.order_revision)
+                .checked_add(1)
+                .expect("folder order revision exhausted");
+            self.folder_order = folder_order;
             self.items = snap.saved_items;
             self.page_identity_index = snap.saved_page_identity_index;
             self.projection_recipe = snap.saved_projection_recipe;
+            self.spread_presentation_source =
+                snap.saved_viewing_state.spread_presentation_source.clone();
             self.thumbnails = merged_thumbnails;
+            self.converted_archive_cache_paths = snap.saved_converted_archive_sources;
+            self.catch_up_converted_archive_sources();
             self.image_metas = snap.saved_image_metas;
             self.visible_indices = snap.saved_visible_indices;
             self.grid_scroll.set_position(snap.saved_scroll_offset_y);
@@ -1494,7 +1737,19 @@ impl App {
             // 新 idx 配置に着地して壊さないよう invalidate。merged_thumbnails は
             // invalidate 後も保持される (= thumbnails 自体は invalidate 対象外)。
             self.bump_items_generation();
+            if let Some(folder) = self.current_folder.clone() {
+                let projection_key = self.current_folder_projection_key(&folder);
+                if let Some(observation) = self
+                    .folder_observation
+                    .as_mut()
+                    .filter(|observation| observation.source == folder)
+                {
+                    observation.generation = self.items_generation;
+                    observation.projection_key = projection_key;
+                }
+            }
             self.invalidate_idx_state_and_queues();
+            self.reconcile_restored_cover_thumbnails();
             self.move_grid_cursor(snap.saved_selected, crate::app::GridCursorIntent::Automatic);
             self.invalidate_snapshot_details_index_state();
             self.finish_snapshot_viewer_index_swap(viewer_index_swap);
@@ -1524,8 +1779,53 @@ impl App {
         } else {
             // child folder の中で解除 → 現在の items はそのまま、snapshot state だけ捨てる
             // visible_indices は filter / current_folder に対して再構築
-            self.mark_color_filter_scope_dirty();
-            self.rebuild_visible_indices();
+            let physical = self.current_folder.clone().filter(|path| {
+                !crate::folder_tree::is_virtual_folder(path)
+                    && !crate::folder_tree::is_paged_document_path(path)
+                    && crate::folder_order::physical_folder_order_eligible(
+                        &self.settings,
+                        path,
+                        &self.items,
+                    )
+            });
+            if let Some(folder) = physical
+                .as_ref()
+                .filter(|folder| !self.folder_order_record_is_known_absent(folder))
+            {
+                // The retained fixed rows stay on the Snapshot surface while the existing
+                // restore worker reads the ordinary folder. Only its successful adoption
+                // publishes a normal physical listing with a completed Read input.
+                self.preserve_cursor_hint_for_reload();
+                self.restore_view_return_origin(super::top_level_grid_view::TopLevelGridOrigin {
+                    restore: super::top_level_grid_view::TopLevelGridRestore::Folder(
+                        folder.clone(),
+                    ),
+                    route: self.facet_navigation.route().clone(),
+                });
+            } else {
+                if let Some(folder) = physical {
+                    // The prepared index proves no record exists, so the already
+                    // scanned child is also the ordinary list. Its materializer
+                    // retained the complete pre-projection inventory even though
+                    // snapshot navigation suppressed the manual-order input.
+                    let revision = self
+                        .folder_order
+                        .order_revision
+                        .checked_add(1)
+                        .expect("folder order revision exhausted");
+                    let inventory = std::mem::take(&mut self.folder_order.inventory);
+                    *self.folder_order = crate::folder_order::FolderOrderState::from_listing(
+                        &folder,
+                        crate::folder_order::FolderOrderListingInput::from_read(Ok(None))
+                            .with_stack(self.stack_mode_requested),
+                        inventory,
+                    );
+                    self.folder_order.order_revision = revision;
+                }
+                let _ = self.top_level_grid_view.take_return_origin();
+                self.mark_color_filter_scope_dirty();
+                self.rebuild_visible_indices();
+            }
         }
         self.show_feedback_toast("★固定を解除しました".into());
     }
@@ -1552,9 +1852,11 @@ impl App {
             snap_origin,
             list_items,
             list_thumbs,
+            list_sources,
             list_image_metas,
             list_identity_index,
             list_recipe,
+            spread_presentation_source,
             exact_page_edits,
         ) = {
             let Some(snap) = self.snapshot.as_ref() else {
@@ -1564,9 +1866,11 @@ impl App {
                 snap.origin.clone(),
                 snap.list_view_items.clone(),
                 snap.list_view_thumbnails.clone(),
+                snap.list_view_converted_archive_sources.clone(),
                 snap.list_view_image_metas.clone(),
                 snap.list_view_page_identity_index.clone(),
                 snap.list_view_projection_recipe.clone(),
+                snap.saved_viewing_state.spread_presentation_source.clone(),
                 // 検索 view 由来 snapshot は origin が cross-folder prefix なので rehydrate せず
                 // clear のみ (= activate と同じ判定。pre_snapshot_search_origin Some が search 由来)。
                 snap.page_edit_source == crate::snapshot::SnapshotPageEditSource::PreparedExact,
@@ -1611,10 +1915,14 @@ impl App {
         }
         // items 入れ替え (= 保存したサムネ付き state を復帰)
         self.grid_scroll.renew_session();
+        self.retire_folder_order_for_listing();
         self.items = list_items;
         self.page_identity_index = list_identity_index;
         self.projection_recipe = list_recipe;
+        self.spread_presentation_source = spread_presentation_source;
         self.thumbnails = list_thumbs;
+        self.converted_archive_cache_paths = list_sources;
+        self.catch_up_converted_archive_sources();
         self.image_metas = list_image_metas;
         self.visible_indices = (0..n).collect();
         self.display_epub_source = display_epub_source;
@@ -1626,6 +1934,7 @@ impl App {
         // items_generation bump + invalidate (= Codex P1-1)
         self.bump_items_generation();
         self.invalidate_idx_state_and_queues();
+        self.reconcile_restored_cover_thumbnails();
         self.invalidate_snapshot_details_index_state();
         self.clear_tags_cache();
         // snapshot list (= subset) に戻したので、ページ編集状態も subset idx で合わせ直す
@@ -1678,21 +1987,10 @@ impl App {
             self.favsearch_pending = None;
         }
 
-        // Ctrl+G (= global search): active false + query/results クリア
+        // 戻り先は保存済み。通常の終了境界でaccepted・prepareも含めて退役する。
         if self.global_search.active {
             had_active = true;
-            self.global_search.active = false;
-            self.global_search.clear_projection_branches();
-            self.global_search.last_change_at = None;
-            self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Metadata);
-            self.clear_search_draft_on_end(crate::ui_pinned_search::PinnedSearchKind::Everything);
-            self.global_search.last_executed.clear();
-            self.global_search.containers.clear();
-            self.global_search.all_hits.clear();
-            self.global_search.drill = None;
-            self.global_search.done = false;
-            // SearchHandle は Drop impl で cancel.store する (= take で OK)
-            self.global_search.pending = None;
+            let _ = self.dismiss_global_search_without_restore();
         }
 
         had_active
@@ -1910,12 +2208,7 @@ impl App {
                 self.snapshot_load_and_open(cached, resume_slideshow, None, history_trigger);
             }
             SnapshotArchiveCacheDestination::Grid => {
-                self.snapshot_internal_nav = true;
-                self.load_folder(cached);
-                self.snapshot_internal_nav = false;
-                if self.rating_filter_suppressed_at.is_some() {
-                    self.rebuild_visible_indices();
-                }
+                self.snapshot_load_grid_with_scan(cached, None, None);
             }
         }
     }
@@ -1970,6 +2263,15 @@ impl App {
                 // (Codex 3rd P2 fix: 旧版は target を渡していなかったので first playable に
                 // 着地していた)
                 if let Some(folder) = target_path.parent().map(|p| p.to_path_buf()) {
+                    if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                        return self.start_snapshot_entry_scan(
+                            entry_idx,
+                            folder,
+                            false,
+                            resume_slideshow,
+                            history_trigger,
+                        );
+                    }
                     self.accept_snapshot_navigation(ctx, true);
                     self.snapshot_load_and_open(
                         folder,
@@ -2047,6 +2349,15 @@ impl App {
                     return false;
                 };
                 // container 経路は target None (= first playable に着地)
+                if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                    return self.start_snapshot_entry_scan(
+                        entry_idx,
+                        container_path,
+                        false,
+                        resume_slideshow,
+                        history_trigger,
+                    );
+                }
                 self.accept_snapshot_navigation(ctx, true);
                 self.snapshot_load_and_open(
                     container_path,
@@ -2113,23 +2424,63 @@ impl App {
         target: Option<crate::snapshot::SnapshotTarget>,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        self.snapshot_load_and_open_with_scan(
+            folder_path,
+            resume_slideshow,
+            target,
+            history_trigger,
+            None,
+            None,
+        );
+    }
+
+    fn snapshot_load_grid_with_scan(
+        &mut self,
+        folder_path: PathBuf,
+        pre_scan: Option<super::ScannedDir>,
+        navigation: Option<super::MainListNavigation>,
+    ) {
+        self.snapshot_internal_nav = true;
+        if let Some(scan) = pre_scan {
+            self.load_folder_or_convert_archive_with_auto_fullscreen_classified_with_navigation_at_stage(
+                folder_path, false, super::OpenRequestOwner::Navigation,
+                Some(super::OpenPathKind::Directory), Some(scan),
+                super::StartupListIntent::ExplicitList, navigation,
+                super::MainListRequestStage::Continuation, DirectoryScanRoute::MainWorker,
+            );
+        } else {
+            // Preserve the original dispatcher (including path classification) for ZIP/PDF
+            // and non-main contexts. Main physical entries must already have their scan.
+            debug_assert!(navigation.is_none());
+            self.load_folder_with_scan_route(folder_path, DirectoryScanRoute::MainWorker);
+        }
+        self.snapshot_internal_nav = false;
+        if self.rating_filter_suppressed_at.is_some() {
+            self.rebuild_visible_indices();
+        }
+    }
+
+    fn snapshot_load_and_open_with_scan(
+        &mut self,
+        folder_path: PathBuf,
+        resume_slideshow: bool,
+        target: Option<crate::snapshot::SnapshotTarget>,
+        history_trigger: super::HistoryTrigger,
+        pre_scan: Option<super::ScannedDir>,
+        navigation: Option<super::MainListNavigation>,
+    ) {
         let was_fs = self.fullscreen_idx.is_some();
         // 現在 fullscreen を閉じる (= items が入れ替わるので)
         if was_fs {
             self.close_fullscreen_content();
         }
         // guard bypass
-        self.snapshot_internal_nav = true;
-        self.load_folder(folder_path);
-        self.snapshot_internal_nav = false;
+        self.snapshot_load_grid_with_scan(folder_path, pre_scan, navigation);
         // ★一時解除中の自動発動は `maybe_restore_rating_filter_if_out_of_scope`
         // (= load_folder 末尾で呼ばれる) が現在 folder の★を見て自動再評価するので、
         // ここで明示的に呼ぶ必要はない (= 旧版で必要だった理由が消えた)。
         // ただし suppress 発動後に rebuild_visible_indices が走らないケースがある
         // (= 一部の load_folder 経路) ので、念のため rebuild を呼ぶ。
-        if self.rating_filter_suppressed_at.is_some() {
-            self.rebuild_visible_indices();
-        }
         // open 意図 (= was_fs / resume_slideshow / 明示 target) が無ければ何もしない。
         // Codex 4th P2 fix: `target.is_some()` も open 条件に含める (grid 経路の snapshot
         // leaf navigation でも target で指定された leaf を開く)。
@@ -2143,13 +2494,14 @@ impl App {
         // ジャンプ・スライドショー復帰が対象ページに到達しなかった)。
         if self.pdf_enumerate_pending.is_some() || self.zip_enumerate_pending.is_some() {
             self.fs_nav_after_pdf_enumerate = Some(crate::app::DeferredFsReopen {
+                viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                 history_trigger,
                 resume_slideshow,
                 target: target.map_or(
                     crate::app::DeferredFsTarget::None,
                     crate::app::DeferredFsTarget::Preferred,
                 ),
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: false,
             });
@@ -2261,6 +2613,10 @@ impl App {
         self.stop_projected_slideshow_playback();
         self.cancel_sidecar_restore_fullscreen_reopen();
         self.cancel_required_fullscreen_folder_open();
+        self.cancel_snapshot_entry_scan_for_true_close();
+        // Admission of a new close retires only this context's C5 request.
+        // Content-only teardown (including deferred TerminalClose) never calls this.
+        self.cancel_main_fullscreen_close_return_scan();
         self.cancel_inflight_order_dependent_folder_nav();
         if self.fs_nav_after_pdf_enumerate.is_some() || self.pdf_password_request.is_some() {
             self.pdf_enumerate_pending = None;
@@ -2324,10 +2680,11 @@ impl App {
                 owner_context,
                 restore_video_tile,
                 reopen: crate::app::DeferredFsReopen {
+                    viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
                     history_trigger,
                     resume_slideshow,
                     target: crate::app::DeferredFsTarget::None,
-                    resume_to_last_page,
+                    resume_to_last_page: resume_to_last_page.into(),
                     from_explicit_open: false,
                     preserve_after_password_prompt: false,
                 },
@@ -2362,22 +2719,37 @@ impl App {
         target: crate::snapshot::SnapshotTarget,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        self.finish_required_fullscreen_load_with_adoption(
+            target,
+            history_trigger,
+            super::ViewerOpenAdoption::ContextContinuation,
+        );
+    }
+
+    pub(super) fn finish_required_fullscreen_load_with_adoption(
+        &mut self,
+        target: crate::snapshot::SnapshotTarget,
+        history_trigger: crate::app::HistoryTrigger,
+        viewer_adoption: super::ViewerOpenAdoption,
+    ) {
         if self.pdf_enumerate_pending.is_some() || self.zip_enumerate_pending.is_some() {
             self.fs_nav_after_pdf_enumerate = Some(crate::app::DeferredFsReopen {
+                viewer_adoption,
                 history_trigger,
                 resume_slideshow: false,
                 target: crate::app::DeferredFsTarget::Required(target),
-                resume_to_last_page: false,
+                resume_to_last_page: (false).into(),
                 from_explicit_open: false,
                 preserve_after_password_prompt: true,
             });
             return;
         }
         self.complete_deferred_book_composition_open(crate::app::DeferredFsReopen {
+            viewer_adoption,
             history_trigger,
             resume_slideshow: false,
             target: crate::app::DeferredFsTarget::Required(target),
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: true,
         });
@@ -2545,6 +2917,9 @@ impl App {
                 crate::book_bookmarks::resolve_archive_bookmark_target(&nav.tree, requested_entry)?;
             (tree_path, target)
         };
+        // Required leaf opens are direct navigation, including a leaf whose
+        // level is already installed. Earlier list choices grant no return.
+        self.zip_nav.as_mut()?.clear_list_choices();
         let already_materialized = self.zip_nav.as_ref().is_some_and(|nav| {
             let current = nav.current().join("/");
             current == target.effective_prefix.trim_end_matches('/')
@@ -2646,7 +3021,10 @@ impl App {
             history_trigger,
             ctx,
         );
-        if self.items_generation == gen_before && self.fs_nav_after_pdf_enumerate.is_none() {
+        if self.items_generation == gen_before
+            && self.fs_nav_after_pdf_enumerate.is_none()
+            && !self.fs_snapshot_entry_navigation_wait_active()
+        {
             if !opened || !self.bind_fs_navigation_sequence_to_current_target() {
                 self.release_fs_nav_lock();
             }
@@ -2834,17 +3212,21 @@ impl App {
                 }
                 _ => return false,
             };
-            self.snapshot_internal_nav = true;
-            self.load_folder(target_path);
-            self.snapshot_internal_nav = false;
-            if self.rating_filter_suppressed_at.is_some() {
-                self.rebuild_visible_indices();
+            if self.snapshot_entry_uses_worker_scan(entry_kind) {
+                return self.start_snapshot_entry_scan(
+                    next_idx,
+                    target_path,
+                    true,
+                    false,
+                    super::HistoryTrigger::UserChosen,
+                );
             }
+            self.snapshot_load_grid_with_scan(target_path, None, None);
             true
         }
     }
 
-    /// snapshot navigation のスライドショー版 (= ctx 不要、末尾で slideshow 停止)。
+    /// snapshot navigation のスライドショー版 (末尾で slideshow 停止)。
     ///
     /// Codex P2-2 修正: resolver semantics 統一。snapshot_next_arrow_entry (= 全 entry)
     /// で次 entry を探し、kind に応じて:
@@ -2859,7 +3241,11 @@ impl App {
     /// 戻り値:
     /// - true = 次 entry open or 末尾停止のいずれかで処理完了 (= caller の loop fallback 抑止)
     /// - false = snapshot inactive (= caller が通常 fallback)
-    pub(crate) fn snapshot_advance_for_slideshow(&mut self, forward: bool) -> bool {
+    pub(crate) fn snapshot_advance_for_slideshow(
+        &mut self,
+        ctx: &egui::Context,
+        forward: bool,
+    ) -> bool {
         if !self.is_snapshot_active() {
             return false;
         }
@@ -2880,7 +3266,7 @@ impl App {
                 idx,
                 /*resume_slideshow=*/ true,
                 crate::app::HistoryTrigger::AutoAdvance,
-                None,
+                Some(ctx),
             );
             true
         } else {
@@ -2938,6 +3324,10 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "tests/snapshot_entry_worker_913.rs"]
+mod worker_913;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{AppTestEnvForTest, setup_app_for_test};
@@ -2953,6 +3343,383 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[test]
+    fn folder_order_snapshot_retains_recorded_basis_and_forgets_unrecorded_selection() {
+        use crate::folder_order::{
+            FolderOrderListingInput, FolderOrderMode, FolderOrderRecord, FolderOrderState,
+            folder_key,
+        };
+        for recorded in [false, true] {
+            let mut app = test_app_with_items(Vec::new());
+            let root = app.tmp.path().join("manual-fixed-basis");
+            std::fs::create_dir_all(&root).unwrap();
+            let a = root.join("a.jpg");
+            let b = root.join("b.jpg");
+            for path in [&a, &b] {
+                image::RgbImage::new(2, 3).save(path).unwrap();
+            }
+            let keys = vec![folder_key(&b), folder_key(&a)];
+            app.items = vec![GridItem::Image(b.clone()), GridItem::Image(a.clone())];
+            app.thumbnails = vec![ThumbnailState::Pending; 2];
+            app.image_metas = vec![None; 2];
+            app.current_folder = Some(root.clone());
+            app.settings.auto_fullscreen_image_folders = false;
+            let record = recorded.then(|| FolderOrderRecord {
+                active: true,
+                revision: 3,
+                items: keys.clone(),
+            });
+            let mut state = FolderOrderState::from_listing(
+                &root,
+                FolderOrderListingInput::from_read(Ok(record)),
+                keys.iter().cloned().collect(),
+            );
+            if !recorded {
+                let _ = state.enter_manual();
+            }
+            state.order_revision = 40;
+            *app.folder_order = state.clone();
+            app.visible_indices = vec![0];
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            assert!(app.is_snapshot_active());
+            assert!(matches!(
+                app.folder_order.input,
+                FolderOrderListingInput::NotApplicable
+            ));
+            assert!(!app.folder_order.manual_active());
+            assert!(app.folder_order.order_revision > state.order_revision);
+            let fixed_revision = app.folder_order.order_revision;
+            app.deactivate_snapshot();
+            assert_eq!(
+                app.items,
+                vec![GridItem::Image(b.clone()), GridItem::Image(a.clone())]
+            );
+            assert_eq!(app.folder_order.record, state.record);
+            assert_eq!(app.folder_order.inventory, state.inventory);
+            assert_eq!(
+                app.folder_order.mode,
+                if recorded {
+                    FolderOrderMode::ManualRecorded
+                } else {
+                    FolderOrderMode::Normal
+                }
+            );
+            assert!(app.folder_order.order_revision > fixed_revision);
+        }
+    }
+
+    #[test]
+    fn folder_order_unlocking_known_absent_snapshot_child_preserves_current_listing() {
+        use crate::folder_order::{FolderOrderListingInput, FolderOrderMode, folder_key};
+
+        fn settle_color_filter(app: &mut App, ctx: &egui::Context) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                app.poll_color_scan(ctx);
+                if app.color_filter.pending.is_none()
+                    && app.color_filter_scope_refresh_pending.is_none()
+                {
+                    assert!(app.color_filter.applied_scope_signature.is_some());
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "snapshot child color filter did not settle"
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        let mut app = setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_image_folders = false;
+        let root = app.tmp.path().join("unrecorded-fixed-origin");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        for (name, rgb) in [("a.png", [255, 0, 0]), ("b.png", [0, 0, 255])] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb(rgb))
+                .save(child.join(name))
+                .unwrap();
+        }
+        let inventory_only = folder_key(&child.join("notes.txt"));
+        std::fs::write(child.join("notes.txt"), b"not a listing item").unwrap();
+        app.load_folder(root);
+        app.finish_page_identity_preparation_for_test();
+        let actor = app.folder_order_handle().unwrap();
+        assert!(
+            actor
+                .read(&child)
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+        assert!(actor.index_ready_for_test());
+        assert!(actor.record_is_known_absent(&child));
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.is_snapshot_active());
+        assert!(matches!(
+            app.folder_order.input,
+            FolderOrderListingInput::NotApplicable
+        ));
+        let fixed_inventory = app.folder_order.inventory.clone();
+        assert!(fixed_inventory.contains(&inventory_only));
+        assert_eq!(fixed_inventory.len(), 3);
+        let ctx = egui::Context::default();
+        app.color_filter.tolerance = crate::color_search::MIN_TOLERANCE;
+        app.apply_image_color_filter_from_swatch([255, 0, 0], &ctx);
+        settle_color_filter(&mut app, &ctx);
+        let red_key = folder_key(&child.join("a.png"));
+        let visible_keys = |app: &App| {
+            app.visible_indices
+                .iter()
+                .filter_map(|&index| crate::folder_order::physical_item_key(&app.items[index]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible_keys(&app), vec![red_key.clone()]);
+        let palette_keys = app
+            .color_filter
+            .palettes
+            .map
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(palette_keys.len(), 2);
+        let generation = app.items_generation;
+        let fixed_items = app.items.clone();
+        let fixed_identity = app.page_identity_index.clone();
+        let fixed_revision = app.folder_order.order_revision;
+        let reads = actor.read_request_count_for_test();
+        let scans = super::super::folder_scan::caller_scan_count_for_test();
+        app.deactivate_snapshot();
+        settle_color_filter(&mut app, &ctx);
+        assert!(!app.is_snapshot_active());
+        assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.items, fixed_items);
+        assert!(std::sync::Arc::ptr_eq(
+            &app.page_identity_index,
+            &fixed_identity
+        ));
+        assert_eq!(app.folder_order.folder_key, Some(folder_key(&child)));
+        assert_eq!(
+            app.folder_order.input,
+            FolderOrderListingInput::from_read(Ok(None))
+        );
+        assert_eq!(app.folder_order.mode, FolderOrderMode::Normal);
+        assert!(app.folder_order.record.is_none());
+        assert_eq!(app.folder_order.inventory, fixed_inventory);
+        assert!(app.folder_order.order_revision > fixed_revision);
+        assert!(matches!(
+            app.top_level_grid_view.surface(),
+            crate::app::top_level_grid_view::TopLevelGridSurface::Folder
+        ));
+        assert!(app.top_level_grid_view.return_origin().is_none());
+        assert!(
+            app.top_level_grid_view
+                .history_navigation_transition()
+                .is_none()
+        );
+        assert!(app.top_level_grid_view.open_path_classification().is_none());
+        assert_eq!(actor.read_request_count_for_test(), reads);
+        assert_eq!(
+            super::super::folder_scan::caller_scan_count_for_test(),
+            scans
+        );
+        assert!(app.color_filter.enabled);
+        assert_eq!(app.color_filter.query_rgb, [255, 0, 0]);
+        assert_eq!(
+            app.color_filter.tolerance,
+            crate::color_search::MIN_TOLERANCE
+        );
+        assert_eq!(visible_keys(&app), vec![red_key]);
+        assert!(
+            palette_keys
+                .iter()
+                .all(|key| app.color_filter.palettes.map.contains_key(key))
+        );
+        let observation = app.folder_observation.as_ref().unwrap();
+        assert_eq!(observation.generation, generation);
+        assert_eq!(
+            observation.projection_key,
+            app.current_folder_projection_key(&child)
+        );
+
+        // The first reorder records listing items only; the scan's unsupported
+        // child remains inventory-only and acquires no saved position.
+        let full = app
+            .items
+            .iter()
+            .filter_map(crate::folder_order::physical_item_key)
+            .collect::<Vec<_>>();
+        assert_eq!(full.len(), 2);
+        let mut first_save = app.folder_order.clone();
+        assert!(first_save.enter_manual().is_none());
+        let reordered = full.iter().rev().cloned().collect::<Vec<_>>();
+        let intent = first_save
+            .commit_reorder(&full, &full.iter().cloned().collect(), &reordered)
+            .unwrap();
+        assert!(matches!(
+            intent,
+            Some(crate::folder_order::FolderOrderWriteIntent::Save(_))
+        ));
+        assert_eq!(first_save.record.as_ref().unwrap().items, reordered);
+        assert!(
+            !first_save
+                .record
+                .as_ref()
+                .unwrap()
+                .items
+                .contains(&inventory_only)
+        );
+        assert_eq!(first_save.inventory, fixed_inventory);
+    }
+
+    #[test]
+    fn folder_order_unlocking_snapshot_child_reads_before_normal_listing_adoption() {
+        use crate::folder_order::{FolderOrderListingInput, FolderOrderSave, folder_key};
+        let mut app = setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_image_folders = false;
+        let root = app.tmp.path().join("manual-fixed-origin");
+        let child = root.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        for name in ["a.png", "b.png"] {
+            image::RgbImage::new(2, 3).save(child.join(name)).unwrap();
+        }
+        app.load_folder(root.clone());
+        app.finish_page_identity_preparation_for_test();
+        let a = folder_key(&child.join("a.png"));
+        let b = folder_key(&child.join("b.png"));
+        let actor = app.folder_order_handle().unwrap();
+        actor
+            .save(
+                &child,
+                FolderOrderSave {
+                    listing_order: vec![b.clone(), a.clone()],
+                    inventory: [a.clone(), b.clone()].into_iter().collect(),
+                    revision: 71,
+                },
+            )
+            .unwrap();
+        let _ = actor
+            .read(&child)
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.is_snapshot_active());
+        assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
+        assert!(app.is_snapshot_active());
+        assert!(matches!(
+            app.folder_order.input,
+            FolderOrderListingInput::NotApplicable
+        ));
+        let generation = app.items_generation;
+        let fixed_items = app.items.clone();
+        let fixed_order = app.folder_order.clone();
+        let fixed_surface_generation = app.top_level_grid_view.generation();
+        let fixed_return_origin = app.top_level_grid_view.return_origin().cloned();
+        let reads = actor.read_request_count_for_test();
+        app.deactivate_snapshot();
+        assert!(!app.is_snapshot_active());
+        assert_eq!(app.items_generation, generation);
+        assert_eq!(app.items, fixed_items);
+        assert_eq!(app.folder_order, fixed_order);
+        assert_eq!(
+            app.top_level_grid_view.generation(),
+            fixed_surface_generation
+        );
+        assert_eq!(
+            app.top_level_grid_view.return_origin(),
+            fixed_return_origin.as_ref()
+        );
+        assert!(matches!(
+            app.top_level_grid_view.surface(),
+            crate::app::top_level_grid_view::TopLevelGridSurface::Snapshot
+        ));
+        app.finish_history_restore_preparation_for_test();
+        app.settle_open_path_classification_for_test();
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_deref(), Some(child.as_path()));
+        assert!(app.folder_order.input.is_read());
+        assert!(app.folder_order.order_revision > fixed_order.order_revision);
+        assert!(matches!(
+            app.top_level_grid_view.surface(),
+            crate::app::top_level_grid_view::TopLevelGridSurface::Folder
+        ));
+        assert!(app.top_level_grid_view.return_origin().is_none());
+        assert_eq!(
+            app.items
+                .iter()
+                .filter_map(crate::folder_order::physical_item_key)
+                .collect::<Vec<_>>(),
+            vec![b, a]
+        );
+        assert_eq!(app.items_generation, generation + 1);
+        assert!(actor.read_request_count_for_test() > reads);
+    }
+
+    #[test]
+    fn initial_placement_snapshot_mode_restore_aligns_only_changed_paged_composition() {
+        use crate::settings::{FullscreenPageStartPosition, ReadingFlow, SpreadMode};
+        for reading_start in [false, true] {
+            for changed in [false, true] {
+                for flow in [ReadingFlow::Paged, ReadingFlow::Vertical] {
+                    let mut app = test_app_with_items(vec![GridItem::Image(PathBuf::from(
+                        "E:/test/page.png",
+                    ))]);
+                    app.fullscreen_idx = Some(0);
+                    app.settings.fullscreen_page_start_position = if reading_start {
+                        FullscreenPageStartPosition::ReadingStart
+                    } else {
+                        FullscreenPageStartPosition::Center
+                    };
+                    app.spread_mode = if changed {
+                        SpreadMode::Rtl
+                    } else {
+                        SpreadMode::Single
+                    };
+                    app.reading_flow = flow;
+                    let saved = app.capture_snapshot_viewing_state();
+                    app.spread_mode = SpreadMode::Single;
+                    app.fs_zoom = 1.75;
+                    app.fs_pan = egui::vec2(45.0, -62.0);
+                    app.restore_snapshot_viewing_state(saved);
+                    let expected = reading_start && changed && flow.is_paged();
+                    assert_eq!(app.fs_zoom, 1.75);
+                    assert_eq!(
+                        app.fs_pan,
+                        if expected {
+                            egui::Vec2::ZERO
+                        } else {
+                            egui::vec2(45.0, -62.0)
+                        }
+                    );
+                    assert_eq!(app.fs_initial_placement_request.is_some(), expected);
+                    if let Some(request) = app.fs_initial_placement_request {
+                        assert_eq!(request.anchor_idx, 0);
+                        assert_eq!(request.items_generation, app.items_generation);
+                        assert_eq!(
+                            (request.origin_zoom, request.origin_pan),
+                            (1.75, egui::Vec2::ZERO)
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn drain_snapshot_identity_preparation(app: &mut App) {
@@ -3033,6 +3800,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         let _ = app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen);
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -3058,6 +3826,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         let _ = app.snapshot_navigate_grid(true);
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -3112,6 +3881,396 @@ mod tests {
         }
     }
 
+    fn snapshot_cover_rotation_zip(app: &AppTestEnvForTest) -> (PathBuf, PathBuf, String) {
+        use std::io::Write;
+        let folder = app.tmp.path().join("cover-books");
+        std::fs::create_dir(&folder).unwrap();
+        let page = folder.join("cover.png");
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 255, 255, 255]))
+            .save(&page)
+            .unwrap();
+        let book = folder.join("book.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&book).unwrap());
+        zip.start_file("cover.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&std::fs::read(page).unwrap()).unwrap();
+        zip.finish().unwrap();
+        let key = crate::adjustment_db::zip_entry_key(&book, "cover.png");
+        (folder, book, key)
+    }
+
+    fn snapshot_loaded_cover(
+        ctx: &egui::Context,
+        cover: crate::cover_source_scope::LoadedCoverIdentity,
+    ) -> ThumbnailState {
+        let texture = ctx.load_texture(
+            "snapshot-retained-cover",
+            egui::ColorImage::filled([2, 1], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let mut state = ThumbnailState::loaded_raster(
+            texture,
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            2,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((2, 1)),
+            None,
+        );
+        let ThumbnailState::Loaded {
+            cover: identity, ..
+        } = &mut state
+        else {
+            unreachable!();
+        };
+        *identity = cover;
+        state
+    }
+
+    fn snapshot_cover_texture_id(state: &ThumbnailState) -> egui::TextureId {
+        let ThumbnailState::Loaded { tex, .. } = state else {
+            panic!("retained cover lost its texture");
+        };
+        tex.id()
+    }
+
+    fn snapshot_open_zip_cover_and_rotate(app: &mut App, book: &Path, key: &str) {
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(app);
+        assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
+        drain_snapshot_archive_adoption(app);
+        assert_eq!(app.current_folder.as_deref(), Some(book));
+        let idx = app
+            .items
+            .iter()
+            .position(|item| {
+                matches!(item, GridItem::ZipImage { zip_path, entry_name }
+                if zip_path == book && entry_name == "cover.png")
+            })
+            .expect("real ZIP adoption exposes the cover page");
+        app.set_image_rotation(idx, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        assert_eq!(
+            app.rotation_for_page_key(key),
+            crate::rotation_db::Rotation::Cw90,
+        );
+        assert!(app.snapshot_return_to_list_view());
+        drain_snapshot_identity_preparation(app);
+    }
+
+    fn assert_snapshot_normal_cover_refresh(app: &mut App, idx: usize) {
+        use std::sync::{Arc, Condvar, Mutex};
+        assert!(!app.settings.thumb_idle_upgrade);
+        assert!(matches!(app.thumbnails[idx], ThumbnailState::Evicted));
+        assert!(!app.requested.contains_key(&idx));
+        // Capture the ordinary enqueue result without a thumbnail worker racing the assertion.
+        let queue = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        app.heavy_io_queue = Some(queue.clone());
+        app.reload_queue = Some(queue.clone());
+        assert_eq!(
+            app.enqueue_priority_thumbnail(idx),
+            crate::app::PriorityThumbnailAdmission::Enqueued,
+        );
+        let pending = queue.0.lock().unwrap();
+        let request = pending.iter().find(|req| req.idx == idx).unwrap();
+        assert!(request.refresh_legacy_cover);
+        assert_eq!(
+            request.source_policy,
+            crate::thumb_loader::LoadSourcePolicy::CacheOrSource,
+        );
+        assert_eq!(
+            app.requested.cover_facts(idx, request.request_id),
+            Some((request.cover_scope.clone(), true)),
+        );
+    }
+
+    #[test]
+    fn cover_rotation_snapshot_return_reconciles_retained_legacy_and_preserves_current_material() {
+        use crate::cover_source_scope::{CoverSourceScope, LoadedCoverIdentity};
+        for material in 0..5 {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let (_, book, key) = snapshot_cover_rotation_zip(&app);
+            let cover = match material {
+                0 => LoadedCoverIdentity::Legacy {
+                    scope: Some(CoverSourceScope::archive(&book)),
+                },
+                1 | 4 => LoadedCoverIdentity::Page(key.clone()),
+                2 => LoadedCoverIdentity::Legacy { scope: None },
+                _ => LoadedCoverIdentity::Unknown,
+            };
+            app.current_folder = Some(app.tmp.path().to_path_buf());
+            app.items = vec![GridItem::ZipFile(book.clone())];
+            app.thumbnails = vec![snapshot_loaded_cover(&ctx, cover)];
+            let automatic = crate::cover_auto_material::AutoMaterial::Automatic(
+                crate::cover_auto_material::AutoCropResults::new([
+                    None,
+                    crate::folder_thumb_pins::CoverCrop::new([0, 0, 500_000, 1_000_000]).unwrap(),
+                    None,
+                    None,
+                ]),
+            );
+            if material == 4 {
+                let ThumbnailState::Loaded { auto_material, .. } = &mut app.thumbnails[0] else {
+                    unreachable!()
+                };
+                *auto_material = automatic;
+            }
+            app.image_metas = vec![Some((1, std::fs::metadata(&book).unwrap().len() as i64))];
+            app.visible_indices = vec![0];
+            app.settings.thumb_idle_upgrade = false;
+            let texture_id = snapshot_cover_texture_id(&app.thumbnails[0]);
+
+            snapshot_open_zip_cover_and_rotate(&mut app, &book, &key);
+
+            for deactivate in [false, true] {
+                if deactivate {
+                    app.deactivate_snapshot();
+                    drain_snapshot_identity_preparation(&mut app);
+                    assert!(!app.is_snapshot_active());
+                }
+                assert_eq!(app.items, vec![GridItem::ZipFile(book.clone())]);
+                if material == 0 {
+                    assert_snapshot_normal_cover_refresh(&mut app, 0);
+                } else {
+                    assert_eq!(snapshot_cover_texture_id(&app.thumbnails[0]), texture_id);
+                    assert_eq!(
+                        app.grid_tile_rotation_memory(0),
+                        if material == 1 || material == 4 {
+                            crate::rotation_db::Rotation::Cw90
+                        } else {
+                            crate::rotation_db::Rotation::None
+                        },
+                    );
+                    if material == 4 {
+                        let ThumbnailState::Loaded {
+                            tex, auto_material, ..
+                        } = &app.thumbnails[0]
+                        else {
+                            unreachable!()
+                        };
+                        assert_eq!(*auto_material, automatic);
+                        let view = app.thumbnails[0]
+                            .tile_view_for_texture(tex, app.grid_tile_rotation_memory(0));
+                        assert_eq!(view.uv.max.x, 0.5);
+                        assert_eq!(view.displayed_size, egui::vec2(1.0, 1.0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn converted_source_snapshot_keeps_each_source_table_through_child_and_unfix() {
+        use crate::app::{
+            ConvertedArchiveCachePathsMsg, ConvertedArchiveCachePathsPending,
+            ConvertedArchiveSourceState as S,
+        };
+        use crate::thumb_loader::ConvertedSourceBinding;
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let (_, book, key) = snapshot_cover_rotation_zip(&app);
+        let logical = app.tmp.path().join("logical.rar");
+        let cached = app.tmp.path().join("converted.zip");
+        std::fs::write(&cached, b"cache").unwrap();
+        let archive_key = crate::path_key::normalize_keep_drive(&logical);
+        let db = app.archive_cache_db.as_ref().unwrap().clone();
+        app.current_folder = Some(app.tmp.path().to_owned());
+        app.items = vec![GridItem::ZipFile(book.clone())];
+        app.thumbnails = vec![snapshot_loaded_cover(
+            &ctx,
+            crate::cover_source_scope::LoadedCoverIdentity::Page(key),
+        )];
+        if let ThumbnailState::Loaded {
+            converted_source_binding,
+            ..
+        } = &mut app.thumbnails[0]
+        {
+            *converted_source_binding = Some(ConvertedSourceBinding {
+                archive_key: archive_key.clone(),
+                read_archive: crate::path_key::normalize_keep_drive(&logical),
+            });
+        }
+        app.converted_archive_cache_paths
+            .insert(archive_key.clone(), S::Direct(logical.clone()));
+        app.image_metas = vec![Some((1, 1))];
+        app.visible_indices = vec![0];
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        let child = app.tmp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        app.install_new_items(vec![], vec![]);
+        app.current_folder = Some(child);
+        assert!(app.converted_archive_cache_paths.is_empty());
+        db.record(
+            &logical,
+            1,
+            1,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            5,
+            1,
+            false,
+        )
+        .unwrap();
+
+        for unfix in [false, true] {
+            if unfix {
+                app.deactivate_snapshot();
+            } else {
+                assert!(app.snapshot_return_to_list_view());
+            }
+            drain_snapshot_identity_preparation(&mut app);
+            assert_eq!(app.items, vec![GridItem::ZipFile(book.clone())]);
+            assert!(matches!(
+                app.converted_archive_cache_paths.get(&archive_key),
+                Some(S::Pending)
+            ));
+            assert_eq!(
+                app.converted_archive_cache_paths.synced_revision(),
+                db.revision()
+            );
+            // Pending retains cached pixels until the existing decision handler confirms.
+            assert!(app.thumbnails[0].has_pixels());
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.converted_archive_cache_paths_pending = Some(ConvertedArchiveCachePathsPending {
+                generation: app.items_generation,
+                cascade_depth: app.settings.folder_thumb_depth as usize,
+                cancel: Default::default(),
+                desired_indices: Default::default(),
+                rx,
+                pin_archive_dependencies: Default::default(),
+            });
+            tx.send(ConvertedArchiveCachePathsMsg::Resolved {
+                archive_key: archive_key.clone(),
+                state: S::CachedZip {
+                    logical_source: logical.clone(),
+                    path: cached.clone(),
+                },
+                idx: 0,
+                ordinal: 0,
+                elapsed_ms: 0.0,
+                input_seq: 0,
+            })
+            .unwrap();
+            app.poll_converted_archive_cache_paths(&ctx);
+            assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        }
+    }
+
+    #[test]
+    fn cover_cache_snapshot_saved_and_list_view_restore_evict_old_material_and_samples() {
+        use crate::cover_auto_material::{AutoCropResults, AutoMaterial};
+        use crate::cover_rotation_cache::{AutoCoverSlot, BookCoverId, InvalidationCompletion};
+        use crate::cover_source_scope::LoadedCoverIdentity;
+        for list_view in [false, true] {
+            let mut app = setup_app_for_test();
+            let ctx = egui::Context::default();
+            let (_, book, key) = snapshot_cover_rotation_zip(&app);
+            let slot = AutoCoverSlot {
+                logical_book: BookCoverId::from_grid_item(&GridItem::ZipFile(book.clone()))
+                    .unwrap(),
+                representative_page_key: key.clone(),
+            };
+            app.current_folder = Some(app.tmp.path().to_owned());
+            app.items = vec![GridItem::ZipFile(book.clone())];
+            app.thumbnails = vec![snapshot_loaded_cover(&ctx, LoadedCoverIdentity::Page(key))];
+            let old_stamp = app.cover_rotation_cache.stamp(slot.clone());
+            if let ThumbnailState::Loaded {
+                auto_material,
+                cover_cache_stamp,
+                ..
+            } = &mut app.thumbnails[0]
+            {
+                *auto_material = AutoMaterial::Automatic(AutoCropResults::new([None; 4]));
+                *cover_cache_stamp = old_stamp;
+            }
+            app.image_metas = vec![Some((1, std::fs::metadata(&book).unwrap().len() as i64))];
+            app.visible_indices = vec![0];
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
+            drain_snapshot_archive_adoption(&mut app);
+            assert_eq!(app.current_folder.as_deref(), Some(book.as_path()));
+            // A real deletion completion arrives while both retained lists are
+            // offscreen; it must not restamp either saved clone as new material.
+            app.cover_rotation_cache
+                .complete_for_test(InvalidationCompletion {
+                    affected_slots: vec![slot],
+                    ..Default::default()
+                });
+            app.poll_cover_rotation_cache(&ctx);
+            // Leaving a child book returns to the fixed list first. Unfixing
+            // while still inside it intentionally keeps that child's list.
+            assert!(app.snapshot_return_to_list_view());
+            drain_snapshot_identity_preparation(&mut app);
+            if !list_view {
+                assert!(app.snapshot.as_ref().unwrap().saved_thumbnails[0].has_pixels());
+                app.deactivate_snapshot();
+                drain_snapshot_identity_preparation(&mut app);
+            }
+            assert_eq!(app.items, vec![GridItem::ZipFile(book)]);
+            assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+            assert!(!app.auto_aspect.samples.contains_key(&0));
+        }
+    }
+
+    #[test]
+    fn cover_rotation_snapshot_deactivation_reconciles_saved_rows_outside_fixed_subset() {
+        use crate::cover_source_scope::{CoverSourceScope, LoadedCoverIdentity};
+        let mut app = setup_app_for_test();
+        let ctx = egui::Context::default();
+        let (folder, book, key) = snapshot_cover_rotation_zip(&app);
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        // A filtered multi-folder result retains the ancestor cover outside the fixed subset.
+        app.items = vec![
+            GridItem::Folder(folder.clone()),
+            GridItem::ZipFile(book.clone()),
+        ];
+        app.thumbnails = vec![
+            snapshot_loaded_cover(
+                &ctx,
+                LoadedCoverIdentity::Legacy {
+                    scope: Some(CoverSourceScope::folder(&folder)),
+                },
+            ),
+            snapshot_loaded_cover(
+                &ctx,
+                LoadedCoverIdentity::Legacy {
+                    scope: Some(CoverSourceScope::archive(&book)),
+                },
+            ),
+        ];
+        app.image_metas = vec![
+            Some((1, 0)),
+            Some((1, std::fs::metadata(&book).unwrap().len() as i64)),
+        ];
+        app.visible_indices = vec![1];
+        app.settings.thumb_idle_upgrade = false;
+
+        snapshot_open_zip_cover_and_rotate(&mut app, &book, &key);
+
+        assert_eq!(app.items, vec![GridItem::ZipFile(book.clone())]);
+        let saved = &app.snapshot.as_ref().unwrap().saved_thumbnails;
+        assert!(saved.iter().all(ThumbnailState::has_pixels));
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        app.deactivate_snapshot();
+        assert!(!app.is_snapshot_active());
+        assert_eq!(
+            app.items,
+            vec![GridItem::Folder(folder), GridItem::ZipFile(book)]
+        );
+        assert!(
+            app.thumbnails
+                .iter()
+                .all(|state| matches!(state, ThumbnailState::Evicted))
+        );
+        assert_snapshot_normal_cover_refresh(&mut app, 0);
+        assert_snapshot_normal_cover_refresh(&mut app, 1);
+    }
+
     fn activate_single_archive_snapshot(app: &mut App, source: PathBuf) {
         app.items = vec![GridItem::ConvertibleArchive {
             path: source,
@@ -3132,6 +4291,7 @@ mod tests {
         #[cfg(all(windows, feature = "test-script"))]
         let before = app.test_script_folder_load_requests;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         #[cfg(all(windows, feature = "test-script"))]
         {
             drain_snapshot_archive_classification(&mut app);
@@ -3182,6 +4342,7 @@ mod tests {
                 resume_slideshow,
                 crate::app::HistoryTrigger::UserChosen,
             ));
+            app.finish_snapshot_entry_scan_for_test();
             // A current-page refresh is unrelated to the native next-snapshot entry.
             app.bump_items_generation();
             drain_snapshot_archive_adoption(&mut app);
@@ -3202,6 +4363,7 @@ mod tests {
         activate_single_archive_snapshot(&mut app, source);
         let old_snapshot = app.snapshot.as_ref().unwrap().generation_id;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert!(matches!(
             app.top_level_grid_view.history_navigation_transition(),
@@ -3236,6 +4398,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         // Classification admits the logical source; the cached ZIP owner adopts its pages.
         drain_snapshot_archive_adoption(&mut app);
@@ -3265,6 +4428,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
         assert_eq!(app.items_generation, generation);
@@ -3288,6 +4452,7 @@ mod tests {
         drain_snapshot_identity_preparation(&mut app);
         let generation = app.items_generation;
         assert!(app.snapshot_navigate_grid(true));
+        app.finish_snapshot_entry_scan_for_test();
         app.snapshot.as_mut().unwrap().generation_id += 1;
         drain_snapshot_archive_classification(&mut app);
         assert_eq!(app.current_folder, Some(origin));
@@ -3360,6 +4525,41 @@ mod tests {
             }),
             Some(0)
         );
+    }
+
+    #[test]
+    fn section1676_choice_required_leaf_clears_same_archive_choices_even_when_materialized() {
+        let source = PathBuf::from(r"E:\test\choice-required.zip");
+        let tree = std::sync::Arc::new(crate::zip_tree::ZipTree::build(
+            source.clone(),
+            ["A/page.jpg", "B/page.jpg"]
+                .into_iter()
+                .map(|entry| crate::zip_loader::ZipImageEntry {
+                    entry_name: entry.into(),
+                    uncompressed_size: 0,
+                    mtime: 0,
+                    container_ancestry: Vec::new(),
+                })
+                .collect(),
+        ));
+        for already_materialized in [false, true] {
+            let mut nav = crate::zip_tree::ZipNavState::new(tree.clone());
+            nav.choose_current_list(Some(5));
+            nav.enter(if already_materialized { "A/" } else { "B/" });
+            assert!(nav.chosen_list_return_plan().is_some());
+            let (items, _) = nav.materialize_current(crate::settings::SortOrder::FileName);
+            let mut app = test_app_with_items(items);
+            app.current_folder = Some(source.clone());
+            app.zip_nav = Some(nav);
+            let resolved = app.materialize_required_archive_target(&source, "A/page.jpg");
+            assert!(resolved.is_some());
+            let nav = app.zip_nav.as_mut().unwrap();
+            assert_eq!(nav.current(), &["A".to_owned()]);
+            assert!(nav.chosen_list_return_plan().is_none());
+            while nav.back() {
+                assert!(nav.chosen_list_return_plan().is_none());
+            }
+        }
     }
 
     #[test]
@@ -3736,7 +4936,9 @@ mod tests {
         ];
         let tree = std::sync::Arc::new(crate::zip_tree::ZipTree::build(zip_path, entries));
         let mut nav = crate::zip_tree::ZipNavState::new(tree);
+        nav.choose_current_list(Some(3));
         nav.enter("bookA/"); // 本の中 (スタック深さ 2)
+        let return_plan = nav.chosen_list_return_plan().unwrap();
         app.zip_nav = Some(nav);
 
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
@@ -3744,6 +4946,15 @@ mod tests {
         assert!(
             app.zip_nav.is_none(),
             "snapshot 中に zip_nav が残ると BS が ZIP 階層を復活させる"
+        );
+        assert!(
+            app.snapshot
+                .as_ref()
+                .unwrap()
+                .saved_zip_nav
+                .as_ref()
+                .unwrap()
+                .matches_list_return_plan(&return_plan)
         );
 
         // at_origin (= current_folder 不変) の解除で nav も復元される。
@@ -3754,6 +4965,7 @@ mod tests {
             !nav.at_root(),
             "退避時のスタック深さ (本の中) ごと復元される"
         );
+        assert!(nav.matches_list_return_plan(&return_plan));
     }
 
     #[test]
@@ -3824,7 +5036,8 @@ mod tests {
                 ),
             )
             .unwrap();
-        app.load_folder(book.clone());
+        // §1.853: the source Book must be adopted before snapshot captures its presentation.
+        app.load_folder_and_finish_for_test(book.clone());
         app.settle_open_path_classification_for_test();
         app.finish_page_identity_preparation_for_test();
         let original_recipe = ProjectionRecipe::Book(BookScope::ImageFolder(book));
@@ -3847,6 +5060,7 @@ mod tests {
         let ctx = egui::Context::default();
         for idx in [0, 1] {
             assert!(app.snapshot_open_entry(idx, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
             assert_eq!(app.fullscreen_idx, Some(idx));
             assert_eq!(app.projection_recipe, recipe);
             assert_eq!(app.spread_mode, SpreadMode::Single);
@@ -3906,6 +5120,7 @@ mod tests {
                 mixed
             );
             assert!(app.snapshot_open_entry(0, false, crate::app::HistoryTrigger::UserChosen));
+            app.finish_snapshot_entry_scan_for_test();
             assert_eq!(app.spread_mode, SpreadMode::Single);
             assert_eq!(app.reading_flow, ReadingFlow::Vertical);
             app.close_fullscreen();
@@ -4556,6 +5771,7 @@ mod tests {
             /*resume_slideshow=*/ false,
             crate::app::HistoryTrigger::UserChosen,
         );
+        app.finish_snapshot_entry_scan_for_test();
         assert!(result, "items 内 leaf の直接 open は true 返す");
         // fullscreen_idx は items の idx 経由で設定される
         assert_eq!(app.fullscreen_idx, Some(1));
@@ -4678,6 +5894,7 @@ mod tests {
             /*resume_slideshow=*/ false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(0));
         // Ctrl+↑↓ 入口の capture_fs_nav_holdover が lock を立てた状態を再現。
         app.capture_fs_nav_holdover(0);
@@ -4692,6 +5909,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         );
+        app.finish_snapshot_entry_scan_for_test();
 
         assert!(moved, "次の leaf へ移動する");
         assert_eq!(app.fullscreen_idx, Some(1), "b に移動");
@@ -4763,6 +5981,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert!(
             app.normalize_state.is_some(),
             "開けない項目では scan を続ける"
@@ -4778,6 +5997,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert!(cancelled.load(Ordering::Acquire));
         assert!(app.normalize_state.is_none());
         assert_eq!(app.fullscreen_idx, Some(2));
@@ -4800,6 +6020,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(1, false, crate::app::HistoryTrigger::UserChosen,));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
             Some(1)
@@ -4811,6 +6032,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(2));
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
@@ -4835,6 +6057,7 @@ mod tests {
         app.activate_snapshot(SnapshotSourceLabel::Mixed);
         drain_snapshot_identity_preparation(&mut app);
         assert!(app.snapshot_open_entry(1, false, crate::app::HistoryTrigger::UserChosen));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(
             app.snapshot_owner_entry(&app.snapshot_current_fullscreen_path().unwrap()),
             Some(1),
@@ -4846,6 +6069,7 @@ mod tests {
             false,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(2));
     }
 
@@ -4865,12 +6089,15 @@ mod tests {
             /*resume_slideshow=*/ true,
             crate::app::HistoryTrigger::UserChosen,
         ));
+        app.finish_snapshot_entry_scan_for_test();
         assert_eq!(app.fullscreen_idx, Some(0));
         app.capture_fs_nav_holdover(0);
         assert!(app.fs_nav_is_locked());
         let gen_before = app.items_generation;
 
-        let advanced = app.snapshot_advance_for_slideshow(/*forward=*/ true);
+        let advanced =
+            app.snapshot_advance_for_slideshow(&egui::Context::default(), /*forward=*/ true);
+        app.finish_snapshot_entry_scan_for_test();
 
         assert!(advanced, "次の leaf へ自動送りする");
         assert_eq!(app.fullscreen_idx, Some(1), "b に送られる");
@@ -4882,5 +6109,87 @@ mod tests {
             !app.fs_nav_is_locked(),
             "スライドショー直接送り後も nav lock が解除される"
         );
+    }
+
+    #[test]
+    fn browser870_snapshot_child_pdf_round_trip_restores_directory_source() {
+        use crate::app::SpreadPresentationSource;
+        use crate::settings::{ReadingDirection, ReadingFlow, SpreadMode};
+        let mut app = setup_app_for_test();
+        let folder = app.tmp.path().join("browser870-snapshot");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["01.jpg", "02.jpg"] {
+            image::RgbImage::new(2, 3).save(folder.join(name)).unwrap();
+        }
+        app.settings.browser_view_output_dir = Some(folder.clone());
+        app.settings.default_spread_mode = SpreadMode::RtlCover;
+        app.settings.apply_default_spread_to_plain_folders = true;
+        app.load_folder_and_finish_for_test(folder.clone());
+        app.finish_page_identity_preparation_for_test();
+        let source = app.spread_presentation_source.clone();
+        assert_eq!(
+            source,
+            SpreadPresentationSource::PhysicalDirectory {
+                key: folder.clone()
+            }
+        );
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        let pdf = folder.join("child.pdf");
+        app.start_loading_items(
+            pdf.clone(),
+            vec![GridItem::PdfPage {
+                pdf_path: pdf.clone(),
+                page_num: 0,
+                content_type: None,
+            }],
+            vec![None],
+            Default::default(),
+            Vec::new(),
+            None,
+        );
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(
+            app.spread_presentation_source,
+            SpreadPresentationSource::Other
+        );
+        assert_eq!(
+            app.persist_spread_presentation(
+                SpreadMode::Ltr,
+                ReadingFlow::Paged,
+                ReadingDirection::Ltr
+            )
+            .unwrap(),
+            crate::ui_fullscreen::SpreadPresentationPersistence::Saved
+        );
+        assert!(app.snapshot_return_to_list_view());
+        assert_eq!(app.current_folder.as_ref(), Some(&folder));
+        assert_eq!(app.spread_presentation_source, source);
+        app.deactivate_snapshot();
+        assert_eq!(app.spread_presentation_source, source);
+        assert!(app.apply_fullscreen_spread_mode(&egui::Context::default(), 0, SpreadMode::Ltr));
+        assert_eq!(app.spread_mode, SpreadMode::Ltr);
+        assert_eq!(
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .get_state_with_fallback(&folder, None),
+            crate::spread_db::StoredSpreadState::default()
+        );
+        assert_eq!(
+            app.spread_db
+                .as_ref()
+                .unwrap()
+                .get_state_with_fallback(&pdf, None)
+                .mode,
+            Some(SpreadMode::Ltr)
+        );
+        app.app.load_folder(folder);
+        // A plain directory reload now admits a worker scan. Identity preparation
+        // alone cannot adopt it or restore the browser directory's NON_BOOK default.
+        assert!(app.direct_navigation_scan_pending());
+        assert_eq!(app.spread_mode, SpreadMode::Ltr);
+        app.finish_direct_navigation_scan_for_test();
+        assert_eq!(app.spread_mode, SpreadMode::Single);
     }
 }

@@ -50,7 +50,33 @@ static TRT_INFER_BREAKDOWN_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 static LOG_ALL_TRT_INFER_BREAKDOWN: LazyLock<bool> =
     LazyLock::new(|| std::env::var_os("MIV_TRT_INFER_BREAKDOWN_LOG").is_some());
 
-use super::trt_worker_proto::{TRT_INFER_WORKER_ARG, WorkerCmd, WorkerFailureKind, WorkerResp};
+use super::trt_worker_proto::{
+    TRT_INFER_WORKER_ARG, WorkerCmd, WorkerFailureKind, WorkerInferBreakdown, WorkerResp,
+};
+
+/// Parent wall-clock intervals; worker intervals are nested inside `ipc_roundtrip_ms`.
+/// Returned on failure as well so a fallback tile retains its failed IPC cost.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct TrtInferenceTimings {
+    /// Parent route preparation, including an uncached LoadModel command and its IPC.
+    pub model_load_ms: f64,
+    pub shm_write_ms: f64,
+    pub ipc_roundtrip_ms: f64,
+    pub shm_read_ms: f64,
+    pub worker: Option<WorkerInferBreakdown>,
+}
+
+pub type TrtInferenceResult<E> = Result<(Vec<i64>, TrtInferenceTimings), (E, TrtInferenceTimings)>;
+
+/// An explicit override must be propagated; omitting it preserves default/portable startup.
+fn worker_args(explicit_data_dir: Option<&std::path::Path>) -> Vec<std::ffi::OsString> {
+    let mut args = vec![TRT_INFER_WORKER_ARG.into()];
+    if let Some(path) = explicit_data_dir {
+        args.push("--data-dir".into());
+        args.push(path.as_os_str().to_owned());
+    }
+    args
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerStartFailureKind {
@@ -121,6 +147,7 @@ struct WorkerHandle {
     stderr_join: Option<std::thread::JoinHandle<()>>,
     /// stdout 読み取りスレッドの join handle。
     stdout_join: Option<std::thread::JoinHandle<()>>,
+    data_dir: Option<std::path::PathBuf>,
 }
 
 /// `read_resp_line` / `send_cmd` の最大待機時間。
@@ -137,8 +164,10 @@ const WORKER_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 impl WorkerHandle {
     /// 親プロセス側でワーカー子プロセスを起動し、ハンドシェイクを待つ。
     fn spawn(exe: &std::path::Path) -> Result<Self, WorkerStartError> {
+        #[cfg(test)]
+        crate::test_gpu_group::assert_gpu_test_group();
         let mut child = Command::new(exe)
-            .arg(TRT_INFER_WORKER_ARG)
+            .args(worker_args(crate::data_dir::explicit_override()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -264,6 +293,7 @@ impl WorkerHandle {
             stdout_rx,
             stderr_join: Some(stderr_join),
             stdout_join: Some(stdout_join),
+            data_dir: None,
         };
 
         // ハンドシェイク: 子の起動成功 / 失敗のレスポンスを 1 行読む。
@@ -309,6 +339,20 @@ impl WorkerHandle {
             ));
         }
 
+        let parent_data_dir = crate::data_dir::get();
+        if crate::data_dir::explicit_override().is_some()
+            || resp.data_dir.as_deref() != Some(parent_data_dir.as_path())
+        {
+            crate::logger::log(format!(
+                "[TRT-worker-pool] data_dir parent={} worker={}",
+                parent_data_dir.display(),
+                resp.data_dir
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "(not reported)".to_owned()),
+            ));
+        }
+        handle.data_dir = resp.data_dir;
         Ok(handle)
     }
 
@@ -526,6 +570,18 @@ impl TrtWorkerPool {
         self.is_dead.load(Ordering::Acquire)
     }
 
+    /// Actual path reported by the startup handshake, without loading any model.
+    pub fn diagnostic_data_dir(&self) -> Result<std::path::PathBuf, String> {
+        self.worker
+            .lock()
+            .map_err(|_| "worker mutex poisoned".to_owned())?
+            .as_ref()
+            .ok_or_else(|| "worker is shut down".to_owned())?
+            .data_dir
+            .clone()
+            .ok_or_else(|| "worker handshake did not report data_dir".to_owned())
+    }
+
     /// 子プロセスが死亡したと判定する (内部用)。
     /// 1 度立ったら戻らない (pool は使い捨て、再起動は新 pool を作って差し替える)。
     fn mark_dead(&self) {
@@ -602,7 +658,8 @@ impl TrtWorkerPool {
     /// 指定モデルで推論を実行する。入力 NCHW Array4<f32> を永続共有メモリに書き、
     /// ワーカーが推論し、結果を別の永続共有メモリから読み取って返す。
     ///
-    /// 戻り値: `(出力 shape NCHW, 出力テンソル平坦化 Vec<f32>)`。
+    /// 出力テンソルは呼出し側の `output` に書き、既存の容量を再利用する。
+    /// 戻り値: `(出力 shape NCHW, timings)`。エラー時の `output` は使用しないこと。
     /// 出力サイズ計算: NCHW 形状なので
     ///   output.len() == output_shape.iter().product::<i64>() as usize
     ///
@@ -614,8 +671,14 @@ impl TrtWorkerPool {
         &self,
         kind: super::ModelKind,
         input: &ndarray::Array4<f32>,
-    ) -> Result<(Vec<i64>, Vec<f32>), String> {
-        self.infer_impl(kind, input)
+        output: &mut Vec<f32>,
+        measure_timings: bool,
+    ) -> TrtInferenceResult<String> {
+        let mut timings = TrtInferenceTimings::default();
+        match self.infer_impl(kind, input, output, measure_timings, &mut timings) {
+            Ok(shape) => Ok((shape, timings)),
+            Err(error) => Err((error, timings)),
+        }
     }
 
     /// 非 Windows stub (`start_with_exe` と同パターン)。TRT worker は共有メモリ
@@ -625,8 +688,13 @@ impl TrtWorkerPool {
         &self,
         _kind: super::ModelKind,
         _input: &ndarray::Array4<f32>,
-    ) -> Result<(Vec<i64>, Vec<f32>), String> {
-        Err("TRT worker pool は Windows 専用".to_string())
+        _output: &mut Vec<f32>,
+        _measure_timings: bool,
+    ) -> TrtInferenceResult<String> {
+        Err((
+            "TRT worker pool は Windows 専用".to_string(),
+            TrtInferenceTimings::default(),
+        ))
     }
 
     #[cfg(windows)]
@@ -634,7 +702,10 @@ impl TrtWorkerPool {
         &self,
         kind: super::ModelKind,
         input: &ndarray::Array4<f32>,
-    ) -> Result<(Vec<i64>, Vec<f32>), String> {
+        output: &mut Vec<f32>,
+        measure_timings: bool,
+        timings: &mut TrtInferenceTimings,
+    ) -> Result<Vec<i64>, String> {
         if self.is_dead() {
             return Err("worker is dead (前段で死亡判定済み)".to_string());
         }
@@ -675,7 +746,9 @@ impl TrtWorkerPool {
                 input_slice.len() * std::mem::size_of::<f32>(),
             )
         };
+        let start = measure_timings.then(std::time::Instant::now);
         in_shm.write(input_bytes_view);
+        timings.shm_write_ms = start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
         drop(in_shm_guard); // 早めに解放 (worker 側の open ロックと干渉しないように)
 
         // コマンド送信 + レスポンス取得
@@ -687,13 +760,20 @@ impl TrtWorkerPool {
             output_shm: self.out_shm_name.clone(),
             output_capacity: PERSIST_OUT_SHM_SIZE,
         };
-        let resp = match w.send_cmd(&cmd) {
+        let start = measure_timings.then(std::time::Instant::now);
+        let response = w.send_cmd(&cmd);
+        timings.ipc_roundtrip_ms =
+            start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
+        let resp = match response {
             Ok(r) => r,
             Err(e) => {
                 self.classify_io_error(&e);
                 return Err(e);
             }
         };
+        if measure_timings {
+            timings.worker = resp.breakdown;
+        }
         if !resp.ok {
             return Err(resp.error.unwrap_or_else(|| "(error 不明)".to_string()));
         }
@@ -741,15 +821,20 @@ impl TrtWorkerPool {
             .as_ref()
             .ok_or_else(|| "out_shm が shutdown 済み".to_string())?;
         // SAFETY: out_shm は永続 mapped view、ページ整列。中身は worker が書いた
-        // f32 little-endian。as_slice の slice lifetime は unsafe ブロック内に
-        // 閉じて to_vec で即 owned 化、その後 guard を drop しても output は安全。
-        let output: Vec<f32> = unsafe {
+        // f32 little-endian。借用した slice は guard の存続中に呼出し側のバッファへ
+        // コピーし、SHM の参照を外へ返さない。容量があれば再確保しない。
+        let start = measure_timings.then(std::time::Instant::now);
+        unsafe {
             let bytes = out_shm.as_slice(out_bytes_len);
-            std::slice::from_raw_parts(bytes.as_ptr() as *const f32, out_count).to_vec()
-        };
+            let source = std::slice::from_raw_parts(bytes.as_ptr() as *const f32, out_count);
+            // Reuse capacity without a zero-fill pass, including the first tile.
+            output.clear();
+            output.extend_from_slice(source);
+        }
+        timings.shm_read_ms = start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
         drop(out_shm_guard);
 
-        Ok((output_shape, output))
+        Ok(output_shape)
     }
 
     /// プールをシャットダウン。drop でも呼ばれる。
@@ -781,3 +866,25 @@ impl Drop for TrtWorkerPool {
 // Mutex で共有するので Send + Sync 扱いにする。
 unsafe impl Send for TrtWorkerPool {}
 unsafe impl Sync for TrtWorkerPool {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upscale_926_worker_args_propagate_only_an_explicit_data_dir() {
+        assert_eq!(
+            worker_args(None),
+            vec![std::ffi::OsString::from(TRT_INFER_WORKER_ARG)]
+        );
+        let directory = std::env::current_dir().unwrap().join("隔離 bench data");
+        assert_eq!(
+            worker_args(Some(&directory)),
+            vec![
+                std::ffi::OsString::from(TRT_INFER_WORKER_ARG),
+                std::ffi::OsString::from("--data-dir"),
+                directory.into_os_string(),
+            ]
+        );
+    }
+}

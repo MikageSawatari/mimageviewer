@@ -11,6 +11,7 @@ use mimageviewer_ipc::{
 
 use super::container::ContainerEngine;
 use super::path_guard::{ResolveError, ResolvedPath, resolve_existing};
+use super::read_only_db::{LateCreatedReadOnlyDb, open_existing_read_only};
 
 pub(super) struct ThumbnailEngine {
     settings: Arc<crate::settings::Settings>,
@@ -22,13 +23,16 @@ pub(super) struct ThumbnailEngine {
 pub(super) struct WorkerContext {
     pub(super) folder_pin_db: Option<crate::folder_thumb_pins::FolderThumbPinDb>,
     video_pin_db: Option<crate::video_pins::VideoPinDb>,
-    rotation_db: Option<crate::rotation_db::RotationDb>,
+    // The outer None is reserved for without_databases(). A regular worker keeps
+    // a reader even while its file is missing or its initial open has failed.
+    rotation_db: Option<LateCreatedReadOnlyDb<crate::rotation_db::RotationDb>>,
     pub(super) adjustment_db: Option<crate::adjustment_db::AdjustmentDb>,
-    pub(super) mask_db: Option<crate::mask_db::MaskDb>,
-    pub(super) local_adjust_db: Option<crate::local_adjust_db::LocalAdjustDb>,
-    pub(super) conceal_db: Option<crate::conceal_db::ConcealDb>,
-    pub(super) comic_db: Option<crate::comic_db::ComicDb>,
-    pub(super) crop_db: Option<crate::export_crop::CropDb>,
+    pub(super) mask_db: Option<LateCreatedReadOnlyDb<crate::mask_db::MaskDb>>,
+    pub(super) local_adjust_db:
+        Option<LateCreatedReadOnlyDb<crate::local_adjust_db::LocalAdjustDb>>,
+    pub(super) conceal_db: Option<LateCreatedReadOnlyDb<crate::conceal_db::ConcealDb>>,
+    pub(super) comic_db: Option<LateCreatedReadOnlyDb<crate::comic_db::ComicDb>>,
+    pub(super) crop_db: Option<LateCreatedReadOnlyDb<crate::export_crop::CropDb>>,
 }
 
 impl WorkerContext {
@@ -36,22 +40,44 @@ impl WorkerContext {
         Self {
             folder_pin_db: crate::folder_thumb_pins::FolderThumbPinDb::open().ok(),
             video_pin_db: crate::video_pins::VideoPinDb::open().ok(),
-            rotation_db: crate::rotation_db::RotationDb::open().ok(),
+            rotation_db: Some(LateCreatedReadOnlyDb::new(
+                crate::rotation_db::RotationDb::db_path(),
+                |path| {
+                    open_existing_read_only(path, crate::rotation_db::RotationDb::open_readonly_at)
+                },
+                "rotation",
+            )),
             adjustment_db: crate::adjustment_db::AdjustmentDb::open().ok(),
-            mask_db: crate::mask_db::MaskDb::open_readonly().ok(),
-            local_adjust_db: crate::local_adjust_db::LocalAdjustDb::open_readonly(
-                &crate::local_adjust_db::LocalAdjustDb::db_path(),
-            )
-            .ok(),
-            conceal_db: crate::conceal_db::ConcealDb::open_readonly(
-                &crate::conceal_db::ConcealDb::db_path(),
-            )
-            .ok(),
-            comic_db: crate::comic_db::ComicDb::open_readonly().ok(),
-            crop_db: crate::export_crop::CropDb::open_readonly(
-                &crate::export_crop::CropDb::db_path(),
-            )
-            .ok(),
+            mask_db: Some(LateCreatedReadOnlyDb::new(
+                crate::mask_db::MaskDb::db_path(),
+                |path| open_existing_read_only(path, crate::mask_db::MaskDb::open_readonly_at),
+                "erase",
+            )),
+            local_adjust_db: Some(LateCreatedReadOnlyDb::new(
+                crate::local_adjust_db::LocalAdjustDb::db_path(),
+                |path| {
+                    open_existing_read_only(
+                        path,
+                        crate::local_adjust_db::LocalAdjustDb::open_readonly,
+                    )
+                },
+                "local-adjust",
+            )),
+            conceal_db: Some(LateCreatedReadOnlyDb::new(
+                crate::conceal_db::ConcealDb::db_path(),
+                |path| open_existing_read_only(path, crate::conceal_db::ConcealDb::open_readonly),
+                "conceal",
+            )),
+            comic_db: Some(LateCreatedReadOnlyDb::new(
+                crate::comic_db::ComicDb::db_path(),
+                |path| open_existing_read_only(path, crate::comic_db::ComicDb::open_readonly_at),
+                "comic",
+            )),
+            crop_db: Some(LateCreatedReadOnlyDb::new(
+                crate::export_crop::CropDb::db_path(),
+                |path| open_existing_read_only(path, crate::export_crop::CropDb::open_readonly),
+                "export-crop",
+            )),
         }
     }
 
@@ -86,11 +112,40 @@ impl WorkerContext {
     ) -> crate::rotation_db::Rotation {
         crate::edit_source::page_key_for_remote(logical_path, subresource)
             .and_then(|key| {
-                self.rotation_db
-                    .as_ref()
-                    .and_then(|database| database.get_key(&key))
+                self.rotation_db.as_ref().and_then(|reader| {
+                    reader
+                        .read()
+                        .as_ref()
+                        .ok()
+                        .and_then(|database| database.as_ref())
+                        .and_then(|database| database.get_key(&key))
+                })
             })
             .unwrap_or(crate::rotation_db::Rotation::None)
+    }
+
+    pub(super) fn rotation_for_remote_cover(
+        &self,
+        cover: &crate::cover_identity::CoverIdentity,
+    ) -> crate::rotation_db::Rotation {
+        match cover {
+            crate::cover_identity::CoverIdentity::Page(key) => {
+                let guard = self.rotation_db.as_ref().map(|reader| reader.read());
+                let db = guard
+                    .as_deref()
+                    .and_then(|db| db.as_ref().ok())
+                    .and_then(|db| db.as_ref());
+                match db.map(|db| db.get_key_checked(key)) {
+                    Some(Ok(rotation)) => rotation.unwrap_or_default(),
+                    Some(Err(error)) => {
+                        crate::logger::log(format!("remote cover rotation read failed: {error}"));
+                        crate::rotation_db::Rotation::None
+                    }
+                    None => crate::rotation_db::Rotation::None,
+                }
+            }
+            _ => crate::rotation_db::Rotation::None,
+        }
     }
 }
 
@@ -426,6 +481,7 @@ impl ThumbnailEngine {
         })?;
 
         let mut load_request = crate::thumb_loader::LoadRequest {
+            books_root: self.settings.book_root.clone(),
             request_id: crate::thumb_loader::ThumbnailRequestId::Standalone,
             // decode は検証済みの logical path を使う。catalog key、pin DB、回転 DB が
             // 本体 UI と同じ spelling になり、canonical path は境界判定専用に保つ。
@@ -557,9 +613,9 @@ impl ThumbnailEngine {
             ));
         }
         drop(tx);
-        let color_image = rx
+        let pixels = rx
             .into_iter()
-            .find_map(|message| message.into_pixels().map(|pixels| pixels.image))
+            .find_map(|message| message.into_pixels())
             .ok_or_else(|| {
                 if matches!(
                     raw_requirement,
@@ -586,24 +642,24 @@ impl ThumbnailEngine {
                 }
             })?;
 
-        let mut image = color_image_to_dynamic(&color_image).ok_or_else(|| {
+        let mut image = color_image_to_dynamic(&pixels.image).ok_or_else(|| {
             error_response(
                 ThumbnailErrorCode::GenerationFailed,
                 "サムネイル画像を WebP へ変換できませんでした",
             )
         })?;
-        // 本体 UI と同様、通常画像だけに手動回転 DB を適用する。フォルダ代表は
-        // GridItem::Folder なので回転対象外。
-        if !is_folder {
-            let rotation =
-                context.rotation_for_remote_page(&resolved.logical, &RemoteSubresource::File);
-            image = match rotation {
-                crate::rotation_db::Rotation::None => image,
-                crate::rotation_db::Rotation::Cw90 => image.rotate90(),
-                crate::rotation_db::Rotation::Cw180 => image.rotate180(),
-                crate::rotation_db::Rotation::Cw270 => image.rotate270(),
-            };
-        }
+        // A folder rotates by the page that actually supplied its pixels, not its own path.
+        let rotation = if is_folder {
+            context.rotation_for_remote_cover(&pixels.cover)
+        } else {
+            context.rotation_for_remote_page(&resolved.logical, &RemoteSubresource::File)
+        };
+        image = match rotation {
+            crate::rotation_db::Rotation::None => image,
+            crate::rotation_db::Rotation::Cw90 => image.rotate90(),
+            crate::rotation_db::Rotation::Cw180 => image.rotate180(),
+            crate::rotation_db::Rotation::Cw270 => image.rotate270(),
+        };
         crate::catalog::encode_thumb_webp(
             &image,
             effective_target,
@@ -1032,11 +1088,12 @@ fn apply_supported_folder_pin(
     ) else {
         return;
     };
-    request.cache_key_override = Some(format!(
-        "{base_key}{}{}",
-        crate::thumb_loader::CACHE_KEY_PIN_SUFFIX,
-        resolved.source_id
-    ));
+    resolved.assign_to_load_request(
+        request,
+        &base_key,
+        crate::folder_thumb_pins::PinKeyMode::Exact,
+        None,
+    );
     request.path = resolved.abs_path;
     request.mtime = resolved.mtime;
     request.file_size = resolved.file_size;
@@ -1106,6 +1163,62 @@ fn error_response(code: ThumbnailErrorCode, message: impl Into<String>) -> Thumb
 mod tests {
     use super::*;
 
+    #[test]
+    fn remote878_worker_rotation_db_created_after_context_is_read_without_restart() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let path = crate::rotation_db::RotationDb::db_path();
+        let page = data.path().join("page.png");
+        let key = crate::edit_source::page_key_for_remote(&page, &RemoteSubresource::File).unwrap();
+        let cover = crate::cover_identity::CoverIdentity::Page(key.clone());
+        let context = WorkerContext::open();
+        for _ in 0..2 {
+            assert_eq!(
+                context.rotation_for_remote_page(&page, &RemoteSubresource::File),
+                crate::rotation_db::Rotation::None
+            );
+            assert_eq!(
+                context.rotation_for_remote_cover(&cover),
+                crate::rotation_db::Rotation::None
+            );
+            assert!(!path.exists(), "Remote must not create the read-only DB");
+        }
+
+        let writer = crate::rotation_db::RotationDb::open_at(&path).unwrap();
+        writer
+            .set_key(&key, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        assert_eq!(
+            context.rotation_for_remote_page(&page, &RemoteSubresource::File),
+            crate::rotation_db::Rotation::Cw90
+        );
+        assert_eq!(
+            context.rotation_for_remote_cover(&cover),
+            crate::rotation_db::Rotation::Cw90
+        );
+    }
+
+    #[test]
+    fn remote878_worker_read_only_open_error_is_retained() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let path = crate::rotation_db::RotationDb::db_path();
+        std::fs::create_dir(&path).unwrap();
+        let context = WorkerContext::open();
+        let reader = context.rotation_db.as_ref().unwrap();
+        assert!(reader.state.lock().unwrap().is_err());
+
+        std::fs::remove_dir(&path).unwrap();
+        let page = data.path().join("page.png");
+        let writer = crate::rotation_db::RotationDb::open_at(&path).unwrap();
+        writer
+            .set(&page, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        assert_eq!(
+            context.rotation_for_remote_page(&page, &RemoteSubresource::File),
+            crate::rotation_db::Rotation::None
+        );
+        assert!(reader.state.lock().unwrap().is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn remote_raw_thumbnail_uses_small_preview_without_half_development() {
@@ -1139,6 +1252,8 @@ mod tests {
                 8,
                 Some((8, 8)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let bytes = engine
@@ -1187,6 +1302,8 @@ mod tests {
                 8,
                 Some((8, 8)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let bytes = engine
@@ -1341,6 +1458,8 @@ mod tests {
                 None,
                 &webp,
                 Some(&proof),
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         assert!(catalog.load_one(&key).unwrap().is_some());
@@ -1349,6 +1468,81 @@ mod tests {
             .unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (8, 8));
+    }
+
+    #[test]
+    fn remote_image_folder_pin_uses_manual_crop_key_and_pixels_without_changing_page() {
+        use crate::folder_thumb_pins::{CoverCrop, FileKind, FolderPinSource};
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("remote-cover-crop");
+        std::fs::create_dir_all(&root).unwrap();
+        let page = root.join("cover.png");
+        image::RgbImage::from_fn(12, 8, |x, _| {
+            image::Rgb(if x < 6 { [220, 20, 20] } else { [20, 20, 220] })
+        })
+        .save(&page)
+        .unwrap();
+        let db = crate::folder_thumb_pins::FolderThumbPinDb::open_at(&data.path().join("pins.db"))
+            .unwrap();
+        let source = FolderPinSource::File {
+            rel: "cover.png".into(),
+            kind: FileKind::Image,
+        };
+        let crop = CoverCrop::new([500_000, 0, 1_000_000, 1_000_000])
+            .unwrap()
+            .unwrap();
+        db.set_with_cover_crop(&root, &source, Some(crop)).unwrap();
+        let mut request = crate::thumb_loader::LoadRequest {
+            path: root.clone(),
+            folder_thumb_sort: Some(crate::settings::SortOrder::Numeric),
+            folder_thumb_depth: 3,
+            ..Default::default()
+        };
+        apply_supported_folder_pin(&mut request, &root, Some(&db));
+        assert_eq!(request.cover_crop, Some(crop));
+        let crop_key = crate::thumb_loader::cache_key_for_request(&request)
+            .unwrap()
+            .into_owned();
+        assert!(crop_key.contains("|crop:500000,0,1000000,1000000"));
+        assert!(!crop_key.contains("|autocrop:"));
+        let settings = crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Always,
+            ..Default::default()
+        };
+        let engine = ThumbnailEngine::new(settings);
+        let mut context = WorkerContext::without_databases();
+        context.folder_pin_db = Some(db);
+        let folder = resolve_existing(root.to_string_lossy().as_ref()).unwrap();
+        let bytes = engine
+            .generate_catalog_resolved(&folder, 64, &context)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (6, 8));
+        let color = image.to_rgb8().get_pixel(0, 0).0;
+        assert!(color[2] > color[0]);
+        let physical_page = resolve_existing(page.to_string_lossy().as_ref()).unwrap();
+        let bytes = engine
+            .generate_catalog_resolved(&physical_page, 64, &context)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (12, 8));
+        context
+            .folder_pin_db
+            .as_ref()
+            .unwrap()
+            .clear_cover_crop(&root)
+            .unwrap();
+        let mut uncropped = crate::thumb_loader::LoadRequest {
+            folder_thumb_sort: Some(crate::settings::SortOrder::Numeric),
+            folder_thumb_depth: 3,
+            ..Default::default()
+        };
+        apply_supported_folder_pin(&mut uncropped, &root, context.folder_pin_db.as_ref());
+        assert_eq!(uncropped.cover_crop, None);
+        assert_ne!(
+            crate::thumb_loader::cache_key_for_request(&uncropped).unwrap(),
+            crop_key
+        );
     }
 
     #[test]
@@ -1420,6 +1614,125 @@ mod tests {
     }
 
     #[test]
+    fn remote_custom_book_root_keeps_folder_and_page_cache_rows_unrotatable() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let books = data.path().join("custom-books");
+        let book = books.join("bound-book");
+        std::fs::create_dir_all(&book).unwrap();
+        let page = book.join("cover.png");
+        image::DynamicImage::new_rgb8(96, 48).save(&page).unwrap();
+        let rotations = crate::rotation_db::RotationDb::open().unwrap();
+        rotations
+            .set(&page, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        let settings = crate::settings::Settings {
+            book_root: Some(books.clone()),
+            cache_policy: crate::settings::CachePolicy::Always,
+            ..Default::default()
+        };
+        let context = WorkerContext::open();
+        let folders = ThumbnailEngine::new(settings.clone());
+        let resolved = resolve_existing(book.to_string_lossy().as_ref()).unwrap();
+        let bytes = folders
+            .generate_catalog_resolved(&resolved, 64, &context)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (64, 32));
+        let key = crate::thumb_loader::folder_thumb_auto_cache_key_for_path(
+            &book,
+            false,
+            settings.folder_thumb_sort,
+            settings.folder_thumb_depth,
+        )
+        .unwrap();
+        let catalog =
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &books).unwrap();
+        assert_eq!(
+            catalog.load_one(&key).unwrap().unwrap().cover,
+            crate::cover_identity::CoverIdentity::Unrotatable
+        );
+
+        let containers = ContainerEngine::new(settings);
+        let response = containers.thumbnail(
+            &ThumbnailRequest {
+                address: RemoteAddress::file(page.to_string_lossy().into_owned()),
+                source_address: None,
+                target_px: 64,
+            },
+            &context,
+        );
+        assert!(
+            matches!(response, ThumbnailResponse::Success { .. }),
+            "{response:?}"
+        );
+        let catalog =
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), &book).unwrap();
+        assert_eq!(
+            catalog.load_one("cover.png").unwrap().unwrap().cover,
+            crate::cover_identity::CoverIdentity::Unrotatable
+        );
+    }
+
+    #[test]
+    fn remote_folder_thumbnail_uses_the_loaded_cover_page_rotation() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let folder = data.path().join("remote-rotated-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let page = folder.join("cover.png");
+        image::DynamicImage::new_rgb8(96, 48).save(&page).unwrap();
+        let rotation_db = crate::rotation_db::RotationDb::open().unwrap();
+        rotation_db
+            .set(&folder, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        rotation_db
+            .set(&page, crate::rotation_db::Rotation::Cw90)
+            .unwrap();
+        let context = WorkerContext::open();
+        let engine = ThumbnailEngine::new(crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Always,
+            ..Default::default()
+        });
+        let resolved = resolve_existing(folder.to_string_lossy().as_ref()).unwrap();
+        for (page_rotation, expected_dims) in [
+            (crate::rotation_db::Rotation::Cw90, (32, 64)),
+            (crate::rotation_db::Rotation::None, (64, 32)),
+        ] {
+            rotation_db.set(&page, page_rotation).unwrap();
+            let bytes = engine
+                .generate_catalog_resolved(&resolved, 64, &context)
+                .unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((image.width(), image.height()), expected_dims);
+        }
+        let key = crate::thumb_loader::folder_thumb_auto_cache_key_for_path(
+            &folder,
+            false,
+            engine.settings.folder_thumb_sort,
+            engine.settings.folder_thumb_depth,
+        )
+        .unwrap();
+        let catalog = crate::catalog::CatalogDb::open(
+            &crate::catalog::default_cache_dir(),
+            folder.parent().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.load_one(&key).unwrap().unwrap().cover,
+            crate::cover_identity::CoverIdentity::Page(crate::adjustment_db::normalize_path(&page)),
+        );
+        for cover in [
+            crate::cover_identity::CoverIdentity::Legacy,
+            crate::cover_identity::CoverIdentity::Unknown,
+            crate::cover_identity::CoverIdentity::Unrotatable,
+        ] {
+            assert_eq!(
+                context.rotation_for_remote_cover(&cover),
+                crate::rotation_db::Rotation::None
+            );
+        }
+    }
+
+    #[test]
     fn remote_folder_round_trip_reselects_after_archive_tile_write() {
         let data_dir = crate::data_dir::TestDataDirGuard::new();
         let root = data_dir.path().join("library");
@@ -1465,6 +1778,8 @@ mod tests {
                 meta.len() as i64,
                 Some((8, 8)),
                 &webp,
+                &crate::cover_identity::CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
             )
             .unwrap();
         let second = engine

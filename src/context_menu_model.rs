@@ -12,15 +12,17 @@ use serde::{Deserialize, Serialize};
 pub enum ContextMenuParentId {
     Root,
     OpenWith,
+    SearchByName,
 }
 
 impl ContextMenuParentId {
-    pub const ALL: &'static [Self] = &[Self::Root, Self::OpenWith];
+    pub const ALL: &'static [Self] = &[Self::Root, Self::OpenWith, Self::SearchByName];
 
     pub const fn stable_name(self) -> &'static str {
         match self {
             Self::Root => "Root",
             Self::OpenWith => "OpenWith",
+            Self::SearchByName => "SearchByName",
         }
     }
 
@@ -35,6 +37,7 @@ impl ContextMenuParentId {
         match self {
             Self::Root => "最上位の項目",
             Self::OpenWith => "「アプリケーションで開く…」内の項目",
+            Self::SearchByName => "「名前で検索」内の項目",
         }
     }
 }
@@ -48,8 +51,12 @@ pub enum ContextMenuItemId {
     CutFiles,
     CopyFiles,
     OrganizeFiles,
+    CombineSelection,
+    CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
+    CreateTranscripts,
+    DeleteTranscripts,
     ConvertImageFolderToZip,
     NewFolder,
     Paste,
@@ -76,9 +83,14 @@ pub enum ContextMenuItemId {
     OpenExternalToolSettings,
     MoveToRecycleBin,
     RemoveFromCollection,
+    RemoveMissingFromCollection,
     RemoveReadingHistory,
     Deselect,
     CreateMusicVideo,
+    SearchByName,
+    SearchByNameEverything,
+    SearchByNameMetadata,
+    SearchByNameLocal,
 }
 
 impl ContextMenuItemId {
@@ -86,8 +98,12 @@ impl ContextMenuItemId {
         Self::CutFiles,
         Self::CopyFiles,
         Self::OrganizeFiles,
+        Self::CombineSelection,
+        Self::CombineReopen,
         Self::CreateAiCaptions,
         Self::DeleteAiCaptions,
+        Self::CreateTranscripts,
+        Self::DeleteTranscripts,
         Self::ConvertImageFolderToZip,
         Self::NewFolder,
         Self::Paste,
@@ -114,9 +130,14 @@ impl ContextMenuItemId {
         Self::OpenExternalToolSettings,
         Self::MoveToRecycleBin,
         Self::RemoveFromCollection,
+        Self::RemoveMissingFromCollection,
         Self::RemoveReadingHistory,
         Self::Deselect,
         Self::CreateMusicVideo,
+        Self::SearchByName,
+        Self::SearchByNameEverything,
+        Self::SearchByNameMetadata,
+        Self::SearchByNameLocal,
     ];
 
     pub const fn stable_name(self) -> &'static str {
@@ -124,8 +145,12 @@ impl ContextMenuItemId {
             Self::CutFiles => "CutFiles",
             Self::CopyFiles => "CopyFiles",
             Self::OrganizeFiles => "OrganizeFiles",
+            Self::CombineSelection => "CombineSelection",
+            Self::CombineReopen => "CombineReopen",
             Self::CreateAiCaptions => "CreateAiCaptions",
             Self::DeleteAiCaptions => "DeleteAiCaptions",
+            Self::CreateTranscripts => "CreateTranscripts",
+            Self::DeleteTranscripts => "DeleteTranscripts",
             Self::ConvertImageFolderToZip => "ConvertImageFolderToZip",
             Self::NewFolder => "NewFolder",
             Self::Paste => "Paste",
@@ -153,8 +178,13 @@ impl ContextMenuItemId {
             Self::OpenExternalToolSettings => "OpenExternalToolSettings",
             Self::MoveToRecycleBin => "MoveToRecycleBin",
             Self::RemoveFromCollection => "RemoveFromCollection",
+            Self::RemoveMissingFromCollection => "RemoveMissingFromCollection",
             Self::RemoveReadingHistory => "RemoveReadingHistory",
             Self::Deselect => "Deselect",
+            Self::SearchByName => "SearchByName",
+            Self::SearchByNameEverything => "SearchByNameEverything",
+            Self::SearchByNameMetadata => "SearchByNameMetadata",
+            Self::SearchByNameLocal => "SearchByNameLocal",
         }
     }
 
@@ -168,6 +198,9 @@ impl ContextMenuItemId {
     pub const fn parent(self) -> ContextMenuParentId {
         match self {
             Self::OpenExternalToolSettings => ContextMenuParentId::OpenWith,
+            Self::SearchByNameEverything | Self::SearchByNameMetadata | Self::SearchByNameLocal => {
+                ContextMenuParentId::SearchByName
+            }
             _ => ContextMenuParentId::Root,
         }
     }
@@ -177,8 +210,12 @@ impl ContextMenuItemId {
             Self::CutFiles => "切り取り",
             Self::CopyFiles => "コピー",
             Self::OrganizeFiles => "ファイル整理先…",
+            Self::CombineSelection => "画像を結合...",
+            Self::CombineReopen => "結合をやり直す...",
             Self::CreateAiCaptions => "AI 説明文を作る",
             Self::DeleteAiCaptions => "AI 説明文を削除",
+            Self::CreateTranscripts => "文字起こしを作る",
+            Self::DeleteTranscripts => "文字起こしを削除",
             Self::ConvertImageFolderToZip => "ZIP に変換…",
             Self::NewFolder => "新しいフォルダ…",
             Self::Paste => "貼り付け",
@@ -206,8 +243,13 @@ impl ContextMenuItemId {
             Self::OpenExternalToolSettings => "外部ツールの設定…",
             Self::MoveToRecycleBin => "ゴミ箱へ移動 (タグ・評価も整理)",
             Self::RemoveFromCollection => "コレクションから外す",
+            Self::RemoveMissingFromCollection => "見つからない項目をすべて外す…",
             Self::RemoveReadingHistory => "履歴から削除",
             Self::Deselect => "選択解除",
+            Self::SearchByName => "名前で検索",
+            Self::SearchByNameEverything => "Everything で探す",
+            Self::SearchByNameMetadata => "アイテム検索で探す",
+            Self::SearchByNameLocal => "この場所で絞り込む",
         }
     }
 
@@ -219,8 +261,12 @@ impl ContextMenuItemId {
             MenuCommand::CutFiles => Self::CutFiles,
             MenuCommand::CopyFiles => Self::CopyFiles,
             MenuCommand::OrganizeFiles => Self::OrganizeFiles,
+            MenuCommand::CombineSelection => Self::CombineSelection,
+            MenuCommand::CombineReopen => Self::CombineReopen,
             MenuCommand::CreateAiCaptions => Self::CreateAiCaptions,
             MenuCommand::DeleteAiCaptions => Self::DeleteAiCaptions,
+            MenuCommand::CreateTranscripts => Self::CreateTranscripts,
+            MenuCommand::DeleteTranscripts => Self::DeleteTranscripts,
             MenuCommand::ConvertImageFolderToZip => Self::ConvertImageFolderToZip,
             MenuCommand::CopyPath => Self::CopyPath,
             MenuCommand::CopyFileName => Self::CopyFileName,
@@ -245,10 +291,16 @@ impl ContextMenuItemId {
             MenuCommand::OpenExternalToolSettings => Self::OpenExternalToolSettings,
             MenuCommand::MoveToRecycleBin => Self::MoveToRecycleBin,
             MenuCommand::RemoveFromCollection => Self::RemoveFromCollection,
+            MenuCommand::RemoveMissingFromCollection => Self::RemoveMissingFromCollection,
             MenuCommand::Deselect => Self::Deselect,
             MenuCommand::RemoveReadingHistory => Self::RemoveReadingHistory,
+            MenuCommand::SearchByNameEverything => Self::SearchByNameEverything,
+            MenuCommand::SearchByNameMetadata => Self::SearchByNameMetadata,
+            MenuCommand::SearchByNameLocal => Self::SearchByNameLocal,
             MenuCommand::EditBookComposition
+            | MenuCommand::SpecifyCoverCrop
             | MenuCommand::ConvertEpubToPdf
+            | MenuCommand::ScriptSlot(_)
             | MenuCommand::ExternalTool(_)
             | MenuCommand::OpenWithAssociation { .. } => return None,
         })
@@ -422,6 +474,7 @@ pub(crate) enum ContextMenuPreviewScenario {
     GridStack,
     GridCheckedRealFiles,
     GridCollectionItem,
+    GridCollectionPlaceholder,
     FullscreenImage,
     FullscreenVideo,
     GridAudio,
@@ -439,6 +492,7 @@ impl ContextMenuPreviewScenario {
         Self::GridStack,
         Self::GridCheckedRealFiles,
         Self::GridCollectionItem,
+        Self::GridCollectionPlaceholder,
         Self::FullscreenImage,
         Self::FullscreenVideo,
         Self::GridAudio,
@@ -458,6 +512,7 @@ impl ContextMenuPreviewScenario {
             Self::GridStack => "一覧：スタック",
             Self::GridCheckedRealFiles => "一覧：複数の実ファイルを選択",
             Self::GridCollectionItem => "一覧：コレクションの項目",
+            Self::GridCollectionPlaceholder => "一覧：コレクションの見つからない項目",
             Self::FullscreenImage => "フルスクリーン：画像",
             Self::FullscreenVideo => "フルスクリーン：動画",
             Self::GridAudio => "一覧：音声ファイル",
@@ -486,6 +541,10 @@ impl ContextMenuPreviewScenario {
             Self::GridCheckedRealFiles | Self::GridCollectionItem => {
                 (ContextMenuItemKind::Image, ContextMenuSurface::Grid)
             }
+            Self::GridCollectionPlaceholder => (
+                ContextMenuItemKind::CollectionPlaceholder,
+                ContextMenuSurface::Grid,
+            ),
             Self::FullscreenImage => (ContextMenuItemKind::Image, ContextMenuSurface::Fullscreen),
             Self::FullscreenVideo => (ContextMenuItemKind::Video, ContextMenuSurface::Fullscreen),
             Self::GridAudio => (ContextMenuItemKind::Audio, ContextMenuSurface::Grid),
@@ -493,7 +552,10 @@ impl ContextMenuPreviewScenario {
         };
         let is_folder_context = self == Self::GridFolderBackground;
         let has_checked = self == Self::GridCheckedRealFiles;
-        let collection_reference = if self == Self::GridCollectionItem {
+        let collection_reference = if matches!(
+            self,
+            Self::GridCollectionItem | Self::GridCollectionPlaceholder
+        ) {
             CollectionReferenceAvailability::Ready
         } else {
             CollectionReferenceAvailability::NotCollectionRoot
@@ -508,6 +570,7 @@ impl ContextMenuPreviewScenario {
         ContextMenuInput {
             kind,
             surface,
+            plane_view_copy: false,
             is_folder_context,
             has_checked,
             has_epub_target: false,
@@ -518,6 +581,31 @@ impl ContextMenuPreviewScenario {
                 CheckedFileOperationSelection::Empty
             },
             can_use_folder_commands: is_folder_context,
+            combine_target_count: if matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            ) {
+                if has_checked { 2 } else { 1 }
+            } else {
+                0
+            },
+            combine_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            ))
+            .then(|| "選択の中に結合できる画像・ページがありません".into()),
+            // Preview a recipe-bearing output image so this configurable entry
+            // has an available scenario without reading the real combine index.
+            combine_reopen_visible: surface == ContextMenuSurface::Grid
+                && kind == ContextMenuItemKind::Image
+                && !has_checked,
+            combine_reopen_disabled_reason: None,
             caption_creation_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Image
@@ -536,10 +624,42 @@ impl ContextMenuPreviewScenario {
                     | ContextMenuItemKind::ConvertibleArchive
             ))
             .then(|| CAPTION_DELETE_NO_TARGET_REASON.into()),
+            transcript_creation_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Video | ContextMenuItemKind::Audio
+            ))
+            .then(|| TRANSCRIPT_NO_TARGET_REASON.into()),
+            transcript_deletion_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Video | ContextMenuItemKind::Audio
+            ))
+            .then(|| TRANSCRIPT_NO_TARGET_REASON.into()),
             can_paste_edit_bundle: true,
             has_explorer_folder: true,
             collection_reference,
+            collection_missing_removal: if self == Self::GridCollectionPlaceholder {
+                CollectionMissingRemovalAvailability::Ready { count: 2 }
+            } else {
+                CollectionMissingRemovalAvailability::NotOffered
+            },
             collection_jump: None,
+            search_by_name: (surface == ContextMenuSurface::Grid
+                && !is_folder_context
+                && !has_checked
+                && !reading_history
+                && !matches!(
+                    kind,
+                    ContextMenuItemKind::PdfPage | ContextMenuItemKind::Stack
+                ))
+            .then_some(SearchByNameAvailability {
+                everything: Ok(()),
+                metadata: Ok(()),
+                local: if in_search {
+                    Err("検索結果ではこの場所の絞り込みを使えません")
+                } else {
+                    Ok(())
+                },
+            }),
             view: ContextMenuViewFlags {
                 in_search,
                 search: in_search,
@@ -645,8 +765,25 @@ fn collect_rendered_preview_items(
                 separator_before = false;
             }
             MenuNode::Submenu { children, .. } => {
-                if parent == ContextMenuParentId::Root {
-                    collect_rendered_preview_items(children, ContextMenuParentId::OpenWith, out);
+                let child_parent = match menu_node_layout_id(node) {
+                    LayoutUnitId::Configurable(item) => {
+                        debug_assert_eq!(item.parent(), parent);
+                        out.push((
+                            item,
+                            RenderedPreviewItem {
+                                first: !saw_content,
+                                separator_before,
+                            },
+                        ));
+                        Some(ContextMenuParentId::SearchByName)
+                    }
+                    LayoutUnitId::Fixed(ContextMenuFixedSlotId::OpenWithSubmenu) => {
+                        Some(ContextMenuParentId::OpenWith)
+                    }
+                    _ => None,
+                };
+                if let Some(child_parent) = child_parent {
+                    collect_rendered_preview_items(children, child_parent, out);
                 }
                 saw_content = true;
                 separator_before = false;
@@ -694,7 +831,16 @@ pub(crate) fn context_menu_layout_preview(
         .map(|item| {
             let state = if !capability.iter().any(|(candidate, _)| *candidate == item) {
                 ContextMenuPreviewItemState::Unavailable
-            } else if !layout.is_visible(item) {
+            } else if !layout.is_visible(item)
+                || (item.parent() == ContextMenuParentId::SearchByName
+                    && !layout.is_visible(ContextMenuItemId::SearchByName))
+                || (item == ContextMenuItemId::SearchByName
+                    && !ContextMenuLayoutSettings::canonical_order(
+                        ContextMenuParentId::SearchByName,
+                    )
+                    .iter()
+                    .any(|child| layout.is_visible(*child)))
+            {
                 ContextMenuPreviewItemState::Hidden
             } else if let Some((_, rendered)) =
                 rendered.iter().find(|(candidate, _)| *candidate == item)
@@ -752,6 +898,10 @@ pub enum MenuNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuCommand {
+    /// A named operation-script slot. Its label is supplied by the loaded script.
+    ScriptSlot(u8),
+    /// Context-menu-only representative operation; deliberately has no key binding.
+    SpecifyCoverCrop,
     /// Dynamic current-book operation; it has no application key binding.
     EditBookComposition,
     ConvertEpubToPdf,
@@ -761,8 +911,12 @@ pub enum MenuCommand {
     CutFiles,
     CopyFiles,
     OrganizeFiles,
+    CombineSelection,
+    CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
+    CreateTranscripts,
+    DeleteTranscripts,
     ConvertImageFolderToZip,
     CopyPath,
     CopyFileName,
@@ -793,8 +947,12 @@ pub enum MenuCommand {
     OpenExternalToolSettings,
     MoveToRecycleBin,
     RemoveFromCollection,
+    RemoveMissingFromCollection,
     Deselect,
     RemoveReadingHistory,
+    SearchByNameEverything,
+    SearchByNameMetadata,
+    SearchByNameLocal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -933,27 +1091,48 @@ pub struct AssociatedAppMenuEntry {
 pub struct ContextMenuInput {
     pub kind: ContextMenuItemKind,
     pub surface: ContextMenuSurface,
+    /// Fullscreen copy uses the validated PlaneView frame instead of a source file.
+    pub plane_view_copy: bool,
     pub is_folder_context: bool,
     pub has_checked: bool,
     pub has_epub_target: bool,
     pub checked_count: usize,
     pub checked_file_operation_selection: CheckedFileOperationSelection,
     pub can_use_folder_commands: bool,
+    /// Count-only eligibility after stack expansion, capped at 101 (>100).
+    pub combine_target_count: usize,
     /// Computed from the same effective selection/direct-folder targets as admission.
+    pub combine_disabled_reason: Option<String>,
+    /// Single output image with a recipe in the index (or index not loaded yet).
+    pub combine_reopen_visible: bool,
+    pub combine_reopen_disabled_reason: Option<String>,
     pub caption_creation_disabled_reason: Option<String>,
     pub caption_deletion_disabled_reason: Option<String>,
+    pub transcript_creation_disabled_reason: Option<String>,
+    pub transcript_deletion_disabled_reason: Option<String>,
     pub can_paste_edit_bundle: bool,
     pub has_explorer_folder: bool,
     /// Collection root の参照解除権限。元ファイル操作は独立した対象を持つ。
     pub collection_reference: CollectionReferenceAvailability,
+    /// Prepared snapshot の全登録を対象にした、見つからない参照の一括解除。
+    pub collection_missing_removal: CollectionMissingRemovalAvailability,
     /// Collection root の元の場所への移動。参照解除とは別の可否を持つ。
     pub collection_jump: Option<ContextMenuActionState>,
+    /// Shared App entry predicate admits the item; each destination keeps its own reason.
+    pub search_by_name: Option<SearchByNameAvailability>,
     pub view: ContextMenuViewFlags,
     pub pin: Option<ContextMenuActionState>,
     pub external_tools: Vec<ExternalToolMenuEntry>,
     pub associated_apps: Vec<AssociatedAppMenuEntry>,
     pub shortcuts: ContextMenuShortcutLabels,
     pub layout: ContextMenuLayoutSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchByNameAvailability {
+    pub everything: Result<(), &'static str>,
+    pub metadata: Result<(), &'static str>,
+    pub local: Result<(), &'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -983,6 +1162,39 @@ impl CollectionReferenceAvailability {
     }
 }
 
+/// App が確定した受付結果の、描画に必要な情報だけを保持する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionMissingRemovalAvailability {
+    NotOffered,
+    Ready {
+        count: usize,
+    },
+    Unavailable {
+        count: Option<usize>,
+        reason: &'static str,
+    },
+}
+
+impl CollectionMissingRemovalAvailability {
+    fn remove_node(self) -> Option<MenuNode> {
+        let (count, enabled, disabled_reason) = match self {
+            Self::NotOffered => return None,
+            Self::Ready { count } => (Some(count), true, None),
+            Self::Unavailable { count, reason } => (count, false, Some(reason.to_owned())),
+        };
+        let label = match count {
+            Some(count) => format!("見つからない項目をすべて外す… ({count}件)"),
+            None => "見つからない項目をすべて外す…".to_owned(),
+        };
+        Some(MenuNode::Item {
+            command: MenuCommand::RemoveMissingFromCollection,
+            label,
+            enabled,
+            disabled_reason,
+        })
+    }
+}
+
 /// メニューに併記するキーの表示。**実際の割り当てから作った文字列**を呼び出し側が入れる。
 ///
 /// 既定キーをこのモジュール内へ書き直すと、操作カスタマイズで割り当てを変えたり解除したり
@@ -995,6 +1207,8 @@ pub struct ContextMenuShortcutLabels {
     pub cut: Option<String>,
     pub copy: Option<String>,
     pub organize: Option<String>,
+    pub combine: Option<String>,
+    pub combine_reopen: Option<String>,
     pub rotate_left: Option<String>,
     pub rotate_right: Option<String>,
     pub deselect: Option<String>,
@@ -1037,6 +1251,33 @@ fn push_group(nodes: &mut Vec<MenuNode>, group: impl IntoIterator<Item = MenuNod
     nodes.append(&mut group);
 }
 
+/// Dynamic script entries are shared by the native and egui menu renderers.
+/// Keep them outside the saved static-item layout, like the script's slot names.
+pub(crate) fn append_script_slot_menu(
+    nodes: &mut Vec<MenuNode>,
+    slots: impl IntoIterator<Item = (u8, String)>,
+) {
+    let children: Vec<_> = slots
+        .into_iter()
+        .filter(|(_, label)| !label.trim().is_empty())
+        .map(|(slot, label)| {
+            item(
+                MenuCommand::ScriptSlot(slot),
+                format!("スクリプト操作 {slot}: {label}"),
+            )
+        })
+        .collect();
+    if !children.is_empty() {
+        push_group(
+            nodes,
+            [MenuNode::Submenu {
+                label: "スクリプト".to_owned(),
+                children,
+            }],
+        );
+    }
+}
+
 pub(crate) const CAPTION_NO_TARGET_REASON: &str = "AI 説明文を作れる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
 
 pub(crate) const CAPTION_DELETE_NO_TARGET_REASON: &str = "AI 説明文を削除できる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
@@ -1047,6 +1288,32 @@ fn caption_deletion_node(input: &ContextMenuInput) -> MenuNode {
         label: "AI 説明文を削除".into(),
         enabled: input.caption_deletion_disabled_reason.is_none(),
         disabled_reason: input.caption_deletion_disabled_reason.clone(),
+    }
+}
+
+pub(crate) const TRANSCRIPT_NO_TARGET_REASON: &str =
+    "文字起こしの対象となる動画・音声ファイルがありません。書庫内の項目は対象外です";
+
+fn transcript_node(input: &ContextMenuInput, delete: bool) -> MenuNode {
+    let reason = if delete {
+        &input.transcript_deletion_disabled_reason
+    } else {
+        &input.transcript_creation_disabled_reason
+    };
+    MenuNode::Item {
+        command: if delete {
+            MenuCommand::DeleteTranscripts
+        } else {
+            MenuCommand::CreateTranscripts
+        },
+        label: if delete {
+            "文字起こしを削除"
+        } else {
+            "文字起こしを作る"
+        }
+        .into(),
+        enabled: reason.is_none(),
+        disabled_reason: reason.clone(),
     }
 }
 
@@ -1102,7 +1369,34 @@ fn open_with_submenu(input: &ContextMenuInput) -> Option<MenuNode> {
     );
     Some(MenuNode::Submenu {
         label: "アプリケーションで開く…".to_string(),
-        children: apply_context_menu_layout(children, ContextMenuParentId::OpenWith, &input.layout),
+        children,
+    })
+}
+
+fn search_by_name_submenu(input: &ContextMenuInput) -> Option<MenuNode> {
+    if input.surface != ContextMenuSurface::Grid || input.is_folder_context {
+        return None;
+    }
+    let availability = input.search_by_name?;
+    let children = [
+        (MenuCommand::SearchByNameEverything, availability.everything),
+        (MenuCommand::SearchByNameMetadata, availability.metadata),
+        (MenuCommand::SearchByNameLocal, availability.local),
+    ]
+    .into_iter()
+    .map(|(command, available)| MenuNode::Item {
+        label: ContextMenuItemId::from_command(&command)
+            .expect("search destination has a static ID")
+            .label()
+            .into(),
+        command,
+        enabled: available.is_ok(),
+        disabled_reason: available.err().map(str::to_owned),
+    })
+    .collect();
+    Some(MenuNode::Submenu {
+        label: ContextMenuItemId::SearchByName.label().into(),
+        children,
     })
 }
 
@@ -1141,6 +1435,21 @@ fn menu_node_layout_id(node: &MenuNode) -> LayoutUnitId {
         MenuNode::Item { command, .. } => LayoutUnitId::Configurable(
             ContextMenuItemId::from_command(command).expect("static context-menu command"),
         ),
+        MenuNode::Submenu { children, .. }
+            if children.iter().any(|child| {
+                matches!(
+                    child,
+                    MenuNode::Item {
+                        command: MenuCommand::SearchByNameEverything
+                            | MenuCommand::SearchByNameMetadata
+                            | MenuCommand::SearchByNameLocal,
+                        ..
+                    }
+                )
+            }) =>
+        {
+            LayoutUnitId::Configurable(ContextMenuItemId::SearchByName)
+        }
         MenuNode::Submenu { children, .. }
             if children.iter().any(|child| {
                 matches!(
@@ -1195,10 +1504,6 @@ fn apply_context_menu_layout(
         }
     }
 
-    units.retain(|unit| match unit.id {
-        LayoutUnitId::Configurable(item) => settings.is_visible(item),
-        LayoutUnitId::Fixed(_) => true,
-    });
     if settings.has_explicit_order(parent) {
         let order = settings.resolved_order(parent);
         let mut configurable: Vec<_> = units
@@ -1228,9 +1533,44 @@ fn apply_context_menu_layout(
         }
     }
 
+    // Resolve every admitted static slot before hiding its assigned item. Removing
+    // slots first would move unrelated items across the fixed dynamic groups.
+    units.retain(|unit| match unit.id {
+        LayoutUnitId::Configurable(item) => settings.is_visible(item),
+        LayoutUnitId::Fixed(_) => true,
+    });
+
     let mut resolved = Vec::new();
     let mut previous_section = None;
     for unit in units {
+        let child_parent = match unit.id {
+            LayoutUnitId::Configurable(ContextMenuItemId::SearchByName) => {
+                Some(ContextMenuParentId::SearchByName)
+            }
+            LayoutUnitId::Fixed(ContextMenuFixedSlotId::OpenWithSubmenu) => {
+                Some(ContextMenuParentId::OpenWith)
+            }
+            _ => None,
+        };
+        // Preserve parent slots through ordering, then remove empty submenus
+        // before they can publish a separator or become the previous section.
+        let nodes = normalize_menu(
+            unit.nodes
+                .into_iter()
+                .map(|node| match (node, child_parent) {
+                    (MenuNode::Submenu { label, children }, Some(child_parent)) => {
+                        MenuNode::Submenu {
+                            label,
+                            children: apply_context_menu_layout(children, child_parent, settings),
+                        }
+                    }
+                    (node, _) => node,
+                })
+                .collect(),
+        );
+        if nodes.is_empty() {
+            continue;
+        }
         let inherited_separator = previous_section.is_some_and(|previous| previous != unit.section);
         let separator_before = match unit.id {
             LayoutUnitId::Configurable(item) => match settings.separator_before(item) {
@@ -1244,7 +1584,7 @@ fn apply_context_menu_layout(
             resolved.push(MenuNode::Separator);
         }
         previous_section = Some(unit.section);
-        resolved.extend(unit.nodes);
+        resolved.extend(nodes);
     }
     normalize_menu(resolved)
 }
@@ -1289,6 +1629,48 @@ pub(crate) fn item_copy_command(
     }
 }
 
+/// PlaneView also renders PDF pages; ordinary source-image copy keeps its eligibility.
+pub(crate) fn surface_item_copy_command(
+    kind: ContextMenuItemKind,
+    has_checked: bool,
+    surface: ContextMenuSurface,
+    plane_view_copy: bool,
+    requested: MenuCommand,
+) -> Option<MenuCommand> {
+    if requested == MenuCommand::CopyImageToClipboard
+        && surface == ContextMenuSurface::Fullscreen
+        && plane_view_copy
+        && !has_checked
+        && matches!(
+            kind,
+            ContextMenuItemKind::Image
+                | ContextMenuItemKind::ZipImage
+                | ContextMenuItemKind::PdfPage
+        )
+    {
+        return Some(requested);
+    }
+    item_copy_command(kind, has_checked, requested)
+}
+
+fn combine_node(input: &ContextMenuInput) -> MenuNode {
+    MenuNode::Item {
+        command: MenuCommand::CombineSelection,
+        label: with_key("画像を結合...", input.shortcuts.combine.as_ref()),
+        enabled: input.combine_disabled_reason.is_none(),
+        disabled_reason: input.combine_disabled_reason.clone(),
+    }
+}
+
+fn combine_reopen_node(input: &ContextMenuInput) -> MenuNode {
+    MenuNode::Item {
+        command: MenuCommand::CombineReopen,
+        label: with_key("結合をやり直す...", input.shortcuts.combine_reopen.as_ref()),
+        enabled: input.combine_reopen_disabled_reason.is_none(),
+        disabled_reason: input.combine_reopen_disabled_reason.clone(),
+    }
+}
+
 pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     let mut nodes = Vec::new();
 
@@ -1320,13 +1702,17 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             ],
         );
         if input.surface == ContextMenuSurface::Grid && !input.is_folder_context {
-            push_group(
-                &mut nodes,
-                [item(
-                    MenuCommand::OrganizeFiles,
-                    with_key("ファイル整理先…", input.shortcuts.organize.as_ref()),
-                )],
-            );
+            let mut organize_group = vec![item(
+                MenuCommand::OrganizeFiles,
+                with_key("ファイル整理先…", input.shortcuts.organize.as_ref()),
+            )];
+            if input.combine_target_count > 0 {
+                organize_group.push(combine_node(input));
+            }
+            if input.combine_reopen_visible {
+                organize_group.push(combine_reopen_node(input));
+            }
+            push_group(&mut nodes, organize_group);
         }
 
         if input.surface == ContextMenuSurface::Grid {
@@ -1335,6 +1721,8 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
                 [
                     caption_creation_node(input, "AI 説明文を作る"),
                     caption_deletion_node(input),
+                    transcript_node(input, false),
+                    transcript_node(input, true),
                 ],
             );
         }
@@ -1452,13 +1840,17 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     }
 
     if input.surface == ContextMenuSurface::Grid && !input.is_folder_context {
-        push_group(
-            &mut nodes,
-            [item(
-                MenuCommand::OrganizeFiles,
-                with_key("ファイル整理先…", input.shortcuts.organize.as_ref()),
-            )],
-        );
+        let mut organize_group = vec![item(
+            MenuCommand::OrganizeFiles,
+            with_key("ファイル整理先…", input.shortcuts.organize.as_ref()),
+        )];
+        if input.combine_target_count > 0 {
+            organize_group.push(combine_node(input));
+        }
+        if input.combine_reopen_visible {
+            organize_group.push(combine_reopen_node(input));
+        }
+        push_group(&mut nodes, organize_group);
     }
 
     if input.surface == ContextMenuSurface::Grid {
@@ -1467,6 +1859,8 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             [
                 caption_creation_node(input, "AI 説明文を作る"),
                 caption_deletion_node(input),
+                transcript_node(input, false),
+                transcript_node(input, true),
             ],
         );
     }
@@ -1513,7 +1907,15 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     {
         copy_group.push(item(MenuCommand::CopyPageName, "ページ名をコピー"));
     }
-    if item_copy_command(input.kind, false, MenuCommand::CopyImageToClipboard).is_some() {
+    if surface_item_copy_command(
+        input.kind,
+        false,
+        input.surface,
+        input.plane_view_copy,
+        MenuCommand::CopyImageToClipboard,
+    )
+    .is_some()
+    {
         copy_group.push(item(
             MenuCommand::CopyImageToClipboard,
             "画像をクリップボードにコピー",
@@ -1536,6 +1938,9 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
         });
     }
     push_group(&mut nodes, copy_group);
+    if let Some(search_by_name) = search_by_name_submenu(input) {
+        push_group(&mut nodes, [search_by_name]);
+    }
 
     if input.kind.supports_page_edits() {
         // コピー系とは別グループにして、消す操作を並びで見分けられるようにする。
@@ -1697,7 +2102,13 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             .collection_reference
             .remove_node("コレクションから外す")
         {
-            push_group(&mut nodes, [remove]);
+            let mut removals = vec![remove];
+            if input.kind == ContextMenuItemKind::CollectionPlaceholder
+                && let Some(missing) = input.collection_missing_removal.remove_node()
+            {
+                removals.push(missing);
+            }
+            push_group(&mut nodes, removals);
         }
     }
 
@@ -1771,6 +2182,302 @@ pub fn normalize_menu(nodes: Vec<MenuNode>) -> Vec<MenuNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_combine_reopen_context_uses_index_snapshot_and_busy_reason() {
+        let id = ContextMenuItemId::CombineReopen;
+        assert_eq!(
+            ContextMenuItemId::parse_stable_name(id.stable_name()),
+            Some(id)
+        );
+        assert_eq!(id.label(), "結合をやり直す...");
+        for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+            for checked in [false, true] {
+                for visible in [false, true] {
+                    for reason in [None, Some("結合の操作中です"), Some("エクスポート中です")]
+                    {
+                        let mut case = input(ContextMenuItemKind::Image, surface);
+                        case.has_checked = checked;
+                        case.checked_count = usize::from(checked);
+                        case.combine_reopen_visible = visible;
+                        case.combine_reopen_disabled_reason = reason.map(str::to_owned);
+                        let shown = build_context_menu(&case);
+                        let state = command_state(&shown, MenuCommand::CombineReopen);
+                        if surface == ContextMenuSurface::Grid && visible {
+                            let (label, enabled, actual) = state.unwrap();
+                            assert_eq!(label, "結合をやり直す...");
+                            assert_eq!(enabled, reason.is_none());
+                            assert_eq!(actual.as_deref(), reason);
+                            let ids = root_layout_ids(&shown);
+                            let combine = ids
+                                .iter()
+                                .position(|item| *item == ContextMenuItemId::CombineSelection)
+                                .unwrap();
+                            assert_eq!(ids[combine + 1], id);
+                        } else {
+                            assert!(state.is_none());
+                        }
+                        case.is_folder_context = true;
+                        assert!(
+                            command_state(&build_context_menu(&case), MenuCommand::CombineReopen)
+                                .is_none()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn image_combine_reopen_canonical_slot_custom_order_and_visibility() {
+        let id = ContextMenuItemId::CombineReopen;
+        let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let slot = canonical.iter().position(|item| *item == id).unwrap();
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineSelection);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::CreateAiCaptions);
+        let mut old = canonical
+            .iter()
+            .copied()
+            .filter(|item| *item != id)
+            .collect::<Vec<_>>();
+        old.reverse();
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        case.combine_reopen_visible = true;
+        case.layout.set_order(ContextMenuParentId::Root, &old);
+        let resolved = case.layout.resolved_order(ContextMenuParentId::Root);
+        assert_eq!(resolved[slot], id);
+        assert_eq!(
+            resolved
+                .into_iter()
+                .filter(|item| *item != id)
+                .collect::<Vec<_>>(),
+            old
+        );
+        let mut custom = canonical;
+        custom.remove(slot);
+        custom.insert(0, id);
+        case.layout.set_order(ContextMenuParentId::Root, &custom);
+        case.shortcuts.combine_reopen = Some("Ctrl+Shift+J".into());
+        let shown = build_context_menu(&case);
+        assert_eq!(root_layout_ids(&shown)[0], id);
+        assert_eq!(
+            command_state(&shown, MenuCommand::CombineReopen).unwrap().0,
+            "結合をやり直す... (Ctrl+Shift+J)"
+        );
+        case.layout.set_visible(id, false);
+        assert!(command_state(&build_context_menu(&case), MenuCommand::CombineReopen).is_none());
+    }
+
+    #[test]
+    fn image_combine_context_entry_is_grid_only_with_shared_disabled_reason() {
+        for (count, reason) in [
+            (0, Some("対象なし")),
+            (1, None),
+            (100, None),
+            (101, Some("100 枚まで")),
+        ] {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                let mut input = input(ContextMenuItemKind::Image, surface);
+                input.combine_target_count = count;
+                input.combine_disabled_reason = reason.map(str::to_owned);
+                let state =
+                    command_state(&build_context_menu(&input), MenuCommand::CombineSelection);
+                if surface == ContextMenuSurface::Fullscreen || count == 0 {
+                    assert!(state.is_none());
+                } else {
+                    let (label, enabled, actual) = state.unwrap();
+                    assert_eq!(label, "画像を結合...");
+                    assert_eq!(enabled, reason.is_none(), "count={count}");
+                    assert_eq!(actual.as_deref(), reason);
+                }
+            }
+        }
+        let id = ContextMenuItemId::CombineSelection;
+        assert_eq!(
+            ContextMenuItemId::parse_stable_name(id.stable_name()),
+            Some(id)
+        );
+        assert_eq!(id.label(), "画像を結合...");
+    }
+
+    #[test]
+    fn image_combine_context_visibility_uses_eligible_selection_not_clicked_kind() {
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Stack,
+            ContextMenuItemKind::Folder,
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::ZipFile,
+            ContextMenuItemKind::PdfFile,
+            ContextMenuItemKind::ConvertibleArchive,
+            ContextMenuItemKind::ZipDir,
+            ContextMenuItemKind::SearchContainer,
+            ContextMenuItemKind::CollectionPlaceholder,
+        ] {
+            let mut case = input(kind, ContextMenuSurface::Grid);
+            let eligible = matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            );
+            assert_eq!(
+                command_state(&build_context_menu(&case), MenuCommand::CombineSelection).is_some(),
+                eligible,
+                "{kind:?}"
+            );
+            // A mixed checked selection can contain an image even when the
+            // clicked item itself is ineligible. The snapshot count is decisive.
+            case.has_checked = true;
+            case.checked_count = 2;
+            case.combine_target_count = 1;
+            case.combine_disabled_reason = None;
+            assert!(
+                command_state(&build_context_menu(&case), MenuCommand::CombineSelection).is_some()
+            );
+            case.combine_target_count = 0;
+            assert!(
+                command_state(&build_context_menu(&case), MenuCommand::CombineSelection).is_none()
+            );
+            case.combine_target_count = 1;
+            case.is_folder_context = true;
+            assert!(
+                command_state(&build_context_menu(&case), MenuCommand::CombineSelection).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn image_combine_uses_canonical_organize_slot_for_saved_and_custom_layouts() {
+        let id = ContextMenuItemId::CombineSelection;
+        let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let slot = canonical.iter().position(|item| *item == id).unwrap();
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::OrganizeFiles);
+        assert_eq!(canonical[slot + 1], ContextMenuItemId::CombineReopen);
+        let old: Vec<_> = canonical
+            .iter()
+            .copied()
+            .filter(|item| *item != id)
+            .collect();
+        let mut reversed = old.clone();
+        reversed.reverse();
+        let mut layouts = vec![ContextMenuLayoutSettings::default()];
+        for saved in [old, reversed] {
+            let mut layout = ContextMenuLayoutSettings::default();
+            layout.set_order(ContextMenuParentId::Root, &saved);
+            let resolved = layout.resolved_order(ContextMenuParentId::Root);
+            assert_eq!(resolved[slot], id);
+            assert_eq!(
+                resolved
+                    .into_iter()
+                    .filter(|item| *item != id)
+                    .collect::<Vec<_>>(),
+                saved
+            );
+            layouts.push(layout);
+        }
+        for layout in layouts {
+            for scenario in ContextMenuPreviewScenario::ALL {
+                let mut case = scenario.input(layout.clone());
+                let shown = build_context_menu(&case);
+                let offered = case.surface == ContextMenuSurface::Grid
+                    && !case.is_folder_context
+                    && case.combine_target_count > 0;
+                assert_eq!(
+                    root_layout_ids(&shown).contains(&id),
+                    offered,
+                    "{scenario:?}"
+                );
+                case.layout.set_visible(id, false);
+                let hidden = build_context_menu(&case);
+                let without_combine = normalize_menu(
+                    shown
+                        .into_iter()
+                        .filter(|node| {
+                            !matches!(
+                                node,
+                                MenuNode::Item {
+                                    command: MenuCommand::CombineSelection,
+                                    ..
+                                }
+                            )
+                        })
+                        .collect(),
+                );
+                assert_eq!(
+                    hidden, without_combine,
+                    "{scenario:?}: existing sections and dynamic groups"
+                );
+            }
+        }
+        for scenario in [
+            ContextMenuPreviewScenario::GridImage,
+            ContextMenuPreviewScenario::GridCheckedRealFiles,
+            ContextMenuPreviewScenario::GridPdfPage,
+        ] {
+            let case = scenario.input(ContextMenuLayoutSettings::default());
+            let ids = root_layout_ids(&build_context_menu(&case));
+            let organize = ids
+                .iter()
+                .position(|item| *item == ContextMenuItemId::OrganizeFiles)
+                .unwrap();
+            assert_eq!(ids[organize + 1], id);
+            let caption_offset = if case.combine_reopen_visible { 3 } else { 2 };
+            assert_eq!(
+                ids[organize + caption_offset],
+                ContextMenuItemId::CreateAiCaptions
+            );
+        }
+        let background = ContextMenuPreviewScenario::GridFolderBackground
+            .input(ContextMenuLayoutSettings::default());
+        let ids = root_layout_ids(&build_context_menu(&background));
+        assert_eq!(ids[0], ContextMenuItemId::CreateAiCaptions);
+        assert!(!ids.contains(&id));
+        let mut custom = canonical;
+        custom.remove(slot);
+        custom.insert(0, id);
+        let mut case =
+            ContextMenuPreviewScenario::GridImage.input(ContextMenuLayoutSettings::default());
+        case.layout.set_order(ContextMenuParentId::Root, &custom);
+        assert_eq!(root_layout_ids(&build_context_menu(&case))[0], id);
+    }
+
+    #[test]
+    fn script_slot_menu_contains_only_named_slots_and_keeps_slot_numbers() {
+        let mut nodes = vec![item(MenuCommand::CopyPath, "既存の操作")];
+        append_script_slot_menu(
+            &mut nodes,
+            [
+                (1, "最初の操作".into()),
+                (2, "".into()),
+                (9, "末尾へ".into()),
+            ],
+        );
+        assert_eq!(nodes[0], item(MenuCommand::CopyPath, "既存の操作"));
+        assert_eq!(nodes[1], MenuNode::Separator);
+        assert_eq!(
+            nodes[2],
+            MenuNode::Submenu {
+                label: "スクリプト".into(),
+                children: vec![
+                    item(MenuCommand::ScriptSlot(1), "スクリプト操作 1: 最初の操作"),
+                    item(MenuCommand::ScriptSlot(9), "スクリプト操作 9: 末尾へ"),
+                ],
+            }
+        );
+        assert!(ContextMenuItemId::from_command(&MenuCommand::ScriptSlot(9)).is_none());
+
+        let before = nodes.clone();
+        append_script_slot_menu(&mut nodes, [(3, "  ".into())]);
+        assert_eq!(nodes, before);
+        let mut empty = Vec::new();
+        append_script_slot_menu(&mut empty, []);
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn context_menu_musicvideo_only_single_real_audio_on_both_surfaces() {
@@ -1942,12 +2649,30 @@ mod tests {
         ContextMenuInput {
             kind,
             surface,
+            plane_view_copy: false,
             is_folder_context: false,
             has_checked: false,
             has_epub_target: false,
             checked_count: 0,
             checked_file_operation_selection: CheckedFileOperationSelection::Empty,
             can_use_folder_commands: false,
+            combine_target_count: usize::from(matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            )),
+            combine_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::ZipImage
+                    | ContextMenuItemKind::PdfPage
+                    | ContextMenuItemKind::Stack
+            ))
+            .then(|| "選択の中に結合できる画像・ページがありません".into()),
+            combine_reopen_visible: false,
+            combine_reopen_disabled_reason: None,
             caption_creation_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Image
@@ -1966,10 +2691,22 @@ mod tests {
                     | ContextMenuItemKind::ConvertibleArchive
             ))
             .then(|| CAPTION_DELETE_NO_TARGET_REASON.into()),
+            transcript_creation_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Video | ContextMenuItemKind::Audio
+            ))
+            .then(|| TRANSCRIPT_NO_TARGET_REASON.into()),
+            transcript_deletion_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Video | ContextMenuItemKind::Audio
+            ))
+            .then(|| TRANSCRIPT_NO_TARGET_REASON.into()),
             can_paste_edit_bundle: false,
             has_explorer_folder: false,
             collection_reference: CollectionReferenceAvailability::NotCollectionRoot,
+            collection_missing_removal: CollectionMissingRemovalAvailability::NotOffered,
             collection_jump: None,
+            search_by_name: None,
             view: ContextMenuViewFlags::default(),
             pin: None,
             external_tools: Vec::new(),
@@ -1978,12 +2715,62 @@ mod tests {
             shortcuts: ContextMenuShortcutLabels {
                 cut: (surface == ContextMenuSurface::Grid).then(|| "Ctrl+X".to_string()),
                 copy: (surface == ContextMenuSurface::Grid).then(|| "Ctrl+C".to_string()),
+                combine: None,
+                combine_reopen: None,
                 organize: None,
                 rotate_left: Some("L".to_string()),
                 rotate_right: Some("R".to_string()),
                 deselect: Some("Ctrl+D".to_string()),
             },
             layout: ContextMenuLayoutSettings::default(),
+        }
+    }
+
+    #[test]
+    fn plane_copy_pdf_eligibility_is_limited_to_the_fullscreen_snapshot() {
+        for kind in [
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Stack,
+        ] {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                for plane_view_copy in [false, true] {
+                    for checked in [false, true] {
+                        let mut snapshot = input(kind, surface);
+                        snapshot.plane_view_copy = plane_view_copy;
+                        snapshot.has_checked = checked;
+                        snapshot.checked_count = usize::from(checked);
+                        let expected = !checked
+                            && (matches!(
+                                kind,
+                                ContextMenuItemKind::Image | ContextMenuItemKind::ZipImage
+                            ) || (kind == ContextMenuItemKind::PdfPage
+                                && surface == ContextMenuSurface::Fullscreen
+                                && plane_view_copy));
+                        assert_eq!(
+                            surface_item_copy_command(
+                                kind,
+                                checked,
+                                surface,
+                                plane_view_copy,
+                                MenuCommand::CopyImageToClipboard
+                            )
+                            .is_some(),
+                            expected
+                        );
+                        assert_eq!(
+                            command_state(
+                                &build_context_menu(&snapshot),
+                                MenuCommand::CopyImageToClipboard
+                            )
+                            .is_some(),
+                            expected
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -2128,7 +2915,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_scenarios_cover_every_configurable_leaf_through_the_production_builder() {
+    fn preview_scenarios_cover_every_configurable_item_through_the_production_builder() {
         let layout = ContextMenuLayoutSettings::default();
         let uncovered: Vec<_> = ContextMenuItemId::ALL
             .iter()
@@ -2147,7 +2934,232 @@ mod tests {
             .collect();
         assert!(
             uncovered.is_empty(),
-            "uncovered stable leaves: {uncovered:?}"
+            "uncovered stable items: {uncovered:?}"
+        );
+    }
+
+    fn ready_search_by_name() -> SearchByNameAvailability {
+        SearchByNameAvailability {
+            everything: Ok(()),
+            metadata: Ok(()),
+            local: Ok(()),
+        }
+    }
+
+    #[test]
+    fn search_by_name_uses_the_admitted_snapshot_only_for_single_grid_items() {
+        let commands = [
+            MenuCommand::SearchByNameEverything,
+            MenuCommand::SearchByNameMetadata,
+            MenuCommand::SearchByNameLocal,
+        ];
+        for kind in [
+            ContextMenuItemKind::Folder,
+            ContextMenuItemKind::Image,
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::ZipFile,
+            ContextMenuItemKind::PdfFile,
+            ContextMenuItemKind::ConvertibleArchive,
+            ContextMenuItemKind::ZipImage,
+            ContextMenuItemKind::ZipDir,
+            ContextMenuItemKind::SearchContainer,
+        ] {
+            let mut case = input(kind, ContextMenuSurface::Grid);
+            case.search_by_name = Some(ready_search_by_name());
+            let nodes = build_context_menu(&case);
+            for command in &commands {
+                assert!(
+                    command_state(&nodes, command.clone()).unwrap().1,
+                    "{kind:?}"
+                );
+            }
+            assert!(root_layout_ids(&nodes).contains(&ContextMenuItemId::SearchByName));
+        }
+
+        // App owns kind/context admission. Rejected kinds arrive without a snapshot.
+        for kind in [
+            ContextMenuItemKind::PdfPage,
+            ContextMenuItemKind::Stack,
+            ContextMenuItemKind::CollectionPlaceholder,
+        ] {
+            let nodes = build_context_menu(&input(kind, ContextMenuSurface::Grid));
+            assert!(command_state(&nodes, commands[0].clone()).is_none());
+        }
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        for excluded in 0..4 {
+            case.search_by_name = Some(ready_search_by_name());
+            case.has_checked = excluded == 0;
+            case.is_folder_context = excluded == 1;
+            case.surface = if excluded == 2 {
+                ContextMenuSurface::Fullscreen
+            } else {
+                ContextMenuSurface::Grid
+            };
+            if excluded == 3 {
+                case.search_by_name = None;
+            }
+            let nodes = build_context_menu(&case);
+            for command in &commands {
+                assert!(command_state(&nodes, command.clone()).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn search_by_name_preserves_each_destination_disabled_reason() {
+        let mut case = input(ContextMenuItemKind::Image, ContextMenuSurface::Grid);
+        case.search_by_name = Some(SearchByNameAvailability {
+            everything: Err("Everything を利用できません"),
+            metadata: Ok(()),
+            local: Err("検索結果では使えません"),
+        });
+        let nodes = build_context_menu(&case);
+        assert_eq!(
+            command_state(&nodes, MenuCommand::SearchByNameEverything),
+            Some((
+                "Everything で探す".into(),
+                false,
+                Some("Everything を利用できません".into())
+            ))
+        );
+        assert_eq!(
+            command_state(&nodes, MenuCommand::SearchByNameMetadata),
+            Some(("アイテム検索で探す".into(), true, None))
+        );
+        assert_eq!(
+            command_state(&nodes, MenuCommand::SearchByNameLocal),
+            Some((
+                "この場所で絞り込む".into(),
+                false,
+                Some("検索結果では使えません".into())
+            ))
+        );
+        case.search_by_name = Some(SearchByNameAvailability {
+            everything: Err("検索に使える名前がありません"),
+            metadata: Err("検索に使える名前がありません"),
+            local: Err("検索に使える名前がありません"),
+        });
+        let nodes = build_context_menu(&case);
+        for command in [
+            MenuCommand::SearchByNameEverything,
+            MenuCommand::SearchByNameMetadata,
+            MenuCommand::SearchByNameLocal,
+        ] {
+            let (_, enabled, reason) = command_state(&nodes, command).unwrap();
+            assert!(!enabled);
+            assert_eq!(reason.as_deref(), Some("検索に使える名前がありません"));
+        }
+    }
+
+    #[test]
+    fn search_by_name_parent_and_children_have_independent_layout_and_preview() {
+        use ContextMenuItemId::{
+            SearchByName, SearchByNameEverything, SearchByNameLocal, SearchByNameMetadata,
+        };
+        let mut case =
+            ContextMenuPreviewScenario::GridImage.input(ContextMenuLayoutSettings::default());
+        assert_eq!(SearchByName.parent(), ContextMenuParentId::Root);
+        for id in [
+            SearchByNameEverything,
+            SearchByNameMetadata,
+            SearchByNameLocal,
+        ] {
+            assert_eq!(id.parent(), ContextMenuParentId::SearchByName);
+            assert_eq!(
+                ContextMenuItemId::parse_stable_name(id.stable_name()),
+                Some(id)
+            );
+        }
+        assert_eq!(
+            ContextMenuParentId::parse_stable_name("SearchByName"),
+            Some(ContextMenuParentId::SearchByName)
+        );
+        let root_ids = root_layout_ids(&build_context_menu(&case));
+        assert_eq!(
+            root_ids.iter().position(|id| *id == SearchByName),
+            root_ids
+                .iter()
+                .position(|id| *id == ContextMenuItemId::PasteEditBundle)
+                .map(|position| position + 1)
+        );
+        case.layout.set_order(
+            ContextMenuParentId::SearchByName,
+            &[
+                SearchByNameLocal,
+                SearchByNameEverything,
+                SearchByNameMetadata,
+            ],
+        );
+        case.layout
+            .set_separator_before(SearchByNameEverything, ContextMenuSeparatorBefore::Present);
+        let mut root_order = case.layout.resolved_order(ContextMenuParentId::Root);
+        root_order.retain(|id| *id != SearchByName);
+        root_order.insert(0, SearchByName);
+        case.layout
+            .set_order(ContextMenuParentId::Root, &root_order);
+        let nodes = build_context_menu(&case);
+        assert_eq!(root_layout_ids(&nodes)[0], SearchByName);
+        let MenuNode::Submenu { children, .. } = &nodes[0] else {
+            panic!("search submenu moves as its own configurable root item");
+        };
+        assert_eq!(
+            menu_shape(children),
+            [
+                "SearchByNameLocal",
+                "|",
+                "SearchByNameEverything",
+                "SearchByNameMetadata"
+            ]
+        );
+        let preview =
+            context_menu_layout_preview(ContextMenuPreviewScenario::GridImage, &case.layout);
+        assert_eq!(
+            preview.state(SearchByName),
+            ContextMenuPreviewItemState::First
+        );
+        assert_eq!(
+            preview.state(SearchByNameLocal),
+            ContextMenuPreviewItemState::First
+        );
+        assert_eq!(
+            preview.state(SearchByNameEverything),
+            ContextMenuPreviewItemState::Available {
+                separator_before: true
+            }
+        );
+        case.layout.set_visible(SearchByName, false);
+        let preview =
+            context_menu_layout_preview(ContextMenuPreviewScenario::GridImage, &case.layout);
+        for id in [
+            SearchByName,
+            SearchByNameEverything,
+            SearchByNameMetadata,
+            SearchByNameLocal,
+        ] {
+            assert_eq!(preview.state(id), ContextMenuPreviewItemState::Hidden);
+        }
+        assert!(
+            command_state(&build_context_menu(&case), MenuCommand::SearchByNameLocal).is_none()
+        );
+        case.layout.set_visible(SearchByName, true);
+        for id in [
+            SearchByNameEverything,
+            SearchByNameMetadata,
+            SearchByNameLocal,
+        ] {
+            case.layout.set_visible(id, false);
+        }
+        let preview =
+            context_menu_layout_preview(ContextMenuPreviewScenario::GridImage, &case.layout);
+        assert_eq!(
+            preview.state(SearchByName),
+            ContextMenuPreviewItemState::Hidden
+        );
+        assert!(!root_layout_ids(&build_context_menu(&case)).contains(&SearchByName));
+        case.layout.set_visible(SearchByNameLocal, true);
+        assert!(
+            command_state(&build_context_menu(&case), MenuCommand::SearchByNameLocal).is_some()
         );
     }
 
@@ -2240,6 +3252,8 @@ mod tests {
         input.shortcuts = ContextMenuShortcutLabels {
             cut: Some("Alt+X".to_string()),
             copy: Some("Alt+C".to_string()),
+            combine: None,
+            combine_reopen: None,
             organize: None,
             rotate_left: Some("Shift+F1".to_string()),
             rotate_right: Some("Shift+F2".to_string()),
@@ -2314,8 +3328,11 @@ mod tests {
                     "切り取り (Ctrl+X)",
                     "コピー (Ctrl+C)",
                     "ファイル整理先…",
+                    "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2339,6 +3356,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2357,6 +3376,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2376,6 +3397,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2391,6 +3414,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2409,6 +3434,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2427,6 +3454,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "名前の変更…",
                     "パスをコピー",
                     "ファイル名をコピー",
@@ -2441,8 +3470,11 @@ mod tests {
                 ContextMenuItemKind::ZipImage,
                 &[
                     "ファイル整理先…",
+                    "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "パスをコピー",
                     "ファイル名をコピー",
                     "画像をクリップボードにコピー",
@@ -2460,8 +3492,11 @@ mod tests {
                 ContextMenuItemKind::PdfPage,
                 &[
                     "ファイル整理先…",
+                    "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "パスをコピー",
                     "ページ名をコピー",
                     "編集を反映した画像をコピー",
@@ -2478,8 +3513,11 @@ mod tests {
                 ContextMenuItemKind::Stack,
                 &[
                     "ファイル整理先…",
+                    "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "代表画像のパスをコピー",
                     "アプリケーションで開く…",
                     "外部ツールの設定…",
@@ -2491,6 +3529,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "パスをコピー",
                 ][..],
             ),
@@ -2500,6 +3540,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "文字起こしを作る",
+                    "文字起こしを削除",
                     "パスをコピー",
                 ][..],
             ),
@@ -2624,8 +3666,11 @@ mod tests {
                 "切り取り [5件] (Ctrl+X)",
                 "コピー [5件] (Ctrl+C)",
                 "ファイル整理先…",
+                "画像を結合...",
                 "AI 説明文を作る",
                 "AI 説明文を削除",
+                "文字起こしを作る",
+                "文字起こしを削除",
                 "選択項目のパスをコピー [5件]",
                 "左に回転 (L)",
                 "右に回転 (R)",
@@ -2826,6 +3871,8 @@ mod tests {
             &[
                 "AI 説明文を作る",
                 "AI 説明文を削除",
+                "文字起こしを作る",
+                "文字起こしを削除",
                 "新しいフォルダ…",
                 "貼り付け",
                 "このフォルダのパスをコピー",
@@ -2895,6 +3942,113 @@ mod tests {
     }
 
     #[test]
+    fn hiding_a_reordered_leaf_or_submenu_keeps_other_items_across_fixed_groups() {
+        for (id, node) in [
+            (
+                ContextMenuItemId::CreateMusicVideo,
+                item(MenuCommand::CreateMusicVideo, "musicvideo"),
+            ),
+            (
+                ContextMenuItemId::SearchByName,
+                MenuNode::Submenu {
+                    label: ContextMenuItemId::SearchByName.label().into(),
+                    children: vec![item(MenuCommand::SearchByNameEverything, "search")],
+                },
+            ),
+        ] {
+            let raw = vec![
+                item(MenuCommand::CutFiles, "cut"),
+                item(MenuCommand::CopyFiles, "copy"),
+                MenuNode::Separator,
+                item(MenuCommand::ExternalTool(ExternalToolId(1)), "tool"),
+                MenuNode::Separator,
+                MenuNode::Submenu {
+                    label: "アプリケーションで開く…".into(),
+                    children: vec![item(MenuCommand::OpenExternalToolSettings, "settings")],
+                },
+                MenuNode::Separator,
+                node,
+            ];
+            let mut layout = ContextMenuLayoutSettings::default();
+            let mut order = layout.resolved_order(ContextMenuParentId::Root);
+            order.retain(|candidate| *candidate != id);
+            order.insert(0, id);
+            layout.set_order(ContextMenuParentId::Root, &order);
+            let shown = apply_context_menu_layout(raw.clone(), ContextMenuParentId::Root, &layout);
+            let without_item = normalize_menu(
+                shown
+                    .into_iter()
+                    .filter(|node| {
+                        matches!(node, MenuNode::Separator)
+                            || menu_node_layout_id(node) != LayoutUnitId::Configurable(id)
+                    })
+                    .collect(),
+            );
+            layout.set_visible(id, false);
+            let hidden = apply_context_menu_layout(raw.clone(), ContextMenuParentId::Root, &layout);
+            assert_eq!(
+                hidden, without_item,
+                "hiding {id:?} must not move another item"
+            );
+            assert_eq!(
+                labels(&hidden),
+                ["cut", "tool", "アプリケーションで開く…", "settings", "copy"]
+            );
+
+            if id == ContextMenuItemId::SearchByName {
+                layout.set_visible(id, true);
+                layout.set_visible(ContextMenuItemId::SearchByNameEverything, false);
+                assert_eq!(
+                    apply_context_menu_layout(raw, ContextMenuParentId::Root, &layout),
+                    hidden,
+                    "hiding all children must preserve the same fixed-group anchors"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_submenus_do_not_publish_separator_overrides_or_section_state() {
+        for before in [
+            ContextMenuSeparatorBefore::Present,
+            ContextMenuSeparatorBefore::Absent,
+        ] {
+            let mut raw = vec![item(MenuCommand::CutFiles, "cut")];
+            if before == ContextMenuSeparatorBefore::Absent {
+                raw.push(MenuNode::Separator);
+            }
+            raw.extend([
+                MenuNode::Submenu {
+                    label: ContextMenuItemId::SearchByName.label().into(),
+                    children: vec![item(MenuCommand::SearchByNameEverything, "search")],
+                },
+                item(MenuCommand::CopyFiles, "copy"),
+            ]);
+            let mut layout = ContextMenuLayoutSettings::default();
+            layout.set_separator_before(ContextMenuItemId::SearchByName, before);
+            layout.set_visible(ContextMenuItemId::SearchByNameEverything, false);
+            let empty_submenu =
+                apply_context_menu_layout(raw.clone(), ContextMenuParentId::Root, &layout);
+            assert_eq!(
+                menu_shape(&empty_submenu),
+                if before == ContextMenuSeparatorBefore::Present {
+                    vec!["CutFiles", "CopyFiles"]
+                } else {
+                    vec!["CutFiles", "|", "CopyFiles"]
+                },
+                "{before:?} belongs to the removed submenu, not the next visible item"
+            );
+            layout.set_visible(ContextMenuItemId::SearchByName, false);
+            layout.set_visible(ContextMenuItemId::SearchByNameEverything, true);
+            assert_eq!(
+                empty_submenu,
+                apply_context_menu_layout(raw, ContextMenuParentId::Root, &layout),
+                "hiding all children and hiding their parent must resolve equally"
+            );
+        }
+    }
+
+    #[test]
     fn separator_settings_missing_from_older_json_default_to_inherit() {
         let layout: ContextMenuLayoutSettings =
             serde_json::from_str(r#"{"order":[],"hidden_items":[]}"#).unwrap();
@@ -2925,9 +4079,12 @@ mod tests {
                 "CopyFiles",
                 "|",
                 "OrganizeFiles",
+                "CombineSelection",
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
+                "CreateTranscripts",
+                "DeleteTranscripts",
                 "|",
                 "Rename",
                 "|",
@@ -2971,9 +4128,12 @@ mod tests {
                 "CopyFiles",
                 "|",
                 "OrganizeFiles",
+                "CombineSelection",
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
+                "CreateTranscripts",
+                "DeleteTranscripts",
                 "|",
                 "CopyPath",
                 "|",
@@ -3104,6 +4264,92 @@ mod tests {
         placeholder.collection_reference = CollectionReferenceAvailability::NotCollectionRoot;
         assert!(
             command_state(&build_context_menu(&placeholder), MenuCommand::JumpToFolder).is_none()
+        );
+    }
+
+    #[test]
+    fn collection_missing_removal_is_only_offered_for_single_root_placeholder() {
+        let mut placeholder = input(
+            ContextMenuItemKind::CollectionPlaceholder,
+            ContextMenuSurface::Grid,
+        );
+        placeholder.collection_reference = CollectionReferenceAvailability::Ready;
+        placeholder.collection_missing_removal =
+            CollectionMissingRemovalAvailability::Ready { count: 12 };
+        let nodes = build_context_menu(&placeholder);
+        let (label, enabled, reason) =
+            command_state(&nodes, MenuCommand::RemoveMissingFromCollection).unwrap();
+        assert_eq!(label, "見つからない項目をすべて外す… (12件)");
+        assert!(enabled);
+        assert!(reason.is_none());
+        let shape = menu_shape(&nodes);
+        let remove = shape
+            .iter()
+            .position(|name| name == "RemoveFromCollection")
+            .unwrap();
+        assert_eq!(shape[remove + 1], "RemoveMissingFromCollection");
+
+        for case in 0..5 {
+            let mut excluded = placeholder.clone();
+            match case {
+                0 => excluded.has_checked = true,
+                1 => excluded.kind = ContextMenuItemKind::Image,
+                2 => excluded.surface = ContextMenuSurface::Fullscreen,
+                3 => {
+                    excluded.collection_reference =
+                        CollectionReferenceAvailability::NotCollectionRoot
+                }
+                4 => excluded.is_folder_context = true,
+                _ => unreachable!(),
+            }
+            assert!(
+                command_state(
+                    &build_context_menu(&excluded),
+                    MenuCommand::RemoveMissingFromCollection
+                )
+                .is_none(),
+                "case {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn collection_missing_removal_keeps_unavailable_count_and_reason() {
+        let mut placeholder = input(
+            ContextMenuItemKind::CollectionPlaceholder,
+            ContextMenuSurface::Grid,
+        );
+        placeholder.collection_reference =
+            CollectionReferenceAvailability::Unavailable("一覧を更新中".into());
+        for (count, reason, expected_label) in [
+            (None, "一覧を更新中", "見つからない項目をすべて外す…"),
+            (
+                Some(0),
+                "見つからない項目はありません",
+                "見つからない項目をすべて外す… (0件)",
+            ),
+            (
+                Some(3),
+                "コレクションを現在編集できません",
+                "見つからない項目をすべて外す… (3件)",
+            ),
+        ] {
+            placeholder.collection_missing_removal =
+                CollectionMissingRemovalAvailability::Unavailable { count, reason };
+            let nodes = build_context_menu(&placeholder);
+            let (label, enabled, actual_reason) =
+                command_state(&nodes, MenuCommand::RemoveMissingFromCollection).unwrap();
+            assert_eq!(label, expected_label);
+            assert!(!enabled);
+            assert_eq!(actual_reason.as_deref(), Some(reason));
+        }
+        placeholder.collection_missing_removal = CollectionMissingRemovalAvailability::NotOffered;
+        assert!(
+            command_state(
+                &build_context_menu(&placeholder),
+                MenuCommand::RemoveMissingFromCollection
+            )
+            .is_none()
         );
     }
 
@@ -3280,6 +4526,40 @@ mod tests {
     }
 
     #[test]
+    fn transcript_commands_are_grid_only_and_keep_disabled_reason_and_custom_visibility() {
+        for kind in [
+            ContextMenuItemKind::Video,
+            ContextMenuItemKind::Audio,
+            ContextMenuItemKind::Image,
+        ] {
+            let mut case = input(kind, ContextMenuSurface::Grid);
+            for (command, id) in [
+                (
+                    MenuCommand::CreateTranscripts,
+                    ContextMenuItemId::CreateTranscripts,
+                ),
+                (
+                    MenuCommand::DeleteTranscripts,
+                    ContextMenuItemId::DeleteTranscripts,
+                ),
+            ] {
+                let reason = (kind == ContextMenuItemKind::Image)
+                    .then(|| TRANSCRIPT_NO_TARGET_REASON.to_owned());
+                assert_eq!(
+                    command_state(&build_context_menu(&case), command.clone()),
+                    Some((id.label().into(), reason.is_none(), reason))
+                );
+                case.layout.set_visible(id, false);
+                assert!(command_state(&build_context_menu(&case), command.clone()).is_none());
+                case.layout.set_visible(id, true);
+                case.surface = ContextMenuSurface::Fullscreen;
+                assert!(command_state(&build_context_menu(&case), command).is_none());
+                case.surface = ContextMenuSurface::Grid;
+            }
+        }
+    }
+
+    #[test]
     fn ai_caption_creation_is_a_configurable_grid_only_command_including_background() {
         let id = ContextMenuItemId::CreateAiCaptions;
         assert!(ContextMenuItemId::ALL.contains(&id));
@@ -3344,7 +4624,7 @@ mod tests {
             .iter()
             .position(|candidate| *candidate == id)
             .unwrap();
-        assert_eq!(canonical[slot - 1], ContextMenuItemId::OrganizeFiles);
+        assert_eq!(canonical[slot - 1], ContextMenuItemId::CombineReopen);
         let old_order: Vec<_> = canonical
             .iter()
             .copied()
@@ -3361,7 +4641,8 @@ mod tests {
             .iter()
             .position(|candidate| *candidate == ContextMenuItemId::OrganizeFiles)
             .unwrap();
-        assert_eq!(ids[organize_slot + 1], id);
+        assert_eq!(ids[organize_slot + 1], ContextMenuItemId::CombineSelection);
+        assert_eq!(ids[organize_slot + 2], id);
 
         let mut custom = canonical;
         custom.remove(slot);

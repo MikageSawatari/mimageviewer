@@ -30,6 +30,15 @@ use super::ModelKind;
 /// メインから子プロセスを起動するときに渡す引数。
 pub const TRT_BUILD_ARG: &str = "--tensorrt-build";
 
+pub(crate) fn supports_model(kind: ModelKind) -> bool {
+    // MangaJaNai must be rejected before model resolution or runtime creation.
+    !kind.is_mangajanai()
+        && !matches!(
+            kind,
+            ModelKind::UpscaleRealEsrGeneralV3 | ModelKind::DepthDa3MonoLarge
+        )
+}
+
 /// `--tensorrt-build <model_kind>` で起動された子プロセスのエントリ。
 /// 成功で exit 0、失敗で exit 1 を返す。
 pub fn run_worker_process() -> ! {
@@ -59,7 +68,7 @@ fn run_worker_with_args(args: Vec<String>) -> ! {
     // ここでも build を拒否しておかないと、ユーザが `--tensorrt-build realesr_general_v3`
     // を打つと無意味な engine を生成し、`build_trt_pack` 検証で「想定外の engine が
     // 余分にある」状態を作ってしまう。
-    if matches!(kind, ModelKind::UpscaleRealEsrGeneralV3) {
+    if !supports_model(kind) {
         eprintln!(
             "[skip] {kind_str}: TRT pack v3 ではこのモデルは DirectML 専用です。\n\
              build をスキップします (engine cache は作成されません)。"
@@ -158,6 +167,23 @@ fn warmup_input_shape(kind: ModelKind) -> (usize, usize, usize, usize) {
         // SubjectMatte (BiRefNet) は model_uses_trt_worker=false なので TRT engine は作らないが、
         // match の網羅性のため shape を残す (= BiRefNet 入力 1024²)。
         ModelKind::SubjectMatte => (1, 3, 1024, 1024),
+        // Depth is never admitted above: its three 5D camera/image inputs are
+        // supplied by depth_estimation through the shared DirectML runtime.
+        ModelKind::DepthDa3MonoLarge => unreachable!("depth has no TRT pack warmup"),
+        ModelKind::UpscaleMangaJaNai2x1200p
+        | ModelKind::UpscaleMangaJaNai2x1300p
+        | ModelKind::UpscaleMangaJaNai2x1400p
+        | ModelKind::UpscaleMangaJaNai2x1500p
+        | ModelKind::UpscaleMangaJaNai2x1600p
+        | ModelKind::UpscaleMangaJaNai2x1920p
+        | ModelKind::UpscaleMangaJaNai2x2048p
+        | ModelKind::UpscaleMangaJaNai4x1200p
+        | ModelKind::UpscaleMangaJaNai4x1300p
+        | ModelKind::UpscaleMangaJaNai4x1400p
+        | ModelKind::UpscaleMangaJaNai4x1500p
+        | ModelKind::UpscaleMangaJaNai4x1600p
+        | ModelKind::UpscaleMangaJaNai4x1920p
+        | ModelKind::UpscaleMangaJaNai4x2048p => unreachable!("MangaJaNai has no TRT pack warmup"),
         ModelKind::UpscaleRealEsrGeneralV3 => (1, 3, 512, 512),
         ModelKind::UpscaleRealEsrganX4Plus
         | ModelKind::UpscaleRealEsrganAnime6B
@@ -170,7 +196,7 @@ fn warmup_input_shape(kind: ModelKind) -> (usize, usize, usize, usize) {
 mod exit_tests {
     #[test]
     fn builder_usage_invalid_and_skip_exit_preserve_startup_tail() {
-        for (mode, code) in [("usage", 1), ("invalid", 1), ("skip", 0)] {
+        for (mode, code) in [("usage", 1), ("invalid", 1), ("skip", 0), ("mangajanai", 0)] {
             let directory = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -219,6 +245,7 @@ mod exit_tests {
             "usage" => {}
             "invalid" => args.push("invalid-kind".into()),
             "skip" => args.push("realesr_general_v3".into()),
+            "mangajanai" => args.push("mangajanai_2x_1200p".into()),
             _ => panic!("bad fixture"),
         }
         super::run_worker_with_args(args);

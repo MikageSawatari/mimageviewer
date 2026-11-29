@@ -1,5 +1,23 @@
 ﻿# 仮想フォルダ (ZIP / RAR / PDF / EPUB) 処理
 
+## フォルダ変更時の ZIP・PDF の手放し（§1.858 B、段1・検証待ち）
+
+移動・名前の変更・削除の worker が実フォルダの配下に `mutation_fence` の囲いを持つ。
+比較は `physical_path_spelling` の component 単位で行い、通常のパスと `\\?\` / `\\?\UNC\`
+の表記を同一視する。フォルダ自身とファイル項目、コピーは囲わない。
+
+ZIP の目次キャッシュは、囲いの登録後に同じキャッシュ lock 内で該当要素をすべて捨てる。
+挿入側もその lock 内で囲いを確認し、配下なら今回の読取だけに template を使う。
+登録前に確認済みの挿入は後の退役で消え、退役した slot の遅い Ready 公開もキャッシュへ戻らない。
+処理中の clone は読み終えるまで使え、囲いの終了後は通常どおりキャッシュできる。
+
+PDF pool は保持中の文書の元の `ResolvedReadPath` を worker 別の解放 FIFO に入れ、
+操作の worker が ACK を総5秒まで待つ。囲い中の OPEN 応答も同じ queue lock 内で解放を予約し、
+その job の後・次の文書 job の前に閉じる。子プロセスとの通信形式と EPUB 削除の gate は変えない。
+読取を止める gate や要求の退避は足さない。再生・監視など別の保持や、処理中の短い読取が重なる場合の
+Shell の動作と削除の有限再試行は従来どおり。
+テストと残る確認は [設計書 §13](grid-folder-drop-and-handle-release-plan.md#13-実装の記録-段-1)。
+
 §1.353 の全再読込は [承認設計](section353-zip-refresh-location-plan.md) に従い、
 `RefreshList` に現在の論理 source・実効 ZIP prefix・カーソルを固定する。
 新ツリーで同階層を復元し、階層が消失した場合だけ直近の存在する祖先へ戻る。
@@ -11,6 +29,32 @@ mounted backing を保持する。PDF の page cursor と履歴再入場の root
 facet の手動復元は有効な帰路 frame 一件だけを消費し、新しい実効親の無条件 frame は残す。
 階層消失と wrapper collapse が重なる場合、実際の祖先 scope に保存した条件を復元し、
 route の位置番号によって外側の条件まで復元しない。
+
+## 一覧の先頭ページと親 catalog（§1.800 S1）
+
+通常一覧の控えは空で始まり、worker が保存した行と UI が seed した行を持つ。
+仮想先頭ページの seed は pool 起動前に従来どおり行い、仮想 catalog の鍵の存在を
+直接照合する。`cache_book_cover_only` 有効時は存在確認もseedも行わず、`sli_virtual_seed` の追加読みは0件。
+親との対応の準備は保つ。EPUB は親 seed/writeback の対象外。
+
+親との対応は開いた時点の source・先頭ページの鍵／idx・items 世代・親 catalog／鍵・
+親ファイル stamp を保持する。可視／先読み／navigation／seek／overview／hover／idle upgrade の
+pool 要求だけへ共通処理で付加し、source・鍵・世代・idx の全一致を要求する。
+生成 worker は保存後（保存省略時は既存行）、Finalized 前に、要求 stamp の仮想行を
+親へ写す。親の stat が開いた時点から変わっていれば写さない。cache hit は写さず、
+再生成ごとに写すため親の画質が更新され得る。UI の一回限りの finalize 書き込みは廃止する。
+一時的な context swap では対応を保持し、一覧の置き換えで破棄する。
+詳しい条件・意図した差分は [案 S1 §4S.1-6](book-close-lag-800-plan.md) を参照。
+
+## 外部openとviewer採用の所有（§1.767、依頼50 B）
+
+起動・別プロセスから受けた新規openは、typed startup ownerで `MainNew` を確定し、既存navigation／
+hydration／deferred reopenに保持する。対象ページを採用できる最終境界で通常gridと同じhandoffを一度通し、
+旧独立ownerのpark／closeを終えてから新sessionを公開する。mainの採用済み一覧は物理静止画の新Cへ移さない。
+Bookmarkのloading C、Collectionのreopen、既にCが所有する列挙継続は `ContextContinuation`として自己parkしない。
+PDF cached rowsの即時採用や既存verificationの待機条件、DirectMediaのreader／main basis対の所有条件は維持する。
+Smart childとZIP内変換提案も採用区分を失わず、未発見・拒否・取消・staleでhandoffしない。
+詳細と検証は[依頼50調査書 §3](depth-parallax-realmachine50-investigation.md#3-b--外部openが旧独立ownerを退役させずsessionを置き換える)を参照。
 
 ## 画像folder→Stored ZIP（§1.242 G、実装中・検証待ち）
 
@@ -200,10 +244,22 @@ mainの成功したitems置換・Quick Folder切替で退役し、遅延結果�
 
 ## EPUB → PDF 読み取り境界とオープン導線 (S2b / S2c-1)
 
+§1.761 (段階 D R4): 明示保存の worker は従来どおり PDF 公開・source guard 解放の後で設定をコピーし、
+直後に同じ worker が保存先 PDF の exact key と `root::` だけの 7 family の存在と確定回転を readonly で読む。
+`SavedPdf` はこの data-only report と caption の `StoreMutationEffects` を単発 `SaveDone` / 一括各 `Done(Saved)` へ運ぶ。
+App は単発の open / 一括の一覧 reload より前に保存先 scope を置換し、非存在・0°を削除する。
+兄弟 scope と `root/` 以下は変えず、UI は DB を読まない。読返し失敗は空集合と区別し、owner を採用せずログと既存の一部引継ぎ失敗通知へ載せる。
+最後の区間で取消・窓閉じ・dialog 置換・context park / Remote 移管により受信先を失った場合、DB は保存されるが
+メモリの反映は次回起動まで遅れる (2026-11-15 利用者判断)。送信失敗を検出した worker はその旨をログに残す。
+公開順序・取消点を変えず、App-global channel・epoch・取消待ちを足さない。既存の全体 snapshot との競合は別件。
+
 S2b は `pdf_loader` の読み取り経路を用意した。S2c-1 では、アドレスバー・起動引数・復元先に指定された
 `.epub` を PDF 系の本として開く。S3a では通常フォルダ・スマートフォルダ・サブ展開などの一覧でも
 `PdfFile` として分類し、元 EPUB パスを保つ。同じフォルダに同名 PDF がある場合は設定に従って EPUB を隠す。
 S3b の明示保存では同じフォルダの同名 PDF を上書きせず作り、検証後に通常の PDF として開く。現在の EPUB 変換結果を再利用できる場合はそれを複写し、古い場合は保存先へ直接変換してキャッシュ世代を増やさない。スマートフォルダやコレクションから保存した場合も、元 EPUB の行を親として保って PDF を開く。バッチ保存後は一覧を読み直し、同名 PDF 優先の設定を反映する。
+Windows の隣接 PDF 公開は開いた一時ファイルのハンドルで改名する。`FILE_RENAME_INFO` の
+`FileNameLength` は終端 NUL を除き、名前のコピーと API に渡すバッファ長には NUL を含める。
+名前の長さの 4 剰余を純粋なバッファ検査と実ファイルの名前検査で網羅する (§1.814 (d))。
 未変換の場合はファイル処理設定に従い、確認、直接変換、または無視する。確認時は別プロセスで内容を調べ、
 レイアウト、開き方向、章数を表示する。保護された EPUB は変換を提示せず理由を表示する。
 変換中の進捗と取消はダイアログが所有し、公開または既存世代の採用後は元 EPUB パスを開き直す。
@@ -243,7 +299,15 @@ S2c-2 の派生データは EPUB について `(世代 ID, 世代 PDF サイズ)
 表示用属性に保つ。タイルとページの UI 要求は worker 解決印を持ち、worker は同一 `ReadTarget` で
 cache hit 判定、PDFium 描画、保存を行う。auto-aspect の初期 seed は EPUB の元属性から
 hit させず、worker サムネイル結果で比率を集める。ピンの EPUB source ID は worker が固定世代を
-付けて確定する。内容同定は論理パスの EPUB 種別を使い、固定済みなら世代表の元サイズ・時刻・
+付けて確定する。通常フォルダ inventory の掃除と pin 更新 materialization は共通の pure helper で、
+同じ pending pin identity に対応する解決済み世代行を保持する (§1.742)。緩和するのは
+`folderthumb:` / `pdfthumb:` の直接 PDF leaf、または正規 SHA256 route hash を持つ cascade のみで、
+末尾 pending pair 直後の標準十進 i64 世代 suffix 一段に限る。ZIP entry / ZipDir の literal 名が
+suffix を模倣しても完全一致以外で保持しない。crop・policy・pin 変更や解除後は不一致となり掃除される。
+保持は読取許可ではなく、lookup は固定世代の完全一致キーと stamp を使い、旧世代へ fallback しない。
+通常再生成は別世代を消さないため存続 pin の旧世代行は残り得る。形式変更や migration は行わない。
+詳細な保持条件・容量の代償・掃除入口は [catalog 設計](catalog-design.md#epub-pin-の存続照合-1742) を参照。
+内容同定は論理パスの EPUB 種別を使い、固定済みなら世代表の元サイズ・時刻・
 ハッシュを読み、未固定なら元 EPUB を読む。非同期 backfill は分岐時の来歴を保存し、
 本ごとの固定ロック内で固定状態と元ファイル状態を再照合して台帳を書き込む。
 stage-0 検出と復元時の台帳更新も同じ境界を使う。復元候補は検出時の未固定元状態を保持し、
@@ -338,10 +402,13 @@ DB キー、catalog の保存先 hash、元書庫と cache ZIP の identity、ZI
 
 通常フォルダの詳細表示 / 選択情報に出す `ページ数` は、ZIP / PDF に加えて画像のみフォルダ、
 親 ZIP 内の子 ZIP・RAR (`ZipDir`)、直接閲覧 RAR/CBR (`ConvertibleArchive`) を対象にする。
-`ZipDir` は外側 ZIP を開いたときの列挙済み `ZipTree` 部分木から画像数を数え、UI スレッドで
-書庫を開き直さない。RAR/CBR は details meta worker 上の header scan で取得し、元ファイルの
+`ZipDir` の数の所有者は外側 ZIP の `ZipTree` だけで、build / project 時に各ノードへ集計した
+部分木の画像数を詳細列・選択情報・サムネイルバッジが直接読み、details-meta には保存しない。
+木が無い場合は取得待ちにせず不明とし、UI スレッドで書庫を開き直さない。RAR/CBR は details meta worker 上の header scan で取得し、元ファイルの
 mtime / size と画像認識 fingerprint を identity に catalog cache へ保存する。画像のみフォルダも
 自動表示設定の ON/OFF とは独立して同じ worker / catalog 経路で判定する。
+
+通常物理フォルダのページ数順も同じ数を使い、画像フォルダは `(mtime, 0)` で照合してサイズ順の `file_size: None` を保ち、EPUB とパスワード必須 PDF の facts は使わない (詳細は [ページ数計画 §6](book-page-count-badge-plan.md#6-段-2-ページ数順の並べ替え)); 本の内部・Remote・集約一覧の順序制限は長さ順と共通にする。
 
 `Folder/Image/Video/ZipFile/PdfFile/ConvertibleArchive` は「外側」= 通常フォルダのリスト。
 `ZipImage/ZipDir/PdfPage` は「内側」= 仮想フォルダのリスト。`SearchContainer` は Ctrl+G 専用ビュー。
@@ -444,6 +511,34 @@ Enter/ダブルクリック/ゲームパッド/Ctrl+↑↓(本またぎ)/Backspa
 レーティング/タグ等の永続キーは不変 (DB 移行不要)。見開きペアリングは `self.items` が
 現在の本のページだけになるため本ごとに自動リセットされる。詳細は
 [nested-zip-tree-plan.md](nested-zip-tree-plan.md)。
+
+§1.675/§1.676 S1〜S3（実装・自動検証済み）: main の ZipDir のダブルクリック・Enter・パッド決定は
+`activate_main_zipdir` を共用する。「ページを表示」の実効値が ON なら、collapse 後の階層に
+直下ページがある場合に既存の index 準備・本の構成・表示許可を経て開く。内部フォルダと入れ子書庫は
+同じ扱いで、画像のみ実フォルダ用の設定には依存しない。構成順と最終可視集合を満たす最初のページを
+採り、表示可能なページがなければその階層の一覧に留まる。子の本へ自動で潜らない。
+S2 では内部本ごとに読書位置を保存し、直接 open は `book_open_resume`、fullscreen 内部 DFS は
+`book_nav_resume` に従う。slideshow は先頭から開く。保存ページは構成・★を含む最終可視集合で検証し、
+復元できなければ通知付きで先頭へ、表示可能ページがなければ一覧へ戻る。
+S3 の複数ウィンドウモードでは、本候補を独立ビューアで開き、main の一覧・選択・位置・nav・★を変更しない。
+子本だけの分岐と★固定中は従来の一覧移動を保つ。独立側は literal prefix と raw scope を初回 install 前に
+解決し、列挙→hydration→構成→resume→表示許可へ同じ要求を渡す。消失・scope変更・表示ページなしは
+通知して初回 open を終了し、root や子本へ代替しない。取消・遅着は所有 context の要求だけを終了する。
+変換元の再解決・cache確認・RAR probe は既存 archive worker と lease を使い、scopeを変換完了まで保持する。
+内部キーは論理元書庫＋case を保持した raw prefix とし、変換 cache の更新でも再利用する。
+root の既存キーは変更しない。fence の保存済み／未保存結果は構成待ちの前に request へ固定し、待機後は再照会しない。
+構成採用中も同じ request owner が activation／DFS を保持し、保存ページの拒否は採用完了後に通知付き先頭へ進む。
+管理 rename／move／copy／delete は内部キーと Archive PageIdentity を同一 transaction で扱い、cache 削除では消さない。
+読書履歴と metadata export/import の対象は変えず、内部の位置を外側の履歴進捗・メーターへ流用しない。
+本候補になった後で `BookScopeKey` を検証し、非対応名ならその階層を `ExplicitList`／`List` で表示する。
+Chosen を維持し、理由のログと情報通知を 1 回出す。OFF／分岐等の非本候補は scope 検証しない。
+履歴・アドレス・Backspace・refresh・ブックマーク・Required leaf・一覧の Ctrl+↑↓ はこの直接表示入口を使わない。
+
+main が ZipDir を選んで main 内を移動する分岐の出発階層だけに `ZipListChoice::Chosen { rows_above }` を記録する。
+独立ビューアへ渡す分岐では記録を作らず、新 bundle の全階層は `Unseen`。独立 close は main の帰還を発行しない。
+記録は同じツリー内の DFS とソート・ピン再表示では維持し、refresh・履歴復元・同一書庫内への
+ブックマーク／Required jump では破棄する。★固定の退避には同行するが、固定中は帰路を発行しない。
+独立 bundle の build・fork・promote は独立側の記録（退避中の `saved_zip_nav` も含む）だけを消す。
 本ブックマークから開く場合は完全な `entry_name` の prefix を `ZipNavState` へ渡して対象階層を
 materialize してからページを解決するため、現在表示中とは別の ZIP 内階層にも左パネル / 横断一覧の
 どちらからでも移動できる。`/` を含まない直下 entry の親は空 prefix (= ZIP root) とする。
@@ -882,8 +977,31 @@ ON のとき、**grid から ZIP/PDF を Enter / ダブルクリックで開く�
 - 画像のみ通常Folderを複数ウィンドウモードで直開きする場合も、mainを先に子フォルダへ
   navigationしない。ownership確定前のscan requestはmainが所有し、画像本と確定した時点で
   completed scanを新しいdetached bundleへ移す。
+- **仕様として確定 (旧 §1.459、利用者決定 2026-11-17)**: 複数ウィンドウ + 「画像のみのフォルダは本として扱う」ON で、
+  一覧から画像だけのフォルダをダブルクリックしても、メインの一覧はそのフォルダへ入らない (中の画像は一覧に出ない)。
+  一覧から開いた ZIP / PDF / 対応アーカイブが常に別窓へ直開きされ、メインが親一覧のままなのと同じ契約で、漏れではない
+  (`FolderOpenScanPurpose::GridFolderCandidate` の `should_detach`、`open_grid_container_with_mode`)。
+  フォルダツリーで選ぶ操作は「一覧を移す」なので、メインがそのフォルダへ入る (ZIP も同じ)。
+  経緯: X の報告 (2026-10-24、v4.7.1) は「一覧で不要な画像を消しながら見開きで読みたい」という用途だった。
+  この用途には、「本として扱う」を OFF にし、§1.425 (v4.8.2) の「通常フォルダにも既定のページ構成を使う」を ON にすれば届く
+  見込み (一覧でフォルダに入り、画像を別窓の見開きで開ける。コード読みのみで実機では未確認)。報告者へ案内するかは別に決める。
 
 ### 退出ルーティング = 「設定で固定分岐」(一時フラグなし)
+
+§1.676 S1（実装・自動検証済み）では、main／linked F12 の通常 close に、**利用者が本を選んだ書庫内一覧**を
+最優先の帰路として加える。「ページを表示」が有効で、現在の本の厳密な祖先に `Chosen` がある場合に限る。
+`AddressBarNav::ZipListReturn` は同一ツリーと階層を検証し、旧ページの close 処理を済ませてから
+メモリ上の一覧へ戻す。読んでいた本のセルを選び、row anchor と reveal を組にして位置を復元する。
+DFS で A から B へ移った場合は B を選ぶ。帰還先は close 受理時に確定する。
+古い Live plan は理由をログに出し、帰還先だけを捨てて現在の一覧へ閉じる。close 済みの Terminal は捨てるだけ。
+teardown は物理一覧への帰還と同じ main context 専用処理を使い、兄弟ビューアの active session を終了しない。
+take 済みの帰還も既存 close slot が配送権限を保持し、同じ context の新 reader 受理で失効する。
+古い nav は Chosen／tree が一致していても新 reader の items を置換しない。ページ送りと兄弟の受理はこの失効を起こさない。
+Everything・Collection・ブックマーク等の外側の帰路は消費せず残すため、その後の Backspace で
+root から従来の外側へ抜けられる。記録のない直接 open は以下の既存規則を使う。
+Backspace による L2 表示・設定 OFF の通常 close・独立ビューアの close は変更しない。
+S3で内部本を独立ビューアへ開く場合も、この独立close規則を使う。新bundleは全階層Unseenでmainの帰還を
+継承せず、Esc／×でmainの一覧・選択・scroll・navを変更しない。初回準備の取消も同leaseの要求だけを終了する。
 
 「どう入ったか」を覚える一時フラグ (旧 `fs_zip_auto_opened` / `auto_opened_container`) は
 **廃止**。階層 (L1 ファイル一覧 > L2 ページ一覧 > フルスクリーン) の概念は変えず、
@@ -934,10 +1052,22 @@ V1-4b の共通解決では、cache 前の `prepare_load_request_stamp` と cach
 | Folder | None | None | `folderthumb:auto-v3:{sort}:d{depth}:{dirname-or-fullpath}` | 直下画像を優先し、無ければ子フォルダと既存 ZIP/PDF WebP を設定順で選ぶ。詳細は [選定 proof](folder-representative-plan.md) |
 | ZipFile | None | None | `zipthumb:{filename}` | `zip_loader::read_first_image_bytes` で先頭画像 |
 | PdfFile | None | Some(0) | `pdfthumb:{filename}` | PDF ワーカーでページ 0 をレンダリング |
-| ConvertibleArchive | None または Some(entry) | None | `archivethumb:{format}:{filename-or-fullpath}` | 有効な変換キャッシュ ZIP があれば、その ZIP から先頭画像またはピン画像を読む。キャッシュ未作成/失効時は LoadRequest なしでアイコン表示 |
+| ConvertibleArchive | None または Some(entry) | None | `archivethumb:{format}:{filename-or-fullpath}` | workerで確定したDirect RARまたは変換ZIPから先頭画像・ピン画像を読む。Pendingは同じkeyのCacheOnlyで保存済み行を表示し、Unavailableは要求なし。DB変更後はrevisionの追従で決め直す |
 | ZipImage | Some(entry) | None | なし (entry が自動キー) | ZIP からエントリバイト → decode → bytes から EXIF Orientation 適用 |
 | ZipDir | Some(representative) または None (`ZipDirRepresentative`) | None | `zipdir:{dir_prefix}` | 通常は部分木代表 entry を直接読む。ZipDir source pin は `zip_dir_prefix` を worker に渡し、同じ sort で部分木代表を選び直す |
-| PdfPage | None | Some(page) | `pdf_page_cache_key(page)` | PDF ワーカーでそのページをレンダリング |
+| PdfPage | None | Some(page) | なし (`pdf_page_cache_key(page)` が自動キー) | PDF ワーカーでそのページをレンダリング |
+
+`cache_book_cover_only` (既定 OFF) が ON のとき、worker は override の無い ZIP エントリ・PDF ページの
+WebP 保存を省き、通常の保存条件が成り立つ場合だけ同じキー・stamp の寸法を `page_dims` に記録する。
+RAW ページと override 付きの表紙・固定代表・`zipdir:` は従来どおり保存し、一括作成の明示選択も優先する。
+読み込み・メモリ上の表示・既存 WebP 行の保持と `delete_missing` の存続集合は変えない。
+設定は新しく作る thumbnail worker に取り込むため、開いている ZIP 内の階層移動は前の設定のままで、
+本を開き直すと反映される (Remote は本体の次回起動から)。本から親表紙への書き戻しは、
+`image_metas[target_idx]` の要求 stamp と一致する WebP だけを写し、古い行に現在の本の stamp を付けない。
+ON で直接開いた本に新しいページ WebP が無ければ先回りの親表紙保存はせず、親一覧の通常要求で作る。
+本を開いた時点で ON なら、親表紙から先頭ページへの seed も行わず、記録済みの寸法を保つ。
+OFF の seed と、ON/OFF にかかわらない書き戻し target の準備は従来どおり。
+詳しい条件は [表紙だけ保存する設定](book-thumb-cover-only-plan.md) を参照。
 
 #### 本の AI 説明文が読む表紙（V1-4b、検収・実機確認は未完了）
 
@@ -1003,8 +1133,8 @@ README の更新履歴で確認できる最新リリース v2.13.0 までの cat
 CachedZipの読書位置バーはopen／保存／復元と同じ実読込pathを参照する。
 キャッシュなしでもworkerが確認した論理sourceを保持し、その場合だけ現在のdata-dirとsourceから
 純粋計算した決定的な変換ZIP keyを参照する。論理sourceが未確定ならNoneで、RARのファイル名から
-先頭volumeを推測しない。Pendingのバーは非表示。cache削除後もサムネイル／pin用sourceの共有失効
-（Smartのstash／prepared再利用、parked context、旧reply取消）は維持する。map entry の欠落を
+先頭volumeを推測しない。Pendingのバーは非表示。cache変更後のサムネイル／pin用sourceは、
+DBの変更記録と各表のrevisionによって追従する（§1.803、[表紙計画§31](cover-crop-plan.md)）。map entry の欠落を
 「未判定」と「判定済みだが読み取り元なし」の兼用 sentinel にしない。`install_new_items` は
 current-folder generation の全候補を I/O なしで先に `Pending` 登録する。実際の判定 batch は
 **現在の可視範囲 + thumbnail keep set + その範囲の container pin 依存先**だけを対象にする。
@@ -1037,6 +1167,28 @@ queue と `requested` も通常の thumbnail 再要求 helper で同時に外す
 `folder_thumb_pin_dirty` を介さず有限回で収束する。
 この経路で `make_load_request` から `archive_cache.db` やファイルシステムを直接触らないこと。
 
+`ConvertedArchiveSources` は表と反映済みrevisionを一体で持つ。在メモリのDB変更記録は、
+成功して行が変わった `record`・各削除・容量掃除・`lookup` 内の条件付き削除だけを元書庫の
+`src_path_key` で記録し、`clear_all` は `AllCached` を記録する。利用時刻の更新は記録しない。
+表は毎フレームの判定poll、prepared metadata採用、Smartの復元、contextのmount、snapshotの
+一覧復元で使用前に追いつく。変更列と最大revisionは一度のlockで採取し、新しい記録があれば
+候補が既にPendingでも旧判定batchを取消す。元書庫と表のキーをDBと同じ正規化で照合して
+該当候補をPendingへ戻す。AllCachedはCachedZipだけを戻す。Smartの表の統合は両方を
+同一snapshotまで追いつかせる。準備中も通常一覧と同じresolverで変換ZIPを優先する。
+休眠contextやSmartの退避一覧への通知配布は行わず、各所有者が自分のrevisionで追いつく。
+snapshotの元一覧・固定一覧も、それぞれ素材と対の表を保存して戻す。
+
+workerが変換対象書庫を実際に読む分岐では、素材に在メモリの
+`ConvertedSourceBinding { archive_key, read_archive }` を付ける。元から読む場合は実読込書庫、
+cache hitは復元済み`CoverIdentity::Page`の最初の`::`より前を使う。PendingのCacheOnlyにも
+論理の候補keyを残す。通常フォルダ代表へのfallbackとLegacyには印を付けない。
+UIはこの印と確定済みの表だけを、結果の採用直前（CPU画像待ちの後）・判定確定・保持一覧復元で
+照合する。不一致だけを既存の退避経路へ送り、同じ書庫に依存するZipDir兄弟もすべて照合する。
+一致するLoadedは保持し、pin依存タイルは従来どおり決定変更時に退避する。
+確定した要求ではworkerもmemory/catalog/pin行の読込書庫を検査し、不一致をmissとして作り直し、
+保存閾値によらず同じ行へ上書きする。Pendingは保存済み行を直ちに表示する動きを維持する。
+bindingはcatalog・worker cache・AutoMaterialに保存せず、schema・key・行形式は変更しない。
+
 pin root の cascade 自体にも generation 内の終端状態を持たせる。未走査 root、または cascade が
 見つけた archive key に `Pending` が残る root だけを次 batch の候補にし、空結果や全 key 終端後は
 worker を再起動しない。archive 候補が desired scope から外れて skip された場合は `Pending` を
@@ -1048,11 +1200,58 @@ worker を再起動しない。archive 候補が desired scope から外れて s
 
 #### 3.1.1 親コンテナの代表サムネピン (folder thumb pin、v0.9.x)
 
-ユーザーが「このフォルダ / ZIP / PDF / 変換済み RAR・7z・LZH の代表サムネは中の特定アイテム」を手動で指定
+§1.764 の手動表紙範囲は `cover_crop_x0/y0/x1/y1`（ppm 整数）と
+`cover_crop_source`（`kind|rel|entry|page` の束縛）を既存表へ加法 migration で追加する。
+IMMEDIATE transaction 内で列を調べ、欠けた列だけを追加する。readonly は旧 schema を範囲なしで読む。
+単一 decoder で座標・leaf 資格・束縛を検査し、不正な範囲はログを出して無視するがピンは保持する。
+読み取りは `FolderPin { source, cover_crop }`。通常の `set` は範囲を消し、
+`set_with_cover_crop` は同一transaction内でsourceをUPSERTし、範囲と束縛を別UPDATEで書く。
+source変更triggerは常に範囲を消すため、この順序を改名・コピー・取り込みでも共用する。`clear_cover_crop` は固定を残す。
+同じ leaf の名前変更・ZIP キー移行・画像フォルダの ZIP 化は、変更前に有効だった範囲だけを再束縛する。
+metadata bundle は v13 に範囲を追加し、v7〜v12 の取り込みを維持する。書き出しも decoder を通す。
+直接 leaf の範囲あり identity は `kind|rel|entry|page|crop:x0,y0,x1,y1|mtime|size`。
+直接の ZipDir/ZipEntry は `zipdir:{prefix}#pin:{entry}|crop:x0,y0,x1,y1`。
+cascade は leaf の範囲を route hash に含める。範囲なしの綴りは変更しない。
+キー生成と要求設定は `ResolvedPinTarget` の helper へ統一し、ドライブの近似では範囲を含めない。
+基本キーの種類設定はmasterの処理を保ち、最初の`#pin:`より前の末尾の16桁hex `|types:`を1つだけ付け直す。
+自動はその区切りの直前（固定なしならキー末尾）にある完全一致トークンだけを外して付け直す。`|generation:`は区切らない。
+自動切り出しは `thumb_cover_auto_crop`（既定 OFF）と既定の綴じ方向をキーに反映する。
+基本キーの `|types:` の後、`#pin:` より前に `|autocrop:v4:rtl` / `|autocrop:v4:ltr` を付ける。
+手動範囲・ページ一覧・仮想フォルダの seed/writeback・ドライブ・Remote には付けない。
+フォルダの自動代表にも設定 identity を付ける。`thumb_cover_auto_crop_folders`（既定OFF）が有効ならフォルダだけ `|autocrop:v4f:{binding}` に替え、直下から選んだ画像を判定する。
+再帰先の画像とSeededピンは親が判定しない。K2は子の実効キーの完成行から素材の種類と結果をそのまま読む。v4fにはv1互換読取を掛けない。
+自動の素材は全体画素と4方向の範囲を持つ `AutoMaterial` ごとコピーする。K2ではv4の子の行が存在しない場合だけ同じ子のv1行を読み、
+切り済み画素の `LegacyV1` として運ぶ。同方向のv1の署名が古ければ逆方向の候補へ進む。古いキーは存続集合へ足さず、v4の行が壊れている／古い場合にv1へ戻らない。
+出荷済みv3/v3fは本文回転後の古い結果が残り得るのでfallbackに使わず、移行・コピーしない。正規化はv1/v2/v2f/v3/v3fを旧印として識別する。
+v4/v4fはkey-onlyの更新であり、catalogの `auto_crops`、`AutoMaterial`、schema/codecは変更しない。現行キーでNULL／不正値は読み損ねとする。
+直接読むRAR/CBRへの対応（§1.778、[表紙計画§30](cover-crop-plan.md)）では、`archivethumb:rar:`の本と物理の読み取り先がRARのZipDirだけを `|autocrop:v4r:{binding}` にする。
+印は単一の `auto_token` で選び、要求の生成・再正規化・固定を含む存続集合・catalogの読取・本文回転の削除照合で共用する。
+ZipDirは論理のpin identityでなく要求path／`tree.zip_path`を見るため、変換ZIPで開いたRARの中のZipDirはv4を保つ。
+v4rの旧印除去はRAR tile／ZipDirに限定し、方向変更・自動解除・再付与を冪等にする。出荷済みのRARのv4行へfallbackせず、既存の存続集合で掃除する。
+移行前から開いていた読み取り専用handleも、プロセス内schema世代の変化で列の有無を再検出する。
+存続集合は従来の基本・固定キー、手動範囲付きの完成キーと、現設定の自動 identity 付きのキーを含め、ピンなし ZipDir も明示して残す。
+ネストでない ZIP/変換 ZIP の近傍ページは最大8枚の先頭256KBずつで寸法だけを調べる。
+PDF/変換済み EPUB は代表描画と同じ password・`ReadTarget` lease の `PageSizes` を使い、追加の変換や問い合わせはしない。
+ネストZIPは先読みしない。直接読むRARはZIPと同じ候補除外・名前順・leaf前後の最大8枚の選択helperを使う。
+一覧の展開後サイズで先に読む集合を決め、1枚32MiB・合計64MiBまで、RARを1回開いて選んだentryだけ展開し、他はskipする。entryごとにcancelを確認する。
+重複名は通常のentry読取と同じ変換を使い、表紙を再読しない。CRC・ヘッダ破損は走査を終了し、未読枠をNoneとして判定する。
+OSの読取失敗とcancelは型付き中断として運び、判定済みとして保存しない。判定用画像のデータ破損はNotAutomatic、寸法不明・上限超過はNoneの枠として扱う。
+画像フォルダは代表選択時の一覧を名前順で再利用し、同じ最大8枚・256KiBの規則で寸法を読む。
+標本寸法へ既存のEXIF/WICの向きと保存回転を一度ずつ反映する。撮影情報による写真の見送りは保ち、本文の写真比率による見送りはしない。
+本文の同名上書きでは判定し直さない。本文の保存回転が変わった場合は、本自身のAutomatic（全方向見送りも含む）の実在する厳密キーとmemoryをworkerで削除する。
+PDF/EPUBの論理ページキー、変換元と読取先の区別、画像フォルダの代表選択は既存typed helperで解決する。ZIP/ZipDirの保存キーは従来のprefixを保つが、失効は同じ外側ZIP・変換元書庫の全自動代表へ広げる。未保持の別prefixへの固定も対象にし、runtime stampは外側書庫＋代表ページで共有する。
+代表自身だけの回転、手動範囲、通常ページ、別の外側書庫・PDF・画像フォルダ、K2で選ぶ親自身の行はこの削除の対象にしない。
+元親/Collection元親、現在・保持poolと既存synthetic scopeの到達可能catalogは既存保存先規則とadmissionでworkerが調べる。
+ヘッダと実在キーを検査し、`WHERE filename = ?` の削除を使う。ページ名中の `::` / `#pin:` 等をderived keyと誤認せず、LIKE/prefix削除や全cache再帰scanをしない。
+完了後のowner別退避と保持素材のセッション番号照合は[表紙計画§29](cover-crop-plan.md)に従う。本文proof、K2内の子生成、親の専用削除/退避は追加しない。
+子の削除/保存による既存catalog revisionで親は次の読取時に再選択する。子のtileを表示して保存する前は別代表/無しになり、Off/Auto非保存では表示後も続き得る。再起動後も子の保存行が出来るまでは同じ制約がある。
+
+ユーザーが「このフォルダ / ZIP / PDF / 直接読む RAR・CBR / 変換済み RAR・7z・LZH の代表サムネは中の特定アイテム」を手動で指定
 できる機能。優先順位は **手動ピン > 自動代表選定 > フォルダ/ZIP/PDF/アーカイブアイコン**。
 
 - **DB**: `%APPDATA%/mimageviewer/folder_thumb_pins.db` (`folder_thumb_pins.rs`)。
-  schema は `(container_key, source_kind, source_rel, source_entry, source_page)`。
+  基本列は `(container_key, source_kind, source_rel, source_entry, source_page)`、
+  表紙範囲の追加列は上記 §1.764 のとおり。
   container_key は `path_key::normalize_keep_drive` で正規化。`source_kind` は
   `image` / `video` / `folder` / `zipfile` / `pdffile` / `archive` / `zipentry` / `zipdir` /
   `pdfpage` で、`zipdir` は `source_entry` に ZIP 内 prefix を保存する。
@@ -1100,7 +1299,7 @@ worker を再起動しない。archive 候補が desired scope から外れて s
   → A の親グリッドでの A のタイルは C を表示する。同様に、親フォルダが book.zip /
   book.pdf や変換済み archive を pin し、その ZIP/PDF/archive が page 2 を pin していれば、
   親も page 2 とその編集
-  preview を表示する。子側に pin がなければ従来どおり ZIP / 変換済み archive の先頭画像、
+  preview を表示する（代表専用の範囲がある場合は元画像の切り出しと個別色調補正）。子側に pin がなければ従来どおり ZIP / 変換済み archive の先頭画像、
   PDF のページ 0 へフォールバックする。ZIP 内でも、外側 root + ZipDir prefix を合成した仮想 container
   key で lookup し、子の `ZipEntry` / `ZipDir` pin を同じ規則で辿る。
   cascade の段数上限は `Settings.folder_thumb_depth` (規定 3、範囲 0〜10) に揃える
@@ -1230,7 +1429,7 @@ Folder/ZipFile/PdfFile/ConvertibleArchive のサムネイルはそれぞれ別�
 | Folder | `thumb_loader::resolve_folder_thumb_image` で再帰走査 | cache miss 時に、グリッドのブロック順に揃えてサブフォルダを `folder_thumb_sort` で先に辿り、見つからなければ直接画像を同じ sort で選ぶ。深さは `folder_thumb_depth` |
 | ZipFile | `zip_loader::read_first_image_bytes` | エントリ名の昇順で最初の画像拡張子 |
 | PdfFile | PDF ワーカーでページ 0 を固定取得 | 常に `page_num = 0` |
-| ConvertibleArchive | 変換キャッシュ ZIP に対して `zip_loader::read_first_image_bytes` | 有効な `archive_cache.db` 行がある場合のみ ZIP と同じ。未変換/失効時はアイコン |
+| ConvertibleArchive | 確定したDirect RARまたは変換ZIPに対して`zip_loader`の書庫dispatch | Pendingは保存済み行を先に表示し、確定時に読込書庫のbindingを照合する。Unavailableは新しい要求を作らない |
 
 Folder 自動代表の cache key には自動選定アルゴリズム版・`folder_thumb_sort`・
 `folder_thumb_depth` を含める。キャッシュヒット時は表示速度を優先して毎回の
@@ -1299,3 +1498,13 @@ entry bytes は通常ファイルと同じ `image_decode` 境界を通し、内�
 canonical・thumbnail・本への追加・clipboard・類似検索・Remote で共有する。
 内蔵 AVIF の clap/irot/imir 適用済み情報は `Orientation::Applied` で運び、ZIP の
 EXIF bytes 補正を重ねない。native source_dims も表示変換後の寸法とする。
+
+## 画像の結合 (§1.904)
+
+一覧の画像の結合は ZIP 内画像・PDF ページも対象にする。batch export と同じ対象判定・編集snapshot・
+materialization経路を使い、ZIP/PDF本体の親を「先頭の画像のフォルダ」とする。PDFは4096pxで描画した後に合成する。
+動画・音声・フォルダ・本そのものは対象外で、スタックはメンバーへ展開して100件までとする。
+
+やり直しの構成は ZIP の本体パスとエントリ名、PDF の本体パスとページ番号を `combine.db` に保存する。
+一覧にない元画像も書庫本体を基準に一覧と同じ補正・回転・編集を解く。PDF のパスワードは構成へ保存せず、
+保存済み・セッション中に入力済みの値を使う。未入力で必要な場合は一度 PDF を開いて入力する案内を出す。

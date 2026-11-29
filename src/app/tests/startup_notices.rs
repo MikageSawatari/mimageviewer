@@ -29,10 +29,11 @@ fn escape_input() -> egui::RawInput {
 
 fn deferred_navigation_reopen() -> DeferredFsReopen {
     DeferredFsReopen {
+        viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
         history_trigger: HistoryTrigger::UserChosen,
         resume_slideshow: false,
         target: DeferredFsTarget::None,
-        resume_to_last_page: false,
+        resume_to_last_page: (false).into(),
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     }
@@ -264,7 +265,9 @@ fn startup_notices_settings_and_list_exits_retire_enumeration_before_late_succes
                     input_seq: 1,
                     cancel: Arc::clone(&cancel),
                     rx,
-                    restore_intent: StartupListIntent::PageContinuation,
+                    presentation: crate::app::ZipEnumerationPresentation::Existing(
+                        StartupListIntent::PageContinuation,
+                    ),
                 });
                 cancel
             };
@@ -453,6 +456,8 @@ fn startup_notices_defer_during_mounted_detached_preparation_without_an_index() 
 #[cfg(windows)]
 #[test]
 fn startup_notices_archive_wait_escape_and_close_keep_work_but_retire_late_reopen() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     use crate::ui_dialogs::archive_convert::{
         ArchiveConvertCompletionPolicy, ArchiveConvertMsg, ArchiveConvertPhase,
         ArchiveConvertProgressShared, ArchiveConvertState, ArchiveScanOutcome,
@@ -765,6 +770,8 @@ fn startup_notices_defer_drawing_modal_and_escape_in_every_viewer_mode() {
 
 #[test]
 fn startup_notices_embedded_viewer_escape_does_not_acknowledge_notice_in_same_pass() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
     let mut app = setup_app();
     request_whats_new(&mut app);
     app.items = vec![GridItem::Image(PathBuf::from("notice-test.jpg"))];

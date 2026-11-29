@@ -1,5 +1,5 @@
 ﻿================================================================
- mImageViewer (エムイメージビューワー) Version 5.0.0
+ mImageViewer (エムイメージビューワー) Version 5.9.0
 ================================================================
 
 Windows 向け 高速サムネイル画像ビューワー
@@ -125,6 +125,10 @@ Component（WIC）が必要ですが、Windows 11 には標準で
 
     %APPDATA%\mimageviewer\
 
+インストーラ版は、mImageViewer を使っている AI アプリ
+(Claude・ChatGPT など) を起動したまま更新できます。
+更新中は mImageViewer が終了するため、更新が終わってから起動してください。
+
 単体 exe 版を手動で置き換える場合は、mImageViewer と、
 mImageViewer を使っている AI アプリ (Claude・ChatGPT など) を
 終了してから置き換えてください。
@@ -133,6 +137,16 @@ mImageViewer を使っている AI アプリ (Claude・ChatGPT など) を
 ----------------------------------------------------------------
  5. アンインストール方法
 ----------------------------------------------------------------
+
+ブラウザ連携を登録した場合は、アンインストールの前に、環境設定の
+「起動と連携 → ブラウザ連携」で「連携を解除」を選んでください。
+別の管理者アカウントでアンインストールすると、使っていたアカウントの
+登録が残ります。解除とアンインストールではブラウザ拡張を削除しません。
+保存した画像も残りますが、保存先を %APPDATA%\mimageviewer\ の中へ
+変更して下記のデータ削除を選んだ場合は、その画像も削除対象です。
+単体 exe 版を削除する場合も、先に連携を解除してください。
+拡張の入手状況と手順:
+https://mikage.to/mimageviewer/manual/browser-integration.html#install-extension
 
 Windows の「設定」→「アプリ」→「インストールされているアプリ」
 から「mImageViewer」を選択し、「アンインストール」をクリック
@@ -145,6 +159,10 @@ Windows の「設定」→「アプリ」→「インストールされている
     削除されます。
   - 「いいえ」を選ぶと、設定とキャッシュは保持されます。
     再インストール時に同じ設定で使い始められます。
+
+どちらを選んでも、アンインストールを実行したアカウントの mIV の
+ブラウザ連携の登録と %APPDATA%\mimageviewer\browser-host\ は削除します。
+使用中などで削除できないファイルや、別のアカウントの登録は残る場合があります。
 
 次のフォルダは、どちらを選んでも残ります。不要になった場合は、
 mImageViewer と関連するアプリを終了してから手動で削除できます。
@@ -206,9 +224,10 @@ exe の隣の data-remote\ を利用します。
 内部的に Windows API の ReadDirectoryChangesW による
 フォルダ監視を行います。
 
-本ソフトウェアが外部と通信するのは次の場合だけです。
+本ソフトウェアが通信する機能の例は次のとおりです。
 利用状況の送信・広告・アカウント登録は一切ありません。
-画像・動画そのものを外部へ送ることもありません。
+画像・動画を開発者へ自動送信しません。機能ごとの通信と、連携先の
+アプリへの情報の受け渡しの詳細は、下記のプライバシーポリシーをご覧ください。
 
   - 更新確認: 新しいバージョンの有無を調べるため、配布元
     （GitHub）の公開リリース情報を取得します。個人を特定する
@@ -230,7 +249,11 @@ https://mikage.to/mimageviewer/privacy.html
 同梱ライブラリのライセンスは以下のとおりです:
 
   - PDFium (BSD-3-Clause): Google Chrome の PDF エンジン
+    ライセンス全文と著作権表記: PDFIUM-LICENSE.txt (内部部品を含む)
+    This software is based in part on the work of the FreeType Team.
   - ONNX Runtime (MIT): Microsoft
+  - YuNet face detector — MIT License, Copyright (c) 2020 Shiqi Yu
+    ライセンス全文と著作権表記: YUNET-LICENSE.txt
   - DirectML (Microsoft 独自ライセンス): Microsoft
   - LibRaw (CDDL-1.0): LibRaw LLC
     ライセンス全文と著作権表記: LIBRAW-LICENSE.txt
@@ -265,6 +288,28 @@ https://mikage.to/mimageviewer/privacy.html
   - 被写体分離モデル BiRefNet (MIT): ZhengPeng7 / onnx-community
     各ライセンス全文は追加ファイル内に同梱され、アプリの
     「ソフトウェア情報」にも一覧表示されます。
+
+白黒漫画モデル（任意ダウンロード）:
+  MangaJaNai (作者: the-database) を任意で追加できます。
+  元のファイルを変更せずに再配布します。作者の現在のライセンスは
+  CC BY-NC 4.0、モデル公開時は CC BY-NC-SA 4.0 です。
+  利用の条件はモデルと一緒に取得する両方のライセンス本文をご確認ください。
+  https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja
+  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
+
+3D 写真の追加モデル（任意ダウンロード）:
+
+  - Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物
+    重みと内部計算を fp16 化し、入力を 1 枚・504 x 504 px に固定しています。
+    再学習は行っていません。LICENSE と NOTICE はモデルと一緒に取得します。
+    環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。
+
+文字起こしの追加モデル（任意ダウンロード）:
+
+  - OpenAI Whisper large-v3-turbo (MIT) の派生物
+    whisper.cpp v1.9.5 で ggml 形式へ変換し、Q5_0 に量子化しています。
+    再学習は行っていません。LICENSE と NOTICE はモデルと一緒に取得します。
+    保存先はデータフォルダ内の addons\asr\ です。
 
 AI モデルは各配布元のライセンスに従います。詳細は
 オンラインマニュアル（下記）を参照してください。

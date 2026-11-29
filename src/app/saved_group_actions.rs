@@ -40,11 +40,32 @@ enum SavedGroupOpenPhase {
     },
 }
 
+enum SavedGroupOpenSource {
+    Plain(SmartFolderSourceLease),
+    Search(super::MainListNavigation),
+}
+
+impl SavedGroupOpenSource {
+    fn is_current(&self, app: &App) -> bool {
+        match self {
+            Self::Plain(source) => app.smart_folder_source_lease().as_ref() == Some(source),
+            Self::Search(navigation) => app.main_list_navigation_is_current(navigation),
+        }
+    }
+
+    fn search_navigation(&self) -> Option<&super::MainListNavigation> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Search(navigation) => Some(navigation),
+        }
+    }
+}
+
 /// One main-grid navigation request owns its source, preparation, and ready payload.
 pub(super) struct SavedGroupOpenTransition {
     id: u64,
     action: KeyAction,
-    source: SmartFolderSourceLease,
+    source: SavedGroupOpenSource,
     current_book: Option<PathBuf>,
     current_collection: Option<CollectionId>,
     requested_collection_target: Option<CollectionId>,
@@ -117,11 +138,59 @@ fn saved_group_source_unavailable_message(projected_main_context: bool) -> &'sta
     if projected_main_context {
         "メインの表示状態を確認できません"
     } else {
-        "この操作はメインウィンドウでのみ使用できます"
+        super::operation_script_runtime::MAIN_WINDOW_ONLY_NOTICE
     }
 }
 
 impl App {
+    /// A prepared book selected by the user leaves a temporary search only at
+    /// the shared successful list-adoption boundary. Plain keeps its old loader.
+    pub(crate) fn open_user_book_with_scan(
+        &mut self,
+        path: PathBuf,
+        scan: ScannedDir,
+        navigation: Option<super::MainListNavigation>,
+    ) -> bool {
+        if navigation.is_none()
+            && !(self.global_search.active || self.favsearch.active || self.tag_view.active)
+        {
+            return self.load_folder_with_scan_owned(
+                path,
+                Some(scan),
+                super::OpenRequestOwner::Navigation,
+                super::StartupListIntent::ExplicitList,
+            );
+        }
+        if self.location_jump_admission_blocked() {
+            return false;
+        }
+        let navigation = navigation.unwrap_or_else(|| {
+            self.capture_main_list_navigation(
+                super::MainHistoryOperation::Direct(
+                    super::DirectNavigationPurpose::ExitTemporaryView {
+                        selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
+                    },
+                ),
+                self.copied_destination_source_proof(),
+            )
+        });
+        if !self.main_list_navigation_is_current(&navigation) {
+            return false;
+        }
+        matches!(
+            self.load_folder_with_scan_owned_outcome_and_effects_classified_with_navigation(
+                path,
+                Some(scan),
+                super::OpenRequestOwner::Navigation,
+                None,
+                Some(super::OpenPathKind::Directory),
+                super::StartupListIntent::ExplicitList,
+                Some(navigation),
+            ),
+            super::FolderOpenOutcome::Loaded | super::FolderOpenOutcome::Classifying
+        )
+    }
+
     pub(crate) fn open_book_manager_from_action(&mut self) {
         self.show_book_manager = true;
         self.book_manager_rename_name = self.active_book_name();
@@ -245,8 +314,7 @@ impl App {
             return;
         }
         let replaced = self.saved_group_open.as_ref().is_some_and(|request| {
-            self.smart_folder_source_lease().as_ref() != Some(&request.source)
-                || self.saved_group_other_main_nav_pending()
+            !request.source.is_current(self) || self.saved_group_other_main_nav_pending()
         });
         if replaced {
             self.cancel_saved_group_open_for_other_nav();
@@ -306,26 +374,12 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_saved_group_key_action(
+    /// Admission only: fullscreen callers discard this lease and acquire the grid's
+    /// authoritative source again after terminal close.
+    pub(super) fn saved_group_open_source_if_allowed(
         &mut self,
-        ctx: &egui::Context,
         action: KeyAction,
-    ) -> Option<AddressBarNav> {
-        match action {
-            KeyAction::GridManageFavorites => {
-                self.show_favorites_editor = true;
-                return None;
-            }
-            KeyAction::GridManageBooks => {
-                self.open_book_manager_from_action();
-                return None;
-            }
-            KeyAction::GridManageCollections => {
-                self.open_collection_manager(None);
-                return None;
-            }
-            _ => {}
-        }
+    ) -> Option<SmartFolderSourceLease> {
         if self.is_snapshot_active() {
             self.show_feedback_warning("スナップショット中は他のフォルダに移動できません".into());
             return None;
@@ -334,7 +388,24 @@ impl App {
             self.show_feedback_warning("復元処理が進行中です".into());
             return None;
         }
-        if self.saved_group_open.is_some() || self.saved_group_other_main_nav_pending() {
+        // The readiness helper remains strict: a previously admitted saved group must
+        // still yield to a later pane scan. Only this admission may replace these scans.
+        let replaceable_scan = self.direct_navigation_scan_pending();
+        let other_pending = if replaceable_scan {
+            self.folder_nav_pending.is_some()
+                || self.smart_folder_transition.is_some()
+                || self.bookmark_open_pending.is_some()
+                || matches!(
+                    self.bookmark_view_state,
+                    Some(super::BookmarkViewState::Opening { .. })
+                )
+                || self.startup_open_path_resolve_pending.is_some()
+                || self.archive_convert.is_some()
+                || self.remote_session_blocks_local_control()
+        } else {
+            self.saved_group_other_main_nav_pending()
+        };
+        if self.saved_group_open.is_some() || other_pending {
             self.show_feedback_warning("別の場所を開く処理が進行中です".into());
             return None;
         }
@@ -346,6 +417,120 @@ impl App {
                 .into(),
             );
             return None;
+        };
+        if (action == KeyAction::GridOpenActiveBook
+            || action == KeyAction::GridBookPrev
+            || action == KeyAction::GridBookNext
+            || action.book_slot_number().is_some())
+            && self.book_op_pending.as_ref().is_some_and(|pending| {
+                !matches!(&pending.intent, crate::books::BookOpIntent::List { .. })
+            })
+        {
+            self.show_feedback_warning("本棚の更新処理が進行中です".into());
+            return None;
+        }
+        // Resolve every already-known refusal before retiring the old scan. Unknown
+        // book/catalog results retain the existing asynchronous admission contract.
+        let known_target = if !replaceable_scan {
+            None
+        } else if action != KeyAction::GridOpenActiveBook
+            && self.book_op_pending.is_none()
+            && !self.book_list_read_failed()
+            && (action == KeyAction::GridBookPrev
+                || action == KeyAction::GridBookNext
+                || action.book_slot_number().is_some())
+        {
+            self.book_shelf.snapshot.as_ref().map(|rows| {
+                book_action_target(rows, action, self.book_action_current_folder().as_ref())
+                    .map(|_| ())
+            })
+        } else if action == KeyAction::GridOpenCollectionTarget
+            || action == KeyAction::GridCollectionPrev
+            || action == KeyAction::GridCollectionNext
+            || action.collection_slot_number().is_some()
+        {
+            let mut requested = self.collection_action_catalog_read_pending();
+            match self.poll_collection_action_catalog(&mut requested) {
+                Ok(Some((ids, target))) => Some({
+                    let target = if action == KeyAction::GridOpenCollectionTarget {
+                        self.settings
+                            .toolbar_collection_target_id
+                            .map(CollectionId::from_uuid)
+                    } else {
+                        target
+                    };
+                    collection_action_target(
+                        &ids,
+                        target,
+                        action,
+                        self.top_level_grid_view
+                            .collection_session()
+                            .map(|session| session.identity.collection_id),
+                    )
+                    .map(|_| ())
+                }),
+                Ok(None) => None,
+                Err(message) => Some(Err(message)),
+            }
+        } else {
+            None
+        };
+        if let Some(Err(message)) = known_target {
+            self.show_feedback_warning(message);
+            return None;
+        }
+        if replaceable_scan {
+            self.cancel_folder_pane_open(super::PaneOpenRestoreExit::Abandoned);
+        }
+        Some(source)
+    }
+
+    pub(crate) fn apply_saved_group_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) -> Option<AddressBarNav> {
+        self.try_apply_saved_group_key_action(ctx, action)
+            .ok()
+            .flatten()
+    }
+
+    /// Shared admission result; None can also mean an accepted asynchronous open.
+    pub(crate) fn try_apply_saved_group_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) -> Result<Option<AddressBarNav>, ()> {
+        match action {
+            KeyAction::GridManageFavorites => {
+                self.show_favorites_editor = true;
+                return Ok(None);
+            }
+            KeyAction::GridManageBooks => {
+                self.open_book_manager_from_action();
+                return Ok(None);
+            }
+            KeyAction::GridManageCollections => {
+                self.open_collection_manager(None);
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let source = self.saved_group_open_source_if_allowed(action).ok_or(())?;
+        let source = if self.global_search.active || self.favsearch.active || self.tag_view.active {
+            // Search departure owns the existing switch epoch as well as the
+            // surface lease. Re-selecting the same query/location must retire an
+            // old prepared result even when its source text is unchanged.
+            SavedGroupOpenSource::Search(self.capture_main_list_navigation(
+                super::MainHistoryOperation::Direct(
+                    super::DirectNavigationPurpose::ExitTemporaryView {
+                        selection: crate::ui_dialogs::context_menu::JumpToFolderSelection::None,
+                    },
+                ),
+                super::MainListSourceProof::Surface(source),
+            ))
+        } else {
+            SavedGroupOpenSource::Plain(source)
         };
         let current_book = self.book_action_current_folder();
         let current_collection = self
@@ -361,12 +546,6 @@ impl App {
             || action == KeyAction::GridBookNext
             || action.book_slot_number().is_some()
         {
-            if self.book_op_pending.as_ref().is_some_and(|pending| {
-                !matches!(&pending.intent, crate::books::BookOpIntent::List { .. })
-            }) {
-                self.show_feedback_warning("本棚の更新処理が進行中です".into());
-                return None;
-            }
             let id = self.next_saved_group_open_id();
             let lease = crate::collection_store::CollectionReadLease::new(
                 crate::collection_store::CollectionReadScope::viewer(
@@ -398,14 +577,14 @@ impl App {
                     None
                 } else {
                     self.show_feedback_warning("本棚の更新処理が進行中です".into());
-                    return None;
+                    return Err(());
                 }
             } else if let Some(rows) = self.book_shelf.snapshot.as_ref() {
                 match book_action_target(rows, action, transition.current_book.as_ref()) {
                     Ok(path) => Some(path),
                     Err(message) => {
                         self.show_feedback_warning(message);
-                        return None;
+                        return Err(());
                     }
                 }
             } else {
@@ -417,18 +596,18 @@ impl App {
                     None
                 } else {
                     self.show_feedback_warning("本棚一覧を読み込めませんでした".into());
-                    return None;
+                    return Err(());
                 }
             };
             if let Some(path) = target
                 && let Err(message) = self.start_saved_book_scan(&mut transition, path)
             {
                 self.show_feedback_warning(message);
-                return None;
+                return Err(());
             }
             self.saved_group_open = Some(transition);
             ctx.request_repaint();
-            return None;
+            return Ok(None);
         }
         if action == KeyAction::GridOpenCollectionTarget
             || action == KeyAction::GridCollectionPrev
@@ -452,13 +631,31 @@ impl App {
                 };
                 match collection_action_target(&ids, target, action, current_collection) {
                     Ok(id) => {
+                        if source.search_navigation().is_some() {
+                            let request_id = self.next_saved_group_open_id();
+                            self.saved_group_open = Some(SavedGroupOpenTransition {
+                                id: request_id,
+                                action,
+                                source,
+                                current_book,
+                                current_collection,
+                                requested_collection_target,
+                                lease,
+                                phase: SavedGroupOpenPhase::ReadyCollection { id },
+                            });
+                            // Frame-tail arbitration offers the existing owned
+                            // ready candidate. Returning it as a new external nav
+                            // would cancel its own request before dispatch.
+                            ctx.request_repaint();
+                            return Ok(None);
+                        }
                         lease.finish(Instant::now(), "adopted");
-                        return Some(AddressBarNav::CollectionOpen(id));
+                        return Ok(Some(AddressBarNav::CollectionOpen(id)));
                     }
                     Err(message) => self.show_feedback_warning(message),
                 }
                 lease.finish(Instant::now(), "rejected");
-                return None;
+                return Err(());
             }
             let id = self.next_saved_group_open_id();
             let lease = crate::collection_store::CollectionReadLease::new(
@@ -484,7 +681,7 @@ impl App {
             });
             ctx.request_repaint();
         }
-        None
+        Ok(None)
     }
 
     pub(crate) fn poll_saved_group_open(&mut self, ctx: &egui::Context) {
@@ -504,9 +701,7 @@ impl App {
             ctx.request_repaint_after(delay);
             return;
         }
-        if self.smart_folder_source_lease().as_ref() != Some(&request.source)
-            || self.saved_group_other_main_nav_pending()
-        {
+        if !request.source.is_current(self) || self.saved_group_other_main_nav_pending() {
             request.lease.finish(now, "replaced");
             self.detach_saved_group_book_list(request.id);
             return;
@@ -610,7 +805,7 @@ impl App {
             return None;
         }
         self.saved_group_open.as_ref().and_then(|request| {
-            if self.smart_folder_source_lease().as_ref() != Some(&request.source) {
+            if !request.source.is_current(self) {
                 return None;
             }
             matches!(
@@ -633,20 +828,17 @@ impl App {
             self.saved_group_open = Some(request);
             return;
         }
-        if self.smart_folder_source_lease().as_ref() != Some(&request.source)
-            || self.saved_group_other_main_nav_pending()
-        {
+        if !request.source.is_current(self) || self.saved_group_other_main_nav_pending() {
             return;
         }
         match std::mem::replace(&mut request.phase, SavedGroupOpenPhase::WaitingBookList) {
             SavedGroupOpenPhase::ReadyBook { path, scan } => {
                 request.lease.finish(Instant::now(), "adopted");
                 self.bump_input_seq("grid-book-key", Some(&format!("{:?}", request.action)));
-                if !self.load_folder_with_scan_owned(
+                if !self.open_user_book_with_scan(
                     path,
-                    Some(scan),
-                    super::OpenRequestOwner::Navigation,
-                    crate::app::StartupListIntent::ExplicitList,
+                    scan,
+                    request.source.search_navigation().cloned(),
                 ) {
                     self.show_feedback_warning("本を開けませんでした".into());
                 }
@@ -680,7 +872,13 @@ impl App {
                 }
                 request.lease.finish(Instant::now(), "adopted");
                 self.bump_input_seq("grid-collection-key", Some(&format!("{current_id:?}")));
-                self.open_collection_grid_from_navigation(current_id);
+                if let Some(navigation) = request.source.search_navigation().cloned() {
+                    if !self.location_jump_admission_blocked() {
+                        self.open_collection_grid_with_search_navigation(current_id, navigation);
+                    }
+                } else {
+                    self.open_collection_grid_from_navigation(current_id);
+                }
             }
             _ => self.saved_group_open = Some(request),
         }
@@ -695,6 +893,55 @@ mod tests {
     };
     use crate::keymap::KeyAction;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn saved_group_ring_collection_from_grid_returns_the_shared_navigation() {
+        use crate::collection_store::CollectionStoreRuntime;
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        let mut app = crate::app::setup_app_for_test();
+        let runtime =
+            CollectionStoreRuntime::start_at(app.tmp.path().join("ring-collection.db")).unwrap();
+        let client = runtime.client();
+        app.install_collection_runtime(runtime);
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.collection_action_catalog().is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "initial catalog did not become ready"
+            );
+            app.poll_collection_ui(&ctx);
+            std::thread::yield_now();
+        }
+        let created = client
+            .create_collection("Ring collection".into())
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let id = created.collection_id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app
+            .collection_action_catalog()
+            .ok()
+            .is_none_or(|(ids, _)| !ids.contains(&id))
+        {
+            assert!(Instant::now() < deadline, "catalog did not become ready");
+            app.poll_collection_ui(&ctx);
+            std::thread::yield_now();
+        }
+        let nav = app.apply_ring_action(
+            &ctx,
+            RingShortcutContext::Grid,
+            RingActionId::OpenCollection1,
+            "saved-group-ring-test",
+        );
+        assert!(
+            matches!(nav, Some(crate::ui_main::AddressBarNav::CollectionOpen(found)) if found == id)
+        );
+        assert!(app.saved_group_open.is_none());
+        app.shutdown_collection_runtime_for_exit();
+    }
 
     #[test]
     fn cycle_wraps_and_unknown_current_uses_the_directional_edge() {

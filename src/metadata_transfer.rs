@@ -51,7 +51,9 @@ pub(crate) fn folder_zip_page_backup(
 }
 const FORMAT_NAME: &str = "mimageviewer-portable-metadata";
 const SHARD_FORMAT_NAME: &str = "mimageviewer-portable-metadata-shard";
-const FORMAT_VERSION: u32 = 12;
+const FORMAT_VERSION: u32 = 14;
+const TRANSCRIPT_FORMAT_VERSION: u32 = 14;
+const COVER_CROP_FORMAT_VERSION: u32 = 13;
 const COMPOSITION_FORMAT_VERSION: u32 = 11;
 const AI_CAPTION_FORMAT_VERSION: u32 = 12;
 const SPREAD_SHIFT_FORMAT_VERSION: u32 = 10;
@@ -114,6 +116,7 @@ pub struct ExportSummary {
     pub spread_shifts: usize,
     pub compositions: usize,
     pub ai_captions: usize,
+    pub transcripts: usize,
     pub thumbnail_pins: usize,
     /// セキュリティ上再帰しなかったjunction / symlink directoryの数。
     pub skipped_reparse_directories: usize,
@@ -164,9 +167,11 @@ pub struct ImportSummary {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportCommittedChanges {
+    pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub rotation_keys: BTreeSet<String>,
     /// Physical items whose caption was changed or removed, published after commit.
     pub ai_captions: usize,
+    pub transcripts: usize,
     pub video_pins: usize,
     pub folder_pins: usize,
     pub spread_shift_additions: usize,
@@ -200,7 +205,30 @@ pub struct ImportChangedSections {
     pub spread_shift: bool,
     pub composition: bool,
     pub ai_captions: bool,
+    pub transcripts: bool,
     pub thumbnail_pins: bool,
+}
+
+impl ImportChangedSections {
+    /// 索引通知・表示の失効は同じSTORESの宣言から決める。
+    pub(crate) fn store_mutations(self) -> crate::rename_key_migration::StoreMutationEffects {
+        use crate::rename_key_migration::{STORES, StoreDisplayCache, StoreMutationEffects};
+        let mut effects = StoreMutationEffects::default();
+        for descriptor in STORES {
+            let changed = match descriptor.derived_text {
+                Some(crate::derived_text::DerivedTextKind::Caption) => self.ai_captions,
+                Some(crate::derived_text::DerivedTextKind::Transcript) => self.transcripts,
+                None => false,
+            };
+            if changed {
+                effects.record_rows_changed(descriptor, 1);
+            }
+            if self.thumbnail_pins && descriptor.display_cache == Some(StoreDisplayCache::Caption) {
+                effects.record_display_cache_stale(descriptor);
+            }
+        }
+        effects
+    }
 }
 
 impl ManifestSections {
@@ -215,6 +243,7 @@ impl ManifestSections {
             spread_shift: self.spread_shift,
             composition: self.composition,
             ai_captions: self.ai_captions,
+            transcripts: self.transcripts,
             thumbnail_pins: self.thumbnail_pins,
         }
     }
@@ -226,7 +255,7 @@ pub struct ImportPageStateSnapshot {
     pub masked: std::collections::BTreeSet<String>,
     pub concealed: std::collections::BTreeSet<String>,
     pub comic: std::collections::BTreeSet<String>,
-    pub rotated: std::collections::BTreeSet<String>,
+    pub rotated: std::collections::BTreeMap<String, crate::rotation_db::Rotation>,
     pub cropped: std::collections::BTreeSet<String>,
 }
 
@@ -269,11 +298,25 @@ pub fn load_import_page_state_snapshot_cancellable(
         "SELECT page_path FROM comic_entries",
         cancel,
     )?;
-    let rotated = load_import_key_set(
-        &data_dir.join("rotation.db"),
-        "SELECT path FROM rotations WHERE angle != 0",
-        cancel,
-    )?;
+    check_cancel(cancel)?;
+    let conn = open_readonly(&data_dir.join("rotation.db"))?;
+    let mut statement = conn
+        .prepare("SELECT path, angle FROM rotations WHERE angle != 0")
+        .map_err(db_error)?;
+    let mut rows = statement.query([]).map_err(db_error)?;
+    let mut rotated = std::collections::BTreeMap::new();
+    let mut processed = 0usize;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if processed % 512 == 0 {
+            check_cancel(cancel)?;
+        }
+        let angle = crate::rotation_db::Rotation::from_degrees(row.get(1).map_err(db_error)?);
+        if !angle.is_none() {
+            rotated.insert(row.get::<_, String>(0).map_err(db_error)?, angle);
+        }
+        processed = processed.saturating_add(1);
+    }
+    check_cancel(cancel)?;
     let cropped = load_import_key_set(
         &data_dir.join("export_crop.db"),
         "SELECT page_path FROM export_crop_pages",
@@ -381,6 +424,8 @@ struct ManifestSections {
     #[serde(default)]
     ai_captions: bool,
     #[serde(default)]
+    transcripts: bool,
+    #[serde(default)]
     thumbnail_pins: bool,
 }
 
@@ -396,6 +441,7 @@ impl Default for ManifestSections {
             spread_shift: true,
             composition: true,
             ai_captions: true,
+            transcripts: true,
             thumbnail_pins: true,
         }
     }
@@ -466,12 +512,28 @@ struct PortableEntry {
     composition_family: Option<PortableCompositionFamily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ai_caption: Option<PortableAiCaption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transcript: Option<PortableTranscript>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     nested_containers: Vec<PortableNestedContainer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     video_pin: Option<PortableVideoPin>,
     #[serde(default)]
     virtual_items: Vec<PortableVirtualItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PortableTranscript {
+    audio_stream: usize,
+    model_id: String,
+    config_version: i64,
+    lang: String,
+    duration_ms: u64,
+    segments: Vec<crate::transcript_db::TranscriptSegment>,
+    removed_counts: crate::transcript_db::RemovedCounts,
+    mtime: i64,
+    size: u64,
+    created_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -627,6 +689,23 @@ struct PortableFolderThumbPin {
     source_rel: String,
     source_entry: Option<String>,
     source_page: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_pin_cover_crop"
+    )]
+    cover_crop: Option<[u32; 4]>,
+}
+
+// Preserve a malformed crop as an invalid value so import can report it while retaining the pin.
+fn deserialize_pin_cover_crop<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<[u32; 4]>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value).unwrap_or([u32::MAX; 4])))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -980,6 +1059,8 @@ where
     let mut batch_video_pin_changes = 0usize;
     let mut batch_folder_pin_changes = 0usize;
     let mut batch_ai_caption_changes = 0usize;
+    let mut batch_transcript_changes = 0usize;
+    let mut batch_store_mutations = crate::rename_key_migration::StoreMutationEffects::default();
     let mut batch_rotation_keys = BTreeSet::new();
     let mut batch_spread_shift_changes = SpreadShiftFamilyChanges::default();
     let mut batch_composition_changes = CompositionFamilyChanges::default();
@@ -1109,6 +1190,8 @@ where
                             batch_spread_shift_changes.merge(outcome.spread_shift);
                             batch_composition_changes.merge(outcome.composition);
                             batch_ai_caption_changes += usize::from(outcome.ai_caption_changed);
+                            batch_transcript_changes += usize::from(outcome.transcript_changed);
+                            batch_store_mutations.merge(outcome.store_mutations);
                             batch_rotation_keys.extend(outcome.rotation_keys);
                         }
                         Err(error) => {
@@ -1168,6 +1251,11 @@ where
                 }
                 summary.applied_entries = summary.applied_entries.saturating_add(batch_applied);
                 summary.committed.ai_captions += std::mem::take(&mut batch_ai_caption_changes);
+                summary.committed.transcripts += std::mem::take(&mut batch_transcript_changes);
+                summary
+                    .committed
+                    .store_mutations
+                    .merge(std::mem::take(&mut batch_store_mutations));
                 summary
                     .committed
                     .rotation_keys
@@ -1244,6 +1332,11 @@ where
     };
     if commit_result.is_ok() {
         summary.committed.ai_captions += batch_ai_caption_changes;
+        summary.committed.transcripts += batch_transcript_changes;
+        summary
+            .committed
+            .store_mutations
+            .merge(batch_store_mutations);
         summary
             .committed
             .rotation_keys
@@ -1623,6 +1716,7 @@ fn make_enumerated(
             spread_shift_family: None,
             composition_family: None,
             ai_caption: None,
+            transcript: None,
             nested_containers: Vec::new(),
             video_pin: None,
             virtual_items: Vec::new(),
@@ -2192,6 +2286,14 @@ where
         &mut metadata_rows,
         progress,
     )?;
+    attach_transcript_metadata(
+        data_dir,
+        entries,
+        &index,
+        cancel,
+        &mut metadata_rows,
+        progress,
+    )?;
     for entry in entries {
         entry
             .portable
@@ -2227,6 +2329,9 @@ where
         return Ok(());
     }
     let mut conn = open_readonly(&path)?;
+    if !crate::ai_caption_db::schema_is_published(&conn).map_err(db_error)? {
+        return Ok(());
+    }
     prepare_metadata_scope(&mut conn, index, &HashMap::new(), cancel)?;
     // Captions belong only to physical items, never virtual page families.
     let rotation_column =
@@ -2279,6 +2384,85 @@ where
         report_metadata_progress(metadata_rows, &key, progress);
         if let Some(&entry_index) = index.get(&key) {
             entries[entry_index].portable.ai_caption = Some(caption);
+        }
+    }
+    Ok(())
+}
+
+fn attach_transcript_metadata<F>(
+    data_dir: &Path,
+    entries: &mut [EnumeratedEntry],
+    index: &HashMap<String, usize>,
+    cancel: &AtomicBool,
+    metadata_rows: &mut usize,
+    progress: &mut F,
+) -> Result<(), TransferError>
+where
+    F: FnMut(TransferProgress),
+{
+    let path = data_dir.join("transcript.db");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut conn = open_readonly(&path)?;
+    if !crate::ai_caption_db::schema_is_published(&conn).map_err(db_error)? {
+        return Ok(());
+    }
+    prepare_metadata_scope(&mut conn, index, &HashMap::new(), cancel)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.item_key,t.audio_stream,t.model_id,t.config_version,t.lang,
+        t.duration_ms,t.segments,t.removed_counts,t.mtime,t.size,t.created_at
+        FROM metadata_transfer_physical_scope AS s CROSS JOIN transcripts AS t
+        WHERE t.item_key=s.item_key AND t.status='ok'",
+        )
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let segments: String = row.get(6)?;
+            let removed_counts: String = row.get(7)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                PortableTranscript {
+                    audio_stream: usize::try_from(row.get::<_, i64>(1)?).map_err(|_| {
+                        invalid_db_value(
+                            1,
+                            rusqlite::types::Type::Integer,
+                            "transcript.db: audio_stream".into(),
+                        )
+                    })?,
+                    model_id: row.get(2)?,
+                    config_version: row.get(3)?,
+                    lang: row.get(4)?,
+                    duration_ms: row.get(5)?,
+                    segments: serde_json::from_str(&segments).map_err(|error| {
+                        invalid_db_value(
+                            6,
+                            rusqlite::types::Type::Text,
+                            format!("transcript.db: segments: {error}"),
+                        )
+                    })?,
+                    removed_counts: serde_json::from_str(&removed_counts).map_err(|error| {
+                        invalid_db_value(
+                            7,
+                            rusqlite::types::Type::Text,
+                            format!("transcript.db: removed_counts: {error}"),
+                        )
+                    })?,
+                    mtime: row.get(8)?,
+                    size: row.get(9)?,
+                    created_at: row.get(10)?,
+                },
+            ))
+        })
+        .map_err(db_error)?;
+    for row in rows {
+        check_cancel(cancel)?;
+        let (key, transcript) = row.map_err(db_error)?;
+        validate_portable_transcript(&transcript)?;
+        report_metadata_progress(metadata_rows, &key, progress);
+        if let Some(&entry_index) = index.get(&key) {
+            entries[entry_index].portable.transcript = Some(transcript);
         }
     }
     Ok(())
@@ -3750,7 +3934,7 @@ where
         prepare_container_scope(&mut conn, entries, physical_index, cancel)?;
         let mut stmt = conn
             .prepare(
-                "SELECT p.container_key, p.source_kind, p.source_rel, p.source_entry, p.source_page
+                "SELECT p.*
                    FROM metadata_transfer_container_scope AS s
                   CROSS JOIN folder_thumb_pins AS p
                   WHERE p.container_key = s.item_key
@@ -3779,6 +3963,8 @@ where
                         source_rel: row.get(2)?,
                         source_entry: row.get(3)?,
                         source_page,
+                        cover_crop: crate::folder_thumb_pins::decode_cover_crop(row)
+                            .map(|c| c.values()),
                     },
                 ))
             })
@@ -3921,6 +4107,7 @@ fn summarize_entry(summary: &mut ExportSummary, entry: &PortableEntry) {
         .as_ref()
         .map_or(0, |family| family.scopes.len());
     summary.ai_captions += usize::from(entry.ai_caption.is_some());
+    summary.transcripts += usize::from(entry.transcript.is_some());
     summary.compositions += entry
         .composition_family
         .as_ref()
@@ -3977,6 +4164,9 @@ fn read_bundle_manifest(root: &Path, cancel: &AtomicBool) -> Result<BundleManife
     // producer retained an unknown field while rewriting an older bundle.
     if manifest.version < COMPOSITION_FORMAT_VERSION {
         manifest.sections.composition = false;
+    }
+    if manifest.version < TRANSCRIPT_FORMAT_VERSION {
+        manifest.sections.transcripts = false;
     }
     if manifest.version < AI_CAPTION_FORMAT_VERSION {
         manifest.sections.ai_captions = false;
@@ -4047,7 +4237,17 @@ where
         let mut line_number = 1_usize;
         while read_bounded_line(&mut reader, &mut line, MAX_RECORD_BYTES, cancel, &path)? {
             line_number += 1;
-            let entry: PortableEntry = parse_json_record(&line, &path, line_number)?;
+            let mut entry: PortableEntry = parse_json_record(&line, &path, line_number)?;
+            if manifest.version < COVER_CROP_FORMAT_VERSION {
+                if let Some(pin) = &mut entry.container_state.folder_thumb_pin {
+                    pin.cover_crop = None;
+                }
+                for nested in &mut entry.nested_containers {
+                    if let Some(pin) = &mut nested.state.folder_thumb_pin {
+                        pin.cover_crop = None;
+                    }
+                }
+            }
             validate_portable_entry(&entry)?;
             validate_shard_entry_path(&header.folder, &entry.path)?;
             let identity = entry.path.to_lowercase();
@@ -4193,18 +4393,22 @@ fn validate_bundle_manifest(manifest: &BundleManifest) -> Result<(), TransferErr
         LEGACY_FORMAT_VERSION,
         SPREAD_SHIFT_FORMAT_VERSION,
         COMPOSITION_FORMAT_VERSION,
+        AI_CAPTION_FORMAT_VERSION,
+        COVER_CROP_FORMAT_VERSION,
         FORMAT_VERSION,
     ]
     .contains(&manifest.version)
     {
         return Err(TransferError::Invalid(format!(
-            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
+            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
             manifest.version,
             RELEASED_FORMAT_VERSION,
             PREVIOUS_FORMAT_VERSION,
             LEGACY_FORMAT_VERSION,
             SPREAD_SHIFT_FORMAT_VERSION,
             COMPOSITION_FORMAT_VERSION,
+            AI_CAPTION_FORMAT_VERSION,
+            COVER_CROP_FORMAT_VERSION,
             FORMAT_VERSION
         )));
     }
@@ -4280,18 +4484,20 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), TransferError> {
         LEGACY_FORMAT_VERSION,
         SPREAD_SHIFT_FORMAT_VERSION,
         COMPOSITION_FORMAT_VERSION,
+        AI_CAPTION_FORMAT_VERSION,
         FORMAT_VERSION,
     ]
     .contains(&manifest.version)
     {
         return Err(TransferError::Invalid(format!(
-            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
+            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
             manifest.version,
             RELEASED_FORMAT_VERSION,
             PREVIOUS_FORMAT_VERSION,
             LEGACY_FORMAT_VERSION,
             SPREAD_SHIFT_FORMAT_VERSION,
             COMPOSITION_FORMAT_VERSION,
+            AI_CAPTION_FORMAT_VERSION,
             FORMAT_VERSION
         )));
     }
@@ -4447,6 +4653,9 @@ fn validate_portable_entry(entry: &PortableEntry) -> Result<(), TransferError> {
         )));
     }
     validate_tags(&entry.tags)?;
+    if let Some(transcript) = &entry.transcript {
+        validate_portable_transcript(transcript)?;
+    }
     if let Some(caption) = &entry.ai_caption {
         validate_ai_caption(caption)?;
     }
@@ -5192,6 +5401,10 @@ fn ensure_database_schemas(data_dir: &Path) -> Result<(), TransferError> {
         crate::ai_caption_db::CaptionDb::open_at(&data_dir.join("ai_caption.db"))
             .map_err(|error| schema_open_error("ai_caption.db", error))?,
     );
+    drop(
+        crate::transcript_db::TranscriptDb::open_at(data_dir.join("transcript.db"))
+            .map_err(|error| schema_open_error("transcript.db", error))?,
+    );
     crate::book_composition::store::initialize_database_at(&data_dir.join("book_composition.db"))
         .map_err(TransferError::Database)?;
     drop(
@@ -5361,6 +5574,7 @@ fn open_import_connection(data_dir: &Path) -> Result<Connection, TransferError> 
         ("spread_shift", "spread_shift.db"),
         ("book_composition", "book_composition.db"),
         ("ai_caption", "ai_caption.db"),
+        ("transcript", "transcript.db"),
         ("folder_pin", "folder_thumb_pins.db"),
         ("video_pin", "video_pins.db"),
     ] {
@@ -5398,6 +5612,7 @@ fn open_import_connection(data_dir: &Path) -> Result<Connection, TransferError> 
         "spread_shift",
         "book_composition",
         "ai_caption",
+        "transcript",
         "folder_pin",
         "video_pin",
     ] {
@@ -5426,6 +5641,8 @@ struct ApplyEntryOutcome {
     spread_shift: SpreadShiftFamilyChanges,
     composition: CompositionFamilyChanges,
     ai_caption_changed: bool,
+    transcript_changed: bool,
+    store_mutations: crate::rename_key_migration::StoreMutationEffects,
     rotation_keys: BTreeSet<String>,
 }
 
@@ -5485,6 +5702,52 @@ fn apply_ai_caption(
         key, caption.mtime_ms, caption.size, caption.model_id, caption.prompt_version, caption.lang,
         caption.caption, caption.visible_text, keywords, caption.cover_ref, caption.created_at, caption.rotation,
     ]).map(|count| count > 0).map_err(db_error)
+}
+
+fn validate_portable_transcript(transcript: &PortableTranscript) -> Result<(), TransferError> {
+    crate::transcript_db::validate_transcript(&transcript.segments, transcript.duration_ms)
+        .map_err(|error| TransferError::Invalid(format!("文字起こし: {error}")))?;
+    if transcript.size > i64::MAX as u64 || transcript.audio_stream > i64::MAX as usize {
+        return Err(TransferError::Invalid(
+            "文字起こしの署名またはトラック番号が不正です".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn apply_transcript(
+    tx: &Connection,
+    key: &str,
+    transcript: Option<&PortableTranscript>,
+) -> Result<bool, TransferError> {
+    let Some(transcript) = transcript else {
+        return tx
+            .prepare_cached("DELETE FROM transcript.transcripts WHERE item_key=?1")
+            .map_err(db_error)?
+            .execute([key])
+            .map(|count| count > 0)
+            .map_err(db_error);
+    };
+    let segments = serde_json::to_string(&transcript.segments)
+        .map_err(|error| TransferError::Invalid(error.to_string()))?;
+    let removed_counts = serde_json::to_string(&transcript.removed_counts)
+        .map_err(|error| TransferError::Invalid(error.to_string()))?;
+    // 同じ取り込みでは版番号も索引反映待ちも進めない。
+    tx.prepare_cached("INSERT INTO transcript.transcripts
+        (item_key,mtime,size,audio_stream,model_id,config_version,lang,duration_ms,segments,removed_counts,status,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'ok',?11)
+        ON CONFLICT(item_key) DO UPDATE SET mtime=excluded.mtime,size=excluded.size,audio_stream=excluded.audio_stream,
+            model_id=excluded.model_id,config_version=excluded.config_version,lang=excluded.lang,duration_ms=excluded.duration_ms,
+            segments=excluded.segments,removed_counts=excluded.removed_counts,status='ok',created_at=excluded.created_at
+        WHERE transcripts.mtime IS NOT excluded.mtime OR transcripts.size IS NOT excluded.size
+            OR transcripts.audio_stream IS NOT excluded.audio_stream OR transcripts.model_id IS NOT excluded.model_id
+            OR transcripts.config_version IS NOT excluded.config_version OR transcripts.lang IS NOT excluded.lang
+            OR transcripts.duration_ms IS NOT excluded.duration_ms OR transcripts.segments IS NOT excluded.segments
+            OR transcripts.removed_counts IS NOT excluded.removed_counts OR transcripts.status IS NOT 'ok'
+            OR transcripts.created_at IS NOT excluded.created_at").map_err(db_error)?
+        .execute(params![key,transcript.mtime,transcript.size,transcript.audio_stream as i64,transcript.model_id,
+            transcript.config_version,transcript.lang,transcript.duration_ms,segments,removed_counts,transcript.created_at])
+        .map(|count| count > 0).map_err(db_error)
 }
 
 fn apply_entry(
@@ -5547,6 +5810,23 @@ fn apply_entry(
         );
     if sections.ai_captions {
         outcome.ai_caption_changed = apply_ai_caption(tx, &base_key, entry.ai_caption.as_ref())?;
+    }
+    if sections.transcripts {
+        outcome.transcript_changed = apply_transcript(tx, &base_key, entry.transcript.as_ref())?;
+    }
+    for descriptor in crate::rename_key_migration::STORES {
+        let changed = match descriptor.display_cache {
+            Some(crate::rename_key_migration::StoreDisplayCache::Caption) => {
+                outcome.ai_caption_changed
+            }
+            Some(crate::rename_key_migration::StoreDisplayCache::Transcript) => {
+                outcome.transcript_changed
+            }
+            None => false,
+        };
+        if changed {
+            outcome.store_mutations.record_rows_changed(descriptor, 1);
+        }
     }
     if sections.ratings {
         delete_page_key_family(
@@ -6191,23 +6471,63 @@ fn insert_folder_pin(
         ));
         return Ok(Some(reason));
     }
-    portable_folder_pin_source(pin)
+    let source = portable_folder_pin_source(pin)
         .ok_or_else(|| TransferError::Invalid("代表サムネ設定が不正です".into()))?;
-    tx.prepare_cached(
-        "INSERT INTO folder_pin.folder_thumb_pins
-                (container_key, source_kind, source_rel, source_entry, source_page)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+    let (crop, skipped) = match pin.cover_crop {
+        None => (None, None),
+        Some(values) if source.supports_cover_crop() => {
+            match crate::folder_thumb_pins::CoverCrop::new(values) {
+                Ok(crop) => (crop, None),
+                Err(_) => (
+                    None,
+                    Some("代表サムネの範囲が不正なため、範囲だけをスキップしました".to_owned()),
+                ),
+            }
+        }
+        Some(_) => (
+            None,
+            Some("代表サムネの範囲を適用できない画像のため、範囲だけをスキップしました".to_owned()),
+        ),
+    };
+    let columns = [
+        "container_key",
+        "source_kind",
+        "source_rel",
+        "source_entry",
+        "source_page",
+        "cover_crop_x0",
+        "cover_crop_y0",
+        "cover_crop_x1",
+        "cover_crop_y1",
+        "cover_crop_source",
+    ]
+    .map(str::to_owned);
+    use rusqlite::types::Value;
+    let values = [
+        Value::Text(key.into()),
+        Value::Text(pin.source_kind.clone()),
+        Value::Text(pin.source_rel.clone()),
+        pin.source_entry.clone().map_or(Value::Null, Value::Text),
+        pin.source_page
+            .map_or(Value::Null, |page| Value::Integer(i64::from(page))),
+        crop.map_or(Value::Null, |c| Value::Integer(i64::from(c.values()[0]))),
+        crop.map_or(Value::Null, |c| Value::Integer(i64::from(c.values()[1]))),
+        crop.map_or(Value::Null, |c| Value::Integer(i64::from(c.values()[2]))),
+        crop.map_or(Value::Null, |c| Value::Integer(i64::from(c.values()[3]))),
+        crop.map_or(Value::Null, |_| Value::Text(source.cover_crop_binding())),
+    ];
+    crate::folder_thumb_pins::write_pin_values(
+        tx,
+        "folder_pin.folder_thumb_pins",
+        &columns,
+        &values,
+        crate::folder_thumb_pins::PinRowWrite::Insert,
     )
-    .map_err(db_error)?
-    .execute(params![
-        key,
-        pin.source_kind,
-        pin.source_rel,
-        pin.source_entry,
-        pin.source_page,
-    ])
     .map_err(db_error)?;
-    Ok(None)
+    if let Some(reason) = &skipped {
+        crate::logger::log(format!("metadata import: {key}: {reason}"));
+    }
+    Ok(skipped)
 }
 
 fn delete_container_family(
@@ -7790,6 +8110,114 @@ mod tests {
         ensure_database_schemas(path).unwrap();
     }
 
+    #[test]
+    fn section1675_inner_resume_transfer_excluded() {
+        use crate::book_resume_db::{BookResumeDb, BookResumeWriter, PageIdentity};
+        use crate::book_resume_key::BookResumeKey;
+        let temp = tempfile::TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        let source_data = temp.path().join("source-data");
+        let destination_data = temp.path().join("destination-data");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        let source_book = source.join("book.zip");
+        let destination_book = destination.join("book.zip");
+        fs::write(&source_book, b"same archive fixture").unwrap();
+        fs::write(&destination_book, b"same archive fixture").unwrap();
+        init_data_dir(&source_data);
+        init_data_dir(&destination_data);
+        Connection::open(source_data.join("rating.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO ratings (path,stars,rated_at_ms,source_path,kind)
+                 VALUES (?1,4,1234,?2,?3)",
+                params![
+                    crate::path_key::normalize_keep_drive(&source_book),
+                    source_book.to_string_lossy().as_ref(),
+                    crate::rating_db::RatingItemKind::ZipFile.to_db(),
+                ],
+            )
+            .unwrap();
+        let source_inner = BookResumeKey::archive(&source_book, &["A".into()]).unwrap();
+        let source_root = BookResumeKey::legacy(&source_book);
+        let destination_root = BookResumeKey::legacy(&destination_book);
+        let destination_inner = BookResumeKey::archive(&destination_book, &["A".into()]).unwrap();
+        let destination_sibling = BookResumeKey::archive(&destination_book, &["B".into()]).unwrap();
+        for (data, root, inner, book, page, entry) in [
+            (
+                &source_data,
+                &source_root,
+                &source_inner,
+                &source_book,
+                2,
+                "A/003.jpg",
+            ),
+            (
+                &destination_data,
+                &destination_root,
+                &destination_sibling,
+                &destination_book,
+                8,
+                "B/009.jpg",
+            ),
+        ] {
+            let writer = BookResumeWriter::spawn_at(data.join("book_resume.db")).unwrap();
+            assert!(writer.record_key_identity(root, page + 40, None, None));
+            assert!(writer.record_key_identity(
+                inner,
+                page,
+                None,
+                Some(PageIdentity::Archive {
+                    container: crate::path_key::normalize_keep_drive(book),
+                    entry_name: entry.into(),
+                })
+            ));
+            // Drop drains the real typed writer before the export/import transaction.
+            drop(writer);
+        }
+        let before = BookResumeDb::open_at(&destination_data.join("book_resume.db")).unwrap();
+        let root_before = before.get_position_key(&destination_root).unwrap();
+        let sibling_before = before.get_position_key(&destination_sibling).unwrap();
+        assert_eq!(before.count(), 2);
+        drop(before);
+        let cancel = AtomicBool::new(false);
+        export_at(&source_data, &source, false, &cancel, no_progress).unwrap();
+        let manifest = read_manifest(&source, &cancel).unwrap();
+        let wire = serde_json::to_string(&manifest).unwrap();
+        assert!(!wire.contains("miv:zipbook:"));
+        assert!(!wire.contains("book_resume"));
+        copy_sidecar_bundle(&source, &destination);
+        let imported = import_at(&destination_data, &destination, &cancel, no_progress).unwrap();
+        assert_eq!(imported.failed_entries, 0);
+        assert_eq!(
+            Connection::open(destination_data.join("rating.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT stars,kind FROM ratings WHERE path=?1",
+                    [crate::path_key::normalize_keep_drive(&destination_book)],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                )
+                .unwrap(),
+            (4, crate::rating_db::RatingItemKind::ZipFile.to_db())
+        );
+        let after = BookResumeDb::open_at(&destination_data.join("book_resume.db")).unwrap();
+        assert_eq!(after.count(), 2);
+        assert_eq!(after.get_position_key(&destination_root), Some(root_before));
+        assert_eq!(
+            after.get_position_key(&destination_sibling),
+            Some(sibling_before)
+        );
+        assert!(after.get_position_key(&destination_inner).is_none());
+        assert!(after.get_position_key(&source_inner).is_none());
+        let source_after = BookResumeDb::open_at(&source_data.join("book_resume.db")).unwrap();
+        assert_eq!(source_after.count(), 2);
+        assert_eq!(
+            source_after.get_position_key(&source_inner).unwrap().page,
+            2
+        );
+    }
+
     fn transfer_caption() -> PortableAiCaption {
         PortableAiCaption {
             rotation: 90,
@@ -7864,6 +8292,264 @@ mod tests {
     }
 
     #[test]
+    fn image_combine_recipes_are_excluded_from_metadata_export_and_import() {
+        use crate::image_combine::store::{load_recipe, save_recipe};
+        use crate::image_combine::{
+            CombineFormat, CombineItemSpec, CombineOptions, CombineRecipe, CombineSourceRef,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("images");
+        let source_data = temp.path().join("source-data");
+        let destination_data = temp.path().join("destination-data");
+        fs::create_dir_all(&root).unwrap();
+        init_data_dir(&source_data);
+        init_data_dir(&destination_data);
+        let output = root.join("joined.png");
+        fs::write(&output, b"image bytes").unwrap();
+        set_rating(&source_data, &output, 4);
+        let recipe = CombineRecipe {
+            v: 1,
+            options: CombineOptions::default(),
+            format: CombineFormat::Png,
+            items: vec![CombineItemSpec {
+                composition_identity: None,
+                annotation_space: None,
+                source: CombineSourceRef::File {
+                    path: temp.path().join("private-input.png"),
+                },
+                label_override: Some("PRIVATE-COMBINE-LABEL-904".into()),
+            }],
+        };
+        save_recipe(&source_data, &output, &recipe).unwrap();
+        let cancel = AtomicBool::new(false);
+        export_at(&source_data, &root, false, &cancel, no_progress).unwrap();
+        let bundle = root.join(SIDECAR_FILENAME);
+        let manifest = read_bundle_manifest(&root, &cancel).unwrap();
+        let shards = bundle_generation_dir(&bundle, &manifest.generation).join(SHARDS_DIRNAME);
+        for file in fs::read_dir(shards).unwrap() {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!text.contains("private-input.png"));
+            assert!(!text.contains("PRIVATE-COMBINE-LABEL-904"));
+            assert!(!text.contains("combine_recipes"));
+        }
+        let imported = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+        assert_eq!(imported.failed_entries, 0);
+        assert!(!destination_data.join("combine.db").exists());
+        assert!(load_recipe(&destination_data, &output).unwrap().is_none());
+        let mut destination_recipe = recipe.clone();
+        destination_recipe.items[0].label_override = Some("keep destination composition".into());
+        save_recipe(&destination_data, &output, &destination_recipe).unwrap();
+        let repeated = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+        assert_eq!(repeated.failed_entries, 0);
+        assert!(!repeated.committed.store_mutations.combine_index_stale());
+        assert_eq!(
+            load_recipe(&destination_data, &output).unwrap(),
+            Some(destination_recipe)
+        );
+        assert_eq!(load_recipe(&source_data, &output).unwrap(), Some(recipe));
+    }
+
+    #[test]
+    fn derived_text_export_skips_unpublished_schema_and_reads_published_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let data = temp.path().join("data");
+        fs::create_dir_all(&root).unwrap();
+        init_data_dir(&data);
+        let path = root.join("voice.mp4");
+        fs::write(&path, b"audio").unwrap();
+        for filename in ["ai_caption.db", "transcript.db"] {
+            fs::remove_file(data.join(filename)).unwrap();
+            // 初回 open 後、DDL と user_version の公開 commit より前の状態。
+            Connection::open(data.join(filename)).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let before = export_at(&data, &root, false, &cancel, no_progress).unwrap();
+        assert_eq!((before.ai_captions, before.transcripts), (0, 0));
+        crate::ai_caption_db::CaptionDb::open_at(data.join("ai_caption.db")).unwrap();
+        let key = crate::transcript_db::TranscriptDb::normalize_path(&path);
+        set_transfer_caption(&data, &key, "ok", &transfer_caption());
+        let db = crate::transcript_db::TranscriptDb::open_at(data.join("transcript.db")).unwrap();
+        db.save(&crate::transcript_db::SaveRequest {
+            item_path: path.clone(),
+            signature: crate::transcript_db::FileSignature::from_metadata(
+                &fs::metadata(&path).unwrap(),
+            )
+            .unwrap(),
+            model_id: "test".into(),
+            config_version: 1,
+            lang: "ja".into(),
+            result: crate::transcript_db::TranscriptResult::Ok {
+                segments: vec![(0, 0, "言葉".into())],
+                removed_counts: Default::default(),
+                duration_ms: 0,
+                audio_stream: 0,
+            },
+        })
+        .unwrap();
+        drop(db);
+        let published = export_at(&data, &root, false, &cancel, no_progress).unwrap();
+        assert_eq!((published.ai_captions, published.transcripts), (1, 1));
+    }
+
+    #[test]
+    fn derived_text_export_rejects_unknown_version_and_published_missing_table() {
+        for filename in ["ai_caption.db", "transcript.db"] {
+            for version in [1, 2] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().join("root");
+                let data = temp.path().join("data");
+                fs::create_dir_all(&root).unwrap();
+                fs::write(root.join("voice.mp4"), b"audio").unwrap();
+                init_data_dir(&data);
+                fs::remove_file(data.join(filename)).unwrap();
+                let conn = Connection::open(data.join(filename)).unwrap();
+                conn.pragma_update(None, "user_version", version).unwrap();
+                drop(conn);
+                assert!(
+                    export_at(&data, &root, false, &AtomicBool::new(false), no_progress).is_err(),
+                    "{filename}: version {version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transcript_transfer_roundtrip_counts_noop_and_explicit_empty_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let source = temp.path().join("source");
+        let destination = temp.path().join("destination");
+        fs::create_dir_all(&root).unwrap();
+        init_data_dir(&source);
+        init_data_dir(&destination);
+        let path = root.join("voice.mp4");
+        fs::write(&path, b"audio").unwrap();
+        let req = crate::transcript_db::SaveRequest {
+            item_path: path.clone(),
+            signature: crate::transcript_db::FileSignature::from_metadata(
+                &fs::metadata(&path).unwrap(),
+            )
+            .unwrap(),
+            model_id: "whisper@abc".into(),
+            config_version: 1,
+            lang: "ja".into(),
+            result: crate::transcript_db::TranscriptResult::Ok {
+                segments: vec![(0, 1234, "保存する言葉".into())],
+                removed_counts: crate::transcript_db::RemovedCounts {
+                    stock: 2,
+                    repeat: 3,
+                },
+                audio_stream: 1,
+                duration_ms: 1234,
+            },
+        };
+        let db = crate::transcript_db::TranscriptDb::open_at(source.join("transcript.db")).unwrap();
+        db.save(&req).unwrap();
+        let key = crate::transcript_db::TranscriptDb::normalize_path(&path);
+        let expected = db.get(&key).unwrap().unwrap();
+        drop(db);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            export_at(&source, &root, false, &cancel, no_progress)
+                .unwrap()
+                .transcripts,
+            1
+        );
+        let manifest = read_bundle_manifest(&root, &cancel).unwrap();
+        assert!(manifest.sections.transcripts);
+        assert_eq!(manifest.version, TRANSCRIPT_FORMAT_VERSION);
+        let imported = import_at(&destination, &root, &cancel, no_progress).unwrap();
+        assert_eq!(imported.failed_entries, 0);
+        assert_eq!(imported.committed.transcripts, 1);
+        assert!(
+            imported
+                .committed
+                .store_mutations
+                .transcript_display_stale()
+        );
+        assert!(imported.committed.store_mutations.derived_text_changed());
+        let destination_db =
+            crate::transcript_db::TranscriptDb::open_read_only(destination.join("transcript.db"))
+                .unwrap()
+                .unwrap();
+        let actual = destination_db.get(&key).unwrap().unwrap();
+        assert_eq!(actual.signature, expected.signature);
+        assert_eq!(actual.segments, expected.segments);
+        assert_eq!(actual.removed_counts, expected.removed_counts);
+        assert_eq!(actual.audio_stream, expected.audio_stream);
+        assert_eq!(actual.created_at, expected.created_at);
+        assert!(!actual.indexed);
+        drop(destination_db);
+        let noop = import_at(&destination, &root, &cancel, no_progress).unwrap();
+        assert_eq!(noop.committed.transcripts, 0);
+        assert!(!noop.committed.store_mutations.transcript_display_stale());
+        let mut disabled = manifest.clone();
+        disabled.sections.transcripts = false;
+        fs::write(
+            root.join(SIDECAR_FILENAME).join(BUNDLE_MANIFEST_FILENAME),
+            serde_json::to_vec(&disabled).unwrap(),
+        )
+        .unwrap();
+        rewrite_root_shard_entries(&root, &cancel, |entry| entry.transcript = None);
+        let ignored = import_at(&destination, &root, &cancel, no_progress).unwrap();
+        assert!(!ignored.changed.transcripts);
+        assert_eq!(ignored.committed.transcripts, 0);
+        fs::write(
+            root.join(SIDECAR_FILENAME).join(BUNDLE_MANIFEST_FILENAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let removed = import_at(&destination, &root, &cancel, no_progress).unwrap();
+        assert_eq!(removed.committed.transcripts, 1);
+        assert!(removed.committed.store_mutations.transcript_display_stale());
+        let conn = Connection::open(destination.join("transcript.db")).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM transcripts", [], |row| row
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM transcript_removed WHERE item_key=?1",
+                [&key],
+                |row| row.get::<_, usize>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn transcript_and_caption_import_effects_follow_store_descriptors() {
+        let transcript = ImportChangedSections {
+            transcripts: true,
+            ..Default::default()
+        }
+        .store_mutations();
+        assert!(transcript.transcript_display_stale());
+        assert!(transcript.derived_text_changed());
+        assert!(!transcript.caption_display_stale());
+        let caption = ImportChangedSections {
+            ai_captions: true,
+            ..Default::default()
+        }
+        .store_mutations();
+        assert!(caption.derived_text_changed());
+        assert!(caption.caption_display_stale());
+        assert!(!caption.transcript_display_stale());
+        let pins = ImportChangedSections {
+            thumbnail_pins: true,
+            ..Default::default()
+        }
+        .store_mutations();
+        assert!(pins.caption_display_stale());
+        assert!(!pins.derived_text_changed());
+        assert!(!pins.transcript_display_stale());
+    }
+
+    #[test]
     fn ai_caption_transfer_roundtrip_counts_noop_and_explicit_empty_removal() {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().join("root");
@@ -7896,7 +8582,7 @@ mod tests {
         let exported = export_at(&source_data, &root, false, &cancel, no_progress).unwrap();
         assert_eq!(exported.ai_captions, 1);
         let manifest = read_bundle_manifest(&root, &cancel).unwrap();
-        assert_eq!(manifest.version, 12);
+        assert_eq!(manifest.version, FORMAT_VERSION);
         assert!(manifest.sections.ai_captions);
         visit_bundle_entries(&root, &manifest, &cancel, |entry, _, _| {
             if entry.path == "image.jpg" {
@@ -9145,6 +9831,7 @@ mod tests {
             spread_shift_family: None,
             composition_family: None,
             ai_caption: None,
+            transcript: None,
             nested_containers: Vec::new(),
             video_pin: None,
             virtual_items: Vec::new(),
@@ -9325,6 +10012,7 @@ mod tests {
                 spread_shift_family: None,
                 composition_family: None,
                 ai_caption: None,
+                transcript: None,
                 nested_containers: Vec::new(),
                 video_pin: None,
                 virtual_items: Vec::new(),
@@ -10951,6 +11639,7 @@ mod tests {
                 spread_shift_family: None,
                 composition_family: None,
                 ai_caption: None,
+                transcript: None,
                 nested_containers: vec![PortableNestedContainer {
                     member_key: mixed_container.to_string(),
                     state: PortableContainerState {
@@ -11042,7 +11731,7 @@ mod tests {
             90
         );
         let snapshot = load_import_page_state_snapshot(&data_dir).unwrap();
-        assert!(snapshot.rotated.contains(&canonical_key));
+        assert!(snapshot.rotated.contains_key(&canonical_key));
         let stripped_base = crate::path_key::normalize(&root.join("book.zip"));
         let canonical_container_key = join_container_key(&stripped_base, mixed_container);
         let raw_container_key = format!("{stripped_base}/{mixed_container}");
@@ -11108,6 +11797,7 @@ mod tests {
                 spread_shift_family: None,
                 composition_family: None,
                 ai_caption: None,
+                transcript: None,
                 nested_containers: Vec::new(),
                 video_pin: None,
                 virtual_items: vec![virtual_item("A/B"), virtual_item(r"A\B")],
@@ -11989,7 +12679,7 @@ mod tests {
                 Err(TransferError::Invalid(message))
                     if message.contains("未対応のバージョン")
                         && message.contains(&version.to_string())
-                        && message.contains("v7 / v8 / v9 / v10 / v11 / v12を受け入れます")
+                    && message.contains("v7 / v8 / v9 / v10 / v11 / v12 / v13 / v14を受け入れます")
             ));
         }
     }
@@ -13286,6 +13976,7 @@ mod tests {
                 spread_shift_family: None,
                 composition_family: None,
                 ai_caption: None,
+                transcript: None,
                 nested_containers: Vec::new(),
                 video_pin: None,
                 virtual_items: Vec::new(),
@@ -13398,6 +14089,7 @@ mod tests {
             source_rel: "../outside.jpg".to_string(),
             source_entry: None,
             source_page: None,
+            cover_crop: None,
         });
         assert!(matches!(
             validate_manifest(&invalid_pin),
@@ -13410,6 +14102,7 @@ mod tests {
             source_rel: "book.future".to_string(),
             source_entry: None,
             source_page: None,
+            cover_crop: None,
         });
         assert!(validate_manifest(&unknown_pin).is_ok());
 
@@ -13516,6 +14209,7 @@ mod tests {
                 spread_shift_family: None,
                 composition_family: None,
                 ai_caption: None,
+                transcript: None,
                 nested_containers: Vec::new(),
                 video_pin: None,
                 virtual_items: Vec::new(),
@@ -13618,5 +14312,135 @@ mod tests {
             crate::book_bookmarks::resolve_relative_page_path(&album, "chapter/future.jpg"),
             crate::book_bookmarks::RelativePagePathResolution::Missing(_)
         ));
+    }
+
+    #[test]
+    fn cover_crop_metadata_roundtrip_ignores_stale_binding_and_v12_unknown_field() {
+        use crate::folder_thumb_pins::{CoverCrop, FileKind, FolderPinSource, FolderThumbPinDb};
+        for (version, stale) in [
+            (FORMAT_VERSION, false),
+            (FORMAT_VERSION, true),
+            (COVER_CROP_FORMAT_VERSION, false),
+            (AI_CAPTION_FORMAT_VERSION, false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("root");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("a.jpg"), b"image").unwrap();
+            fs::write(root.join("b.jpg"), b"image").unwrap();
+            let source_data = temp.path().join("source-data");
+            let destination_data = temp.path().join("destination-data");
+            init_data_dir(&source_data);
+            init_data_dir(&destination_data);
+            let db = FolderThumbPinDb::open_at(&source_data.join("folder_thumb_pins.db")).unwrap();
+            let crop = CoverCrop::new([0, 0, 400_000, 1_000_000]).unwrap();
+            db.set_with_cover_crop(
+                &root,
+                &FolderPinSource::File {
+                    rel: "a.jpg".into(),
+                    kind: FileKind::Image,
+                },
+                crop,
+            )
+            .unwrap();
+            if stale {
+                // Export must validate stale bindings left by a DB predating the trigger.
+                Connection::open(source_data.join("folder_thumb_pins.db"))
+                    .unwrap()
+                    .execute_batch(
+                        "DROP TRIGGER folder_thumb_pin_clear_stale_cover_crop;
+                        UPDATE folder_thumb_pins SET source_rel='b.jpg'",
+                    )
+                    .unwrap();
+            }
+            let cancel = AtomicBool::new(false);
+            export_at(&source_data, &root, false, &cancel, no_progress).unwrap();
+            let exported = read_manifest(&root, &cancel).unwrap();
+            assert_eq!(exported.version, FORMAT_VERSION);
+            let pin = exported
+                .entries
+                .iter()
+                .find(|e| e.path == ".")
+                .unwrap()
+                .container_state
+                .folder_thumb_pin
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                pin.cover_crop,
+                if stale {
+                    None
+                } else {
+                    crop.map(|c| c.values())
+                }
+            );
+            if version < FORMAT_VERSION {
+                rewrite_transfer_version(&root, version);
+            }
+            let summary = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+            assert_eq!(summary.failed_entries, 0);
+            let imported =
+                FolderThumbPinDb::open_at(&destination_data.join("folder_thumb_pins.db"))
+                    .unwrap()
+                    .lookup(&root)
+                    .unwrap();
+            assert_eq!(imported.source.rel(), if stale { "b.jpg" } else { "a.jpg" });
+            assert_eq!(
+                imported.cover_crop,
+                if stale || version < COVER_CROP_FORMAT_VERSION {
+                    None
+                } else {
+                    crop
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn cover_crop_metadata_invalid_range_reports_skip_and_still_imports_pin() {
+        use crate::folder_thumb_pins::{FileKind, FolderPinSource, FolderThumbPinDb};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.jpg"), b"image").unwrap();
+        let source_data = temp.path().join("source-data");
+        let destination_data = temp.path().join("destination-data");
+        init_data_dir(&source_data);
+        init_data_dir(&destination_data);
+        FolderThumbPinDb::open_at(&source_data.join("folder_thumb_pins.db"))
+            .unwrap()
+            .set(
+                &root,
+                &FolderPinSource::File {
+                    rel: "a.jpg".into(),
+                    kind: FileKind::Image,
+                },
+            )
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        export_at(&source_data, &root, false, &cancel, no_progress).unwrap();
+        rewrite_root_shard_entries(&root, &cancel, |entry| {
+            if let Some(pin) = &mut entry.container_state.folder_thumb_pin {
+                pin.cover_crop = Some([0, 0, 9_999, 1_000_000]);
+            }
+        });
+        let summary = import_at(&destination_data, &root, &cancel, no_progress).unwrap();
+        assert_eq!(summary.failed_entries, 1);
+        assert_eq!(summary.failed_items.len(), 1);
+        assert!(!summary.failed_items[0].reason.is_empty());
+        let imported = FolderThumbPinDb::open_at(&destination_data.join("folder_thumb_pins.db"))
+            .unwrap()
+            .lookup(&root)
+            .unwrap();
+        assert_eq!(imported.source.rel(), "a.jpg");
+        assert_eq!(imported.cover_crop, None);
+        for malformed in [
+            serde_json::json!([-1, 0, 500_000, 1_000_000]),
+            serde_json::json!([0, 0, 10]),
+            serde_json::json!("bad"),
+        ] {
+            let parsed: PortableFolderThumbPin = serde_json::from_value(serde_json::json!({"source_kind":"image", "source_rel":"a.jpg", "source_entry":null,"source_page":null,"cover_crop":malformed})).unwrap();
+            assert!(crate::folder_thumb_pins::CoverCrop::new(parsed.cover_crop.unwrap()).is_err());
+        }
     }
 }

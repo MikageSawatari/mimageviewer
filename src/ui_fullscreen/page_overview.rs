@@ -201,12 +201,16 @@ impl App {
         ctx.data(|data| data.get_temp(page_overview_layout_cache_id(view)))
     }
 
-    pub(super) fn draw_page_overview_window_close(ui: &mut egui::Ui, surface: egui::Rect) -> bool {
-        let rect = egui::Rect::from_min_size(
+    pub(crate) fn page_overview_window_close_rect(surface: egui::Rect) -> egui::Rect {
+        egui::Rect::from_min_size(
             egui::pos2(surface.right() - 28.0, surface.top() + 4.0),
             egui::vec2(24.0, 24.0),
         )
-        .intersect(surface);
+        .intersect(surface)
+    }
+
+    pub(super) fn draw_page_overview_window_close(ui: &mut egui::Ui, surface: egui::Rect) -> bool {
+        let rect = Self::page_overview_window_close_rect(surface);
         let _response = ui.interact(
             rect,
             ui.scope_id().with("overview-window-close"),
@@ -509,26 +513,26 @@ impl App {
             return false;
         };
         let sibling = matches!(action, KeyAction::FsSiblingPrev | KeyAction::FsSiblingNext);
-        if !sibling && self.staged_smart_fullscreen_ctrl_step_available() {
+        if self.list_origin_fullscreen_navigation_can_accumulate(sibling) {
             return true;
         }
         if self.fs_navigation_sequence_blocks_new_target() {
             return false;
         }
         if self.fs_nav_is_locked() {
-            return (!sibling
+            return ((!sibling || self.collection_sibling_navigation_origin_available())
                 && self
                     .top_level_grid_view
                     .collection_outer_navigation_available(true))
                 || self.locked_fullscreen_folder_nav_request(sibling).is_some();
         }
-        let collection_available =
-            !sibling && self.collection_outer_fullscreen_navigation_available(idx);
-        let detached_collection_origin = self.top_level_grid_view.collection_session().is_none()
-            && matches!(
-                self.top_level_grid_view.return_to(),
-                Some(crate::app::top_level_grid_view::TopLevelGridRestore::Collection(_))
-            );
+        let collection_available = self.collection_outer_fullscreen_navigation_available(idx)
+            && (!sibling || self.collection_sibling_navigation_origin_available());
+        let detached_collection_origin = if sibling {
+            self.independent_collection_sibling_navigation_available()
+        } else {
+            self.has_detached_collection_navigation_origin()
+        };
         if collection_available && detached_collection_origin {
             return true;
         }
@@ -537,7 +541,8 @@ impl App {
             if self.detached_physical_folder_nav_available() {
                 return self.effective_folder().is_some();
             }
-            if collection_available
+            if !sibling
+                && collection_available
                 && matches!(
                     self.navigation_scope,
                     crate::app::ViewerNavigationScope::CollectionRoot
@@ -560,16 +565,19 @@ impl App {
                 && self.favsearch.nav_stack.first().is_some()
                 && self.favsearch.nav_stack.last().is_some();
         }
+        if self.tag_view.active {
+            return self.list_order_position().is_some();
+        }
         if self.show_search_bar || self.items_are_subfolder_expansion_view {
             return false;
         }
         if sibling && self.items_are_smart_folder_view {
             return false;
         }
-        if !sibling
-            && (self.zip_nav.is_some()
-                || collection_available
-                || self.top_level_grid_view.smart_folder().is_some())
+        if collection_available
+            || self.smart_folder_book_navigation_available()
+            || (!sibling
+                && (self.zip_nav.is_some() || self.top_level_grid_view.smart_folder().is_some()))
         {
             return true;
         }
@@ -815,6 +823,10 @@ impl App {
                 self.toggle_detached_viewer_mode();
                 None
             }
+            action if Self::CVD_SIM_ACTIONS.contains(action) => {
+                self.execute_cvd_sim_action(ctx, *action);
+                None
+            }
             KeyAction::ToggleAlwaysOnTop => {
                 self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
                 None
@@ -1031,6 +1043,7 @@ impl App {
                 !in_chrome && !self.any_dialog_open() && !front.middle_owned,
                 crate::app::ActionSurface::Viewer,
                 !front.owns_release(egui::PointerButton::Middle),
+                None,
             );
             let initial_idx = self.fullscreen_idx;
             close_requested |= self.handle_viewer_right_drag_frame(
@@ -1599,6 +1612,93 @@ mod thumbnail_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_view_page_overview_acceptance_matches_result_position_and_rejects_locked_continuation() {
+        use crate::app::top_level_grid_view::{TopLevelGridSurface, TopLevelSearchView};
+        use crate::app::{ListOrderEntry, ListOrderEntryKind, ListOrderScope, ListOrderSnapshot};
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("book");
+        app.tag_view.active = true;
+        app.tag_view.run = 7;
+        app.top_level_grid_view
+            .begin(TopLevelGridSurface::Search(TopLevelSearchView::Tag), None);
+        app.current_folder = Some(root.clone());
+        app.items = vec![GridItem::Image(root.join("page.png"))];
+        app.fullscreen_idx = Some(0);
+        app.list_order = Some(Arc::new(ListOrderSnapshot {
+            owner: app.virtual_list_context_id(),
+            scope: ListOrderScope::Tag { run: 7 },
+            entries: vec![ListOrderEntry {
+                path: root.clone(),
+                kind: ListOrderEntryKind::Folder,
+            }]
+            .into(),
+        }));
+        for action in [KeyAction::FsCtrlNavNext, KeyAction::FsSiblingNext] {
+            assert!(!app.page_overview_folder_navigation_available(action));
+            app.tag_view.nav_stack = vec![root.clone()];
+            assert!(app.page_overview_folder_navigation_available(action));
+            app.current_folder = Some(app.tmp.path().join("outside"));
+            assert!(!app.page_overview_folder_navigation_available(action));
+            app.current_folder = Some(root.clone());
+            app.tag_view.nav_stack.clear();
+        }
+        app.tag_view.nav_stack = vec![root];
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        for sibling in [false, true] {
+            assert!(app.locked_fullscreen_folder_nav_request(sibling).is_none());
+        }
+        for action in [KeyAction::FsCtrlNavNext, KeyAction::FsSiblingNext] {
+            assert!(!app.page_overview_folder_navigation_available(action));
+        }
+    }
+
+    #[test]
+    fn section1763_overview_accepts_smart_sibling_worker_and_display_wait() {
+        use crate::app::top_level_grid_view::{SmartFolderViewState, TopLevelGridSurface};
+        let mut app = crate::app::setup_app_for_test();
+        let book = app.tmp.path().join("book");
+        let mut state = SmartFolderViewState::root(uuid::Uuid::new_v4(), vec![book.clone()]);
+        assert!(state.enter_containing_path(&book));
+        app.top_level_grid_view
+            .begin(TopLevelGridSurface::SmartFolder(state.clone()), None);
+        app.current_folder = Some(book);
+        app.items = vec![GridItem::Image(app.tmp.path().join("book/page.png"))];
+        app.visible_indices = vec![0];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.fullscreen_idx = Some(0);
+        let ctx = egui::Context::default();
+        app.begin_fs_folder_navigation_sequence(&ctx, 0);
+        assert!(app.start_smart_folder_scope_nav(true, true));
+        assert!(app.fs_navigation_sequence_blocks_new_target());
+        assert!(app.page_overview_folder_navigation_available(KeyAction::FsSiblingNext));
+        app.cancel_pending_folder_nav();
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        assert!(app.page_overview_folder_navigation_available(KeyAction::FsSiblingPrev));
+        app.handle_fullscreen_sibling_nav_context(&ctx, 0, false, false);
+        assert!(matches!(
+            app.inflight_fullscreen_folder_nav_mode(false),
+            Some(crate::app::FolderNavMode::SmartFolder { .. })
+        ));
+        app.cancel_pending_folder_nav();
+        #[cfg(windows)]
+        {
+            // A retained main Smart state never changes an independent physical viewer's
+            // sibling display-wait mode into DFS.
+            app.navigation_scope = crate::app::ViewerNavigationScope::DetachedPhysical;
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.detached_viewer_independent_active = true;
+            app.fs_nav_locked_gen = Some(app.items_generation);
+            app.handle_fullscreen_sibling_nav_context(&ctx, 0, true, false);
+            assert!(matches!(
+                app.inflight_fullscreen_folder_nav_mode(true),
+                Some(crate::app::FolderNavMode::SiblingFullscreen)
+            ));
+            app.cancel_pending_folder_nav();
+        }
+    }
 
     struct ClearOverviewKeyFrame;
     impl Drop for ClearOverviewKeyFrame {

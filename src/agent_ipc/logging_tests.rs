@@ -1,6 +1,37 @@
 use super::tests::Fixture;
 use super::*;
 
+#[test]
+fn transcript_result_logging_uses_counts_without_private_text() {
+    let result = Ok(Payload::Transcript(TranscriptReadResult::Present(
+        TranscriptPage {
+            info: TranscriptInfo {
+                model: "private-model".into(),
+                created_at: 1,
+                audio_stream: Some(0),
+                duration_secs: 1.0,
+                segment_count: 1,
+                char_count: 12,
+                stale: false,
+            },
+            segments: vec![TranscriptSegmentInfo {
+                start_secs: 0.0,
+                end_secs: 1.0,
+                text: TextValue {
+                    text: "private-conversation".into(),
+                    truncated: false,
+                },
+            }],
+            cursor: Some("private-cursor".into()),
+            truncated: true,
+        },
+    )));
+    assert_eq!(result_summary(&result), (1, "none"));
+    let line = request_log_line("get_transcript", Instant::now(), &result);
+    assert!(line.contains("tool=get_transcript") && line.contains("count=1"));
+    assert!(!line.contains("private"));
+}
+
 fn poll(fixture: &Fixture, version: u32) {
     // Match the adapter's fresh connection + Hello + Status for every poll.
     let connection = Connection::new(fixture.handlers.clone());
@@ -22,6 +53,93 @@ fn poll(fixture: &Fixture, version: u32) {
 
 fn lines(fixture: &Fixture) -> Vec<String> {
     fixture.handlers.lane_log.lock().unwrap().lines.clone()
+}
+
+#[test]
+fn search_input_history_is_private_in_agent_responses_and_logs() {
+    let fixture = Fixture::new();
+    fixture.seed_index();
+    let books = fixture._dir.path().join("books");
+    std::fs::create_dir(&books).unwrap();
+    let sentinel = "miv-history-sentinel-756";
+    crate::settings_db::with_db_result(|db| {
+        let mut settings = db.load_into_settings()?;
+        settings.book_root = Some(books.clone());
+        settings
+            .search_input_history
+            .record(crate::ui_pinned_search::PinnedSearchKind::Local, sentinel);
+        db.save_full(&settings)
+    })
+    .unwrap();
+    assert_eq!(
+        crate::settings_db::with_db_result(|db| db.load_into_settings())
+            .unwrap()
+            .search_input_history
+            .len(),
+        1
+    );
+    let collection = fixture
+        .runtime
+        .as_ref()
+        .unwrap()
+        .client()
+        .create_collection("public collection".into())
+        .unwrap()
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let connection = fixture.connection();
+    for (id, command) in [
+        Command::Status,
+        Command::ListLibrary {
+            kind: LibraryKind::Bookshelf,
+            stars: None,
+            max_stars: None,
+            limit: None,
+            cursor: None,
+        },
+        Command::GetCollection {
+            id: Some(collection.collection_id().to_string()),
+            name: None,
+            limit: None,
+            cursor: None,
+        },
+        Command::SearchItems {
+            query: "cat".into(),
+            kind: Some(ItemKind::Image),
+            limit: Some(2),
+            cursor: None,
+        },
+        Command::ListFolder {
+            path: books.to_string_lossy().into_owned(),
+            subresource: None,
+            min_stars: None,
+            max_stars: None,
+            kinds: None,
+            recursive: false,
+            max_depth: None,
+            name_contains: None,
+            extensions: None,
+            tagged: None,
+            limit: None,
+            cursor: None,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = fixture.call(&connection, id as u64 + 1, command);
+        assert!(response.result.is_ok(), "{response:?}");
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains(sentinel));
+        assert!(!json.contains("search_input_history"));
+    }
+    assert!(lines(&fixture).iter().all(|line| !line.contains(sentinel)));
+    assert!(
+        lines(&fixture)
+            .iter()
+            .all(|line| !line.contains("search_input_history"))
+    );
 }
 
 #[test]
@@ -113,6 +231,10 @@ fn polling_logs_permission_changes_errors_and_recovery_once() {
 fn polling_state_is_bounded_to_permission_epoch_and_error_kind() {
     let mut log = LaneLog::default();
     let snapshot = PermissionSnapshot {
+        current_view: false,
+        settings: false,
+
+        transcripts: false,
         level: AgentLevel::ReadOnly,
         thumbnails: false,
         gps: false,
@@ -133,6 +255,8 @@ fn polling_state_is_bounded_to_permission_epoch_and_error_kind() {
                 permission: snapshot,
                 fts_ready: ready,
                 remote_active: ready,
+                search_scope: Vec::new(),
+                search_scope_truncated: false,
             })),
         );
     }
@@ -168,6 +292,8 @@ fn normal_and_perf_emission_gate_quiets_polls_and_keeps_other_requests() {
                 permission: PermissionSnapshot::default(),
                 fts_ready: false,
                 remote_active: false,
+                search_scope: Vec::new(),
+                search_scope_truncated: false,
             }),
         ),
         ("cancel", Payload::Cancelled),

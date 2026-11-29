@@ -274,11 +274,21 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn book_bookmarks_key (self) -> Option < & 'a BookBookmarkProjectionKey >",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn book_bookmarks (self) -> & 'a [crate :: book_bookmarks :: BookBookmark]",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn book_bookmark_title_editing (self) -> bool",
-    // 1.350 cache deletion invalidates shared source owners without mounting parked contexts.
-    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn invalidate_converted_archive_sources_in_parked_contexts (& mut self)",
+    // 1.767 (9044445e6): an independent media window exchanged for a still window
+    // rebinds only the mounted reader's own host after its session/output retired;
+    // asserts the old binding belongs to the mounted context and never touches siblings.
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn replace_mounted_detached_window_binding (& mut self , old : u64) -> u64",
     // 1.347 explicit cache maintenance resets only terminal audio art in living owners.
     "inherent fn    App ::  pub (crate) fn invalidate_audio_art_terminals_after_catalog_maintenance (& mut self , parent : Option < & Path > ,) -> usize",
     "inherent fn    App ::  pub (crate) fn invalidate_all_continuous_specified_fit_references (& mut self)",
+    // 1.718 (cc85e8d3b): runs only when the rotation-page owner's values change.
+    // Each at-rest/retiring owner reloads its own legacy book covers that now need
+    // a different angle (same predicate as the live list); no mount or sibling swap.
+    "inherent fn    App ::  pub (crate) fn evict_legacy_cover_thumbnails (& mut self)",
+    // 1.773 §29: read-only capture and exact completion-driven eviction stay
+    // inside each mounted/at-rest/retiring owner; no projection or epoch change.
+    "inherent fn    App ::  pub (super) fn append_parked_cover_cache_inputs (& self , inputs : & mut super :: cover_rotation_cache :: CoverCacheInputs ,)",
+    "inherent fn    App ::  pub (super) fn evict_parked_automatic_covers (& mut self , completed : & [crate :: cover_rotation_cache :: InvalidationCompletion] ,)",
     // 1.337 reads the owning presentation to suppress automatic EffeTune in fullscreen.
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn presentation (self) -> ViewerPresentation",
     // RAW context-owned demand/park inventory and read-only mounted/at-rest view (3e57109e4).
@@ -298,7 +308,11 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     // 1.364 D2 keeps the accepted spread-shift owner in the bundle across mount/swap/fork.
     // 1.242 G1-G4 retains recipe/composition/editor state in this same context owner.
     // 1.444 freezes the main listing order in this bundle; forks leave it with the parent.
-    "item struct # [cfg (windows)] pub (in crate :: app) struct ViewerContextBundle { pub (in crate :: app) list_order : Option < Arc < super :: ListOrderSnapshot > > , pub (super) spread_shift : super :: spread_shift_owner :: ViewerSpreadShift , pub (super) book_composition : super :: book_composition_runtime :: ViewerBookComposition , pub (super) composition_editor : super :: book_composition_editor :: CompositionEditorState , pub (super) book_composition_permission : super :: book_composition_permission :: ViewerPresentationPermission }",
+    // 1.796 r5: the ephemeral exact spread origin shares this context owner;
+    // mount/swap preserve it, and a fork starts without it or its projection.
+    // 1.911 stage 2 (9ccc99e91, boxed in 51cce6c5a): the folder manual-order state is owned with
+    // the items in this same context; capture/swap move the Box and fork clones an independent copy.
+    "item struct # [cfg (windows)] pub (in crate :: app) struct ViewerContextBundle { pub (in crate :: app) list_order : Option < Arc < super :: ListOrderSnapshot > > , pub (in crate :: app) folder_order : Box < crate :: folder_order :: FolderOrderState > , pub (super) spread_shift : super :: spread_shift_owner :: ViewerSpreadShift , pub (super) spread_step : Option < super :: spread_shift_owner :: SpreadStep > , pub (super) book_composition : super :: book_composition_runtime :: ViewerBookComposition , pub (super) composition_editor : super :: book_composition_editor :: CompositionEditorState , pub (super) book_composition_permission : super :: book_composition_permission :: ViewerPresentationPermission }",
     "trait impl # [cfg (windows)]   ViewerContextBundle  Drop {   fn drop (& mut self) }",
     "item struct # [cfg (windows)] pub (in crate :: app) struct ContextRef < 'a > { }",
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn mounted (app : & 'a App) -> Self",
@@ -369,7 +383,8 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn pending_context_async_owners (self) -> Vec < ContextAsyncOwner >",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_removed_epub_generations (& mut self , removed : & [crate :: epub_cache :: GenerationRow] ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn document_modal_owners_in_any_context (& self) -> (bool , bool)",
-    "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_final_cover_spread_display_in_parked_contexts (& mut self)",
+    // 1.884 selects the parked owners from a shared-input change (global default or browser root).
+    "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_final_cover_spread_display_in_parked_contexts (& mut self , change : & super :: FinalCoverSharedInputChange < '_ > ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_singleton_spread_placement_in_parked_contexts (& mut self , first_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_page_alone_in_parked_contexts (& mut self , after_cover_changed : bool , last_changed : bool ,)",
     "inherent fn # [cfg (windows)]   App ::  pub (crate) fn invalidate_auto_view_trim_display_in_parked_contexts (& mut self)",
@@ -386,6 +401,28 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn retire_context < D > (& mut self , id : ViewerContextId , _reason : & 'static str , digest : impl FnOnce (ContextMut < '_ >) -> D ,) -> Result < D , RetireError >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn close_and_retire_context < D > (& mut self , id : ViewerContextId , reason : & 'static str , finish : impl FnOnce (& mut Self) , digest : impl FnOnce (ContextMut < '_ >) -> D ,) -> Result < D , RetireContextError >",
     "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn stash_mounted_and_start_fresh (& mut self , _reason : & 'static str ,) -> ViewerContextId",
+    // 1.818 stage 3 (5f631f116): the close owner (window purpose and reason) is captured as a
+    // value before the window is removed; the plain retire/close-and-retire wrappers above capture
+    // it and delegate. Same single-context retire as those; no new detached bool/Option, no sibling
+    // mutation. Structural agreement: detached-rework-plan.md section 11, 2026-11-22.
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn retire_context_with_close_owner < D > (& mut self , id : ViewerContextId , _reason : & 'static str , close_owner : Option < super :: DetachedCloseOwner > , digest : impl FnOnce (ContextMut < '_ >) -> D ,) -> Result < D , RetireError >",
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn close_and_retire_context_with_close_owner < D > (& mut self , id : ViewerContextId , reason : & 'static str , owner : Option < super :: DetachedCloseOwner > , finish : impl FnOnce (& mut Self) , digest : impl FnOnce (ContextMut < '_ >) -> D ,) -> Result < D , RetireContextError >",
+    // 1.818 stage 4 (b92b6e243): a new materialized still context mounts only itself once to bind
+    // its own window with the creation seed (placement / BrowserView purpose); the plain fork above
+    // is unchanged. Structural agreement: detached-rework-plan.md section 11, 2026-11-22.
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn fork_materialized_still_context_with_seed (& mut self , physical_context : & Path , idx : usize , seed : super :: DetachedWindowSeed ,) -> ViewerContextId",
+    // 1.851 (b5057ecca): read-only check that a collection grid request stamp still matches the
+    // mounted or at-rest context's own grid view and items generation; no mount or mutation.
+    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn collection_grid_request_stamp_is_current (self , context_id : ViewerContextId , stamp : top_level_grid_view :: CollectionGridRequestStamp ,) -> bool",
+    // 1.911 stage 2 (9ccc99e91): read-only projection of the mounted or at-rest context's own
+    // folder manual-order state; no mount or mutation, same kind as grid_scroll above.
+    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn folder_order (self) -> & 'a crate :: folder_order :: FolderOrderState",
+    // 1.920 (7dd968445): read-only identity of the foreground owner from the registry table, and the
+    // predicate that App-wide edit drafts belong to it rather than to a temporary sibling projection.
+    // No mount or mutation. Structural agreement: detached-rework-plan.md section 11, 2026-11-27.
+    "inherent fn # [cfg (windows)]   App ::  pub (in crate :: app) fn foreground_viewer_context_id (& self) -> Option < ViewerContextId >",
+    "inherent fn # [cfg (not (windows))]   App ::  pub (in crate :: app) fn foreground_viewer_context_id (& self) -> Option < ViewerContextId >",
+    "inherent fn    App ::  pub (crate) fn page_edit_tools_owned_by_projected_context (& self) -> bool",
 ];
 
 /// Violations that are real, understood, and deliberately not fixed yet.

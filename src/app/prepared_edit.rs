@@ -45,7 +45,7 @@ enum PreparedOutput {
 /// Rehydrating an evicted local stage must not apply edits/tone to AI twice.
 enum PreparedFinalInput {
     Edit,
-    AfterAi(Arc<egui::ColorImage>),
+    AfterAi(Arc<egui::ColorImage>, FinalAiStages),
     Completed {
         pixels: Arc<egui::ColorImage>,
         basis: crate::material_display_basis::MaterialDisplayBasis,
@@ -213,7 +213,7 @@ fn output_bytes(input: &PreparedEditInput) -> Option<u64> {
     }
     let final_size = match &input.final_input {
         PreparedFinalInput::Completed { pixels, .. } => pixels.size,
-        PreparedFinalInput::AfterAi(pixels) => {
+        PreparedFinalInput::AfterAi(pixels, _) => {
             crate::post_filter::output_dimensions(pixels.size, input.plan.post_filter)
         }
         PreparedFinalInput::Edit => {
@@ -315,7 +315,7 @@ fn execute(input: &PreparedEditInput, cancel: &Arc<AtomicBool>) -> Result<EditOu
     }
     match &input.final_input {
         PreparedFinalInput::Edit => {}
-        PreparedFinalInput::AfterAi(source)
+        PreparedFinalInput::AfterAi(source, _)
         | PreparedFinalInput::Completed { pixels: source, .. } => pixels = source.clone(),
     }
     if matches!(input.output, PreparedOutput::Final) {
@@ -908,7 +908,7 @@ impl App {
             .final_pixels
             .unwrap_or_else(|| match &input.final_input {
                 PreparedFinalInput::Edit => input.source.clone(),
-                PreparedFinalInput::AfterAi(pixels)
+                PreparedFinalInput::AfterAi(pixels, _)
                 | PreparedFinalInput::Completed { pixels, .. } => pixels.clone(),
             });
         let basis = if let PreparedFinalInput::Completed { basis, .. } = input.final_input {
@@ -934,6 +934,10 @@ impl App {
                     canonical_dims: input.canonical,
                     source_size: input.source_size,
                     complete: true,
+                    ai_applied: match &input.final_input {
+                        PreparedFinalInput::AfterAi(_, stages) => Some(*stages),
+                        _ => None,
+                    },
                 },
             );
             self.final_composite_cache
@@ -1000,6 +1004,58 @@ impl App {
         true
     }
 
+    /// Registration's exact remaining allocations, without publishing handles
+    /// or claiming the shared per-frame slot. None means a terminal/invalid
+    /// output. Sharing and comic exclusion mirror adopt_prepared_edit.
+    pub(super) fn prepared_edit_remaining_allocations(
+        &self,
+        ctx: &egui::Context,
+        key: FinalCompositeKey,
+        state: &FinalEffectState,
+    ) -> Option<Vec<([usize; 2], egui::TextureOptions)>> {
+        let (ready, final_registered, comic_registered) = match state {
+            FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) => (ready, false, false),
+            FinalEffectState::Registering(registration) => (
+                &registration.ready,
+                registration.final_texture.is_some(),
+                registration.comic_texture.is_some(),
+            ),
+            _ => return None,
+        };
+        let input = &ready.input;
+        let out = ready.output.as_ref().ok()?;
+        let options = if input.plan.needs_nearest_sampler() {
+            egui::TextureOptions::NEAREST
+        } else {
+            DISPLAY_IMAGE_TEXTURE_OPTIONS
+        };
+        let shared = if final_registered {
+            true
+        } else if matches!(input.final_input, PreparedFinalInput::Completed { .. }) {
+            self.exact_complete_final_composite_entry(key.edit_key.idx)
+                .is_some()
+        } else if let (Some(pixels), Some(upload)) = (&out.final_pixels, &out.final_upload)
+            && Arc::ptr_eq(pixels, upload)
+        {
+            self.shared_prepared_edit_texture(ctx, key, pixels, options)
+                .is_some()
+        } else {
+            false
+        };
+        let mut allocations = Vec::with_capacity(2);
+        if !shared && let Some(upload) = &out.final_upload {
+            allocations.push((upload.size, options));
+        }
+        if !comic_registered
+            && input.comic.is_some()
+            && self.validate_prepared_comic(input, out).is_ok()
+            && let Some(comic) = &out.comic
+        {
+            allocations.push((comic.upload.size, options));
+        }
+        Some(allocations)
+    }
+
     fn shared_prepared_edit_texture(
         &self,
         ctx: &egui::Context,
@@ -1036,7 +1092,12 @@ impl App {
 
     fn prepared_edit_conflict(&self, idx: usize, page_key: &str) -> bool {
         let context = self.projected_viewer_context_id();
-        self.commit_pending_matches_current_erase_key(idx)
+        self.mask_detect
+            .context
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.request.context == context && p.request.page_key == page_key)
+            || self.commit_pending_matches_current_erase_key(idx)
             || self.current_edit_stage_producer_pending(idx)
             || self.comic_bake_pending.contains_key(&idx)
             || self
@@ -1100,7 +1161,15 @@ impl App {
                 basis: entry.display_basis,
             }
         } else if let Some((_, entry)) = ai {
-            PreparedFinalInput::AfterAi(entry.pixels.clone())
+            PreparedFinalInput::AfterAi(
+                entry.pixels.clone(),
+                self.final_ai_result_stages(
+                    params,
+                    entry.source_size,
+                    entry.used_upscale,
+                    entry.info,
+                ),
+            )
         } else {
             PreparedFinalInput::Edit
         };
@@ -1326,7 +1395,7 @@ impl App {
             PreparedFinalInput::Completed { pixels, .. } => self
                 .exact_complete_final_composite_entry(idx)
                 .is_some_and(|(key, entry)| key == input.key && Arc::ptr_eq(&entry.pixels, pixels)),
-            PreparedFinalInput::AfterAi(pixels) => {
+            PreparedFinalInput::AfterAi(pixels, _) => {
                 self.final_ai_cache.iter().any(|(key, entry)| {
                     key.edit_key == input.key.edit_key
                         && entry.source_size == input.source_size
@@ -1541,6 +1610,10 @@ impl App {
                 }),
                 items_generation: self.items_generation,
                 output_complete: true,
+                ai_applied: match &input.final_input {
+                    PreparedFinalInput::AfterAi(_, stages) => Some(*stages),
+                    _ => None,
+                },
                 nearest_sampler: input.plan.needs_nearest_sampler(),
                 origin: FinalEffectOrigin::Speculative(unit),
                 gpu_diagnostics: final_prepare_budget::FinalPrepareGpuDiagnostics::requested(

@@ -20,7 +20,69 @@
 | S2 | 静止画の列の押下・ドラッグ・release | egui pointer timeline、描画ownerの名前付き矩形、frame acknowledgment |
 | S3 | 動画canvasのzoomとstrip/panel/modalとの入力優先順位 | 実OSマウス入力、exact native target/矩形、実配送と処理の観測 |
 | AudioTracks | 再生中・一時停止中の音声切り替え、保存・F12・音声モード HUD | native Response の有効性と入力前の同一性、desired/applied と pump 周波数 |
-| ClipboardCapture | 実クリップボードの手動貼り付け、監視の除外、Excel 2 段書き込み、S1 PNG 保存 | 実 OS Ctrl+V、loopback HTTP、取り込み reader 開封・通知処理完了・小窓表示の診断、worker のファイル検査 |
+| ClipboardCapture | 実クリップボードの手動貼り付け、監視の除外、Excel 2 段書き込み、S1 PNG 保存 | 合成 Ctrl+V の ROOT frame edge、loopback HTTP、取り込み reader 開封・通知処理完了・小窓表示の診断、worker のファイル検査 |
+| GamepadBasic | 一覧の右移動、A/B の全画面開閉、X リングで親フォルダへ移動 | gilrs と同じキューへの PadEvent 差し込み、App drain の ack、OS 前面の観測、通常のパッド consumer と描画結果 |
+
+### GamepadBasic (2026-11-11)
+
+`scripts/ui-smoke/gamepad-basic.rhai` は `portable,test-script` で、実機からの読み取り以降の
+ゲームパッド経路を確認する。設計の正本は [操作台本からのゲームパッド入力](gamepad-script-injection-plan.md)。
+gilrs の OS 読み取りや実機・ドライバーの動作は検証範囲外。台本実行中は gilrs を起動せず、
+本物のパッド入力を混ぜない。製品ビルドと台本なしの診断ビルドは従来どおり。
+
+generator が `target/portable-smoke/data/gamepad-basic/library/sub/` に内容の異なる 96×144 PNG を
+3 枚用意し、`sub` を開く。gamepad 有効・OS 前面が自プロセス・一覧の起動処理とサムネイル待ちの完了を待つ。
+十字キー右で `selected_index` が 1 増え、A で全画面状態になり、B で一覧に戻ることを検査する。
+A 後の選択画像の一致と読込完了は root の content snapshot の page index・item identity・`page_ready` で
+自動検査する。実際の表示は全画面を含む全 viewport の screenshot を保存して確認する証跡とし、
+描画内容の自動判定は行わない。通常の専用 fullscreen viewport は root の paint owner
+ではないため、既存 snapshot の root paint フラグを描画成功の assertion に流用しない。
+続けて **X 押下 → 上押下 → X 解放 → 上解放** の順を変えずに送り、既定 X リング上の
+「親フォルダへ」で `current_folder_path` が `library` へ移ることを検査する。
+最後に `pad_neutral()`、`pad_disconnect()` と drain 済み／破棄なしを確認する。
+各 checkpoint の screenshot と app log を保存し、失敗時は gamepad 件数と content snapshot もログに残す。
+
+所要時間は準備済み診断ビルドで約 1〜2 分、初回 build は別途見込む。runner は前面ウィンドウを使用する。
+台本は PadEvent を内部キューに送るため OS のマウス・キー入力や実パッドを使わないが、実アプリを起動して
+前面を使用する検証なので、[実行確認](interactive-release-verification.md) に従い、この内容・時間・
+使い捨てデータへの明示了承後だけ実行する。通常の実装作業では起動・操作せず、live 結果は未検証として残す。
+
+```powershell
+.\scripts\ui-smoke.ps1 -Scenario GamepadBasic -InteractiveApproved
+# 同一 source の診断ビルドを準備済みの場合のみ -SkipBuild を追加
+```
+
+runner は既存の了承 guard、固定 exe/data、marker・manifest・入力 desktop の事前検査を使う。
+非空の出力先を拒否する generator と、その依存 PNG generator、台本、settings override、起動先 `sub` と
+親を含む `library` の fixture、screenshot、app log は既存 run directory の SHA256 証跡へ保存する。
+通常 profile や利用者の画像・設定を fixture に取り込まない。`test-full.ps1` や build gate に live 実行を追加しない。
+
+台本 API は [設計 §3.6](gamepad-script-injection-plan.md#36-台本の命令-rhai) を正とする。
+各命令はキューに積むだけでなく App の drain まで待つが、操作の成功は snapshot で別に検査する。
+押下は送信時点の gamepad 有効と OS 前面を要求し、解放・軸・接続・切断は有効だけを要求する。
+拒否や 5 秒の ack timeout は環境不成立として失敗にし、再試行しない。
+
+| 命令 | 入力と動作 |
+| --- | --- |
+| `pad_press(button)` / `pad_release(button)` | ボタンの押下／解放を 1 件 |
+| `pad_tap(button)` | 押下・取り込み待ち・解放・取り込み待ち |
+| `pad_hold(button, ms)` | 押下の取り込み後から指定時間保持して解放。中断時も解放を送る |
+| `pad_axis(axis, value)` | 軸を 1 件。スティックは −1.0〜1.0、トリガーは 0.0〜1.0 |
+| `pad_stick(side, x, y)` | `left` / `right` の X、Y を順に送る。Y の正は上 |
+| `pad_trigger(side, value)` | `left` / `right` のトリガーを実 gilrs と同じ PadEvent 順で送る |
+| `pad_neutral()` | 台本が保持しているボタンを解放し、非中立の軸を 0 へ戻す |
+| `pad_connect()` / `pad_disconnect()` | 接続／切断。切断は保持状態を終端にする |
+
+ボタン名は大文字小文字を区別せず `a`/`south`、`b`/`east`、`x`/`west`、`y`/`north`、
+`up`/`down`/`left`/`right`（`dpad_up` 等も可）、`lb`/`rb`/`lt`/`rt`、`back`/`select`、`start`。
+軸名は `left_x`/`left_y`/`right_x`/`right_y`/`lt`/`rt`。整数も受け付け、範囲外はエラーにする。
+`snapshot().gamepad` は `enabled`、`foreground`、`reader`（`script`/`physical`/`stopped`）、
+`injected`、`drained`、`discarded` を公開する。例外・中断・timeout 時の最終 cleanup は切断を送り、保持状態を残さない。
+
+非対話の fixture 検証は `python -B scripts/ui-smoke/test_gamepad_basic_fixture.py`。
+正確なフォルダ構成、PNG の CRC・寸法・展開した画素列・画像間の差異・再現性、非空先の拒否と保全、
+空白を含む出力先の CLI を検査する。登録済み Rhai Engine での台本 compile と Rust の queue／ack テストは
+アプリや OS 入力を実行せずに行い、実アプリでの成功証拠とは分けて記録する。
 
 ### ClipboardCapture (§14、2026-10-06)
 
@@ -58,17 +120,17 @@ runner の了承 guard はビルド・ディレクトリ作成・アプリ起動
 停止・join する。本番の取得先規則に例外を加えない。UI thread は設定操作と診断の公開を担当し、
 クリップボード書き込み・HTTP・ファイル読取・待機を行わない。
 
-`clipboard_paste` は選択済みの exact root HWND／backend／foreground／process／入力 desktop と
-利用者の modifier・V の解放を検査し、既存 `button-helper` package の runner 所有
-`ClipboardKeyHelperHandle` へ、認証済み current-SID local pipe で Down を要求する。
-外部 helper だけが実 OS `SendInput` で Ctrl と V を押す。製品の
-`GetAsyncKeyState` の Ctrl+V consumer 受付カウンタが進むまで保持する。固定 down/up timeline や
-synthetic egui key event を配送の証拠にしない。成功後も release を UI pass が観測できるまで待ち、
-途中失敗・timeout・App 異常終了・pipe 切断では外部 helper が自身の Down 挿入分だけを解放する。
-cleanup の desktop 検査も維持する。runner は helper の cleanup／read・reply task の停止／join と
-キー解放の確認後にだけ exact App を終了できる。解放不明・未 join の場合は既存の
-`SafeToTerminateApp` interlock を閉じ、App の失敗を cleanup の成功で上書きしない。
-別 HWND の前面への強制移動は行わない。
+`clipboard_paste` は選択済みの exact root HWND／backend を新しい UI pass で検証し、
+synthetic target の登録と focus を要求する。既存の合成入力 timeline に同一時刻の Ctrl+V down/up を
+積み、ROOT の frame edge を通して製品の固定 Ctrl+V handler へ配送する。受付の証拠は従来どおり
+paste consumer の受付カウンタで、単なる enqueue 成功や egui key event の有無ではない。
+投入前に実際の合成配送先の HWND / viewport が選択 ROOT と一致することも要求し、不一致なら Down / Up を
+投入せずエラーにする。Down は `DownForTarget` でその配送先に拘束する。投入後に前面が変わった場合も
+materialize 時点の不一致をエラーとして queue から取り下げ、別 viewport へ配送したり後で再試行したりしない。
+待ち中も選択 owner／backend の有効性と 5 秒の期限を検査する。cancel は既存の timeline cleanup が扱う。
+実 OS のキーは押さず、`GetAsyncKeyState` の下位 bit、外部キー helper、押下保持中の ACK・解放待ちには
+依存しない。ClipboardCapture では runner もキー helper を起動しない。入力 desktop の事前検査は維持する。
+NativeTopPanoramaClick の外部マウス helper と cleanup / join interlock は従来どおり。
 
 シナリオは監視 OFF で HTML の選択ダイアログ・現在フォルダへの保存、PNG の現在フォルダへの保存、
 CF_HDROP の既存 Shell 貼り付けを確認する。選択保存には実ボタンの `click_widget` を使う。
@@ -94,11 +156,11 @@ Set 失敗時も開いた Clipboard を閉じることを検査する。最後�
 
 非対話の追加検証は `scripts/test-ui-smoke-approval.ps1`（未了承 guard）、
 `scripts/test-ui-smoke-clipboard-guard.ps1`（別 mIV の起動前拒否・失敗時の案内、プロセス列挙は fake）、
-`scripts/test-ui-smoke-button-runner.ps1`（helper 登録・終了順・環境復元）、
-`scripts/test-ui-smoke-button-helper.ps1 -ClipboardOnly`（fake key owner 7 件、OS 入力なし）、
+`scripts/test-ui-smoke-button-runner.ps1`（マウス helper の登録・終了順・環境復元、ClipboardCapture が外部キー helper を起動しないこと）、
 `python -B scripts/ui-smoke/test_clipboard_capture_fixture.py`（PNG 構成・同一内容・非空先拒否）を使う。
 Rust fixture test は本番の CF_HTML 解析・DIB decoding、分割 TCP request の loopback HTTP と server join、
-確定 PNG のみのファイル検査を確認する。
+確定 PNG のみのファイル検査と合成 Ctrl+V down/up の組を確認する。handler 側には解放後の ROOT edge と
+synthetic tap が CtrlV の Shell 要求になる回帰テストがある。
 
 既存 run directory の manifest／SHA256 証跡へ scenario、settings override、fixture generator、
 fixture API source、Shell コピー元、手動・監視の保存ファイル、各 checkpoint screenshot と app log を保存する。
@@ -592,6 +654,18 @@ mainを除外しない。同じcontextでもROOTとDetachedの表示ownerは別�
 一覧ROOTはread-onlyなtarget一覧の提供に限定し、一覧描画の完了証跡は追加しない。
 一覧自身は新しいviewport/paint証跡を発行しない。値は初回の未観測（false/0）または
 同ownerの過去fullscreen callbackの履歴であり、一覧の描画失敗・完了を示す値ではない。
+§1.483（2026-11-11）では、main が mounted、専用全画面 host が表示済みで、active detached
+および detached 切替がない場合に限り `MainFullscreen` の typed input owner を追加する。
+main context serial・専用 viewport ID・実 HWND・backend token を固定し、role は `fullscreen`、
+window ID／host incarnation は absent とする。Root の意味と Detached の判定／activation は変えない。
+既存の Focus 取得、actual backend witness と pass owner の照合、consume／peek、stale 拒否を
+共有する。全画面が閉じた／再生成された後に新しい host へ自動で付け替えない。
+selected capture も専用 viewport を使い、all capture は既存の `host_styles` の fullscreen を使う。
+この追加は入力宛先だけで、専用全画面の paint 証跡はまだ発行しない（false／0 は未観測）。
+Root を現在の入力先へ読み替える案、LegacyImplicit への退避、Focus 抑止 bool は採らない。
+first-ai は保存した同じ owner へ AI／close を送り、各 ACK 後は Root を選んで既存の
+Observe／evidence／quit 契約を維持する。選択自体は Focus を送らない。実アプリ確認は未実行。
+
 一覧の開始条件は既存のtarget登録・focus・items状態で確認する。ROOTの画像paint証拠は
 実際にROOT内でfullscreen画像を描く経路に限る。
 
@@ -658,7 +732,7 @@ pass の更新に先行し得る。順序が必要な scenario は `snapshot_fra
 これは描画完了の証拠ではなく grid 入力の状態 barrier であり、固定 sleep は使わない。
 未選択の`LegacyImplicit`は、従来の最初の該当consumerへの配送・ROOT frame基準のexpiryを
 維持する。窓固定の保証は持たず、新しいforeground/host登録条件を加えない。
-明示`Targeted`はS1aのRoot/Detached exact identityを保持し、受付時にも再検証する。
+明示`Targeted`はRoot/Detached/MainFullscreen exact identityを保持し、受付時にも再検証する。
 Targetedがstale・未登録・不適合の場合にLegacyへfallbackしてはならない。
 
 - 暗黙操作のownerをpresentationやKeyAction scopeだけで固定する初期案は撤回した。

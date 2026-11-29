@@ -42,6 +42,7 @@
 
 mod d3d11_device;
 mod ffmpeg_d3d11;
+pub(crate) mod keyed_mutex;
 
 pub use d3d11_device::{D3d11Frame, GpuVideoDevice, GpuVideoError, VideoColorHint};
 #[allow(unused_imports)]

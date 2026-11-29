@@ -28,6 +28,7 @@ mimageviewer パフォーマンスイベントログ (perf_events.jsonl) の解�
     nav                 Ctrl+↑↓ ナビの区間別 wall time (DFS / apply / load_folder /
                         start_loading_items / close_fullscreen) を集計
     pre-grid            App::update のグリッド直前区間を要素別に集計
+    dialog-frames       設定ダイアログのページ別 FPS・描画時間と前フレーム update 時間
     collection          コレクション読取 lease を session + request_id で相関し、
                         旧イベントは段別時間・outcome・未相関件数だけを集計
     hitches [--ms N]    遅い update / フレーム間隔と logger・UI・thumb 区間、
@@ -383,8 +384,9 @@ def analyze_page_turn_animation(
 ) -> dict:
     """Separate usability evidence from the existing page-turn I1--I5 gate.
 
-    A replay does not create another operation: context/window/operation_id own
-    one set of lifecycle receipts. run_id is a measurement label, never input_seq.
+    A replay does not create another operation: context/window/operation_id/style
+    own one set of lifecycle receipts. Older logs without style describe curl.
+    run_id is a measurement label, never input_seq.
     Profiles absent from a trace remain required unless explicitly scoped by CLI.
     """
     rows = [e for e in events if e.get("cat") == "page_turn_animation"]
@@ -419,6 +421,11 @@ def analyze_page_turn_animation(
         if any(not isinstance(value, str) or not value for value in identity):
             incomplete.append("Missing string context/window/operation_id correlation")
             continue
+        style = event.get("style", "curl")
+        if style not in ("curl", "slide"):
+            incomplete.append(f"Unknown animation style: {style}")
+            continue
+        identity += (style,)
         operation = operations.setdefault(identity, {"events": defaultdict(list)})
         operation["events"][kind].append(event)
 
@@ -445,9 +452,10 @@ def analyze_page_turn_animation(
         if not isinstance(operation_run, str) or not operation_run:
             incomplete.append(f"{identity}: missing measurement run_id")
             operation_run = "unknown"
-        group_key = (operation_profile, identity[0], identity[1])
+        group_key = (operation_profile, identity[0], identity[1], identity[3])
         group = groups.setdefault(group_key, {
             "profile": operation_profile, "context": identity[0], "window": identity[1],
+            "style": identity[3],
             "counts": Counter(), "runs": Counter(), "skip_reasons": Counter(),
             "metrics": defaultdict(list), "material_snapshots": [],
         })
@@ -605,7 +613,8 @@ def analyze_page_turn_animation(
     for required in required_profiles:
         if required not in profiles_present:
             incomplete.append(f"Missing required warm profile: {required}")
-        if required.startswith("f12_") and sum(key[0] == required for key in groups) < 2:
+        reader_windows = {(key[1], key[2]) for key in groups if key[0] == required}
+        if required.startswith("f12_") and len(reader_windows) < 2:
             incomplete.append(f"{required}: requires two reader contexts/windows")
     reports = []
     for key, group in sorted(groups.items()):
@@ -625,6 +634,7 @@ def analyze_page_turn_animation(
             incomplete.append(f"{key}: a measured run has fewer than 30 opportunities")
         reports.append({
             "profile": group["profile"], "context": group["context"], "window": group["window"],
+            "style": group["style"],
             **counts, "started_ratio": start_ratio, "finished_ratio": finish_ratio,
             "runs": dict(group["runs"]),
             "skip_reasons": {reason: {"count": count, "ratio": count / opportunities}
@@ -661,7 +671,7 @@ def cmd_page_turn_animation(events: list[dict], args, delivery: dict | None = No
     print(f"page-turn-animation: status={report['status']}")
     print("  timing: application ingress -> accepted egui output submission (not hardware input/OS present)")
     for group in report["profiles"]:
-        print(f"  {group['profile']} context={group['context']} window={group['window']}: "
+        print(f"  {group['profile']} context={group['context']} window={group['window']} style={group['style']}: "
               + " ".join(f"{key}={group[key]}" for key in
                          ("opportunities", "offered", "started", "finished", "cancelled", "skipped")))
         print(f"    started/opportunities={group['started_ratio']:.1%} "
@@ -2273,8 +2283,10 @@ def cmd_nav(events: list[dict]) -> None:
       nav.lf_{scan,sort,dup_filter,auto_index}  — load_folder 内の小区間
       nav.sli_begin / sli_end             — start_loading_items 全体
       nav.sli_{sidecar_flush,prewarm_rating,sidecar_import,adjustment_db,
-               mask_db,catalog_open,catalog_load_all,catalog_delete_missing,
+               mask_db,catalog_open,catalog_prepare,catalog_delete_missing,
+               virtual_seed,video_pin_seed,
                spawn_workers,settings_save}  — 内訳
+      nav.sli_catalog_load_all            — 旧版の全行読込 (別区間として比較)
       nav.close_fullscreen_begin/_end     — close_fullscreen 区間
     """
     buckets: dict[str, list[float]] = defaultdict(list)
@@ -2284,6 +2296,15 @@ def cmd_nav(events: list[dict]) -> None:
             continue
         kind = e.get("kind", "")
         ms = e.get("ms")
+        if kind == "startup_resolve_scan":
+            for field, label in (("resolve_ms", "startup_resolve"), ("scan_ms", "startup_scan")):
+                value = e.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    buckets[label].append(float(value))
+            if ms is None:
+                phases = [e.get(field) for field in ("resolve_ms", "scan_ms")]
+                if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in phases):
+                    ms = sum(phases)
         if ms is None:
             continue
         # "dfs_end" -> "dfs" のように集約
@@ -2309,6 +2330,8 @@ def cmd_nav(events: list[dict]) -> None:
     # 親区間 → 子区間の階層で表示する
     groups: list[tuple[str, list[str]]] = [
         ("DFS (別スレッド)", ["dfs"]),
+        ("Folder open scan (worker)", ["folder_open_scan"]),
+        ("Startup resolve / scan (worker)", ["startup_resolve_scan", "startup_resolve", "startup_scan"]),
         ("apply_folder_nav_result (UI)", ["apply"]),
         ("load_folder 全体 (UI)", ["load_folder"]),
         ("  load_folder 内訳", ["lf_scan", "lf_sort", "lf_dup_filter", "lf_auto_index"]),
@@ -2317,7 +2340,9 @@ def cmd_nav(events: list[dict]) -> None:
         ("  sli 内訳", [
             "sli_sidecar_flush", "sli_prewarm_rating", "sli_sidecar_import",
             "sli_adjustment_db", "sli_mask_db",
-            "sli_catalog_open", "sli_catalog_load_all", "sli_catalog_delete_missing",
+            "sli_catalog_open", "sli_catalog_prepare", "sli_catalog_load_all",
+            "sli_catalog_delete_missing",
+            "sli_virtual_seed", "sli_video_pin_seed",
             "sli_spawn_workers", "sli_settings_save",
         ]),
     ]
@@ -2332,6 +2357,42 @@ def cmd_nav(events: list[dict]) -> None:
                 found = True
         if not found:
             print("  (イベントなし)")
+
+    print_startup_resolve_scans(events)
+
+    print("\n[Folder open scan: purpose / owner / intent / auto_fs / origin / after / slideshow / rescan]")
+    scan_groups: dict[tuple[str, ...], list[float]] = defaultdict(list)
+    for event in events:
+        if event.get("cat") != "nav" or event.get("kind") != "folder_open_scan":
+            continue
+        ms = event.get("ms")
+        if not isinstance(ms, (int, float)) or isinstance(ms, bool):
+            continue
+        # Older logs and purposes without a continuation omit these extras.
+        key = tuple(str(event.get(field, "-")) for field in
+                    ("purpose", "owner", "intent", "auto_fs", "origin", "after", "slideshow", "rescan"))
+        scan_groups[key].append(float(ms))
+    for key, values in sorted(scan_groups.items()):
+        stats(" / ".join(key), values)
+    if not scan_groups:
+        print("  (イベントなし)")
+
+    print("\n[catalog seed の DB 読み]")
+    for kind in ("sli_virtual_seed", "sli_video_pin_seed"):
+        rows = [e for e in events if e.get("cat") == "nav" and e.get("kind") == kind]
+        counts = [e.get("catalog_reads", e.get("reads")) for e in rows]
+        counts = [n for n in counts if isinstance(n, (int, float)) and not isinstance(n, bool)]
+        if counts:
+            print(f"  {kind}: events={len(rows)} measured={len(counts)} reads={sum(counts):g} max={max(counts):g}")
+        elif rows:
+            print(f"  {kind}: events={len(rows)} (読み件数なし)")
+    writebacks = [e for e in events if e.get("kind") == "virtual_writeback"]
+    if writebacks:
+        print("\n[virtual_writeback (worker)]")
+        stats("virtual_writeback", [float(e["ms"]) for e in writebacks if isinstance(e.get("ms"), (int, float))])
+        copied = sum(e.get("copied") is True for e in writebacks)
+        skipped = sum(e.get("copied") is False for e in writebacks)
+        print(f"  events={len(writebacks)} copied={copied} skipped={skipped} unknown={len(writebacks) - copied - skipped}")
 
     # DFS 由来の input_seq ごとの End-to-End レイテンシ
     # input.grid_ctrl_nav / fs_ctrl_nav から nav.apply_end までの経過
@@ -2403,6 +2464,27 @@ def cmd_memory(events: list[dict]) -> None:
         print(f"{utc_prefix}{event.get('t', 0.0):8.3f} {str(event.get('pid', '-')):>7} {' '.join(values)}  {detail}")
 
 
+def print_startup_resolve_scans(events: list[dict]) -> None:
+    """Startup resolver attempts; scan continuations keep their own rows."""
+    rows = sorted(
+        (e for e in events if e.get("cat") == "nav" and e.get("kind") == "startup_resolve_scan"),
+        key=lambda e: e.get("t", 0.0),
+    )
+    if not rows:
+        return
+    print("\n[startup_resolve_scan (worker)]")
+    print(f"{'source':<12} {'outcome':<14} {'resolve ms':>10} {'scan ms':>10} {'folders':>8} {'media':>8}")
+    for event in rows:
+        times = [
+            f"{float(event[field]):10.1f}" if isinstance(event.get(field), (int, float)) else f"{'-':>10}"
+            for field in ("resolve_ms", "scan_ms")
+        ]
+        print(
+            f"{event.get('source', '?'):<12} {event.get('outcome', '?'):<14} {' '.join(times)} "
+            f"{str(event.get('folders', '-')):>8} {str(event.get('media', '-')):>8}"
+        )
+
+
 def cmd_startup(events: list[dict]) -> None:
     """main() 入口から first_frame までの各フェーズ経過時間を表示する。
 
@@ -2416,6 +2498,7 @@ def cmd_startup(events: list[dict]) -> None:
     startup_events = [e for e in events if e.get("cat") == "startup"]
     if not startup_events:
         print("(startup イベントなし — --perf-log 有効で再測定してください)")
+        print_startup_resolve_scans(events)
         return
 
     # 出力順は emit 順を尊重する (t 昇順 = main() の実行順)
@@ -2449,6 +2532,8 @@ def cmd_startup(events: list[dict]) -> None:
     if final and final.get("total_ms") is not None:
         print()
         print(f"=> 起動から初回フレームまで: {float(final['total_ms']):.0f} ms")
+
+    print_startup_resolve_scans(events)
 
 
 # -----------------------------------------------------------------------
@@ -3647,7 +3732,7 @@ def cmd_scroll(events: list[dict]) -> None:
     可視サムネ表示の latency を集計する。
 
     出力:
-      seq, t_rel, visible_first_idx, target_count, already_loaded,
+      seq, t_rel, visible_first_idx, target_count (completion endpoint 時点), already_loaded,
       first_ready_ms, all_ready_ms, pool snapshot 抜粋
     """
     if not events:
@@ -3695,6 +3780,9 @@ def cmd_scroll(events: list[dict]) -> None:
         rel = s.get("t", 0.0) - t0
         first = firsts.get(seq)
         all_ev = alls.get(seq)
+        # 計測中に種類アイコン表示へ切り替えると画像待ち target が減る。
+        # 完了後は endpoint の実際の母数を表示し、未完了なら開始時の母数を使う。
+        target_count = (all_ev or {}).get("target_count", s.get("visible_target_count", "?"))
         first_ms = f"{first.get('latency_ms', 0):.0f}" if first else "-"
         all_ms = f"{all_ev.get('latency_ms', 0):.0f}" if all_ev else "-"
         pool_str = (
@@ -3704,7 +3792,7 @@ def cmd_scroll(events: list[dict]) -> None:
         )
         print(
             f"  {seq:>3}  {rel:6.2f}s  {s.get('visible_first_idx', '?'):>9}  "
-            f"{s.get('visible_target_count', '?'):>6}  "
+            f"{target_count:>6}  "
             f"{s.get('already_loaded', '?'):>7}  {first_ms:>8}  {all_ms:>8}  {pool_str}"
         )
 
@@ -4217,6 +4305,160 @@ def cmd_collection(events: list[dict]) -> None:
     )
 
 
+def analyze_dialog_frames(events: list[dict]) -> dict:
+    """Reference measurements, joined strictly by capture segment and frame n.
+
+    The same-n begin's prev_update_ms belongs to the *previous* App::update.
+    Keep the requested same-frame join, but never call that value current update
+    time. FPS uses begin timestamps only across consecutive same-group frames;
+    observed missing records, page switches and session boundaries break intervals.
+    A close/reopen or idle gap between consecutive n cannot be identified here.
+    """
+    def number(event: dict, field: str) -> float | None:
+        value = event.get(field)
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            return None
+        return float(value)
+
+    segment = 0
+    sessions = resets = 0
+    last_n = None
+    begins: dict[tuple[int, int], list[dict]] = defaultdict(list)
+    dialogs = []
+    malformed = 0
+    partial = 0
+    for event in events:
+        category = (event.get("cat"), event.get("kind"))
+        if category == ("session", "start"):
+            segment += 1
+            sessions += 1
+            last_n = None
+        elif category in (("frame", "begin"), ("ui", "dialog_frame")):
+            n = event.get("n")
+            if type(n) is not int or n < 0:
+                malformed += 1
+                continue
+            if category == ("frame", "begin"):
+                # A truncated/concatenated legacy capture can omit session.start.
+                # Never reuse n across an observed counter restart.
+                if last_n is not None and n < last_n:
+                    segment += 1
+                    resets += 1
+                last_n = n
+                begins[(segment, n)].append(event)
+            else:
+                dialog, page, tab = event.get("dialog"), event.get("page"), event.get("tab", "-")
+                search_results = event.get("search_results", False)
+                if (dialog not in ("preferences", "operation_customize")
+                        or not isinstance(page, str) or not page
+                        or not isinstance(tab, str) or not tab
+                        or type(search_results) is not bool
+                        or (dialog == "operation_customize" and tab == "-")):
+                    malformed += 1
+                    continue
+                dialogs.append((segment, n, (dialog, tab, page, search_results), event))
+                if not sessions:
+                    partial += 1
+
+    groups = {}
+    previous = {}
+    duplicate_dialogs = Counter((seg, n, key) for seg, n, key, _ in dialogs)
+    for seg, n, key, event in dialogs:
+        group = groups.setdefault(key, {
+            "dialog": key[0], "tab": key[1], "page": key[2], "frames": 0,
+            "search_results": key[3],
+            "missing_begin": 0, "ambiguous_begin": 0, "duplicate_dialog": 0,
+            "missing_dialog_ms": 0, "missing_prev_update_ms": 0, "missing_timestamp": 0,
+            "dialog_values": [], "update_values": [], "intervals": [],
+        })
+        group["frames"] += 1
+        dialog_ms = number(event, "dialog_ms")
+        if dialog_ms is None:
+            group["missing_dialog_ms"] += 1
+        else:
+            group["dialog_values"].append(dialog_ms)
+        matches = begins.get((seg, n), [])
+        if len(matches) != 1:
+            group["missing_begin" if not matches else "ambiguous_begin"] += 1
+            previous.pop(key, None)
+            continue
+        begin = matches[0]
+        update_ms = number(begin, "prev_update_ms")
+        if update_ms is None:
+            group["missing_prev_update_ms"] += 1
+        else:
+            group["update_values"].append(update_ms)
+        timestamp = number(begin, "t")
+        if timestamp is None:
+            group["missing_timestamp"] += 1
+            previous.pop(key, None)
+            continue
+        if duplicate_dialogs[(seg, n, key)] != 1:
+            group["duplicate_dialog"] += 1
+            previous.pop(key, None)
+            continue
+        prior = previous.get(key)
+        if prior is not None and prior[0] == seg and prior[1] + 1 == n and prior[2] < timestamp:
+            group["intervals"].append(timestamp - prior[2])
+        previous[key] = (seg, n, timestamp)
+
+    def stats(values: list[float]) -> dict:
+        return {"n": len(values), "median_ms": percentile(values, .5), "p90_ms": percentile(values, .9)}
+
+    rows = []
+    for key, group in sorted(groups.items()):
+        intervals = group.pop("intervals")
+        group["fps_intervals"] = len(intervals)
+        group["fps"] = len(intervals) / sum(intervals) if intervals else None
+        interval_fps = [1.0 / interval for interval in intervals]
+        group["fps_median"] = percentile(interval_fps, .5)
+        group["fps_p90"] = percentile(interval_fps, .9)
+        group["dialog_ms"] = stats(group.pop("dialog_values"))
+        group["lagged_prev_update_ms"] = stats(group.pop("update_values"))
+        rows.append(group)
+    return {
+        "sessions": sessions, "inferred_restarts": resets,
+        "partial_session_frames": partial, "malformed_events": malformed,
+        "evidence_errors": list(getattr(events, "evidence_errors", [])),
+        "drop_reports": sum(1 for event in events if event.get("cat") == "log"
+                            and event.get("kind") in ("records_dropped", "diagnostic_dropped")),
+        "groups": rows,
+    }
+
+
+def cmd_dialog_frames(events: list[dict]) -> None:
+    report = analyze_dialog_frames(events)
+    print(f"dialog frames: sessions={report['sessions']} inferred_restarts={report['inferred_restarts']} "
+          f"partial_session_frames={report['partial_session_frames']} malformed_events={report['malformed_events']}")
+    print("参考値: FPS は同一 session・連続 n の frame.begin 時刻による update 頻度（present FPS ではありません）。")
+    print("FPS は有効区間全体の平均、FPS_interval median/p90 は各有効区間の 1/秒間隔の分位値です。")
+    print("lagged_prev_update_ms = 前フレームの App::update 時間（同一 n の frame.begin と結合）。")
+    print(f"log drop reports={report['drop_reports']} parse errors={len(report['evidence_errors'])}; "
+          "ログ配送の完全性は検証しません。観測できた欠落・ページ切替・session 境界は FPS 区間から除外します。")
+    print("連続 n の間にある未記録の閉じ開き・idle は区別できず、その経過時間も FPS に含まれます。")
+
+    def format_stats(stats: dict) -> str:
+        if not stats["n"]:
+            return "n=0 median=- p90=-"
+        return f"n={stats['n']} median={stats['median_ms']:.3f}ms p90={stats['p90_ms']:.3f}ms"
+
+    for group in report["groups"]:
+        fps = f"{group['fps']:.2f}" if group["fps"] is not None else "-"
+        print(f"{group['dialog']}/tab={group['tab']}/page={group['page']}: "
+              f"search_results={group['search_results']} "
+              f"frames={group['frames']} FPS={fps} intervals={group['fps_intervals']}")
+        fps_median = f"{group['fps_median']:.2f}" if group["fps_median"] is not None else "-"
+        fps_p90 = f"{group['fps_p90']:.2f}" if group["fps_p90"] is not None else "-"
+        print(f"  FPS_interval: median={fps_median} p90={fps_p90}")
+        print(f"  dialog_ms: {format_stats(group['dialog_ms'])}")
+        print(f"  lagged_prev_update_ms: {format_stats(group['lagged_prev_update_ms'])}")
+        print("  " + " ".join(f"{field}={group[field]}" for field in (
+            "missing_begin", "ambiguous_begin", "duplicate_dialog", "missing_dialog_ms",
+            "missing_prev_update_ms", "missing_timestamp")))
+    if not report["groups"]:
+        print("(ui.dialog_frame イベントなし)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="mimageviewer perf_events.jsonl analyzer"
@@ -4255,6 +4497,7 @@ def main() -> None:
     p_startup = subs.add_parser("startup")
     subs.add_parser("memory")
     subs.add_parser("collection")
+    subs.add_parser("dialog-frames", help="設定ダイアログのページ別 FPS・時間の参考集計")
     p_pre_grid = subs.add_parser("pre-grid")
     p_pre_grid.add_argument(
         "--min-ms",
@@ -4429,6 +4672,8 @@ def main() -> None:
         cmd_memory(events)
     elif args.cmd == "collection":
         cmd_collection(events)
+    elif args.cmd == "dialog-frames":
+        cmd_dialog_frames(events)
     elif args.cmd == "pre-grid":
         cmd_pre_grid(events, args.min_ms)
     elif args.cmd == "hitches":

@@ -3,12 +3,16 @@ use crate::context_menu_model::{
     ContextMenuItemId, ContextMenuLayoutSettings, ContextMenuParentId, ContextMenuPreviewItemState,
     ContextMenuPreviewScenario, ContextMenuSeparatorBefore, context_menu_layout_preview,
 };
+#[cfg(test)]
+use crate::keymap::compact_operation_label_with_suffixes;
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, ModKind,
-    ReservedBindingKind, TopMenuId, menu_command_can_be_hidden, menu_command_spec,
-    menu_commands_for_parent, parse_chord_for_action, pin_settings_always_on_top_command,
+    ReservedBindingKind, TopMenuId, compact_key_action_label, compact_operation_label,
+    menu_command_can_be_hidden, menu_command_spec, menu_commands_for_parent,
+    parse_chord_for_action, pin_settings_always_on_top_command,
 };
+use crate::ring_shortcut::ring_bindings_for_key_action;
 use crate::ring_shortcut::{
     MouseGestureDirection, RightDragContext, RightDragMode, RingActionId, RingDirection,
     RingShortcutContext, RingShortcutSettings, ViewerShortRightClickAction,
@@ -16,10 +20,12 @@ use crate::ring_shortcut::{
 };
 use crate::settings::{
     self, AiFeatureMode, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
-    FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenSeekDirection,
-    GridItemDisplayKind, Parallelism, ReadingDirection, ReadingFlow, SortOrder, SpreadMode,
-    StartupFolderMode, StartupWindowState, TextContrast, UI_FONT_VERTICAL_ADJUST_MAX,
-    UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection, UiTheme,
+    FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
+    FullscreenPageStartPosition, FullscreenSeekDirection, FullscreenUpDownKeyAction,
+    FullscreenWheelAction, FullscreenWheelZoomStep, GridItemDisplayKind, Parallelism,
+    ReadingDirection, ReadingFlow, SortOrder, SpreadMode, StartupFolderMode, StartupWindowState,
+    TextContrast, UI_FONT_VERTICAL_ADJUST_MAX, UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection,
+    UiTheme,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
@@ -294,7 +300,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
         let mut selected = state.settings.ui_font.selection.clone();
         let selected_label = selected.display_name().to_string();
         let filter = state.ui_font_filter.trim().to_lowercase();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("フォント:");
             egui::ComboBox::from_id_salt("ui_font_face")
                 .selected_text(selected_label)
@@ -333,7 +339,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .response
                 .labelled_by(label.id);
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("絞り込み:");
             crate::ime_focus::add_singleline(ui, &mut state.ui_font_filter, None, |edit| {
                 edit.desired_width(210.0).hint_text("フォント名")
@@ -359,7 +365,7 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
     ui.add_space(4.0);
     anchored(ui, state, "font/vertical-adjust", |ui, state| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("縦位置の微調整:");
             let response = ui
                 .add(
@@ -400,7 +406,9 @@ pub(super) fn page_font(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .inner_margin(egui::Margin::same(6))
         .corner_radius(4.0)
         .show(ui, |ui| {
-            ui.set_min_width(420.0);
+            // The preview frame adds 6 px on each side. Its preferred inner
+            // width must still fit the page when the preferences window is narrow.
+            ui.set_min_width(420.0_f32.min(ui.available_width()));
             if let Some(texture) = &state.ui_font_preview_texture {
                 let available = ui.available_width().min(texture.size_vec2().x);
                 let size = egui::vec2(
@@ -1380,7 +1388,7 @@ pub(super) fn draw_recycle_bin_delete_confirmation_setting(
     );
     ui.label(
         egui::RichText::new(
-            "ON にすると、ごみ箱へ移せる項目は確認せずに移動を始めます。フォルダや ZIP / PDF /\
+            "ON にすると、ごみ箱へ移せる項目は確認せずに移動を始めます。ただしフォルダを含む場合は必ず確認します。ZIP / PDF /\
              対応アーカイブを削除すると、中にあるすべてのファイルをごみ箱へ移します。1 つの項目に、\
              一覧に表示されていない多数のファイルが含まれる場合があります。ごみ箱に残っている間は\
              元に戻せます。完全に削除される可能性がある場合は、この設定が ON でも確認します。",
@@ -1406,6 +1414,7 @@ fn favorite_standard_settings_notice(ui: &mut egui::Ui, state: &PreferencesState
 }
 
 pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let page_width = ui.available_width();
     anchored(ui, state, "thumbnail/type-icon", |ui, state| {
         ui.checkbox(
             &mut state.settings.thumb_show_type_icon,
@@ -1414,6 +1423,50 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.small(
             "画像が表示された後も、左上の固定マークでフォルダ・書庫・画像などを見分けられます。",
         );
+    });
+    anchored(ui, state, "thumbnail/folder-background", |ui, state| {
+        // フォルダのセルの背景に色を付ける
+        super::folder_background::draw_settings(ui, &mut state.settings);
+    });
+    anchored(ui, state, "thumbnail/container-type-icon", |ui, state| {
+        ui.label("代表画像の代わりに種類のアイコンで表示する:");
+        ui.horizontal_wrapped(|ui| {
+            let kinds = &mut state.settings.thumb_container_icon_kinds;
+            ui.checkbox(&mut kinds.folder, "実フォルダ");
+            ui.checkbox(&mut kinds.archive, "書庫 (ZIP・RAR など)");
+            ui.checkbox(&mut kinds.pdf_epub, "PDF・EPUB");
+        });
+        ui.small(
+            "選んだ種類は代表画像を使わずアイコンで表示します。書庫の中のフォルダは「書庫」に従います。画像・動画・音声と、本を開いた後のページはそのままです。固定した代表画像やキャッシュは残り、外すと再び表示されます。",
+        );
+    });
+    anchored(ui, state, "thumbnail/cover-auto-crop", |ui, state| {
+        ui.checkbox(
+            &mut state.settings.thumb_cover_auto_crop,
+            "つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)",
+        )
+        .on_hover_text("お気に入りごとの入/切は「お気に入り」→「編集」で変えられます。");
+        ui.add_enabled_ui(state.settings.thumb_cover_auto_crop, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("綴じ方向:");
+                ui.radio_value(
+                    &mut state.settings.thumb_cover_auto_crop_binding,
+                    settings::ReadingDirection::Rtl,
+                    "右綴じ",
+                );
+                ui.radio_value(
+                    &mut state.settings.thumb_cover_auto_crop_binding,
+                    settings::ReadingDirection::Ltr,
+                    "左綴じ",
+                );
+            });
+            ui.checkbox(
+                &mut state.settings.thumb_cover_auto_crop_folders,
+                "画像フォルダの本も対象にする",
+            );
+        });
+        ui.small("表表紙の側はこの綴じ方向で判定します。手動で指定した範囲を優先し、判定できない表紙は全体を表示します。");
+        ui.small("写真のように見える表紙は切りません。画像フォルダの本は、表紙が変わったときに判定し直します。");
     });
     anchored(ui, state, "thumbnail/name-font-scale", |ui, state| {
         ui.horizontal_wrapped(|ui| {
@@ -1463,65 +1516,6 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.small("行数を増やすと長い名前を折り返して表示します。収まらない部分は省略します。");
     });
     ui.add_space(12.0);
-    anchored(ui, state, "thumbnail/favorite-view-state", |ui, state| {
-        ui.checkbox(
-            &mut state.settings.remember_favorite_view_state,
-            "お気に入りごとに表示状態を記憶する",
-        );
-        ui.small(
-            "お気に入り配下で、サムネイル／詳細、サムネイルサイズと比率、一覧の並べ方とソート、単ページ／見開き、連結方式を自動で記憶します。",
-        );
-        ui.small(
-            "ツールチップの表示項目と、詳細一覧の列設定・選択列はすべての場所で共通です。OFF にしても保存済みの状態は残ります。",
-        );
-        favorite_standard_settings_notice(ui, state);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    state.favorite_view_state_entry_count > 0,
-                    egui::Button::new("保存済みの表示状態をすべてクリア…"),
-                )
-                .clicked()
-            {
-                state.favorite_view_state_clear_confirm_open = true;
-            }
-            ui.weak(format!(
-                "保存済み: {} 件",
-                state.favorite_view_state_entry_count
-            ));
-        });
-        if let Some(message) = state.favorite_view_state_clear_result.as_deref() {
-            ui.small(message);
-        }
-    });
-
-    if state.favorite_view_state_clear_confirm_open {
-        let mut clear = false;
-        let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("favorite_view_state_clear_confirm"))
-            .show(ui.ctx(), |ui| {
-                ui.set_min_width(420.0);
-                ui.heading("お気に入りの表示状態をすべてクリアしますか？");
-                ui.label("お気に入り本体は削除されません。次回入ったときに改めて記憶します。");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("すべてクリア").clicked() {
-                        clear = true;
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if clear {
-            state.favorite_view_state_clear_requested = true;
-            state.favorite_view_state_clear_confirm_open = false;
-        } else if cancel || response.should_close() {
-            state.favorite_view_state_clear_confirm_open = false;
-        }
-    }
-
-    ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/rating-sort-unrated", |ui, state| {
@@ -1549,11 +1543,13 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/category-order", |ui, state| {
-        let s = &mut state.settings;
         ui.label(egui::RichText::new("グリッドのカテゴリ表示順").strong());
         ui.small(
         "各カテゴリを表示する行を選びます。同じ行のカテゴリは、現在のソート順で混ぜて表示します。空の行は表示時に詰められます。",
     );
+        // このページで唯一お気に入りごとに記憶する項目 (FavoriteViewState::grid_display_order)。
+        favorite_standard_settings_notice(ui, state);
+        let s = &mut state.settings;
         ui.add_space(4.0);
         egui::Grid::new("grid_category_display_order")
             .num_columns(5)
@@ -1580,7 +1576,7 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     ui.end_row();
                 }
             });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("既定に戻す").clicked() {
                 s.grid_display_order = settings::GridDisplayOrder::default();
             }
@@ -1603,6 +1599,9 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
         draw_audio_thumbnail_indicator_settings(ui, &mut state.settings);
     });
     draw_media_duration_settings(ui, &mut state.settings);
+    anchored(ui, state, "thumbnail/page-count", |ui, state| {
+        draw_page_count_settings(ui, &mut state.settings);
+    });
 
     ui.add_space(8.0);
     anchored(ui, state, "thumbnail/resume-meter", |ui, state| {
@@ -1730,6 +1729,83 @@ pub(super) fn page_thumbnail(ui: &mut egui::Ui, state: &mut PreferencesState) {
             "閲覧履歴: 閲覧位置",
         );
     });
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    // 狭い幅では、上のカテゴリ表示順の表や名前の色の表がページより広くなり、egui の領域
+    // (`Region::expand_to_include_rect`) がその幅まで広がる。この区切りは長い説明文を持つので、
+    // 広がった幅ではなくページを描き始めた時点の見えている幅で折り返す (依頼 56、2026-11-15)。
+    ui.scope(|ui| {
+        ui.set_max_width(page_width);
+        draw_favorite_view_state_section(ui, state);
+    });
+}
+
+/// サムネイルページ末尾の「お気に入りごとの表示状態」の区切り。
+///
+/// お気に入りごとに記憶するのは `settings::FavoriteViewState` の項目だけで、このページの
+/// ほかの設定は含まない。名前・アイコンの設定のすぐ後に見出しなしで置いていた時期に、
+/// 上に並んだ設定まで切り替わると読まれた (2026-11-15) ため、独立した見出しの下に置き、
+/// 記憶する項目と共通の項目を区切りの中で書き分ける。記憶する項目を変えたら説明も直す。
+pub(super) fn draw_favorite_view_state_section(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "thumbnail/favorite-view-state", |ui, state| {
+        ui.label(egui::RichText::new("お気に入りごとの表示状態").strong());
+        ui.checkbox(
+            &mut state.settings.remember_favorite_view_state,
+            "お気に入りごとに表示状態を記憶する",
+        );
+        ui.small(
+            "お気に入り配下で、次の項目だけをその場所専用に自動で記憶します: サムネイル／詳細、サムネイルサイズと比率、グリッドのカテゴリ表示順、ソート、単ページ／見開き、連結方式、指定サイズの幅・高さ。",
+        );
+        ui.small(
+            "このページのほかの設定 (種類アイコン、表表紙の自動切り出し、名前の表示、ツールチップの項目など) と、詳細一覧の列設定・選択列は、すべての場所で共通です。OFF にしても保存済みの状態は残ります。",
+        );
+        favorite_standard_settings_notice(ui, state);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    state.favorite_view_state_entry_count > 0,
+                    egui::Button::new("保存済みの表示状態をすべてクリア…").wrap(),
+                )
+                .clicked()
+            {
+                state.favorite_view_state_clear_confirm_open = true;
+            }
+            ui.weak(format!(
+                "保存済み: {} 件",
+                state.favorite_view_state_entry_count
+            ));
+        });
+        if let Some(message) = state.favorite_view_state_clear_result.as_deref() {
+            ui.small(message);
+        }
+    });
+
+    if state.favorite_view_state_clear_confirm_open {
+        let mut clear = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::unique("favorite_view_state_clear_confirm"))
+            .show(ui.ctx(), |ui| {
+                ui.set_min_width(420.0);
+                ui.heading("お気に入りの表示状態をすべてクリアしますか？");
+                ui.label("お気に入り本体は削除されません。次回入ったときに改めて記憶します。");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("すべてクリア").clicked() {
+                        clear = true;
+                    }
+                    if ui.button("キャンセル").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if clear {
+            state.favorite_view_state_clear_requested = true;
+            state.favorite_view_state_clear_confirm_open = false;
+        } else if cancel || response.should_close() {
+            state.favorite_view_state_clear_confirm_open = false;
+        }
+    }
 }
 
 pub(super) fn draw_book_resume_meter_settings(
@@ -1822,6 +1898,15 @@ pub(super) fn draw_media_duration_settings(ui: &mut egui::Ui, settings: &mut set
         "動画・音声の長さをサムネイルに表示する",
     );
     ui.small("右下に分:秒、1 時間以上は時:分:秒で表示します。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。");
+}
+
+pub(super) fn draw_page_count_settings(ui: &mut egui::Ui, settings: &mut settings::Settings) {
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut settings.thumb_show_page_count,
+        "本のページ数をサムネイルに表示する",
+    );
+    ui.small("ZIP・PDF・画像だけのフォルダなどの右下にページ数を表示します。初めて表示する本は中を数えるため、少し遅れて表示されます。フィルタ一致数や他の表示と重なる場合は上へ移し、収まらない場合は表示しません。");
 }
 
 pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -2407,6 +2492,21 @@ pub(super) fn draw_video_normal_wheel_action_settings(
 }
 
 pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.label(egui::RichText::new("閲覧中の左クリック").strong());
+    ui.radio_value(
+        &mut state.settings.fullscreen_primary_click,
+        crate::settings::FullscreenPrimaryClickMode::PageTurn,
+        "クリックでページを送る (既定)",
+    );
+    ui.radio_value(
+        &mut state.settings.fullscreen_primary_click,
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
+        "クリックでは送らず、ダブルクリックで閉じる",
+    );
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。");
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
     ui.small("戻る/進むボタンは、リングショートカットと同じ単発アクションから選べます。");
     ui.small("割り当てはグリッド、画像フルスクリーン、動画フルスクリーンで別々に保存します。");
     ui.add_space(8.0);
@@ -2438,24 +2538,211 @@ fn command_filter_controls(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 
+/// A dialog owns these derived rows. Compare borrowed inputs before cloning a
+/// new snapshot so pointer movement does not copy settings or rebuild labels.
+pub(super) struct CommandRowsCache {
+    input: CommandRowsInput,
+    rows: Arc<Vec<OperationOverviewRow>>,
+    width: Option<CommandAssignmentWidth>,
+}
+
+struct CommandRowsInput {
+    keymap: Arc<CommandKeymapCache>,
+    raw_source: crate::keymap::KeymapSettings,
+    ring: RingShortcutSettings,
+    context: Option<KeyContext>,
+    filter: String,
+    key_filter: String,
+}
+
+impl CommandRowsInput {
+    fn matches(&self, state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> bool {
+        Arc::ptr_eq(&self.keymap, keymap)
+            && self.raw_source == state.settings.keymap
+            && self.ring == state.settings.ring_shortcuts
+            && self.context == state.operation_keyboard_context
+            && self.filter == state.command_filter
+            && self.key_filter == state.command_key_filter
+    }
+
+    fn new(state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> Self {
+        Self {
+            keymap: Arc::clone(keymap),
+            raw_source: state.settings.keymap.clone(),
+            ring: state.settings.ring_shortcuts.clone(),
+            context: state.operation_keyboard_context,
+            filter: state.command_filter.clone(),
+            key_filter: state.command_key_filter.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CommandWidthInput {
+    pixels_per_point: f32,
+    default_font: egui::FontId,
+    monospace_font: egui::FontId,
+    override_text_style: Option<egui::TextStyle>,
+    text_styles: std::collections::BTreeMap<egui::TextStyle, egui::FontId>,
+    definitions: egui::FontDefinitions,
+    options: egui::epaint::text::TextOptions,
+    item_spacing_x: f32,
+    extra_text_line_spacing: f32,
+    valign: egui::Align,
+}
+
+impl CommandWidthInput {
+    fn fonts(ui: &egui::Ui) -> (egui::FontId, egui::FontId) {
+        let style = ui.style();
+        let default = egui::FontSelection::Default.resolve(style);
+        // RichText::monospace sets TextStyle, not FontFamily. Its explicit
+        // style precedes override_text_style, but override_font_id wins both.
+        let monospace = style
+            .override_font_id
+            .clone()
+            .unwrap_or_else(|| egui::TextStyle::Monospace.resolve(style));
+        (default, monospace)
+    }
+
+    fn matches(&self, ui: &egui::Ui) -> bool {
+        let (default_font, monospace_font) = Self::fonts(ui);
+        self.pixels_per_point == ui.ctx().pixels_per_point()
+            && self.default_font == default_font
+            && self.monospace_font == monospace_font
+            && self.override_text_style == ui.style().override_text_style
+            && self.text_styles == ui.style().text_styles
+            && self.item_spacing_x == ui.spacing().item_spacing.x
+            && self.extra_text_line_spacing == ui.spacing().extra_text_line_spacing
+            && self.valign == ui.text_valign()
+            && ui.fonts(|fonts| {
+                self.definitions == *fonts.definitions() && self.options == *fonts.options()
+            })
+    }
+
+    fn new(ui: &egui::Ui) -> Self {
+        let (default_font, monospace_font) = Self::fonts(ui);
+        let (definitions, options) =
+            ui.fonts(|fonts| (fonts.definitions().clone(), *fonts.options()));
+        Self {
+            pixels_per_point: ui.ctx().pixels_per_point(),
+            default_font,
+            monospace_font,
+            override_text_style: ui.style().override_text_style.clone(),
+            text_styles: ui.style().text_styles.clone(),
+            definitions,
+            options,
+            item_spacing_x: ui.spacing().item_spacing.x,
+            extra_text_line_spacing: ui.spacing().extra_text_line_spacing,
+            valign: ui.text_valign(),
+        }
+    }
+}
+
+struct CommandAssignmentWidth {
+    input: CommandWidthInput,
+    value: f32,
+}
+
+fn cached_command_rows(
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+    overview: bool,
+) -> Arc<Vec<OperationOverviewRow>> {
+    let cached = if overview {
+        &state.command_overview_cache
+    } else {
+        &state.command_list_cache
+    };
+    if let Some(cache) = cached
+        && cache.input.matches(state, keymap)
+    {
+        return Arc::clone(&cache.rows);
+    }
+    #[cfg(test)]
+    COMMAND_ROW_BUILDS.with(|count| count.set(count.get() + 1));
+    // Keep the frame's effective keymap/conflicts snapshot, but read the raw
+    // status from live settings, preserving the existing mid-frame reset behavior.
+    let overridden = raw_overridden_actions(&state.settings.keymap);
+    let conflicted = conflicted_actions(&keymap.conflicts);
+    let rows = Arc::new(if overview {
+        command_overview_rows_with_overrides(state, &keymap.keymap, &conflicted, &overridden)
+    } else {
+        command_list_rows(state, &keymap.keymap, &conflicted, &overridden)
+    });
+    let cache = CommandRowsCache {
+        input: CommandRowsInput::new(state, keymap),
+        rows: Arc::clone(&rows),
+        width: None,
+    };
+    *if overview {
+        &mut state.command_overview_cache
+    } else {
+        &mut state.command_list_cache
+    } = Some(cache);
+    rows
+}
+
+fn cached_command_width(ui: &egui::Ui, state: &mut PreferencesState, overview: bool) -> f32 {
+    let cache = (if overview {
+        &mut state.command_overview_cache
+    } else {
+        &mut state.command_list_cache
+    })
+    .as_mut()
+    .expect("rows prepared before width");
+    if let Some(width) = &cache.width
+        && width.input.matches(ui)
+    {
+        return width.value;
+    }
+    #[cfg(test)]
+    COMMAND_WIDTH_BUILDS.with(|count| count.set(count.get() + 1));
+    let value = cache
+        .rows
+        .iter()
+        .map(|row| {
+            if overview {
+                assignment_summary_width(ui, &row.assignments)
+            } else {
+                assignment_values_width(ui, &row.assignments[0].1)
+            }
+        })
+        .fold(0.0_f32, f32::max);
+    cache.width = Some(CommandAssignmentWidth {
+        input: CommandWidthInput::new(ui),
+        value,
+    });
+    value
+}
+
 pub(super) fn page_command_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.small("現在のキーボード、右ドラッグ、マウスボタン、ゲームパッド X リングの割り当てをまとめて確認します。左端の「編集」で割り当て編集ダイアログを開きます。");
     ui.add_space(8.0);
 
-    let keymap = Keymap::from_settings(&state.settings.keymap);
-    let conflicts = keymap.binding_conflicts();
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_keymap_conflicts");
+    let keymap = state.command_keymap();
+    let conflicts = &keymap.conflicts;
+    #[cfg(test)]
+    drop(phase_timer);
     command_conflict_summary(ui, state, &conflicts);
 
     ui.add_space(8.0);
     command_filter_controls(ui, state);
 
     ui.add_space(12.0);
-    let conflicted = conflicted_actions(&conflicts);
-    let rows = command_overview_rows(state, &keymap, &conflicted);
-    let assignment_width = rows
-        .iter()
-        .map(|row| assignment_summary_width(ui, &row.assignments))
-        .fold(0.0_f32, f32::max);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_rows");
+    let rows = cached_command_rows(state, &keymap, true);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_width");
+    let assignment_width = cached_command_width(ui, state, true);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_grid");
     egui::Grid::new("operation_command_overview_actions")
         .num_columns(5)
         .spacing([10.0, 4.0])
@@ -2468,28 +2755,31 @@ pub(super) fn page_command_overview(ui: &mut egui::Ui, state: &mut PreferencesSt
             ui.strong("状態");
             ui.end_row();
 
-            for row in rows {
+            for row in rows.iter() {
                 if ui.small_button("編集").clicked() {
-                    match row.target {
+                    match &row.target {
                         OperationOverviewTarget::Key(action) => {
                             open_operation_assignment_editor(
                                 state,
-                                OperationAssignmentTarget::Key(action),
+                                OperationAssignmentTarget::Key(*action),
                                 OperationAssignmentTab::Keyboard,
                             );
                         }
                         OperationOverviewTarget::Ring { context, action } => {
                             open_operation_assignment_editor(
                                 state,
-                                OperationAssignmentTarget::Ring { context, action },
+                                OperationAssignmentTarget::Ring {
+                                    context: *context,
+                                    action: action.clone(),
+                                },
                                 OperationAssignmentTab::RingPad,
                             );
                         }
                     }
                 }
-                ui.label(row.label).on_hover_text(row.hover);
-                ui.label(row.context);
-                assignment_summary(ui, &row.assignments, assignment_width);
+                command_row_tooltip(ui.label(&row.label), row.hover);
+                ui.label(&row.context);
+                assignment_summary_with_measured_width(ui, &row.assignments, assignment_width);
                 if row.status.is_empty() {
                     ui.label(egui::RichText::new("既定").weak());
                 } else {
@@ -2498,15 +2788,17 @@ pub(super) fn page_command_overview(ui: &mut egui::Ui, state: &mut PreferencesSt
                     } else {
                         ui.visuals().text_color()
                     };
-                    ui.label(egui::RichText::new(row.status).color(color));
+                    ui.label(egui::RichText::new(&row.status).color(color));
                 }
                 ui.end_row();
             }
         });
+    #[cfg(test)]
+    drop(phase_timer);
     ui.small("未設定のリング / マウス操作を追加するときは、上部の各タブまたは編集ダイアログから割り当ててください。");
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum OperationOverviewTarget {
     Key(KeyAction),
     Ring {
@@ -2515,21 +2807,44 @@ enum OperationOverviewTarget {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct OperationOverviewRow {
     label: String,
     context: String,
     assignments: Vec<(&'static str, Vec<String>)>,
     status: String,
     conflicted: bool,
-    hover: String,
+    hover: &'static str,
     target: OperationOverviewTarget,
 }
 
+#[cfg(test)]
 fn command_overview_rows(
     state: &PreferencesState,
     keymap: &Keymap,
     conflicted: &HashSet<KeyAction>,
+) -> Vec<OperationOverviewRow> {
+    // Reference status path used before caching; keep parity coverage against
+    // override_chord_labels rather than deriving its answer from the new set.
+    let overridden = KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| {
+            state
+                .settings
+                .keymap
+                .override_chord_labels(*action)
+                .is_some()
+        })
+        .collect();
+    command_overview_rows_with_overrides(state, keymap, conflicted, &overridden)
+}
+
+fn command_overview_rows_with_overrides(
+    state: &PreferencesState,
+    keymap: &Keymap,
+    conflicted: &HashSet<KeyAction>,
+    overridden_actions: &HashSet<KeyAction>,
 ) -> Vec<OperationOverviewRow> {
     let mut rows = Vec::new();
     for &action in KeyAction::all()
@@ -2547,11 +2862,7 @@ fn command_overview_rows(
         if !matches_key_context && !matches_ring_context {
             continue;
         }
-        let overridden = state
-            .settings
-            .keymap
-            .override_chord_labels(action)
-            .is_some();
+        let overridden = overridden_actions.contains(&action);
         let key_labels = keymap.chord_labels(action);
         if !command_action_matches_filter(action, state.command_filter.trim())
             || !command_key_labels_match_filter(&key_labels, state.command_key_filter.trim())
@@ -2607,7 +2918,7 @@ fn command_overview_rows(
             assignments,
             status: status.join(" / "),
             conflicted: is_conflicted,
-            hover: key_action_detail_label(action).to_owned(),
+            hover: key_action_detail_label(action),
             target: OperationOverviewTarget::Key(action),
         });
     }
@@ -2627,7 +2938,7 @@ fn command_overview_rows(
                 continue;
             }
             let label = compact_operation_label(action.label_for_context(context));
-            let hover = ring_action_detail_label(&action, context).to_owned();
+            let hover = ring_action_detail_label(&action, context);
             if !operation_text_matches_filter(
                 &label,
                 &hover,
@@ -2687,23 +2998,6 @@ fn natural_operation_label_cmp(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
-fn compact_key_action_label(action: KeyAction) -> String {
-    let desc = action.description();
-    let label = match action {
-        KeyAction::GlobalLocalSearch => "現在地フィルタ",
-        KeyAction::GlobalFavSearch => "コンテナ検索",
-        KeyAction::GlobalMetadataSearch => "アイテム検索",
-        KeyAction::GlobalOpenFolder => "フォルダを開く",
-        KeyAction::ClearVideoMediaMemory => "再生位置・視聴済み・音声トラック選択を全件クリア",
-        KeyAction::ClearBookResumePositions => "本の読書位置を全件クリア",
-        KeyAction::ToggleDetachedViewerMode => "別ウィンドウ",
-        KeyAction::HelpShowContextShortcuts => "ショートカット一覧",
-        KeyAction::GridSelectAll => "表示中を全チェック",
-        _ => desc,
-    };
-    compact_operation_label(label)
-}
-
 fn key_action_context_label(action: KeyAction) -> &'static str {
     operation_keyboard_context_filter_label(operation_keyboard_context_filter_for_context(
         action.context(),
@@ -2720,6 +3014,12 @@ fn key_action_detail_label(action: KeyAction) -> &'static str {
 }
 
 fn ring_action_detail_label(action: &RingActionId, context: RingShortcutContext) -> &'static str {
+    if let Some(key_action) = action
+        .script_slot_key_action()
+        .or_else(|| action.saved_group_key_action())
+    {
+        return key_action_detail_label(key_action);
+    }
     match action {
         RingActionId::ImagePageOverview => key_action_detail_label(KeyAction::FsPageOverviewToggle),
         RingActionId::GridSelectAll => "表示中のチェック可能な項目をすべてチェックする",
@@ -2755,168 +3055,8 @@ fn ring_action_detail_label(action: &RingActionId, context: RingShortcutContext)
     }
 }
 
-fn ring_bindings_for_key_action(action: KeyAction) -> Vec<(RingShortcutContext, RingActionId)> {
-    let mut out = Vec::new();
-    if action == KeyAction::FsPageOverviewToggle {
-        push_ring_binding_if_available(
-            &mut out,
-            RingShortcutContext::ImageFullscreen,
-            RingActionId::ImagePageOverview,
-        );
-        return out;
-    }
-    if let Some(slot) = action.favorite_slot_number()
-        && let Some(ring_action) = RingActionId::favorite_slot_action(slot)
-    {
-        push_ring_binding_if_available(&mut out, RingShortcutContext::Grid, ring_action.clone());
-        push_ring_binding_if_available(
-            &mut out,
-            RingShortcutContext::ImageFullscreen,
-            ring_action.clone(),
-        );
-        push_ring_binding_if_available(&mut out, RingShortcutContext::VideoFullscreen, ring_action);
-        return out;
-    }
-    if let Some(letter) = action.drive_letter()
-        && let Some(ring_action) = RingActionId::drive_action(letter)
-    {
-        push_ring_binding_if_available(&mut out, RingShortcutContext::Grid, ring_action.clone());
-        push_ring_binding_if_available(
-            &mut out,
-            RingShortcutContext::ImageFullscreen,
-            ring_action.clone(),
-        );
-        push_ring_binding_if_available(&mut out, RingShortcutContext::VideoFullscreen, ring_action);
-        return out;
-    }
-    if let Some(ring_action) = location_ring_action_for_key_action(action) {
-        push_ring_binding_if_available(&mut out, RingShortcutContext::Grid, ring_action.clone());
-        push_ring_binding_if_available(
-            &mut out,
-            RingShortcutContext::ImageFullscreen,
-            ring_action.clone(),
-        );
-        push_ring_binding_if_available(&mut out, RingShortcutContext::VideoFullscreen, ring_action);
-        return out;
-    }
-
-    let context = match action.context() {
-        crate::keymap::KeyContext::Grid => RingShortcutContext::Grid,
-        crate::keymap::KeyContext::FsImage => RingShortcutContext::ImageFullscreen,
-        crate::keymap::KeyContext::FsVideo => RingShortcutContext::VideoFullscreen,
-        _ => return out,
-    };
-    let ring_action = match action {
-        KeyAction::GridCopyFiles | KeyAction::FsCopyFiles => RingActionId::CopyFiles,
-        KeyAction::GridCopyPath | KeyAction::FsCopyPath => RingActionId::ImageCopyPath,
-        KeyAction::GridCopyFileName | KeyAction::FsCopyFileName => RingActionId::ImageCopyFileName,
-        KeyAction::GridCopyImage | KeyAction::FsCopyImage => RingActionId::ImageCopyToClipboard,
-        KeyAction::GridCopyEditedImage | KeyAction::FsCopyEditedImage => {
-            RingActionId::CopyEditedImage
-        }
-        KeyAction::GridParentFolder => RingActionId::GridParentFolder,
-        KeyAction::GridPhysicalParentFolder => RingActionId::GridPhysicalParentFolder,
-        KeyAction::GridTreeFolderPrev => RingActionId::TreeFolderPrev,
-        KeyAction::GridTreeFolderNext => RingActionId::TreeFolderNext,
-        KeyAction::GridSiblingFolderPrev => RingActionId::SiblingFolderPrev,
-        KeyAction::GridSiblingFolderNext => RingActionId::SiblingFolderNext,
-        KeyAction::GridToggleCheck => RingActionId::GridToggleCheck,
-        KeyAction::GridSelectAll => RingActionId::GridSelectAll,
-        KeyAction::GridOrganizeFiles => RingActionId::GridOrganizeFiles,
-        KeyAction::GridOpenSelectedAsPage => RingActionId::GridOpenSelectedAsPage,
-        KeyAction::GridOpenSelectedAsList => RingActionId::GridOpenSelectedAsList,
-        KeyAction::GridToggleDetailsView => RingActionId::GridToggleDetails,
-        KeyAction::GridOpenPreferences => RingActionId::OpenPreferences,
-        KeyAction::GridOpenOperationCustomize => RingActionId::OpenOperationCustomize,
-        KeyAction::GridClearRecentFolders => RingActionId::ClearRecentFolders,
-        KeyAction::GridClearQuickFolderSlots => RingActionId::ClearQuickFolderSlots,
-        KeyAction::GridToggleMaximize => RingActionId::ToggleMaximize,
-        KeyAction::GridColumnCount1 => RingActionId::GridColumnCount1,
-        KeyAction::GridColumnCount2 => RingActionId::GridColumnCount2,
-        KeyAction::GridColumnCount3 => RingActionId::GridColumnCount3,
-        KeyAction::GridColumnCount4 => RingActionId::GridColumnCount4,
-        KeyAction::GridColumnCount5 => RingActionId::GridColumnCount5,
-        KeyAction::GridColumnCount6 => RingActionId::GridColumnCount6,
-        KeyAction::GridColumnCount7 => RingActionId::GridColumnCount7,
-        KeyAction::GridColumnCount8 => RingActionId::GridColumnCount8,
-        KeyAction::GridColumnCount9 => RingActionId::GridColumnCount9,
-        KeyAction::GridColumnCount10 => RingActionId::GridColumnCount10,
-        KeyAction::GridColumnCount11 => RingActionId::GridColumnCount11,
-        KeyAction::GridColumnCount12 => RingActionId::GridColumnCount12,
-        KeyAction::GridColumnCount13 => RingActionId::GridColumnCount13,
-        KeyAction::GridColumnCount14 => RingActionId::GridColumnCount14,
-        KeyAction::GridColumnCount15 => RingActionId::GridColumnCount15,
-        KeyAction::GridColumnCount16 => RingActionId::GridColumnCount16,
-        KeyAction::GridColumnCount17 => RingActionId::GridColumnCount17,
-        KeyAction::GridColumnCount18 => RingActionId::GridColumnCount18,
-        KeyAction::GridColumnCount19 => RingActionId::GridColumnCount19,
-        KeyAction::GridColumnCount20 => RingActionId::GridColumnCount20,
-        KeyAction::FsClose => RingActionId::CloseFullscreen,
-        KeyAction::FsToggleMetadata => RingActionId::ImageToggleMetadata,
-        KeyAction::FsToggleWindowMode => RingActionId::ToggleWindowMode,
-        KeyAction::FsSpreadShiftLeft => RingActionId::ImageSpreadShiftLeft,
-        KeyAction::FsSpreadShiftRight => RingActionId::ImageSpreadShiftRight,
-        KeyAction::FsSpreadShiftPrev => RingActionId::ImageSpreadShiftPrev,
-        KeyAction::FsSpreadShiftNext => RingActionId::ImageSpreadShiftNext,
-        KeyAction::FsRotateCw => RingActionId::ImageRotateRight,
-        KeyAction::FsRotateCcw => RingActionId::ImageRotateLeft,
-        KeyAction::FsCapture => RingActionId::ImageCapture,
-        KeyAction::FsSlideshow => RingActionId::ImageSlideshow,
-        KeyAction::FsZoomMode => RingActionId::ImageZoomMode,
-        KeyAction::FsPixelGrid => RingActionId::ImagePixelGrid,
-        KeyAction::FsBgCycle => RingActionId::ImageBackgroundCycle,
-        KeyAction::FsFitModeCycle => RingActionId::ImageFitModeCycle,
-        KeyAction::FsCompareToggle => RingActionId::ImageComparePin,
-        KeyAction::VideoCapture => RingActionId::VideoCapture,
-        KeyAction::VideoMute => RingActionId::VideoMute,
-        KeyAction::VideoLoop => RingActionId::VideoLoop,
-        KeyAction::VideoBookmark => RingActionId::VideoBookmark,
-        KeyAction::VideoMarkerPrev => RingActionId::VideoMarkerPrev,
-        KeyAction::VideoMarkerNext => RingActionId::VideoMarkerNext,
-        KeyAction::VideoSeekBackSmall => RingActionId::VideoSeekBackSmall,
-        KeyAction::VideoSeekForwardSmall => RingActionId::VideoSeekForwardSmall,
-        KeyAction::VideoSeekBackMedium => RingActionId::VideoSeekBackMedium,
-        KeyAction::VideoSeekForwardMedium => RingActionId::VideoSeekForwardMedium,
-        KeyAction::VideoSeekBackLarge => RingActionId::VideoSeekBackLarge,
-        KeyAction::VideoSeekForwardLarge => RingActionId::VideoSeekForwardLarge,
-        KeyAction::VideoTileMode => RingActionId::VideoTileMode,
-        KeyAction::VideoExternalPlayer => RingActionId::VideoExternalPlayer,
-        KeyAction::VideoCloseFullscreen => RingActionId::CloseFullscreen,
-        _ => return out,
-    };
-    push_ring_binding_if_available(&mut out, context, ring_action);
-    out
-}
-
 fn ring_binding_for_key_action(action: KeyAction) -> Option<(RingShortcutContext, RingActionId)> {
     ring_bindings_for_key_action(action).into_iter().next()
-}
-
-fn push_ring_binding_if_available(
-    out: &mut Vec<(RingShortcutContext, RingActionId)>,
-    context: RingShortcutContext,
-    action: RingActionId,
-) {
-    if RingActionId::available_for_context(context).contains(&action) {
-        out.push((context, action));
-    }
-}
-
-fn location_ring_action_for_key_action(action: KeyAction) -> Option<RingActionId> {
-    Some(match action {
-        KeyAction::GridOpenLocationDriveList => RingActionId::OpenLocationDriveList,
-        KeyAction::GridOpenLocationReadingHistory => RingActionId::OpenLocationReadingHistory,
-        KeyAction::GridOpenLocationRating1 => RingActionId::OpenLocationRating1,
-        KeyAction::GridOpenLocationRating2 => RingActionId::OpenLocationRating2,
-        KeyAction::GridOpenLocationRating3 => RingActionId::OpenLocationRating3,
-        KeyAction::GridOpenLocationRating4 => RingActionId::OpenLocationRating4,
-        KeyAction::GridOpenLocationRating5 => RingActionId::OpenLocationRating5,
-        KeyAction::GridOpenLocationBooksRoot => RingActionId::OpenLocationBooksRoot,
-        KeyAction::GridOpenLocationDesktop => RingActionId::OpenLocationDesktop,
-        KeyAction::GridOpenLocationPictures => RingActionId::OpenLocationPictures,
-        KeyAction::GridOpenLocationDownloads => RingActionId::OpenLocationDownloads,
-        _ => return None,
-    })
 }
 
 fn ring_action_has_key_action(context: RingShortcutContext, action: &RingActionId) -> bool {
@@ -2942,65 +3082,6 @@ fn contextual_assignment_labels(
             .collect()
     } else {
         labels
-    }
-}
-
-const COMPACT_OPERATION_LABEL_SUFFIXES: &[&str] = &[
-    // 「順に」の副詞だけを残さない。一般の「…にする」は簡潔なラベルとして残す。
-    "を順に切り替える",
-    "を切り替える",
-    "に切り替える",
-    "を表示する",
-    "を開始または終了する",
-    "を開始または確定する",
-    "する",
-];
-
-fn compact_operation_label(label: &str) -> String {
-    compact_operation_label_with_suffixes(label, COMPACT_OPERATION_LABEL_SUFFIXES)
-}
-
-fn compact_operation_label_with_suffixes(label: &str, suffixes: &[&str]) -> String {
-    let mut compact = label
-        .replace("選択中またはチェック済みの", "")
-        .replace("選択中またはチェック済み画像の", "")
-        .replace("選択中またはチェック済み画像に", "")
-        .replace("現在の表示画像を", "")
-        .replace("現在の動画フレームを", "")
-        .replace("現在の動画を", "")
-        .replace("現在の再生位置を", "")
-        .replace("現在の画像または動画に", "")
-        .replace("現在の画像または動画の", "")
-        .replace("現在のフォルダまたはZIP/PDF本体に", "")
-        .replace("現在のフォルダまたはZIP/PDF本体の", "")
-        .replace("現在の画像の", "")
-        .replace("現在の画像を", "")
-        .replace("現在の項目を", "")
-        .replace("現在のページを", "")
-        .replace("現在ページの", "")
-        .replace("現在ページに", "")
-        .replace("選択中の画像を", "")
-        .replace("選択中の項目を", "")
-        .replace("選択中の", "")
-        .replace("表示中の", "");
-    for suffix in suffixes {
-        if compact.ends_with(suffix) {
-            let len = compact.len() - suffix.len();
-            compact.truncate(len);
-            break;
-        }
-    }
-    let compact = compact.trim();
-    const COMMAND_OVERVIEW_LABEL_MAX_CHARS: usize = 34;
-    if compact.chars().count() <= COMMAND_OVERVIEW_LABEL_MAX_CHARS {
-        compact.to_string()
-    } else {
-        let mut out: String = compact
-            .chars()
-            .take(COMMAND_OVERVIEW_LABEL_MAX_CHARS - 1)
-            .collect();
-        out.push('…');
-        out
     }
 }
 
@@ -3036,13 +3117,25 @@ fn assignment_summary_width(ui: &egui::Ui, groups: &[(&str, Vec<String>)]) -> f3
 }
 
 fn assignment_summary(ui: &mut egui::Ui, groups: &[(&str, Vec<String>)], column_width: f32) {
+    assignment_summary_with_measured_width(
+        ui,
+        groups,
+        column_width.max(assignment_summary_width(ui, groups)),
+    );
+}
+
+fn assignment_summary_with_measured_width(
+    ui: &mut egui::Ui,
+    groups: &[(&str, Vec<String>)],
+    column_width: f32,
+) {
     if groups.iter().all(|(_, values)| values.is_empty()) {
         ui.label(egui::RichText::new("なし").weak());
         return;
     }
 
     ui.vertical(|ui| {
-        ui.set_min_width(column_width.max(assignment_summary_width(ui, groups)));
+        ui.set_min_width(column_width);
         for (label, values) in groups {
             for value in values {
                 ui.horizontal(|ui| {
@@ -3065,8 +3158,8 @@ pub(super) fn page_command_settings(
     ui.small("Esc / 修飾なし矢印 / サムネイル一覧の Shift+矢印は解除できない固定操作です。競合をなくすには、割り当てた側を変更または解除してください。");
     ui.add_space(8.0);
 
-    let keymap = Keymap::from_settings(&state.settings.keymap);
-    let conflicts = keymap.binding_conflicts();
+    let cache = state.command_keymap();
+    let conflicts = &cache.conflicts;
     command_conflict_summary(ui, state, &conflicts);
 
     ui.add_space(10.0);
@@ -3082,10 +3175,10 @@ pub(super) fn page_command_settings(
     });
 
     ui.add_space(8.0);
-    keyboard_chord_picker(ui, state, &keymap);
+    keyboard_chord_picker(ui, state, &cache);
 
     ui.add_space(8.0);
-    command_list(ui, state, &keymap, &conflicts);
+    command_list(ui, state, &cache);
 }
 
 pub(super) fn draw_operation_assignment_editor_dialog(
@@ -3510,8 +3603,9 @@ fn draw_operation_assignment_editor_body(
 ) {
     match (&editor.target, editor.tab) {
         (OperationAssignmentTarget::Key(action), OperationAssignmentTab::Keyboard) => {
-            let keymap = Keymap::from_settings(&state.settings.keymap);
-            let conflicts = keymap.binding_conflicts();
+            let cache = state.command_keymap();
+            let keymap = &cache.keymap;
+            let conflicts = &cache.conflicts;
             command_editor_for_action(
                 ui,
                 state,
@@ -3540,8 +3634,8 @@ fn draw_operation_assignment_editor_body(
             }
         }
         (OperationAssignmentTarget::Chord(chord), OperationAssignmentTab::Keyboard) => {
-            let keymap = Keymap::from_settings(&state.settings.keymap);
-            command_editor_source_chord_section(ui, state, &keymap, *chord);
+            let cache = state.command_keymap();
+            command_editor_source_chord_section(ui, state, &cache.keymap, *chord);
         }
         (OperationAssignmentTarget::Ring { context, action }, OperationAssignmentTab::RingPad) => {
             state.operation_ring_context = *context;
@@ -3841,7 +3935,11 @@ fn close_assignment_editors(state: &mut PreferencesState) {
     state.command_edit_notice = None;
 }
 
-fn keyboard_chord_picker(ui: &mut egui::Ui, state: &mut PreferencesState, keymap: &Keymap) {
+fn keyboard_chord_picker(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+) {
     ui.group(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("キーボード図").strong());
@@ -3883,7 +3981,7 @@ fn keyboard_chord_picker(ui: &mut egui::Ui, state: &mut PreferencesState, keymap
 fn draw_keyboard_picker_rows(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
-    keymap: &Keymap,
+    keymap: &Arc<CommandKeymapCache>,
     rows: &[&'static [KeyboardPickerCell]],
 ) {
     for row in rows {
@@ -3902,13 +4000,11 @@ fn draw_keyboard_picker_rows(
                         let response =
                             ui.add_sized([width, 24.0], egui::Button::new(label).small());
                         let clicked = response.clicked();
-                        response.on_hover_text(keyboard_chord_tooltip(
-                            keymap,
-                            chord,
-                            state.operation_keyboard_context,
-                        ));
+                        keyboard_picker_tooltip(response, || {
+                            cached_keyboard_chord_tooltip(state, keymap, chord)
+                        });
                         if clicked {
-                            assign_keyboard_picker_chord(state, keymap, chord);
+                            assign_keyboard_picker_chord(state, &keymap.keymap, chord);
                         }
                     }
                     KeyboardPickerCell::Disabled(label) => {
@@ -4122,11 +4218,94 @@ fn keyboard_picker_label_width(label: &str) -> f32 {
     }
 }
 
+fn keyboard_picker_tooltip<T: Into<egui::WidgetText>>(
+    response: egui::Response,
+    text: impl FnOnce() -> T,
+) -> egui::Response {
+    // on_hover_text also supplies AccessKit descriptions, even before hover.
+    if response.ctx.has_accesskit_node(response.id) {
+        response.on_hover_text(text())
+    } else {
+        response.on_hover_ui(|ui| {
+            // Match egui::Response::on_hover_text's width and Label exactly.
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(text()));
+        })
+    }
+}
+
+fn command_row_tooltip(response: egui::Response, text: &'static str) -> egui::Response {
+    keyboard_picker_tooltip(response, || {
+        #[cfg(test)]
+        COMMAND_ROW_TOOLTIP_BUILDS.with(|count| count.set(count.get() + 1));
+        text
+    })
+}
+
+pub(super) struct KeyboardTooltipCache {
+    keymap: Arc<CommandKeymapCache>,
+    context: Option<KeyContext>,
+    modifiers: [bool; 3],
+    text: std::collections::HashMap<Chord, egui::WidgetText>,
+}
+
+fn cached_keyboard_chord_tooltip(
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+    chord: Chord,
+) -> egui::WidgetText {
+    let modifiers = [
+        state.operation_keyboard_ctrl,
+        state.operation_keyboard_shift,
+        state.operation_keyboard_alt,
+    ];
+    let context = state.operation_keyboard_context;
+    if state.keyboard_tooltip_cache.as_ref().is_none_or(|cache| {
+        !Arc::ptr_eq(&cache.keymap, keymap)
+            || cache.context != context
+            || cache.modifiers != modifiers
+    }) {
+        state.keyboard_tooltip_cache = Some(KeyboardTooltipCache {
+            keymap: Arc::clone(keymap),
+            context,
+            modifiers,
+            text: Default::default(),
+        });
+    }
+    state
+        .keyboard_tooltip_cache
+        .as_mut()
+        .unwrap()
+        .text
+        .entry(chord)
+        .or_insert_with(|| {
+            // Arc-backed RichText lets AccessKit and hover share the same text.
+            // Match WidgetText::Text's default Label format, including its deferred
+            // placeholder color rather than capturing a local style color here.
+            egui::RichText::new(keyboard_chord_tooltip(&keymap.keymap, chord, context))
+                .color(egui::Color32::PLACEHOLDER)
+                .into()
+        })
+        .clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    static KEYBOARD_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_WIDTH_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_ROW_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn keyboard_chord_tooltip(
     keymap: &Keymap,
     chord: Chord,
     context_filter: Option<crate::keymap::KeyContext>,
 ) -> String {
+    #[cfg(test)]
+    KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    let _phase_timer = hover_measurement::timer("key_tooltip_text");
     let mut lines = vec![chord.display_name()];
     let mut matches = Vec::new();
     for &action in KeyAction::all()
@@ -4150,6 +4329,203 @@ fn keyboard_chord_tooltip(
         lines.extend(matches);
     }
     lines.join("\n")
+}
+
+/// Standalone phase timings deliberately kept out of production draw paths.
+/// These call the same functions once per frame, but are not additive timings
+/// of the complete dialog (they use a separate, warmed egui context/layout).
+#[cfg(test)]
+pub(super) mod hover_measurement {
+    use super::*;
+    use serde_json::json;
+    use std::time::Instant;
+
+    thread_local! {
+        static PHASES: std::cell::RefCell<Option<std::collections::BTreeMap<&'static str, f64>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) struct Timer(&'static str, Option<Instant>);
+    pub(super) fn timer(name: &'static str) -> Timer {
+        Timer(
+            name,
+            PHASES.with(|p| p.borrow().is_some()).then(Instant::now),
+        )
+    }
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            if let Some(start) = self.1 {
+                PHASES.with(|p| {
+                    if let Some(phases) = p.borrow_mut().as_mut() {
+                        *phases.entry(self.0).or_default() +=
+                            start.elapsed().as_secs_f64() * 1000.0;
+                    }
+                });
+            }
+        }
+    }
+
+    pub(in super::super) fn phase_breakdown(
+        state: &mut PreferencesState,
+        warmup: usize,
+        measured: usize,
+        commands: bool,
+        accesskit: bool,
+    ) -> serde_json::Value {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        if accesskit {
+            ctx.enable_accesskit();
+        }
+        let mut samples = Vec::new();
+        for frame in 0..warmup + measured {
+            PHASES.with(|p| *p.borrow_mut() = Some(Default::default()));
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 640.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let _page_timer = timer("page_total");
+                            if commands {
+                                page_command_overview(ui, state);
+                            } else {
+                                let start = timer("keyboard_keymap_cache");
+                                let cache = state.command_keymap();
+                                drop(start);
+                                let start = timer("keyboard_picker");
+                                keyboard_chord_picker(ui, state, &cache);
+                                drop(start);
+                                command_list(ui, state, &cache);
+                            }
+                        });
+                    });
+                },
+            );
+            let phases = PHASES.with(|p| p.borrow_mut().take().unwrap());
+            if frame >= warmup {
+                assert_eq!(output.platform_output.num_completed_passes, 1);
+                samples.push(phases);
+            }
+            output.drop_without_applying_deltas();
+        }
+        let mut phases = serde_json::Map::new();
+        for name in [
+            "page_total",
+            "overview_keymap_conflicts",
+            "overview_rows",
+            "overview_width",
+            "overview_grid",
+            "keyboard_keymap_cache",
+            "keyboard_picker",
+            "list_rows",
+            "list_width",
+            "list_grid",
+            "key_tooltip_text",
+        ] {
+            if samples.iter().any(|s| s.contains_key(name)) {
+                phases.insert(
+                    name.into(),
+                    super::super::hover_perf::summary(
+                        samples.iter().map(|s| s.get(name).copied().unwrap_or(0.0)),
+                    ),
+                );
+            }
+        }
+        json!({"case": format!("{}_phases_{}_ak{}", if commands {"C"} else {"K"}, if state.settings.keymap.overrides.is_empty() {"default"} else {"20_overrides"}, accesskit),
+            "kind": "standalone_instrumented_production_page_not_additive_to_dialog", "phase_ms": phases, "measured_frames": measured,
+            "note": "Rows/width include cache lookups; Grid includes row layout and tooltip registration. page_total is the same Context's page interval, added after the before measurement only for after residual shares. key_tooltip_text is nested within keyboard_picker. Missing means no construction in steady frames."})
+    }
+
+    pub(in super::super) fn breakdown(
+        state: &mut PreferencesState,
+        warmup: usize,
+        measured: usize,
+    ) -> serde_json::Value {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut timings: Vec<[f64; 3]> = Vec::new();
+        for frame in 0..warmup + measured {
+            let mut times = [0.0; 3];
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 640.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |root_ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let start = Instant::now();
+                            let cache = state.command_keymap();
+                            times[0] = start.elapsed().as_secs_f64() * 1000.0;
+                            let start = Instant::now();
+                            keyboard_chord_picker(ui, state, &cache);
+                            times[1] = start.elapsed().as_secs_f64() * 1000.0;
+                            let start = Instant::now();
+                            command_list(ui, state, &cache);
+                            times[2] = start.elapsed().as_secs_f64() * 1000.0;
+                        });
+                    });
+                },
+            );
+            if frame >= warmup {
+                assert_eq!(output.platform_output.num_completed_passes, 1);
+                timings.push(times);
+            }
+            output.drop_without_applying_deltas();
+        }
+        let mut phases = serde_json::Map::new();
+        for (index, name) in [
+            "keymap_and_conflicts_cache",
+            "keyboard_chord_picker",
+            "command_list",
+        ]
+        .iter()
+        .enumerate()
+        {
+            phases.insert(
+                (*name).into(),
+                super::super::hover_perf::summary(timings.iter().map(|t| t[index])),
+            );
+        }
+        let key_count = keyboard_picker_main_rows()
+            .into_iter()
+            .chain(keyboard_picker_navigation_rows())
+            .chain(keyboard_picker_numpad_rows())
+            .flat_map(|row| row.iter())
+            .filter(|cell| matches!(cell, KeyboardPickerCell::Key(..)))
+            .count();
+        let filtered_actions = KeyAction::all()
+            .iter()
+            .filter(|a| {
+                a.is_user_facing()
+                    && operation_keyboard_context_filter_matches(
+                        state.operation_keyboard_context,
+                        a.context(),
+                    )
+            })
+            .count();
+        assert!(state.command_filter.is_empty() && state.command_key_filter.is_empty());
+        json!({"case": if state.settings.keymap.overrides.is_empty() {"K_breakdown_default"} else {"K_breakdown_20_overrides"},
+            "kind": "standalone_same_functions_not_additive_to_dialog", "measured_frames": measured,
+            "count_note": "steady unchanged settings and warmed rows/width caches, AccessKit off, no hovered key in this standalone layout; calls, not heap allocations; first construction is outside measured frames",
+            "phase_ms": phases, "effective_chords_calls_per_page_frame_calculated": {
+                "assignable_keys": key_count,
+                "filtered_user_facing_actions": filtered_actions,
+                "from_settings_conflict_scan": 0,
+                "second_conflict_scan": 0,
+                "keyboard_tooltip_eager_scans": 0,
+                "command_list_chord_labels": 0, "total": 0}})
+    }
 }
 
 fn assign_keyboard_picker_chord(state: &mut PreferencesState, keymap: &Keymap, chord: Chord) {
@@ -4375,33 +4751,29 @@ fn command_conflict_summary(
     });
 }
 
-fn command_list(
-    ui: &mut egui::Ui,
-    state: &mut PreferencesState,
-    keymap: &Keymap,
-    conflicts: &[BindingConflict],
-) {
-    let filter = state.command_filter.trim().to_string();
-    let key_filter = state.command_key_filter.trim().to_string();
-    let conflicted = conflicted_actions(conflicts);
-    let rows: Vec<_> = KeyAction::all()
+fn raw_overridden_actions(settings: &crate::keymap::KeymapSettings) -> HashSet<KeyAction> {
+    // Match override_chord_labels(...).is_some(), including invalid/empty chords
+    // and aliases/duplicates, rather than the parsed effective Keymap overrides.
+    settings
+        .overrides
         .iter()
-        .copied()
-        .filter(|action| {
-            action.is_user_facing()
-                && operation_keyboard_context_filter_matches(
-                    state.operation_keyboard_context,
-                    action.context(),
-                )
-                && command_action_matches_filter(*action, &filter)
-        })
-        .map(|action| (action, keymap.chord_labels(action)))
-        .filter(|(_, labels)| command_key_labels_match_filter(labels, &key_filter))
-        .collect();
-    let key_column_width = rows
-        .iter()
-        .map(|(_, labels)| assignment_values_width(ui, labels))
-        .fold(0.0_f32, f32::max);
+        .filter_map(|binding| KeyAction::parse_ini_name(&binding.action))
+        .collect()
+}
+
+fn command_list(ui: &mut egui::Ui, state: &mut PreferencesState, keymap: &Arc<CommandKeymapCache>) {
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("list_rows");
+    let rows = cached_command_rows(state, keymap, false);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("list_width");
+    let key_column_width = cached_command_width(ui, state, false);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let _grid_timer = hover_measurement::timer("list_grid");
     ui.label(egui::RichText::new("コマンド一覧").strong());
 
     egui::Grid::new("command_settings_actions")
@@ -4416,7 +4788,11 @@ fn command_list(
             ui.strong("状態");
             ui.end_row();
 
-            for (action, labels) in rows {
+            for row in rows.iter() {
+                let OperationOverviewTarget::Key(action) = &row.target else {
+                    unreachable!()
+                };
+                let action = *action;
                 let selected = state.command_selected == Some(action);
                 if ui
                     .selectable_label(selected, if selected { "選択中" } else { "編集" })
@@ -4425,38 +4801,68 @@ fn command_list(
                     open_command_editor_dialog(state, action, None);
                 }
 
-                ui.label(compact_key_action_label(action))
-                    .on_hover_text(action.description());
+                command_row_tooltip(ui.label(&row.label), row.hover);
 
-                assignment_values(ui, &labels, key_column_width);
+                assignment_values_with_measured_width(ui, &row.assignments[0].1, key_column_width);
 
-                ui.label(key_action_context_label(action));
+                ui.label(&row.context);
 
-                let overridden = state
-                    .settings
-                    .keymap
-                    .override_chord_labels(action)
-                    .is_some();
-                let mut status = Vec::new();
-                if overridden {
-                    status.push("上書き");
-                }
-                if conflicted.contains(&action) {
-                    status.push("競合");
-                }
-                if status.is_empty() {
+                if row.status.is_empty() {
                     ui.label(egui::RichText::new("既定").weak());
                 } else {
-                    let color = if conflicted.contains(&action) {
+                    let color = if row.conflicted {
                         egui::Color32::from_rgb(220, 120, 80)
                     } else {
                         ui.visuals().text_color()
                     };
-                    ui.label(egui::RichText::new(status.join(" / ")).color(color));
+                    ui.label(egui::RichText::new(&row.status).color(color));
                 }
                 ui.end_row();
             }
         });
+}
+
+fn command_list_rows(
+    state: &PreferencesState,
+    keymap: &Keymap,
+    conflicted: &HashSet<KeyAction>,
+    overridden: &HashSet<KeyAction>,
+) -> Vec<OperationOverviewRow> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| {
+            action.is_user_facing()
+                && operation_keyboard_context_filter_matches(
+                    state.operation_keyboard_context,
+                    action.context(),
+                )
+                && command_action_matches_filter(*action, state.command_filter.trim())
+        })
+        .map(|action| (action, keymap.chord_labels(action)))
+        .filter(|(_, labels)| {
+            command_key_labels_match_filter(labels, state.command_key_filter.trim())
+        })
+        .map(|(action, labels)| {
+            let mut status = Vec::new();
+            if overridden.contains(&action) {
+                status.push("上書き");
+            }
+            let is_conflicted = conflicted.contains(&action);
+            if is_conflicted {
+                status.push("競合");
+            }
+            OperationOverviewRow {
+                label: compact_key_action_label(action),
+                context: key_action_context_label(action).to_owned(),
+                assignments: vec![("キー", labels)],
+                status: status.join(" / "),
+                conflicted: is_conflicted,
+                hover: action.description(),
+                target: OperationOverviewTarget::Key(action),
+            }
+        })
+        .collect()
 }
 
 fn command_editor_for_action(
@@ -4797,13 +5203,22 @@ fn set_single_command_chord_input(state: &mut PreferencesState, label: &str) {
 }
 
 fn assignment_values(ui: &mut egui::Ui, values: &[String], column_width: f32) {
+    assignment_values_with_measured_width(
+        ui,
+        values,
+        column_width.max(assignment_values_width(ui, values)),
+    );
+}
+
+/// The command list already measured every row to obtain the shared column width.
+fn assignment_values_with_measured_width(ui: &mut egui::Ui, values: &[String], column_width: f32) {
     if values.is_empty() {
         ui.label(egui::RichText::new("未設定").weak());
     } else {
         ui.vertical(|ui| {
             // A chord is one unit; only separate bindings start a new line.
             // Reserve its measured font width before Grid lays out later columns.
-            ui.set_min_width(column_width.max(assignment_values_width(ui, values)));
+            ui.set_min_width(column_width);
             for value in values {
                 ui.add(egui::Label::new(egui::RichText::new(value).monospace()).extend());
             }
@@ -5104,9 +5519,18 @@ pub(super) fn page_menu_layout(ui: &mut egui::Ui, state: &mut PreferencesState) 
                 .default_open(open)
                 .open(Some(open))
                 .show(ui, |ui| {
+                    // The other three columns are the visibility checkbox and
+                    // the two small arrows. Wrap item names in the remaining
+                    // width instead of letting the longest name widen the table.
+                    let column_spacing = 8.0;
+                    let control_column_width = ui.spacing().interact_size.x;
+                    let item_wrap_width =
+                        (ui.available_width() - 3.0 * control_column_width - 3.0 * column_spacing)
+                            .max(control_column_width);
                     egui::Grid::new(("menu_layout_commands", top))
                         .num_columns(4)
-                        .spacing([8.0, 4.0])
+                        .spacing([column_spacing, 4.0])
+                        .max_col_width(item_wrap_width)
                         .striped(true)
                         .show(ui, |ui| {
                             for (command_index, &command) in command_order.iter().enumerate() {
@@ -5194,10 +5618,11 @@ pub(super) fn draw_context_menu_layout_settings(
     expanded: &mut HashMap<ContextMenuParentId, bool>,
     view_generation: u64,
 ) {
+    use egui::widget_style::CheckboxStyle;
+
     const ITEM_PREVIEW_WIDTH: f32 = 18.0;
-    const ITEM_COLUMN_MIN_WIDTH: f32 = 260.0;
-    const ITEM_STATE_WIDTH: f32 = 62.0;
     const ARROW_COLUMN_WIDTH: f32 = 32.0;
+    const COLUMN_SPACING: f32 = 8.0;
     ui.small(
         "一覧とフルスクリーンで共用する mImageViewer 項目の表示と順序です。\
          その場面で利用できない項目は従来どおり省きます。",
@@ -5205,13 +5630,22 @@ pub(super) fn draw_context_menu_layout_settings(
     ui.small("表示場面は確認用です。項目や区切り線の変更は、一覧とフルスクリーンの全場面へ共通に適用します。");
     ui.add_space(6.0);
 
-    egui::ComboBox::from_label("確認する表示場面")
+    let scenario_label = ui.label("確認する表示場面");
+    let scenario_combo = egui::ComboBox::from_id_salt("context_menu_preview_scenario")
+        .width(ui.available_width())
+        .truncate()
         .selected_text(scenario.label())
         .show_ui(ui, |ui| {
             for value in ContextMenuPreviewScenario::ALL {
                 ui.selectable_value(scenario, *value, value.label());
             }
         });
+    // The already-rendered normal combo owns this frame's first-line height.
+    let first_line_height = scenario_combo.response.rect.height();
+    scenario_combo
+        .response
+        .labelled_by(scenario_label.id)
+        .on_hover_text(scenario.label());
     ui.small(scenario.condition_note());
     ui.small(
         "検索結果や閲覧履歴など、場面ごとに使える項目だけが実際の右クリックメニューへ出ます。",
@@ -5221,27 +5655,25 @@ pub(super) fn draw_context_menu_layout_settings(
     let snapshot = layout.clone();
     let preview = context_menu_layout_preview(*scenario, &snapshot);
     let mut edit = None;
-    let item_font = egui::TextStyle::Body.resolve(ui.style());
-    let max_item_label_width = ContextMenuItemId::ALL.iter().fold(0.0_f32, |width, item| {
-        width.max(
+    // Reserve the right-hand controls first. Item names and preview status use
+    // the remaining width, rather than widening the table for the longest name.
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let separator_text_width = ["非表示（既定）", "非表示（先頭）", "項目が非表示", "対象外"]
+        .into_iter()
+        .map(|label| {
             ui.painter()
-                .layout_no_wrap(
-                    item.label().to_owned(),
-                    item_font.clone(),
-                    egui::Color32::WHITE,
-                )
+                .layout_no_wrap(label.to_owned(), button_font.clone(), egui::Color32::WHITE)
                 .size()
-                .x,
-        )
-    });
-    let item_column_width = ITEM_COLUMN_MIN_WIDTH.max(
-        ITEM_PREVIEW_WIDTH
-            + ui.spacing().item_spacing.x
-            + ui.spacing().icon_width
-            + ui.spacing().icon_spacing
-            + max_item_label_width
-            + ITEM_STATE_WIDTH,
-    );
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let separator_combo_width = (separator_text_width
+        + 2.0 * ui.spacing().button_padding.x
+        + ui.spacing().icon_width
+        + ui.spacing().icon_spacing)
+        .ceil();
+    let reset_width = ui.spacing().interact_size.x;
+    let separator_column_width = separator_combo_width + ui.spacing().item_spacing.x + reset_width;
     ui.horizontal_wrapped(|ui| {
         if ui.button("右クリック設定をすべて既定に戻す").clicked() {
             edit = Some(ContextMenuLayoutEdit::Reset);
@@ -5266,9 +5698,16 @@ pub(super) fn draw_context_menu_layout_settings(
             .default_open(open)
             .open(Some(open))
             .show(ui, |ui| {
+                let item_column_width = (ui.available_width()
+                    - 2.0 * ARROW_COLUMN_WIDTH
+                    - separator_column_width
+                    - 3.0 * COLUMN_SPACING)
+                    .max(ITEM_PREVIEW_WIDTH + ui.spacing().item_spacing.x + ui.spacing().icon_width);
                 egui::Grid::new(("context_menu_layout_items", parent))
                     .num_columns(4)
-                    .spacing([8.0, 4.0])
+                    .min_col_width(ARROW_COLUMN_WIDTH)
+                    .spacing([COLUMN_SPACING, 4.0])
+                    .max_col_width(item_column_width)
                     .striped(true)
                     .show(ui, |ui| {
                         let row_height = ui.spacing().interact_size.y;
@@ -5294,16 +5733,25 @@ pub(super) fn draw_context_menu_layout_settings(
                                 .map(|candidate| candidate.label())
                                 .collect::<Vec<_>>()
                                 .join("、");
+                            // Start at the Grid cursor, so the recorded cell rect
+                            // spans all wrapped content without a centered offset.
                             let changed = ui
-                                .allocate_ui_with_layout(
-                                    egui::vec2(item_column_width, row_height),
-                                    egui::Layout::left_to_right(egui::Align::Center),
+                                .scope_builder(
+                                    egui::UiBuilder::new()
+                                        .layout(egui::Layout::left_to_right(egui::Align::Min)),
                                     |ui| {
-                                        ui.set_min_width(item_column_width);
+                                        ui.set_width(item_column_width);
                                         let (preview_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(ITEM_PREVIEW_WIDTH, row_height),
+                                            egui::vec2(ITEM_PREVIEW_WIDTH, first_line_height),
                                             egui::Sense::hover(),
                                         );
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(
+                                                egui::Id::unique(("context_menu_item_preview", item)),
+                                                preview_rect,
+                                            );
+                                        });
                                         if matches!(
                                             preview_state,
                                             ContextMenuPreviewItemState::Available {
@@ -5316,68 +5764,118 @@ pub(super) fn draw_context_menu_layout_settings(
                                                 ui.visuals().widgets.noninteractive.fg_stroke,
                                             );
                                         }
-                                        let changed =
-                                            ui.checkbox(&mut visible, item.label()).changed();
-                                        match preview_state {
-                                            ContextMenuPreviewItemState::Unavailable => {
-                                                let status = ui.label(
-                                                    egui::RichText::new("対象外")
-                                                        .small()
-                                                        .weak(),
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.set_width(
+                                                (item_column_width
+                                                    - ITEM_PREVIEW_WIDTH
+                                                    - ui.spacing().item_spacing.x)
+                                                    .max(ui.spacing().icon_width),
+                                            );
+                                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                            // Preserve the Checkbox's ordinary font/line spacing;
+                                            // only its first text row shares the controls' height.
+                                            let mut item_text = egui::WidgetText::from(item.label())
+                                                .into_galley(
+                                                    ui,
+                                                    Some(egui::TextWrapMode::Extend),
+                                                    f32::INFINITY,
+                                                    egui::TextStyle::Body,
+                                                )
+                                                .job
+                                                .as_ref()
+                                                .clone();
+                                            item_text.first_row_min_height = first_line_height;
+                                            // Measure the same icon/text layout as Checkbox, then
+                                            // give it that Galley so wrapping and row count agree.
+                                            // Mirrors `Checkbox::ui` in vendor/egui/src/widgets/checkbox.rs;
+                                            // keep in step when that layout changes.
+                                            let checkbox_id = ui.next_auto_id();
+                                            let checkbox_style: CheckboxStyle =
+                                                ui.widget_style(checkbox_id, &Default::default());
+                                            let min_size = checkbox_style.atom_layout.min_size.max(
+                                                egui::vec2(0.0, checkbox_style.checkbox_size),
+                                            );
+                                            let icon_size = egui::vec2(
+                                                checkbox_style.checkbox_size,
+                                                checkbox_style.checkbox_size.max(min_size.y),
+                                            );
+                                            let measured = checkbox_style
+                                                .atom_layout
+                                                .apply(egui::WidgetAtom::new((
+                                                    egui::Atom::custom(
+                                                        egui::IdSalt::new("checkbox_icon"),
+                                                        icon_size,
+                                                    ),
+                                                    item_text,
+                                                )))
+                                                .min_size(min_size)
+                                                .measure(ui, ui.available_size());
+                                            let item_galley = measured
+                                                .container
+                                                .iter_texts()
+                                                .next()
+                                                .expect("the item Checkbox contains one text atom")
+                                                .clone();
+                                            let item_is_multiline = item_galley.rows.len() > 1;
+                                            let checkbox = ui.checkbox(&mut visible, item_galley);
+                                            let status = match preview_state {
+                                                ContextMenuPreviewItemState::Unavailable => Some((
+                                                    "対象外",
+                                                    format!("{}はこの場面で対象外", item.label()),
+                                                    format!(
+                                                        "「{}」では使わない項目です。順序を変えても、この場面には追加されません。\n表示される確認場面：{}",
+                                                        scenario.label(), available_scenario_labels
+                                                    ),
+                                                )),
+                                                ContextMenuPreviewItemState::Hidden => Some((
+                                                    "非表示中",
+                                                    format!("{}は項目非表示中", item.label()),
+                                                    format!(
+                                                        "項目表示を ON にすると、次の確認場面に表示されます。\n{}",
+                                                        available_scenario_labels
+                                                    ),
+                                                )),
+                                                ContextMenuPreviewItemState::First => Some((
+                                                    "先頭",
+                                                    format!("{}はこの場面で先頭", item.label()),
+                                                    "この場面では同じ階層の先頭にあるため、前に区切り線を表示できません。".to_owned(),
+                                                )),
+                                                ContextMenuPreviewItemState::Available { .. } => None,
+                                            };
+                                            if let Some((text, label, tooltip)) = status {
+                                                let galley = egui::WidgetText::from(
+                                                    egui::RichText::new(text).small().weak(),
+                                                )
+                                                .into_galley(
+                                                    ui,
+                                                    Some(egui::TextWrapMode::Extend),
+                                                    f32::INFINITY,
+                                                    egui::TextStyle::Small,
+                                                );
+                                                if item_is_multiline
+                                                    || galley.size().x
+                                                        > ui.available_size_before_wrap().x
+                                                {
+                                                    // Automatic wrapping carries the tall Checkbox's
+                                                    // row height; end it explicitly for a natural-height note.
+                                                    ui.end_row();
+                                                }
+                                                let status = ui.add(
+                                                    egui::Label::new(galley)
+                                                        .wrap_mode(egui::TextWrapMode::Extend),
                                                 );
                                                 status.widget_info(|| {
                                                     egui::WidgetInfo::labeled(
                                                         egui::Role::Label,
                                                         true,
-                                                        format!(
-                                                            "{}はこの場面で対象外",
-                                                            item.label()
-                                                        ),
+                                                        &label,
                                                     )
                                                 });
-                                                status.on_hover_text(format!(
-                                                    "「{}」では使わない項目です。順序を変えても、この場面には追加されません。\n表示される確認場面：{}",
-                                                    scenario.label(), available_scenario_labels
-                                                ));
+                                                status.on_hover_text(tooltip);
                                             }
-                                            ContextMenuPreviewItemState::Hidden => {
-                                                let status = ui.label(
-                                                    egui::RichText::new("非表示中")
-                                                        .small()
-                                                        .weak(),
-                                                );
-                                                status.widget_info(|| {
-                                                    egui::WidgetInfo::labeled(
-                                                        egui::Role::Label,
-                                                        true,
-                                                        format!("{}は項目非表示中", item.label()),
-                                                    )
-                                                });
-                                                status.on_hover_text(format!(
-                                                    "項目表示を ON にすると、次の確認場面に表示されます。\n{}",
-                                                    available_scenario_labels
-                                                ));
-                                            }
-                                            ContextMenuPreviewItemState::First => {
-                                                let status = ui.label(
-                                                    egui::RichText::new("先頭")
-                                                        .small()
-                                                        .weak(),
-                                                );
-                                                status.widget_info(|| {
-                                                    egui::WidgetInfo::labeled(
-                                                        egui::Role::Label,
-                                                        true,
-                                                        format!("{}はこの場面で先頭", item.label()),
-                                                    )
-                                                });
-                                                status.on_hover_text(
-                                                    "この場面では同じ階層の先頭にあるため、前に区切り線を表示できません。",
-                                                );
-                                            }
-                                            ContextMenuPreviewItemState::Available { .. } => {}
-                                        }
-                                        changed
+                                            checkbox.changed()
+                                        })
+                                        .inner
                                     },
                                 )
                                 .inner;
@@ -5385,15 +5883,24 @@ pub(super) fn draw_context_menu_layout_settings(
                                 edit = Some(ContextMenuLayoutEdit::SetVisible(item, visible));
                             }
                             if order.len() > 1 {
+                                // Center controls within the first text row, even when later rows grow.
                                 let up_enabled = index > 0;
-                                let up = ui
-                                    .add_enabled(
-                                        up_enabled,
-                                        egui::Button::new("↑")
-                                            .small()
-                                            .min_size(egui::vec2(ARROW_COLUMN_WIDTH, row_height)),
-                                    )
-                                    .on_hover_text("上へ");
+                                let up = context_menu_control_cell(
+                                    ui,
+                                    ARROW_COLUMN_WIDTH,
+                                    first_line_height,
+                                    |ui| {
+                                        ui.add_enabled(
+                                            up_enabled,
+                                            egui::Button::new("↑").small().min_size(egui::vec2(
+                                                ARROW_COLUMN_WIDTH,
+                                                row_height,
+                                            )),
+                                        )
+                                    },
+                                )
+                                .inner
+                                .on_hover_text("上へ");
                                 up.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,
@@ -5405,14 +5912,22 @@ pub(super) fn draw_context_menu_layout_settings(
                                     edit = Some(ContextMenuLayoutEdit::Move(parent, index, -1));
                                 }
                                 let down_enabled = index + 1 < order.len();
-                                let down = ui
-                                    .add_enabled(
-                                        down_enabled,
-                                        egui::Button::new("↓")
-                                            .small()
-                                            .min_size(egui::vec2(ARROW_COLUMN_WIDTH, row_height)),
-                                    )
-                                    .on_hover_text("下へ");
+                                let down = context_menu_control_cell(
+                                    ui,
+                                    ARROW_COLUMN_WIDTH,
+                                    first_line_height,
+                                    |ui| {
+                                        ui.add_enabled(
+                                            down_enabled,
+                                            egui::Button::new("↓").small().min_size(egui::vec2(
+                                                ARROW_COLUMN_WIDTH,
+                                                row_height,
+                                            )),
+                                        )
+                                    },
+                                )
+                                .inner
+                                .on_hover_text("下へ");
                                 down.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,
@@ -5427,137 +5942,149 @@ pub(super) fn draw_context_menu_layout_settings(
                                 ui.label("\u{00a0}");
                                 ui.label("\u{00a0}");
                             }
-                            ui.horizontal(|ui| {
-                                let explicit = separator != ContextMenuSeparatorBefore::Inherit;
-                                match preview_state {
-                                    ContextMenuPreviewItemState::Available { separator_before } => {
-                                        let selected = if explicit {
-                                            context_menu_separator_bool_label(separator_before)
-                                                .to_string()
-                                        } else {
-                                            format!(
-                                                "{}（既定）",
+                            context_menu_control_cell(
+                                ui,
+                                separator_column_width,
+                                first_line_height,
+                                |ui| {
+                                    ui.set_width(separator_column_width);
+                                    let explicit = separator != ContextMenuSeparatorBefore::Inherit;
+                                    match preview_state {
+                                        ContextMenuPreviewItemState::Available { separator_before } => {
+                                            let selected = if explicit {
                                                 context_menu_separator_bool_label(separator_before)
+                                                    .to_string()
+                                            } else {
+                                                format!(
+                                                    "{}（既定）",
+                                                    context_menu_separator_bool_label(separator_before)
+                                                )
+                                            };
+                                            let mut chosen = None;
+                                            let combo = egui::ComboBox::from_id_salt((
+                                                "context_menu_separator_before",
+                                                parent,
+                                                item,
+                                            ))
+                                            .width(separator_combo_width)
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .selected_text(selected)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(!separator_before, "非表示")
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(ContextMenuSeparatorBefore::Absent);
+                                                }
+                                                if ui
+                                                    .selectable_label(separator_before, "表示")
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(ContextMenuSeparatorBefore::Present);
+                                                }
+                                            });
+                                            combo.response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::ComboBox,
+                                                    true,
+                                                    format!("{}の前の区切り線", item.label()),
+                                                )
+                                            });
+                                            combo.response.on_hover_text(
+                                                "主表示は選択した場面で実際に描かれる線です。変更は全場面へ共通に適用します。",
+                                            );
+                                            if let Some(chosen) = chosen {
+                                                edit = Some(ContextMenuLayoutEdit::SetSeparatorBefore(
+                                                    item, chosen,
+                                                ));
+                                            }
+                                        }
+                                        ContextMenuPreviewItemState::First => {
+                                            let response = ui
+                                                .add_enabled(
+                                                    false,
+                                                    egui::Button::new("非表示（先頭）"),
+                                                );
+                                            response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    false,
+                                                    format!(
+                                                        "{}の前の区切り線（先頭のため非表示）",
+                                                        item.label()
+                                                    ),
+                                                )
+                                            });
+                                            response.on_disabled_hover_text(
+                                                    "この場面では先頭項目なので、前に線を表示できません。",
+                                                );
+                                        }
+                                        ContextMenuPreviewItemState::Hidden => {
+                                            let response = ui.add_enabled(
+                                                false,
+                                                egui::Button::new("項目が非表示"),
+                                            );
+                                            response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    false,
+                                                    format!(
+                                                        "{}の前の区切り線（項目が非表示）",
+                                                        item.label()
+                                                    ),
+                                                )
+                                            });
+                                            response.on_disabled_hover_text(format!(
+                                                "項目表示を ON にすると、次の確認場面に表示されます。\n{}",
+                                                available_scenario_labels
+                                            ));
+                                        }
+                                        ContextMenuPreviewItemState::Unavailable => {
+                                            let response =
+                                                ui.add_enabled(false, egui::Button::new("対象外"));
+                                            response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    false,
+                                                    format!(
+                                                        "{}の前の区切り線（この場面では対象外）",
+                                                        item.label()
+                                                    ),
+                                                )
+                                            });
+                                            response.on_disabled_hover_text(format!(
+                                                    "「{}」では使わない項目です。\n表示される確認場面：{}",
+                                                    scenario.label(), available_scenario_labels
+                                                ));
+                                        }
+                                    }
+                                    if explicit {
+                                        let reset = ui
+                                            .add(
+                                                egui::Button::new("↶")
+                                                    .small()
+                                                    .min_size(egui::vec2(reset_width, row_height)),
                                             )
-                                        };
-                                        let mut chosen = None;
-                                        let combo = egui::ComboBox::from_id_salt((
-                                            "context_menu_separator_before",
-                                            parent,
-                                            item,
-                                        ))
-                                        .selected_text(selected)
-                                        .show_ui(ui, |ui| {
-                                            if ui
-                                                .selectable_label(!separator_before, "非表示")
-                                                .clicked()
-                                            {
-                                                chosen = Some(ContextMenuSeparatorBefore::Absent);
-                                            }
-                                            if ui
-                                                .selectable_label(separator_before, "表示")
-                                                .clicked()
-                                            {
-                                                chosen = Some(ContextMenuSeparatorBefore::Present);
-                                            }
-                                        });
-                                        combo.response.widget_info(|| {
+                                            .on_hover_text("この項目の区切り線を既定に戻す");
+                                        reset.widget_info(|| {
                                             egui::WidgetInfo::labeled(
-                                                egui::Role::ComboBox,
+                                                egui::Role::Button,
                                                 true,
-                                                format!("{}の前の区切り線", item.label()),
+                                                format!(
+                                                    "{}の区切り線を既定に戻す",
+                                                    item.label()
+                                                ),
                                             )
                                         });
-                                        combo.response.on_hover_text(
-                                            "主表示は選択した場面で実際に描かれる線です。変更は全場面へ共通に適用します。",
-                                        );
-                                        if let Some(chosen) = chosen {
+                                        if reset.clicked() {
                                             edit = Some(ContextMenuLayoutEdit::SetSeparatorBefore(
-                                                item, chosen,
+                                                item,
+                                                ContextMenuSeparatorBefore::Inherit,
                                             ));
                                         }
                                     }
-                                    ContextMenuPreviewItemState::First => {
-                                        let response = ui
-                                            .add_enabled(
-                                                false,
-                                                egui::Button::new("非表示（先頭）"),
-                                            );
-                                        response.widget_info(|| {
-                                            egui::WidgetInfo::labeled(
-                                                egui::Role::Button,
-                                                false,
-                                                format!(
-                                                    "{}の前の区切り線（先頭のため非表示）",
-                                                    item.label()
-                                                ),
-                                            )
-                                        });
-                                        response.on_disabled_hover_text(
-                                                "この場面では先頭項目なので、前に線を表示できません。",
-                                            );
-                                    }
-                                    ContextMenuPreviewItemState::Hidden => {
-                                        let response = ui.add_enabled(
-                                            false,
-                                            egui::Button::new("項目が非表示"),
-                                        );
-                                        response.widget_info(|| {
-                                            egui::WidgetInfo::labeled(
-                                                egui::Role::Button,
-                                                false,
-                                                format!(
-                                                    "{}の前の区切り線（項目が非表示）",
-                                                    item.label()
-                                                ),
-                                            )
-                                        });
-                                        response.on_disabled_hover_text(format!(
-                                            "項目表示を ON にすると、次の確認場面に表示されます。\n{}",
-                                            available_scenario_labels
-                                        ));
-                                    }
-                                    ContextMenuPreviewItemState::Unavailable => {
-                                        let response =
-                                            ui.add_enabled(false, egui::Button::new("対象外"));
-                                        response.widget_info(|| {
-                                            egui::WidgetInfo::labeled(
-                                                egui::Role::Button,
-                                                false,
-                                                format!(
-                                                    "{}の前の区切り線（この場面では対象外）",
-                                                    item.label()
-                                                ),
-                                            )
-                                        });
-                                        response.on_disabled_hover_text(format!(
-                                                "「{}」では使わない項目です。\n表示される確認場面：{}",
-                                                scenario.label(), available_scenario_labels
-                                            ));
-                                    }
-                                }
-                                if explicit {
-                                    let reset = ui
-                                        .small_button("↶")
-                                        .on_hover_text("この項目の区切り線を既定に戻す");
-                                    reset.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::Button,
-                                            true,
-                                            format!(
-                                                "{}の区切り線を既定に戻す",
-                                                item.label()
-                                            ),
-                                        )
-                                    });
-                                    if reset.clicked() {
-                                        edit = Some(ContextMenuLayoutEdit::SetSeparatorBefore(
-                                            item,
-                                            ContextMenuSeparatorBefore::Inherit,
-                                        ));
-                                    }
-                                }
-                            });
+                                },
+                            );
                             ui.end_row();
                         }
                     });
@@ -5577,6 +6104,22 @@ pub(super) fn draw_context_menu_layout_settings(
     }
 }
 
+// Only single-line controls use this frame. Growable item content starts at the Grid cursor directly.
+fn context_menu_control_cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    first_line_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, first_line_height));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add_contents,
+    )
+}
+
 fn context_menu_separator_bool_label(present: bool) -> &'static str {
     if present { "表示" } else { "非表示" }
 }
@@ -5588,6 +6131,34 @@ enum MenuLayoutEdit {
     SetTopVisible(TopMenuId, bool),
     MoveCommand(TopMenuId, usize, i32),
     SetCommandVisible(MenuCommandId, bool),
+}
+
+#[cfg(test)]
+#[test]
+fn ask_ai_preferences_menu_customization_lists_reorders_and_hides_command() {
+    let mut layout = MenuLayoutSettings::default();
+    let command = MenuCommandId::HelpAskAi;
+    let order = menu_layout_command_order(&layout, TopMenuId::Help);
+    let index = order.iter().position(|id| *id == command).unwrap();
+    assert_eq!(order[index - 1], MenuCommandId::HelpOpenManual);
+    apply_menu_layout_edit(
+        &mut layout,
+        MenuLayoutEdit::MoveCommand(TopMenuId::Help, index, -1),
+    );
+    assert_eq!(
+        menu_layout_command_order(&layout, TopMenuId::Help)[index - 1],
+        command
+    );
+    apply_menu_layout_edit(
+        &mut layout,
+        MenuLayoutEdit::SetCommandVisible(command, false),
+    );
+    assert!(menu_layout_hidden_set(&layout).contains(&command));
+    apply_menu_layout_edit(
+        &mut layout,
+        MenuLayoutEdit::SetCommandVisible(command, true),
+    );
+    assert!(!menu_layout_hidden_set(&layout).contains(&command));
 }
 
 fn apply_menu_layout_edit(layout: &mut MenuLayoutSettings, edit: MenuLayoutEdit) {
@@ -6932,7 +7503,7 @@ pub(super) fn page_parallelism(ui: &mut egui::Ui, state: &mut PreferencesState) 
             ui.add_enabled(
                 !current_auto,
                 egui::DragValue::new(&mut state.manual_threads)
-                    .range(1..=64)
+                    .range(1..=crate::settings_transfer::stage1::PARALLELISM_MAX)
                     .suffix(" スレッド"),
             )
             .labelled_by(manual.id);
@@ -6996,7 +7567,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("後方（前の画像）:");
             ui.add(
                 egui::DragValue::new(&mut s.prefetch_back)
-                    .range(0..=50usize)
+                    .range(0..=crate::settings_transfer::stage1::PREFETCH_MAX)
                     .suffix(" 枚"),
             )
             .labelled_by(label.id);
@@ -7005,7 +7576,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("前方（次の画像）:");
             ui.add(
                 egui::DragValue::new(&mut s.prefetch_forward)
-                    .range(0..=50usize)
+                    .range(0..=crate::settings_transfer::stage1::PREFETCH_MAX)
                     .suffix(" 枚"),
             )
             .labelled_by(label.id);
@@ -7027,7 +7598,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("後方（前のページ）:");
             ui.add(
                 egui::DragValue::new(&mut s.thumb_prev_pages)
-                    .range(0..=20u32)
+                    .range(0..=crate::settings_transfer::stage1::THUMB_PREFETCH_MAX)
                     .suffix(" ページ"),
             )
             .labelled_by(label.id);
@@ -7036,7 +7607,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("前方（次のページ）:");
             ui.add(
                 egui::DragValue::new(&mut s.thumb_next_pages)
-                    .range(0..=20u32)
+                    .range(0..=crate::settings_transfer::stage1::THUMB_PREFETCH_MAX)
                     .suffix(" ページ"),
             )
             .labelled_by(label.id);
@@ -7055,7 +7626,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("後方（前の画像）:");
             ui.add(
                 egui::DragValue::new(&mut s.ai_upscale_prefetch_back)
-                    .range(0..=10usize)
+                    .range(0..=crate::settings_transfer::stage1::AI_PREFETCH_MAX)
                     .suffix(" 枚"),
             )
             .labelled_by(label.id);
@@ -7064,7 +7635,7 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let label = ui.label("前方（次の画像）:");
             ui.add(
                 egui::DragValue::new(&mut s.ai_upscale_prefetch_forward)
-                    .range(0..=10usize)
+                    .range(0..=crate::settings_transfer::stage1::AI_PREFETCH_MAX)
                     .suffix(" 枚"),
             )
             .labelled_by(label.id);
@@ -7160,17 +7731,28 @@ pub(super) fn page_prefetch(ui: &mut egui::Ui, state: &mut PreferencesState) {
 /// ⚠ 長辺は `crate::app::MAX_TEXTURE_DIM` (8192) 以下に保つこと。render-to-target
 /// 後も最終合成バッファは GPU テクスチャ上限内に収める。
 /// 6144 / 8192 クラスは結合見開きスキャンなど大判向けの高負荷オプション。
-const AI_SIZE_LIMIT_OPTIONS: [(u32, u32, &str); 9] = [
-    (512, 512, "512 x 512 未満"),
-    (1024, 1024, "1024 x 1024 未満"),
-    (2048, 1024, "2048 x 1024 未満"),
-    (2048, 2048, "2048 x 2048 未満"),
-    (4096, 2048, "4096 x 2048 未満"),
-    (4096, 4096, "4096 x 4096 未満 (高負荷)"),
-    (6144, 4096, "6144 x 4096 未満 (超高負荷)"),
-    (8192, 4096, "8192 x 4096 未満 (超高負荷)"),
-    (8192, 8192, "8192 x 8192 未満 (超高負荷)"),
+const AI_SIZE_LIMIT_LABELS: [&str; 9] = [
+    "512 x 512 未満",
+    "1024 x 1024 未満",
+    "2048 x 1024 未満",
+    "2048 x 2048 未満",
+    "4096 x 2048 未満",
+    "4096 x 4096 未満 (高負荷)",
+    "6144 x 4096 未満 (超高負荷)",
+    "8192 x 4096 未満 (超高負荷)",
+    "8192 x 8192 未満 (超高負荷)",
 ];
+#[cfg(test)]
+const AI_SIZE_LIMIT_OPTIONS: [(u32, u32, &str); 9] = {
+    let mut values = [(0, 0, ""); 9];
+    let mut index = 0;
+    while index < values.len() {
+        let pair = crate::settings_transfer::stage1::AI_SIZE_OPTIONS[index];
+        values[index] = (pair.0, pair.1, AI_SIZE_LIMIT_LABELS[index]);
+        index += 1;
+    }
+    values
+};
 
 /// 「長辺 x 短辺 未満」候補のコンボボックスを描画し、選択が変わったら Some を返す。
 /// 現在値が候補に無い場合 (旧設定の読み替え値等) は現在値をそのまま表示する。
@@ -7180,17 +7762,21 @@ fn ai_size_limit_combo(
     current: crate::ai::upscale::AiProcessSizeLimit,
     label: egui::Id,
 ) -> Option<crate::ai::upscale::AiProcessSizeLimit> {
-    let selected_label = AI_SIZE_LIMIT_OPTIONS
+    let selected_label = crate::settings_transfer::stage1::AI_SIZE_OPTIONS
         .iter()
-        .find(|(long, short, _)| *long == current.long_edge_px && *short == current.short_edge_px)
-        .map(|(_, _, label)| (*label).to_string())
+        .zip(AI_SIZE_LIMIT_LABELS)
+        .find(|((long, short), _)| *long == current.long_edge_px && *short == current.short_edge_px)
+        .map(|(_, label)| label.to_string())
         .unwrap_or_else(|| format!("{} 未満", current.label()));
     let mut picked = None;
     egui::ComboBox::from_id_salt(id)
         .selected_text(selected_label)
         .width(200.0)
         .show_ui(ui, |ui| {
-            for (long, short, label) in AI_SIZE_LIMIT_OPTIONS {
+            for (&(long, short), label) in crate::settings_transfer::stage1::AI_SIZE_OPTIONS
+                .iter()
+                .zip(AI_SIZE_LIMIT_LABELS)
+            {
                 let is_sel = long == current.long_edge_px && short == current.short_edge_px;
                 if ui.selectable_label(is_sel, label).clicked() && !is_sel {
                     picked = Some(crate::ai::upscale::AiProcessSizeLimit {
@@ -7223,9 +7809,12 @@ pub(super) fn page_gpu_memory(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.horizontal(|ui| {
             let label = ui.label("上限:");
             ui.add(
-                egui::Slider::new(&mut s.gpu_memory_percent, 0..=100u32)
-                    .step_by(5.0)
-                    .suffix(" %"),
+                egui::Slider::new(
+                    &mut s.gpu_memory_percent,
+                    0..=crate::settings_transfer::stage1::GPU_MEMORY_PERCENT_MAX,
+                )
+                .step_by(5.0)
+                .suffix(" %"),
             )
             .labelled_by(label.id);
         });
@@ -7305,7 +7894,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "ai-backend/backend", |ui, state| {
         ui.label("バックエンド:");
         anchored(ui, state, "ai-backend/tensorrt-pack", |ui, _state| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.radio_value(
                     &mut new_choice,
                     AiBackend::DirectMl,
@@ -7347,7 +7936,7 @@ pub(super) fn page_ai_backend(ui: &mut egui::Ui, state: &mut PreferencesState) {
             AiBackend::DirectMl | AiBackend::Cpu => state.trt_worker_active,
         }
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if trt_unavailable {
             ui.label("現在動作中: DirectML");
             ui.colored_label(
@@ -7494,6 +8083,27 @@ pub(super) fn page_ai_caption(ui: &mut egui::Ui, state: &mut PreferencesState) {
         state.vlm_download_requested |= download;
         state.vlm_remove_requested |= remove;
         state.vlm_folder_requested |= folder;
+    });
+}
+
+/// Depth addon shares the cached management controls with the VLM page.
+pub(super) fn page_depth_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "depth-addon/manage", |ui, state| {
+        let (download, remove, folder) =
+            super::super::depth_addon::draw_preferences(ui, &state.depth_view);
+        state.depth_download_requested |= download;
+        state.depth_remove_requested |= remove;
+        state.depth_folder_requested |= folder;
+    });
+}
+
+pub(super) fn page_manga_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "manga-addon/manage", |ui, state| {
+        let (download, remove, folder) =
+            super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view);
+        state.manga_download_requested |= download;
+        state.manga_remove_requested |= remove;
+        state.manga_folder_requested |= folder;
     });
 }
 
@@ -7664,6 +8274,22 @@ pub(super) fn reset_epub_file_handling(settings: &mut crate::settings::Settings)
     settings.epub_file_handling = crate::settings::EpubFileHandling::default();
 }
 
+pub(super) fn book_cover_only_setting(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.checkbox(
+        &mut state.settings.cache_book_cover_only,
+        "本 (ZIP・PDF など) は表紙のサムネイルだけ保存する",
+    );
+    ui.label(
+        egui::RichText::new(
+            "本棚に並ぶ表紙 (先頭ページ、または代表に固定した画像) だけを保存し、本の中のページのサムネイルは保存しません。\n\
+             容量を抑えられますが、本を開き直したときなどにページ一覧の表示が遅くなることがあります。保存済みのキャッシュは消えません。\n\
+             次にフォルダや本を開いたときから反映されます。",
+        )
+        .small()
+        .weak(),
+    );
+}
+
 pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.label(
         "サムネイルキャッシュをいつ生成するかを指定します。\n\
@@ -7686,6 +8312,9 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.separator();
     ui.add_space(6.0);
 
+    anchored(ui, state, "cache/book-cover-only", book_cover_only_setting);
+    ui.add_space(8.0);
+
     let auto_active = state.settings.cache_policy == CachePolicy::Auto;
 
     ui.add_enabled_ui(auto_active, |ui| {
@@ -7696,9 +8325,13 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
             let label = ui.label("時間しきい値 (decode + display の合計がこれ以上ならキャッシュ):");
             ui.add(
-                egui::Slider::new(&mut s.cache_threshold_ms, 10..=100)
-                    .step_by(5.0)
-                    .suffix(" ms"),
+                egui::Slider::new(
+                    &mut s.cache_threshold_ms,
+                    crate::settings_transfer::stage1::CACHE_THRESHOLD_MIN_MS
+                        ..=crate::settings_transfer::stage1::CACHE_THRESHOLD_MAX_MS,
+                )
+                .step_by(5.0)
+                .suffix(" ms"),
             )
             .labelled_by(label.id);
             ui.label("  小さいほど多くキャッシュ。25 ms 推奨。");
@@ -7712,9 +8345,15 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let mut size_mb = (s.cache_size_threshold_bytes as f64) / 1_000_000.0;
             if ui
                 .add(
-                    egui::Slider::new(&mut size_mb, 0.5..=10.0)
-                        .step_by(0.5)
-                        .suffix(" MB"),
+                    egui::Slider::new(
+                        &mut size_mb,
+                        (crate::settings_transfer::stage1::CACHE_THRESHOLD_MIN_BYTES as f64
+                            / 1_000_000.0)
+                            ..=(crate::settings_transfer::stage1::CACHE_THRESHOLD_MAX_BYTES as f64
+                                / 1_000_000.0),
+                    )
+                    .step_by(0.5)
+                    .suffix(" MB"),
                 )
                 .labelled_by(label.id)
                 .changed()
@@ -7775,7 +8414,11 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     let label = ui.label("容量上限:");
                     ui.add(
                         egui::DragValue::new(&mut edit_preview_limit_mb)
-                            .range(100..=100_000u64)
+                            .range(
+                                (crate::settings_transfer::stage1::EDIT_CACHE_MIN_BYTES / 1_000_000)
+                                    ..=(crate::settings_transfer::stage1::EDIT_CACHE_MAX_BYTES
+                                        / 1_000_000),
+                            )
                             .speed(100.0)
                             .suffix(" MB"),
                     )
@@ -7873,7 +8516,12 @@ pub(super) fn page_cache(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     let label = ui.label("上限:");
                     ui.add(
                         egui::DragValue::new(&mut limit_mb)
-                            .range(1..=1_000_000u64)
+                            .range(
+                                (crate::settings_transfer::stage1::ARCHIVE_CACHE_MIN_BYTES
+                                    / 1_000_000)
+                                    ..=(crate::settings_transfer::stage1::ARCHIVE_CACHE_MAX_BYTES
+                                        / 1_000_000),
+                            )
                             .speed(100.0)
                             .suffix(" MB"),
                     )
@@ -8149,24 +8797,38 @@ pub(super) fn draw_video_bar_visibility_settings(
     ui.small("ON にするとストリップを開いたままにし、下部シークバーも固定して、ストリップの領域を映像から除外します。ストリップ右上の鍵アイコンからも切り替えできます。");
     ui.small("固定バーと映像の間隔は、静止画フルスクリーンと共通の余白設定を使います。");
     ui.add_space(6.0);
-    egui::ComboBox::from_label("マウスオーバーのサムネイル")
-        .selected_text(settings.video_seek_hover_preview_mode.label())
-        .show_ui(ui, |ui| {
-            for mode in crate::settings::VideoSeekHoverPreviewMode::ALL {
-                ui.selectable_value(
-                    &mut settings.video_seek_hover_preview_mode,
-                    mode,
-                    mode.label(),
-                );
-            }
-        });
-    egui::ComboBox::from_label("サムネイルストリップ表示中の通常シークバー")
-        .selected_text(settings.video_seek_bar_with_strip.label())
-        .show_ui(ui, |ui| {
-            for mode in crate::settings::VideoSeekBarWithStrip::ALL {
-                ui.selectable_value(&mut settings.video_seek_bar_with_strip, mode, mode.label());
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        let combo = egui::ComboBox::from_id_salt("マウスオーバーのサムネイル")
+            .selected_text(settings.video_seek_hover_preview_mode.label())
+            .show_ui(ui, |ui| {
+                for mode in crate::settings::VideoSeekHoverPreviewMode::ALL {
+                    ui.selectable_value(
+                        &mut settings.video_seek_hover_preview_mode,
+                        mode,
+                        mode.label(),
+                    );
+                }
+            });
+        combo
+            .response
+            .labelled_by(ui.label("マウスオーバーのサムネイル").id);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let combo = egui::ComboBox::from_id_salt("サムネイルストリップ表示中の通常シークバー")
+            .selected_text(settings.video_seek_bar_with_strip.label())
+            .show_ui(ui, |ui| {
+                for mode in crate::settings::VideoSeekBarWithStrip::ALL {
+                    ui.selectable_value(
+                        &mut settings.video_seek_bar_with_strip,
+                        mode,
+                        mode.label(),
+                    );
+                }
+            });
+        combo
+            .response
+            .labelled_by(ui.label("サムネイルストリップ表示中の通常シークバー").id);
+    });
 }
 
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -8297,7 +8959,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-thumbnail-tolerance", |ui, state| {
             let s = &mut state.settings;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let label = ui.label("シーク時のズレ許容 (秒)");
                 ui.add(
                     egui::DragValue::new(&mut s.video_seek_thumbnail_tolerance_secs)
@@ -8353,7 +9015,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-strip-interval", |ui, state| {
             let s = &mut state.settings;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let label = ui.label("シークストリップの画像間隔");
                 egui::ComboBox::from_id_salt("video_seek_strip_min_interval")
                     .selected_text(crate::video::seek_strip::format_seek_strip_range_value(
@@ -8386,7 +9048,7 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
         ui.add_space(8.0);
         anchored(ui, state, "video/seek-strip-waveform-span", |ui, state| {
             let s = &mut state.settings;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let label = ui.label("音声波形で見渡す範囲");
                 egui::ComboBox::from_id_salt("video_seek_strip_waveform_span")
                     .selected_text(crate::video::seek_strip::format_seek_strip_range_value(
@@ -8505,7 +9167,7 @@ pub(super) fn page_creative_lut(ui: &mut egui::Ui, state: &mut PreferencesState)
         for (index, entry) in state.settings.creative_luts.iter_mut().enumerate() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 if let Some(builtin) = entry.builtin {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(&entry.name).strong());
                         ui.label(
                             egui::RichText::new("組み込みプリセット")
@@ -8515,7 +9177,7 @@ pub(super) fn page_creative_lut(ui: &mut egui::Ui, state: &mut PreferencesState)
                     });
                     ui.label(egui::RichText::new(builtin.description()).small().weak());
                 } else {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("表示名:");
                         crate::ime_focus::add_singleline(ui, &mut entry.name, None, |edit| {
                             edit.desired_width(220.0).hint_text("LUT名")
@@ -8690,7 +9352,7 @@ fn draw_audio_normalize_cache_controls(ui: &mut egui::Ui, state: &mut Preference
 pub(super) fn page_vst3(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use crate::settings::Vst3PluginEntry;
 
-    const MAX_CHAIN_LEN: usize = 10;
+    const MAX_CHAIN_LEN: usize = crate::settings_transfer::stage1::VST3_CHAIN_MAX_LEN;
 
     let mut scan_finished: Option<Result<Vec<crate::video::dsp::DiscoveredPlugin>, String>> = None;
     let mut scan_disconnected = false;
@@ -9290,6 +9952,25 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
 
         ui.add_space(12.0);
     });
+    anchored(
+        ui,
+        state,
+        "folder/restore-cursor-on-revisit",
+        |ui, state| {
+            ui.checkbox(
+                &mut state.settings.restore_folder_cursor_on_revisit,
+                "フォルダに入り直したとき、前回のカーソル位置を復元する",
+            );
+            ui.label(
+            egui::RichText::new(
+                "OFF にすると、フォルダを開き直したときは一覧の先頭を選びます。起動時の復元は「起動」の設定に従います。",
+            )
+            .size(11.0)
+            .color(ui.visuals().weak_text_color()),
+        );
+            ui.add_space(12.0);
+        },
+    );
     anchored(ui, state, "folder/edit-restore", |ui, state| {
         let s = &mut state.settings;
         ui.checkbox(
@@ -9370,21 +10051,14 @@ pub(super) fn page_folder(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .on_hover_text("stack_rules.rhai を作成 (無ければ既定で) してエディタで開きます")
                 .clicked()
             {
-                match crate::filename_stack_script::ensure_user_script_exists() {
-                    Ok(path) => {
-                        let _ = opener::open(&path);
-                    }
-                    Err(e) => crate::logger::log(format!("stack script open failed: {e}")),
-                }
+                crate::filename_stack_script::enqueue_open_user_script();
             }
             if ui
                 .button("既定に戻す")
                 .on_hover_text("stack_rules.rhai を内蔵の既定スクリプトで上書きします")
                 .clicked()
             {
-                if let Err(e) = crate::filename_stack_script::reset_user_script() {
-                    crate::logger::log(format!("stack script reset failed: {e}"));
-                }
+                crate::filename_stack_script::enqueue_reset_user_script();
             }
             if ui.link("書き方をヘルプで見る").clicked() {
                 let url = crate::ui_helpers::manual_url("stack.html", None);
@@ -9658,7 +10332,7 @@ pub(super) fn page_exif_display(
     ui.add_space(4.0);
 
     anchored(ui, state, "exif/custom-tag", |ui, state| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let field_label = ui.label("カスタム追加:");
             let response = ui
                 .text_edit_singleline(&mut state.exif_add_tag_input)
@@ -10384,6 +11058,135 @@ mod plain_folder_spread_tests {
     }
 }
 
+pub(super) fn draw_fullscreen_page_start_position_setting(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+) {
+    ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("ページ切替後の表示位置")
+        .selected_text(settings.fullscreen_page_start_position.label())
+        .show_ui(ui, |ui| {
+            for &position in FullscreenPageStartPosition::all() {
+                ui.selectable_value(&mut settings.fullscreen_page_start_position, position, position.label());
+            }
+        })
+        .response
+        .on_hover_text("読み始めは、縦にはみ出すときは上端、横にはみ出すときは読み方向の始まり（右→左なら右端、左→右なら左端）に合わせます。");
+            combo.labelled_by(ui.label("ページ切替後の表示位置").id);
+        });
+    ui.small("画面からはみ出すとき、ページを切り替えた直後にどこから表示するか。");
+}
+
+fn draw_fullscreen_up_down_key_action_setting(
+    ui: &mut egui::Ui,
+    value: &mut FullscreenUpDownKeyAction,
+) {
+    egui::ComboBox::from_label("上下キー")
+        .selected_text(value.label())
+        .show_ui(ui, |ui| {
+            for &action in FullscreenUpDownKeyAction::all() {
+                ui.selectable_value(value, action, action.label());
+            }
+        });
+}
+
+fn draw_fullscreen_wheel_action_setting(ui: &mut egui::Ui, value: &mut FullscreenWheelAction) {
+    egui::ComboBox::from_label("通常のホイール")
+        .selected_text(value.label())
+        .show_ui(ui, |ui| {
+            for &action in FullscreenWheelAction::all() {
+                ui.selectable_value(value, action, action.label());
+            }
+        });
+    ui.small(match value.normalized() {
+        FullscreenWheelAction::PageTurn => "ページ単位の表示で、前または次のページへ送ります。",
+        FullscreenWheelAction::InPageScroll => "ページ単位の表示で、画像が画面からはみ出す分だけ動かします。ページの端で止まり、次のページへは送りません。",
+        FullscreenWheelAction::ScrollThenPageTurn => "読み順にスクロールし、端でもう一度回すと前または次のページへ送ります。",
+        FullscreenWheelAction::Zoom => "ページ単位の表示で、カーソル位置を基準に拡大・縮小します。シークバー上や Alt+ホイールはページ送りです。",
+        FullscreenWheelAction::Unknown => unreachable!(),
+    });
+}
+
+fn draw_fullscreen_wheel_zoom_step_setting(ui: &mut egui::Ui, value: &mut FullscreenWheelZoomStep) {
+    ui.horizontal_wrapped(|ui| {
+        let combo = egui::ComboBox::from_id_salt("ホイールでの拡大・縮小の刻み")
+            .selected_text(value.label())
+            .show_ui(ui, |ui| {
+                for &step in FullscreenWheelZoomStep::all() {
+                    ui.selectable_value(value, step, step.label());
+                }
+            });
+        combo
+            .response
+            .labelled_by(ui.label("ホイールでの拡大・縮小の刻み").id);
+    });
+    ui.small("静止画のホイールズーム（通常のホイールがズーム・Ctrl+ホイール・編集中）で、1 段ごとに拡大する倍率です。縮小はその逆の倍率です。Z ズーム・動画・キー・中ボタンドラッグ・タッチ・ゲームパッド・360 度には適用しません。");
+}
+
+fn draw_fullscreen_n_scroll_order_setting(ui: &mut egui::Ui, value: &mut FullscreenNScrollOrder) {
+    egui::ComboBox::from_label("N 字スクロールの順序")
+        .selected_text(value.label())
+        .show_ui(ui, |ui| {
+            for &action in FullscreenNScrollOrder::all() {
+                ui.selectable_value(value, action, action.label());
+            }
+        });
+    ui.small("ページ内を順に読み進める操作 (既定 K / J) の順序です。");
+}
+
+fn draw_fullscreen_smooth_page_scroll_setting(ui: &mut egui::Ui, value: &mut bool) {
+    ui.checkbox(value, "ページ内のスクロールを滑らかに動かす");
+    ui.small("ページ内を動かすキー・ホイールに適用します。タッチパッド、連結読み、ドラッグ、ズームには適用しません。");
+}
+
+fn draw_fullscreen_bound_drag_pan_setting(ui: &mut egui::Ui, value: &mut bool) {
+    ui.checkbox(value, "閲覧時のドラッグ移動を画像の端までに制限する");
+    ui.small("ページ単位の静止画表示で、画面からはみ出す方向は画像の端で止まり、画面に収まる方向は動きません。補正パネルを開いているときや編集中、ズームモード・連結読み・360 度表示には適用しません。キー・ホイール・ズームの動きは変わりません。");
+}
+
+fn draw_fullscreen_n_scroll_step_setting(ui: &mut egui::Ui, value: &mut u32) {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("順に読む操作 (N 字 / Z 字) 1 回");
+        ui.add(
+            egui::DragValue::new(value)
+                .range(10..=100u32)
+                .speed(1)
+                .suffix(" %"),
+        )
+        .labelled_by(label.id);
+    });
+    ui.small("ページ内を順に読む操作だけに効きます。");
+}
+
+fn draw_fullscreen_n_scroll_wrap_step_setting(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.horizontal_wrapped(|ui| {
+        let mut separate = settings.fullscreen_n_scroll_wrap_step_percent.is_some();
+        let label = ui.checkbox(&mut separate, "列 / 段を替えるときは別の移動量にする");
+        if label.changed() {
+            settings.fullscreen_n_scroll_wrap_step_percent =
+                separate.then_some(settings.fullscreen_n_scroll_step_percent.clamp(10, 100));
+        }
+        let mut resolved = settings
+            .fullscreen_n_scroll_wrap_step_percent
+            .unwrap_or(settings.fullscreen_n_scroll_step_percent)
+            .clamp(10, 100);
+        if ui
+            .add_enabled(
+                separate,
+                egui::DragValue::new(&mut resolved)
+                    .range(10..=100u32)
+                    .speed(1)
+                    .suffix(" %"),
+            )
+            .labelled_by(label.id)
+            .changed()
+        {
+            settings.fullscreen_n_scroll_wrap_step_percent = Some(resolved);
+        }
+    });
+    ui.small("N 字では次の列へ、Z 字では次の段へ移るときの量です。100% は表示領域 1 つ分で、端に近いときは残りの分だけ動きます。");
+}
+
 pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "spread/chrome-suppression", |ui, state| {
         crate::ui_helpers::draw_fullscreen_chrome_suppression_setting(
@@ -10458,13 +11261,18 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(4.0);
     anchored(ui, state, "spread/page-layout", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("デフォルトのページ構成")
-            .selected_text(s.default_spread_mode.label())
-            .show_ui(ui, |ui| {
-                for &mode in SpreadMode::all() {
-                    ui.selectable_value(&mut s.default_spread_mode, mode, mode.label());
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("デフォルトのページ構成")
+                .selected_text(s.default_spread_mode.label())
+                .show_ui(ui, |ui| {
+                    for &mode in SpreadMode::all() {
+                        ui.selectable_value(&mut s.default_spread_mode, mode, mode.label());
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("デフォルトのページ構成").id);
+        });
     });
     anchored(
         ui,
@@ -10502,6 +11310,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
             ui,
             &mut state.settings.page_turn_animation_enabled,
             &mut state.settings.page_turn_animation_duration_ms,
+            &mut state.settings.page_turn_animation_style,
         );
     });
     anchored(ui, state, "spread/singleton-placement", |ui, state| {
@@ -10526,13 +11335,18 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(8.0);
     anchored(ui, state, "spread/reading-flow", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("デフォルトの連結方式")
-            .selected_text(s.default_reading_flow.label())
-            .show_ui(ui, |ui| {
-                for &flow in ReadingFlow::all() {
-                    ui.selectable_value(&mut s.default_reading_flow, flow, flow.label());
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("デフォルトの連結方式")
+                .selected_text(s.default_reading_flow.label())
+                .show_ui(ui, |ui| {
+                    for &flow in ReadingFlow::all() {
+                        ui.selectable_value(&mut s.default_reading_flow, flow, flow.label());
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("デフォルトの連結方式").id);
+        });
     });
     anchored(ui, state, "spread/direction", |ui, state| {
         let s = &mut state.settings;
@@ -10572,6 +11386,9 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         });
     });
     ui.small("自動フィット時の倍率制限。ホイールなどの手動ズームは制限しません。");
+    anchored(ui, state, "spread/page-start-position", |ui, state| {
+        draw_fullscreen_page_start_position_setting(ui, &mut state.settings);
+    });
     ui.add_space(8.0);
     anchored(ui, state, "spread/specified-scale", |ui, state| {
         draw_fullscreen_specified_scale_settings(
@@ -10616,53 +11433,104 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     });
     anchored(ui, state, "spread/seek-preview", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("マウスオーバーのサムネイル")
-            .selected_text(s.still_seek_hover_preview_mode.label())
-            .show_ui(ui, |ui| {
-                for mode in crate::settings::StillSeekHoverPreviewMode::ALL {
-                    ui.selectable_value(&mut s.still_seek_hover_preview_mode, mode, mode.label());
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("マウスオーバーのサムネイル")
+                .selected_text(s.still_seek_hover_preview_mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in crate::settings::StillSeekHoverPreviewMode::ALL {
+                        ui.selectable_value(
+                            &mut s.still_seek_hover_preview_mode,
+                            mode,
+                            mode.label(),
+                        );
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("マウスオーバーのサムネイル").id);
+        });
     });
     anchored(ui, state, "spread/seek-bar-with-strip", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("サムネイル列表示中の通常シークバー")
-            .selected_text(s.still_seek_bar_with_strip.label())
-            .show_ui(ui, |ui| {
-                for mode in crate::settings::StillSeekBarWithStrip::ALL {
-                    ui.selectable_value(&mut s.still_seek_bar_with_strip, mode, mode.label());
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("サムネイル列表示中の通常シークバー")
+                .selected_text(s.still_seek_bar_with_strip.label())
+                .show_ui(ui, |ui| {
+                    for mode in crate::settings::StillSeekBarWithStrip::ALL {
+                        ui.selectable_value(&mut s.still_seek_bar_with_strip, mode, mode.label());
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("サムネイル列表示中の通常シークバー").id);
+        });
     });
     anchored(ui, state, "spread/seek-direction", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("ページシークバーの方向")
-            .selected_text(s.fullscreen_seek_direction.label())
-            .show_ui(ui, |ui| {
-                for &direction in FullscreenSeekDirection::all() {
-                    ui.selectable_value(
-                        &mut s.fullscreen_seek_direction,
-                        direction,
-                        direction.label(),
-                    );
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("ページシークバーの方向")
+                .selected_text(s.fullscreen_seek_direction.label())
+                .show_ui(ui, |ui| {
+                    for &direction in FullscreenSeekDirection::all() {
+                        ui.selectable_value(
+                            &mut s.fullscreen_seek_direction,
+                            direction,
+                            direction.label(),
+                        );
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("ページシークバーの方向").id);
+        });
         ui.small("「読み方向に合わせる」では、右→左の本はシークバー右端が先頭です。この設定はシークバーのつまみ・塗り・バー上のクリック／ドラッグに適用されます。");
     });
     anchored(ui, state, "spread/cursor-direction", |ui, state| {
         let s = &mut state.settings;
-        egui::ComboBox::from_label("カーソルキー左右の方向")
-            .selected_text(s.fullscreen_horizontal_cursor_direction.label())
-            .show_ui(ui, |ui| {
-                for &direction in FullscreenHorizontalCursorDirection::all() {
-                    ui.selectable_value(
-                        &mut s.fullscreen_horizontal_cursor_direction,
-                        direction,
-                        direction.label(),
-                    );
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            let combo = egui::ComboBox::from_id_salt("カーソルキー左右の方向")
+                .selected_text(s.fullscreen_horizontal_cursor_direction.label())
+                .show_ui(ui, |ui| {
+                    for &direction in FullscreenHorizontalCursorDirection::all() {
+                        ui.selectable_value(
+                            &mut s.fullscreen_horizontal_cursor_direction,
+                            direction,
+                            direction.label(),
+                        );
+                    }
+                });
+            combo
+                .response
+                .labelled_by(ui.label("カーソルキー左右の方向").id);
+        });
         ui.small("通常の左右キーによるページ移動だけに適用します。前／次コマンド、Shift+左右、Ctrl+左右、PageUp／PageDown、画面端クリック、ホイールの方向は変わりません。");
+    });
+    anchored(ui, state, "spread/up-down-key-action", |ui, state| {
+        draw_fullscreen_up_down_key_action_setting(
+            ui,
+            &mut state.settings.fullscreen_up_down_key_action,
+        );
+    });
+    anchored(ui, state, "spread/wheel-action", |ui, state| {
+        draw_fullscreen_wheel_action_setting(ui, &mut state.settings.fullscreen_wheel_action);
+    });
+    anchored(ui, state, "spread/wheel-zoom-step", |ui, state| {
+        draw_fullscreen_wheel_zoom_step_setting(ui, &mut state.settings.fullscreen_wheel_zoom_step);
+    });
+    anchored(ui, state, "spread/plane-view-lens", |ui, state| {
+        draw_plane_view_lens_setting(ui, &mut state.settings.plane_view_lens);
+    });
+    anchored(ui, state, "spread/n-scroll-order", |ui, state| {
+        draw_fullscreen_n_scroll_order_setting(ui, &mut state.settings.fullscreen_n_scroll_order);
+    });
+    anchored(ui, state, "spread/smooth-page-scroll", |ui, state| {
+        draw_fullscreen_smooth_page_scroll_setting(
+            ui,
+            &mut state.settings.fullscreen_smooth_page_scroll,
+        );
+    });
+    anchored(ui, state, "spread/bound-drag-pan", |ui, state| {
+        draw_fullscreen_bound_drag_pan_setting(ui, &mut state.settings.fullscreen_bound_drag_pan);
     });
     anchored(ui, state, "spread/top-bar", |ui, state| {
         let s = &mut state.settings;
@@ -10673,7 +11541,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     // 共通値 1 つにする。個別値が必要になる具体例が出るまでは対称な設定を正本とする。
     anchored(ui, state, "spread/bar-gap", |ui, state| {
         let s = &mut state.settings;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("固定バーと表示内容の間隔");
             ui.add(
                 egui::DragValue::new(&mut s.fullscreen_fixed_bar_gap_px)
@@ -10724,7 +11592,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     });
     anchored(ui, state, "spread/page-jump", |ui, state| {
         let s = &mut state.settings;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("ページジャンプ量");
             egui::ComboBox::from_id_salt("fullscreen_jump_mode")
                 .selected_text(s.fullscreen_jump_mode.label())
@@ -10802,7 +11670,7 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
     ui.add_space(8.0);
     anchored(ui, state, "spread/continuous-scroll", |ui, state| {
         let s = &mut state.settings;
-        ui.label("連結読みのスクロール量 (画面サイズ基準)");
+        ui.label("スクロール量 (連結読み・ページ内スクロール)");
         ui.horizontal(|ui| {
             let label = ui.label("ホイール 1 ノッチ");
             ui.add(
@@ -10835,6 +11703,16 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         });
     });
     ui.add_space(8.0);
+    anchored(ui, state, "spread/n-scroll-step", |ui, state| {
+        draw_fullscreen_n_scroll_step_setting(
+            ui,
+            &mut state.settings.fullscreen_n_scroll_step_percent,
+        );
+    });
+    anchored(ui, state, "spread/n-scroll-wrap-step", |ui, state| {
+        draw_fullscreen_n_scroll_wrap_step_setting(ui, &mut state.settings);
+    });
+    ui.add_space(8.0);
     ui.label(egui::RichText::new("360 度ビュー").strong());
     anchored(ui, state, "spread/panorama-projection", |ui, state| {
         let s = &mut state.settings;
@@ -10852,6 +11730,320 @@ pub(super) fn page_spread_mode(ui: &mut egui::Ui, state: &mut PreferencesState) 
         );
         ui.small(s.panorama_projection.description());
     });
+}
+
+#[cfg(test)]
+mod fullscreen_in_page_scroll_setting_tests {
+    use super::*;
+
+    fn draw(ui: &mut egui::Ui, settings: &mut Settings) {
+        draw_fullscreen_up_down_key_action_setting(ui, &mut settings.fullscreen_up_down_key_action);
+        draw_fullscreen_wheel_action_setting(ui, &mut settings.fullscreen_wheel_action);
+        draw_fullscreen_wheel_zoom_step_setting(ui, &mut settings.fullscreen_wheel_zoom_step);
+        draw_fullscreen_n_scroll_order_setting(ui, &mut settings.fullscreen_n_scroll_order);
+        draw_fullscreen_smooth_page_scroll_setting(ui, &mut settings.fullscreen_smooth_page_scroll);
+        draw_fullscreen_bound_drag_pan_setting(ui, &mut settings.fullscreen_bound_drag_pan);
+        ui.add_space(8.0);
+        ui.label("スクロール量 (連結読み・ページ内スクロール)");
+        draw_fullscreen_n_scroll_step_setting(ui, &mut settings.fullscreen_n_scroll_step_percent);
+        draw_fullscreen_n_scroll_wrap_step_setting(ui, settings);
+    }
+
+    fn snapshot(
+        name: &str,
+        theme: crate::os_theme::ResolvedTheme,
+        enabled: bool,
+        wheel: FullscreenWheelAction,
+    ) {
+        let mut settings = Settings::default();
+        settings.fullscreen_wheel_action = wheel;
+        if wheel == FullscreenWheelAction::Zoom {
+            settings.fullscreen_wheel_zoom_step = FullscreenWheelZoomStep::Percent50;
+        }
+        if enabled {
+            settings.fullscreen_up_down_key_action = FullscreenUpDownKeyAction::InPageScroll;
+            settings.fullscreen_n_scroll_order = FullscreenNScrollOrder::HorizontalFirst;
+            settings.fullscreen_smooth_page_scroll = true;
+            settings.fullscreen_bound_drag_pan = true;
+            settings.fullscreen_n_scroll_step_percent = 50;
+            settings.fullscreen_n_scroll_wrap_step_percent = Some(100);
+        }
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            // Include wheel zoom steps, drag bounds and all scroll rows without cropping.
+            .with_size(egui::vec2(540.0, 660.0))
+            .build_ui(move |root_ui| {
+                crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                    let ctx = &root_ui.ctx().clone();
+                    crate::os_theme::apply_resolved(ctx, theme);
+                    if !fonts_ready {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        let available_bottom = ui.max_rect().bottom();
+                        draw(ui, &mut settings);
+                        assert!(
+                            ui.min_rect().bottom() <= available_bottom,
+                            "the scroll settings must fit the 540x660 snapshot fixture: content={:?}, available_bottom={available_bottom}",
+                            ui.min_rect(),
+                        );
+                    });
+                });
+            });
+        harness.run();
+        harness.snapshot(name);
+    }
+
+    #[test]
+    fn fullscreen_in_page_scroll_settings_snapshot_light_default() {
+        snapshot(
+            "fullscreen_in_page_scroll_settings_light_default",
+            crate::os_theme::ResolvedTheme::Light,
+            false,
+            FullscreenWheelAction::PageTurn,
+        );
+    }
+
+    #[test]
+    fn fullscreen_in_page_scroll_settings_snapshot_dark_enabled() {
+        snapshot(
+            "fullscreen_in_page_scroll_settings_dark_enabled",
+            crate::os_theme::ResolvedTheme::Dark,
+            true,
+            FullscreenWheelAction::InPageScroll,
+        );
+    }
+
+    #[test]
+    fn fullscreen_scroll_then_turn_settings_snapshot_light() {
+        snapshot(
+            "fullscreen_scroll_then_turn_settings_light",
+            crate::os_theme::ResolvedTheme::Light,
+            true,
+            FullscreenWheelAction::ScrollThenPageTurn,
+        );
+    }
+
+    #[test]
+    fn fullscreen_wheel_zoom_settings_snapshot_dark() {
+        snapshot(
+            "fullscreen_wheel_zoom_settings_dark",
+            crate::os_theme::ResolvedTheme::Dark,
+            true,
+            FullscreenWheelAction::Zoom,
+        );
+    }
+
+    #[test]
+    fn fullscreen_n_scroll_wrap_row_tracks_reading_and_discards_override_when_unchecked() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(540.0, 160.0))
+            .build_ui_state(
+                |root, settings| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_fullscreen_n_scroll_wrap_step_setting(ui, settings)
+                    });
+                },
+                Settings {
+                    fullscreen_n_scroll_step_percent: 15,
+                    ..Settings::default()
+                },
+            );
+        let numeric = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+            node.min_numeric_value() == Some(10.0) && node.max_numeric_value() == Some(100.0)
+        };
+        let label = "列 / 段を替えるときは別の移動量にする";
+        harness.run();
+        assert!(harness.get_by(numeric).accesskit_node().is_disabled());
+        assert_eq!(
+            harness.get_by(numeric).accesskit_node().numeric_value(),
+            Some(15.0)
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .click();
+        harness.run();
+        assert_eq!(
+            harness.state().fullscreen_n_scroll_wrap_step_percent,
+            Some(15)
+        );
+        assert!(!harness.get_by(numeric).accesskit_node().is_disabled());
+        harness.state_mut().fullscreen_n_scroll_wrap_step_percent = Some(100);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .click();
+        harness.run();
+        assert_eq!(harness.state().fullscreen_n_scroll_wrap_step_percent, None);
+        harness.state_mut().fullscreen_n_scroll_step_percent = 50;
+        harness.run();
+        assert_eq!(
+            harness.get_by(numeric).accesskit_node().numeric_value(),
+            Some(50.0)
+        );
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .click();
+        harness.run();
+        assert_eq!(
+            harness.state().fullscreen_n_scroll_wrap_step_percent,
+            Some(50)
+        );
+    }
+
+    #[test]
+    fn fullscreen_n_scroll_narrow_controls_remain_visible_and_clickable() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let reading_label = "順に読む操作 (N 字 / Z 字) 1 回";
+        let wrap_label = "列 / 段を替えるときは別の移動量にする";
+        for width in [220.0, 280.0, 360.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    |root, (settings, visible)| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            ui.spacing_mut().scroll = super::super::pref_panel_scroll_style();
+                            egui::ScrollArea::vertical()
+                                .scroll_source(egui::scroll_area::ScrollSource {
+                                    drag: egui::scroll_area::DragScroll::Always,
+                                    ..Default::default()
+                                })
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    // Capture the viewport before any row can expand max_rect.
+                                    *visible = ui.max_rect().intersect(ui.clip_rect());
+                                    // Match the separate search-anchor scopes in the dialog.
+                                    ui.scope(|ui| {
+                                        draw_fullscreen_n_scroll_step_setting(
+                                            ui,
+                                            &mut settings.fullscreen_n_scroll_step_percent,
+                                        );
+                                    });
+                                    ui.scope(|ui| {
+                                        draw_fullscreen_n_scroll_wrap_step_setting(ui, settings);
+                                    });
+                                });
+                        });
+                    },
+                    (
+                        Settings {
+                            fullscreen_n_scroll_step_percent: 15,
+                            fullscreen_n_scroll_wrap_step_percent: Some(85),
+                            ..Settings::default()
+                        },
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            for expected in [Some(85), None, Some(15)] {
+                assert_eq!(
+                    harness.state().0.fullscreen_n_scroll_wrap_step_percent,
+                    expected
+                );
+                let visible = harness.state().1;
+                let checkbox =
+                    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, wrap_label);
+                assert!(
+                    visible.contains_rect(checkbox.rect()),
+                    "{width}: checkbox; visible={visible:?}, rect={:?}",
+                    checkbox.rect()
+                );
+                let reading =
+                    harness.get_by_role_and_label(egui::accesskit::Role::Label, reading_label);
+                assert!(
+                    visible.contains_rect(reading.rect()),
+                    "{width}: reading label; visible={visible:?}, rect={:?}",
+                    reading.rect()
+                );
+                for (label, value, disabled) in [
+                    (reading.accesskit_node().id(), 15, false),
+                    (
+                        checkbox.accesskit_node().id(),
+                        expected.unwrap_or(15),
+                        expected.is_none(),
+                    ),
+                ] {
+                    let control = harness.get_by(|node| {
+                        node.role() == egui::accesskit::Role::SpinButton
+                            && node.numeric_value() == Some(value as f64)
+                            && node.labelled_by().any(|node| node.id() == label)
+                    });
+                    assert_eq!(control.accesskit_node().is_disabled(), disabled);
+                    assert!(
+                        visible.contains_rect(control.rect()),
+                        "{width}: DragValue {value}; visible={visible:?}, rect={:?}",
+                        control.rect()
+                    );
+                }
+                for description in [
+                    "ページ内を順に読む操作だけに効きます。",
+                    "N 字では次の列へ、Z 字では次の段へ移るときの量です。100% は表示領域 1 つ分で、端に近いときは残りの分だけ動きます。",
+                ] {
+                    let label =
+                        harness.get_by_role_and_label(egui::accesskit::Role::Label, description);
+                    assert!(
+                        visible.contains_rect(label.rect()),
+                        "{width}: {description}; visible={visible:?}, rect={:?}",
+                        label.rect()
+                    );
+                }
+                if expected != Some(15) {
+                    checkbox.click();
+                    harness.run();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fullscreen_n_scroll_order_selector_preserves_other_input_settings() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(540.0, 440.0))
+            .build_ui_state(
+                |root_ui, (settings, fonts_ready)| {
+                    let ctx = &root_ui.ctx().clone();
+                    if !*fonts_ready {
+                        crate::ui_fonts::configure_fonts(ctx);
+                        *fonts_ready = true;
+                        ctx.request_repaint();
+                        return;
+                    }
+                    egui::CentralPanel::default().show(root_ui, |ui| draw(ui, settings));
+                },
+                (Settings::default(), false),
+            );
+        harness.run();
+        for (selected, expected) in [
+            ("横優先 (Z 字)", FullscreenNScrollOrder::HorizontalFirst),
+            ("縦優先 (N 字)", FullscreenNScrollOrder::VerticalFirst),
+        ] {
+            harness.get_by_label("N 字スクロールの順序").click();
+            harness.run();
+            harness.get_by_label(selected).click();
+            harness.run();
+            assert_eq!(harness.state().0.fullscreen_n_scroll_order, expected);
+            assert_eq!(
+                harness.state().0.fullscreen_up_down_key_action,
+                FullscreenUpDownKeyAction::PageTurn
+            );
+            assert_eq!(
+                harness.state().0.fullscreen_wheel_action,
+                FullscreenWheelAction::PageTurn
+            );
+        }
+    }
 }
 
 pub(super) fn draw_fullscreen_manual_nav_wrap_setting(ui: &mut egui::Ui, enabled: &mut bool) {
@@ -10968,10 +12160,24 @@ pub(super) fn draw_page_turn_animation_setting(
     ui: &mut egui::Ui,
     enabled: &mut bool,
     duration_ms: &mut u32,
+    style: &mut crate::settings::PageTurnAnimationStyle,
 ) {
     ui.checkbox(enabled, "ページめくりアニメーション");
-    ui.small("単発のページ送りとスライドショーで紙をめくる効果。連打・読込待ち・連結読みには適用しません。");
+    ui.small("単発のページ送りとスライドショーでページが切り替わるときの効果。連打・読込待ち・連結読みには適用しません。");
     ui.add_enabled_ui(*enabled, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("動き:");
+            ui.radio_value(
+                style,
+                crate::settings::PageTurnAnimationStyle::Curl,
+                "めくる",
+            );
+            ui.radio_value(
+                style,
+                crate::settings::PageTurnAnimationStyle::Slide,
+                "スライド",
+            );
+        });
         let row_width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("時間");
@@ -10990,7 +12196,12 @@ pub(super) fn draw_page_turn_animation_setting(
 mod page_turn_animation_settings_tests {
     use super::*;
 
-    fn snapshot(name: &str, theme: crate::os_theme::ResolvedTheme, enabled: bool) {
+    fn snapshot(
+        name: &str,
+        theme: crate::os_theme::ResolvedTheme,
+        enabled: bool,
+        mut style: crate::settings::PageTurnAnimationStyle,
+    ) {
         let mut fonts_ready = false;
         let mut enabled = enabled;
         let mut duration_ms = 200;
@@ -11007,7 +12218,12 @@ mod page_turn_animation_settings_tests {
                         return;
                     }
                     egui::CentralPanel::default().show(root_ui, |ui| {
-                        draw_page_turn_animation_setting(ui, &mut enabled, &mut duration_ms);
+                        draw_page_turn_animation_setting(
+                            ui,
+                            &mut enabled,
+                            &mut duration_ms,
+                            &mut style,
+                        );
                     });
                 });
             });
@@ -11021,6 +12237,7 @@ mod page_turn_animation_settings_tests {
             "page_turn_animation_settings_light_on",
             crate::os_theme::ResolvedTheme::Light,
             true,
+            crate::settings::PageTurnAnimationStyle::Curl,
         );
     }
 
@@ -11030,6 +12247,17 @@ mod page_turn_animation_settings_tests {
             "page_turn_animation_settings_dark_off",
             crate::os_theme::ResolvedTheme::Dark,
             false,
+            crate::settings::PageTurnAnimationStyle::Curl,
+        );
+    }
+
+    #[test]
+    fn page_turn_animation_settings_snapshot_light_slide() {
+        snapshot(
+            "page_turn_animation_settings_light_slide",
+            crate::os_theme::ResolvedTheme::Light,
+            true,
+            crate::settings::PageTurnAnimationStyle::Slide,
         );
     }
 
@@ -11057,6 +12285,7 @@ mod page_turn_animation_settings_tests {
                             ui,
                             &mut settings.page_turn_animation_enabled,
                             &mut settings.page_turn_animation_duration_ms,
+                            &mut settings.page_turn_animation_style,
                         );
                         draw_singleton_spread_placement_setting(
                             ui,
@@ -11071,12 +12300,34 @@ mod page_turn_animation_settings_tests {
         harness.run();
         let first_label = "見開き先頭の単ページを片側に配置";
         let last_label = "見開き末尾の単ページを片側に配置";
+        for label in ["めくる", "スライド"] {
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+        }
         for enabled in [true, false] {
             harness.get_by_label("ページめくりアニメーション").click();
             harness.run();
             assert_eq!(harness.state().0.page_turn_animation_enabled, enabled);
             assert!(!harness.state().0.singleton_spread_first_enabled);
             assert!(harness.state().0.singleton_spread_last_enabled);
+            for label in ["めくる", "スライド"] {
+                assert_eq!(
+                    harness.get_by_label(label).accesskit_node().is_disabled(),
+                    !enabled
+                );
+            }
+            if enabled {
+                harness.get_by_label("スライド").click();
+                harness.run();
+            } else {
+                // A disabled radio cannot replace the saved Slide choice.
+                harness.get_by_label("めくる").click();
+                harness.run();
+            }
+            assert_eq!(
+                harness.state().0.page_turn_animation_style,
+                crate::settings::PageTurnAnimationStyle::Slide
+            );
+            assert_eq!(harness.state().0.page_turn_animation_duration_ms, 200);
             for (label, saved) in [(first_label, false), (last_label, true)] {
                 let node = harness.get_by_label(label).accesskit_node();
                 assert_eq!(node.is_disabled(), enabled);
@@ -11193,6 +12444,40 @@ mod context_menu_layout_settings_tests {
         );
         apply_context_menu_layout_edit(&mut layout, ContextMenuLayoutEdit::Reset);
         assert_eq!(layout, ContextMenuLayoutSettings::default());
+    }
+
+    #[test]
+    fn page_start_position_ui_selects_both_positions() {
+        use egui_kittest::kittest::Queryable;
+        for width in [320.0, 560.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(width, 180.0))
+                .build_ui_state(
+                    |root_ui, (settings, fonts_ready)| {
+                        if !*fonts_ready {
+                            crate::ui_fonts::configure_fonts(root_ui.ctx());
+                            *fonts_ready = true;
+                            root_ui.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            draw_fullscreen_page_start_position_setting(ui, settings);
+                        });
+                    },
+                    (Settings::default(), false),
+                );
+            harness.run();
+            for (label, expected) in [
+                ("読み始め", FullscreenPageStartPosition::ReadingStart),
+                ("中央", FullscreenPageStartPosition::Center),
+            ] {
+                harness.get_by_label("ページ切替後の表示位置").click();
+                harness.run();
+                harness.get_by_label(label).click();
+                harness.run();
+                assert_eq!(harness.state().0.fullscreen_page_start_position, expected);
+            }
+        }
     }
 
     #[test]
@@ -11424,10 +12709,11 @@ pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesSta
         let mut music_open = s.music_open_resume;
         let mut music_nav = s.music_nav_resume;
 
+        let combo_width = 96.0;
         let combo = |ui: &mut egui::Ui, id: &str, val: &mut ResumeMode| {
             egui::ComboBox::from_id_salt(id)
                 .selected_text(val.label())
-                .width(96.0)
+                .width(combo_width)
                 .show_ui(ui, |ui| {
                     for &m in ResumeMode::all() {
                         ui.selectable_value(val, m, m.label());
@@ -11436,9 +12722,26 @@ pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesSta
                 .response
         };
 
+        let column_spacing = 24.0;
+        let row_label_width = ui
+            .painter()
+            .layout_no_wrap(
+                "ZIP / PDF (本)".to_owned(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            .max(ui.spacing().interact_size.x);
+        // Keep all three columns and their labels. Only the long navigation
+        // heading needs to wrap when the page cannot fit its unbroken text.
+        let column_wrap_width =
+            (ui.available_width() - row_label_width - combo_width - 2.0 * column_spacing)
+                .max(combo_width);
         egui::Grid::new("playback_resume_grid")
             .num_columns(3)
-            .spacing([24.0, 10.0])
+            .spacing([column_spacing, 10.0])
+            .max_col_width(column_wrap_width)
             .show(ui, |ui| {
                 ui.label("");
                 let open_label = ui.strong("一覧から開く");
@@ -11577,6 +12880,40 @@ pub(super) fn page_playback_resume(ui: &mut egui::Ui, state: &mut PreferencesSta
             );
         }
     });
+
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("検索欄の入力履歴").strong());
+    anchored(
+        ui,
+        state,
+        "resume/search-input-history-enabled",
+        |ui, state| {
+            ui.checkbox(
+                &mut state.settings.save_search_input_history,
+                "検索欄の入力履歴を保存する",
+            );
+            ui.label(egui::RichText::new(
+            "コンテナ検索・現在地の絞り込み・アイテム検索・Everything 検索で実行した検索語を、欄ごとに最近の 20 件まで PC 内に保存し、入力欄の▼か ↓ キーで選び直せます。オフにすると、今の入力履歴も消去します (設定の自動バックアップには、しばらく残ります)。",
+        ).weak());
+        },
+    );
+    anchored(
+        ui,
+        state,
+        "resume/search-input-history-clear",
+        |ui, state| {
+            let count = state.search_input_history_entry_count;
+            ui.label(format!("入力履歴: {count} 件を記憶。"));
+            if count > 0 && ui.button("検索欄の入力履歴をすべて消去").clicked() {
+                state.search_input_history_clear_requested = true;
+            }
+            if let Some(message) = &state.search_input_history_clear_result {
+                ui.label(egui::RichText::new(message).weak());
+            }
+        },
+    );
 }
 
 pub(super) fn page_susie_plugins(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -11815,11 +13152,13 @@ mod tests {
         operation_assignment_tab_enabled, ring_bindings_for_key_action,
     };
     use crate::app::MAX_TEXTURE_DIM;
-    use crate::keymap::{KeyAction, KeyName, ModKind};
+    use crate::keymap::{Chord, KeyAction, KeyContext, KeyName, ModKind};
     use crate::ring_shortcut::{
-        MouseGestureBinding, MouseGestureDirection, RightDragContext, RingActionId,
+        MouseGestureBinding, MouseGestureDirection, RightDragContext, RightDragMode, RingActionId,
         RingShortcutContext, RingShortcutSettings,
     };
+    use eframe::egui;
+    use std::sync::Arc;
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -12310,6 +13649,12 @@ mod tests {
         assert_eq!(
             changed,
             vec![
+                // §1.931: same "…を順に切り替える" shape as VideoLoop.
+                (
+                    KeyAction::ViewCvdSimCycle,
+                    "色覚シミュレーションの型を順".to_string(),
+                    "色覚シミュレーションの型".to_string(),
+                ),
                 (
                     KeyAction::VideoLoop,
                     "動画のループ方式を順".to_string(),
@@ -12334,6 +13679,121 @@ mod tests {
         assert!(command_key_labels_match_filter(&key_labels, "f11"));
         assert!(command_key_labels_match_filter(&key_labels, "numpad9"));
         assert!(!command_key_labels_match_filter(&key_labels, "F12"));
+    }
+
+    #[test]
+    fn script_slot_ring_assignments_share_global_key_rows_and_descriptions() {
+        let mut state = zoom_key_editor_state();
+        let keymap = crate::keymap::Keymap::default();
+        let actions: Vec<_> = RingActionId::available_for_context(RingShortcutContext::Grid)
+            .into_iter()
+            .filter(|action| action.script_slot_key_action().is_some())
+            .collect();
+        assert_eq!(actions.len(), 20);
+        for ring in actions {
+            let key = ring.script_slot_key_action().unwrap();
+            let bindings = ring_bindings_for_key_action(key);
+            assert_eq!(bindings.len(), 3);
+            assert_eq!(compact_key_action_label(key), key.description());
+            for &context in RingShortcutContext::all() {
+                assert!(bindings.contains(&(context, ring.clone())));
+                assert!(super::ring_action_has_key_action(context, &ring));
+                assert_eq!(
+                    super::ring_action_detail_label(&ring, context),
+                    super::key_action_detail_label(key)
+                );
+            }
+        }
+        let ring = RingActionId::ScriptSlot1;
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = ring.clone();
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+        let row = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.target,
+                    super::OperationOverviewTarget::Key(KeyAction::ScriptSlot1)
+                )
+            })
+            .unwrap();
+        for category in ["リング", "パッド"] {
+            let labels = &row
+                .assignments
+                .iter()
+                .find(|(name, _)| *name == category)
+                .unwrap()
+                .1;
+            assert_eq!(labels.len(), 3, "{category}: {labels:?}");
+        }
+        assert!(!rows.iter().any(|row| matches!(
+            &row.target,
+            super::OperationOverviewTarget::Ring { action, .. } if *action == ring
+        )));
+    }
+
+    #[test]
+    fn saved_group_ring_assignments_share_key_rows_and_descriptions() {
+        let mut state = zoom_key_editor_state();
+        let keymap = crate::keymap::Keymap::default();
+        let actions: Vec<_> = RingActionId::available_for_context(RingShortcutContext::Grid)
+            .into_iter()
+            .filter(|action| action.saved_group_key_action().is_some())
+            .collect();
+        assert_eq!(actions.len(), 44);
+        for ring in actions {
+            let key = ring.saved_group_key_action().unwrap();
+            let bindings = ring_bindings_for_key_action(key);
+            assert_eq!(bindings.len(), 3);
+            for &context in RingShortcutContext::all() {
+                assert!(bindings.contains(&(context, ring.clone())));
+                assert!(super::ring_action_has_key_action(context, &ring));
+                assert_eq!(ring.label_for_context(context), key.description());
+                assert_eq!(
+                    super::ring_action_detail_label(&ring, context),
+                    super::key_action_detail_label(key),
+                );
+            }
+        }
+        let ring = RingActionId::OpenCollection1;
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = ring.clone();
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+        let row = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.target,
+                    super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1)
+                )
+            })
+            .unwrap();
+        for category in ["リング", "パッド"] {
+            let labels = &row
+                .assignments
+                .iter()
+                .find(|(name, _)| *name == category)
+                .unwrap()
+                .1;
+            assert_eq!(labels.len(), 3, "{category}: {labels:?}");
+            for &context in RingShortcutContext::all() {
+                assert!(labels.iter().any(|label| label.contains(context.label())));
+            }
+        }
+        assert!(!rows.iter().any(|row| matches!(
+            &row.target,
+            super::OperationOverviewTarget::Ring { action, .. } if *action == ring
+        )));
     }
 
     #[test]
@@ -12555,6 +14015,904 @@ mod tests {
         }
     }
 
+    fn hover811_contexts() -> Vec<Option<KeyContext>> {
+        use KeyContext::*;
+        std::iter::once(None)
+            .chain(
+                [
+                    Global,
+                    Grid,
+                    FsCommon,
+                    FsPageOverview,
+                    Rating,
+                    FsImage,
+                    FsVideo,
+                    Erase,
+                    Conceal,
+                    Crop,
+                    SnsSplit,
+                    Text,
+                    LocalAdjust,
+                ]
+                .into_iter()
+                .map(Some),
+            )
+            .collect()
+    }
+
+    fn hover811_state(overrides: bool) -> PreferencesState {
+        let mut state = zoom_key_editor_state();
+        if overrides {
+            for action in KeyAction::all()
+                .iter()
+                .copied()
+                .filter(|a| a.is_user_facing() && a.default_chords().iter().next().is_some())
+                .take(20)
+            {
+                state
+                    .settings
+                    .keymap
+                    .set_override_chords(action, action.default_chords().iter().collect());
+            }
+        }
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] =
+                RingActionId::OpenCollection1;
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                RightDragMode::RingShortcut,
+            );
+        }
+        state
+    }
+
+    #[test]
+    fn hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters() {
+        let ctx = egui::Context::default();
+        for overrides in [false, true] {
+            let mut state = hover811_state(overrides);
+            let keymap = state.command_keymap();
+            let conflicted = super::conflicted_actions(&keymap.conflicts);
+            for context in hover811_contexts() {
+                state.operation_keyboard_context = context;
+                for (filter, key_filter) in
+                    [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
+                {
+                    state.command_filter = filter.into();
+                    state.command_key_filter = key_filter.into();
+                    let original =
+                        super::command_overview_rows(&state, &keymap.keymap, &conflicted);
+                    let cached = super::cached_command_rows(&mut state, &keymap, true);
+                    assert_eq!(
+                        &*cached, &original,
+                        "overview {overrides}/{context:?}/{filter}/{key_filter}"
+                    );
+                    let cached_list = super::cached_command_rows(&mut state, &keymap, false);
+                    // Reconstruct the previous list's filter, labels and status directly.
+                    let original_list: Vec<_> = KeyAction::all()
+                        .iter()
+                        .copied()
+                        .filter(|action| {
+                            action.is_user_facing()
+                                && super::operation_keyboard_context_filter_matches(
+                                    context,
+                                    action.context(),
+                                )
+                                && super::command_action_matches_filter(*action, filter)
+                        })
+                        .map(|action| (action, keymap.keymap.chord_labels(action)))
+                        .filter(|(_, labels)| {
+                            super::command_key_labels_match_filter(labels, key_filter)
+                        })
+                        .collect();
+                    assert_eq!(cached_list.len(), original_list.len());
+                    let output = ctx.run_ui(Default::default(), |ui| {
+                        let overview_width = original
+                            .iter()
+                            .map(|row| super::assignment_summary_width(ui, &row.assignments))
+                            .fold(0.0_f32, f32::max);
+                        let list_width = original_list
+                            .iter()
+                            .map(|(_, labels)| super::assignment_values_width(ui, labels))
+                            .fold(0.0_f32, f32::max);
+                        for (overview, expected) in [(true, overview_width), (false, list_width)] {
+                            let builds = super::COMMAND_WIDTH_BUILDS.with(|n| n.get());
+                            assert_eq!(
+                                super::cached_command_width(ui, &mut state, overview),
+                                expected,
+                                "width {overview}/{overrides}/{context:?}/{filter}/{key_filter}"
+                            );
+                            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), builds + 1);
+                            assert_eq!(
+                                super::cached_command_width(ui, &mut state, overview),
+                                expected
+                            );
+                            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), builds + 1);
+                        }
+                    });
+                    output.drop_without_applying_deltas();
+                    for (row, (action, labels)) in cached_list.iter().zip(original_list) {
+                        assert_eq!(row.target, super::OperationOverviewTarget::Key(action));
+                        assert_eq!(row.label, super::compact_key_action_label(action));
+                        assert_eq!(row.context, super::key_action_context_label(action));
+                        assert_eq!(row.assignments, vec![("キー", labels)]);
+                        let mut status = Vec::new();
+                        if state
+                            .settings
+                            .keymap
+                            .override_chord_labels(action)
+                            .is_some()
+                        {
+                            status.push("上書き");
+                        }
+                        if conflicted.contains(&action) {
+                            status.push("競合");
+                        }
+                        assert_eq!(row.status, status.join(" / "));
+                        assert_eq!(row.hover, action.description());
+                    }
+                    for overview in [false, true] {
+                        let first = super::cached_command_rows(&mut state, &keymap, overview);
+                        assert!(Arc::ptr_eq(
+                            &first,
+                            &super::cached_command_rows(&mut state, &keymap, overview)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hover811_rows_rebuild_for_each_input_and_preserve_mid_frame_snapshot() {
+        for overview in [false, true] {
+            let mut state = hover811_state(false);
+            let mut snapshot = state.command_keymap();
+            let mut rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            let mut change =
+                |state: &mut PreferencesState, snapshot: &Arc<super::super::CommandKeymapCache>| {
+                    let next = super::cached_command_rows(state, snapshot, overview);
+                    assert!(!Arc::ptr_eq(&rows, &next));
+                    assert!(Arc::ptr_eq(
+                        &next,
+                        &super::cached_command_rows(state, snapshot, overview)
+                    ));
+                    rows = next;
+                };
+            state.command_filter = "コピー".into();
+            change(&mut state, &snapshot);
+            state.command_key_filter = "Ctrl+".into();
+            change(&mut state, &snapshot);
+            state.operation_keyboard_context = Some(KeyContext::Grid);
+            change(&mut state, &snapshot);
+            state
+                .settings
+                .ring_shortcuts
+                .profile_mut(RingShortcutContext::Grid)
+                .slots[0] = RingActionId::GridSelectAll;
+            change(&mut state, &snapshot);
+            state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+            apply_command_editor(&mut state, KeyAction::GridCopyFiles);
+            snapshot = state.command_keymap();
+            change(&mut state, &snapshot);
+            // Reset changes the live status, but the already captured frame
+            // still displays the old effective chords and conflicts.
+            state.command_key_filter.clear();
+            change(&mut state, &snapshot);
+            state.settings.keymap.overrides.clear();
+            change(&mut state, &snapshot);
+            drop(change);
+            let row = rows
+                .iter()
+                .find(|r| r.target == super::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+                .unwrap();
+            assert_eq!(row.assignments[0].1, vec!["F24"]);
+            assert!(!row.status.contains("上書き"));
+            let fresh = state.command_keymap();
+            let next = super::cached_command_rows(&mut state, &fresh, overview);
+            assert!(!Arc::ptr_eq(&rows, &next));
+            let row = next
+                .iter()
+                .find(|r| r.target == super::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+                .unwrap();
+            assert_eq!(
+                row.assignments[0].1,
+                fresh.keymap.chord_labels(KeyAction::GridCopyFiles)
+            );
+            // Selection and keyboard modifiers do not affect either row table.
+            state.command_selected = Some(KeyAction::GridCopyFiles);
+            state.operation_keyboard_ctrl = true;
+            state.operation_keyboard_shift = true;
+            state.operation_keyboard_alt = true;
+            assert!(Arc::ptr_eq(
+                &next,
+                &super::cached_command_rows(&mut state, &fresh, overview)
+            ));
+            state.settings.keymap.legacy_ini_migration_done = true;
+            let changed = super::cached_command_rows(&mut state, &fresh, overview);
+            assert!(!Arc::ptr_eq(&next, &changed));
+        }
+    }
+
+    #[test]
+    fn hover811_width_reuses_and_tracks_actual_font_selection_spacing_and_alignment() {
+        for overview in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = hover811_state(true);
+            let snapshot = state.command_keymap();
+            super::COMMAND_WIDTH_BUILDS.with(|n| n.set(0));
+            let output = ctx.run_ui(Default::default(), |ui| {
+                super::cached_command_rows(&mut state, &snapshot, overview);
+                let mut builds = super::COMMAND_WIDTH_BUILDS.with(|n| n.get());
+                fn verify(
+                    ui: &egui::Ui,
+                    state: &mut PreferencesState,
+                    overview: bool,
+                    builds: &mut usize,
+                ) {
+                    let width = super::cached_command_width(ui, state, overview);
+                    *builds += 1;
+                    assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), *builds);
+                    let rows = if overview {
+                        &state.command_overview_cache
+                    } else {
+                        &state.command_list_cache
+                    };
+                    let expected = rows
+                        .as_ref()
+                        .unwrap()
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            if overview {
+                                super::assignment_summary_width(ui, &row.assignments)
+                            } else {
+                                super::assignment_values_width(ui, &row.assignments[0].1)
+                            }
+                        })
+                        .fold(0.0_f32, f32::max);
+                    assert_eq!(width, expected);
+                    assert_eq!(super::cached_command_width(ui, state, overview), width);
+                    assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), *builds);
+                }
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Monospace, egui::FontId::monospace(23.0));
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut().override_text_style = Some(egui::TextStyle::Heading);
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut().override_font_id = Some(egui::FontId::proportional(27.0));
+                verify(ui, &mut state, overview, &mut builds);
+                let input = super::CommandWidthInput::new(ui);
+                assert_eq!(input.default_font, egui::FontId::proportional(27.0));
+                assert_eq!(input.monospace_font, egui::FontId::proportional(27.0));
+                ui.spacing_mut().item_spacing.x += 3.0;
+                verify(ui, &mut state, overview, &mut builds);
+                ui.spacing_mut().extra_text_line_spacing += 2.0;
+                verify(ui, &mut state, overview, &mut builds);
+                let valign = if ui.text_valign() == egui::Align::TOP {
+                    egui::Align::BOTTOM
+                } else {
+                    egui::Align::TOP
+                };
+                ui.style_mut().override_text_valign = Some(valign);
+                verify(ui, &mut state, overview, &mut builds);
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn hover811_width_tracks_pixels_fonts_definitions_and_text_options_without_rebuilding_rows() {
+        fn frame(
+            ctx: &egui::Context,
+            state: &mut PreferencesState,
+            overview: bool,
+        ) -> (
+            Arc<Vec<super::OperationOverviewRow>>,
+            super::CommandWidthInput,
+        ) {
+            let mut result = None;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let snapshot = state.command_keymap();
+                let rows = super::cached_command_rows(state, &snapshot, overview);
+                super::cached_command_width(ui, state, overview);
+                let cache = if overview {
+                    &state.command_overview_cache
+                } else {
+                    &state.command_list_cache
+                };
+                result = Some((
+                    rows,
+                    cache
+                        .as_ref()
+                        .unwrap()
+                        .width
+                        .as_ref()
+                        .unwrap()
+                        .input
+                        .clone(),
+                ));
+            });
+            output.drop_without_applying_deltas();
+            result.unwrap()
+        }
+        for overview in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = hover811_state(false);
+            let (rows, initial) = frame(&ctx, &mut state, overview);
+            let (_, same) = frame(&ctx, &mut state, overview);
+            assert_eq!(initial, same);
+            super::COMMAND_WIDTH_BUILDS.with(|n| n.set(0));
+            ctx.set_pixels_per_point(1.5);
+            let (next_rows, scaled) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(same.pixels_per_point, scaled.pixels_per_point);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 1);
+            let mut definitions = scaled.definitions.clone();
+            definitions
+                .families
+                .insert(egui::FontFamily::Name("hover811-extra".into()), vec![]);
+            ctx.set_fonts(definitions);
+            let (next_rows, changed_fonts) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(scaled.definitions, changed_fonts.definitions);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 2);
+            ctx.global_style_mut(|style| {
+                style.visuals.text_options.font_hinting = !style.visuals.text_options.font_hinting
+            });
+            let (next_rows, changed_options) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(changed_fonts.options, changed_options.options);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 3);
+            frame(&ctx, &mut state, overview);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 3);
+        }
+    }
+
+    #[test]
+    fn hover811_keyboard_tooltip_cache_matches_original_and_invalidates_each_dependency() {
+        let mut state = hover811_state(true);
+        let snapshot = state.command_keymap();
+        let keys: Vec<_> = super::keyboard_picker_main_rows()
+            .into_iter()
+            .chain(super::keyboard_picker_navigation_rows())
+            .chain(super::keyboard_picker_numpad_rows())
+            .flat_map(|row| row.iter())
+            .filter_map(|cell| match cell {
+                super::KeyboardPickerCell::Key(key, _) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        for context in hover811_contexts() {
+            state.operation_keyboard_context = context;
+            for (ctrl, shift, alt) in [
+                (false, false, false),
+                (true, false, false),
+                (true, true, false),
+                (true, true, true),
+                (false, true, true),
+                (false, false, true),
+            ] {
+                state.operation_keyboard_ctrl = ctrl;
+                state.operation_keyboard_shift = shift;
+                state.operation_keyboard_alt = alt;
+                for &key in &keys {
+                    let chord = Chord::new(ctrl, shift, alt, key);
+                    let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, context);
+                    let actual = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+                    assert_eq!(actual.text(), expected);
+                    super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
+                    assert_eq!(
+                        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord).text(),
+                        expected
+                    );
+                    assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 0);
+                }
+                assert_eq!(
+                    state.keyboard_tooltip_cache.as_ref().unwrap().text.len(),
+                    102
+                );
+            }
+        }
+        state.operation_keyboard_ctrl = false;
+        state.operation_keyboard_shift = false;
+        state.operation_keyboard_alt = false;
+        state.operation_keyboard_context = None;
+        let chord = Chord::key(KeyName::F24);
+        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        apply_command_editor(&mut state, KeyAction::GridCopyFiles);
+        let changed = state.command_keymap();
+        super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
+        let text = super::cached_keyboard_chord_tooltip(&mut state, &changed, chord);
+        assert!(text.text().contains(KeyAction::GridCopyFiles.description()));
+        assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
+        assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
+        state.settings.keymap.overrides.clear();
+        let reset = state.command_keymap();
+        let text = super::cached_keyboard_chord_tooltip(&mut state, &reset, chord);
+        assert_eq!(
+            text.text(),
+            super::keyboard_chord_tooltip(&reset.keymap, chord, None)
+        );
+    }
+
+    #[test]
+    fn hover811_keyboard_tooltip_rebuilds_once_for_each_owner_input_and_keeps_lazy_subset() {
+        let mut state = hover811_state(false);
+        let snapshot = state.command_keymap();
+        let chord = Chord::key(KeyName::F1);
+        super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+        for input in 0..4 {
+            match input {
+                0 => state.operation_keyboard_ctrl = true,
+                1 => state.operation_keyboard_shift = true,
+                2 => state.operation_keyboard_alt = true,
+                3 => state.operation_keyboard_context = Some(KeyContext::Grid),
+                _ => unreachable!(),
+            }
+            let chord = Chord::new(
+                state.operation_keyboard_ctrl,
+                state.operation_keyboard_shift,
+                state.operation_keyboard_alt,
+                KeyName::F1,
+            );
+            super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
+            super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+            super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+            assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
+            assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
+        }
+    }
+
+    #[test]
+    fn hover811_cached_keyboard_tooltip_uses_original_label_layout_format() {
+        let mut state = hover811_state(false);
+        let snapshot = state.command_keymap();
+        let chord = Chord::key(KeyName::F1);
+        let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, None);
+        let cached = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
+        for override_font in [None, Some(egui::FontId::monospace(23.0))] {
+            let mut style = egui::Style::default();
+            style.override_font_id = override_font;
+            style.override_text_style = Some(egui::TextStyle::Heading);
+            style.visuals.override_text_color = Some(egui::Color32::RED);
+            for valign in [egui::Align::TOP, egui::Align::Center, egui::Align::BOTTOM] {
+                let original = egui::WidgetText::from(expected.clone()).into_layout_job(
+                    &style,
+                    egui::FontSelection::Default,
+                    valign,
+                );
+                let actual =
+                    cached
+                        .clone()
+                        .into_layout_job(&style, egui::FontSelection::Default, valign);
+                assert_eq!(actual, original);
+            }
+        }
+    }
+
+    #[test]
+    fn hover811_row_tooltips_are_lazy_and_accesskit_preserves_every_description() {
+        for overview in [false, true] {
+            for accessible in [false, true] {
+                let ctx = egui::Context::default();
+                if accessible {
+                    ctx.enable_accesskit();
+                }
+                let mut state = hover811_state(true);
+                let snapshot = state.command_keymap();
+                for frame in 0..2 {
+                    super::COMMAND_ROW_TOOLTIP_BUILDS.with(|n| n.set(0));
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1600.0, 1200.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if overview {
+                                super::page_command_overview(ui, &mut state);
+                            } else {
+                                super::command_list(ui, &mut state, &snapshot);
+                            }
+                        },
+                    );
+                    let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+                    let builds = super::COMMAND_ROW_TOOLTIP_BUILDS.with(|n| n.get());
+                    if accessible {
+                        // A new Grid first runs an invisible sizing pass, which has
+                        // no AccessKit nodes. Check descriptions in both final
+                        // outputs, and count registrations in the steady visible pass.
+                        if frame == 1 {
+                            assert_eq!(output.platform_output.num_completed_passes, 1);
+                            assert_eq!(builds, rows.len());
+                        }
+                        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+                        for row in rows.iter() {
+                            assert!(
+                                update
+                                    .nodes
+                                    .iter()
+                                    .any(|(_, node)| node.value() == Some(row.label.as_str())
+                                        && node.description() == Some(row.hover)),
+                                "missing description: {} / {}",
+                                row.label,
+                                row.context
+                            );
+                        }
+                    } else {
+                        assert_eq!(builds, 0);
+                        assert!(output.platform_output.accesskit_update.is_none());
+                    }
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hover808_raw_override_status_matches_original_helper() {
+        use crate::keymap::{KeyBindingOverride, KeymapSettings};
+        let settings = KeymapSettings {
+            overrides: vec![
+                KeyBindingOverride {
+                    action: " gridcopyfiles ".into(),
+                    chords: vec![],
+                },
+                KeyBindingOverride {
+                    action: "GridCopyPath".into(),
+                    chords: vec!["invalid chord".into()],
+                },
+                KeyBindingOverride {
+                    action: "GRIDCOPYFILES".into(),
+                    chords: vec!["F24".into()],
+                },
+                KeyBindingOverride {
+                    action: "unknown action".into(),
+                    chords: vec!["F23".into()],
+                },
+            ],
+            ..Default::default()
+        };
+        let actual = super::raw_overridden_actions(&settings);
+        assert_eq!(actual.len(), 2);
+        for fixture in [
+            KeymapSettings::default(),
+            KeymapSettings {
+                overrides: vec![KeyBindingOverride {
+                    action: "GridCopyFiles".into(),
+                    chords: vec![],
+                }],
+                ..Default::default()
+            },
+            KeymapSettings {
+                overrides: vec![KeyBindingOverride {
+                    action: "GridCopyPath".into(),
+                    chords: vec!["F24".into()],
+                }],
+                ..Default::default()
+            },
+        ] {
+            let actions = super::raw_overridden_actions(&fixture);
+            for &action in KeyAction::all() {
+                assert_eq!(
+                    actions.contains(&action),
+                    fixture.override_chord_labels(action).is_some(),
+                    "{action:?}"
+                );
+            }
+        }
+        for &action in KeyAction::all() {
+            assert_eq!(
+                actual.contains(&action),
+                settings.override_chord_labels(action).is_some(),
+                "{action:?}"
+            );
+        }
+        // Invalid raw bindings still display as overridden, although not effective.
+        let keymap = crate::keymap::Keymap::from_settings(&settings);
+        assert_eq!(
+            keymap.chord_labels(KeyAction::GridCopyPath),
+            crate::keymap::Keymap::empty().chord_labels(KeyAction::GridCopyPath)
+        );
+    }
+
+    #[test]
+    fn hover808_cache_reuses_unchanged_and_tracks_assignment_reset_and_direct_edits() {
+        use std::sync::Arc;
+        let mut state = zoom_key_editor_state();
+        let initial = state.command_keymap();
+        for _ in 0..5 {
+            assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
+        }
+        state.operation_keyboard_ctrl = true;
+        state.command_filter = "different display filter".into();
+        assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
+
+        fn assert_fresh_parity(
+            state: &mut PreferencesState,
+        ) -> Arc<super::super::CommandKeymapCache> {
+            let cache = state.command_keymap();
+            let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+            for &action in KeyAction::all() {
+                assert_eq!(
+                    cache.keymap.chord_labels(action),
+                    fresh.chord_labels(action)
+                );
+            }
+            assert_eq!(cache.keymap.warnings(), fresh.warnings());
+            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            assert!(Arc::ptr_eq(&cache, &state.command_keymap()));
+            cache
+        }
+        let action = KeyAction::GridCopyFiles;
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        apply_command_editor(&mut state, action);
+        let assigned = assert_fresh_parity(&mut state);
+        assert!(!Arc::ptr_eq(&initial, &assigned));
+        assert_eq!(assigned.keymap.chord_labels(action), vec!["F24"]);
+        // The page's captured Arc stays valid when an editor changes the source.
+        assert_eq!(
+            initial.keymap.chord_labels(action),
+            crate::keymap::Keymap::empty().chord_labels(action)
+        );
+
+        state.settings.keymap.remove_override(action); // Existing per-action reset path.
+        let reset = assert_fresh_parity(&mut state);
+        assert!(!Arc::ptr_eq(&assigned, &reset));
+        state
+            .settings
+            .keymap
+            .overrides
+            .push(crate::keymap::KeyBindingOverride {
+                action: action.ini_name().into(),
+                chords: vec!["Esc".into()],
+            });
+        let mutated = assert_fresh_parity(&mut state);
+        assert!(!Arc::ptr_eq(&reset, &mutated));
+        assert!(!mutated.conflicts.is_empty());
+        state.settings.keymap.overrides.clear(); // Existing reset-all path.
+        let cleared = assert_fresh_parity(&mut state);
+        assert!(!Arc::ptr_eq(&mutated, &cleared));
+        assert!(cleared.conflicts.is_empty());
+        state.settings.keymap.legacy_ini_migration_done = true;
+        let metadata = assert_fresh_parity(&mut state);
+        assert!(!Arc::ptr_eq(&cleared, &metadata));
+        let weak = Arc::downgrade(&metadata);
+        drop(metadata);
+        drop(state);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn hover808_page_render_refreshes_cache_on_next_frame() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut state = zoom_key_editor_state();
+        state.command_filter = KeyAction::GridCopyFiles.description().into();
+        fn frame(ctx: &egui::Context, state: &mut PreferencesState, time: f64) {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 1200.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| super::page_command_settings(ui, state, false),
+            );
+            let cache = state
+                .command_keymap_cache
+                .as_ref()
+                .expect("page must use its state cache");
+            assert_eq!(cache.source, state.settings.keymap);
+            let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+            assert_eq!(
+                cache.keymap.chord_labels(KeyAction::GridCopyFiles),
+                fresh.chord_labels(KeyAction::GridCopyFiles)
+            );
+            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            fn has_monospace_chord(shape: &egui::epaint::Shape, value: &str) -> bool {
+                match shape {
+                    egui::epaint::Shape::Text(text) => {
+                        text.galley.text() == value
+                            && text.galley.job.sections.iter().any(|section| {
+                                section.format.font_id.family == egui::FontFamily::Monospace
+                            })
+                    }
+                    egui::epaint::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| has_monospace_chord(shape, value))
+                    }
+                    _ => false,
+                }
+            }
+            for value in fresh.chord_labels(KeyAction::GridCopyFiles) {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| has_monospace_chord(&shape.shape, &value)),
+                    "row did not display current chord {value}"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+        frame(&ctx, &mut state, 0.0);
+        let initial = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        frame(&ctx, &mut state, 1.0);
+        assert!(Arc::ptr_eq(
+            &initial,
+            state.command_keymap_cache.as_ref().unwrap()
+        ));
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        apply_command_editor(&mut state, KeyAction::GridCopyFiles);
+        frame(&ctx, &mut state, 2.0);
+        let assigned = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        assert!(!Arc::ptr_eq(&initial, &assigned));
+        state.settings.keymap.overrides.clear();
+        frame(&ctx, &mut state, 3.0);
+        let reset = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        assert!(!Arc::ptr_eq(&assigned, &reset));
+        state
+            .settings
+            .keymap
+            .overrides
+            .push(crate::keymap::KeyBindingOverride {
+                action: "GridCopyFiles".into(),
+                chords: vec!["Esc".into()],
+            });
+        frame(&ctx, &mut state, 4.0);
+        assert!(!Arc::ptr_eq(
+            &reset,
+            state.command_keymap_cache.as_ref().unwrap()
+        ));
+        assert!(
+            !state
+                .command_keymap_cache
+                .as_ref()
+                .unwrap()
+                .conflicts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn hover808_keyboard_tooltip_is_lazy_without_hover_and_accesskit_keeps_descriptions() {
+        let ctx = egui::Context::default();
+        let mut state = zoom_key_editor_state();
+        let keymap = state.command_keymap();
+        for accessible in [false, true] {
+            if accessible {
+                ctx.enable_accesskit();
+            }
+            super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(0));
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::keyboard_chord_picker(ui, &mut state, &keymap);
+                },
+            );
+            let builds = super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.get());
+            if accessible {
+                assert_eq!(builds, 102);
+                let update = output.platform_output.accesskit_update.as_ref().unwrap();
+                let mut checked = 0;
+                for cell in super::keyboard_picker_main_rows()
+                    .into_iter()
+                    .chain(super::keyboard_picker_navigation_rows())
+                    .chain(super::keyboard_picker_numpad_rows())
+                    .flat_map(|row| row.iter())
+                {
+                    let KeyboardPickerCell::Key(key, label) = *cell else {
+                        continue;
+                    };
+                    let label = label.unwrap_or_else(|| key.display_name());
+                    let expected = super::keyboard_chord_tooltip(
+                        &keymap.keymap,
+                        crate::keymap::Chord::key(key),
+                        None,
+                    );
+                    assert!(
+                        update
+                            .nodes
+                            .iter()
+                            .any(|(_, node)| node.label() == Some(label)
+                                && node.description() == Some(expected.as_str())),
+                        "missing description for {key:?} / {label}"
+                    );
+                    checked += 1;
+                }
+                assert_eq!(checked, 102);
+            } else {
+                assert_eq!(builds, 0);
+                assert!(output.platform_output.accesskit_update.is_none());
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn hover808_hovered_lazy_tooltip_matches_eager_text() {
+        fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => out.push(text.galley.text().into()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        texts(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for accessible in [false, true] {
+            let ctx = egui::Context::default();
+            if accessible {
+                ctx.enable_accesskit();
+            }
+            ctx.global_style_mut(|style| {
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            let keymap = crate::keymap::Keymap::empty();
+            let expected = super::keyboard_chord_tooltip(
+                &keymap,
+                crate::keymap::Chord::key(KeyName::F1),
+                None,
+            );
+            let mut pointer = egui::pos2(10.0, 10.0);
+            let mut shown = false;
+            for frame in 0..5 {
+                super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(0));
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 640.0),
+                        )),
+                        time: Some(frame as f64),
+                        events: vec![egui::Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let response = ui.button("F1");
+                        pointer = response.rect.center();
+                        super::keyboard_picker_tooltip(response, || {
+                            super::keyboard_chord_tooltip(
+                                &keymap,
+                                crate::keymap::Chord::key(KeyName::F1),
+                                None,
+                            )
+                        });
+                    },
+                );
+                let mut rendered = vec![];
+                for clipped in &output.shapes {
+                    texts(&clipped.shape, &mut rendered);
+                }
+                if rendered.contains(&expected) {
+                    shown = true;
+                    // One hovered key's tooltip per pass, not a scan for every key.
+                    let builds = super::KEYBOARD_TOOLTIP_BUILDS.with(|count| count.get());
+                    assert!(builds > 0 && builds <= output.platform_output.num_completed_passes);
+                }
+                output.drop_without_applying_deltas();
+            }
+            assert!(shown, "tooltip was not displayed (AccessKit {accessible})");
+        }
+    }
+
     fn command_chord_layout_state() -> PreferencesState {
         let mut state = zoom_key_editor_state();
         state.command_filter = "コピー".into();
@@ -12612,10 +14970,10 @@ mod tests {
                             egui::TextStyle::Monospace,
                             egui::FontId::monospace(font_size),
                         );
-                        let keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+                        let keymap = state.command_keymap();
                         expected.clear();
                         for (action, _) in command_chord_layout_bindings() {
-                            for value in keymap.chord_labels(action) {
+                            for value in keymap.keymap.chord_labels(action) {
                                 let galley =
                                     egui::WidgetText::from(egui::RichText::new(&value).monospace())
                                         .into_galley(
@@ -12627,7 +14985,7 @@ mod tests {
                                 expected.push((value, galley.size()));
                             }
                         }
-                        super::command_list(ui, state, &keymap, &[]);
+                        super::command_list(ui, state, &keymap);
                     },
                     (state, Vec::<(String, egui::Vec2)>::new(), false),
                 );
@@ -12688,8 +15046,8 @@ mod tests {
                     ui.ctx().request_repaint();
                     return;
                 }
-                let keymap = crate::keymap::Keymap::from_settings(&state.settings.keymap);
-                super::command_list(ui, &mut state, &keymap, &[]);
+                let keymap = state.command_keymap();
+                super::command_list(ui, &mut state, &keymap);
             });
         harness.run();
         harness.snapshot("command_chords_catalog_dark");
@@ -12792,6 +15150,21 @@ mod tests {
 
     #[test]
     fn history_clear_key_actions_map_to_grid_ring_actions() {
+        for (key, ring) in [
+            (
+                KeyAction::GridClearSearchInputHistory,
+                RingActionId::ClearSearchInputHistory,
+            ),
+            (
+                KeyAction::GridClearReadingHistory,
+                RingActionId::ClearReadingHistory,
+            ),
+        ] {
+            assert_eq!(
+                ring_bindings_for_key_action(key),
+                vec![(RingShortcutContext::Grid, ring)]
+            );
+        }
         assert_eq!(
             ring_bindings_for_key_action(KeyAction::GridClearRecentFolders),
             vec![(RingShortcutContext::Grid, RingActionId::ClearRecentFolders,)]
@@ -12963,6 +15336,97 @@ mod tests {
             assert!(
                 matches!(row.get(1), Some(KeyboardPickerCell::Key(key, _)) if *key == first_key),
                 "{label} row should place {first_key:?} directly after the indent"
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod spread_step_assignment_tests {
+    use super::*;
+
+    #[test]
+    fn spread_step_key_rows_map_both_directions_to_image_assignments() {
+        for (key, ring) in [
+            (
+                KeyAction::FsSpreadStepPrev,
+                RingActionId::ImageSpreadStepPrev,
+            ),
+            (
+                KeyAction::FsSpreadStepNext,
+                RingActionId::ImageSpreadStepNext,
+            ),
+        ] {
+            assert_eq!(
+                ring_bindings_for_key_action(key),
+                vec![(RingShortcutContext::ImageFullscreen, ring.clone())]
+            );
+            assert!(ring_action_has_key_action(
+                RingShortcutContext::ImageFullscreen,
+                &ring
+            ));
+            assert!(!ring_action_has_key_action(
+                RingShortcutContext::Grid,
+                &ring
+            ));
+            assert!(!ring_action_has_key_action(
+                RingShortcutContext::VideoFullscreen,
+                &ring
+            ));
+        }
+    }
+}
+
+fn draw_plane_view_lens_setting(ui: &mut egui::Ui, value: &mut crate::plane_view::PlaneLensKind) {
+    ui.horizontal(|ui| {
+        let label = ui.label("魚眼のレンズ");
+        let combo = egui::ComboBox::from_id_salt("plane_view_lens")
+            .selected_text(value.label())
+            .show_ui(ui, |ui| {
+                for lens in crate::plane_view::PlaneLensKind::ALL {
+                    ui.selectable_value(value, lens, lens.label());
+                }
+            });
+        combo.response.labelled_by(label.id);
+    });
+}
+
+#[cfg(test)]
+mod plane_view_lens_tests {
+    mod gpu_tests {
+        fn snapshot(name: &str, theme: crate::os_theme::ResolvedTheme) {
+            let mut ready = false;
+            let mut value = crate::plane_view::PlaneLensKind::default();
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(420., 100.))
+                .build_ui(move |root| {
+                    crate::test_ui::full_viewport_ui(root, |root| {
+                        crate::os_theme::apply_resolved(root.ctx(), theme);
+                        if !ready {
+                            crate::ui_fonts::configure_fonts(root.ctx());
+                            ready = true;
+                            root.ctx().request_repaint();
+                            return;
+                        }
+                        egui::CentralPanel::default().show(root, |ui| {
+                            super::super::draw_plane_view_lens_setting(ui, &mut value)
+                        });
+                    });
+                });
+            harness.run();
+            harness.snapshot(name);
+        }
+        #[test]
+        fn plane_view_lens_settings_light() {
+            snapshot(
+                "plane_view_lens_settings_light",
+                crate::os_theme::ResolvedTheme::Light,
+            );
+        }
+        #[test]
+        fn plane_view_lens_settings_dark() {
+            snapshot(
+                "plane_view_lens_settings_dark",
+                crate::os_theme::ResolvedTheme::Dark,
             );
         }
     }

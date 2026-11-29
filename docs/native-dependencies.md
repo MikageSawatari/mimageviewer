@@ -30,6 +30,9 @@ bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デ
    build.rs が exe へ `include_bytes!` で同梱。未配置でもビルドは通るがスタンプは無効)
 8. `vendor/models/*.onnx` を `%APPDATA%/mimageviewer/models/` から自動 copy
    (= 一度 mIV をインストール / 起動して APPDATA に展開させた後でないと取れない)
+   ただし YuNet (`face_detection_yunet_2026may.onnx`) は OpenCV Zoo から直接取得し、
+   固定 SHA-256 を検証する。既存ファイルを使うときも検証する。MIT 本文の正本は
+   追跡対象の `YUNET-LICENSE.txt` で、bootstrap が `vendor/models/` にもコピーする。
 9. VLM worker が無ければ `C:\home\mimageviewer_vendor_backup\vlm-worker\mimageviewer-vlm.exe` を
    一時候補へ実ファイルでコピーし、現ソースの identity と一致してから `vendor/vlm-worker/` へ公開する。
    バックアップの欠落・不一致では配置せず、固定版ソースのセットアップ手順を案内する。
@@ -71,6 +74,7 @@ bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デ
 - **`vendor/models/*.onnx`** — DL スクリプトが**存在しない**。`%APPDATA%\mimageviewer\
   models\` (インストール済み環境が展開した物) からコピーするしかない。動く mIV
   インストールも APPDATA も両方失うと**永久に取得不可**。
+  YuNet だけは例外で、`bootstrap-vendor.sh` の固定ハッシュ検証付き取得で復旧できる。
 - **`vendor/vst3-host/mimageviewer-vst3-host.exe`** — 再ビルドには VST3 SDK
   (~490 MB) + cmake が要る。古い exe の流用は上記の通り不可。
 - **`vendor/vlm-worker/mimageviewer-vlm.exe`** — 現ソースと一致する exe は CMake / Vulkan SDK
@@ -105,6 +109,21 @@ C:\home\mimageviewer_vendor_backup\
   管理」節に詳細)
 - `cmake` + Visual Studio 2026 (18) BuildTools + NASM — TurboJPEG / vst3-host ビルド
 - `unzip`, `tar`, `curl` — setup スクリプト群が使う
+
+### Windows SDK FXC (ビルド時の shader コンパイラ)
+
+Windows 向け `build.rs` は動画 native presenter と静止画 NIS / Anime4K VL の
+DXBC を生成するため、Windows 10/11 SDK の x64 `fxc.exe` を必要とする。
+`MIV_FXC_PATH`、`WindowsSdkVerBinPath/x64`、`Program Files (x86)/Windows Kits/10/bin`
+の版別 `x64`、PATH の順に探す。見つからなければビルドを止め、SDK の
+Desktop C++ tools の導入か `MIV_FXC_PATH` の指定を案内する。実行時には FXC を追加配布しない。
+
+動画は従来の naga 27 / SM5.0 / `/O3` のまま。静止画は wgpu-hal と同じ
+naga 30.0.1 (`naga_wgpu` 別名、完全版固定) / SM5.1 / `/Ges` / 既定 O1 で生成する。
+静止画には DEBUG 用の `/Zi /Od` 版も埋め込み、root egui-wgpu と同じ
+`InstanceFlags::from_build_config().with_env()` で選ぶ (`WGPU_DEBUG` を含む)。
+生成物は `OUT_DIR` に置き `include_bytes!` で内包する。Windows 以外では FXC を要求せず WGSL を使う。
+生成契約と wgpu 更新時の検証は [表示パイプライン §2.4.1](display-pipeline.md#241-フルスクリーン静止画の-gpu-lanczos3-縮小標準拡大と選択式拡大) を参照。
 
 ## mimalloc の一時 vendor（§1.666）
 
@@ -141,8 +160,9 @@ bash scripts/setup-pdfium.sh check  # 新しいバージョンの有無を確認
 - **ソース**: [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
   (毎週月曜に Chromium 最新版から自動ビルド)
 - **アセット**: `pdfium-win-x64.tgz` (V8 なし版、軽量)
-- **現在のバージョン**: `chromium/8125` (`158.0.8125.0`、2026-10-28 更新)。
-  `vendor/pdfium/VERSION` と資産照合は [更新記録](dependency-update-20261028.md) を参照
+- **現在のバージョン**: `chromium/8179` (`160.0.8179.0`、2026-11-26 更新)。
+  `vendor/pdfium/VERSION` と資産照合・hash は [更新記録](dependency-update-20261126.md) を参照
+  (前回の 8165 は [2026-11-19 の記録](dependency-update-20261119.md))
 
 ### リリース前チェック (必須)
 
@@ -150,7 +170,25 @@ bash scripts/setup-pdfium.sh check  # 新しいバージョンの有無を確認
 
 1. `bash scripts/setup-pdfium.sh check` を実行し、新しいバージョンがないか確認
 2. 新しいバージョンがある場合は `bash scripts/setup-pdfium.sh` で更新
-3. 更新後は PDF の表示が正常か動作確認してからリリース
+3. 更新した資産からライセンス全文を作り直し、検査する (利用者へも PowerShell で渡せる):
+
+   ```powershell
+   python scripts/generate-pdfium-license.py
+   python scripts/generate-pdfium-license.py --check
+   ```
+
+   `PDFIUM-LICENSE.txt` の差分で、同梱版・内部部品の増減・ライセンスと著作権表記の変化を確認する。
+   内部部品のライセンスで「配布文書に帰属文を書く」条件が増えていないか確認する (現在は FreeType と IJG)。
+   形式の正本はこのスクリプトだけ。`LICENSE`、`licenses/pdfium.txt`、残りのファイル名順に全文を連結し、
+   freetype の Latin-1 を UTF-8 (BOM なし) へ変換、改行は既存の `LIBAVIF-LICENSE.txt` と同じ LF に揃える。
+   Windows の現行メモ帳でも読める。行末空白・末尾空白行は削らず、最終改行が無い本文には改行を補い、
+   各節の後に区切り用の空行を1行加える。`--check` は改行形式だけを無視して全体を照合する。
+   About の `pdfium_notices_match_all_vendor_files_and_version` テストが同じ検査モードを実行し、
+   版・見出し・ファイルの増減・本文が一致しなければ再生成コマンド付きで失敗する (Python 必須)。
+4. About の PDFium の行と内部部品を含む全文、`installer/mimageviewer.iss` と
+   `scripts/build-portable.ps1` の配布リストを確認し、installer / portable のルートに
+   `PDFIUM-LICENSE.txt` が入ることを確認する。単体 exe 版は core の About に全文を埋め込む。
+5. 更新後は PDF の表示が正常か動作確認してからリリース
 
 ## ONNX Runtime 管理
 
@@ -239,7 +277,7 @@ HEVC / AV1 を再生する) のために、FFmpeg の **LGPL shared build** を 
 直接の本体には適用できない (ローダの解決タイミングに間に合わない)。`/DELAYLOAD` も
 rustc 経由の link.exe で機能しない (Delay Import Directory が空のまま、原因未解明)。
 
-そこで **launcher が core・remote service・EPUB converter・MCP adapter・music-video editor・FFmpeg DLL・VC runtime・mIV Sound bundle を内包する構成**で「単体 exe 配布」を実現している:
+そこで **launcher が core・remote service・EPUB converter・MCP adapter・music-video editor・browser native host・FFmpeg DLL・VC runtime・mIV Sound bundle を内包する構成**で「単体 exe 配布」を実現している:
 
 ```
 配布する mimageviewer.exe (= ランチャー、crates/launcher/ が生成)
@@ -249,6 +287,7 @@ rustc 経由の link.exe で機能しない (Delay Import Directory が空のま
 │   ├── mimageviewer-epub-pdf.exe (EPUB → PDF 変換器)
 │   ├── mimageviewer-mcp.exe     (AI 連携の stdio adapter、console subsystem / CRT 静的リンク)
 │   ├── mimageviewer-musicvideo.exe (音楽ビデオエディタ)
+│   ├── mimageviewer-browser-host.exe (ブラウザ native host)
 │   ├── effetune/mIV Sound.vst3/ (全体を同梱。版と入力一覧は config/miv-sound.rs と承認 manifest が正本)
 │   ├── app-local VC runtime 4 DLL (Microsoft 署名を保持)
 │   ├── avcodec-61.dll
@@ -274,7 +313,7 @@ Windows の DLL 検索順 (exe 同居が最優先) で確実に解決される�
 core/EffeTune の準備や activate はせず、子の終了まで runtime lease と MCP marker を保持する。
 
 **バージョン別 runtime ディレクトリ**: `runtime\<version>\` のように分けることで、
-古い core / remote / EPUB worker / MCP / editor が走行中に新ランチャーが上書きしようとして file lock で失敗する事象を回避
+古い core / remote / EPUB worker / MCP / editor / browser-host が走行中に新ランチャーが上書きしようとして file lock で失敗する事象を回避
 (Codex レビュー助言)。core の起動完了・初回描画後、短命の背景 worker が現在実行中の
 `CARGO_PKG_VERSION` と使用中lockで保護された版を残し、他の版を best-effort 削除する。
 coreはexeの版directoryと固定EffeTune世代のshared leaseを寿命中保持し、launcherもcoreへの
@@ -287,22 +326,23 @@ workerが実行中process画像を一度だけ列挙し、候補内の画像が�
 その版を再び起動すると launcher が再展開する。portable は清掃しない。
 
 **ビルド順序**: cargo は同一ワークスペース内 bin の依存順序を表現できないので
-`scripts/build-release.{sh,ps1}` が 6 段階に分けて呼ぶ:
+`scripts/build-release.{sh,ps1}` が 7 段階に分けて呼ぶ:
 1. `cargo build --release --bin mimageviewer-core` → 本体生成 (package `mimageviewer` 内の bin なので `-p` 不要)
 2. `cargo build --release -p mimageviewer-remote --bin mimageviewer-remote --features embedded-web-assets`
    → Web UI 資産を内包した remote service 生成
 3. `cargo build --release -p epub-pdf-worker --bin mimageviewer-epub-pdf` → EPUB converter 生成
 4. `cargo build --release -p mimageviewer-mcp --bin mimageviewer-mcp` → MCP adapter 生成
 5. `cargo build --release -p musicvideo-editor --bin mimageviewer-musicvideo` → 音楽ビデオエディタ生成
-6. `cargo build --release -p mimageviewer-launcher --bin mimageviewer` → ランチャー生成 (core + remote + EPUB worker + MCP + editor + EffeTune bundle 等を include_bytes!)。**bare `cargo build --release --bin mimageviewer` は失敗する** (`no bin target named mimageviewer in default-run packages`。`mimageviewer` bin は package `mimageviewer-launcher` にあり workspace default-members 外なので `-p` 必須)
+6. `cargo build --release -p mimageviewer-browser-host --bin mimageviewer-browser-host` → ブラウザ native host 生成
+7. `cargo build --release -p mimageviewer-launcher --bin mimageviewer` → ランチャー生成 (core + remote + EPUB worker + MCP + editor + browser-host + EffeTune bundle 等を include_bytes!)。**bare `cargo build --release --bin mimageviewer` は失敗する** (`no bin target named mimageviewer in default-run packages`。`mimageviewer` bin は package `mimageviewer-launcher` にあり workspace default-members 外なので `-p` 必須)
 
-ラッパーは 6 つの cargo 呼び出しすべてで `CARGO_INCREMENTAL=0` を明示する。`Cargo.toml` の
+ラッパーは 7 つの cargo 呼び出しすべてで `CARGO_INCREMENTAL=0` を明示する。`Cargo.toml` の
 release profile はローカル rebuild 高速化のため `incremental = true` だが、ThinLTO +
 rust-lld で stale incremental object が残ると `fast_image_resize` などの SIMD symbol が
 release link 時に未解決になることがあるため、配布ビルドは安定優先で incremental を切る。
 
-`cargo build --release` を直接打つ場合は ① → ② → ③ → ④ → ⑤ → ⑥ の順で 6 回打つこと。
-ランチャー側 build.rs は Cargo の `OUT_DIR` の形を検査し、その profile と同じ出力 tree の `release` から core / remote / EPUB worker / MCP / editor の 5 本を参照する（debug の launcher テストも release 5 本を使う）。子へ差し込まれた `CARGO_TARGET_DIR` や既定値の推測は使わず、想定外の `OUT_DIR` は明示的に失敗する。通常構成では `target/release` となる。wrapper は metadata の `target_directory` と `build_directory` を固定出力先と照合し、`build.build-dir` による分離も開始前に拒否する。
+`cargo build --release` を直接打つ場合は ① → ② → ③ → ④ → ⑤ → ⑥ → ⑦ の順で 7 回打つこと。
+ランチャー側 build.rs は Cargo の `OUT_DIR` の形を検査し、その profile と同じ出力 tree の `release` から core / remote / EPUB worker / MCP / editor / browser-host の 6 本を参照する（debug の launcher テストも release 6 本を使う）。子へ差し込まれた `CARGO_TARGET_DIR` や既定値の推測は使わず、想定外の `OUT_DIR` は明示的に失敗する。通常構成では `target/release` となる。wrapper は metadata の `target_directory` と `build_directory` を固定出力先と照合し、`build.build-dir` による分離も開始前に拒否する。
 無ければ復旧手順付きで止まる。音響調整も `vendor/miv-sound/VERSION` と
 `mIV Sound.vst3/` を必須検証する（固定値は `config/miv-sound.rs`）。`MIMV_EFFETUNE_DIR` で staging root を指定できる。
 承認済み入力は `third_party/miv-sound/<ver>/manifest.sha256` の全エントリと照合する。
@@ -316,7 +356,11 @@ mIV Sound の正本は [派生版計画](effetune-fork-plan.md)（名前・ク�
 配布署名時は build-dist.ps1 が bundle を target にコピーして PE を署名し、埋め込み元を指定する
 (vendor 原本は変更しない)。
 
-release wrapper の出力先と launcher の埋込入力は `<repo>\target\release` の5本に固定する。
+release wrapper の出力先と launcher の埋込入力は `<repo>\target\release` の6本に固定する。
+browser-host は画像デコード・egui・本体 crate に依存しない軽量な companion。
+launcher の通常の展開に含め、インストーラでの native host 登録は行わない。
+登録は環境設定の明示操作で `browser-host/<世代>/` へ exe と `config.json` を配置する。
+この登録世代は runtime cleanup の対象外。portable ZIP にも exe を同梱するが、登録は無効。
 追加 Cargo 引数は停止/build 前に allow-list で検査する (`--features`、feature/lock/offline の指定、
 verbose/jobs の指定だけ。正確な一覧は `mcp-integration-plan.md` §15.8)。
 各 build の `compiler-artifact.executable` も固定出力と照合し、環境変数や Cargo 設定で出力が
@@ -325,7 +369,7 @@ Bash 版の artifact JSON 検査は Python 3 (`scripts/check-cargo-build-output.
 PowerShell 版は `ConvertFrom-Json` を使う。
 
 **配布物**:
-- 単体 exe 版: `mimageviewer.exe` 1 ファイル (内包する core + remote + EPUB worker + MCP + editor + DLL + EffeTune bundle を含む)
+- 単体 exe 版: `mimageviewer.exe` 1 ファイル (内包する core + remote + EPUB worker + MCP + editor + browser-host + DLL + EffeTune bundle を含む)
 - インストーラ版: `mImageViewer_setup.exe` (Inno Setup が同じランチャーを配置)
 - どちらも初回起動時に APPDATA に展開、2 回目以降は展開済みなのでスキップして高速
 
@@ -335,6 +379,9 @@ PowerShell 版は `ConvertFrom-Json` を使う。
 bash scripts/setup-ffmpeg.sh           # BtbN の n7.1 系・最新の版付き LGPL shared build を取得
 bash scripts/setup-ffmpeg.sh check     # 新しい版付きビルドがあるか確認のみ
 ```
+
+`check` は資産名の major・minor・patch（省略時は 0）・コミット数を数値で比較し、手元が新しい場合も `Up to date.` とする。
+取得時も同じ比較で格下げを拒否し、数値が同じで名前が異なる場合や解析不能の場合は失敗する（意図的な入れ直しは `vendor/ffmpeg/VERSION` を削除して再実行）。
 
 - 取得元: [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases)
   の `ffmpeg-n7.1*-win64-lgpl-shared-7.1.zip`
@@ -362,6 +409,10 @@ bash scripts/setup-ffmpeg.sh check     # 新しい版付きビルドがあるか
   パスは VS のエディションによって変わる: `Microsoft Visual Studio\<バージョン>\<エディション>\VC\Tools\Llvm\x64\bin\libclang.dll` を `find`/`Get-ChildItem -Recurse` で探して使う。
   登録後は **PowerShell を開き直す** (現セッションだけ反映するなら `$env:LIBCLANG_PATH = "..."`)。
   未設定だと `cargo build` が `Cannot find clang: 'clang.dll', 'libclang.dll'` で失敗する。
+- 新しい worktree で初めて並列ビルドするとき、`ffmpeg-sys-the-third` のビルドスクリプトが libclang の stack overflow
+  (`thread 'main' has overflowed its stack`) か `0xc0000005` で落ちることがある。観測は 2026-10-25 (infra-1427-512) と
+  2026-11-21 (typing-832) の 2 回で、原因はまだ分かっていない。`cargo test --no-run -p ffmpeg-sys-the-third` で
+  ffmpeg-sys だけを先にビルドしてから、もう一度流すと通る (重いビルドは共有 runner 経由で流す)。
 
 ### バージョンを上げる場合
 
@@ -381,14 +432,15 @@ target/release/mimageviewer.exe          # 配布用 (ランチャー、~365MB)
 target/release/mimageviewer-core.exe     # 本体 (内包される実体、単体では起動不可)
 target/release/mimageviewer-mcp.exe      # AI 連携の stdio adapter (launcher 内包)
 target/release/mimageviewer-musicvideo.exe # 音楽ビデオエディタ (launcher 内包)
+target/release/mimageviewer-browser-host.exe # ブラウザ native host (launcher 内包)
 ```
 
 `mimageviewer.exe` をダブルクリックすると:
-1. `%APPDATA%\mimageviewer\runtime\<CARGO_PKG_VERSION>\` に core／remote／EPUB worker／MCP／editor、FFmpeg 6 DLL、VC runtime 4 DLL を展開・検証。mIV Sound は前述の承認 manifest と世代公開の契約に従う
+1. `%APPDATA%\mimageviewer\runtime\<CARGO_PKG_VERSION>\` に core／remote／EPUB worker／MCP／editor／browser-host、FFmpeg 6 DLL、VC runtime 4 DLL を展開・検証。mIV Sound は前述の承認 manifest と世代公開の契約に従う
 2. core が spawn されて自身のウィンドウを開く
 3. 動画フォルダで動画をダブルクリック → フルスクリーンでインライン再生開始
 
-2 回目以降は既存資産のサイズと SHA-256 sidecar を照合して再利用する。EPUB worker、MCP、editor、CRT は内容 hash も毎回確認する。mIV Sound の世代検証は前述の契約に従う。
+2 回目以降は既存資産のサイズと SHA-256 sidecar を照合して再利用する。EPUB worker、MCP、editor、browser-host、CRT は内容 hash も毎回確認する。mIV Sound の世代検証は前述の契約に従う。
 
 ### 開発時に core を直接起動したいとき
 
@@ -553,11 +605,12 @@ VST のロゴは使用しない。名称の文字表記も商標ガイドライ�
 文字表記によってガイドラインを回避できるとは扱わない。この記録は採用した表記方針を
 示すもので、ガイドラインへの適合や商標侵害の有無を断定するものではない。
 
-## ローカル AI 説明文 worker
+## ローカル AI 説明文・文字起こし worker
 
 `crates/vlm-worker` は llama.cpp b12032 (commit
 `dde879bc4f954b809892fd0d660515f42536394a`) の ggml / llama / mtmd と
-MSVC CRT を静的リンクする。`vendor/llama.cpp` は変更しない。
+whisper.cpp v1.9.5 と MSVC CRT を静的リンクする。whisper は llama.cpp の ggml を共有し、
+自前の ggml を追加しない。`vendor/llama.cpp` と `vendor/whisper.cpp` は変更しない。
 現ソースの identity と一致する `vendor/vlm-worker/mimageviewer-vlm.exe` があれば、
 `build-vlm-worker.ps1` は CMake の探索・実行をせず再利用する。CMake / Vulkan SDK / llama.cpp のソースは不要。
 worker が欠落していれば、まず `bootstrap-vendor.sh` または次の PowerShell でバックアップを復旧する。
@@ -576,6 +629,20 @@ SHA-256 照合後に staging へ安全に展開し、欠落している `vendor/
 GitHub が archive を作り直して hash が変わった場合は、取得を止めて照合し直す。
 既存 source tree を削除・置換せず、archive の traversal・絶対パス・リンク・Windows 名の別名・重複を拒否する。
 この段階では worker やモデルを起動しない。
+
+文字起こしを含む combined worker の再ビルドには、`scripts/setup-whisper-cpp.ps1` で
+固定 v1.9.5 の GitHub tag ZIP を取得する。SHA-256 は
+`7a7a73071939f16bc028ad2f713f16f26e37afb6cc155d0f19e3d65705d2b1d9`。
+同じ staging・安全な展開・検証後の no-overwrite 公開を使い、既存の `vendor/whisper.cpp` を置換しない。
+現 identity の worker exe があれば、両方のソースと SDK は再利用に不要。
+
+**worker のソース (`crates/vlm-worker`) を変えたブランチを master へ取り込んだら、そのブランチで作った
+`mimageviewer-vlm.exe` を、master の `vendor\vlm-worker\` とバックアップ
+(`C:\home\mimageviewer_vendor_backup\vlm-worker\`) の両方へ実ファイルでコピーし直す。**
+コピーの後に `.\scripts\vlm-worker-identity.ps1 -ValidateRepo .` が通ることを確かめる。
+これを忘れると、master の build-dev・リリースビルドが identity の検査で止まり、バックアップからの復旧でも
+直らない (2026-11-17、文字起こし T1 の取り込みの後に §1.767 の作業ツリーで発生)。
+バックアップには署名なしの原本を置く。配布物の署名は `build-release.ps1 -Sign` が内包の前に行う。
 
 実際に C++ の変更で再ビルドする場合だけ Vulkan SDK `C:\VulkanSDK\1.4.363.0` と
 Visual Studio 18 2026 の C++ build tools / CMake が必要。リポジトリルートで実行する。
@@ -607,10 +674,13 @@ build-portable のコピー前すべてで検査し、`-SkipBuild` の再利用�
 build-release / build-portable は内包・コピー前に build helper を呼ぶ。一致する worker は再利用し、missing / stale の場合だけ build する。
 署名時は通常版が内包前に vendor exe を署名し、portable はコピー後の PE 一覧に含めて署名・検証する。
 protocol 2 の hello では DB と同じ整数の `prompt_version=1` も照合し、実行時には source identity を比較しない。
+文字起こしは同じ exe の `--asr-serve`、protocol 1、`settings_version=1` で独立に起動する。
+GPU の一覧は共用し、ASR はソフトウェア以外の Vulkan GPU (内蔵を含む) を使い、VRAM の下限を設けない。
+VLM のGPU選択条件は変えない。初回統合と whisper/llama/ggml の更新では両方の役割を回帰確認する。
 非起動の回帰検査は `powershell -NoProfile -File scripts/test-vlm-worker-identity.ps1`。
 
 root の `VLM-WORKER-LICENSE.txt` を about の全文表示と portable の loose file に使う。
-llama.cpp / ggml / libmtmd の root MIT に加え、現 CMake 構成で有効な
+llama.cpp / ggml / libmtmd / whisper.cpp の MIT に加え、現 CMake 構成で有効な
 llamafile (Mozilla MIT)、rotate-bits、xxHash、JSON for Modern C++、stb_image、miniaudio、
 SHA の public-domain 表記、SDK の Vulkan / SPIR-V header の MIT 表記を含む。
 `GGML_LLAMAFILE=ON`、`MTMD_VIDEO=OFF` (subprocess header は未使用)、Vulkan loader は

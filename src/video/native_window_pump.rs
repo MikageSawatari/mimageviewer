@@ -1048,6 +1048,11 @@ impl PumpRuntime {
             ));
         }
         self.state = transition.state;
+        // Native canvas touch is interpreted at wndproc ingress. Project this
+        // same owner before effects can publish or retire either HWND; queued
+        // raw input and direct activation use one generation boundary.
+        self.pump_route
+            .publish_native_input_epoch(cursor_input_epoch(self.state).map_or(0, |epoch| epoch.0));
         for effect in transition.effects {
             let action_host = transition_action.and_then(|(_, _, action)| match (action, effect) {
                 ("Publish", WindowHostEffect::Publish { host, .. }) => Some(host),
@@ -1197,6 +1202,11 @@ impl PumpRuntime {
             NativeVideoWindowSource::Presenter,
             self.pump_route.clone(),
             self.render_route.clone(),
+        )
+        .with_detached_activation_host(
+            placement.owner_hwnd,
+            Arc::clone(&self.source_epoch),
+            Arc::clone(&self.cancel),
         );
         let hud_sink = super::native_window::NativeVideoWindowEventSink::new(
             epoch.0,
@@ -1204,6 +1214,11 @@ impl PumpRuntime {
             NativeVideoWindowSource::Hud,
             self.pump_route.clone(),
             self.render_route.clone(),
+        )
+        .with_detached_activation_host(
+            placement.owner_hwnd,
+            Arc::clone(&self.source_epoch),
+            Arc::clone(&self.cancel),
         );
         let create_t0 = Instant::now();
         let mut window = NativeWindowHost::create(NativeWindowHostConfig {
@@ -3466,6 +3481,7 @@ mod tests {
             in_main_window: true,
             audio_only: false,
             video_canvas_color: [0, 0, 0],
+            display_color_transform: None,
         }
     }
 
@@ -3520,6 +3536,7 @@ mod tests {
     #[test]
     #[ignore = "requires Windows DComp hardware; runs in a watchdog subprocess"]
     fn production_parent_destroy_remains_bounded_during_render_stall() {
+        crate::test_gpu_group::assert_gpu_test_group();
         if std::env::var_os(STALL_CHILD_ENV).is_some() {
             run_production_parent_destroy_child();
             return;
@@ -3615,6 +3632,7 @@ mod tests {
             in_main_window: true,
             audio_only: false,
             video_canvas_color: [0, 0, 0],
+            display_color_transform: None,
         };
         let pump = spawn_native_window_pump(NativeWindowPumpSpawn {
             config,
@@ -3709,6 +3727,7 @@ mod tests {
                                 detached: None,
                             },
                             video_canvas_color: [0, 0, 0],
+                            display_color_transform: None,
                             scale_filter: crate::settings::VideoScaleFilter::OsDefault,
                             downscale_smoothing_percent: 0,
                             anime4k_variant: None,

@@ -104,6 +104,22 @@ enum VideoEos {
     Complete(u64),
 }
 
+#[cfg(test)]
+type DecoderTestGate<T> = Mutex<
+    Option<(
+        std::sync::mpsc::SyncSender<T>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+>;
+
+#[cfg(test)]
+pub(super) struct DemuxSeekObservation {
+    pub serial: u64,
+    pub pending_video_packets: usize,
+    pub audio_packet_queue_len: usize,
+    pub outcome: Option<super::keyframe_seek::SeekOutcome>,
+}
+
 /// 動画再生用 AV マスタークロック (facade)。
 ///
 /// Phase 2b: 内部状態は `MasterClock` (anchor 部分) と `AudioBookkeeping`
@@ -144,6 +160,20 @@ pub struct AvClock {
     >,
     #[cfg(test)]
     fail_next_demux_seek: AtomicBool,
+    #[cfg(test)]
+    demux_seek_gate: Mutex<
+        Option<(
+            usize,
+            std::sync::mpsc::SyncSender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
+    #[cfg(test)]
+    audio_full_output_gate: DecoderTestGate<()>,
+    #[cfg(test)]
+    demux_audio_backpressure_gate: DecoderTestGate<usize>,
+    #[cfg(test)]
+    demux_seek_observer: Mutex<Option<std::sync::mpsc::SyncSender<DemuxSeekObservation>>>,
     #[cfg(test)]
     fail_next_audio_setup: AtomicBool,
     #[cfg(test)]
@@ -312,6 +342,14 @@ impl AvClock {
             demux_after_audio_packet_gate: Mutex::new(None),
             #[cfg(test)]
             fail_next_demux_seek: AtomicBool::new(false),
+            #[cfg(test)]
+            demux_seek_gate: Mutex::new(None),
+            #[cfg(test)]
+            audio_full_output_gate: Mutex::new(None),
+            #[cfg(test)]
+            demux_audio_backpressure_gate: Mutex::new(None),
+            #[cfg(test)]
+            demux_seek_observer: Mutex::new(None),
             #[cfg(test)]
             fail_next_audio_setup: AtomicBool::new(false),
             #[cfg(test)]
@@ -762,6 +800,112 @@ impl AvClock {
         self.fail_next_demux_seek.swap(false, Ordering::AcqRel)
     }
 
+    /// Pause a real seek at a cancellation checkpoint, after audio setup has
+    /// been prepared. The skip count can place this after a demux read.
+    #[cfg(test)]
+    pub(super) fn gate_demux_seek_for_test(
+        &self,
+        skip: usize,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        *self.demux_seek_gate.lock().unwrap() = Some((skip, entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_at_demux_seek_gate_for_test(&self) {
+        let gate = {
+            let mut guard = self.demux_seek_gate.lock().unwrap();
+            if let Some((skip, _, _)) = guard.as_mut() {
+                if *skip > 0 {
+                    *skip -= 1;
+                    return;
+                }
+            }
+            guard.take()
+        };
+        if let Some((_, entered_tx, release_rx)) = gate {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+        }
+    }
+
+    /// Hold the real audio worker at its full PCM output, without replacing any
+    /// production channel or decoder. Release/disconnect always unblocks it.
+    #[cfg(test)]
+    pub(super) fn gate_full_audio_output_for_test(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        *self.audio_full_output_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_at_full_audio_output_for_test(&self) {
+        let gate = self.audio_full_output_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
+    }
+
+    /// Stop demux only once its old video overflow is empty and audio sending
+    /// really timed out. This lets the test publish seek at that exact boundary.
+    #[cfg(test)]
+    pub(super) fn gate_demux_audio_backpressure_for_test(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<usize>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+        *self.demux_audio_backpressure_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_at_demux_audio_backpressure_for_test(&self, pending_video_packets: usize) {
+        if pending_video_packets != 0 {
+            return;
+        }
+        let gate = self.demux_audio_backpressure_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(pending_video_packets);
+            let _ = release.recv();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_next_demux_seek_for_test(
+        &self,
+    ) -> std::sync::mpsc::Receiver<DemuxSeekObservation> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        *self.demux_seek_observer.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_demux_seek_for_test(&self, observation: DemuxSeekObservation) {
+        if let Some(tx) = self.demux_seek_observer.lock().unwrap().take() {
+            let _ = tx.try_send(observation);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn seek_serial_for_test(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.seek_serial)
+    }
+
     #[cfg(test)]
     pub(super) fn fail_next_audio_setup_for_test(&self) {
         self.fail_next_audio_setup.store(true, Ordering::Release);
@@ -983,7 +1127,8 @@ impl AvClock {
     ///
     /// **注意**: この関数は `seek_target_override` をクリアしない。override クリアは
     /// fill_output 側 (post-seek 後最初の有効サンプル消費時) または UI tick 側
-    /// (post-seek 後最初の動画フレーム到着時) で行う。
+    /// (post-seek 後最初の動画フレーム到着時) で行う。音声のみの停止 seek は
+    /// 実消費がないため、EngineActor の readiness 完了 → Paused 入場時に行う。
     pub fn notify_seek_completed(&self, new_pts: f64) {
         // recorded_at = 今 にしておき、now_secs を wall 推定で進める。後追いで届く実
         // audio pts が現在値より小さくても `set_audio_pts` の単調性ガードで後退を防ぐ。
@@ -1002,10 +1147,11 @@ impl AvClock {
         self.audio_bookkeeping.reset();
     }
 
-    /// post-seek 後の有効フレーム / サンプルを最初に消費した時に呼ぶ。
+    /// post-seek 後の有効フレーム / サンプルを最初に消費した時、または音声のみの
+    /// 停止 seek の readiness が完了した時に呼ぶ。
     /// **`completed_serial` (= 自分が処理した世代)** が現在の override 世代以上
     /// であり、かつ override_bits が cur_bits のままの場合のみ SEEK_NONE に置く。
-    /// 音声経路 (fill_output) と UI 経路 (VideoPlayer::tick) の両方から呼んで OK。
+    /// 音声経路 (fill_output)、UI 経路 (VideoPlayer::tick)、停止音声の engine 終端で共用する。
     pub fn clear_seek_target_override(&self, completed_serial: u64) {
         // ⚠️ load 順序が重要。**bits を先に load** → serial を validate → CAS の順。
         //

@@ -21,12 +21,12 @@ use crate::collection_store::{
     CollectionAllExportFailure, CollectionAllExportSnapshot, CollectionBatchAddOutcome,
     CollectionCatalogSnapshot, CollectionEntry, CollectionEntryId, CollectionId,
     CollectionImportLineStatus, CollectionImportPreview, CollectionOrderMode,
-    CollectionPrepareError, CollectionPreparedRegistration, CollectionRevisionWatch,
-    CollectionRuntimeEvent, CollectionRuntimeEventStream, CollectionSnapshot,
-    CollectionStoreClient, CollectionStoreError, CollectionStoreRuntime, MAX_COLLECTION_ENTRIES,
-    MAX_COLLECTION_IMPORT_BYTES, parse_collection_text, prepare_collection_export,
-    prepare_collection_registrations, serialize_collection_paths, write_all_collections_export,
-    write_collection_export_atomic,
+    CollectionPrepareError, CollectionPreparedRegistration, CollectionRemovableMissingEntry,
+    CollectionRevisionWatch, CollectionRuntimeEvent, CollectionRuntimeEventStream,
+    CollectionSnapshot, CollectionStoreClient, CollectionStoreError, CollectionStoreRuntime,
+    MAX_COLLECTION_ENTRIES, MAX_COLLECTION_IMPORT_BYTES, parse_collection_text,
+    prepare_collection_export, prepare_collection_registrations, serialize_collection_paths,
+    write_all_collections_export, write_collection_export_atomic,
 };
 
 const COLLECTION_REORDER_DEFAULT_WINDOW_W: f32 = 880.0;
@@ -446,16 +446,42 @@ struct CollectionGridSnapshotRequest {
 }
 
 #[derive(Clone)]
+struct CollectionReorderTexture {
+    texture: egui::TextureHandle,
+    view: crate::cover_auto_material::AutoCropView,
+    rotation: crate::rotation_db::Rotation,
+}
+
+impl CollectionReorderTexture {
+    fn fit_size(&self, bounds: egui::Vec2, max_upscale: f32) -> egui::Vec2 {
+        self.view
+            .fit_texture(self.texture.size(), self.rotation, bounds, max_upscale)
+    }
+
+    fn paint(&self, painter: &egui::Painter, rect: egui::Rect) {
+        crate::app::draw_rotated_image_uv_ex(
+            painter,
+            self.texture.id(),
+            rect,
+            self.view.uv,
+            self.rotation,
+            0.0,
+            rect.center(),
+        );
+    }
+}
+
+#[derive(Clone)]
 struct CollectionReorderEntry {
     entry: CollectionEntry,
-    texture: Option<egui::TextureHandle>,
+    texture: Option<CollectionReorderTexture>,
 }
 
 struct CollectionReorderProjection {
     receiver: std::sync::mpsc::Receiver<Result<Vec<CollectionEntryId>, CollectionPrepareError>>,
     selected_entry_id: Option<CollectionEntryId>,
     cancel: Arc<AtomicBool>,
-    textures: HashMap<CollectionEntryId, egui::TextureHandle>,
+    textures: HashMap<CollectionEntryId, CollectionReorderTexture>,
 }
 
 impl Drop for CollectionReorderProjection {
@@ -513,7 +539,7 @@ fn prepare_collection_reorder_projection(
     display_order: crate::settings::GridDisplayOrder,
     visibility: crate::file_type_visibility::FileTypeVisibility,
     selected_entry_id: Option<CollectionEntryId>,
-    textures: HashMap<CollectionEntryId, egui::TextureHandle>,
+    textures: HashMap<CollectionEntryId, CollectionReorderTexture>,
 ) -> CollectionReorderPhase {
     let (tx, receiver) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -545,6 +571,12 @@ fn prepare_collection_reorder_projection(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionRemoveConfirmKind {
+    Selection,
+    Missing { sample_paths: Vec<PathBuf> },
+}
+
 enum CollectionDialogOperation {
     Idle,
     Name {
@@ -561,6 +593,7 @@ enum CollectionDialogOperation {
         expected_revision: u64,
         entry_ids: Vec<CollectionEntryId>,
         origin: CollectionOperationOrigin,
+        kind: CollectionRemoveConfirmKind,
     },
     ReadingImport {
         collection_id: CollectionId,
@@ -1335,7 +1368,21 @@ fn move_selected_collection_reorder_group(
     state: &mut CollectionReorderState,
     insert_index: usize,
 ) -> bool {
-    let selected_indices = selected_collection_reorder_indices(state);
+    let ids = state.selected_ids.clone();
+    move_collection_reorder_group(state, &ids, insert_index)
+}
+
+fn move_collection_reorder_group(
+    state: &mut CollectionReorderState,
+    ids: &HashSet<CollectionEntryId>,
+    insert_index: usize,
+) -> bool {
+    let selected_indices = state
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| ids.contains(&entry.entry.id).then_some(index))
+        .collect::<Vec<_>>();
     if selected_indices.is_empty() {
         return false;
     }
@@ -1348,6 +1395,14 @@ fn move_selected_collection_reorder_group(
         .selected
         .and_then(|index| state.entries.get(index))
         .map(|entry| entry.entry.id);
+    let anchor_id = state
+        .selection_anchor
+        .and_then(|index| state.entries.get(index))
+        .map(|entry| entry.entry.id);
+    let drag_id = state
+        .dragging
+        .and_then(|index| state.entries.get(index))
+        .map(|entry| entry.entry.id);
     let removed_before = selected_indices
         .iter()
         .filter(|index| **index < insert_index.min(state.entries.len()))
@@ -1355,11 +1410,10 @@ fn move_selected_collection_reorder_group(
     let destination = insert_index
         .min(state.entries.len())
         .saturating_sub(removed_before);
-    let selected_ids = state.selected_ids.clone();
     let mut moving = Vec::with_capacity(selected_indices.len());
     let mut remaining = Vec::with_capacity(state.entries.len() - selected_indices.len());
     for entry in state.entries.drain(..) {
-        if selected_ids.contains(&entry.entry.id) {
+        if ids.contains(&entry.entry.id) {
             moving.push(entry);
         } else {
             remaining.push(entry);
@@ -1370,6 +1424,11 @@ fn move_selected_collection_reorder_group(
     state.entries = remaining;
     state.selected =
         focus_id.and_then(|id| state.entries.iter().position(|entry| entry.entry.id == id));
+    state.selection_anchor =
+        anchor_id.and_then(|id| state.entries.iter().position(|entry| entry.entry.id == id));
+    state.dragging =
+        drag_id.and_then(|id| state.entries.iter().position(|entry| entry.entry.id == id));
+    state.drag_insert_index = None;
     let after = state
         .entries
         .iter()
@@ -1497,7 +1556,7 @@ impl App {
         &self,
         collection_id: CollectionId,
         revision: u64,
-    ) -> HashMap<CollectionEntryId, egui::TextureHandle> {
+    ) -> HashMap<CollectionEntryId, CollectionReorderTexture> {
         let Some(session) = self.top_level_grid_view.collection_session() else {
             return HashMap::new();
         };
@@ -1531,7 +1590,19 @@ impl App {
                             _ => None,
                         }
                     })?;
-                Some((entry.entry_id, texture))
+                let rotation = self.grid_tile_rotation_memory(index);
+                let view = self
+                    .thumbnails
+                    .get(index)?
+                    .tile_view_for_texture(&texture, rotation);
+                Some((
+                    entry.entry_id,
+                    CollectionReorderTexture {
+                        texture,
+                        view,
+                        rotation,
+                    },
+                ))
             })
             .collect()
     }
@@ -2011,6 +2082,11 @@ impl App {
             | CollectionDialogOperation::ExportAllSnapshot { .. }
             | CollectionDialogOperation::ExportAllWriting { .. } => false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typing_collection_new_name_for_test(&self) -> &str {
+        &self.collection_ui.manager_new_name
     }
 
     pub(crate) fn open_collection_manager(&mut self, selected: Option<CollectionId>) {
@@ -4123,7 +4199,7 @@ impl App {
             return;
         }
         match action {
-            CollectionUiAction::Open(id) => self.open_collection_grid_from_navigation(id),
+            CollectionUiAction::Open(id) => self.open_collection_grid_from_manager(id),
             CollectionUiAction::SetTarget(id) => self.select_collection_toolbar_target(id),
             CollectionUiAction::SetPinned { id, pinned } => self.set_collection_pinned(id, pinned),
             CollectionUiAction::Create(name) => {
@@ -4442,24 +4518,17 @@ impl App {
                 expected_revision,
                 entry_ids,
                 origin,
+                kind,
             } => {
-                let mut decision = None;
-                egui::Modal::new(egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
-                    ui.heading("コレクションから外す");
-                    ui.label(format!(
-                        "{} 件の参照をコレクションから外します。",
-                        entry_ids.len()
-                    ));
-                    ui.label("元のファイルやフォルダは削除しません。");
-                    ui.horizontal(|ui| {
-                        if ui.button("外す").clicked() {
-                            decision = Some(true);
-                        }
-                        if ui.button("キャンセル").clicked() {
-                            decision = Some(false);
-                        }
-                    });
-                });
+                let enter_pressed = self.dialog_enter_pressed(ctx);
+                let escape_pressed = self.dialog_escape_pressed(ctx);
+                let decision = draw_collection_remove_confirm(
+                    ctx,
+                    entry_ids.len(),
+                    &kind,
+                    enter_pressed,
+                    escape_pressed,
+                );
                 match decision {
                     Some(true) => self.submit_collection_remove(
                         collection_id,
@@ -4473,6 +4542,7 @@ impl App {
                         expected_revision,
                         entry_ids,
                         origin,
+                        kind,
                     },
                 }
             }
@@ -4625,6 +4695,15 @@ impl App {
         entry_ids: Vec<CollectionEntryId>,
         origin: CollectionOperationOrigin,
     ) -> CollectionDialogOperation {
+        if entry_ids.is_empty() {
+            return CollectionDialogOperation::Idle;
+        }
+        if let CollectionOperationOrigin::Grid(stamp) = origin
+            && !self.collection_grid_origin_stamp_is_current(stamp)
+        {
+            self.report_stale_collection_grid_remove();
+            return CollectionDialogOperation::Idle;
+        }
         let Some(client) = &self.collection_ui.client else {
             return CollectionDialogOperation::Idle;
         };
@@ -4835,13 +4914,35 @@ impl App {
                             .clamp(0.0, max_offset);
                     }
                 }
-                let pointer_released = ui.input(|input| input.pointer.any_released());
-                let pointer_pos = ui.input(|input| {
-                    input
+                let (terminal, pointer_pos) = ui.input(|input| {
+                    let terminal = input.pointer.button_releases().next();
+                    let pos = input
                         .pointer
                         .hover_pos()
-                        .or_else(|| input.pointer.interact_pos())
+                        .or_else(|| input.pointer.interact_pos());
+                    (terminal, pos)
                 });
+                // Retire/freeze the old operation before the current row pass
+                // can acquire a fresh drag and a different selected group.
+                let ending_drag = terminal.and_then(|(button, pos)| {
+                    state
+                        .dragging
+                        .take()
+                        .and_then(|source| state.entries.get(source))
+                        .map(|source| {
+                            (
+                                source.entry.id,
+                                state.selected_ids.clone(),
+                                (button == egui::PointerButton::Primary)
+                                    .then_some(pos)
+                                    .flatten(),
+                            )
+                        })
+                });
+                if terminal.is_some() {
+                    state.drag_auto_scroll_enabled = false;
+                    state.drag_insert_index = None;
+                }
                 let mut move_request = None;
                 state.drag_insert_index = None;
                 ui.allocate_ui_with_layout(
@@ -4875,6 +4976,13 @@ impl App {
                                                         egui::Sense::hover(),
                                                     );
                                                     if !busy
+                                                        && let Some((_, _, Some(pos))) =
+                                                            ending_drag.as_ref()
+                                                        && rect.contains(*pos)
+                                                    {
+                                                        move_request = Some(state.entries.len());
+                                                    }
+                                                    if !busy
                                                         && state.dragging.is_some()
                                                         && pointer_pos
                                                             .is_some_and(|pos| rect.contains(pos))
@@ -4886,10 +4994,6 @@ impl App {
                                                             rect.left(),
                                                             rect,
                                                         );
-                                                        if pointer_released {
-                                                            move_request =
-                                                                Some(state.entries.len());
-                                                        }
                                                     }
                                                     continue;
                                                 };
@@ -4899,10 +5003,37 @@ impl App {
                                                 let texture = entry.texture.clone();
                                                 let selected =
                                                     state.selected_ids.contains(&entry_id);
-                                                let (rect, response) = ui.allocate_exact_size(
+                                                let (rect, _) = ui.allocate_exact_size(
                                                     tile,
+                                                    egui::Sense::hover(),
+                                                );
+                                                // Entry identity owns the press even when an older
+                                                // completed drag moves this tile to another index.
+                                                let response = ui.interact(
+                                                    rect,
+                                                    ui.make_persistent_id((
+                                                        "collection_reorder_entry",
+                                                        entry_id,
+                                                    )),
                                                     egui::Sense::click_and_drag(),
                                                 );
+                                                #[cfg(test)]
+                                                ui.ctx().data_mut(|data| {
+                                                    data.insert_temp(
+                                                        egui::Id::unique((
+                                                            "collection_reorder_test_rect",
+                                                            index,
+                                                        )),
+                                                        rect,
+                                                    );
+                                                    data.insert_temp(
+                                                        egui::Id::unique((
+                                                            "collection_reorder_test_response_id",
+                                                            index,
+                                                        )),
+                                                        response.id,
+                                                    );
+                                                });
                                                 let fill = if state.dragging.is_some() && selected {
                                                     ui.visuals().selection.bg_fill
                                                 } else if selected {
@@ -4931,23 +5062,13 @@ impl App {
                                                 let image_rect =
                                                     rect.shrink2(egui::vec2(6.0, 18.0));
                                                 if let Some(texture) = texture.as_ref() {
-                                                    let size = texture.size_vec2();
-                                                    let scale = (image_rect.width() / size.x)
-                                                        .min(image_rect.height() / size.y)
-                                                        .min(1.0);
+                                                    let size =
+                                                        texture.fit_size(image_rect.size(), 1.0);
                                                     let paint_rect = egui::Rect::from_center_size(
                                                         image_rect.center(),
-                                                        size * scale,
+                                                        size,
                                                     );
-                                                    ui.painter().image(
-                                                        texture.id(),
-                                                        paint_rect,
-                                                        egui::Rect::from_min_max(
-                                                            egui::Pos2::ZERO,
-                                                            egui::pos2(1.0, 1.0),
-                                                        ),
-                                                        egui::Color32::WHITE,
-                                                    );
+                                                    texture.paint(ui.painter(), paint_rect);
                                                 } else {
                                                     ui.painter().text(
                                                         image_rect.center(),
@@ -4966,24 +5087,16 @@ impl App {
                                                 );
                                                 let response = response.on_hover_ui(|ui| {
                                                     if let Some(texture) = texture.as_ref() {
-                                                        let size = texture.size_vec2();
-                                                        let scale = (360.0 / size.x)
-                                                            .min(360.0 / size.y)
-                                                            .min(2.5);
+                                                        let size = texture.fit_size(
+                                                            egui::vec2(360.0, 360.0),
+                                                            2.5,
+                                                        );
                                                         let (preview_rect, _) = ui
                                                             .allocate_exact_size(
-                                                                size * scale,
+                                                                size,
                                                                 egui::Sense::hover(),
                                                             );
-                                                        ui.painter().image(
-                                                            texture.id(),
-                                                            preview_rect,
-                                                            egui::Rect::from_min_max(
-                                                                egui::Pos2::ZERO,
-                                                                egui::pos2(1.0, 1.0),
-                                                            ),
-                                                            egui::Color32::WHITE,
-                                                        );
+                                                        texture.paint(ui.painter(), preview_rect);
                                                     } else {
                                                         ui.label("サムネイルを準備中");
                                                     }
@@ -5040,9 +5153,19 @@ impl App {
                                                         indicator_x,
                                                         rect,
                                                     );
-                                                    if pointer_released {
-                                                        move_request = Some(insert_index);
-                                                    }
+                                                }
+                                                if !busy
+                                                    && let Some((_, _, Some(pos))) =
+                                                        ending_drag.as_ref()
+                                                    && let Some((insert_index, _)) =
+                                                        collection_reorder_drop_target_for_pos(
+                                                            rect,
+                                                            index,
+                                                            state.entries.len(),
+                                                            Some(*pos),
+                                                        )
+                                                {
+                                                    move_request = Some(insert_index);
                                                 }
                                             }
                                             ui.end_row();
@@ -5052,7 +5175,6 @@ impl App {
                         );
                         state.scroll_offset_y = scroll_output.state.clamped_offset().y;
                         if !busy
-                            && !pointer_released
                             && state.dragging.is_some()
                             && state.drag_auto_scroll_enabled
                             && let Some(pos) = pointer_pos
@@ -5073,17 +5195,14 @@ impl App {
                         }
                     },
                 );
-                if let Some(insert_index) = move_request {
-                    if move_selected_collection_reorder_group(state, insert_index) {
+                if let Some(insert_index) = move_request
+                    && let Some((source, ids, _)) = ending_drag.as_ref()
+                {
+                    if state.entries.iter().any(|entry| entry.entry.id == *source)
+                        && move_collection_reorder_group(state, ids, insert_index)
+                    {
                         state.dirty = true;
                     }
-                    state.dragging = None;
-                    state.drag_auto_scroll_enabled = false;
-                    state.drag_insert_index = None;
-                } else if pointer_released {
-                    state.dragging = None;
-                    state.drag_auto_scroll_enabled = false;
-                    state.drag_insert_index = None;
                 }
             });
 
@@ -5110,7 +5229,55 @@ impl App {
         &mut self,
         request: crate::app::collection_grid::CollectionGridRemoveTarget,
     ) {
-        if !self.collection_ui.can_edit() || !self.collection_ui.operation.is_idle() {
+        self.request_collection_grid_remove_with_kind(
+            request,
+            CollectionRemoveConfirmKind::Selection,
+        );
+    }
+
+    pub(crate) fn collection_ui_missing_removal_editable(&self) -> bool {
+        self.collection_ui.can_edit() && self.collection_ui.operation.is_idle()
+    }
+
+    pub(crate) fn request_collection_grid_missing_remove(
+        &mut self,
+        target: crate::app::collection_grid::CollectionGridContentTarget,
+        entries: Arc<[CollectionRemovableMissingEntry]>,
+    ) {
+        let sample_paths = entries
+            .iter()
+            .take(5)
+            .map(|entry| entry.source_path.clone())
+            .collect();
+        self.request_collection_grid_remove_with_kind(
+            crate::app::collection_grid::CollectionGridRemoveTarget {
+                stamp: target.stamp,
+                expected_revision: target.expected_revision,
+                entry_ids: entries.iter().map(|entry| entry.entry_id).collect(),
+            },
+            CollectionRemoveConfirmKind::Missing { sample_paths },
+        );
+    }
+
+    fn report_stale_collection_grid_remove(&mut self) {
+        self.show_feedback_warning(
+            "コレクションの一覧が変わったため、外していません。もう一度選んでください".into(),
+        );
+    }
+
+    fn request_collection_grid_remove_with_kind(
+        &mut self,
+        request: crate::app::collection_grid::CollectionGridRemoveTarget,
+        kind: CollectionRemoveConfirmKind,
+    ) {
+        if request.entry_ids.is_empty() {
+            return;
+        }
+        if !self.collection_grid_origin_stamp_is_current(request.stamp) {
+            self.report_stale_collection_grid_remove();
+            return;
+        }
+        if !self.collection_ui_missing_removal_editable() {
             self.show_feedback_warning("コレクションを現在編集できません。".to_string());
             return;
         }
@@ -5119,6 +5286,7 @@ impl App {
             expected_revision: request.expected_revision,
             entry_ids: request.entry_ids,
             origin: CollectionOperationOrigin::Grid(request.stamp),
+            kind,
         };
     }
 }
@@ -5141,6 +5309,61 @@ enum CollectionUiAction {
         revision: u64,
         name: String,
     },
+}
+
+fn draw_collection_remove_confirm(
+    ctx: &egui::Context,
+    count: usize,
+    kind: &CollectionRemoveConfirmKind,
+    enter_pressed: bool,
+    escape_pressed: bool,
+) -> Option<bool> {
+    let mut decision = None;
+    let response = egui::Modal::new(egui::Id::unique("collection_remove_modal")).show(ctx, |ui| {
+        match kind {
+            CollectionRemoveConfirmKind::Selection => {
+                ui.heading("コレクションから外す");
+                ui.label(format!("{count} 件の参照をコレクションから外します。"));
+                ui.label("元のファイルやフォルダは削除しません。");
+            }
+            CollectionRemoveConfirmKind::Missing { sample_paths } => {
+                ui.set_width(620.0_f32.min((ctx.content_rect().width() - 48.0).max(0.0)));
+                ui.heading("見つからない項目をすべて外す");
+                ui.label(format!("見つからない {count} 件の参照をコレクションから外します。"));
+                for path in sample_paths.iter().take(5) {
+                    let full_path = path.display().to_string();
+                    // Left-aligned like the surrounding text; `add_sized` would center the
+                    // label inside its full-width slot. `truncate` keeps each path on one line.
+                    ui.add(egui::Label::new(&full_path).truncate())
+                        .on_hover_text(full_path);
+                }
+                let remaining = count.saturating_sub(sample_paths.len().min(5));
+                if remaining > 0 {
+                    ui.label(format!("ほか {remaining} 件"));
+                }
+                ui.label("外すのは登録だけです。元のファイルやフォルダは削除・変更しません。");
+                ui.weak("つながっていないドライブ・共有フォルダ・リンク先にある項目、読み取れない項目、未対応の項目は外しません。");
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("外す").clicked() {
+                decision = Some(true);
+            }
+            if ui.button("キャンセル").clicked() {
+                decision = Some(false);
+            }
+        });
+    });
+    // Modal ownership comes from the preceding frame, so an Enter used to open the
+    // menu command cannot also confirm a newly displayed dialog.
+    if response.is_top_modal && !response.any_popup_open {
+        if escape_pressed {
+            decision = Some(false);
+        } else if enter_pressed {
+            decision = Some(true);
+        }
+    }
+    decision
 }
 
 impl CollectionUiAction {
@@ -6215,6 +6438,145 @@ mod tests {
     }
 
     #[test]
+    fn realmachine55_collection_reorder_old_release_preserves_fresh_group_identity() {
+        let mut state = reorder_test_state(&["A", "B", "C", "D", "E"]);
+        let ids = state
+            .entries
+            .iter()
+            .map(|entry| entry.entry.id)
+            .collect::<Vec<_>>();
+        let old_group = HashSet::from([ids[0]]);
+        collection_reorder_select_single(&mut state, 1);
+        state.selection_anchor = Some(1);
+        state.dragging = Some(1);
+        state.drag_auto_scroll_enabled = true;
+
+        assert!(move_collection_reorder_group(&mut state, &old_group, 3));
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .map(|entry| entry.entry.id)
+                .collect::<Vec<_>>(),
+            vec![ids[1], ids[2], ids[0], ids[3], ids[4]]
+        );
+        assert_eq!(state.selected_ids, HashSet::from([ids[1]]));
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.selection_anchor, Some(0));
+        assert_eq!(state.dragging, Some(0));
+        assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
+    fn realmachine55_collection_reorder_handler_known_end_then_fresh_drag_same_batch() {
+        let mut app = crate::app::setup_app_for_test();
+        app.collection_ui.reorder = Some(reorder_test_state(&["A", "B", "C", "D", "E"]));
+        let ids = app
+            .collection_ui
+            .reorder
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| entry.entry.id)
+            .collect::<Vec<_>>();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut crate::app::App, events| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.draw_collection_reorder(ctx),
+            )
+            .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let rect = |index| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::unique((
+                    "collection_reorder_test_rect",
+                    index,
+                )))
+                .unwrap()
+            })
+        };
+        let a = rect(0usize).center();
+        let b = rect(1usize).center();
+        let b_response_id = ctx.data(|data| {
+            data.get_temp::<egui::Id>(egui::Id::unique((
+                "collection_reorder_test_response_id",
+                1usize,
+            )))
+            .unwrap()
+        });
+        let c = rect(2usize).right_center() - egui::vec2(6.0, 0.0);
+        let edge = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(a), edge(a, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(c)]);
+        assert_eq!(
+            app.collection_ui.reorder.as_ref().unwrap().dragging,
+            Some(0)
+        );
+        frame(
+            &mut app,
+            vec![
+                edge(c, false),
+                edge(b, true),
+                egui::Event::PointerMoved(b + egui::vec2(20.0, 0.0)),
+            ],
+        );
+        assert!(
+            ctx.read_response(b_response_id)
+                .unwrap()
+                .is_pointer_button_down_on()
+        );
+        assert!(!ctx.read_response(b_response_id).unwrap().drag_started());
+        assert_eq!(ctx.dragged_id(), None);
+        // The new click_and_drag press matures next pass. Its captured
+        // identity must follow B through A's just-completed reorder.
+        frame(&mut app, vec![]);
+        assert_eq!(
+            ctx.data(|data| data
+                .get_temp::<egui::Id>(egui::Id::unique((
+                    "collection_reorder_test_response_id",
+                    0usize
+                )))
+                .unwrap()),
+            b_response_id
+        );
+        assert_eq!(ctx.dragged_id(), Some(b_response_id));
+        let response = ctx.read_response(b_response_id).unwrap();
+        assert!(response.drag_started() && response.dragged());
+        assert!(response.is_pointer_button_down_on());
+        let state = app.collection_ui.reorder.as_ref().unwrap();
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .map(|entry| entry.entry.id)
+                .collect::<Vec<_>>(),
+            vec![ids[1], ids[2], ids[0], ids[3], ids[4]]
+        );
+        assert_eq!(state.selected_ids, HashSet::from([ids[1]]));
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.selection_anchor, Some(0));
+        assert_eq!(state.dragging, Some(0));
+        assert!(state.drag_auto_scroll_enabled);
+    }
+
+    #[test]
     fn collection_reorder_drop_marker_tracks_the_pointer_side_and_rejects_blank_space() {
         let rect = egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(110.0, 140.0));
 
@@ -6352,6 +6714,7 @@ mod tests {
                 expected_revision,
                 entry_ids,
                 origin,
+                ..
             } => (collection_id, expected_revision, entry_ids, origin),
             _ => panic!("Delete must open reference-removal confirmation"),
         };
@@ -6680,6 +7043,7 @@ mod tests {
             collection_id,
             expected_revision: 7,
             entry_ids: vec![entry_id],
+            kind: CollectionRemoveConfirmKind::Selection,
             origin: CollectionOperationOrigin::Grid(
                 crate::app::top_level_grid_view::CollectionGridRequestStamp {
                     context_id: app.collection_grid_context_id(),
@@ -6711,6 +7075,421 @@ mod tests {
         harness.run();
         harness.get_by_label("コレクションから外す");
         harness.snapshot(name);
+    }
+
+    fn missing_remove_confirm_kind() -> CollectionRemoveConfirmKind {
+        CollectionRemoveConfirmKind::Missing {
+            sample_paths: (0..5)
+                .map(|index| {
+                    PathBuf::from(format!(
+                        r"D:\Photo\{}\見つからない写真-{index}.png",
+                        "長いフォルダ名\\".repeat(20),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    fn missing_remove_grid_fixture(
+        temp: &tempfile::TempDir,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        CollectionStoreClient,
+        crate::app::collection_grid::CollectionGridContentTarget,
+        Arc<[CollectionRemovableMissingEntry]>,
+    ) {
+        let (mut app, client) = start_ready_app(temp);
+        let created = create_collection(&mut app, "Missing removal");
+        let registrations = (0..7)
+            .map(|index| {
+                CollectionRegistration::from_trusted_path(
+                    &temp.path().join(format!("missing-{index}.png")),
+                    CollectionResolvedKind::Image,
+                )
+                .unwrap()
+            })
+            .collect();
+        let added = client
+            .add_batch(created.collection_id(), created.revision(), registrations)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .snapshot;
+        app.open_collection_grid(added.collection_id(), None);
+        wait_for_collection_grid(&mut app, added.collection_id());
+        let target = app.collection_grid_content_target().unwrap();
+        let entries = app
+            .top_level_grid_view
+            .collection_session()
+            .unwrap()
+            .prepared()
+            .unwrap()
+            .removable_missing
+            .clone();
+        assert_eq!(entries.len(), 7);
+        (app, client, target, entries)
+    }
+
+    #[test]
+    fn collection_missing_remove_request_preserves_target_ids_paths_and_submits_all_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client, target, entries) = missing_remove_grid_fixture(&temp);
+        app.request_collection_grid_missing_remove(target, Arc::clone(&entries));
+        let (collection_id, expected_revision, entry_ids, origin) = match std::mem::replace(
+            &mut app.collection_ui.operation,
+            CollectionDialogOperation::Idle,
+        ) {
+            CollectionDialogOperation::ConfirmRemove {
+                collection_id,
+                expected_revision,
+                entry_ids,
+                origin,
+                kind: CollectionRemoveConfirmKind::Missing { sample_paths },
+            } => {
+                assert_eq!(collection_id, target.stamp.collection_id);
+                assert_eq!(expected_revision, target.expected_revision);
+                assert_eq!(origin, CollectionOperationOrigin::Grid(target.stamp));
+                assert_eq!(
+                    entry_ids,
+                    entries
+                        .iter()
+                        .map(|entry| entry.entry_id)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    sample_paths,
+                    entries
+                        .iter()
+                        .take(5)
+                        .map(|entry| entry.source_path.clone())
+                        .collect::<Vec<_>>()
+                );
+                (collection_id, expected_revision, entry_ids, origin)
+            }
+            _ => panic!("missing removal must open its typed confirmation"),
+        };
+        // Restoring a source after preparation does not grant removal any file-write authority.
+        std::fs::write(&entries[0].source_path, b"restored source").unwrap();
+        app.collection_ui.operation =
+            app.submit_collection_remove(collection_id, expected_revision, entry_ids, origin);
+        assert!(matches!(
+            app.collection_ui.operation,
+            CollectionDialogOperation::Submitting(ActorTask::ContextRemove { .. })
+        ));
+        wait_for(&mut app, |app| app.collection_ui.operation.is_idle());
+        let latest = client
+            .load_collection(collection_id)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert!(latest.entries.is_empty());
+        assert_eq!(
+            std::fs::read(&entries[0].source_path).unwrap(),
+            b"restored source"
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn collection_remove_rejects_stale_origin_at_request_and_submit_for_both_kinds() {
+        for missing in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut app, client, target, entries) = missing_remove_grid_fixture(&temp);
+            let request = crate::app::collection_grid::CollectionGridRemoveTarget {
+                stamp: target.stamp,
+                expected_revision: target.expected_revision,
+                entry_ids: entries.iter().map(|entry| entry.entry_id).collect(),
+            };
+            // Keep the DB revision unchanged, but replace the originating surface.
+            // Create through the actor so the manager selection (already settled on the
+            // fixture collection) is not part of this test's preconditions.
+            let other = client
+                .create_collection("Other surface".into())
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            app.open_collection_grid(other.collection_id(), None);
+            wait_for_collection_grid(&mut app, other.collection_id());
+            app.open_collection_grid(target.stamp.collection_id, None);
+            wait_for_collection_grid(&mut app, target.stamp.collection_id);
+            assert!(!app.collection_grid_origin_stamp_is_current(target.stamp));
+            if missing {
+                app.request_collection_grid_missing_remove(target, Arc::clone(&entries));
+            } else {
+                app.request_collection_grid_remove(request.clone());
+            }
+            assert!(app.collection_ui.operation.is_idle());
+            assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
+                text.contains("一覧が変わったため、外していません")
+            }));
+            app.fs_feedback_toast = None;
+            let operation = app.submit_collection_remove(
+                target.stamp.collection_id,
+                target.expected_revision,
+                request.entry_ids,
+                CollectionOperationOrigin::Grid(target.stamp),
+            );
+            assert!(operation.is_idle());
+            assert!(app.fs_feedback_toast.as_ref().is_some_and(|(text, _, _)| {
+                text.contains("一覧が変わったため、外していません")
+            }));
+            let latest = client
+                .load_collection(target.stamp.collection_id)
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(latest.revision(), target.expected_revision);
+            assert_eq!(latest.entries.len(), 7);
+            app.shutdown_collection_runtime_for_exit();
+        }
+    }
+
+    #[test]
+    fn collection_missing_remove_conflicting_revision_preserves_all_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client, target, entries) = missing_remove_grid_fixture(&temp);
+        app.request_collection_grid_missing_remove(target, entries);
+        let CollectionDialogOperation::ConfirmRemove {
+            collection_id,
+            expected_revision,
+            entry_ids,
+            origin,
+            kind: CollectionRemoveConfirmKind::Missing { .. },
+        } = std::mem::replace(
+            &mut app.collection_ui.operation,
+            CollectionDialogOperation::Idle,
+        )
+        else {
+            panic!("missing removal confirmation");
+        };
+        let external = client
+            .rename_collection(
+                collection_id,
+                expected_revision,
+                "Changed externally".into(),
+            )
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        app.collection_ui.operation =
+            app.submit_collection_remove(collection_id, expected_revision, entry_ids, origin);
+        wait_for(&mut app, |app| app.collection_ui.operation.is_idle());
+        let latest = client
+            .load_collection(collection_id)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest, external);
+        assert_eq!(latest.entries.len(), 7);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .is_some_and(|(text, _, _)| { text.contains("更新") || text.contains("変更") })
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn collection_missing_remove_empty_request_is_noop() {
+        let mut app = snapshot_app(false);
+        app.collection_ui.operation = CollectionDialogOperation::Idle;
+        let target = crate::app::collection_grid::CollectionGridContentTarget {
+            stamp: crate::app::top_level_grid_view::CollectionGridRequestStamp {
+                context_id: app.collection_grid_context_id(),
+                surface_generation: app.top_level_grid_view.generation(),
+                collection_id: app.collection_ui.selected_id.unwrap(),
+            },
+            expected_revision: 7,
+            selected_entry_id: None,
+        };
+        app.request_collection_grid_missing_remove(target, Arc::from(Vec::new()));
+        assert!(app.collection_ui.operation.is_idle());
+        assert!(app.fs_feedback_toast.is_none());
+    }
+
+    fn remove_confirm_app(kind: CollectionRemoveConfirmKind) -> crate::app::AppTestEnvForTest {
+        let mut app = snapshot_app(false);
+        app.collection_ui.show_manager = false;
+        app.collection_ui.operation = CollectionDialogOperation::ConfirmRemove {
+            collection_id: app.collection_ui.selected_id.unwrap(),
+            expected_revision: 7,
+            entry_ids: (0..7).map(|_| CollectionEntryId::new()).collect(),
+            origin: CollectionOperationOrigin::Manager,
+            kind,
+        };
+        app
+    }
+
+    fn remove_confirm_key_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 614.0),
+            )),
+            events,
+            ..Default::default()
+        });
+        app.update_ime_state(ctx);
+        app.show_collection_manager(ctx);
+        let _ = ctx.end_pass().drop_without_applying_deltas();
+    }
+
+    fn remove_confirm_key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn collection_remove_confirm_enter_requires_prior_modal_display_and_escape_cancels() {
+        for missing in [false, true] {
+            for key in [egui::Key::Enter, egui::Key::Escape] {
+                let temp = tempfile::tempdir().unwrap();
+                let (mut app, client, target, entries) = missing_remove_grid_fixture(&temp);
+                app.collection_ui.show_manager = false;
+                if missing {
+                    app.request_collection_grid_missing_remove(target, entries);
+                } else {
+                    app.request_collection_grid_remove(
+                        crate::app::collection_grid::CollectionGridRemoveTarget {
+                            stamp: target.stamp,
+                            expected_revision: target.expected_revision,
+                            entry_ids: entries.iter().map(|entry| entry.entry_id).collect(),
+                        },
+                    );
+                }
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                crate::ime_focus::install_ime_input_policy(&ctx);
+                // The Enter which selected the menu command belongs to the old UI.
+                remove_confirm_key_frame(&mut app, &ctx, vec![remove_confirm_key(key, true)]);
+                assert!(matches!(
+                    app.collection_ui.operation,
+                    CollectionDialogOperation::ConfirmRemove { .. }
+                ));
+                remove_confirm_key_frame(&mut app, &ctx, vec![remove_confirm_key(key, false)]);
+                remove_confirm_key_frame(&mut app, &ctx, vec![remove_confirm_key(key, true)]);
+                if key == egui::Key::Enter {
+                    assert!(matches!(
+                        app.collection_ui.operation,
+                        CollectionDialogOperation::Submitting(ActorTask::ContextRemove { .. })
+                    ));
+                    wait_for(&mut app, |app| app.collection_ui.operation.is_idle());
+                } else {
+                    assert!(app.collection_ui.operation.is_idle());
+                }
+                let latest = client
+                    .load_collection(target.stamp.collection_id)
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    latest.entries.len(),
+                    if key == egui::Key::Enter { 0 } else { 7 }
+                );
+                app.shutdown_collection_runtime_for_exit();
+            }
+        }
+    }
+
+    #[test]
+    fn collection_remove_confirm_ime_keeps_enter_and_escape_until_commit() {
+        for kind in [
+            CollectionRemoveConfirmKind::Selection,
+            missing_remove_confirm_kind(),
+        ] {
+            for key in [egui::Key::Enter, egui::Key::Escape] {
+                let mut app = remove_confirm_app(kind.clone());
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                crate::ime_focus::install_ime_input_policy(&ctx);
+                remove_confirm_key_frame(&mut app, &ctx, Vec::new());
+                remove_confirm_key_frame(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: "変換中".into(),
+                        active_range_chars: None,
+                    })],
+                );
+                remove_confirm_key_frame(&mut app, &ctx, vec![remove_confirm_key(key, true)]);
+                assert!(matches!(
+                    app.collection_ui.operation,
+                    CollectionDialogOperation::ConfirmRemove { .. }
+                ));
+                remove_confirm_key_frame(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        remove_confirm_key(key, false),
+                        egui::Event::Ime(egui::ImeEvent::Commit("変換".into())),
+                    ],
+                );
+                remove_confirm_key_frame(&mut app, &ctx, vec![remove_confirm_key(key, true)]);
+                assert!(app.collection_ui.operation.is_idle());
+            }
+        }
+    }
+
+    #[test]
+    fn collection_missing_remove_confirm_small_viewport_keeps_buttons_visible_and_clickable() {
+        for label in ["外す", "キャンセル"] {
+            let kind = missing_remove_confirm_kind();
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    move |ui, decision: &mut Option<bool>| {
+                        if let Some(clicked) =
+                            draw_collection_remove_confirm(ui.ctx(), 7, &kind, false, false)
+                        {
+                            *decision = Some(clicked);
+                        }
+                    },
+                    None,
+                );
+            harness.run_steps(4);
+            harness.get_by_label("見つからない項目をすべて外す");
+            harness.get_by_label("ほか 2 件");
+            let viewport = harness.ctx.content_rect();
+            for action in ["外す", "キャンセル"] {
+                assert!(viewport.contains_rect(harness.get_by_label(action).rect()));
+            }
+            harness.get_by_label(label).click();
+            harness.step();
+            assert_eq!(*harness.state(), Some(label == "外す"));
+        }
+    }
+
+    #[test]
+    fn collection_missing_remove_confirm_small_light_snapshot() {
+        let kind = missing_remove_confirm_kind();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui(move |ui| {
+                // The harness applies its default (dark) theme after context setup, so the Light
+                // theme must be applied inside the frame, like the other collection snapshots.
+                let ctx = ui.ctx().clone();
+                crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
+                let _ = draw_collection_remove_confirm(&ctx, 7, &kind, false, false);
+            });
+        harness.run();
+        assert!(!harness.ctx.global_style().visuals.dark_mode);
+        harness.snapshot("collection_missing_remove_confirm_small_light");
     }
 
     fn snapshot_collection_reorder(name: &str) {
@@ -6887,6 +7666,7 @@ mod tests {
                 expected_revision,
                 entry_ids,
                 origin,
+                ..
             } => (collection_id, expected_revision, entry_ids, origin),
             _ => panic!("context remove confirmation"),
         };
@@ -9107,5 +9887,67 @@ mod tests {
     #[test]
     fn collection_reorder_dark_snapshot() {
         snapshot_collection_reorder("collection_reorder_dark");
+    }
+}
+
+#[cfg(test)]
+mod auto_cover_reorder_pixel_limit_tests {
+    use super::*;
+    use crate::cover_auto_material::{AutoCropResults, AutoMaterial};
+    use crate::rotation_db::Rotation;
+
+    #[test]
+    fn auto_cover_reorder_tile_and_hover_limit_actual_cropped_or_declined_pixels() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "small reorder cache",
+            egui::ColorImage::filled([128, 64], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let crop =
+            crate::folder_thumb_pins::CoverCrop::new([250_000, 0, 750_000, 1_000_000]).unwrap();
+        for selected in [None, crop] {
+            let mut thumb = crate::grid_item::ThumbnailState::loaded_raster(
+                texture.clone(),
+                crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+                false,
+                128,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((8000, 4000)),
+                Some((800_000, 400_000)),
+            );
+            if let crate::grid_item::ThumbnailState::Loaded { auto_material, .. } = &mut thumb {
+                *auto_material = AutoMaterial::Automatic(AutoCropResults::new([selected; 4]));
+            }
+            for rotation in [
+                Rotation::None,
+                Rotation::Cw90,
+                Rotation::Cw180,
+                Rotation::Cw270,
+            ] {
+                let view = thumb.tile_view_for_texture(&texture, rotation);
+                let entry = CollectionReorderTexture {
+                    texture: texture.clone(),
+                    view,
+                    rotation,
+                };
+                let natural = if selected.is_some() {
+                    egui::vec2(64.0, 64.0)
+                } else if matches!(rotation, Rotation::Cw90 | Rotation::Cw270) {
+                    egui::vec2(64.0, 128.0)
+                } else {
+                    egui::vec2(128.0, 64.0)
+                };
+                assert_eq!(entry.fit_size(egui::vec2(1000.0, 1000.0), 1.0), natural);
+                assert_eq!(entry.fit_size(egui::vec2(360.0, 360.0), 2.5), natural * 2.5);
+                let bounded = entry.fit_size(egui::vec2(30.0, 20.0), 1.0);
+                // Source layout units can round the fitted edge one f32 ULP
+                // beyond the mathematical bound (e.g. 30.000002 points).
+                assert!(
+                    bounded.x <= 30.0 + 0.0001 && bounded.y <= 20.0 + 0.0001,
+                    "{bounded:?}"
+                );
+            }
+        }
     }
 }

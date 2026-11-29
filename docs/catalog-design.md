@@ -84,36 +84,42 @@ basename / full-path key で持つため、ドライブ文字を落とすと `C:
 PC Collection root の generic worker は、元の論理項目の実親を `CollectionSourcePath` の
 lexical規則で正規化し、drive/UNC保持のSHA-256を `__collection_source_parent_v1__/<hash>`
 として既存 `db_path_for` へ渡す。行は従来のfull-path request keyのまま。Collection間で共有する。
-通常Folder/Smart/Search/Remoteの宛先、旧hash/schema/行は変えず、旧行のコピー・移行はない。
-新規cacheだけを追加し、出荷済み `collection.db` は変更しない。
+§1.668ではCollection rootだけに新namespaceのcacheを追加し、出荷済み `collection.db` は変更しない。
+旧hash/schema/行のコピー・移行はない。§1.741によるSearch/Smart等の親catalog共有は次節を参照。
 
-全件prepareでcatalogを読まない。共通要求受付で元GridItemの親と `CatalogWork` を固定し、
-`ThumbnailCatalogProvider` の FixedCatalog / CollectionSourceParents を既存poolが所有する。
+全件prepareでcatalogを読まない。§1.741で一般化した `ThumbnailCatalogProvider` は、poolの
+固定catalog (`fixed: Option<Arc<CatalogDb>>`) と `LazyCatalogs` を所有する。共通要求受付で
+`RequestCatalog` を `Fixed` / `Parent` / `CollectionSourceParent` のいずれか一つに決め、
+元GridItemの親と受付時の `CatalogWork` (cache dir/admission) を固定する。
 workerだけで個別lookup、stamp/proof検証、miss生成と既存policyによる保存を行う。
-LRUはpoolごとに16 slot。lock下はslotの移動だけ、open/SQL/closeはlock外。
-同一slotの初期化はOnceLockに集約する。RO/RWを区別した合計16 slotを保持し、これに加えて
-実行中workerごと最大2接続（lookupのROと保存時のRW）を保持し得る。
+LRUはpoolごとにRO/RW合計16 slot。識別子は種類（Collection元親/通常親）・path・cache dir・
+admission・RO/RWで、両種類を別枠にしない。lock下はslotの移動だけ、open/SQL/closeはlock外。
+同一slotの初期化はOnceLockに集約する。これに加えて実行中workerごと最大2接続
+（lookupのROと保存時のRW）を保持し得る。
 RAW follow-upは接続ではなく元scope/admission、FixedのPDF catch-upは既存有界queueの接続leaseを保持する。
 新providerの接続をUIへ置かず、空一覧/context retire/App dropも最後のpool Arcを退出workerで解放する。
 
-lookupはpolicyにかかわらず存在する新DBだけROで開き、warm RW slotを借りない。
+遅延lookupはpolicyにかかわらず存在するDBだけROで開き、warm RW slotを借りない。
 不存在はファイル存在確認だけでmissとし、空DB・hash directory・schemaを作らない。
-新namespaceのRO接続は必須thumbnail列を一つのSQLite snapshotで確かめてから登録・公開する。
+遅延catalogのRO接続は必須thumbnail列を一つのSQLite snapshotで確かめてから登録・公開する。
 初回RW作成中の未完成schemaはmissとし、不完全な列情報の接続をLRUへ残さない。
 従来のlegacy互換RO openは変更しない。SQLite/I/Oの実エラーは既存のログ・一回通知を使う。
 SourceOnlyはlookupを行わない。missはLRUへ固定せず、後続要求や兄弟contextの保存を次回参照できる。
-`ThumbnailSaveTarget` がFixedの既存接続またはCollectionの元親・pool・受付時`CatalogWork`を所有し、
+`ThumbnailSaveTarget` がFixedの既存接続または遅延catalogの親・種類・pool・受付時`CatalogWork`を所有し、
 force例外または既存policyの実測判定が保存を選んだ後だけRWを開く（なければ作る）。
 lookup接続の有無を保存可否へ使わず、非保存Autoは空DBを作らない。
-RO接続を保存/PDFメタ補完へ渡さず、メタ補完は従来のFixed writableだけで行う。
+RO接続を保存/PDFメタ補完へ渡さない。メタ補完はFixed writableに加え、§1.741のParentでも
+同じ保存targetのRWと受付時admissionを使い、既存のpassword安全条件を維持する。
+CollectionSourceParentのメタ補完の対象範囲は§1.668のまま。
 PDF Harvestの静的資格は保存targetから判定し、Fixedの従来gateとCollectionのOff/force条件を維持する。
 削除前のwriter epochを更新せず、CacheOnlyだけ既存の一回RO継続を使う。
 pin/EPUB/RAW派生は元scopeを継承する。EPUB fallback再帰も元providerを引き継ぎ、
 lookup済みROをFixed保存先へ付け替えない。video/frame-pin seedは従来のメモリ優先。
 旧catalog由来の再帰 `CachedPinned` は表示を維持し、新DBへmirrorしない。
-保存先はproviderの `save_target` だけで決める。要求のCollection親scopeは候補のidentity/admissionであり、
-Collectionから開いた実フォルダ（PhysicalSource）ではFixedが優先する。Fixed宛ての再帰pinは
-要求scopeに関係なく従来どおり保存・map反映し、再訪時に再帰探索を省く。
+保存先は受付時の `RequestCatalog` とproviderの `save_target` で決める。
+Collectionから開いた実フォルダ（PhysicalSource）は `SingleFolder` として `Fixed` を付け、
+provider内の「Fixedが常に優先」という推測を不要にする。Fixed宛ての再帰pinは
+従来どおり保存・map反映し、再訪時に再帰探索を省く。
 mtime秒/size、policy、pin世代、Folder proof、PDF source/layout寸法、idle品質更新は維持する。
 
 参照解除/Collection削除ではDBを消さず、inventory pruneも追加しない。未使用行やvariantは
@@ -127,6 +133,56 @@ source生成可能なら元decodeへ進み、CacheOnly missは元ファイルを
 簡素化: UUID寿命・参照解除prune・専用worker・全件BLOB seedを持たせず、既存poolと元親単位へ集約。
 modal化/別windowの閉じ直しはスクロールと並行閲覧を制限するため採用しない。
 検証・計測は [backlog §1.668](next-release-backlog.md) の実装記録を参照。
+
+#### 複数の親を並べる一覧の通常親catalog共有（§1.741）
+
+Ctrl+G/Ctrl+R、Ctrl+S/お気に入り横断検索、タグ、★一覧、閲覧履歴、ブックマーク、
+スマートフォルダ、サブフォルダ展開は `ThumbStorageScope::MultiParent` とする。
+単体ファイルのピンなしの画像・ZIP・PDF/EPUB表紙だけ、要求を作った分岐が `ParentRow`
+（元source・実親folder・通常一覧と同じrow key）を返し、受付で `RequestCatalog::Parent`
+と `CatalogWork` を付ける。要求キーは一覧のfull-path keyのまま。親DBは通常の
+`db_path_for`、行キーは既存helperで作るbasename（ドライブ/共有ルート直下だけfull-path）を使う。
+種類policyのsuffixは要求キーと親row keyの両方へ同じ箇所で付ける。
+
+通常フォルダ・ZIP/PDF内・ドライブ/共有ルート・Collection PhysicalSource・固定検索のLocalは `SingleFolder`
+として従来のFixed。Collection rootは§1.668のnamespace/full-path行を維持し、通常親へ寄せない。
+MultiParentのフォルダ行・pin・変換対象書庫・Stack・ZIP/PDF内のページ・SearchContainerとドライブ一覧は
+親共有の対象外で、従来のFixedを使う。音声・動画・Remoteの専用経路も変えない。
+
+Parent要求はworkerの既存stamp準備（EPUB read target/世代解決）を先に行った後、次の順で処理する。
+
+| policy | lookup・生成・保存 |
+| --- | --- |
+| CacheOrSource | 一覧自身のメモリを要求キー/要求stampで引く。missならobservedを確定し、親DBをROで引く。miss時だけ生成し、既存保存policyが選べば親DBへ保存する |
+| SourceOnly | メモリ/DB lookupを省き、observedを確定して再生成する。保存先は親DBだけ |
+| CacheOnly | observed用statをせず、メモリと要求stampによる親DBのRO lookupだけ。生成・保存しない |
+
+メモリhitには新しいstatを足さない。observedは画像/ZIP/PDFでは通常folder scanと同じ
+mtime秒/size helper、EPUBでは解決済みgenerationのstampを使う。RAW follow-upは確定済みobservedを
+継承し、再statしない。stat失敗時は要求stampで親DBを読むだけとし、その要求は親DBへ書かない。
+親DB hitと生成・保存時のどちらでも、一覧自身のcache_mapへ要求キー/準備後の要求stampで入れる。
+親row key/observedをメモリのidentityに使わず、退避後のオフライン再表示も維持する。
+派生要求は外側の `RequestCatalog` / `CatalogWork` / observedを継承し、Parentの要求キーが
+外側から変わればassert/logで止め、親DBへ書かない。
+外側キーは受付時に捕捉する。受付後のピン解決でParentの表紙がピン付きへ変わる場合は、
+同じCatalogWorkを保持して一覧のFixedへ切り替え、親の通常表紙を読まず上書きもしない。
+Fixedの先行色判定lookupと保存もこの受付証明を検証し、clear後はCacheOnlyの一回RO継続だけを許す。
+PDFの表紙保存とobserved署名のある親DB hitのcatch-upは、同じParent保存targetのRWでpdf_metaも補完する。
+Parentのメモリhitではstat/DB open/catch-upを行わず、stat失敗後のRO hitでも補完しない。Fixedは従来どおり。
+clearを跨いだ要求は受付時admissionで保存を禁じ、CacheOnlyだけ旧メモリを使わず一回RO継続する。
+
+各一覧は自身のpool/メモリを所有する。Ctrl+G/Ctrl+Rは元一覧のpoolを借りず、
+`__search_results__` のFixedとload_all済みメモリを準備workerで作る。既に検索poolなら
+streaming/再検索/sortで作り直さない。Everythingのfolder video-pin seedもこの検索ownerへ書く。
+兄弟contextのitems/cache/generation/queue/cancelは変更せず、共有epochも進めない。
+
+互換性: schema、CATALOG_VERSION、既存DBのhash配置・行を変更しない。合成DBの旧full-path行は
+従来どおりload_allしたメモリから表示し、親DBへコピー・移行しない。新規生成と既存のidle品質更新
+（SourceOnly）による再生成だけ親DBへ入り、この範囲で通常一覧と相互再利用できる。
+親の自動代表は既存のZIP/PDF候補lookupでこの行を使い、画像候補は従来どおり直接decodeする。
+元一覧へ過去の検索が書いた旧行は従来のdelete_missingに任せ、利用者の設定/タグ/★/Collection/pinは触らない。
+通常DBのドライブ文字除去とmtime秒/sizeが同じ別内容を区別できない制約も維持する。
+設計・対象外の理由・既存ZIP内部行の残件は [§1.741設計](search-thumb-parent-catalog-plan.md) を参照。
 
 #### 既存の削除境界と検証記録（§2.12）
 
@@ -255,7 +311,19 @@ CREATE TABLE thumbnails (
     source_width  INTEGER,                     -- 元画像 / PDF raster の幅（ピクセル）
     source_height INTEGER,                     -- 元画像 / PDF raster の高さ（ピクセル）
     layout_width  INTEGER,                     -- PDF page box 幅（1/1000 point、他はNULL）
-    layout_height INTEGER                      -- PDF page box 高さ（1/1000 point、他はNULL）
+    layout_height INTEGER,                     -- PDF page box 高さ（1/1000 point、他はNULL）
+    cover_key     TEXT                         -- 表紙の画素の由来（下記）
+);
+
+-- 本のページで WebP 保存を抑えた場合の寸法 (§1.452)
+CREATE TABLE page_dims (
+    filename      TEXT NOT NULL PRIMARY KEY,
+    mtime         INTEGER NOT NULL,
+    file_size     INTEGER NOT NULL,
+    source_width  INTEGER,
+    source_height INTEGER,
+    layout_width  INTEGER,
+    layout_height INTEGER
 );
 ```
 
@@ -266,7 +334,85 @@ v1 は PDF の `source_*` へ page-box 単位を書いていた。どちらも W
 `pdf_layout_dims_version=2` への移行時に PDF catalog の全 page 行と通常 catalog の `pdfthumb:` 行を
 一度だけ削除・再生成し、無関係な画像 / ZIP 行は保持する。
 
+`cover_key` は `add_thumbnail_column_if_missing` で追加し、`CATALOG_VERSION=2` は変えない。
+NULL / 列なしは `Legacy`、`u` は `Unknown`、`n` は `Unrotatable`。
+メモリ上の `Page` は常に rotation store と同じ絶対キーを持つ。SQL 保存時だけ、先頭のドライブ文字
+(`d:` 等) が catalog の immutable な元フォルダのドライブ文字と大文字小文字を無視して一致するキーは、
+その2文字を除いた `q:<key>` とする。別ドライブ・UNC・元フォルダにドライブ文字が無い場合を含め、
+それ以外の `Page` は絶対キーをそのまま `p:<key>` として保存する。
+通常 catalog はドライブ文字の変更前後で共有されるため、`q:` の読取時は DB を開いた元フォルダの
+小文字のドライブ文字を付け直す。DB の過去の `folder_path` や、DB ファイルを置いたドライブは使わない。
+元フォルダにドライブ文字が無い `q:` は `Unknown` とし、旧行の再生成には回さない。
+通常・folder selection・Collection・音声アート・Remote を含め、全件・単件・prefix の読み手が同じ規則を使う。
+Collection は synthetic な DB identity と実ソース親フォルダを要求に別々に保持し、開いた handle に元ドライブを
+渡す。maintenance 後の CacheOnly 読み直しもその immutable な元ドライブを保持する。
+`cover_key` は未リリースなので旧 `p:` のドライブ付き行を移行する処理は設けない。
+変換書庫の表紙は、元書庫でなく実際に読んだ変換 ZIP のページキーを持つ。たとえば D: の本棚の
+catalog に C: の変換 ZIP の表紙を保存した場合は `p:c:/...` のまま読み戻し、D: に付け替えない。
+同じドライブの変換 ZIP は `q:` で保存する。この簡単なドライブ比較だけでは、同じ書庫を別ドライブに
+置いて catalog を共有した場合やドライブ文字変更後に、保存元の変換 cache または別ドライブ上の同名
+cache を指す場合が残る。mtime / size が同一の書庫の複製、またはドライブ文字の変更と変換書庫が重なる
+条件で、writer が使った変換ファイルの回転または回転なしで描く場合がある。これを既知の制限として
+受け入れ、所有関係の追加情報や特別な失効処理は足さない。
+画素は未回転のまま保持し、メモリ・seed・writebackでも由来を同じ素材としてコピーする。
+read-only の全件・単件・prefix読取は列の有無を検出して旧DBも読み、Collectionの必須列には加えない。
+`Legacy` は回転済みの出どころを持つ通常要求だけが元ソースから作り直し、既存行は保存方針にかかわらず置換する。
+元ソースを読めなければ旧画素を保持し、CacheOnlyでは作り直さない。syntheticメモリ由来だけの旧行は親DBを新設しない。
+旧行の子を表紙に流用した結果は `Unknown` とし、具体的な固定ページが判明している場合だけその `Page` とする。
+詳細と既知の制限は [§1.718 の設計](cover-rotation-1718-plan.md) §5を参照。
+
+`page_dims` は既存 schema version を変えない追加表で、通常の writable open だけで作る。
+`save_page_dims` は元の WebP と同じキー・stamp・source/layout 寸法を記録し、既存 `thumbnails` 行の
+stamp やバイト列を変更しない。WebP 保存は `thumbnails` の INSERT trigger
+`thumbnail_replaces_page_dims` で同じキーの寸法行を消す。この共通 DB 境界により、通常保存、
+RAW、表紙、一括作成、seed、pin batch、音声アートの SQL 直書きも同一 transaction で整合する。
+寸法行が残っているキーは最後の WebP 保存より新しい記録なので、`load_source_dims` と
+`load_source_dims_matching` は WebP の寸法に合成し、`page_dims` を優先する。後者は両表へ同じ
+mtime/file_size 条件を適用してから合成するため、EPUB の変換世代を混ぜない。Blob は読まない。
+通常・Collection の read-only open は表を作らず、旧 catalog に表が無い場合は WebP の寸法だけを返す。
+`delete_missing` は両表を存続集合で掃除する。EPUB pin の保持判定は後述の共通規則を使う。
+指定フォルダの SQL 削除経路も `page_dims` を消し、
+共有 DB にある別ドライブの音声 scope は従来どおり残す。全件・期限削除は DB ファイル単位のまま。
+
+### EPUB pin の存続照合 (§1.742)
+
+UI の inventory は EPUB の世代を解決せず、pin identity の末尾に
+`|generation-pending|generation-pending` を持つ。worker は固定した世代の
+`|generation:<mtime>:<size>` を追加して保存する。`thumbnail_cache_key::inventory_retains_key`
+は完全一致を先に認め、それ以外はこの解決済み suffix 一段を外した pending identity と
+inventory を照合する。`delete_missing` の `thumbnails` / `page_dims` と、pin 更新 worker の
+materialization retained 判定は同じ pure helper を共有する。世代解決・stat・DB query は追加しない。
+
+緩和は `folderthumb:` / `pdfthumb:` に限り、最初の `#pin:` の直後が `pdfpage|` /
+`pdffile|`、または `cascade:<64桁の小文字 SHA256 hex>:<同じ leaf kind>|` の場合だけ。
+suffix の直前は pending pair、絶対末尾の世代値は worker と同じ標準十進 i64 表記を要求する。
+overflow・非標準表記・多重 suffix は拒否する。ZIP entry は任意の literal 名なので、
+`zipdir:`・`zipthumb:`・`archivethumb:` と `zipentry` leaf は模倣した末尾でも認定しない
+（inventory との完全一致は他のキーと同じく保持する）。
+crop・policy・pin 経路は identity のまま保持し、変更・解除・物理項目消失後の inventory 掃除で削除する。
+音声の namespace 除外、対象 prefix、context、取消、transaction の所有は従来どおり。
+
+この helper は行を保持するためだけに使い、表示 lookup の完全一致キーと stamp は緩めない。
+通常の再生成は他世代を削除しないため、存続中の pin には再変換の世代数分だけ行が残り得る。
+同世代の通常閲覧では増えず、容量上限・最大世代推定は設けない。pin 変更等の掃除に加え、
+明示的な cache 全削除・対象フォルダ削除・期限削除で消える。期限判定は DB ファイルの更新時刻なので、
+使い続ける catalog の全旧世代を必ず回収する保証はない。保存形式・schema・既存行は変更しない。
+
 ### 動画・音声メタデータ (`video_meta`)
+
+#### 一覧の長さ順に使う読み取り (§1.762)
+
+物理フォルダが長さ順になる可能性がある要求だけ、走査 worker が動画・音声の存在を確かめてから
+既存 catalog を read-only admission で開き、`filename, mtime, file_size, readable, duration_secs` を
+1 回の SELECT で読む。schema の初期化・migration・probe は行わず、新しい表も作らない。
+writer の接続 mutex を共有せず、既存の WAL と admission / deletion 境界を使う。
+開けない場合や catalog が無い場合は空の facts として扱い、読み取りの件数と時間を perf に記録する。
+
+materialize は I/O をせず、source stamp が一致するメモリの長さを優先し、次に basename と
+mtime / file_size が完全一致する走査成果を使う。サイズ不明は照合しない。有限・0 以上の秒は
+並べ替えキーだけミリ秒へ丸め、取得済みだが長さが無い値と未取得はどちらも末尾に置く。
+後着のメタデータでは並べ直さず、更新・長さ順の再選択・開き直しで新しい値を採用する。
+通常の並べ替えや UI 同期走査には catalog 読み取りを追加しない。
 
 フォルダ単位の既存 catalog に次のテーブルを追加する。`pdf_meta` / `container_page_meta` と同じ
 追加方式であり、既存テーブル・行・schema version は変更せず、既存行の移行は不要。
@@ -494,6 +640,17 @@ fn path_to_db_path(cache_dir: &Path, folder_path: &Path) -> PathBuf {
 | 設定名 | 型 | デフォルト | 説明 |
 |--------|-----|---------|------|
 | `cache_dir` | String | `%APPDATA%\mimageviewer\cache` | サムネイルキャッシュの格納先 |
+| `cache_book_cover_only` | bool | false | ZIP・PDF 等の本のページは寸法だけ記録し、表紙の WebP は保存する |
+
+`cache_book_cover_only` は thumbnail worker の保存直前に適用する。保存先が使え、既存 policy または
+force が保存を選んだ場合にだけ、override の無い ZIP 内画像 / PDF ページの WebP を `page_dims` へ
+置き換える。書庫内 RAW、表紙・固定代表・`zipdir:` は従来どおり保存する。一括キャッシュ作成は
+その場の選択を優先する。既存 WebP の読み取りは維持し、設定を変えただけでは消さない。
+ON では親表紙から本の先頭ページへの seed を行わず、記録済みの最新寸法を古い表紙で置き換えない。
+OFF の seed は従来どおりで、ON/OFF は本を開いた時点の設定を使う。
+本 → 親の書き戻しは現在のページ要求の stamp と一致する WebP だけを写す。
+本体は次に worker を作る読み込み、Remote は次回起動から反映する。
+仕様・代償と検証条件は [本の表紙だけ保存する設定](book-thumb-cover-only-plan.md) を参照。
 
 ---
 

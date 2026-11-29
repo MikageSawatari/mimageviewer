@@ -1,4 +1,4 @@
-//! Agent reads and a shared UI admission bridge for open and metadata writes.
+//! Agent reads and a shared UI admission bridge for state, open and metadata writes.
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use mimageviewer_agent_ipc::*;
 use serde::{Deserialize, Serialize};
 pub(crate) mod changes;
+pub(crate) mod favorite;
 mod folder;
 mod input_path;
 mod item_info;
@@ -20,21 +21,41 @@ mod metadata_response_tests;
 pub(crate) mod metadata_write;
 pub(crate) mod open;
 mod open_response;
+pub(crate) mod operation_script;
+#[cfg(test)]
+mod operation_script_tests;
+mod rating;
 mod recent;
+pub(crate) mod sound_chain;
+#[cfg(test)]
+mod sound_chain_tests;
+mod stack_script;
+#[cfg(test)]
+mod stack_script_tests;
+mod status;
 pub(crate) use recent::{RecentApps, SharedRecentApps};
 mod collection_write;
 #[cfg(test)]
 mod collection_write_tests;
 mod thumbnail;
+mod transcript;
 mod work;
 use work::*;
 
+#[cfg(test)]
+mod compatibility_tests;
+#[cfg(test)]
+mod favorite_tests;
 #[cfg(test)]
 mod logging_tests;
 #[cfg(test)]
 mod media_read_tests;
 #[cfg(test)]
 mod open_connection_tests;
+#[cfg(test)]
+mod operations_tests;
+#[cfg(test)]
+mod permission_admission_tests;
 #[cfg(windows)]
 mod pipe;
 #[cfg(test)]
@@ -42,7 +63,11 @@ mod read_tests;
 #[cfg(test)]
 mod recent_tests;
 #[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_state_tests;
 
 pub(crate) struct Server {
     open: Arc<open::OpenController>,
@@ -228,21 +253,30 @@ impl Reply {
     }
 }
 
-/// The slot remains occupied until the actual read worker returns, including after
-/// a deadline response. A connection can cancel only its own active identity.
+/// The slot remains occupied until the actual work ends, including a sound FIFO
+/// job after its deadline response. A connection cancels only its own identity.
 struct Connection {
     handlers: Arc<Handlers>,
     running: Mutex<Option<Running>>,
-    client: Mutex<Option<ClientRequest>>,
+    handshake: Mutex<HandshakeState>,
+}
+
+enum HandshakeState {
+    Awaiting,
+    Accepted(ClientRequest),
+    Rejected,
 }
 
 #[derive(Clone)]
 struct ClientRequest {
     identity: ClientIdentity,
     kind: RequestKind,
+    adapter_protocol_version: u32,
 }
 
-struct Permit {
+/// One admission owner; sound jobs share it with the response worker through
+/// Arc so the connection/global counters are released exactly once, at the end.
+pub(crate) struct Permit {
     connection: Arc<Connection>,
 }
 impl Drop for Permit {
@@ -279,9 +313,60 @@ fn load_permission() -> Result<PermissionGrant, AgentError> {
     crate::settings_db::with_db_result(|db| db.load_agent_permission())
         .map_err(|_| error(ErrorCode::Busy, "設定を読み込めませんでした"))
 }
+const DISABLED_PERMISSION_MESSAGE: &str =
+    "mIV の AI 連携が無効です。mIV の「設定」→「AI 連携…」で許可の範囲を選んでください";
+const THUMBNAIL_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で「縮小画像を AI に見せる」を ON にしてください";
+const TRANSCRIPT_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で「文字起こしを AI に見せる」を ON にしてください";
+const OPEN_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で許可の範囲を「読み取りと、mIV で開く」以上にしてください";
+pub(crate) const CURRENT_VIEW_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で「今開いている場所を AI に見せる」を ON にしてください";
+pub(crate) const SETTINGS_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で「設定の確認と変更を AI に任せる」を ON にしてください";
+const ORGANIZE_PERMISSION_MESSAGE: &str =
+    "mIV の「設定」→「AI 連携…」で許可の範囲を「整理まで」にしてください";
+
+/// 一覧は公開の機能説明として固定。要求の認可はcoreのこの受付で行う。
+fn check_tool_permission(
+    snapshot: PermissionSnapshot,
+    command: &Command,
+) -> Result<(), AgentError> {
+    let denied = match command {
+        Command::GetViewState if !snapshot.current_view => Some(CURRENT_VIEW_PERMISSION_MESSAGE),
+        Command::GetOperations(_)
+        | Command::SetOperations(_)
+        | Command::GetSettings { .. }
+        | Command::SetSettings { .. }
+        | Command::SetFavorite { .. }
+        | Command::StackScript { .. }
+        | Command::OperationScript { .. }
+        | Command::SoundChain(_)
+            if !snapshot.settings =>
+        {
+            Some(SETTINGS_PERMISSION_MESSAGE)
+        }
+        Command::GetThumbnail { .. } if !snapshot.thumbnails => Some(THUMBNAIL_PERMISSION_MESSAGE),
+        Command::GetTranscript { .. } if !snapshot.transcripts => {
+            Some(TRANSCRIPT_PERMISSION_MESSAGE)
+        }
+        Command::OpenInViewer { .. } if snapshot.level < AgentLevel::ReadAndOpen => {
+            Some(OPEN_PERMISSION_MESSAGE)
+        }
+        _ if (collection_write::is_write(command) || metadata_write::is_write(command))
+            && snapshot.level < AgentLevel::Organize =>
+        {
+            Some(ORGANIZE_PERMISSION_MESSAGE)
+        }
+        _ => None,
+    };
+    denied.map_or(Ok(()), |message| Err(error(ErrorCode::Disabled, message)))
+}
+
 fn enabled_permission((snapshot, epoch): PermissionGrant) -> Result<PermissionGrant, AgentError> {
     if snapshot.level == AgentLevel::Disabled {
-        Err(error(ErrorCode::Disabled, "AI 連携 (MCP) は無効です"))
+        Err(error(ErrorCode::Disabled, DISABLED_PERMISSION_MESSAGE))
     } else {
         Ok((snapshot, epoch))
     }
@@ -292,8 +377,57 @@ impl Connection {
         Arc::new(Self {
             handlers,
             running: Mutex::new(None),
-            client: Mutex::new(None),
+            handshake: Mutex::new(HandshakeState::Awaiting),
         })
+    }
+
+    /// The first frame is a stable envelope, not a business Request. In
+    /// particular, unsupported versions may have completely different fields.
+    fn read_handshake(
+        self: &Arc<Self>,
+        reader: &mut impl std::io::Read,
+        replies: crossbeam_channel::Sender<Reply>,
+    ) -> std::io::Result<()> {
+        let invalid =
+            || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid agent hello");
+        let frame: serde_json::Value = read_frame(reader)?.ok_or_else(invalid)?;
+        let id = frame["id"].as_u64().ok_or_else(invalid)?;
+        if frame["command"]["type"].as_str() != Some("hello") {
+            return Err(invalid());
+        }
+        let version = frame["command"]["version"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        if !supports_adapter_version(version) {
+            *self.handshake.lock().unwrap() = HandshakeState::Rejected;
+            self.reply_hello(
+                id,
+                Ok(Payload::Hello {
+                    version: AGENT_PROTOCOL_VERSION,
+                }),
+                replies,
+            );
+            return Ok(());
+        }
+        // Versions 3 and 4 share the remaining Hello fields. Only decode them
+        // after recognizing a supported version; future versions need not do so.
+        let request: Request = serde_json::from_value(frame).map_err(std::io::Error::other)?;
+        let _ = self.request(request, replies); // Hello never creates a business worker.
+        Ok(())
+    }
+
+    fn reply_hello(
+        &self,
+        id: u64,
+        result: Result<Payload, AgentError>,
+        replies: crossbeam_channel::Sender<Reply>,
+    ) {
+        self.record(None, "hello", Instant::now(), &result);
+        let _ = replies.send(Reply {
+            response: Response { id, result },
+            policy: ReplyPolicy::Rejected,
+        });
     }
 
     fn disconnect(&self) {
@@ -347,26 +481,39 @@ impl Connection {
             request_kind,
         } = &request.command
         {
-            let result = check_version(*version).map(|()| {
-                *self.client.lock().unwrap() = Some(ClientRequest {
+            let mut handshake = self.handshake.lock().unwrap();
+            // One Hello per connection. Repeated Hellos never renegotiate the
+            // version or relabel the client, including while a job is running.
+            let result = if !matches!(*handshake, HandshakeState::Awaiting) {
+                Err(error(ErrorCode::BadRequest, "接続の版は確認済みです"))
+            } else if supports_adapter_version(*version) {
+                *handshake = HandshakeState::Accepted(ClientRequest {
                     identity: ClientIdentity::new(client_name, client_version),
                     kind: *request_kind,
+                    adapter_protocol_version: *version,
                 });
-                Payload::Hello { version: *version }
-            });
-            self.record(None, tool, started, &result);
-            let _ = replies.send(Reply {
-                response: Response {
-                    id: request.id,
-                    result,
-                },
-                policy: ReplyPolicy::Rejected,
-            });
+                Ok(Payload::Hello { version: *version })
+            } else {
+                *handshake = HandshakeState::Rejected;
+                Ok(Payload::Hello {
+                    version: AGENT_PROTOCOL_VERSION,
+                })
+            };
+            drop(handshake);
+            self.reply_hello(request.id, result, replies);
             return None;
         }
-        // Capture attribution at request admission. A later Hello on the same
-        // pipe cannot relabel an in-flight result.
-        let client = self.client.lock().unwrap().clone();
+        let (client, handshake_error) = match &*self.handshake.lock().unwrap() {
+            HandshakeState::Accepted(client) => (Some(client.clone()), None),
+            HandshakeState::Awaiting => (
+                None,
+                Some(error(
+                    ErrorCode::BadRequest,
+                    "先に接続の版を確認してください",
+                )),
+            ),
+            HandshakeState::Rejected => (None, Some(version_mismatch())),
+        };
         let reject = |err| {
             let result = Err(err);
             self.record(client.as_ref(), tool, started, &result);
@@ -378,6 +525,12 @@ impl Connection {
                 policy: ReplyPolicy::Rejected,
             });
         };
+        // Gate every business request, including Cancel, before permissions,
+        // admission slots, or handlers can observe an unnegotiated connection.
+        if let Some(err) = handshake_error {
+            reject(err);
+            return None;
+        }
         let observed = load_permission();
         self.handlers.lane_log.lock().unwrap().permission(&observed);
         let granted = match observed.and_then(enabled_permission) {
@@ -408,38 +561,8 @@ impl Connection {
             });
             return None;
         }
-        if client.is_none() {
-            reject(error(
-                ErrorCode::BadRequest,
-                "先に接続の版を確認してください",
-            ));
-            return None;
-        }
-        if matches!(request.command, Command::GetThumbnail { .. }) && !granted.0.thumbnails {
-            reject(error(
-                ErrorCode::Disabled,
-                "AI に縮小画像を見せる設定は無効です",
-            ));
-            return None;
-        }
-        if matches!(request.command, Command::OpenInViewer { .. })
-            && granted.0.level < AgentLevel::ReadAndOpen
-        {
-            reject(error(ErrorCode::Disabled, "mIV で開く許可がありません"));
-            return None;
-        }
-        if (collection_write::is_write(&request.command)
-            || metadata_write::is_write(&request.command))
-            && granted.0.level < AgentLevel::Organize
-        {
-            reject(error(
-                ErrorCode::Disabled,
-                if metadata_write::is_write(&request.command) {
-                    "タグ・★を変更する許可がありません"
-                } else {
-                    "コレクションを変更する許可がありません"
-                },
-            ));
+        if let Err(err) = check_tool_permission(granted.0, &request.command) {
+            reject(err);
             return None;
         }
         let (permit, cancel) = match self.acquire(request.id) {
@@ -452,7 +575,12 @@ impl Connection {
         let connection = self.clone();
         let fallback = replies.clone();
         let id = request.id;
-        let context = ReadContext::new(&self.handlers, granted, cancel);
+        let context = ReadContext::for_adapter(
+            &self.handlers,
+            granted,
+            cancel,
+            client.as_ref().unwrap().adapter_protocol_version,
+        );
         let record_client = client.clone();
         match std::thread::Builder::new()
             .name("agent-read".into())
@@ -471,7 +599,17 @@ impl Connection {
                     );
                     return;
                 }
-                if metadata_write::is_write(&request.command) {
+                if metadata_write::is_write(&request.command)
+                    || matches!(
+                        request.command,
+                        Command::SetOperations(_)
+                            | Command::SetSettings { .. }
+                            | Command::SetFavorite { .. }
+                            | Command::StackScript { .. }
+                            | Command::OperationScript { .. }
+                            | Command::SoundChain(_)
+                    )
+                {
                     metadata_response::respond(
                         connection,
                         request.command,
@@ -583,7 +721,8 @@ fn request_log_line(
         | Ok(Payload::CollectionWrite(_))
         | Ok(Payload::TagWrite(_))
         | Ok(Payload::RatingWrite(_)) => "accepted",
-        Err(_) => "refused",
+        Ok(Payload::SoundChain(Ok(_))) => "accepted",
+        Ok(Payload::SoundChain(Err(_))) | Err(_) => "refused",
         _ => "ok",
     };
     format!(
@@ -596,6 +735,15 @@ fn tool_name(command: &Command) -> &'static str {
     match command {
         Command::Hello { .. } => "hello",
         Command::Status => "miv_status",
+        Command::GetViewState => "get_view_state",
+        Command::GetOperations(_) => "get_operations",
+        Command::SetOperations(_) => "set_operations",
+        Command::GetSettings { .. } => "get_settings",
+        Command::SetSettings { .. } => "set_settings",
+        Command::SetFavorite { .. } => "set_favorite",
+        Command::StackScript { .. } => "stack_script",
+        Command::OperationScript { .. } => "operation_script",
+        Command::SoundChain(_) => "sound_chain",
         Command::SearchItems { .. } => "search_items",
         Command::ListTags { .. } => "list_tags",
         Command::ItemsByTag { .. } => "items_by_tag",
@@ -604,7 +752,9 @@ fn tool_name(command: &Command) -> &'static str {
         Command::ListLibrary { .. } => "list_library",
         Command::GetItemInfo { .. } => "get_item_info",
         Command::ListFolder { .. } => "list_folder",
+        Command::SummarizeFolder { .. } => "summarize_folder",
         Command::GetThumbnail { .. } => "get_thumbnail",
+        Command::GetTranscript { .. } => "get_transcript",
         Command::OpenInViewer { .. } => "open_in_viewer",
         Command::CreateCollection { .. } => "create_collection",
         Command::RenameCollection { .. } => "rename_collection",
@@ -624,7 +774,11 @@ fn result_summary(result: &Result<Payload, AgentError>) -> (usize, &'static str)
         Ok(Payload::Library(p)) => (p.items.len(), "none"),
         Ok(Payload::Info(p)) => (p.items.len(), "none"),
         Ok(Payload::Folder(p)) => (p.items.len(), "none"),
+        Ok(Payload::FolderSummary(p)) => (p.total, "none"),
         Ok(Payload::Thumbnails(p)) => (p.page.items.len(), "none"),
+        Ok(Payload::Transcript(TranscriptReadResult::Present(page))) => {
+            (page.segments.len(), "none")
+        }
         Ok(Payload::CollectionWrite(result)) => (
             match result {
                 CollectionWriteResult::Created { .. } | CollectionWriteResult::Renamed { .. } => 1,
@@ -656,6 +810,19 @@ fn result_summary(result: &Result<Payload, AgentError>) -> (usize, &'static str)
             "none",
         ),
         Ok(Payload::Opened(_)) => (1, "none"),
+        Ok(Payload::ViewState(_)) => (1, "none"),
+        Ok(Payload::Operations(page)) => (page.items.len(), "none"),
+        Ok(Payload::OperationsWrite(result)) => {
+            (result.changed.len() + result.unchanged.len(), "none")
+        }
+        Ok(Payload::Settings(page)) => (page.items.len(), "none"),
+        Ok(Payload::SettingsWrite(result)) => {
+            (result.changed.len() + result.unchanged.len(), "none")
+        }
+        Ok(Payload::FavoriteWrite(_)) => (1, "none"),
+        Ok(Payload::StackScript(_)) | Ok(Payload::OperationScript(_)) => (1, "none"),
+        Ok(Payload::SoundChain(Ok(_))) => (1, "none"),
+        Ok(Payload::SoundChain(Err(error))) => (0, error.code.as_str()),
         Ok(_) => (0, "none"),
         Err(e) => (
             0,
@@ -692,17 +859,20 @@ impl Handlers {
             return self.search(query, kind, limit, cursor, ctx);
         }
         let result = (|| match command {
-            Command::Hello { version, .. } => {
-                check_version(version).map(|_| Payload::Hello { version })
+            // Handshake belongs to Connection, never to a business handler.
+            Command::Hello { .. } => {
+                Err(error(ErrorCode::BadRequest, "接続の確認は受付で行います"))
             }
-            Command::Status => Ok(Payload::Status(StatusPayload {
-                app_version: env!("CARGO_PKG_VERSION").into(),
-                permission: ctx.granted.0,
-                fts_ready: self.readers.fts.read().unwrap().is_some(),
-                remote_active: self.session.as_ref().is_some_and(|s| {
-                    s.snapshot().phase != crate::remote_ipc::session::RemoteControlPhase::Local
-                }),
-            })),
+            Command::Status => self.status(ctx),
+            Command::GetViewState => self.open.execute_view_state(ctx).map(Payload::ViewState),
+            Command::GetOperations(args) => self
+                .open
+                .execute_operations_read(args, ctx)
+                .map(Payload::Operations),
+            Command::GetSettings { query, keys, page } => self
+                .open
+                .execute_settings_read(query, keys, page, ctx)
+                .map(Payload::Settings),
             Command::ListTags {
                 choice,
                 limit,
@@ -768,10 +938,11 @@ impl Handlers {
             Command::ListLibrary {
                 kind,
                 stars,
+                max_stars,
                 limit,
                 cursor,
             } => self
-                .library(kind, stars, limit, cursor, ctx)
+                .library(kind, stars, max_stars, limit, cursor, ctx)
                 .map(Payload::Library),
             Command::GetItemInfo {
                 items,
@@ -781,14 +952,71 @@ impl Handlers {
             Command::ListFolder {
                 path,
                 subresource,
+                min_stars,
+                max_stars,
+                kinds,
+                recursive,
+                max_depth,
+                name_contains,
+                extensions,
+                tagged,
                 limit,
                 cursor,
-            } => self.list_folder(path, subresource, limit, cursor, ctx),
+            } => self.list_folder_with_options(
+                path,
+                subresource,
+                min_stars,
+                max_stars,
+                kinds,
+                folder::FolderOptions {
+                    recursive,
+                    max_depth,
+                    name_contains,
+                    extensions,
+                    tagged,
+                },
+                limit,
+                cursor,
+                ctx,
+            ),
+            Command::SummarizeFolder {
+                path,
+                subresource,
+                min_stars,
+                max_stars,
+                kinds,
+                recursive,
+                max_depth,
+                name_contains,
+                extensions,
+                tagged,
+            } => self.summarize_folder(
+                path,
+                subresource,
+                min_stars,
+                max_stars,
+                kinds,
+                folder::FolderOptions {
+                    recursive,
+                    max_depth,
+                    name_contains,
+                    extensions,
+                    tagged,
+                },
+                ctx,
+            ),
             Command::GetThumbnail {
                 items,
                 long_side,
                 cursor,
             } => self.get_thumbnail(items, long_side, cursor, ctx),
+            Command::GetTranscript {
+                item,
+                start_secs,
+                cursor,
+            } => self
+                .get_transcript(item, start_secs, cursor, ctx)
+                .map(Payload::Transcript),
             Command::Cancel { .. }
             | Command::SearchItems { .. }
             | Command::OpenInViewer { .. }
@@ -798,6 +1026,12 @@ impl Handlers {
             | Command::RemoveFromCollection { .. }
             | Command::AddTags { .. }
             | Command::RemoveTags { .. }
+            | Command::SetOperations(_)
+            | Command::SetSettings { .. }
+            | Command::SetFavorite { .. }
+            | Command::StackScript { .. }
+            | Command::OperationScript { .. }
+            | Command::SoundChain(_)
             | Command::SetRating { .. } => {
                 unreachable!()
             }
@@ -1064,6 +1298,7 @@ fn caption_search_target(permission: PermissionSnapshot) -> crate::fts_index::Se
             .iter()
             .copied()
             .filter(|source| permission.ai_captions || *source != SourceKind::AiCaption)
+            .filter(|source| permission.transcripts || *source != SourceKind::Transcript)
             .collect(),
     )
 }
@@ -1380,6 +1615,9 @@ impl crate::app::App {
     pub(crate) fn install_agent_readers(&mut self, readers: Arc<crate::remote_ipc::SharedReaders>) {
         if let Some(service) = &self.book_composition_service {
             readers.install_book_composition(service.clone());
+        }
+        if let Some(handle) = self.folder_order_handle() {
+            readers.install_folder_order(handle);
         }
         self.agent_readers = Some(readers);
         self.publish_agent_index();

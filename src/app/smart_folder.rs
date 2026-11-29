@@ -2,6 +2,7 @@
 //! 実フォルダ / 画像 / 動画 / 音声 / アーカイブを収集する flat snapshot view。
 
 use super::*;
+use crate::app::listing_sort::without_lazy_metric_request;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -242,8 +243,8 @@ pub(crate) struct ReusedSmartFolderMetadata {
     mask_paths: HashSet<String>,
     conceal_paths: HashSet<String>,
     comic_paths: HashSet<String>,
-    folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
-    converted_archive_cache_paths: HashMap<String, ConvertedArchiveSourceState>,
+    folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    converted_archive_cache_paths: ConvertedArchiveSources,
 }
 
 /// The already-materialized root grid is moved here while the user is inside a folder, PDF, or
@@ -321,8 +322,8 @@ pub(crate) struct SmartFolderPreparedGrid {
     mask_pages: HashSet<usize>,
     conceal_pages: HashSet<usize>,
     comic_pages: HashSet<usize>,
-    folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
-    converted_archive_cache_paths: HashMap<String, ConvertedArchiveSourceState>,
+    folder_pin_map: HashMap<String, crate::folder_thumb_pins::FolderPin>,
+    converted_archive_cache_paths: ConvertedArchiveSources,
     color_cache_map: Option<Arc<std::sync::RwLock<HashMap<String, crate::catalog::CacheEntry>>>>,
     color_catalog: Option<Arc<crate::catalog::CatalogDb>>,
 }
@@ -557,22 +558,31 @@ impl SmartFolderOpenOrigin {
 }
 
 impl SmartFolderSession {
-    pub(in crate::app) fn invalidate_cached_sources(&mut self) {
-        if let Some(grid) = self.phase.parked_root_mut() {
-            ConvertedArchiveSourceState::invalidate_cached_paths(
-                &mut grid.converted_archive_cache_paths,
-            );
-        }
-        if let Some(prepared) = self.phase.offscreen_root_mut()
-            && let Some(metadata) = prepared.metadata.aggregate.as_mut()
+    pub(super) fn append_cover_cache_inputs(
+        &self,
+        inputs: &mut super::cover_rotation_cache::CoverCacheInputs,
+        settings: &crate::settings::Settings,
+        pin_db: Option<&Arc<crate::folder_thumb_pins::FolderThumbPinDb>>,
+    ) {
+        if let SmartFolderOpenPhase::Child {
+            parked_root: SmartFolderRootPayload::Visible(grid),
+            ..
+        } = &self.phase
         {
-            ConvertedArchiveSourceState::invalidate_cached_paths(
-                &mut metadata.converted_archive_cache_paths,
+            let pool =
+                super::ThumbnailPoolCatalog::View(smart_folder_synthetic_path(self.definition_id));
+            inputs.grid(
+                &grid.items,
+                &grid.thumbnails,
+                None,
+                None,
+                &grid.converted_archive_cache_paths,
+                &pool,
+                grid.color_cache_map.as_ref(),
+                settings,
+                pin_db,
             );
         }
-        // Shared sort metadata and in-flight prepare replies remain reusable. Their source
-        // maps are revalidated at start_loading_items_inner before publication, so no large
-        // metadata clone, navigation cancellation, or second cache epoch is required.
     }
 
     fn new(
@@ -1733,14 +1743,24 @@ impl App {
             Box::new(retired_index) as RetiredSmartFolderPayload,
             Box::new(source) as RetiredSmartFolderPayload,
         ]);
-        if let Some(mut extra) = aggregate {
-            // Membership prepare can complete after deletion, just like a full prepare.
-            ConvertedArchiveSourceState::invalidate_cached_paths(
-                &mut extra.converted_archive_cache_paths,
-            );
+        if let Some(extra) = aggregate {
             self.folder_pin_map.extend(extra.folder_pin_map);
-            self.converted_archive_cache_paths
-                .extend(extra.converted_archive_cache_paths);
+            let published_archive_keys = extra
+                .converted_archive_cache_paths
+                .iter()
+                .filter(|(_, state)| state.load_path().is_some())
+                .map(|(key, _)| key.clone())
+                .collect();
+            // Reconcile both owners against one log snapshot before combining their rows.
+            // Even an unchanged Pending row can have an obsolete decision in flight.
+            if self.converted_archive_cache_paths.merge_caught_up(
+                extra.converted_archive_cache_paths,
+                self.archive_cache_db.as_deref(),
+            ) && let Some(pending) = self.converted_archive_cache_paths_pending.take()
+            {
+                pending.cancel();
+            }
+            self.reconcile_converted_archive_bindings(&published_archive_keys, HashSet::new());
         }
         if !appended_videos.is_empty() {
             self.spawn_video_thread(
@@ -2599,6 +2619,12 @@ impl App {
             restore_intent.replaces_deferred_startup_open()
                 && stage == MainListRequestStage::Admission,
         );
+        if stage == MainListRequestStage::Continuation
+            && restore_intent.replaces_deferred_startup_open()
+        {
+            // A classified open can retire grid traversal only after preparation succeeds.
+            self.retire_main_grid_folder_navigation_for_admission();
+        }
         self.retire_smart_folder_transition(
             crate::ui_dialogs::epub_convert::EpubConvertExit::Superseded,
         );
@@ -2728,11 +2754,28 @@ impl App {
 
         restore_intent: crate::app::StartupListIntent,
     ) -> bool {
+        self.begin_smart_grid_container_navigation_with_admission(
+            index,
+            path,
+            auto_fullscreen,
+            restore_intent,
+        )
+        .handled
+    }
+
+    pub(crate) fn begin_smart_grid_container_navigation_with_admission(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        auto_fullscreen: bool,
+
+        restore_intent: crate::app::StartupListIntent,
+    ) -> super::ActionRouteResult {
         if self.top_level_grid_view.smart_folder_session().is_none() {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         if self.document_open_modal_admission_blocked() {
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if super::App::path_needs_open_classification(&path) {
             return match self.start_open_path_classification(
@@ -2744,17 +2787,19 @@ impl App {
                     auto_fullscreen,
                 },
             ) {
-                super::OpenAdmission::Accepted => true,
+                super::OpenAdmission::Accepted => {
+                    super::ActionRouteResult::new(true, super::ActionAdmission::Accepted)
+                }
                 super::OpenAdmission::Refused(reason) => {
                     self.show_open_admission_refusal(reason);
-                    true
+                    super::ActionRouteResult::new(true, super::ActionAdmission::Rejected)
                 }
                 super::OpenAdmission::NotApplicable => {
                     unreachable!("the path was checked before classification")
                 }
             };
         }
-        self.begin_smart_grid_container_navigation_classified(
+        self.begin_smart_grid_container_navigation_classified_with_admission(
             index,
             path,
             auto_fullscreen,
@@ -2778,11 +2823,36 @@ impl App {
         navigation: Option<super::MainListNavigation>,
         stage: MainListRequestStage,
     ) -> bool {
+        self.begin_smart_grid_container_navigation_classified_with_admission(
+            index,
+            path,
+            auto_fullscreen,
+            classified_kind,
+            pre_scan,
+            restore_intent,
+            navigation,
+            stage,
+        )
+        .handled
+    }
+
+    pub(in crate::app) fn begin_smart_grid_container_navigation_classified_with_admission(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        auto_fullscreen: bool,
+        classified_kind: super::OpenPathKind,
+        pre_scan: Option<super::ScannedDir>,
+
+        restore_intent: crate::app::StartupListIntent,
+        navigation: Option<super::MainListNavigation>,
+        stage: MainListRequestStage,
+    ) -> super::ActionRouteResult {
         if self.top_level_grid_view.smart_folder_session().is_none() {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         let Some(item) = self.items.get(index) else {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         };
         // The classified request captured this row's path before the worker ran. Never read
         // a shifted successor's kind or source effects from the old index during handoff.
@@ -2790,14 +2860,14 @@ impl App {
             .container_path()
             .is_some_and(|source| crate::folder_tree::path_eq(source, &path))
         {
-            return false;
+            return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected);
         }
         let kind = match item {
             GridItem::Folder(_) => SmartChildKind::Folder,
             GridItem::PdfFile(_) => SmartChildKind::Pdf,
             GridItem::ZipFile(_) => SmartChildKind::Zip,
             GridItem::ConvertibleArchive { .. } => SmartChildKind::ConvertibleArchive,
-            _ => return false,
+            _ => return super::ActionRouteResult::new(false, super::ActionAdmission::Rejected),
         };
         let kind = if classified_kind == super::OpenPathKind::Directory {
             SmartChildKind::Folder
@@ -2808,7 +2878,7 @@ impl App {
             && self.settings.archive_file_handling_ignores_convertible()
         {
             self.show_feedback_warning("設定により変換が必要な本を無視しています".into());
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if kind == SmartChildKind::Pdf
             && self.settings.epub_file_handling_ignores_epub()
@@ -2818,7 +2888,7 @@ impl App {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
         {
             self.show_feedback_warning("設定により EPUB を無視しています".into());
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if self
             .begin_smart_physical_navigation_with_navigation(
@@ -2834,12 +2904,12 @@ impl App {
             .is_err()
         {
             self.show_feedback_warning("コンテナの読み取りを開始できませんでした".into());
-            return true;
+            return super::ActionRouteResult::new(true, super::ActionAdmission::Rejected);
         }
         if kind == SmartChildKind::ConvertibleArchive {
             self.start_smart_archive_conversion_current();
         }
-        true
+        super::ActionRouteResult::new(true, super::ActionAdmission::Accepted)
     }
 
     /// Conversion belongs to the staged request, including a history target whose root has
@@ -3230,6 +3300,14 @@ impl App {
             .map(|transition| &transition.navigation)
     }
 
+    /// A call-local dispatch snapshot distinguishes a newly accepted legacy return.
+    pub(super) fn staged_smart_navigation_focus_owner(&self) -> Option<u64> {
+        self.smart_folder_transition
+            .as_ref()
+            .filter(|transition| self.main_list_navigation_is_current(&transition.navigation))
+            .map(|transition| transition.request_id)
+    }
+
     /// Rapid input advances the one request's virtual cursor. A cross-kind
     /// handoff moves it unchanged; live history is never committed before load.
     pub(crate) fn advance_staged_smart_history(
@@ -3504,17 +3582,21 @@ impl App {
         let local_search = retains_local_search
             .then(|| self.capture_local_search_replay())
             .flatten();
-        self.adopt_main_list_navigation(adoption, |app| {
-            app.install_adopted_smart_transition_root(
-                request_id,
-                prepared,
-                record_history,
-                anchor,
-                prior_origin,
-                local_search,
-            );
-            None
-        })
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::None,
+            |app, _boundary| {
+                app.install_adopted_smart_transition_root(
+                    request_id,
+                    prepared,
+                    record_history,
+                    anchor,
+                    prior_origin,
+                    local_search,
+                );
+                None
+            },
+        )
     }
 
     fn install_adopted_smart_transition_root(
@@ -3787,6 +3869,7 @@ impl App {
                         },
                     },
                     restore_intent.clone(),
+                    super::top_level_grid_view::TopLevelGridSurface::SmartFolder(target.clone()),
                 ))
             }
             SmartPhysicalReady::Zip(enumeration) => {
@@ -3861,6 +3944,7 @@ impl App {
                 prefix.as_deref(),
             );
         }
+        let viewer_adoption = navigation.viewer_adoption;
         let Some(mut adoption) = self.prepare_main_list_adoption(navigation, destination) else {
             self.retire_smart_folder_payloads([Box::new(child) as RetiredSmartFolderPayload]);
             return false;
@@ -3868,7 +3952,10 @@ impl App {
         if let SmartPhysicalReady::ZipPrepared(prepared) = &child {
             self.reconcile_zip_refresh_adoption(&mut adoption, prepared);
         }
-        self.adopt_main_list_navigation(adoption, |app| {
+        let boundary_plan = self.physical_main_list_boundary_plan(&prepared_visible);
+        self.adopt_main_list_navigation(adoption, boundary_plan, |app, boundary| {
+            // The old root's captured cell state must include the same save as an Esc exit.
+            app.end_page_edit_tools_for_viewer_item_change("smart_child_projection");
             app.adopt_smart_child_session(request_id, root, target, &source);
             let hydration = app.install_adopted_smart_child_ready(
                 request_id,
@@ -3879,7 +3966,9 @@ impl App {
                 effects,
                 restore_intent,
                 rows,
-                prepared_visible,
+                prepared_visible.with_install_boundary(boundary),
+                boundary,
+                viewer_adoption,
             );
             if let Some(commit) = archive_commit {
                 app.commit_smart_folder_archive_source(commit);
@@ -3899,6 +3988,8 @@ impl App {
         restore_intent: super::StartupListIntent,
         rows: Option<(Vec<GridItem>, Vec<Option<(i64, i64)>>, HashSet<String>)>,
         prepared_visible: super::PreparedVisibleInstall,
+        install_boundary: super::MainListInstallBoundary,
+        viewer_adoption: super::ViewerOpenAdoption,
     ) -> super::MainListHydration {
         let path = source.load_path.clone();
         // The old visible PDF/ZIP receivers still belong to the prior view until this exact
@@ -3921,7 +4012,7 @@ impl App {
             self.show_feedback_toast("★フィルタ一時解除中 (親へ戻ると復元)".into());
         }
         if let Some(anchor) = effects.select_after_load {
-            self.select_after_load = Some(anchor);
+            self.select_after_load = Some(anchor.into());
         }
         // Smart PDF pages and warm placeholders both become visible at this boundary.
         // Use the same one-time cleanup as ordinary PDF adoption before installing
@@ -3930,17 +4021,18 @@ impl App {
             &child,
             SmartPhysicalReady::PdfPages { .. } | SmartPhysicalReady::PdfWarm { .. }
         ) {
-            self.prepare_pdf_visible_adoption(&source.logical_source);
+            self.prepare_pdf_visible_adoption(&source.logical_source, install_boundary);
         }
         if auto_fullscreen {
             if matches!(&child, SmartPhysicalReady::FolderPrepared(_)) {
                 self.pending_auto_fs_open = true;
             } else if !matches!(&child, SmartPhysicalReady::Error(_)) {
                 self.fs_nav_after_pdf_enumerate = Some(super::DeferredFsReopen {
+                    viewer_adoption,
                     history_trigger: super::HistoryTrigger::UserChosen,
                     resume_slideshow: false,
                     target: super::DeferredFsTarget::None,
-                    resume_to_last_page: self.settings.book_open_resume.resumes(),
+                    resume_to_last_page: (self.settings.book_open_resume.resumes()).into(),
                     from_explicit_open: true,
                     preserve_after_password_prompt: true,
                 });
@@ -3981,6 +4073,7 @@ impl App {
                     authority,
                     prepared_visible,
                     None,
+                    crate::app::MainListFilterPolicy::Clear,
                 );
                 if self.settings.follow_document_reading_direction {
                     let defaults = super::SpreadRestoreDefaults::for_book(&self.settings);
@@ -4050,6 +4143,7 @@ impl App {
                     authority,
                     prepared_visible,
                     None,
+                    crate::app::MainListFilterPolicy::Clear,
                 );
                 self.pdf_placeholder_count = Some(page_count);
                 let owner = super::OpenRequestOwner::MainGridArchive(
@@ -4082,7 +4176,9 @@ impl App {
                 self.input_seq,
                 prepared,
                 authority,
-                super::StartupListIntent::InternalInstall,
+                super::ZipEnumerationPresentation::Existing(
+                    super::StartupListIntent::InternalInstall,
+                ),
                 prepared_visible,
             ),
             SmartPhysicalReady::Folder(_)
@@ -4114,7 +4210,9 @@ impl App {
         spawn_smart_folder_result_count(
             snapshot,
             matches!(
-                crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
+                without_lazy_metric_request(
+                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
+                ),
                 crate::rating_sort::ListingOrderRequest::Rating(_)
             ),
             transition.request_id,
@@ -4673,6 +4771,13 @@ impl App {
                             }
                         }
                     } else {
+                        // This current request is about to replace the visible root. A child
+                        // target is still only entering preflight and must retain its draft.
+                        if matches!(transition.target, SmartFolderTransitionTarget::Root(_)) {
+                            self.end_page_edit_tools_for_viewer_item_change(
+                                "smart_root_projection",
+                            );
+                        }
                         let latest_presentation = SmartFolderPresentation::for_location(
                             self,
                             &smart_folder_synthetic_path(current_definition.id),
@@ -5022,11 +5127,23 @@ pub(crate) fn smart_folder_synthetic_path(id: uuid::Uuid) -> PathBuf {
 }
 
 pub(crate) fn smart_folder_id_from_synthetic_path(path: &Path) -> Option<uuid::Uuid> {
-    let relative = path.strip_prefix(smart_folder_root()).ok()?;
-    if relative.components().count() != 1 {
+    let path = crate::path_key::lexical_normalize(path);
+    let data_dir = crate::path_key::lexical_normalize(&crate::data_dir::get());
+    smart_folder_id_from_normalized_synthetic_path(&path, &data_dir)
+}
+
+/// Both arguments are already lexically normalized; shared by ID parsing and generic guards.
+pub(super) fn smart_folder_id_from_normalized_synthetic_path(
+    path: &Path,
+    data_dir: &Path,
+) -> Option<uuid::Uuid> {
+    let parent = path.parent()?;
+    if !super::synthetic_view_name_eq(parent.file_name()?.to_str()?, "__smart_folder__")
+        || !crate::path_key::eq_synthetic_path_base(parent.parent()?, data_dir)
+    {
         return None;
     }
-    uuid::Uuid::parse_str(relative.file_name()?.to_str()?).ok()
+    uuid::Uuid::parse_str(path.file_name()?.to_str()?).ok()
 }
 
 pub(crate) fn is_smart_folder_synthetic_path(path: &Path) -> bool {
@@ -5885,7 +6002,9 @@ fn load_edit_key_sets(
     if wanted.contains(&FacetEditFlag::Rotation) {
         result.rotation = crate::rotation_db::RotationDb::open()
             .map_err(|error| format!("回転 DB を読み込めませんでした: {error}"))?
-            .load_rotated_keys();
+            .load_rotated_keys()
+            .into_keys()
+            .collect();
     }
     Ok(result)
 }
@@ -5944,7 +6063,9 @@ fn load_edit_key_sets_readonly(
     {
         result.rotation = crate::rotation_db::RotationDb::open_readonly()
             .map_err(|error| format!("回転 DB を読み込めませんでした: {error}"))?
-            .load_rotated_keys();
+            .load_rotated_keys()
+            .into_keys()
+            .collect();
     }
     Ok(result)
 }
@@ -5978,6 +6099,7 @@ fn build_smart_entry_sort_keys_for_request(
     facts: Option<&crate::rating_db::CompleteRatingFacts>,
     display_order: &crate::settings::GridDisplayOrder,
 ) -> Vec<SmartEntrySortKey> {
+    let request = without_lazy_metric_request(request);
     let sort = request.standard_fallback();
     let mut relative_parent_keys =
         HashMap::<PathBuf, Arc<crate::filename_sort::SortNameKey>>::new();
@@ -6038,7 +6160,9 @@ impl SmartFolderPresentation {
     fn current(app: &App, grouping: crate::settings::SubfolderExpansionOrder) -> Self {
         Self {
             file_type_visibility: app.settings.file_type_visibility.clone(),
-            order_request: crate::rating_sort::ListingOrderRequest::from_settings(&app.settings),
+            order_request: without_lazy_metric_request(
+                crate::rating_sort::ListingOrderRequest::from_settings(&app.settings),
+            ),
             display: app.settings.grid_display_order.normalized(),
             grouping,
         }
@@ -6053,9 +6177,11 @@ impl SmartFolderPresentation {
     ) -> Self {
         let from_state = |state: &crate::settings::FavoriteViewState| Self {
             file_type_visibility: app.settings.file_type_visibility.clone(),
-            order_request: crate::rating_sort::ListingOrderRequest::from_sort(
-                state.sort_order,
-                app.settings.rating_sort_unrated_position,
+            order_request: without_lazy_metric_request(
+                crate::rating_sort::ListingOrderRequest::from_sort(
+                    state.sort_order,
+                    app.settings.rating_sort_unrated_position,
+                ),
             ),
             display: state.grid_display_order.normalized(),
             grouping,
@@ -6107,7 +6233,7 @@ fn compare_smart_entries_for_request(
     b: &SmartFolderEntry,
     bk: &SmartEntrySortKey,
 ) -> std::cmp::Ordering {
-    match request {
+    match without_lazy_metric_request(request) {
         crate::rating_sort::ListingOrderRequest::Standard(sort) => {
             compare_smart_entries_within_group(sort, a, ak, b, bk)
         }
@@ -6148,36 +6274,19 @@ struct SmartFolderPrepareResources {
 
 fn prepared_converted_archive_path(
     path: &Path,
-    mut mtime: i64,
-    mut size: i64,
+    mtime: i64,
+    size: i64,
     db: Option<&crate::archive_cache::ArchiveCacheDb>,
-) -> ConvertedArchiveSourceState {
-    let mut source = path.to_path_buf();
-    let mut logical_source = (!crate::rar_loader::is_rar_path(path)).then(|| source.clone());
-    if crate::rar_loader::is_rar_path(path) {
-        match crate::rar_loader::inspect_for_direct_read(path) {
-            Ok(inspection)
-                if inspection.decision == crate::rar_loader::RarDirectReadDecision::Direct =>
-            {
-                return ConvertedArchiveSourceState::Direct(inspection.resolved_path);
-            }
-            Ok(inspection) => {
-                source = inspection.resolved_path;
-                logical_source = Some(source.clone());
-                if let Ok(metadata) = std::fs::metadata(&source) {
-                    mtime = crate::ui_helpers::mtime_secs(&metadata);
-                    size = metadata.len() as i64;
-                }
-            }
-            Err(_) => {}
-        }
-    }
-    db.and_then(|db| db.peek(&source, mtime, size))
-        .map(|path| ConvertedArchiveSourceState::CachedZip {
-            logical_source: source.clone(),
-            path,
-        })
-        .unwrap_or(ConvertedArchiveSourceState::Unavailable { logical_source })
+    cancel: &AtomicBool,
+) -> Option<ConvertedArchiveSourceState> {
+    let candidate = ConvertedArchiveCandidate {
+        archive_key: crate::path_key::normalize_keep_drive(path),
+        path: path.to_path_buf(),
+        mtime,
+        file_size: size,
+        idx: 0,
+    };
+    resolve_converted_archive_candidate(&candidate, db, cancel, 0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6190,7 +6299,7 @@ pub(crate) struct PreparedVideoFolderPinSeed {
 
 pub(crate) fn prepare_video_folder_pin_seeds(
     items: &[GridItem],
-    folder_pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPinSource>,
+    folder_pin_map: &HashMap<String, crate::folder_thumb_pins::FolderPin>,
     folder_pin_db: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
     folder_thumb_sort: crate::settings::SortOrder,
     folder_thumb_depth: u32,
@@ -6233,11 +6342,10 @@ pub(crate) fn prepare_video_folder_pin_seeds(
             continue;
         };
         resolved_seeds.push(PreparedVideoFolderPinSeed {
-            cache_key: format!(
-                "{}{}{}",
-                base_key,
-                crate::thumb_loader::CACHE_KEY_PIN_SUFFIX,
-                resolved.source_id
+            cache_key: resolved.pinned_cache_key(
+                &base_key,
+                crate::folder_thumb_pins::PinKeyMode::Exact,
+                None,
             ),
             video_path: resolved.abs_path,
             mtime: resolved.mtime,
@@ -6277,7 +6385,7 @@ struct EvaluatedSmartFolderMembership {
     rating_write_generation: u64,
     tags: HashMap<String, Vec<String>>,
     local_adjust: HashSet<String>,
-    converted_archive_paths: HashMap<String, ConvertedArchiveSourceState>,
+    converted_archive_paths: ConvertedArchiveSources,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6458,7 +6566,9 @@ fn evaluate_smart_folder_membership(
     };
     let mut converted_archive_paths = reused_metadata
         .map(|metadata| metadata.converted_archive_cache_paths.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            ConvertedArchiveSources::new(archive_cache_db.map_or(0, |db| db.revision()))
+        });
     if !reuse_metadata {
         for (index, entry) in snapshot.entries.iter().enumerate() {
             if index.is_multiple_of(METADATA_CHUNK_SIZE) && cancel.load(Ordering::Relaxed) {
@@ -6467,12 +6577,15 @@ fn evaluate_smart_folder_membership(
             if entry.kind != SmartFolderEntryKind::Archive {
                 continue;
             }
-            let state = prepared_converted_archive_path(
+            let Some(state) = prepared_converted_archive_path(
                 &entry.path,
                 entry.mtime,
                 entry.file_size.unwrap_or(0),
                 archive_cache_db,
-            );
+                cancel,
+            ) else {
+                return Ok(None);
+            };
             converted_archive_paths
                 .insert(crate::path_key::normalize_keep_drive(&entry.path), state);
         }
@@ -6610,6 +6723,7 @@ fn prepare_smart_folder(
     cancel: &AtomicBool,
     tx: &mpsc::Sender<SmartFolderPrepareEvent>,
 ) -> Result<Option<PreparedSmartFolder>, String> {
+    let request = without_lazy_metric_request(request);
     let reuse_metadata = reused_metadata.is_some();
     let reuse_resort_metadata_unchanged = reuse_metadata && removed_paths.is_empty();
     let total = snapshot.entries.len();
@@ -7041,10 +7155,14 @@ fn prepare_smart_folder(
                         return Ok(None);
                     }
                     if let Some(webp) = webp {
+                        let cover = crate::cover_identity::CoverIdentity::Page(
+                            crate::adjustment_db::normalize_path(&seed.video_path),
+                        );
                         let unchanged = entries.get(&seed.cache_key).is_some_and(|entry| {
                             entry.mtime == seed.mtime
                                 && entry.file_size == seed.file_size
                                 && entry.jpeg_data == webp
+                                && entry.cover == cover
                         });
                         if !unchanged
                             && !matches!(
@@ -7054,6 +7172,8 @@ fn prepare_smart_folder(
                                     seed.file_size,
                                     None,
                                     &webp,
+                                    &cover,
+                                    crate::cover_auto_material::AutoMaterial::NotAutomatic,
                                 ),
                                 Ok(true)
                             )
@@ -7511,7 +7631,9 @@ pub(crate) fn build_remote_smart_folder_entries(
     )
     .ok_or_else(|| "スマートフォルダの走査が中断されました".to_owned())?;
     let snapshot = scanned.snapshot;
-    let request = crate::rating_sort::ListingOrderRequest::from_settings(settings);
+    let request = without_lazy_metric_request(
+        crate::rating_sort::ListingOrderRequest::from_settings(settings),
+    );
     let rating_order = matches!(request, crate::rating_sort::ListingOrderRequest::Rating(_));
     let load_ratings = rating_order
         || smart_folder_definition_uses_metadata(
@@ -8011,7 +8133,9 @@ impl App {
         match spawn_smart_folder_result_count(
             snapshot,
             matches!(
-                crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
+                without_lazy_metric_request(
+                    crate::rating_sort::ListingOrderRequest::from_settings(&self.settings)
+                ),
                 crate::rating_sort::ListingOrderRequest::Rating(_)
             ),
             generation,
@@ -8081,7 +8205,9 @@ impl App {
         };
         match spawn_smart_folder_prepare(
             snapshot,
-            crate::rating_sort::ListingOrderRequest::from_settings(&self.settings),
+            without_lazy_metric_request(crate::rating_sort::ListingOrderRequest::from_settings(
+                &self.settings,
+            )),
             self.rating_session_write_generation,
             self.settings.grid_display_order.clone(),
             generation,
@@ -8231,9 +8357,9 @@ impl App {
                     .clone()
                     .or_else(|| self.effective_folder())
                     .filter(|path| !is_synthetic_view_path(path));
-                self.clear_smart_folder_view_state();
                 if let Some(path) = fallback {
-                    self.load_folder(path);
+                    // Retain the installed synthetic owner until the physical listing adopts.
+                    self.load_folder_after_temporary_view_exit(path);
                 } else {
                     self.enter_drive_list(None);
                 }
@@ -8297,7 +8423,7 @@ impl App {
         }
     }
 
-    /// 表示中の定義が削除された場合は orphan synthetic view を残さず元の場所へ戻す。
+    /// Retire a deleted definition immediately; keep its visible owner until return adoption.
     pub(crate) fn forget_smart_folder_definition(&mut self, definition_id: uuid::Uuid) {
         self.invalidate_smart_folder_definition(definition_id);
         self.smart_folder_removed_paths.remove(&definition_id);
@@ -8305,9 +8431,9 @@ impl App {
             return;
         }
         let return_to = self.smart_folder_saved_folder.clone();
-        self.clear_smart_folder_view_state();
         if let Some(path) = return_to {
-            self.load_folder(path);
+            // The destination's successful install retires this synthetic owner with its items.
+            self.load_folder_after_temporary_view_exit(path);
         } else {
             self.enter_drive_list(None);
         }
@@ -8546,7 +8672,7 @@ impl App {
         self.zip_enumerate_pending = None;
         self.fs_nav_after_pdf_enumerate = None;
         self.pdf_placeholder_count = None;
-        self.virtual_folder_writeback = None;
+        self.virtual_folder_parent = None;
         self.pdf_prefetch_grace_until = None;
         self.zip_nav = None;
         self.archive_source_override = None;
@@ -8640,8 +8766,13 @@ impl App {
         self.comic_pages = comic_pages;
         self.folder_pin_map = folder_pin_map;
         self.converted_archive_cache_paths = converted_archive_cache_paths;
+        self.catch_up_converted_archive_sources();
         self.current_color_cache_map = color_cache_map;
         self.current_color_catalog = color_catalog;
+        self.thumbnail_pool_catalog = super::ThumbnailPoolCatalog::View(synthetic);
+        // Restore every source, memory map and aspect owner before freshness
+        // reconciliation; no later assignment may resurrect a removed sample.
+        self.reconcile_restored_cover_thumbnails();
 
         let (tx, rx) = mpsc::channel();
         self.tx = tx.clone();
@@ -8663,6 +8794,7 @@ impl App {
                 self.folder_thumb_pin_db.clone(),
             );
         } else {
+            self.thumbnail_pool_catalog = super::ThumbnailPoolCatalog::None;
             self.reload_queue = None;
             self.heavy_io_queue = None;
         }
@@ -8867,6 +8999,10 @@ impl App {
         let Some(navigation) = navigation else {
             return false;
         };
+        if self.main_list_navigation_is_current(&navigation) {
+            // Finish against the old item space before inspecting the retained root.
+            self.end_page_edit_tools_for_viewer_item_change("smart_root_restore");
+        }
         let state = self
             .top_level_grid_view
             .smart_folder()
@@ -8898,17 +9034,24 @@ impl App {
         let Some(adoption) = self.prepare_main_list_adoption(navigation, destination) else {
             return false;
         };
-        self.adopt_main_list_navigation(adoption, |app| {
-            // Exact resident proof includes the parked root, definition, presentation and
-            // metadata. No event can interleave proof with this non-fallible moved install.
-            let synthetic = smart_folder_synthetic_path(definition_id);
-            app.transition_favorite_view_for_path(Some(&synthetic));
-            app.top_level_grid_view.replace_surface(
-                super::top_level_grid_view::TopLevelGridSurface::SmartFolder(root_state),
-            );
-            app.restore_adopted_smart_folder_session(definition_id, returned_root_entry.as_deref());
-            None
-        })
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::None,
+            |app, _boundary| {
+                // Exact resident proof includes the parked root, definition, presentation and
+                // metadata. No event can interleave proof with this non-fallible moved install.
+                let synthetic = smart_folder_synthetic_path(definition_id);
+                app.transition_favorite_view_for_path(Some(&synthetic));
+                app.top_level_grid_view.replace_surface(
+                    super::top_level_grid_view::TopLevelGridSurface::SmartFolder(root_state),
+                );
+                app.restore_adopted_smart_folder_session(
+                    definition_id,
+                    returned_root_entry.as_deref(),
+                );
+                None
+            },
+        )
     }
 
     pub(crate) fn poll_smart_folder(&mut self, ctx: &egui::Context) {
@@ -9245,6 +9388,10 @@ impl App {
             let _ = self.refresh_smart_folder_staged(id);
             return false;
         }
+        if self.smart_folder_source_lease().is_some() {
+            // Finish the outgoing draft before inspecting the candidate's metadata.
+            self.end_page_edit_tools_for_viewer_item_change("smart_prepared_projection");
+        }
         let PreparedSmartFolder {
             snapshot,
             presentation,
@@ -9371,10 +9518,14 @@ impl App {
             self.retire_smart_folder_payloads([Box::new(prepared) as RetiredSmartFolderPayload]);
             return false;
         };
-        self.adopt_main_list_navigation(adoption, |app| {
-            app.install_current_prepared_smart_folder(prepared);
-            None
-        })
+        self.adopt_main_list_navigation(
+            adoption,
+            super::MainListContextBoundaryPlan::None,
+            |app, _boundary| {
+                app.install_current_prepared_smart_folder(prepared);
+                None
+            },
+        )
     }
 
     /// Freshness was checked by the prepare owner before adoption. No worker or
@@ -10059,8 +10210,288 @@ impl App {
 }
 
 #[cfg(test)]
+#[path = "page_edit_smart_tests.rs"]
+mod page_edit_item_change_tests;
+
+#[cfg(all(test, windows))]
+#[path = "smart_folder_close_focus_tests.rs"]
+mod close_focus_tests;
+
+#[cfg(test)]
 mod tests {
+    // §1.898: 実ドライブのルートは判定だけに渡す。本物の Shell を実パスに呼ばせない。
+    // 実行経路のテストは一時フォルダ内の偽パスと差し替えを使う。
     use super::*;
+
+    #[test]
+    fn folder_order_removed_smart_definition_keeps_owner_until_physical_adoption() {
+        use crate::folder_order::{FolderOrderSave, physical_item_key};
+
+        let mut app = crate::app::setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        app.settings.auto_fullscreen_image_folders = false;
+        let root = app.tmp.path().join("manual-smart-return");
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbImage::new(2, 3).save(root.join("a.png")).unwrap();
+        app.load_folder(root.clone());
+        app.finish_direct_navigation_scan_for_test();
+        app.finish_page_identity_preparation_for_test();
+        // Seed the physical return target to verify the common scan worker
+        // reads its order before retiring the synthetic owner.
+        let listing_order: Vec<_> = app.items.iter().filter_map(physical_item_key).collect();
+        assert!(!listing_order.is_empty());
+        let actor = app.folder_order_handle().unwrap();
+        actor
+            .save(
+                &root,
+                FolderOrderSave {
+                    inventory: listing_order.iter().cloned().collect(),
+                    listing_order,
+                    revision: 71,
+                },
+            )
+            .unwrap();
+        assert!(
+            actor
+                .read(&root)
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap()
+                .is_some()
+        );
+        let mut definition = crate::settings::SmartFolderDefinition::new("manual return");
+        definition.rules.push(crate::settings::SmartFolderRule::new(
+            root.clone(),
+            true,
+            Default::default(),
+        ));
+        let id = definition.id;
+        app.settings.smart_folders.push(definition);
+        app.open_smart_folder(id, false);
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.items_are_smart_folder_view || app.smart_folder_busy() {
+            assert!(Instant::now() < deadline, "smart folder did not adopt");
+            app.poll_smart_folder(&ctx);
+            app.poll_sidecar_restore(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.finish_page_identity_preparation_for_test();
+        let old_folder = app.current_folder.clone();
+        let old_generation = app.items_generation;
+        let old_items = app.items.clone();
+        app.settings
+            .smart_folders
+            .retain(|definition| definition.id != id);
+        app.forget_smart_folder_definition(id);
+        assert!(app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, Some(id));
+        assert_eq!(app.current_folder, old_folder);
+        assert_eq!(app.items_generation, old_generation);
+        assert_eq!(app.items, old_items);
+        app.finish_direct_navigation_scan_for_test();
+        app.finish_page_identity_preparation_for_test();
+        assert_eq!(app.current_folder.as_deref(), Some(root.as_path()));
+        assert!(!app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, None);
+        assert_eq!(app.items_generation, old_generation + 1);
+    }
+
+    #[test]
+    fn section1853_deleted_smart_return_wait_keeps_owner_and_rejects_deleted_definition() {
+        for from_child in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.active_quick_folder_slot = None;
+            let target = app.tmp.path().join("smart-return");
+            let child = target.join("child");
+            std::fs::create_dir_all(&child).unwrap();
+            let id = install_smart_identity_test_root_with_items(
+                &mut app,
+                Default::default(),
+                vec![
+                    GridItem::Folder(target.clone()),
+                    GridItem::Folder(child.clone()),
+                ],
+            );
+            let definition = app
+                .top_level_grid_view
+                .smart_folder_session()
+                .unwrap()
+                .root_snapshot()
+                .unwrap()
+                .definition
+                .clone();
+            app.settings.smart_folders = vec![definition];
+            let mut state = super::super::top_level_grid_view::SmartFolderViewState::root(
+                id,
+                vec![target.clone()],
+            );
+            if from_child {
+                let grid = app.take_visible_smart_folder_grid();
+                let mut session = app.top_level_grid_view.take_smart_folder_session().unwrap();
+                session.phase = SmartFolderOpenPhase::Child {
+                    logical_path: target.clone(),
+                    parked_root: SmartFolderRootPayload::Visible(grid),
+                };
+                app.top_level_grid_view
+                    .install_smart_folder_session(session);
+                assert!(state.enter_containing_path(&target));
+                app.current_folder = Some(target.clone());
+                app.items_are_smart_folder_view = false;
+                app.items = vec![GridItem::Folder(child.clone())];
+                app.thumbnails = vec![ThumbnailState::Failed];
+                app.image_metas = vec![None];
+                app.visible_indices = vec![0];
+                app.page_identity_index = Arc::new(
+                    super::super::file_type_resume::PreparedPageIdentityIndex::prepare(
+                        &app.items,
+                        None,
+                        Default::default(),
+                    ),
+                );
+                assert!(app.preserve_smart_folder_session_for_load(&target));
+            }
+            app.top_level_grid_view.replace_surface(
+                super::super::top_level_grid_view::TopLevelGridSurface::SmartFolder(state.clone()),
+            );
+            app.smart_folder_saved_folder = Some(target.clone());
+            app.address = "Smart display before return".into();
+            app.smart_folder_removed_paths
+                .insert(id, HashSet::from(["old tombstone".into()]));
+            let before_folder = app.current_folder.clone();
+            let before_items = app.items.clone();
+            let before_generation = app.items_generation;
+            // A user deletes the definition before calling the existing forget boundary.
+            app.settings.smart_folders.clear();
+            let child_scan = scan_directory_with_settings(&target, &app.settings).unwrap();
+            let scans = super::super::folder_scan::caller_scan_count_for_test();
+            app.forget_smart_folder_definition(id);
+            assert!(app.direct_navigation_scan_pending());
+            assert!(
+                app.folder_pane_open_pending
+                    .as_ref()
+                    .unwrap()
+                    .navigation
+                    .as_ref()
+                    .unwrap()
+                    .exits_temporary_view()
+            );
+            assert_eq!(app.current_folder, before_folder);
+            assert_eq!(app.items, before_items);
+            assert_eq!(app.current_smart_folder_id, Some(id));
+            assert_eq!(app.smart_folder_saved_folder.as_ref(), Some(&target));
+            assert_eq!(app.top_level_grid_view.smart_folder(), Some(&state));
+            assert!(app.top_level_grid_view.smart_folder_session().is_some());
+            assert!(!app.smart_folder_removed_paths.contains_key(&id));
+            assert!(app.smart_folder_transition.is_none());
+            app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+            assert_eq!(app.items_generation, before_generation);
+            assert_eq!(app.items, before_items);
+            assert_eq!(app.address, "Smart display before return");
+            assert!(app.top_level_grid_view.smart_folder_session().is_some());
+
+            // The retained rows are safe to operate: existing refresh admission reports the
+            // missing definition, and resident-child adoption rejects its invalidated root.
+            assert!(app.refresh_smart_folder_staged(id).is_none());
+            assert!(
+                app.begin_smart_physical_navigation(
+                    target.clone(),
+                    SmartChildKind::Folder,
+                    false,
+                    Some(child_scan),
+                    None,
+                    StartupListIntent::ExplicitList,
+                )
+                .is_ok()
+            );
+            app.poll_smart_folder(&egui::Context::default());
+            assert!(app.smart_folder_transition.is_none());
+            assert_eq!(app.current_folder, before_folder);
+            assert_eq!(app.items, before_items);
+            assert!(app.top_level_grid_view.smart_folder_session().is_some());
+
+            app.forget_smart_folder_definition(id);
+            app.finish_direct_navigation_scan_for_test();
+            assert_eq!(
+                super::super::folder_scan::caller_scan_count_for_test(),
+                scans
+            );
+            assert_eq!(app.current_folder.as_ref(), Some(&target));
+            assert_eq!(app.address, target.to_string_lossy());
+            assert!(app.items.contains(&GridItem::Folder(child)));
+            assert!(!app.items_are_smart_folder_view);
+            assert!(app.current_smart_folder_id.is_none());
+            assert!(app.smart_folder_saved_folder.is_none());
+            assert!(app.top_level_grid_view.smart_folder().is_none());
+            assert!(app.top_level_grid_view.smart_folder_session().is_none());
+        }
+    }
+
+    #[test]
+    fn section1853_cancelled_smart_origin_fallback_keeps_visible_owner_until_install() {
+        let mut app = crate::app::setup_app_for_test();
+        app.active_quick_folder_slot = None;
+        let target = app.tmp.path().join("smart-fallback");
+        std::fs::create_dir_all(target.join("child")).unwrap();
+        let id = install_smart_identity_test_root_with_items(
+            &mut app,
+            Default::default(),
+            vec![
+                GridItem::Folder(target.clone()),
+                GridItem::Folder(target.join("child")),
+            ],
+        );
+        app.top_level_grid_view.replace_surface(
+            super::super::top_level_grid_view::TopLevelGridSurface::SmartFolder(
+                super::super::top_level_grid_view::SmartFolderViewState::root(
+                    id,
+                    vec![target.clone()],
+                ),
+            ),
+        );
+        app.smart_folder_saved_folder = Some(target.clone());
+        let before_items = app.items.clone();
+        let before_folder = app.current_folder.clone();
+        let origin = super::super::top_level_grid_view::TopLevelGridRestore::SmartFolder(
+            super::super::top_level_grid_view::SmartFolderViewState::root(
+                uuid::Uuid::new_v4(),
+                Vec::new(),
+            )
+            .into(),
+        );
+        let scans = super::super::folder_scan::caller_scan_count_for_test();
+        app.restore_cancelled_smart_folder_prior(origin.clone());
+        assert!(app.direct_navigation_scan_pending());
+        assert!(
+            app.folder_pane_open_pending
+                .as_ref()
+                .unwrap()
+                .navigation
+                .as_ref()
+                .unwrap()
+                .exits_temporary_view()
+        );
+        app.cancel_folder_pane_open(PaneOpenRestoreExit::Abandoned);
+        assert_eq!(app.current_folder, before_folder);
+        assert_eq!(app.items, before_items);
+        assert!(app.items_are_smart_folder_view);
+        assert_eq!(app.current_smart_folder_id, Some(id));
+        assert_eq!(app.smart_folder_saved_folder.as_ref(), Some(&target));
+        assert!(app.top_level_grid_view.smart_folder_session().is_some());
+        app.restore_cancelled_smart_folder_prior(origin);
+        app.finish_direct_navigation_scan_for_test();
+        assert_eq!(
+            super::super::folder_scan::caller_scan_count_for_test(),
+            scans
+        );
+        assert_eq!(app.current_folder.as_ref(), Some(&target));
+        assert!(!app.items_are_smart_folder_view);
+        assert!(app.current_smart_folder_id.is_none());
+        assert!(app.smart_folder_saved_folder.is_none());
+        assert!(app.top_level_grid_view.smart_folder().is_none());
+        assert!(app.top_level_grid_view.smart_folder_session().is_none());
+    }
 
     #[test]
     fn g1_smart_real_handler_reopen_restores_legacy_flow_and_book_return() {
@@ -10081,7 +10512,8 @@ mod tests {
             for name in ["01.png", "02.png"] {
                 image::RgbImage::new(2, 3).save(book.join(name)).unwrap();
             }
-            app.load_folder(book.clone());
+            // §1.853: adopt the source directory scan before checking its Book presentation.
+            app.load_folder_and_finish_for_test(book.clone());
             app.settle_open_path_classification_for_test();
             app.finish_page_identity_preparation_for_test();
             assert!(matches!(app.projection_recipe, ProjectionRecipe::Book(_)));
@@ -10396,10 +10828,11 @@ mod tests {
         let (_path, _owner) = stage_smart_epub_conversion(&mut app);
         assert!(smart_epub_waiting(&app));
         app.epub_convert.as_mut().unwrap().deferred_fullscreen = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
             history_trigger: HistoryTrigger::UserChosen,
             resume_slideshow: false,
             target: DeferredFsTarget::None,
-            resume_to_last_page: false,
+            resume_to_last_page: (false).into(),
             from_explicit_open: false,
             preserve_after_password_prompt: false,
         });
@@ -10644,7 +11077,7 @@ mod tests {
         assert!(smart_epub_waiting(&app));
         assert_eq!(app.current_folder, before);
         app.finish_epub_convert(crate::ui_dialogs::epub_convert::EpubConvertExit::Abort);
-        app.load_folder(next.clone());
+        app.load_folder_and_finish_for_test(next.clone());
         assert_eq!(app.current_folder.as_deref(), Some(next.as_path()));
     }
 
@@ -11935,6 +12368,20 @@ mod tests {
         app: &mut crate::app::App,
         policy: crate::file_type_visibility::FileTypeVisibility,
     ) -> uuid::Uuid {
+        install_smart_identity_test_root_with_items(
+            app,
+            policy,
+            [r"C:\Smart\a.jpg", r"C:\Smart\b.jpg"]
+                .map(|path| GridItem::Image(path.into()))
+                .to_vec(),
+        )
+    }
+
+    pub(super) fn install_smart_identity_test_root_with_items(
+        app: &mut crate::app::App,
+        policy: crate::file_type_visibility::FileTypeVisibility,
+        items: Vec<GridItem>,
+    ) -> uuid::Uuid {
         let definition = crate::settings::SmartFolderDefinition::new("reading identities");
         let definition_id = definition.id;
         app.settings.file_type_visibility = policy.clone();
@@ -11963,9 +12410,7 @@ mod tests {
                 presentation,
                 app.smart_folder_metadata_revision,
             ));
-        app.items = [r"C:\Smart\a.jpg", r"C:\Smart\b.jpg"]
-            .map(|path| GridItem::Image(path.into()))
-            .to_vec();
+        app.items = items;
         app.thumbnails = vec![ThumbnailState::Failed, ThumbnailState::Failed];
         app.image_metas = vec![None, None];
         app.visible_indices = vec![0, 1];
@@ -11978,6 +12423,86 @@ mod tests {
             ),
         );
         definition_id
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_898_normalized_smart_path_restores_and_opens_resident_root() {
+        // 911284580 は判定 true のパスから ID を取れず、復元 false／open Ignored になる。
+        for through_open in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            app.indexer_init.mark_unavailable_if_not_ready();
+            app.active_quick_folder_slot = None;
+            let items = ["a.jpg", "b.jpg"]
+                .map(|name| GridItem::Image(app.tmp.path().join(name)))
+                .to_vec();
+            let id =
+                install_smart_identity_test_root_with_items(&mut app, Default::default(), items);
+            let definition = app
+                .top_level_grid_view
+                .smart_folder_session()
+                .unwrap()
+                .root_snapshot()
+                .unwrap()
+                .definition
+                .clone();
+            app.settings.smart_folders = vec![definition.clone()];
+            let grid = app.take_visible_smart_folder_grid();
+            let mut session = app.top_level_grid_view.take_smart_folder_session().unwrap();
+            let child = app.tmp.path().join("child");
+            session.phase = SmartFolderOpenPhase::Child {
+                logical_path: child.clone(),
+                parked_root: SmartFolderRootPayload::Visible(grid),
+            };
+            app.top_level_grid_view
+                .install_smart_folder_session(session);
+            let mut state = super::super::top_level_grid_view::SmartFolderViewState::root(
+                id,
+                vec![child.clone()],
+            );
+            assert!(state.enter_containing_path(&child));
+            app.top_level_grid_view.replace_surface(
+                super::super::top_level_grid_view::TopLevelGridSurface::SmartFolder(state),
+            );
+            app.current_folder = Some(child);
+            app.items_are_smart_folder_view = false;
+            assert!(app.resident_smart_root_restore_is_exact(&definition));
+            let path = crate::data_dir::get()
+                .join("unused")
+                .join("..")
+                .join("__smart_folder__")
+                .join(id.to_string());
+            assert!(is_smart_folder_synthetic_path(&path));
+            assert_eq!(smart_folder_id_from_synthetic_path(&path), Some(id));
+            if through_open {
+                let outcome = app.load_folder_or_convert_archive_with_auto_fullscreen_classified(
+                    path,
+                    false,
+                    crate::app::OpenRequestOwner::Navigation,
+                    Some(crate::app::OpenPathKind::Directory),
+                    None,
+                    crate::app::StartupListIntent::ExplicitList,
+                );
+                assert_eq!(outcome, crate::app::FolderOpenOutcome::Loaded);
+            } else {
+                assert!(app.restore_smart_folder_for_synthetic_path(&path));
+            }
+            assert_eq!(app.current_smart_folder_id, Some(id));
+            assert!(app.items_are_smart_folder_view);
+            assert_eq!(
+                app.effective_folder(),
+                Some(smart_folder_synthetic_path(id))
+            );
+            assert!(matches!(
+                app.top_level_grid_view
+                    .smart_folder_session()
+                    .unwrap()
+                    .phase,
+                SmartFolderOpenPhase::Root
+            ));
+            assert!(app.smart_folder_pending.is_none());
+            assert!(app.smart_folder_transition.is_none());
+        }
     }
 
     fn park_smart_identity_test_root(app: &mut crate::app::App, grid: SmartFolderPreparedGrid) {
@@ -12002,6 +12527,193 @@ mod tests {
                 app.settings.file_type_visibility.clone(),
             ),
         );
+    }
+
+    #[test]
+    fn smart_root_source_transfer_retains_revision_and_catches_changes_before_restore() {
+        let mut app = crate::app::setup_app_for_test();
+        let definition_id = install_smart_identity_test_root(&mut app, Default::default());
+        let db = app.archive_cache_db.clone().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let source = files.path().join("book.rar");
+        let key = crate::path_key::normalize_keep_drive(&source);
+        let cached = files.path().join("book.zip");
+        db.record(
+            &source,
+            1,
+            2,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            3,
+            1,
+            false,
+        )
+        .unwrap();
+        app.converted_archive_cache_paths = ConvertedArchiveSources::new(db.revision());
+        app.converted_archive_cache_paths.insert(
+            key.clone(),
+            ConvertedArchiveSourceState::CachedZip {
+                logical_source: source.clone(),
+                path: cached,
+            },
+        );
+        let retained = app.converted_archive_cache_paths.clone();
+        let grid = app.take_visible_smart_folder_grid();
+        assert_eq!(grid.converted_archive_cache_paths, retained);
+        assert!(app.converted_archive_cache_paths.is_empty());
+        park_smart_identity_test_root(&mut app, grid);
+        db.delete_entry(&source).unwrap();
+
+        assert!(app.restore_prepared_smart_folder_session(definition_id, None));
+        assert_eq!(
+            app.converted_archive_cache_paths.synced_revision(),
+            db.revision()
+        );
+        assert_eq!(
+            app.converted_archive_cache_paths.get(&key),
+            Some(&ConvertedArchiveSourceState::Pending)
+        );
+    }
+
+    #[test]
+    fn cover_rotation_prepared_smart_root_rechecks_retained_legacy_materials_on_restore() {
+        use crate::cover_source_scope::{CoverSourceScope, LoadedCoverIdentity};
+        use crate::rotation_db::Rotation;
+
+        let mut app = crate::app::setup_app_for_test();
+        let definition_id = install_smart_identity_test_root(&mut app, Default::default());
+        let ctx = egui::Context::default();
+        let book = PathBuf::from("c:/smart/book.zip");
+        let key = crate::adjustment_db::zip_entry_key(&book, "cover.png");
+        let tex = ctx.load_texture(
+            "retained-smart-cover",
+            egui::ColorImage::filled([2, 1], egui::Color32::WHITE),
+            Default::default(),
+        );
+        app.items = vec![GridItem::ZipFile(book.clone()); 4];
+        app.thumbnails = [
+            LoadedCoverIdentity::Legacy {
+                scope: Some(CoverSourceScope::archive(&book)),
+            },
+            LoadedCoverIdentity::Page(key.clone()),
+            LoadedCoverIdentity::Legacy { scope: None },
+            LoadedCoverIdentity::Unknown,
+        ]
+        .into_iter()
+        .map(|identity| {
+            let mut state = ThumbnailState::loaded_raster(
+                tex.clone(),
+                crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+                false,
+                2,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((2, 1)),
+                None,
+            );
+            if let ThumbnailState::Loaded { cover, .. } = &mut state {
+                *cover = identity;
+            }
+            state
+        })
+        .collect();
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        let grid = app.take_visible_smart_folder_grid();
+        park_smart_identity_test_root(&mut app, grid);
+        app.update_rotation_page_owner([(key, Rotation::Cw90)]);
+
+        assert!(app.restore_prepared_smart_folder_session(definition_id, None));
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        for idx in 1..4 {
+            assert!(
+                matches!(&app.thumbnails[idx], ThumbnailState::Loaded { tex: restored, .. }
+                if restored.id() == tex.id())
+            );
+        }
+        assert_eq!(app.grid_tile_rotation(1), Rotation::Cw90);
+        assert_eq!(app.grid_tile_rotation(2), Rotation::None);
+        assert_eq!(app.grid_tile_rotation(3), Rotation::None);
+    }
+
+    #[test]
+    fn smart_folder_cover_cache_restore_does_not_resurrect_stale_auto_aspect() {
+        use crate::cover_auto_material::{AutoCropResults, AutoMaterial};
+        use crate::cover_rotation_cache::{AutoCoverSlot, BookCoverId, InvalidationCompletion};
+        use crate::cover_source_scope::LoadedCoverIdentity;
+
+        let mut app = crate::app::setup_app_for_test();
+        let definition_id = install_smart_identity_test_root(&mut app, Default::default());
+        let ctx = egui::Context::default();
+        let book = PathBuf::from("c:/smart/book.zip");
+        let slot = AutoCoverSlot {
+            logical_book: BookCoverId::from_grid_item(&GridItem::ZipFile(book.clone())).unwrap(),
+            representative_page_key: crate::adjustment_db::zip_entry_key(&book, "cover.png"),
+        };
+        let old_stamp = app.cover_rotation_cache.stamp(slot.clone());
+        let tex = ctx.load_texture(
+            "smart-cover-cache-restore",
+            egui::ColorImage::filled([2, 1], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let mut automatic = ThumbnailState::loaded_raster(
+            tex.clone(),
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            2,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((2, 1)),
+            None,
+        );
+        if let ThumbnailState::Loaded {
+            cover,
+            auto_material,
+            cover_cache_stamp,
+            ..
+        } = &mut automatic
+        {
+            *cover = LoadedCoverIdentity::Page(slot.representative_page_key.clone());
+            *auto_material = AutoMaterial::Automatic(AutoCropResults::new([None; 4]));
+            *cover_cache_stamp = old_stamp.clone();
+        }
+        let unchanged = ThumbnailState::loaded_raster(
+            tex.clone(),
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            2,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((2, 1)),
+            None,
+        );
+        app.items = vec![
+            GridItem::ZipFile(book),
+            GridItem::Image(PathBuf::from("c:/smart/unchanged.png")),
+        ];
+        app.thumbnails = vec![automatic, unchanged];
+        app.rebuild_auto_aspect_samples_from_loaded();
+        assert_eq!(app.auto_aspect.samples.get(&0), Some(&0.5));
+        assert_eq!(app.auto_aspect.samples.get(&1), Some(&0.5));
+        let grid = app.take_visible_smart_folder_grid();
+        assert_eq!(grid.layout.auto_aspect.samples.get(&0), Some(&0.5));
+        park_smart_identity_test_root(&mut app, grid);
+
+        // Invalidation completes while the root's pixels and samples are retained.
+        app.cover_rotation_cache
+            .complete_for_test(InvalidationCompletion {
+                affected_slots: vec![slot],
+                ..Default::default()
+            });
+        app.poll_cover_rotation_cache(&ctx);
+        assert!(!app.cover_rotation_cache.is_current(&old_stamp));
+
+        assert!(app.restore_prepared_smart_folder_session(definition_id, None));
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        assert!(!app.auto_aspect.samples.contains_key(&0));
+        assert_eq!(app.auto_aspect.samples.get(&1), Some(&0.5));
+        assert_eq!(app.auto_aspect.samples.len(), 1);
+        assert!(matches!(
+            &app.thumbnails[1],
+            ThumbnailState::Loaded { tex: restored, .. } if restored.id() == tex.id()
+        ));
     }
 
     #[test]
@@ -12479,6 +13191,153 @@ mod tests {
             assert_eq!(app.items, original_items);
             assert!(Arc::ptr_eq(&app.page_identity_index, &current));
         }
+    }
+
+    fn assert_smart_membership_reconciles_published_source(cached_zip: bool) {
+        use crate::app::{ConvertedArchiveCachePathsMsg, ConvertedArchiveCachePathsPending};
+        use crate::thumb_loader::ConvertedSourceBinding;
+
+        let mut app = crate::app::setup_app_for_test();
+        install_smart_identity_test_root(&mut app, Default::default());
+        let source = PathBuf::from(r"C:\Smart\book.rar");
+        let cached = PathBuf::from(r"C:\Cache\book.zip");
+        let archive_key = crate::path_key::normalize_keep_drive(&source);
+        let direct = ConvertedArchiveSourceState::Direct(source.clone());
+        let converted = ConvertedArchiveSourceState::CachedZip {
+            logical_source: source.clone(),
+            path: cached.clone(),
+        };
+        let (previous, published, stale_read, matching_read) = if cached_zip {
+            (direct, converted, &source, &cached)
+        } else {
+            (converted, direct, &cached, &source)
+        };
+        app.items = vec![
+            GridItem::ConvertibleArchive {
+                path: source.clone(),
+                format: crate::archive_converter::ArchiveFormat::Rar,
+            },
+            GridItem::ZipDir {
+                zip_path: source.clone(),
+                dir_prefix: "chapter/".into(),
+                is_archive: false,
+                representative: Some("chapter/cover.jpg".into()),
+            },
+        ];
+        app.page_identity_index = Arc::new(
+            super::super::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &app.items,
+                None,
+                Default::default(),
+            ),
+        );
+        app.top_level_grid_view
+            .smart_folder_session_mut()
+            .unwrap()
+            .item_rating_masks = Some(vec![[true; 6]; 2]);
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "smart-membership-source-publication",
+            egui::ColorImage::filled([2, 1], egui::Color32::WHITE),
+            Default::default(),
+        );
+        app.thumbnails = [stale_read, matching_read]
+            .into_iter()
+            .map(|read_archive| {
+                let mut thumbnail = ThumbnailState::loaded_raster(
+                    texture.clone(),
+                    crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+                    false,
+                    2,
+                    crate::source_coverage::SourceCoverage::FullSource,
+                    Some((2, 1)),
+                    None,
+                );
+                if let ThumbnailState::Loaded {
+                    converted_source_binding,
+                    ..
+                } = &mut thumbnail
+                {
+                    *converted_source_binding = Some(ConvertedSourceBinding {
+                        archive_key: archive_key.clone(),
+                        read_archive: crate::path_key::normalize_keep_drive(read_archive),
+                    });
+                }
+                thumbnail
+            })
+            .collect();
+        let revision = app.archive_cache_db.as_ref().unwrap().revision();
+        app.converted_archive_cache_paths = ConvertedArchiveSources::new(revision);
+        app.converted_archive_cache_paths
+            .insert(archive_key.clone(), previous);
+        let (mut prepared, pending) = smart_membership_identity_test_result(&app);
+        let mut incoming = ConvertedArchiveSources::new(revision);
+        incoming.insert(archive_key.clone(), published.clone());
+        prepared.prepared.metadata.aggregate = Some(
+            super::super::subfolder_expansion::PreparedAggregateMetadata {
+                adjustment_page_params: HashMap::new(),
+                export_crop_page_settings: HashMap::new(),
+                view_trim_page_overrides: HashMap::new(),
+                mask_pages: HashSet::new(),
+                conceal_pages: HashSet::new(),
+                comic_pages: HashSet::new(),
+                folder_pin_map: HashMap::new(),
+                converted_archive_cache_paths: incoming,
+                catalog: None,
+            },
+        );
+
+        app.install_smart_folder_rating_membership(prepared, pending);
+        assert_eq!(
+            app.converted_archive_cache_paths.get(&archive_key),
+            Some(&published)
+        );
+        let evicted_at_publication = matches!(app.thumbnails[0], ThumbnailState::Evicted);
+        assert!(
+            matches!(&app.thumbnails[1], ThumbnailState::Loaded { tex, .. }
+            if tex.id() == texture.id())
+        );
+
+        // A previously queued equivalent reply sees changed=false. Publication itself
+        // must reconcile retained materials; this reply cannot repair a missed check.
+        let (tx, rx) = mpsc::channel();
+        tx.send(ConvertedArchiveCachePathsMsg::Resolved {
+            archive_key,
+            state: published,
+            idx: 0,
+            ordinal: 1,
+            elapsed_ms: 0.0,
+            input_seq: 0,
+        })
+        .unwrap();
+        app.converted_archive_cache_paths_pending = Some(ConvertedArchiveCachePathsPending {
+            generation: app.items_generation,
+            cascade_depth: app.settings.folder_thumb_depth as usize,
+            cancel: Arc::new(AtomicBool::new(false)),
+            desired_indices: Arc::new(std::sync::RwLock::new(HashSet::from([0]))),
+            rx,
+            pin_archive_dependencies: HashMap::new(),
+        });
+        app.poll_converted_archive_cache_paths(&ctx);
+        assert!(
+            evicted_at_publication,
+            "membership publication kept a stale Loaded material"
+        );
+        assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+        assert!(
+            matches!(&app.thumbnails[1], ThumbnailState::Loaded { tex, .. }
+            if tex.id() == texture.id())
+        );
+    }
+
+    #[test]
+    fn smart_membership_source_publication_reconciles_direct_to_cached_zip() {
+        assert_smart_membership_reconciles_published_source(true);
+    }
+
+    #[test]
+    fn smart_membership_source_publication_reconciles_cached_zip_to_direct() {
+        assert_smart_membership_reconciles_published_source(false);
     }
 
     #[test]
@@ -13562,6 +14421,246 @@ mod tests {
     }
 
     #[test]
+    fn prepared_converted_rar_uses_cached_zip_before_direct_read() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let source = data.path().join("direct.rar");
+        let cached = data.path().join("converted.zip");
+        std::fs::write(&source, crate::rar_loader::direct_read_test_fixture_bytes()).unwrap();
+        std::fs::write(&cached, b"converted cache").unwrap();
+        let meta = std::fs::metadata(&source).unwrap();
+        let mtime = crate::ui_helpers::mtime_secs(&meta);
+        let size = meta.len() as i64;
+        let cancel = AtomicBool::new(false);
+        let direct = prepared_converted_archive_path(&source, mtime, size, None, &cancel).unwrap();
+        assert!(
+            matches!(direct.read_source(), ConvertedArchiveSourceState::Direct(path) if path == &source)
+        );
+
+        let db = crate::archive_cache::ArchiveCacheDb::open().unwrap();
+        db.record(
+            &source,
+            mtime,
+            size,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            15,
+            2,
+            false,
+        )
+        .unwrap();
+        let prepared =
+            prepared_converted_archive_path(&source, mtime, size, Some(&db), &cancel).unwrap();
+        assert!(matches!(
+            prepared.read_source(),
+            ConvertedArchiveSourceState::CachedZip { logical_source, path }
+                if logical_source == &source && path == &cached
+        ));
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            prepared_converted_archive_path(&source, mtime, size, Some(&db), &cancel).is_none()
+        );
+    }
+
+    #[test]
+    fn smart_membership_merge_catches_each_source_map_up_from_its_own_revision() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let db = crate::archive_cache::ArchiveCacheDb::open().unwrap();
+        let first = PathBuf::from(r"C:\Books\first.rar");
+        let second = PathBuf::from(r"C:\Books\second.7z");
+        let first_key = crate::path_key::normalize_keep_drive(&first);
+        let second_key = crate::path_key::normalize_keep_drive(&second);
+        let cached = PathBuf::from(r"C:\Cache\first.zip");
+        let mut displayed = ConvertedArchiveSources::new(db.revision());
+        displayed.insert(
+            first_key.clone(),
+            ConvertedArchiveSourceState::Direct(first.clone()),
+        );
+        db.record(
+            &first,
+            1,
+            2,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &cached,
+            3,
+            1,
+            false,
+        )
+        .unwrap();
+        let resolved = ConvertedArchiveSourceState::CachedZip {
+            logical_source: first.clone(),
+            path: cached.clone(),
+        };
+        let mut prepared = ConvertedArchiveSources::new(db.revision());
+        prepared.insert(first_key.clone(), resolved.clone());
+        prepared.insert(
+            second_key.clone(),
+            ConvertedArchiveSourceState::Unavailable {
+                logical_source: Some(second.clone()),
+            },
+        );
+        db.record(
+            &second,
+            4,
+            5,
+            crate::archive_converter::ArchiveFormat::SevenZ,
+            &cached,
+            3,
+            1,
+            false,
+        )
+        .unwrap();
+
+        assert!(displayed.merge_caught_up(prepared, Some(&db)));
+        assert_eq!(displayed.synced_revision(), db.revision());
+        assert_eq!(displayed.get(&first_key), Some(&resolved));
+        assert_eq!(
+            displayed.get(&second_key),
+            Some(&ConvertedArchiveSourceState::Pending)
+        );
+        assert!(!displayed.catch_up(Some(&db)));
+    }
+
+    #[test]
+    fn smart_full_prepare_video_seed_upgrades_identity_only_and_then_preserves_the_row() {
+        use crate::cover_identity::CoverIdentity;
+        use crate::folder_thumb_pins::{FileKind, FolderPinSource};
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("sources");
+        let folder = root.join("pinned");
+        std::fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("clip.mp4");
+        std::fs::write(&video, b"video metadata only").unwrap();
+        let webp =
+            crate::catalog::encode_thumb_webp(&image::DynamicImage::new_rgb8(8, 12), 32, 80.0)
+                .unwrap()
+                .0;
+        let video_db = crate::video_pins::VideoPinDb::open().unwrap();
+        video_db.set_pin(&video, 1.0, &webp).unwrap();
+        let pins = Arc::new(
+            crate::folder_thumb_pins::FolderThumbPinDb::open_at(&data.path().join("pins.db"))
+                .unwrap(),
+        );
+        let source = FolderPinSource::File {
+            rel: "clip.mp4".into(),
+            kind: FileKind::Video,
+        };
+        pins.set(&folder, &source).unwrap();
+        let mut definition = crate::settings::SmartFolderDefinition::new("video seed");
+        definition.rules.push(rule(
+            uuid::Uuid::new_v4(),
+            root.clone(),
+            true,
+            true,
+            Default::default(),
+        ));
+        let mut entry = smart_entry(folder.to_str().unwrap(), 0, "");
+        entry.source_root = root;
+        entry.source_id = definition.rules[0].id;
+        entry.kind = SmartFolderEntryKind::Folder;
+        let snapshot = SmartFolderSnapshot {
+            file_type_visibility: Default::default(),
+            definition,
+            entries: Arc::new(vec![entry]),
+            video_thumb_overrides: HashMap::new(),
+            diag: SmartFolderDiag::default(),
+        };
+        let cache = data.path().join("catalogs");
+        let resources = SmartFolderPrepareResources {
+            catalog_work: crate::catalog::CatalogWork::capture(&cache),
+            prepare_catalog: true,
+            load_video_pins: true,
+            folder_thumb_sort: crate::settings::SortOrder::Numeric,
+            folder_thumb_depth: 3,
+            folder_pin_db: Some(pins),
+            ..Default::default()
+        };
+        let resolved = crate::folder_thumb_pins::resolve_pin_target(&folder, &source).unwrap();
+        let base = crate::thumb_loader::folder_thumb_cache_key_for_path(
+            &folder,
+            true,
+            resources.folder_thumb_sort,
+            resources.folder_thumb_depth,
+            crate::catalog::FolderThumbProvenance::Seeded,
+        )
+        .unwrap();
+        let key =
+            resolved.pinned_cache_key(&base, crate::folder_thumb_pins::PinKeyMode::Exact, None);
+        let catalog = crate::catalog::CatalogDb::open(
+            &cache,
+            &smart_folder_synthetic_path(snapshot.definition.id),
+        )
+        .unwrap();
+        catalog
+            .save_seeded_folder_bytes(
+                &key,
+                resolved.mtime,
+                resolved.file_size,
+                None,
+                &webp,
+                &CoverIdentity::Legacy,
+                crate::cover_auto_material::AutoMaterial::NotAutomatic,
+            )
+            .unwrap();
+        let before = catalog.revision_state();
+        let cancel = AtomicBool::new(false);
+        let (tx, _rx) = mpsc::channel();
+        let prepare = || {
+            prepare_smart_folder(
+                snapshot.clone(),
+                crate::rating_sort::ListingOrderRequest::Standard(
+                    crate::settings::SortOrder::FileName,
+                ),
+                0,
+                Default::default(),
+                false,
+                false,
+                HashSet::new(),
+                HashSet::new(),
+                false,
+                false,
+                false,
+                None,
+                None,
+                resources.clone(),
+                &cancel,
+                &tx,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let prepared = prepare();
+        let aggregate = prepared.metadata.aggregate.as_ref().unwrap();
+        let prepared_catalog = aggregate.catalog.as_ref().unwrap();
+        let expected = CoverIdentity::Page(crate::adjustment_db::normalize_path(&video));
+        assert_eq!(prepared_catalog.entries[&key].cover, expected);
+        let row = prepared_catalog.db.load_one(&key).unwrap().unwrap();
+        assert_eq!(row.cover, expected);
+        assert_eq!(row.jpeg_data, webp);
+        assert_eq!(
+            (row.mtime, row.file_size),
+            (resolved.mtime, resolved.file_size)
+        );
+        let upgraded = catalog.revision_state();
+        assert_ne!(before, upgraded);
+        drop(prepared);
+        let prepared = prepare();
+        assert_eq!(
+            prepared
+                .metadata
+                .aggregate
+                .as_ref()
+                .unwrap()
+                .catalog
+                .as_ref()
+                .unwrap()
+                .entries[&key]
+                .cover,
+            expected
+        );
+        assert_eq!(catalog.revision_state(), upgraded);
+    }
+
+    #[test]
     fn flat_prepare_honors_custom_category_rows() {
         use crate::settings::{GridDisplayOrder, GridItemDisplayKind};
         let mut definition = crate::settings::SmartFolderDefinition::new("mixed");
@@ -13915,6 +15014,14 @@ mod tests {
             ratings_by_path: HashMap::from([(a_key.clone(), 4)]),
             tags_by_path: HashMap::from([(b_key.clone(), vec!["本".into()])]),
             local_adjust_paths: HashSet::from([b_key.clone()]),
+            converted_archive_cache_paths: {
+                let mut sources = ConvertedArchiveSources::new(19);
+                sources.insert(
+                    "c:/books/hidden.rar".into(),
+                    ConvertedArchiveSourceState::Pending,
+                );
+                sources
+            },
             ..ReusedSmartFolderMetadata::default()
         };
         let reused = Arc::new(reused);
@@ -13941,6 +15048,21 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(Arc::ptr_eq(&prepared.resort_metadata, &reused_identity));
+        let filtered_sources = &prepared
+            .metadata
+            .aggregate
+            .as_ref()
+            .unwrap()
+            .converted_archive_cache_paths;
+        assert!(filtered_sources.is_empty());
+        assert_eq!(filtered_sources.synced_revision(), 19);
+        assert_eq!(reused_identity.converted_archive_cache_paths.len(), 1);
+        assert_eq!(
+            reused_identity
+                .converted_archive_cache_paths
+                .synced_revision(),
+            19
+        );
 
         assert!(matches!(
             prepared.items.as_slice(),
@@ -14172,5 +15294,81 @@ mod tests {
         let path = smart_folder_synthetic_path(id);
         assert_eq!(smart_folder_id_from_synthetic_path(&path), Some(id));
         assert!(is_smart_folder_synthetic_path(&path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_898_generated_synthetic_paths_accept_trailing_data_dir_separator() {
+        // b5c324434 は verbatim data_dir の末尾区切りが残り、生成した合成パスを認識しない。
+        // Pure generation/parsing only: no App, worker or Shell is created for these paths.
+        let _guard = crate::data_dir::TestDataDirGuard::new();
+        let id = uuid::Uuid::parse_str("01234567-89ab-cdef-0123-456789abcdef").unwrap();
+        for data_dir in [r"\\?\C:\data\", r"\\?\C:\data", r"C:\data\", r"C:\data"] {
+            crate::data_dir::set_test_override(Some(data_dir.into()));
+            for path in [
+                crate::app::drive_list_synthetic_path(),
+                crate::app::search_results_synthetic_path(),
+                crate::app::reading_history_synthetic_path(),
+                crate::app::bookmark_view_synthetic_path(),
+                crate::app::rating_view_synthetic_path(),
+                crate::app::subfolder_expansion_synthetic_path(),
+            ] {
+                assert!(
+                    crate::app::is_synthetic_view_path(&path),
+                    "data_dir={data_dir}, path={path:?}"
+                );
+                assert_eq!(
+                    crate::grid_item::structural_file_operation_path_refusal(&path),
+                    Some(crate::grid_item::FileOperationRefusal::VirtualLocation)
+                );
+            }
+            let path = smart_folder_synthetic_path(id);
+            assert!(
+                crate::app::is_synthetic_view_path(&path),
+                "data_dir={data_dir}, path={path:?}"
+            );
+            assert!(is_smart_folder_synthetic_path(&path));
+            assert_eq!(smart_folder_id_from_synthetic_path(&path), Some(id));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_898_smart_folder_parser_and_predicate_normalize_both_sides() {
+        // 911284580 は判定 true の別表記で ID を None にし、整合の検査が落ちる。
+        let _guard = crate::data_dir::TestDataDirGuard::new();
+        let id = uuid::Uuid::parse_str("01234567-89ab-cdef-0123-456789abcdef").unwrap();
+        for (data, clean) in [(r"C:\x\..\data", r"C:\data"), (r".\data", "data")] {
+            crate::data_dir::set_test_override(Some(data.into()));
+            for base in [data, clean] {
+                let path = Path::new(base)
+                    .join("__smart_folder__")
+                    .join(id.to_string());
+                for path in [
+                    path.clone(),
+                    PathBuf::from(format!("{}\\", path.display())),
+                    PathBuf::from(path.to_string_lossy().to_uppercase().replace('\\', "/")),
+                ] {
+                    assert_eq!(
+                        smart_folder_id_from_synthetic_path(&path),
+                        Some(id),
+                        "{path:?}"
+                    );
+                    assert!(is_smart_folder_synthetic_path(&path));
+                    assert!(super::super::is_synthetic_view_path(&path));
+                }
+            }
+            for path in [
+                Path::new(clean).join("__smart_folder__").join("invalid"),
+                Path::new(clean).join("other").join(id.to_string()),
+                Path::new(clean)
+                    .join("__smart_folder__")
+                    .join("child")
+                    .join(id.to_string()),
+            ] {
+                assert_eq!(smart_folder_id_from_synthetic_path(&path), None);
+                assert!(!is_smart_folder_synthetic_path(&path));
+            }
+        }
     }
 }

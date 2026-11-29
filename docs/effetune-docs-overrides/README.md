@@ -8,6 +8,10 @@
 名称・クレジットは §2、保存と初回コピーは §4〜5、ポータブルの有効化は F4、統合文書と Counter 復帰は §19。
 原文 EffeTune / EffeTune Mixwright（Frieve、MIT）の名前は転載注記・license に残す。
 
+現行版は **0.19.0-miv.1**（上流説明書 **v0.19.0**）。既定 snapshot は
+`third_party/effetune-docs/0ffa5c70/`、公開出力は135 HTML＋4画像。
+更新記録は [派生版計画 §21](../effetune-fork-plan.md#21-0190-miv1-への更新-2026-11-26) を参照。
+
 2026-10-10 の v0.13.0 実装レビュー訂正（履歴）:
 
 - `resonator.json`: Adaptive Prediction は同梱 VST の native 処理を使うため、
@@ -22,23 +26,31 @@ python scripts/gen-effetune-docs.py
 python scripts/test_gen_effetune_docs.py
 python scripts/gen-effetune-docs.py --check
 python scripts/check_site_cards.py
+# htdocs をコミットした後、公開担当が実行する
 python scripts/gen-sitemap-xml.py
 python scripts/gen-sitemap-xml.py --check
 ```
 
-版の正本は `config/miv-sound.rs`。`VERSION` に `v` を付けた版が公開 URL となり、`--version` より優先する。
+版の正本は `config/miv-sound.rs`。`VERSION` に `v` を付けた版を `SOURCE.md` との照合に使い、`--version` より優先する。目次を含む公開ページには版を表示しない (§1.905)。
+公開 URL は版番号なしの `manual/sound/` に固定する。版だけの更新では目次を含む生成物・URL・転送規則は変わらない。
 `DOCS_VERSION` は元の上流説明書の版。`SOURCE.md` の `mIV Sound` と `Docs version` の両方を照合し、
 同じ snapshot の無審査の付け替えを拒否する。本文・title・description の「EffeTune」は訂正後に「mIV Sound」へ置換する。
 上流サービスの案内は訂正で「上流の Web アプリ」などにしてから置換し、URL・拡張子・上流のクレジットを保つ。
 
+上流版を更新するときは、新しい commit の日本語原文・LICENSE・画像を別の snapshot として保存し、
+`SOURCE.md` に Mixwright release と submodule commit、派生版・説明書の版を記録する。
+`DEFAULT_SOURCE` と採否台帳を切り替え、変更ページの新機能・既存アンカーを確認してから再生成する。
+旧 snapshot は過去版のテストと由来の記録に使うため、そのまま残す。
+ページが増減したら sitemap も再生成・検査し、コミット後の日付確定は公開担当へ引き継ぐ。
+
 ## 出力とリンク
 
-- `htdocs/mimageviewer/manual/sound/index.html`: 同梱版の目次への入口。
-  meta refresh、canonical、表示リンクを持ち、noindex のためサイトマップには入らない。
-- `<version>/<category>.html`: カテゴリの導入・共通操作・プラグイン一覧。
-- `<version>/<category>-<heading-id>.html`: 一覧で指定された各プラグインの説明。
+- `htdocs/mimageviewer/manual/sound/index.html`: 同梱版の目次そのもの。
+  canonical は自分自身で、noindex・meta refresh は付けずサイトマップに掲載する。
+- `<category>.html`: カテゴリの導入・共通操作・プラグイン一覧。
+- `<category>-<heading-id>.html`: 一覧で指定された各プラグインの説明。
 - バス機能、Visualizer、README から選別した基本操作は単一ページ。
-  版ごとの目次、ライセンス、画像も生成する。
+  目次、ライセンス、`images/` の画像も同じ固定パスに生成する。
 
 カテゴリの `プラグイン一覧` のリンクと実際の h2 を照合する。一覧以降の h2 が
 未掲載、一致しない、重複している場合は失敗する。導入の h2 は一覧までに置く。
@@ -50,11 +62,18 @@ python scripts/gen-sitemap-xml.py --check
 非掲載 Markdown へのリンクは従来どおりテキストにする。外部リンクは維持し、
 `/dsp/...` などは上流サイトを指す。
 
-`--check` は版フォルダー内のファイルに加え入口ページの欠落・古い内容も検出する。
-現在版だけを公開する。入口の切り替え後は、以前の版フォルダーを明示的に公開ツリーから除く。
-旧 `manual/effetune/` の入口・全版と `manual/sound/` の他版は `.htaccess` の生成ブロックで現在版へ301転送する。同名ページが無ければ目次へ送る。
-`--check` は空の旧版フォルダーも拒否する。予期しないファイルがある場合、通常生成も
-勝手に削除せず失敗する。
+上流更新時は、前回公開した全生成ページのフラグメントと対応する節も比較する。
+同名見出しの追加で既存節の ID がずれた場合は、`scope_heading_id` で対象を限定した完全一致の訂正で
+新しい節に別 ID を与え、既存節の公開 ID を保つ。Note Spectrogram の新しい「制限事項」は
+`note-spectrogram-limitations`、Rhythm Analyzer の既存節は `制限事項` とする。
+
+`--check` は `manual/sound/` 直下（images/ を含む）の欠落・古い内容・余分なファイルと転送規則を検査する。
+`manual/sound/v*/` は現行版を含め空でも拒否し、旧 `manual/effetune/` の残存も拒否する。
+通常生成はこれらの残存を警告して続行するが削除はしない。移行時に明示的に公開ツリーから除く。
+旧 EffeTune の入口・全版と Sound の全版は `.htaccess` の生成ブロックで同名の固定 URL へ1回の301で転送する。
+現行生成物一覧に無い名前は目次へ送り、固定 URL の消えたページも同様に扱う。
+`manual/sound/` 自体は DirectoryIndex に任せる。ファイル存在検査は使わず、一覧はページ・画像の増減時だけ変わる。
+版ディレクトリ以外の予期しないファイルがある場合、通常生成も勝手に削除せず失敗する。
 生成 HTML には `.gitattributes` の `sound/**/*.html` の LF 指定が適用される。案内ページ `manual/effetune.html` は外部リンクと検索のため維持する。
 
 ## 訂正ルールと分割
@@ -70,6 +89,11 @@ README の Web アプリ用 HTML は変換対象に入らない。
 `heading_id`、`scope_heading_id`、段落・インラインの完全一致アンカーは移行不要。
 各アンカーは一意でなければ失敗する。更新で見出しや本文が変わった場合に、
 訂正を黙って省略しない。訂正で削除された小見出しをリンクが参照しても失敗する。
+
+`replace_metadata` は front matter の `title` または `description` を完全一致で訂正する。
+本文だけを除外して検索用の説明に独立版の機能を残さないための規則で、欠落・不一致・同じ訂正の重複は失敗する。
+上流が追加した空の `<a id="..."></a>` も変換できるが、リンク・属性付きHTMLの許可範囲は広げない。
+SoundFont Note Player の旧アンカーは、重複しないよう h2 へ移し、旧 `others-sfz-note-player.html` を維持する。
 
 2026-10-01 の分割で追加・変更したルール:
 
@@ -115,10 +139,27 @@ README の Web アプリ用 HTML は変換対象に入らない。
 | トラブルシューティングとFAQ、技術情報（ブラウザ互換性、ブラウザサポートの詳細、推奨サンプルレート） | ブラウザ／独立アプリの要件・設定。mIV の利用条件は mIV ページで案内 |
 | 利用可能なエフェクト、開発ガイド | エフェクト一覧は生成目次に全111件掲載済み。開発ガイドは利用者向け操作の対象外 |
 
-## mIV Sound 向け訂正 (F3・F4 統合、2026-11-04 更新)
+## 同梱版更新 (2026-11-26)
 
-- 原文は `c506bbab` の日本語 snapshot（上流 v0.15.0）。派生版 `0.15.0-miv.4` と対応づけて
-  `manual/sound/v0.15.0-miv.7/` に133 HTML＋4画像を生成する。上流原文・LICENSE・画像は変更しない。
+既定 snapshot は `0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d`（EffeTune 2.19.0）。
+Mixwright v0.19.0 release `855ca5a9c931cfc67055c0f4aed77f157a0f7b38` の submodule に対応する。
+`config/miv-sound.rs` の派生版 `0.19.0-miv.1`・説明書 `v0.19.0` と照合し、135 HTML＋4画像を生成する。
+
+- Headphone EQ は AutoEQ のダウンロードも含めて掲載する。初回フォーカスの一覧取得、機種選択・AutoEQリンクの
+  CSV取得、検索語の端末内照合、通信先に伝わる情報、AutoEQ以外のリンク拒否、ローカルファイル読込を説明する。
+  独立版のWASM設定条件は除く。追加でずれるEQの小見出しIDは `scope_heading_id` による完全一致の訂正で維持する。
+- Distortion Correction は追加候補にないため、節・一覧と検索用メタ情報から除外する。
+  Live Audio Receive / Send も除外する。SoundFont Player の除外と SoundFont Note Player の旧URL・保存先説明は維持する。
+- 15Band PEQ の Master Gain と Preamp 読込、プリセット一覧の検索を掲載する。
+  READMEの節選別と既存フラグメントを保ち、Room EQの独立測定画面からのコピー操作は同梱版のJSON取込へ訂正する。
+- Visualizerのブラウザ曲情報・再生位置説明を除き、mIVの曲情報・歌詞・Counterの説明は維持する。
+  独立版のプレーヤー・測定・ネットワーク出力・更新確認は案内しない。
+
+## mIV Sound 向け訂正 (2026-11-11、履歴)
+
+- 原文は `5ffca1b3` の日本語 snapshot（上流 v0.17.0、Mixwright release `60c7629`）。
+  `config/miv-sound.rs` と `SOURCE.md` の派生版を対応づけて、`manual/sound/` に134 HTML＋4画像を生成する。
+  上流原文・LICENSE・画像は変更しない。
 - 転載注記に [mIV Sound のソース](https://github.com/MikageSawatari/miv-sound)を案内する。
   原作・作者・MIT のクレジットと、原文ドキュメントの参照先は維持する。
 - `selection.json` の完全なページ台帳と README の見出し選別で、内蔵プレーヤー・ライブラリ・LAN・MCP・
@@ -132,6 +173,18 @@ README の Web アプリ用 HTML は変換対象に入らない。
 - IR・SFZ 参照の保存先を mIV data_dir 内へ変更。プリセットの自動共有は行わず、バックアップで受け渡す。
   上流 Web アプリへ開く共有 URL は保持し、架空の mIV Sound Web アプリとは書かない。
 - 旧公開生成物は除去し、旧入口と全版の各ページを301転送する。ポータブルの保存先・機能は案内ページにまとめ、過去の更新履歴は変更しない。
+- `mastering-presets.md` は同梱エフェクトによる再生音の調整として採用する。10種類のチェーンと入力レベルの
+  説明を残し、独立版のオフライン出力設定・ファイル処理エリア・書き出し手順は訂正・除外する。
+  README の新しい案内も、選び方と入力レベルの説明に限定する。
+- Visualizer の Video / Playback Control / Seek Bar / Track Information は追加一覧から外す。
+  再生操作とその外観設定、ネットワーク・AirPlayの曲情報、MIDI/WRD/MusicXML歌詞の説明を除く。
+  Groove Lounge / Listening Room / MIDI Monitor は実際に選べるプリセットとして残し、利用できる表示を説明する。
+  MIDI の表示項目も追加候補には残るが、mIV は音符・イベントを渡さないことを明記し、独立版のファイル再生の説明は外す。
+  Drums / Key / Chord と音声解析、Lyrics / Counter は維持する。
+- SFZ Note Player は SoundFont Note Player に改名し、SF2/SF3 の取込と Preset を案内する。
+  登録・原本参照・バックアップ範囲の訂正は維持。上流から再取込の指示が消えたため、容量上限の旧補正は削除し、
+  新しいサンプルキャッシュの説明を採用する。mIV は MIDI 音符を渡さないため、SoundFont Player の節・一覧・
+  title / description と同機能への案内を除外する。DAW の別クラス Mixwright Instrument の利用は案内しない。
 
 ## 同梱版と訂正 (2026-10-28、履歴)
 

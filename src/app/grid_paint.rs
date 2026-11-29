@@ -2,7 +2,8 @@
 
 use eframe::egui;
 
-use super::{draw_rotated_image, drive_display_label, is_miv_upscaled_derivative};
+use super::thumbnail_standin::ThumbnailDisplayImage;
+use super::{draw_rotated_image_uv_ex, drive_display_label, is_miv_upscaled_derivative};
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::settings::{AudioThumbnailIndicator, VideoThumbnailIndicator};
 use crate::thumb_overlay_layout::{
@@ -17,16 +18,26 @@ fn draw_thumb_texture(
     painter: &egui::Painter,
     inner: egui::Rect,
     tex: &egui::TextureHandle,
+    thumb: &ThumbnailState,
     rotation: crate::rotation_db::Rotation,
 ) -> egui::Rect {
-    let tex_size = tex.size_vec2();
-    // 90°/270° 回転時は幅と高さが入れ替わる
-    let display_size = match rotation {
-        crate::rotation_db::Rotation::Cw90 | crate::rotation_db::Rotation::Cw270 => {
-            egui::vec2(tex_size.y, tex_size.x)
-        }
-        _ => tex_size,
-    };
+    draw_thumb_view(
+        painter,
+        inner,
+        tex,
+        thumb.tile_view_for_texture(tex, rotation),
+        rotation,
+    )
+}
+
+fn draw_thumb_view(
+    painter: &egui::Painter,
+    inner: egui::Rect,
+    tex: &egui::TextureHandle,
+    view: crate::cover_auto_material::AutoCropView,
+    rotation: crate::rotation_db::Rotation,
+) -> egui::Rect {
+    let display_size = view.displayed_size;
     let scale = (inner.width() / display_size.x).min(inner.height() / display_size.y);
     let img_rect = egui::Rect::from_center_size(inner.center(), display_size * scale);
 
@@ -36,15 +47,18 @@ fn draw_thumb_texture(
     painter.rect_filled(img_rect, 0.0, egui::Color32::BLACK);
 
     if rotation.is_none() {
-        painter.image(
-            tex.id(),
-            img_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
+        painter.image(tex.id(), img_rect, view.uv, egui::Color32::WHITE);
     } else {
         // 回転したテクスチャを Mesh で描画
-        draw_rotated_image(painter, tex.id(), img_rect, rotation);
+        draw_rotated_image_uv_ex(
+            painter,
+            tex.id(),
+            img_rect,
+            view.uv,
+            rotation,
+            0.0,
+            img_rect.center(),
+        );
     }
     img_rect
 }
@@ -107,11 +121,22 @@ fn draw_thumb(
     adjusted_tex: Option<&egui::TextureHandle>,
     record: &mut impl FnMut(egui::Rect),
     protected: &[egui::Rect],
+    display_image: Option<&ThumbnailDisplayImage>,
 ) {
+    if let Some(image) = display_image {
+        record(draw_thumb_view(
+            painter,
+            inner,
+            &image.tex,
+            image.view,
+            image.rotation,
+        ));
+        return;
+    }
     match thumb {
         ThumbnailState::Loaded { tex, .. } => {
             let use_tex = adjusted_tex.unwrap_or(tex);
-            record(draw_thumb_texture(painter, inner, use_tex, rotation));
+            record(draw_thumb_texture(painter, inner, use_tex, thumb, rotation));
         }
         ThumbnailState::Pending | ThumbnailState::Evicted => {
             let bg = if dark {
@@ -402,6 +427,7 @@ pub(crate) fn layout_cell_overlays(
     is_checked: bool,
     filter_match_count: Option<u32>,
     media_duration: Option<&str>,
+    page_count: Option<&str>,
     book_resume_meter: bool,
     name_style: crate::thumb_overlay_layout::ThumbnailNameStyle,
     show_type_icon: bool,
@@ -464,6 +490,7 @@ pub(crate) fn layout_cell_overlays(
             },
             filter_match_count: filter_match_count.filter(|_| item.is_container_ratable()),
             media_duration,
+            page_count,
             bookmark_time,
             bookmark_title,
             upscaled_video,
@@ -917,6 +944,7 @@ pub(crate) fn draw_cell(
     audio_indicator: AudioThumbnailIndicator,
     is_cut: bool,
     resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
 ) {
     let _ = paint_cell(
         ui,
@@ -935,6 +963,8 @@ pub(crate) fn draw_cell(
         is_cut,
         resume_meter,
         false,
+        folder_background,
+        None,
     );
 }
 
@@ -956,6 +986,7 @@ pub(crate) fn draw_cell_with_hit_areas(
     audio_indicator: AudioThumbnailIndicator,
     is_cut: bool,
     resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
 ) -> ThumbnailHitAreas {
     paint_cell(
         ui,
@@ -974,6 +1005,94 @@ pub(crate) fn draw_cell_with_hit_areas(
         is_cut,
         resume_meter,
         true,
+        folder_background,
+        None,
+    )
+}
+
+pub(crate) fn draw_cell_with_display_image(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    is_selected: bool,
+    is_checked: bool,
+    is_spread_pair_cursor: bool,
+    overlay_layout: &ThumbnailOverlayLayout,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    rotation: crate::rotation_db::Rotation,
+    // Some(tex) なら `ThumbnailState::Loaded.tex` の代わりにこちらを描画する
+    // (色調補正済みサムネイルテクスチャ)。None または Loaded 以外なら生サムネ。
+    adjusted_tex: Option<&egui::TextureHandle>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_cut: bool,
+    resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
+) {
+    let _ = paint_cell(
+        ui,
+        rect,
+        is_selected,
+        is_checked,
+        is_spread_pair_cursor,
+        overlay_layout,
+        item,
+        thumb,
+        rotation,
+        adjusted_tex,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_cut,
+        resume_meter,
+        false,
+        folder_background,
+        display_image,
+    );
+}
+
+pub(crate) fn draw_cell_with_hit_areas_and_display_image(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    is_selected: bool,
+    is_checked: bool,
+    is_spread_pair_cursor: bool,
+    overlay_layout: &ThumbnailOverlayLayout,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    rotation: crate::rotation_db::Rotation,
+    // Some(tex) なら `ThumbnailState::Loaded.tex` の代わりにこちらを描画する
+    // (色調補正済みサムネイルテクスチャ)。None または Loaded 以外なら生サムネ。
+    adjusted_tex: Option<&egui::TextureHandle>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_cut: bool,
+    resume_meter: Option<f32>,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
+) -> ThumbnailHitAreas {
+    paint_cell(
+        ui,
+        rect,
+        is_selected,
+        is_checked,
+        is_spread_pair_cursor,
+        overlay_layout,
+        item,
+        thumb,
+        rotation,
+        adjusted_tex,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_cut,
+        resume_meter,
+        true,
+        folder_background,
+        display_image,
     )
 }
 
@@ -996,7 +1115,12 @@ fn paint_cell(
     is_cut: bool,
     resume_meter: Option<f32>,
     collect_hit_areas: bool,
+    folder_background: &crate::folder_cell_background::FolderCellBackground,
+    display_image: Option<&ThumbnailDisplayImage>,
 ) -> ThumbnailHitAreas {
+    // Only the image is borrowed from the prior list. Every overlay still reads
+    // the new item's real thumbnail state.
+    let display_image = display_image.filter(|_| matches!(thumb, ThumbnailState::Pending));
     let mut hit_areas = ThumbnailHitAreas::default();
     if !ui.is_rect_visible(rect) {
         return hit_areas;
@@ -1063,24 +1187,31 @@ fn paint_cell(
 
     // カーソル位置 (selected) もマルチ選択チェック済み (checked) も同じ青背景に。
     // カーソル位置を示す太い青枠は selected のときだけ付く (下の border 判定で分岐)。
-    let bg = if is_selected || is_checked {
-        if dark {
-            egui::Color32::from_rgb(40, 70, 110)
-        } else {
-            egui::Color32::from_rgb(180, 210, 255)
-        }
-    } else if dark {
-        egui::Color32::from_gray(28)
-    } else {
-        egui::Color32::WHITE
-    };
+    let bg = crate::folder_cell_background::cell_background(
+        folder_background,
+        item,
+        is_drive_list,
+        dark,
+        is_selected,
+        is_checked,
+    );
     base_painter.rect_filled(rect, 2.0, bg);
 
     match item {
         GridItem::Folder(_) => match thumb {
+            ThumbnailState::Pending if display_image.is_some() => {
+                let image = display_image.unwrap();
+                record(draw_thumb_view(
+                    painter,
+                    inner,
+                    &image.tex,
+                    image.view,
+                    image.rotation,
+                ));
+            }
             ThumbnailState::Loaded { tex, .. } => {
                 let use_tex = adjusted_tex.unwrap_or(tex);
-                record(draw_thumb_texture(painter, inner, use_tex, rotation));
+                record(draw_thumb_texture(painter, inner, use_tex, thumb, rotation));
             }
             ThumbnailState::Pending
             | ThumbnailState::Evicted
@@ -1119,13 +1250,24 @@ fn paint_cell(
                 adjusted_tex,
                 &mut record,
                 protected,
+                display_image,
             );
         }
         GridItem::Video(_) => {
             match thumb {
+                ThumbnailState::Pending if display_image.is_some() => {
+                    let image = display_image.unwrap();
+                    record(draw_thumb_view(
+                        painter,
+                        inner,
+                        &image.tex,
+                        image.view,
+                        image.rotation,
+                    ));
+                }
                 ThumbnailState::Loaded { tex, .. } => {
                     // 動画サムネは補正対象外 (adjusted_tex は常に None)
-                    record(draw_thumb_texture(painter, inner, tex, rotation));
+                    record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
                 }
                 ThumbnailState::Pending | ThumbnailState::Evicted => {
                     painter.rect_filled(inner, 2.0, egui::Color32::from_gray(40));
@@ -1161,8 +1303,16 @@ fn paint_cell(
             }
         }
         GridItem::Audio(_) => {
-            if let ThumbnailState::Loaded { tex, .. } = thumb {
-                record(draw_thumb_texture(painter, inner, tex, rotation));
+            if let Some(image) = display_image {
+                record(draw_thumb_view(
+                    painter,
+                    inner,
+                    &image.tex,
+                    image.view,
+                    image.rotation,
+                ));
+            } else if let ThumbnailState::Loaded { tex, .. } = thumb {
+                record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
             } else {
                 painter.rect_filled(inner, 2.0, pending_placeholder_bg);
                 record(inner);
@@ -1197,6 +1347,7 @@ fn paint_cell(
                 adjusted_tex,
                 &mut record,
                 protected,
+                display_image,
             );
         }
         GridItem::ZipFile(_) | GridItem::PdfFile(_) => {
@@ -1206,9 +1357,19 @@ fn paint_cell(
                 "📄"
             };
             match thumb {
+                ThumbnailState::Pending if display_image.is_some() => {
+                    let image = display_image.unwrap();
+                    record(draw_thumb_view(
+                        painter,
+                        inner,
+                        &image.tex,
+                        image.view,
+                        image.rotation,
+                    ));
+                }
                 ThumbnailState::Loaded { tex, .. } => {
                     // ZipFile/PdfFile の代表サムネは補正対象外 (adjusted_tex は常に None)
-                    record(draw_thumb_texture(painter, inner, tex, rotation));
+                    record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
                 }
                 ThumbnailState::Pending
                 | ThumbnailState::Evicted
@@ -1233,8 +1394,18 @@ fn paint_cell(
             // RAR / 7z / LZH: 有効な変換キャッシュ ZIP があれば、その先頭画像 / ピン画像を
             // 表示する。未変換・キャッシュ失効時は汎用アーカイブアイコンへフォールバック。
             match thumb {
+                ThumbnailState::Pending if display_image.is_some() => {
+                    let image = display_image.unwrap();
+                    record(draw_thumb_view(
+                        painter,
+                        inner,
+                        &image.tex,
+                        image.view,
+                        image.rotation,
+                    ));
+                }
                 ThumbnailState::Loaded { tex, .. } => {
-                    record(draw_thumb_texture(painter, inner, tex, rotation));
+                    record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
                 }
                 ThumbnailState::Pending
                 | ThumbnailState::Evicted
@@ -1261,8 +1432,18 @@ fn paint_cell(
             // (📁 + フォルダ名バッジ) に描く。代表サムネがロード済みならそれを使う。
             if *is_archive {
                 match thumb {
+                    ThumbnailState::Pending if display_image.is_some() => {
+                        let image = display_image.unwrap();
+                        record(draw_thumb_view(
+                            painter,
+                            inner,
+                            &image.tex,
+                            image.view,
+                            image.rotation,
+                        ));
+                    }
                     ThumbnailState::Loaded { tex, .. } => {
-                        record(draw_thumb_texture(painter, inner, tex, rotation));
+                        record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
                     }
                     ThumbnailState::Pending
                     | ThumbnailState::Evicted
@@ -1284,8 +1465,18 @@ fn paint_cell(
                 }
             } else {
                 match thumb {
+                    ThumbnailState::Pending if display_image.is_some() => {
+                        let image = display_image.unwrap();
+                        record(draw_thumb_view(
+                            painter,
+                            inner,
+                            &image.tex,
+                            image.view,
+                            image.rotation,
+                        ));
+                    }
                     ThumbnailState::Loaded { tex, .. } => {
-                        record(draw_thumb_texture(painter, inner, tex, rotation));
+                        record(draw_thumb_texture(painter, inner, tex, thumb, rotation));
                     }
                     ThumbnailState::Pending
                     | ThumbnailState::Evicted
@@ -1315,11 +1506,7 @@ fn paint_cell(
             let (icon, label_color) = match kind {
                 crate::grid_item::SearchContainerKind::Folder => (
                     "📁",
-                    if dark {
-                        egui::Color32::from_gray(220)
-                    } else {
-                        egui::Color32::from_gray(60)
-                    },
+                    crate::folder_cell_background::search_folder_path_color(dark),
                 ),
                 crate::grid_item::SearchContainerKind::Zip => (
                     "📦",
@@ -1343,7 +1530,9 @@ fn paint_cell(
                 let thumb_rect = geometry.thumb;
                 if let ThumbnailState::Loaded { tex, .. } = thumb {
                     // 代表サムネは色調補正対象外 (adjusted_tex は常に None)
-                    record(draw_thumb_texture(painter, thumb_rect, tex, rotation));
+                    record(draw_thumb_texture(
+                        painter, thumb_rect, tex, thumb, rotation,
+                    ));
                 }
                 // 種別アイコン (小) を左上隅に重ねて Folder/ZIP を示す
                 let badge_size = geometry.marker_font;
@@ -1392,11 +1581,7 @@ fn paint_cell(
                     overlay_layout.type_icon.as_ref().map(|icon| icon.rect),
                 ));
                 let badge_text = format!("{} 枚", hit_count);
-                let badge_color = if dark {
-                    egui::Color32::from_rgb(240, 200, 100)
-                } else {
-                    egui::Color32::from_rgb(180, 80, 0)
-                };
+                let badge_color = crate::folder_cell_background::search_count_color(dark);
                 record(paint_lower_caption(
                     painter,
                     geometry.count,
@@ -1442,11 +1627,7 @@ fn paint_cell(
                     overlay_layout.type_icon.as_ref().map(|icon| icon.rect),
                 ));
                 let badge_text = format!("{} 枚", hit_count);
-                let badge_color = if dark {
-                    egui::Color32::from_rgb(240, 200, 100)
-                } else {
-                    egui::Color32::from_rgb(180, 80, 0)
-                };
+                let badge_color = crate::folder_cell_background::search_count_color(dark);
                 record(paint_lower_caption(
                     painter,
                     geometry.count,
@@ -1473,6 +1654,7 @@ fn paint_cell(
                 adjusted_tex,
                 &mut record,
                 protected,
+                display_image,
             );
         }
         GridItem::CollectionPlaceholder { path, reason, .. } => {
@@ -1639,6 +1821,9 @@ fn paint_cell(
         );
     }
 
+    if let Some(placement) = overlay_layout.page_count.as_ref() {
+        crate::ui_helpers::draw_overlay_media_duration_badge(painter, placement);
+    }
     if let Some(placement) = overlay_layout.media_duration.as_ref() {
         crate::ui_helpers::draw_overlay_media_duration_badge(painter, placement);
     }
@@ -1687,6 +1872,19 @@ fn paint_cell(
         );
     }
     hit_areas
+}
+
+pub(crate) fn draw_grid_drop_target(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    visuals: &egui::Visuals,
+) {
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(2.0, visuals.selection.stroke.color),
+        egui::StrokeKind::Middle,
+    );
 }
 
 /// Draw the cut-state marker independently from faded item content and interaction overlays.
@@ -1911,7 +2109,7 @@ mod thumbnail_name_style_tests {
                                                 &item, &thumb, &tags, None, None, false,
                                                 VideoThumbnailIndicator::BottomLeftBadge,
                                                 AudioThumbnailIndicator::default(), false, None,
-                                                None, true, name_style,
+                                                None, None, true, name_style,
                                             false,
                                             false,
                                             )
@@ -1935,6 +2133,7 @@ mod thumbnail_name_style_tests {
                                                     AudioThumbnailIndicator::default(),
                                                     false,
                                                     Some(0.4),
+                                                    &crate::folder_cell_background::FolderCellBackground::default(),
                                                 );
                                                 expected.clear();
                                                 for badge in layout.badge_placements() {
@@ -2095,7 +2294,7 @@ mod book_resume_meter_tests {
                             output=Some(crate::test_ui::headless_paint_output(ctx.run_pass(egui::RawInput::default(),|ctx| {ctx.root_ui(|root_ui| egui::CentralPanel::default().show(root_ui,|ui| {
                             let cell=egui::Rect::from_min_size(egui::pos2(20.3,20.7),egui::vec2(width,width));
                             let layout=layout_cell_overlays(ui.painter(),cell,EditBadgeFlags::default(),4,&item,&ThumbnailState::Pending,&[],None, None,false,
-                                VideoThumbnailIndicator::PlayIcon,AudioThumbnailIndicator::default(), false,None,Some("22:35"),true,
+                                VideoThumbnailIndicator::PlayIcon,AudioThumbnailIndicator::default(), false,None,Some("22:35"),None,true,
                                 crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                 false,
                                 false,
@@ -2109,7 +2308,7 @@ mod book_resume_meter_tests {
                             let placements:Vec<_>=layout.badge_placements().cloned().collect();
                             if let Some(labels)=&labels{assert_eq!(&placements,labels);}else{labels=Some(placements);}
                             draw_cell(ui,cell,false,false,false,&layout,&item,&ThumbnailState::Pending,crate::rotation_db::Rotation::None,None,false,
-                                VideoThumbnailIndicator::PlayIcon,AudioThumbnailIndicator::default(), false,fraction);
+                                VideoThumbnailIndicator::PlayIcon,AudioThumbnailIndicator::default(), false,fraction,&crate::folder_cell_background::FolderCellBackground::default(),);
                             if width==140.0 && fraction==Some(0.4) && matches!(item,GridItem::Video(_)) {eprintln!("reserved-meter-measure dpi={dpi} cell={cell:?} meter={meter:?} pixels={}",meter.height()*dpi);}
                         }));})));
                         }
@@ -2180,6 +2379,7 @@ mod book_resume_meter_tests {
                                             false,
                                             None,
                                             None,
+                                            None,
                                             enabled,
                                             crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                         false,
@@ -2201,6 +2401,7 @@ mod book_resume_meter_tests {
                                             AudioThumbnailIndicator::default(),
                                             false,
                                             None,
+                                            &crate::folder_cell_background::FolderCellBackground::default(),
                                         );
                                     })
                                 });
@@ -2295,6 +2496,7 @@ mod book_resume_meter_tests {
                                     false,
                                     None,
                                     None,
+                                    None,
                                     true,
                                     crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                     false,
@@ -2316,6 +2518,7 @@ mod book_resume_meter_tests {
                                     AudioThumbnailIndicator::default(),
                                     false,
                                     None,
+                                    &crate::folder_cell_background::FolderCellBackground::default(),
                                 );
                             })
                         });
@@ -2389,6 +2592,7 @@ mod book_resume_meter_tests {
                                         false,
                                         None,
                                         None,
+                                        None,
                                         true,
                                         crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                         false,
@@ -2410,6 +2614,7 @@ mod book_resume_meter_tests {
                                         AudioThumbnailIndicator::default(),
                                         false,
                                         None,
+                                        &crate::folder_cell_background::FolderCellBackground::default(),
                                     );
                                 })
                             });
@@ -2615,6 +2820,7 @@ mod book_resume_meter_tests {
                                                     false,
                                                     None,
                                                     duration,
+                                                    None,
                                                     enabled,
                                                     crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                                 false,
@@ -2637,6 +2843,7 @@ mod book_resume_meter_tests {
                                                     AudioThumbnailIndicator::default(),
                                                     false,
                                                     fraction,
+                                                    &crate::folder_cell_background::FolderCellBackground::default(),
                                                 );
                                             })
                                         });
@@ -2736,6 +2943,7 @@ mod book_resume_meter_tests {
                                     false,
                                     None,
                                     None,
+                                    None,
                                     true,
                                     crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                     false,
@@ -2757,6 +2965,7 @@ mod book_resume_meter_tests {
                                     AudioThumbnailIndicator::default(),
                                     cut,
                                     Some(0.5),
+                                    &crate::folder_cell_background::FolderCellBackground::default(),
                                 );
                             })
                         });
@@ -2820,6 +3029,7 @@ mod book_resume_meter_tests {
                                 true,
                                 None,
                                 Some("1:02:03"),
+                                None,
                                 true,
                                 crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                                 false,
@@ -2842,6 +3052,7 @@ mod book_resume_meter_tests {
                                 AudioThumbnailIndicator::default(),
                                 false,
                                 Some(0.5),
+                                &crate::folder_cell_background::FolderCellBackground::default(),
                             );
                         })
                     });
@@ -3087,6 +3298,7 @@ mod book_resume_meter_tests {
             dense,
             dense.then_some(42),
             duration,
+            None,
             true,
             crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
             false,
@@ -3108,6 +3320,7 @@ mod book_resume_meter_tests {
             AudioThumbnailIndicator::default(),
             cut,
             fraction,
+            &crate::folder_cell_background::FolderCellBackground::default(),
         );
     }
 
@@ -3366,6 +3579,7 @@ mod book_resume_meter_tests {
                         false,
                         None,
                         duration,
+                        None,
                         enabled,
                         crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                         false,
@@ -3387,6 +3601,7 @@ mod book_resume_meter_tests {
                         AudioThumbnailIndicator::default(),
                         false,
                         value,
+                        &crate::folder_cell_background::FolderCellBackground::default(),
                     );
                 }
             });
@@ -3641,6 +3856,7 @@ mod cut_content_paint_tests {
                                 AudioThumbnailIndicator::default(),
                                 true,
                                 None,
+                                &crate::folder_cell_background::FolderCellBackground::default(),
                             );
                         })
                 });
@@ -3728,6 +3944,7 @@ mod cut_content_paint_tests {
                                     AudioThumbnailIndicator::default(),
                                     is_cut,
                                     None,
+                                    &crate::folder_cell_background::FolderCellBackground::default(),
                                 );
                             })
                     });
@@ -3800,7 +4017,7 @@ pub(crate) fn tq_draw_preview(
             painter.image(
                 t.id(),
                 img_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
         }
@@ -3827,6 +4044,31 @@ pub(crate) fn tq_draw_preview(
     }
 
     response
+}
+
+/// Pure folder cells for external-drop snapshots.
+pub(crate) fn draw_drop_hover_snapshot_cells(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        for (label, drop_target) in [("通常", false), ("落とし先", true)] {
+            ui.vertical(|ui| {
+                let response = draw_video_indicator_snapshot_cell(
+                    ui,
+                    egui::vec2(145.0, 118.0),
+                    label,
+                    &GridItem::Folder("フォルダ".into()),
+                    &ThumbnailState::Failed,
+                    VideoThumbnailIndicator::default(),
+                    AudioThumbnailIndicator::default(),
+                    false,
+                    0,
+                    &[],
+                );
+                if drop_target {
+                    draw_grid_drop_target(ui.painter(), response.rect, ui.visuals());
+                }
+            });
+        }
+    });
 }
 
 /// Snapshot fixture for the three typed unavailable projections used by a collection Grid.
@@ -3867,6 +4109,7 @@ pub fn draw_collection_placeholder_snapshot_fixture(ui: &mut egui::Ui) {
                 AudioThumbnailIndicator::default(),
                 false,
                 None,
+                &crate::folder_cell_background::FolderCellBackground::default(),
             );
         }
     });
@@ -3903,6 +4146,7 @@ fn draw_video_indicator_snapshot_cell(
         false,
         None,
         None,
+        None,
         false,
         crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
         false,
@@ -3924,6 +4168,7 @@ fn draw_video_indicator_snapshot_cell(
         audio_indicator,
         false,
         None,
+        &crate::folder_cell_background::FolderCellBackground::default(),
     );
     if let Some(tag_rect) = grid_tag_badge_hit_rect(&layout)
         && response.hovered()
@@ -4046,6 +4291,7 @@ fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bo
                         false,
                         None,
                         duration,
+                        None,
                         true,
                         crate::thumb_overlay_layout::ThumbnailNameStyle {
                             font_scale: if prioritize_width { 1.0 } else { 1.5 },
@@ -4071,6 +4317,7 @@ fn draw_thumbnail_name_settings_snapshot(ui: &mut egui::Ui, prioritize_width: bo
                         AudioThumbnailIndicator::default(),
                         false,
                         Some(0.4),
+                        &crate::folder_cell_background::FolderCellBackground::default(),
                     );
                 });
             }
@@ -4508,6 +4755,7 @@ pub fn draw_audio_thumbnail_indicator_snapshot_fixture(ui: &mut egui::Ui) {
                     false,
                     None,
                     Some("3:45"),
+                    None,
                     true,
                     crate::thumb_overlay_layout::ThumbnailNameStyle::default(),
                     false,
@@ -4529,6 +4777,7 @@ pub fn draw_audio_thumbnail_indicator_snapshot_fixture(ui: &mut egui::Ui) {
                     indicator,
                     true,
                     Some(0.6),
+                    &crate::folder_cell_background::FolderCellBackground::default(),
                 );
             });
         }
@@ -4630,3 +4879,446 @@ mod audio_indicator_tests {
 #[cfg(test)]
 #[path = "grid_type_icon_tests.rs"]
 mod type_icon_tests;
+
+#[cfg(test)]
+mod auto_cover_paint_tests {
+    use super::*;
+    use crate::cover_auto_material::{AutoCropResults, AutoMaterial};
+    use crate::folder_thumb_pins::CoverCrop;
+    use crate::rotation_db::Rotation;
+
+    #[test]
+    fn auto_cover_late_pixels_keep_four_way_material_and_use_live_angle() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let path = app.tmp.path().join("delayed.zip");
+        let key = crate::adjustment_db::zip_entry_key(&path, "cover.png");
+        app.items = vec![GridItem::ZipFile(path)];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![Some((1, 1))];
+        app.keep_set.insert(0);
+        app.keep_range = (0, 1);
+        app.settings.thumb_aspect_auto = true;
+        let material = AutoMaterial::Automatic(AutoCropResults::new([
+            None,
+            CoverCrop::new([0, 0, 500_000, 1_000_000]).unwrap(),
+            None,
+            None,
+        ]));
+        let generation = app.items_generation;
+        let request_id = app
+            .requested
+            .begin(
+                0,
+                generation,
+                crate::app::thumbnail_requests::ThumbnailRequestKind::Normal,
+                None,
+            )
+            .unwrap();
+        let pixels = crate::thumb_loader::ThumbMsg::from_legacy_parts(
+            0,
+            Some(egui::ColorImage::filled([400, 200], egui::Color32::WHITE)),
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            None,
+            Some((400, 200)),
+            None,
+            false,
+            false,
+            0,
+            generation,
+        )
+        .with_request_id(request_id)
+        .with_cover(crate::cover_identity::CoverIdentity::Page(key.clone()))
+        .with_auto_material(material);
+        app.update_rotation_page_owner([(key.clone(), Rotation::Cw90)]);
+        app.tx.send(pixels).unwrap();
+        app.poll_thumbnails(&ctx, crate::app::ThumbnailConsumptionPolicy::Grid);
+        let ThumbnailState::Loaded {
+            tex, auto_material, ..
+        } = &app.thumbnails[0]
+        else {
+            panic!("late automatic material must be accepted");
+        };
+        assert_eq!(*auto_material, material);
+        let texture_id = tex.id();
+        let view = app.thumbnails[0].tile_view_for_texture(tex, app.grid_tile_rotation_memory(0));
+        assert_eq!(view.displayed_size, egui::vec2(200.0, 200.0));
+        assert_eq!(view.uv.max.x, 0.5);
+        assert_eq!(
+            app.auto_aspect.samples.get(&0),
+            Some(&0.5),
+            "samples remain zero-degree"
+        );
+        app.update_rotation_page_owner([(key, Rotation::Cw180)]);
+        let ThumbnailState::Loaded {
+            tex, auto_material, ..
+        } = &app.thumbnails[0]
+        else {
+            panic!("rotation must preserve accepted material");
+        };
+        assert_eq!(tex.id(), texture_id);
+        assert_eq!(*auto_material, material);
+        assert_eq!(
+            app.thumbnails[0]
+                .tile_view_for_texture(tex, app.grid_tile_rotation_memory(0))
+                .displayed_size,
+            egui::vec2(400.0, 200.0)
+        );
+        assert_eq!(app.auto_aspect.samples.get(&0), Some(&0.5));
+        assert!(!app.requested.contains_key(&0));
+    }
+
+    #[test]
+    fn auto_cover_paint_and_hit_geometry_follow_current_angle_without_reupload() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "automatic-cover",
+            egui::ColorImage::filled([400, 200], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let texture_id = texture.id();
+        let mut thumb = ThumbnailState::loaded_raster(
+            texture.clone(),
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            400,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((400, 200)),
+            None,
+        );
+        if let ThumbnailState::Loaded { auto_material, .. } = &mut thumb {
+            *auto_material = AutoMaterial::Automatic(AutoCropResults::new([
+                CoverCrop::new([0, 0, 500_000, 1_000_000]).unwrap(),
+                None,
+                CoverCrop::new([500_000, 0, 1_000_000, 1_000_000]).unwrap(),
+                None,
+            ]));
+        }
+        let inner = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 300.0));
+        for (angle, size, first_uv) in [
+            (
+                Rotation::None,
+                egui::vec2(300.0, 300.0),
+                egui::pos2(0.0, 0.0),
+            ),
+            (
+                Rotation::Cw90,
+                egui::vec2(150.0, 300.0),
+                egui::pos2(0.0, 1.0),
+            ),
+            (
+                Rotation::Cw180,
+                egui::vec2(300.0, 300.0),
+                egui::pos2(1.0, 1.0),
+            ),
+            (
+                Rotation::Cw270,
+                egui::vec2(150.0, 300.0),
+                egui::pos2(1.0, 0.0),
+            ),
+        ] {
+            let mut hit = egui::Rect::NOTHING;
+            let output =
+                crate::test_ui::headless_paint_output(ctx.run_ui(Default::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        hit = draw_thumb_texture(ui.painter(), inner, &texture, &thumb, angle);
+                    });
+                }));
+            assert_eq!(hit, egui::Rect::from_center_size(inner.center(), size));
+            let mesh = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh),
+                    _ => None,
+                })
+                .expect("production thumbnail texture mesh");
+            assert_eq!(mesh.vertices[0].uv, first_uv);
+            assert_eq!(mesh.calc_bounds(), hit);
+            assert_eq!(texture.id(), texture_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_standin_paint_tests {
+    use super::*;
+    use crate::rotation_db::Rotation;
+
+    #[derive(Clone, Copy)]
+    enum PaintPass {
+        Normal,
+        SelectedRepaint,
+        HitAreas,
+    }
+
+    fn cell() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(208.0, 208.0))
+    }
+
+    fn standin(ctx: &egui::Context) -> ThumbnailDisplayImage {
+        ThumbnailDisplayImage {
+            tex: ctx.load_texture(
+                "old-adjusted-cover",
+                egui::ColorImage::filled([400, 200], egui::Color32::WHITE),
+                Default::default(),
+            ),
+            view: crate::cover_auto_material::AutoCropView {
+                uv: egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75)),
+                displayed_size: egui::vec2(100.0, 200.0),
+                source_dims: (200, 100),
+                layout_dims: None,
+            },
+            rotation: Rotation::Cw90,
+        }
+    }
+
+    fn paint(
+        ctx: &egui::Context,
+        item: &GridItem,
+        thumb: &ThumbnailState,
+        image: Option<&ThumbnailDisplayImage>,
+        pass: PaintPass,
+        layout: &ThumbnailOverlayLayout,
+    ) -> (Vec<egui::Shape>, ThumbnailHitAreas) {
+        let mut areas = ThumbnailHitAreas::default();
+        let selected = matches!(pass, PaintPass::SelectedRepaint);
+        let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(260.0, 260.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        // The new Pending cell deliberately has a different angle.
+                        if matches!(pass, PaintPass::HitAreas) {
+                            areas = draw_cell_with_hit_areas_and_display_image(
+                                ui,
+                                cell(),
+                                selected,
+                                layout.check.is_some(),
+                                false,
+                                layout,
+                                item,
+                                thumb,
+                                Rotation::Cw180,
+                                None,
+                                false,
+                                VideoThumbnailIndicator::PlayIcon,
+                                AudioThumbnailIndicator::Hidden,
+                                false,
+                                None,
+                                &crate::folder_cell_background::FolderCellBackground::default(),
+                                image,
+                            );
+                        } else {
+                            draw_cell_with_display_image(
+                                ui,
+                                cell(),
+                                selected,
+                                layout.check.is_some(),
+                                false,
+                                layout,
+                                item,
+                                thumb,
+                                Rotation::Cw180,
+                                None,
+                                false,
+                                VideoThumbnailIndicator::PlayIcon,
+                                AudioThumbnailIndicator::Hidden,
+                                false,
+                                None,
+                                &crate::folder_cell_background::FolderCellBackground::default(),
+                                image,
+                            );
+                        }
+                    });
+            },
+        ));
+        (
+            output.shapes.into_iter().map(|shape| shape.shape).collect(),
+            areas,
+        )
+    }
+
+    fn image_mesh(shapes: &[egui::Shape], id: egui::TextureId) -> Option<&egui::epaint::Mesh> {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == id => return Some(mesh),
+                egui::Shape::Vec(children) => {
+                    if let Some(mesh) = image_mesh(children, id) {
+                        return Some(mesh);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn pending_standin_normal_repaint_and_hit_areas_share_old_cover_geometry() {
+        let ctx = egui::Context::default();
+        let image = standin(&ctx);
+        let expected = egui::Rect::from_center_size(cell().center(), egui::vec2(100.0, 200.0));
+        for item in [
+            GridItem::Image("new.png".into()),
+            GridItem::Folder("new-folder".into()),
+            GridItem::ZipFile("new.zip".into()),
+            GridItem::PdfFile("new.pdf".into()),
+            GridItem::ConvertibleArchive {
+                path: "new.rar".into(),
+                format: crate::archive_converter::ArchiveFormat::Rar,
+            },
+            GridItem::Video("new.mp4".into()),
+            GridItem::Audio("new.mp3".into()),
+        ] {
+            let thumb = ThumbnailState::Pending;
+            for pass in [
+                PaintPass::Normal,
+                PaintPass::SelectedRepaint,
+                PaintPass::HitAreas,
+            ] {
+                let (shapes, hits) =
+                    paint(&ctx, &item, &thumb, Some(&image), pass, &Default::default());
+                let mesh = image_mesh(&shapes, image.tex.id()).expect("old cover must be drawn");
+                assert_eq!(mesh.calc_bounds(), expected, "{item:?}");
+                assert_eq!(
+                    mesh.vertices[0].uv,
+                    egui::pos2(0.25, 0.75),
+                    "old crop and angle"
+                );
+                if matches!(pass, PaintPass::HitAreas) {
+                    assert!(
+                        hits.rects().contains(&expected),
+                        "image hit area must match paint"
+                    );
+                }
+                assert!(matches!(thumb, ThumbnailState::Pending));
+            }
+        }
+    }
+
+    #[test]
+    fn standin_keeps_new_selection_check_filename_and_pending_audio_mark() {
+        let ctx = egui::Context::default();
+        let image = standin(&ctx);
+        let item = GridItem::Audio("new-song.mp3".into());
+        let mut layout = ThumbnailOverlayLayout::default();
+        let output = crate::test_ui::headless_paint_output(ctx.run_ui(Default::default(), |ui| {
+            layout = layout_cell_overlays(
+                ui.painter(),
+                cell(),
+                EditBadgeFlags::default(),
+                0,
+                &item,
+                &ThumbnailState::Pending,
+                &[],
+                None,
+                None,
+                false,
+                VideoThumbnailIndicator::PlayIcon,
+                AudioThumbnailIndicator::Hidden,
+                true,
+                None,
+                None,
+                None,
+                false,
+                Default::default(),
+                false,
+                false,
+            );
+        }));
+        drop(output);
+        assert_eq!(
+            layout.bottom_left.filename.as_ref().unwrap().text,
+            "new-song.mp3"
+        );
+        let (shapes, _) = paint(
+            &ctx,
+            &item,
+            &ThumbnailState::Pending,
+            Some(&image),
+            PaintPass::SelectedRepaint,
+            &layout,
+        );
+        assert!(image_mesh(&shapes, image.tex.id()).is_some());
+        assert!(
+            shapes.iter().any(|shape| matches!(shape,
+                egui::Shape::Rect(rect) if rect.rect == cell() && rect.stroke.width == 2.0
+            )),
+            "selection border still belongs to the new cell"
+        );
+        assert!(
+            shapes.iter().any(|shape| matches!(shape,
+                egui::Shape::Circle(circle) if circle.fill == egui::Color32::from_rgb(40, 140, 40)
+            )),
+            "new check overlay remains visible"
+        );
+        // Hidden only hides the marker for Loaded art. Pending must retain its
+        // fallback music icon even when a stand-in supplies the image.
+        let note_bounds = crate::ui_helpers::music_icon_shapes(
+            cell().shrink(4.0),
+            ctx.global_style().visuals.dark_mode,
+        )[3]
+        .visual_bounding_rect();
+        assert!(
+            shapes
+                .iter()
+                .any(|shape| shape.visual_bounding_rect() == note_bounds),
+            "Pending audio must keep its full-size music icon"
+        );
+    }
+
+    #[test]
+    fn non_pending_cells_ignore_display_standin_and_loaded_uses_real_texture() {
+        let ctx = egui::Context::default();
+        let image = standin(&ctx);
+        let real = ctx.load_texture(
+            "new-real",
+            egui::ColorImage::filled([40, 20], egui::Color32::RED),
+            Default::default(),
+        );
+        let loaded = ThumbnailState::loaded_raster(
+            real.clone(),
+            crate::thumb_loader::ThumbLoadOrigin::FinalCache,
+            false,
+            40,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((40, 20)),
+            None,
+        );
+        for thumb in [
+            loaded,
+            ThumbnailState::Evicted,
+            ThumbnailState::Failed,
+            ThumbnailState::NoArt,
+        ] {
+            for pass in [
+                PaintPass::Normal,
+                PaintPass::SelectedRepaint,
+                PaintPass::HitAreas,
+            ] {
+                let (shapes, _) = paint(
+                    &ctx,
+                    &GridItem::Image("new.png".into()),
+                    &thumb,
+                    Some(&image),
+                    pass,
+                    &Default::default(),
+                );
+                assert!(image_mesh(&shapes, image.tex.id()).is_none());
+                assert_eq!(
+                    image_mesh(&shapes, real.id()).is_some(),
+                    matches!(thumb, ThumbnailState::Loaded { .. })
+                );
+            }
+        }
+    }
+}

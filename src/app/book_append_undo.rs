@@ -112,6 +112,7 @@ impl App {
             || self.rename_migration_writers_busy()
             || self.local_adjust_lut_pending.is_some()
             || self.local_adjust_segmentation_pending.is_some()
+            || self.mask_detect.context.pending.is_some()
             || self.stamp_embed_pending.is_some()
             || self.view_trim_save_pending
             || !self.view_trim_dirty_page_overrides.is_empty()
@@ -257,7 +258,7 @@ impl App {
     ) {
         let report = &summary.metadata_copy;
         if report.captions_changed {
-            self.notify_caption_changed();
+            self.notify_derived_text_changed();
             self.caption_display.clear();
         }
         // Metadata is initialized on the append worker before the file is visible.
@@ -357,6 +358,7 @@ mod tests {
         let destination = receipt.files.created[0].path.clone();
         let key = crate::adjustment_db::normalize_path(&destination);
         crate::books::BookAppendSummary {
+            ai_notes: Default::default(),
             shelf: None,
             book_name: receipt.files.book_name.clone(),
             folder: receipt.files.folder.clone(),
@@ -515,6 +517,7 @@ mod tests {
                 source_context: receipt.source_context,
                 accepted_revision: receipt.accepted_revision,
                 target_folder: receipt.files.folder.clone(),
+                skipped_containers: 0,
                 observations,
             },
         });

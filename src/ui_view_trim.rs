@@ -990,7 +990,7 @@ impl App {
                 != request.state_fingerprint
             || self.any_modal_dialog_open_for_fullscreen_keys()
             || self.remote_session_blocks_local_control()
-            || self.is_panorama_mode_active(anchor)
+            || self.fs_exclusive_view_active(anchor).is_some()
             || self.analysis_mode
             || self.erase_mode
             || self.conceal_mode
@@ -1788,10 +1788,11 @@ impl App {
         let panel_h = panel_rect.height();
         let mut close = false;
 
-        egui::Area::new(egui::Id::unique("view_trim_panel"))
+        let cvd_panel = egui::Area::new(egui::Id::unique("view_trim_panel"))
             .order(egui::Order::Foreground)
             .fixed_pos(panel_pos)
             .show(ctx, |ui| {
+                crate::cvd_sim::mark_indicator_surface(ctx, ui.layer_id());
                 ui.interact(
                     egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1835,6 +1836,7 @@ impl App {
                         );
                     });
             });
+        crate::cvd_sim::exclude_indicator_left_panel(ctx, cvd_panel.response.rect);
 
         if close {
             self.view_trim_mode = false;

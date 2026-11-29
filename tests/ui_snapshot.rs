@@ -9,16 +9,16 @@
 //! ## 実行
 //!
 //! ```
-//! cargo test --test ui_snapshot
+//! cargo test -p mimageviewer --test integration ui_snapshot::
 //! ```
 //!
 //! ## スナップショット更新 (意図的に見た目を変えたとき)
 //!
 //! ```
-//! UPDATE_SNAPSHOTS=1 cargo test --test ui_snapshot
+//! UPDATE_SNAPSHOTS=1 cargo test -p mimageviewer --test integration ui_snapshot::
 //! ```
 //!
-//! 更新後は `tests/snapshots/ui_snapshot/*.png` の差分を目視確認してからコミットする。
+//! 更新後は `tests/snapshots/*.png` の差分を目視確認してからコミットする。
 //!
 //! ## 参考
 //!
@@ -27,6 +27,291 @@
 
 use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
+
+#[test]
+fn mangajanai_panel_dark() {
+    use mimageviewer::ai::upscale_selection::{
+        AiResultInfo, MangaOverlay, MangaScale, MangaScope, MangaUnavailable,
+    };
+    let mut params = mimageviewer::adjustment::AdjustParams::default();
+    params.upscale_model = Some("auto".into());
+    snapshot_with_theme_at_size(
+        "mangajanai_panel_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(292.0, 600.0),
+        None,
+        move |ui| {
+            ui.label("AI アップスケール");
+            mimageviewer::ui_mangajanai::draw_base_models(
+                ui,
+                &mut params,
+                mimageviewer::settings::AiFeatureMode::HighQuality,
+            );
+            let _ = mimageviewer::ui_mangajanai::draw_controls(
+                ui,
+                Some(MangaOverlay { scope: MangaScope::Mono, scale: MangaScale::Auto }),
+                mimageviewer::settings::AiFeatureMode::HighQuality,
+                Some(AiResultInfo {
+                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
+                    manga_unavailable: Some(MangaUnavailable::NotInstalled),
+                }),
+            );
+        },
+    );
+}
+
+#[test]
+fn mangajanai_download_small_light() {
+    snapshot_with_theme_at_size(
+        "mangajanai_download_small_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(1093.0, 614.0),
+        None,
+        |ui| mimageviewer::draw_mangajanai_download_snapshot_fixture(ui.ctx()),
+    );
+}
+
+#[test]
+fn mangajanai_preferences_dark() {
+    snapshot_with_theme_at_size(
+        "mangajanai_preferences_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(680.0, 580.0),
+        None,
+        mimageviewer::draw_mangajanai_preferences_snapshot_fixture,
+    );
+}
+
+#[test]
+fn mangajanai_download_small_viewport_actions_are_visible_and_clickable() {
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+        for label in ["ダウンロード", "今はしない", "Close window"] {
+            let mut harness = test_ui::builder()
+                .with_context_setup(install_app_fonts)
+                .with_size(size)
+                .build_ui(|ui| {
+                    mimageviewer::draw_mangajanai_download_snapshot_fixture(ui.ctx());
+                });
+            harness.run_steps(6);
+            let bounds = harness.ctx.content_rect();
+            assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        }
+    }
+}
+
+#[test]
+fn image_combine_dialog_default_light() {
+    image_combine_snapshot(
+        "image_combine_dialog_default_light",
+        false,
+        true,
+        1.0,
+        false,
+    );
+}
+
+#[test]
+fn image_combine_dialog_transparent_light() {
+    image_combine_snapshot_with_background(
+        "image_combine_dialog_transparent_light",
+        false,
+        true,
+        1.0,
+        false,
+        true,
+    );
+}
+
+#[test]
+fn image_combine_dialog_band_dark() {
+    image_combine_snapshot("image_combine_dialog_band_dark", true, false, 1.0, false);
+}
+
+#[test]
+fn image_combine_dialog_small_200() {
+    image_combine_snapshot("image_combine_dialog_small_200", true, false, 2.0, false);
+}
+
+#[test]
+fn image_combine_dialog_reopen_replace_light() {
+    image_combine_snapshot(
+        "image_combine_dialog_reopen_replace_light",
+        false,
+        true,
+        1.0,
+        true,
+    );
+}
+
+fn image_combine_snapshot(name: &str, band: bool, light: bool, scale: f32, reopen: bool) {
+    image_combine_snapshot_with_background(name, band, light, scale, reopen, false);
+}
+
+fn image_combine_snapshot_with_background(
+    name: &str,
+    band: bool,
+    light: bool,
+    scale: f32,
+    reopen: bool,
+    transparent: bool,
+) {
+    let mut ready = false;
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui(move |ui| {
+            let ctx = &ui.ctx().clone();
+            mimageviewer::os_theme::apply_resolved(
+                ctx,
+                if light {
+                    mimageviewer::os_theme::ResolvedTheme::Light
+                } else {
+                    mimageviewer::os_theme::ResolvedTheme::Dark
+                },
+            );
+            if !ready {
+                install_app_fonts(ctx);
+                mimageviewer::settings::apply_ui_scale_factor(ctx, scale);
+                ready = true;
+                ctx.request_repaint();
+                return;
+            }
+            test_ui::full_viewport_ui(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |_| {});
+            });
+            if reopen {
+                mimageviewer::draw_image_combine_reopen_snapshot_fixture(ctx);
+            } else if transparent {
+                mimageviewer::draw_image_combine_transparent_snapshot_fixture(ctx);
+            } else {
+                mimageviewer::draw_image_combine_snapshot_fixture(ctx, band);
+            }
+        });
+    harness.run_steps(12);
+    for label in ["書き出す", "キャンセル", "Close window"] {
+        assert!(
+            harness
+                .ctx
+                .content_rect()
+                .contains_rect(harness.get_by_label(label).rect())
+        );
+    }
+    if reopen {
+        let notice = harness
+            .get_by_label_contains("元の結合画像を置き換えます (元に戻せません): 商品1_結合.jpg");
+        assert!(harness.ctx.content_rect().contains_rect(notice.rect()));
+    }
+    harness.snapshot(name);
+}
+
+#[test]
+fn cover_crop_small_100_light() {
+    cover_crop_snapshot(
+        "cover_crop_small_100_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        1.0,
+    );
+}
+
+#[test]
+fn cover_crop_small_200_dark() {
+    cover_crop_snapshot(
+        "cover_crop_small_200_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        2.0,
+    );
+}
+
+fn cover_crop_snapshot(name: &str, theme: mimageviewer::os_theme::ResolvedTheme, scale: f32) {
+    cover_crop_snapshot_with_auto(name, theme, scale, false);
+}
+
+#[test]
+fn cover_auto_crop_small_100_light() {
+    cover_crop_snapshot_with_auto(
+        "cover_auto_crop_small_100_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        1.0,
+        true,
+    );
+}
+
+#[test]
+fn cover_auto_crop_small_200_dark() {
+    cover_crop_snapshot_with_auto(
+        "cover_auto_crop_small_200_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        2.0,
+        true,
+    );
+}
+
+fn cover_crop_snapshot_with_auto(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    scale: f32,
+    auto_enabled: bool,
+) {
+    let mut fonts_ready = false;
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui(move |ui| {
+            mimageviewer::os_theme::apply_resolved(ui.ctx(), theme);
+            if !fonts_ready {
+                install_app_fonts(ui.ctx());
+                mimageviewer::settings::apply_ui_scale_factor(ui.ctx(), scale);
+                fonts_ready = true;
+                ui.ctx().request_repaint();
+                return;
+            }
+            if auto_enabled {
+                mimageviewer::draw_cover_auto_crop_snapshot_fixture(ui);
+            } else {
+                mimageviewer::draw_cover_crop_snapshot_fixture(ui);
+            }
+        });
+    harness.run_steps(8);
+    let viewport = harness.ctx.content_rect();
+    for label in ["  OK  ", "手動の範囲を解除", "キャンセル", "Close window"] {
+        assert!(
+            viewport.contains_rect(harness.get_by_label(label).rect()),
+            "{name}: {label} outside viewport"
+        );
+    }
+    if auto_enabled {
+        assert!(
+            viewport.contains_rect(
+                harness
+                    .get_by_label("手動の範囲を解除すると、自動の判定に戻ります。")
+                    .rect()
+            )
+        );
+    }
+    harness.snapshot(name);
+}
+
+#[test]
+fn exif_gps_maps_dark() {
+    snapshot_with_theme_at_size(
+        "exif_gps_maps_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(300.0, 165.0),
+        None,
+        mimageviewer::draw_exif_gps_snapshot_fixture,
+    );
+}
+
+#[test]
+fn preferences_book_cover_only_dark() {
+    snapshot_with_theme_at_size(
+        "preferences_book_cover_only_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(600.0, 260.0),
+        None,
+        mimageviewer::draw_book_cover_only_snapshot_fixture,
+    );
+}
 
 #[test]
 fn omitted_entries_dialog_dark() {
@@ -76,6 +361,71 @@ fn folder_location_menu_dark() {
                 assert!(harness.query_by_label(label).is_some());
             }
         },
+    );
+}
+
+fn snapshot_folder_tree_paste_menu(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    enabled: bool,
+) {
+    let row_rect = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let drawn_rect = row_rect.clone();
+    snapshot_with_theme_contrast_and_size_with_interaction(
+        name,
+        theme,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(260.0, 130.0),
+        move |ui| {
+            drawn_rect.set(mimageviewer::draw_folder_tree_paste_menu_snapshot_fixture(
+                ui, enabled,
+            ));
+        },
+        move |harness| {
+            let pos = row_rect.get().center();
+            harness.hover_at(pos);
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.step();
+            }
+            // Keep the snapshot independent of the folder-path hover tooltip.
+            harness.hover_at(egui::pos2(245.0, 115.0));
+            harness.run();
+            let paste = harness.get_by_label("貼り付け");
+            assert_eq!(paste.accesskit_node().is_disabled(), !enabled);
+        },
+    );
+}
+
+#[test]
+fn folder_tree_paste_menu_dark() {
+    snapshot_folder_tree_paste_menu(
+        "folder_tree_paste_menu_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        true,
+    );
+}
+
+#[test]
+fn folder_tree_paste_menu_light() {
+    snapshot_folder_tree_paste_menu(
+        "folder_tree_paste_menu_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        true,
+    );
+}
+
+#[test]
+fn folder_tree_paste_menu_disabled_dark() {
+    snapshot_folder_tree_paste_menu(
+        "folder_tree_paste_menu_disabled_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        false,
     );
 }
 
@@ -325,6 +675,17 @@ fn thumbnail_name_style_multiline_dark() {
 }
 
 #[test]
+fn container_type_icon_loaded_grid_dark() {
+    snapshot_with_theme_at_size(
+        "container_type_icon_loaded_grid_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(744.0, 488.0),
+        None,
+        mimageviewer::draw_container_type_icon_snapshot_fixture,
+    );
+}
+
+#[test]
 fn toolbar_pinned_search_light() {
     snapshot_with_theme_at_size(
         "toolbar_pinned_search_light",
@@ -347,6 +708,59 @@ fn toolbar_pinned_search_narrow_dark() {
 }
 
 #[test]
+fn toolbar_pinned_search_history_light() {
+    snapshot_with_theme_at_size(
+        "toolbar_pinned_search_history_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 100.0),
+        None,
+        mimageviewer::ui_pinned_search::draw_pinned_search_history_snapshot_fixture,
+    );
+}
+
+#[test]
+fn search_history_popup_dark() {
+    snapshot_with_theme_at_size(
+        "search_history_popup_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(440.0, 240.0),
+        None,
+        |ui| mimageviewer::ui_history_field::draw_history_field_snapshot_fixture(ui, true),
+    );
+}
+
+#[test]
+fn search_history_popup_light() {
+    snapshot_with_theme_at_size(
+        "search_history_popup_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(440.0, 240.0),
+        None,
+        |ui| mimageviewer::ui_history_field::draw_history_field_snapshot_fixture(ui, true),
+    );
+}
+
+#[test]
+fn folder_address_history_light() {
+    snapshot_with_theme_at_size(
+        "folder_address_history_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(560.0, 120.0),
+        None,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label("フォルダ:");
+                mimageviewer::ui_toolbar_layout::draw_address_input_snapshot_fixture(
+                    ui,
+                    &mut r"C:\Pictures\旅行".to_owned(),
+                    true,
+                );
+            });
+        },
+    );
+}
+
+#[test]
 fn folder_pane_location_light() {
     snapshot_with_theme_at_size(
         "folder_pane_location_light",
@@ -354,6 +768,28 @@ fn folder_pane_location_light() {
         egui::vec2(420.0, 380.0),
         None,
         mimageviewer::draw_folder_pane_location_snapshot_fixture,
+    );
+}
+
+#[test]
+fn hover_860_drop_targets_light() {
+    snapshot_with_theme_at_size(
+        "hover_860_drop_targets_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(350.0, 340.0),
+        None,
+        mimageviewer::draw_drop_hover_snapshot_fixture,
+    );
+}
+
+#[test]
+fn hover_860_drop_targets_dark() {
+    snapshot_with_theme_at_size(
+        "hover_860_drop_targets_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(350.0, 340.0),
+        None,
+        mimageviewer::draw_drop_hover_snapshot_fixture,
     );
 }
 
@@ -425,11 +861,398 @@ fn ai_failure_feedback_hover_small_light() {
     );
 }
 
-#[path = "support/ui_harness.rs"]
-mod test_ui;
+use crate::{logical_bounds, test_ui};
 
-#[path = "support/logical_bounds.rs"]
-mod logical_bounds;
+#[test]
+fn depth_parallax_panel_dark() {
+    let mut settings = mimageviewer::depth_parallax::DepthParallaxSettings::default();
+    snapshot_with_theme_at_size(
+        "depth_parallax_panel_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1093.0, 614.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_depth_parallax::draw_depth_parallax_panel(
+                ui.ctx(),
+                &mut settings,
+                "奥行きを計算中",
+                Some("I / Tab: パネルを隠す・出す".into()),
+            );
+        },
+    );
+}
+
+#[test]
+fn depth_parallax_panel_small_dark() {
+    let mut settings = mimageviewer::depth_parallax::DepthParallaxSettings::default();
+    snapshot_with_theme_at_size(
+        "depth_parallax_panel_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(546.5, 307.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_depth_parallax::draw_depth_parallax_panel(
+                ui.ctx(),
+                &mut settings,
+                "奥行きを計算中",
+                Some("I / Tab: パネルを隠す・出す".into()),
+            );
+        },
+    );
+}
+
+#[test]
+fn depth_parallax_panel_collapsed_small_dark() {
+    let mut settings = mimageviewer::depth_parallax::DepthParallaxSettings {
+        panel_collapsed: true,
+        ..Default::default()
+    };
+    snapshot_with_theme_at_size(
+        "depth_parallax_panel_collapsed_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(546.5, 307.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_depth_parallax::draw_depth_parallax_panel(
+                ui.ctx(),
+                &mut settings,
+                "奥行きを計算中",
+                Some("I / Tab: パネルを隠す・出す".into()),
+            );
+        },
+    );
+}
+
+#[test]
+fn depth_parallax_panel_progress_small_dark() {
+    let mut settings = mimageviewer::depth_parallax::DepthParallaxSettings::default();
+    snapshot_with_theme_at_size(
+        "depth_parallax_panel_progress_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(546.5, 307.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_depth_parallax::draw_depth_parallax_panel_with_export(
+                ui.ctx(),
+                &mut settings,
+                "奥行きを計算中",
+                false,
+                Some("I / Tab: パネルを隠す・出す".into()),
+                Some(0.65),
+            );
+        },
+    );
+}
+
+#[test]
+fn depth_parallax_panel_progress_collapsed_small_dark() {
+    let mut settings = mimageviewer::depth_parallax::DepthParallaxSettings {
+        panel_collapsed: true,
+        ..Default::default()
+    };
+    snapshot_with_theme_at_size(
+        "depth_parallax_panel_progress_collapsed_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(546.5, 307.0),
+        None,
+        move |ui| {
+            mimageviewer::ui_depth_parallax::draw_depth_parallax_panel_with_export(
+                ui.ctx(),
+                &mut settings,
+                "奥行きを計算中",
+                false,
+                Some("I / Tab: パネルを隠す・出す".into()),
+                Some(0.65),
+            );
+        },
+    );
+}
+
+#[test]
+fn depth_parallax_panel_small_viewport_reaches_every_control_and_keeps_header_footer_fixed() {
+    use test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+    #[derive(Clone, Copy)]
+    struct Layout {
+        scroll: ScrollLayout,
+        panel: egui::Rect,
+        header: egui::Rect,
+        footer: egui::Rect,
+        close: egui::Rect,
+        export: egui::Rect,
+    }
+    struct State {
+        settings: mimageviewer::depth_parallax::DepthParallaxSettings,
+        layout: Option<Layout>,
+        closed: bool,
+    }
+    for (size, expected) in [
+        (egui::vec2(1093.0, 614.0), HeightExpectation::Fits),
+        (egui::vec2(546.5, 307.0), HeightExpectation::Scrolls),
+    ] {
+        let mut harness = test_ui::builder()
+            .with_context_setup(install_app_fonts)
+            .with_size(size)
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    mimageviewer::os_theme::apply_resolved(
+                        ui.ctx(),
+                        mimageviewer::os_theme::ResolvedTheme::Dark,
+                    );
+                    let panel = mimageviewer::ui_depth_parallax::draw_depth_parallax_panel(
+                        ui.ctx(),
+                        &mut state.settings,
+                        "失敗しました (モデルを読み込めませんでした)",
+                        Some("I / Tab: パネルを隠す・出す".into()),
+                    );
+                    state.layout = Some(Layout {
+                        scroll: ScrollLayout::from_output(panel.scroll.as_ref().unwrap()),
+                        panel: panel.rect,
+                        header: panel.header_rect,
+                        footer: panel.footer_rect,
+                        close: panel.close_rect,
+                        export: panel.export_rect,
+                    });
+                    state.closed |= panel.close_requested;
+                },
+                State {
+                    settings: Default::default(),
+                    layout: None,
+                    closed: false,
+                },
+            );
+        harness.run();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let before = harness.state().layout.unwrap();
+        let assert_fixed_regions = |harness: &Harness<'_, State>| {
+            let layout = harness.state().layout.unwrap();
+            assert!(bounds.contains_rect(layout.panel));
+            assert!(layout.panel.contains_rect(layout.header));
+            assert!(layout.panel.contains_rect(layout.footer));
+            assert!(layout.header.contains_rect(layout.close));
+            assert!(layout.scroll.inner.top() > layout.header.bottom());
+            assert!(layout.scroll.inner.bottom() < layout.footer.top());
+            assert_eq!(layout.header, before.header);
+            assert_eq!(layout.footer, before.footer);
+            assert_eq!(layout.close, before.close);
+            for label in [
+                "左 Ctrl+クリック: その場所の深さで止める",
+                "I / Tab: パネルを隠す・出す",
+            ] {
+                let hint = harness.get_by_label(label).rect();
+                assert!(layout.footer.contains_rect(hint), "clipped footer: {label}");
+                assert!(!layout.scroll.inner.intersects(hint));
+            }
+        };
+        assert_fixed_regions(&harness);
+        before
+            .scroll
+            .assert_height(expected, before.panel, harness.ctx.pixels_per_point());
+        if matches!(expected, HeightExpectation::Scrolls) {
+            harness.event(egui::Event::PointerMoved(before.scroll.inner.center()));
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -100000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            harness.run_steps(40);
+            let after = harness.state().layout.unwrap();
+            after
+                .scroll
+                .assert_scrolled_to_end(before.scroll, harness.ctx.pixels_per_point());
+            assert!(after.scroll.inner.expand(1.0).contains_rect(after.export));
+            assert_fixed_regions(&harness);
+        }
+        let export = harness.get_by_role_and_label(egui::accesskit::Role::Button, "書き出し…");
+        assert!(export.accesskit_node().is_disabled());
+        // Reach the top again through actual input before checking each control.
+        if matches!(expected, HeightExpectation::Scrolls) {
+            harness.event(egui::Event::PointerMoved(before.scroll.inner.center()));
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., 100000.),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            harness.run_steps(40);
+        }
+        // Every body control must fit in the measured viewport at some actual
+        // wheel position, including the middle reset button at 200% scale.
+        for (role, label) in [
+            (egui::accesskit::Role::ComboBox, "動き"),
+            (egui::accesskit::Role::Slider, "強さ"),
+            (egui::accesskit::Role::Slider, "周期"),
+            (egui::accesskit::Role::Slider, "止まる深さ"),
+            (egui::accesskit::Role::Button, "既定値"),
+            (egui::accesskit::Role::CheckBox, "奥行きを整える"),
+            (egui::accesskit::Role::Button, "書き出し…"),
+        ] {
+            for _ in 0..30 {
+                let control = harness.get_by_role_and_label(role, label).rect();
+                let inner = harness.state().layout.unwrap().scroll.inner;
+                if inner.contains_rect(control) {
+                    break;
+                }
+                harness.event(egui::Event::PointerMoved(inner.center()));
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(
+                        0.,
+                        if control.top() < inner.top() {
+                            30.
+                        } else {
+                            -30.
+                        },
+                    ),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                harness.run_steps(20);
+            }
+            let control = harness.get_by_role_and_label(role, label).rect();
+            let inner = harness.state().layout.unwrap().scroll.inner;
+            assert!(
+                inner.contains_rect(control),
+                "unreachable body control: {label}"
+            );
+            assert_fixed_regions(&harness);
+            if label == "既定値" {
+                harness.state_mut().settings.focus = 0.2;
+                harness.get_by_role_and_label(role, label).click();
+                harness.run();
+                assert_eq!(harness.state().settings.focus, 0.5);
+            }
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "×")
+            .click();
+        harness.run();
+        assert!(harness.state().closed);
+    }
+}
+
+#[test]
+fn depth_export_settings_small_dark() {
+    snapshot_with_theme_at_size(
+        "depth_export_settings_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1093.0, 614.0),
+        None,
+        |ui| {
+            mimageviewer::ui_depth_export::draw_snapshot_fixture(ui.ctx(), false);
+        },
+    );
+}
+
+#[test]
+fn depth_export_progress_small_dark() {
+    snapshot_with_theme_at_size(
+        "depth_export_progress_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1093.0, 614.0),
+        None,
+        |ui| {
+            mimageviewer::ui_depth_export::draw_snapshot_fixture(ui.ctx(), true);
+        },
+    );
+}
+
+#[test]
+fn depth_export_small_viewport_keeps_actions_visible_and_reaches_settings() {
+    use test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
+    struct State {
+        response: Option<mimageviewer::ui_depth_export::DialogResponse>,
+        last_action: Option<mimageviewer::ui_depth_export::Action>,
+    }
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+        for progress in [false, true] {
+            let mut harness = test_ui::builder()
+                .with_context_setup(install_app_fonts)
+                .with_size(size)
+                .build_ui_state(
+                    move |ui, state: &mut State| {
+                        let response = mimageviewer::ui_depth_export::draw_snapshot_fixture(
+                            ui.ctx(),
+                            progress,
+                        );
+                        if response.action.is_some() {
+                            state.last_action = response.action;
+                        }
+                        state.response = Some(response);
+                    },
+                    State {
+                        response: None,
+                        last_action: None,
+                    },
+                );
+            harness.run();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let response = harness.state().response.as_ref().unwrap();
+            assert!(
+                screen.contains_rect(response.rect),
+                "dialog {:?} outside {screen:?}",
+                response.rect
+            );
+            for action in &response.action_rects {
+                assert!(screen.contains_rect(*action));
+            }
+            if let Some(scroll) = response.scroll.as_ref() {
+                let before = ScrollLayout::from_output(scroll);
+                if size.y >= 614.0 {
+                    before.assert_height(
+                        HeightExpectation::Fits,
+                        response.rect,
+                        harness.ctx.pixels_per_point(),
+                    );
+                } else {
+                    before.assert_height(
+                        HeightExpectation::Scrolls,
+                        response.rect,
+                        harness.ctx.pixels_per_point(),
+                    );
+                    let fixed_actions = response.action_rects.clone();
+                    harness.event(egui::Event::PointerMoved(before.inner.center()));
+                    harness.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -100000.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                    harness.run_steps(40);
+                    let response = harness.state().response.as_ref().unwrap();
+                    let after = ScrollLayout::from_output(response.scroll.as_ref().unwrap());
+                    after.assert_scrolled_to_end(before, harness.ctx.pixels_per_point());
+                    assert_eq!(response.action_rects, fixed_actions);
+                }
+            }
+            for label in if progress {
+                vec!["キャンセル", "Close window"]
+            } else {
+                vec!["保存先を選ぶ…", "キャンセル", "Close window"]
+            } {
+                let button = harness.get_by_role_and_label(egui::accesskit::Role::Button, label);
+                assert!(screen.contains_rect(button.rect()));
+                assert!(!button.accesskit_node().is_disabled());
+                button.click();
+                harness.run();
+                assert_eq!(
+                    harness.state().last_action,
+                    Some(if label == "保存先を選ぶ…" {
+                        mimageviewer::ui_depth_export::Action::Save
+                    } else {
+                        mimageviewer::ui_depth_export::Action::Cancel
+                    }),
+                    "the modal must deliver the actual {label} click"
+                );
+                harness.state_mut().last_action = None;
+            }
+        }
+    }
+}
 
 #[test]
 fn global_search_short_term_reject_light() {
@@ -1282,6 +2105,7 @@ fn folder_toolbar_snapshot_status_label() {
                                             .color(egui::Color32::from_rgb(58, 110, 165))
                                             .into(),
                                     ),
+                                    false,
                                     |ui| {
                                         ui.add_enabled(
                                             false,
@@ -1359,8 +2183,8 @@ fn folder_toolbar_snapshot_status_label_rejects_high_dpi_overflow() {
 }
 
 /// Actual control styles, including the reported count and omitted-entry badge.
-/// All positions/row settings get geometry checks. Keep the 23 named baselines
-/// while separately asserting the 22 distinct layouts adopted for egui 0.37.
+/// All positions/row settings get geometry checks. The integrated history
+/// affordance makes normal/middle inline distinct: 23 names and 23 layouts.
 #[test]
 fn folder_toolbar_flexible_snapshots() {
     use egui_kittest::kittest::NodeT;
@@ -1403,18 +2227,17 @@ fn folder_toolbar_flexible_snapshots() {
                     harness.run();
                     // Verify the alias policy with pixels too, so a regression
                     // cannot silently turn a required baseline into a duplicate.
-                    // 0.37 WidgetAtom also wraps the full controls at normal/middle.
-                    // Keep the previous named image even though it now aliases
-                    // its row counterpart, so every baseline is regenerated.
+                    // Moving history into the address field lets normal/middle
+                    // inline keep its own placement. The remaining aliases retain
+                    // the established names and representative coverage.
                     let named_duplicate = !new_row
                         && (before == 0
                             || size == "narrow"
                             || (buttons && (size == "dpi150" || before == 2)));
-                    let pixel_duplicate = !new_row && (before == 0 || size == "narrow" || buttons);
                     let pixels = harness.render().unwrap();
+                    let first = unique.insert((pixels.width(), pixels.height(), pixels.into_raw()));
                     assert_eq!(
-                        unique.insert((pixels.width(), pixels.height(), pixels.into_raw())),
-                        !pixel_duplicate,
+                        first, !named_duplicate,
                         "unexpected snapshot alias: {size} {position} row={new_row} buttons={buttons}"
                     );
                     if !named_duplicate {
@@ -1443,7 +2266,7 @@ fn folder_toolbar_flexible_snapshots() {
                             "スタック",
                             "サブ展開",
                             "📌",
-                            "履歴▼",
+                            "入力履歴",
                             "♡",
                         ]
                     } else {
@@ -1471,7 +2294,7 @@ fn folder_toolbar_flexible_snapshots() {
         named, 23,
         "all existing folder baselines must be regenerated"
     );
-    assert_eq!(unique.len(), 22, "adopted 0.37 layout aliases changed");
+    assert_eq!(unique.len(), 23, "history-field layout aliases changed");
 }
 
 /// Generate decision material without adopting the old matrix's alias policy.
@@ -1512,7 +2335,7 @@ fn egui037_stage4_folder_toolbar_comparison_materials() {
         let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
         assert!(viewport.contains_rect(input));
         assert!(input.width() >= mimageviewer::ui_toolbar_layout::ADDRESS_INPUT_MIN_WIDTH);
-        for label in ["場所▼", "♡", "履歴▼", "📌", "サブ展開", "スタック"] {
+        for label in ["場所▼", "♡", "入力履歴", "📌", "サブ展開", "スタック"] {
             let node = harness.get_by_label(label);
             let rect = node.rect();
             let id = egui_id_from_accesskit(node.accesskit_node().id());
@@ -1549,7 +2372,7 @@ fn draw_folder_toolbar_fixture(
             let _ = ui.button(*text);
         }
         let count = if buttons { "(674/674)" } else { "(25/120)" };
-        let mut measured = layout::FolderBarWidth::with_input();
+        let mut measured = layout::FolderBarWidth::with_history_input(ui, buttons);
         measured.label(ui, "フォルダ:");
         if buttons {
             for text in ["←", "→"] {
@@ -1578,7 +2401,7 @@ fn draw_folder_toolbar_fixture(
         right_width.label(ui, egui::RichText::new(count).size(11.0).monospace());
         right_width.space(4.0);
         if buttons {
-            for text in ["スタック", "サブ展開", "📌", "履歴▼", "♡"] {
+            for text in ["スタック", "サブ展開", "📌", "♡"] {
                 right_width.button_with_frame(ui, text, 0.0, !matches!(text, "📌" | "♡"));
                 right_width.space(4.0);
             }
@@ -1611,9 +2434,10 @@ fn draw_folder_toolbar_fixture(
                 ui.separator();
                 let mut right = Vec::new();
                 let mut input = None;
+                let input_minimum = layout::FolderBarWidth::with_history_input(ui, buttons).width();
                 layout::folder_tail(
                     ui,
-                    layout::FolderBarWidth::with_input().width(),
+                    input_minimum,
                     right_width.width(),
                     |ui, part| match part {
                         layout::FolderTailPart::RightControls => {
@@ -1646,23 +2470,16 @@ fn draw_folder_toolbar_fixture(
                                 ui.add_space(4.0);
                                 right.push(ui.add(egui::Button::new("📌").frame(false)).rect);
                                 ui.add_space(4.0);
-                                right.push(
-                                    layout::folder_menu_button(ui, true, "履歴▼", |_| {}).rect,
-                                );
-                                ui.add_space(4.0);
                                 right.push(ui.add(egui::Button::new("♡").frame(false)).rect);
                                 ui.add_space(4.0);
                             }
                         }
                         layout::FolderTailPart::Input => {
-                            layout::address_input(ui, None, |ui| {
+                            layout::address_input(ui, None, buttons, |ui| {
                                 input = Some(
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut *path)
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .accessible_name("Folder address")
-                                    .rect,
+                                    layout::draw_address_input_snapshot_fixture(ui, path, buttons)
+                                        .accessible_name("Folder address")
+                                        .rect,
                                 );
                             });
                         }
@@ -1990,6 +2807,37 @@ fn preferences_clipboard_capture_light() {
         "preferences_clipboard_capture_light",
         mimageviewer::os_theme::ResolvedTheme::Light,
         |ui| mimageviewer::draw_clipboard_capture_settings_snapshot_fixture(ui, false),
+    );
+}
+
+#[test]
+fn browser818_preferences_light() {
+    browser818_preferences_snapshot("browser818_preferences_light", false, "ready");
+}
+#[test]
+fn browser818_preferences_dark_long_path() {
+    browser818_preferences_snapshot("browser818_preferences_dark_long_path", true, "long");
+}
+#[test]
+fn browser818_preferences_unavailable() {
+    browser818_preferences_snapshot("browser818_preferences_unavailable", false, "unavailable");
+}
+#[test]
+fn browser818_preferences_processing() {
+    browser818_preferences_snapshot("browser818_preferences_processing", true, "busy");
+}
+fn browser818_preferences_snapshot(name: &str, dark: bool, scenario: &'static str) {
+    let theme = if dark {
+        mimageviewer::os_theme::ResolvedTheme::Dark
+    } else {
+        mimageviewer::os_theme::ResolvedTheme::Light
+    };
+    snapshot_with_theme_contrast_and_size(
+        name,
+        theme,
+        mimageviewer::settings::TextContrast::default(),
+        egui::vec2(560.0, 460.0),
+        move |ui| mimageviewer::draw_browser_integration_snapshot_fixture(ui, scenario),
     );
 }
 
@@ -2417,6 +3265,50 @@ fn details_icons_light() {
 fn details_name_colors_light() {
     snapshot_details_name_colors("details_name_colors_light", false, false);
 }
+
+#[test]
+fn folder_cell_background_settings_light() {
+    snapshot_details_name_fixture(
+        "folder_cell_background_settings_light",
+        false,
+        false,
+        egui::vec2(720.0, 520.0),
+        mimageviewer::draw_folder_cell_background_settings_snapshot_fixture,
+    );
+}
+
+#[test]
+fn folder_cell_background_settings_dark() {
+    snapshot_details_name_fixture(
+        "folder_cell_background_settings_dark",
+        true,
+        false,
+        egui::vec2(720.0, 520.0),
+        mimageviewer::draw_folder_cell_background_settings_snapshot_fixture,
+    );
+}
+
+#[test]
+fn folder_cell_background_cells_light() {
+    snapshot_details_name_fixture(
+        "folder_cell_background_cells_light",
+        false,
+        false,
+        egui::vec2(630.0, 500.0),
+        mimageviewer::draw_folder_cell_background_snapshot_fixture,
+    );
+}
+
+#[test]
+fn folder_cell_background_cells_dark() {
+    snapshot_details_name_fixture(
+        "folder_cell_background_cells_dark",
+        true,
+        false,
+        egui::vec2(630.0, 500.0),
+        mimageviewer::draw_folder_cell_background_snapshot_fixture,
+    );
+}
 #[test]
 fn details_name_colors_dark() {
     snapshot_details_name_colors("details_name_colors_dark", true, false);
@@ -2503,6 +3395,17 @@ fn fullscreen_page_wait_indicator_dark() {
         "fullscreen_page_wait_indicator_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
         mimageviewer::draw_fs_page_wait_indicator_snapshot_fixture,
+    );
+}
+
+#[test]
+fn depth_wait_indicator_small_dark() {
+    snapshot_with_theme_at_size(
+        "depth_wait_indicator_small_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(1093.0, 614.0),
+        None,
+        mimageviewer::draw_depth_wait_indicator_snapshot_fixture,
     );
 }
 
@@ -3007,7 +3910,7 @@ fn preferences_favorite_view_state_dark() {
     snapshot_with_theme_at_size(
         "preferences_favorite_view_state_dark",
         mimageviewer::os_theme::ResolvedTheme::Dark,
-        egui::vec2(620.0, 260.0),
+        egui::vec2(620.0, 180.0),
         None,
         |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -3093,6 +3996,44 @@ fn cut_item_appearance_dark() {
         egui::vec2(500.0, 350.0),
         None,
         mimageviewer::draw_cut_item_appearance_snapshot_fixture,
+    );
+}
+
+#[test]
+fn duration_facet_bar_dark() {
+    duration_facet_bar_snapshot("duration_facet_bar_dark", 640.0);
+}
+
+#[test]
+fn duration_facet_bar_narrow_dark() {
+    duration_facet_bar_snapshot("duration_facet_bar_narrow_dark", 320.0);
+}
+
+fn duration_facet_bar_snapshot(name: &str, width: f32) {
+    snapshot_with_theme_contrast_and_size(
+        name,
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(width, 220.0),
+        |ui| {
+            let (duration, sort) = mimageviewer::draw_duration_facet_bar_snapshot_fixture(ui);
+            assert!(
+                ui.clip_rect().contains_rect(duration),
+                "duration facet is clipped: {duration:?}"
+            );
+            assert!(
+                ui.clip_rect().contains_rect(sort),
+                "sort control is clipped: {sort:?}"
+            );
+            assert!(
+                !duration.intersects(sort),
+                "sort overlaps the duration facet"
+            );
+            assert!(
+                (sort.right() - ui.max_rect().right()).abs() < 1.0,
+                "sort must remain aligned to the right: {sort:?}"
+            );
+        },
     );
 }
 
@@ -3469,6 +4410,7 @@ fn cell_filename_mixed_glyphs_dark() {
                     checked: false,
                     stack_count: None,
                     filter_match_count: None,
+                    page_count: None,
                     media_duration: None,
                     bookmark_time: None,
                     bookmark_title: None,
@@ -3537,6 +4479,7 @@ fn compact_file_format_badges_light() {
                         checked: false,
                         stack_count: None,
                         filter_match_count: None,
+                        page_count: None,
                         media_duration: None,
                         bookmark_time: None,
                         bookmark_title: None,
@@ -3655,6 +4598,7 @@ fn rating_shares_the_bottom_row_with_a_centred_filename_dark() {
                     checked: false,
                     stack_count: None,
                     filter_match_count: None,
+                    page_count: None,
                     media_duration: None,
                     bookmark_time: Some("0:25"),
                     bookmark_title: None,
@@ -3687,7 +4631,7 @@ fn rating_shares_the_bottom_row_with_a_centred_filename_dark() {
     );
 }
 
-fn media_duration_badges_fixture(ui: &mut egui::Ui) {
+fn numeric_thumbnail_badges_fixture(ui: &mut egui::Ui, page_counts: bool) {
     use mimageviewer::thumb_overlay_layout::{
         BadgeKind, BottomContainerInput, BottomContainerKind, EditBadgeFlags, FormatBadgeKind,
         ThumbnailOverlayLayoutInput, layout_thumbnail_overlays,
@@ -3713,14 +4657,15 @@ fn media_duration_badges_fixture(ui: &mut egui::Ui) {
                 name_style: Default::default(),
                 cell,
                 inner,
-                book_resume_meter: false,
+                book_resume_meter: page_counts,
                 checked: false,
                 stack_count: None,
                 filter_match_count: count,
-                media_duration: Some(duration),
+                page_count: page_counts.then_some(duration),
+                media_duration: (!page_counts).then_some(duration),
                 bookmark_time: None,
                 bookmark_title: None,
-                upscaled_video: dense,
+                upscaled_video: dense && !page_counts,
                 edit_badges: EditBadgeFlags {
                     crop: dense,
                     pin: dense,
@@ -3728,11 +4673,19 @@ fn media_duration_badges_fixture(ui: &mut egui::Ui) {
                 },
                 tags: &[],
                 bottom_container: dense.then_some(BottomContainerInput {
-                    kind: BottomContainerKind::Format(FormatBadgeKind::Video),
-                    label: "MOV",
+                    kind: BottomContainerKind::Format(if page_counts {
+                        FormatBadgeKind::Zip
+                    } else {
+                        FormatBadgeKind::Video
+                    }),
+                    label: if page_counts { "ZIP" } else { "MOV" },
                 }),
                 rating_text: dense.then_some("★★★"),
-                filename: dense.then_some("holiday.mp4"),
+                filename: dense.then_some(if page_counts {
+                    "book.zip"
+                } else {
+                    "holiday.mp4"
+                }),
             },
             |text, style| {
                 mimageviewer::ui_helpers::measure_thumbnail_badge_text(&painter, text, style)
@@ -3740,7 +4693,7 @@ fn media_duration_badges_fixture(ui: &mut egui::Ui) {
         );
         for placement in layout.badge_placements() {
             match placement.kind {
-                BadgeKind::MediaDuration => {
+                BadgeKind::MediaDuration | BadgeKind::PageCount => {
                     mimageviewer::ui_helpers::draw_overlay_media_duration_badge(&painter, placement)
                 }
                 BadgeKind::UpscaledVideo => {
@@ -3782,17 +4735,68 @@ fn media_duration_badges_fixture(ui: &mut egui::Ui) {
             }
         }
     };
-    ui.label("Media duration: short and long");
-    ui.horizontal(|ui| {
-        draw_cell(ui, 200.0, "0:07", None, false);
-        draw_cell(ui, 200.0, "100:02:03", None, false);
+    ui.label(if page_counts {
+        "Page count: normal and 10,000 pages; saved-position band reserved"
+    } else {
+        "Media duration: short and long"
     });
-    ui.label("Filter count owns the corner; small cells omit duration");
     ui.horizontal(|ui| {
-        draw_cell(ui, 200.0, "1:02:03", Some(42), true);
-        draw_cell(ui, 100.0, "1:02:03", Some(42), true);
-        draw_cell(ui, 32.0, "1:02:03", Some(42), true);
+        draw_cell(
+            ui,
+            200.0,
+            if page_counts { "123P" } else { "0:07" },
+            None,
+            false,
+        );
+        draw_cell(
+            ui,
+            200.0,
+            if page_counts { "10000P" } else { "100:02:03" },
+            None,
+            false,
+        );
     });
+    ui.label(if page_counts {
+        "Filter count owns the corner; small cells omit page count"
+    } else {
+        "Filter count owns the corner; small cells omit duration"
+    });
+    ui.horizontal(|ui| {
+        draw_cell(
+            ui,
+            200.0,
+            if page_counts { "123P" } else { "1:02:03" },
+            Some(42),
+            true,
+        );
+        draw_cell(
+            ui,
+            100.0,
+            if page_counts { "123P" } else { "1:02:03" },
+            Some(42),
+            true,
+        );
+        draw_cell(
+            ui,
+            32.0,
+            if page_counts { "123P" } else { "1:02:03" },
+            Some(42),
+            true,
+        );
+    });
+}
+
+fn media_duration_badges_fixture(ui: &mut egui::Ui) {
+    numeric_thumbnail_badges_fixture(ui, false);
+}
+
+#[test]
+fn page_count_883_badges_dark() {
+    snapshot_with_theme(
+        "page_count_883_badges_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        |ui| numeric_thumbnail_badges_fixture(ui, true),
+    );
 }
 
 #[test]
@@ -3842,6 +4846,7 @@ fn bookmark_time_and_tag_badges_dark() {
                     checked: false,
                     stack_count: None,
                     filter_match_count: None,
+                    page_count: None,
                     media_duration: None,
                     bookmark_time: Some("12:34"),
                     bookmark_title: None,
@@ -5121,5 +6126,16 @@ fn avif_license_information_dark() {
         mimageviewer::settings::TextContrast::default(),
         egui::vec2(620.0, 250.0),
         mimageviewer::ui_dialogs::draw_avif_license_snapshot_fixture,
+    );
+}
+
+#[test]
+fn fullscreen_cvd_indicator_corner_dark() {
+    snapshot_with_theme_at_size(
+        "fullscreen_cvd_indicator_corner_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(420.0, 180.0),
+        None,
+        mimageviewer::draw_fullscreen_cvd_indicator_snapshot_fixture,
     );
 }

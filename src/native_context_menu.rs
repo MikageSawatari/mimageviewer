@@ -7,6 +7,31 @@ use std::path::PathBuf;
 
 use crate::context_menu_model::{MenuCommand, MenuNode};
 
+/// Shared by the real background verb and headless boundary tests. Preparation
+/// errors must never run either invocation callback.
+fn with_background_menu<M, E>(
+    bind: impl FnOnce() -> Result<M, E>,
+    query: impl FnOnce(&M) -> Result<(), E>,
+    invoke: impl FnOnce(&M) -> Result<(), E>,
+) -> Result<(), E> {
+    let menu = bind()?;
+    query(&menu)?;
+    invoke(&menu)
+}
+
+/// Keep the observers immediately adjacent to the actual InvokeCommand call,
+/// including its error return, before timing output or menu destruction.
+pub(crate) fn with_invocation_observers<S, R>(
+    before: impl FnOnce() -> S,
+    invoke: impl FnOnce() -> R,
+    after: impl FnOnce(S),
+) -> R {
+    let state = before();
+    let result = invoke();
+    after(state);
+    result
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellClipboardVerb {
     Copy,
@@ -165,12 +190,20 @@ pub(crate) fn invoke_shell_file_verb(
 }
 
 #[cfg(windows)]
-pub fn invoke_shell_folder_background_verb(
+pub fn invoke_shell_folder_background_verb<S>(
     hwnd: isize,
     folder: &std::path::Path,
     verb: ShellClipboardVerb,
+    before_invoke: impl FnOnce() -> S,
+    after_invoke: impl FnOnce(S),
 ) -> Result<(), String> {
-    windows_impl::invoke_shell_folder_background_verb(hwnd, folder, verb)
+    windows_impl::invoke_shell_folder_background_verb(
+        hwnd,
+        folder,
+        verb,
+        before_invoke,
+        after_invoke,
+    )
 }
 
 #[cfg(not(windows))]
@@ -196,10 +229,12 @@ pub(crate) fn invoke_shell_file_verb(
 }
 
 #[cfg(not(windows))]
-pub fn invoke_shell_folder_background_verb(
+pub fn invoke_shell_folder_background_verb<S>(
     hwnd: isize,
     folder: &std::path::Path,
     verb: ShellClipboardVerb,
+    _before_invoke: impl FnOnce() -> S,
+    _after_invoke: impl FnOnce(S),
 ) -> Result<(), String> {
     let _ = (hwnd, folder, verb);
     Err("Shell clipboard verbs are available only on Windows".to_string())
@@ -873,7 +908,9 @@ mod windows_impl {
     /// BHID_DataObject のファイル形式をそのまま委譲し、Copy/Cut の意図だけを追加する。
     /// Shell の IDataObject は SetData が E_NOTIMPL のため、既知の追加形式を所有する外側の
     /// IDataObject が必要になる。
-    #[windows::core::implement(IDataObject)]
+    // windows-implement defaults to agile/FTM. Opt out, otherwise delegation could access
+    // the STA-bound Shell object directly from the target's background apartment.
+    #[windows::core::implement(IDataObject, Agile = false)]
     struct ClipboardDataObject {
         inner: IDataObject,
         preferred_format: u16,
@@ -1029,48 +1066,64 @@ mod windows_impl {
         }
     }
 
-    pub(super) fn invoke_shell_folder_background_verb(
+    pub(super) fn invoke_shell_folder_background_verb<S>(
         hwnd: isize,
         folder: &std::path::Path,
         verb: ShellClipboardVerb,
+        before_invoke: impl FnOnce() -> S,
+        after_invoke: impl FnOnce(S),
     ) -> Result<(), String> {
         if hwnd == 0 {
             return Err("main HWND is not available".to_string());
         }
         let _com = ComStaGuard::new()?;
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        let stage_t0 = Instant::now();
-        let menu_result = shell_context_menu_for_folder_background(hwnd, folder);
-        let ms = elapsed_ms(stage_t0);
-        emit_shell_verb_timing(
-            "verb_shell_bind",
-            "background",
-            verb,
-            ms,
-            1,
-            menu_result.is_ok(),
-        );
-        let menu = menu_result?;
-        let popup = MenuGuard::new(
-            unsafe { CreatePopupMenu() }.map_err(|e| format!("CreatePopupMenu failed: {e}"))?,
-        );
-        let stage_t0 = Instant::now();
-        let query_result = query_shell_context_menu(&menu, popup.handle(), 0);
-        let ms = elapsed_ms(stage_t0);
-        emit_shell_verb_timing(
-            "verb_query_shell",
-            "background",
-            verb,
-            ms,
-            1,
-            query_result.is_ok(),
-        );
-        query_result?;
-        let stage_t0 = Instant::now();
-        let result = invoke_canonical_verb(&menu, hwnd, verb);
-        let ms = elapsed_ms(stage_t0);
-        emit_shell_verb_timing("verb_invoke", "background", verb, ms, 1, result.is_ok());
-        result
+        with_background_menu(
+            || {
+                let stage_t0 = Instant::now();
+                let menu_result = shell_context_menu_for_folder_background(hwnd, folder);
+                let ms = elapsed_ms(stage_t0);
+                emit_shell_verb_timing(
+                    "verb_shell_bind",
+                    "background",
+                    verb,
+                    ms,
+                    1,
+                    menu_result.is_ok(),
+                );
+                let menu = menu_result?;
+                let popup = MenuGuard::new(
+                    unsafe { CreatePopupMenu() }
+                        .map_err(|e| format!("CreatePopupMenu failed: {e}"))?,
+                );
+                // Preserve destruction order: popup first, then Shell interfaces.
+                Ok((popup, menu))
+            },
+            |(popup, menu)| {
+                let stage_t0 = Instant::now();
+                let result = query_shell_context_menu(menu, popup.handle(), 0);
+                let ms = elapsed_ms(stage_t0);
+                emit_shell_verb_timing(
+                    "verb_query_shell",
+                    "background",
+                    verb,
+                    ms,
+                    1,
+                    result.is_ok(),
+                );
+                result
+            },
+            |(_, menu)| {
+                let stage_t0 = Instant::now();
+                let result =
+                    invoke_canonical_verb(hwnd, verb, before_invoke, after_invoke, |info| unsafe {
+                        menu.InvokeCommand(info)
+                    });
+                let ms = elapsed_ms(stage_t0);
+                emit_shell_verb_timing("verb_invoke", "background", verb, ms, 1, result.is_ok());
+                result
+            },
+        )
     }
 
     fn append_root_separator(menu: HMENU, needed: bool) -> Result<(), String> {
@@ -1191,10 +1244,12 @@ mod windows_impl {
         unsafe { AppendMenuW(menu, flags, id as usize, PCWSTR(wide.as_ptr())) }
     }
 
-    fn invoke_canonical_verb(
-        shell_menu: &IContextMenu,
+    fn invoke_canonical_verb<S>(
         hwnd: HWND,
         verb: ShellClipboardVerb,
+        before_invoke: impl FnOnce() -> S,
+        after_invoke: impl FnOnce(S),
+        invoke_command: impl FnOnce(&CMINVOKECOMMANDINFO) -> windows::core::Result<()>,
     ) -> Result<(), String> {
         let verb_name = verb.canonical_name();
         let verb_cstr = CString::new(verb_name).expect("static Shell verb has no NUL");
@@ -1206,8 +1261,106 @@ mod windows_impl {
             hIcon: HANDLE::default(),
             ..Default::default()
         };
-        unsafe { shell_menu.InvokeCommand(&invoke) }
+        with_invocation_observers(before_invoke, || invoke_command(&invoke), after_invoke)
             .map_err(|e| format!("IContextMenu::InvokeCommand({verb_name}) failed: {e}"))
+    }
+
+    #[cfg(test)]
+    mod invocation_boundary_tests {
+        use super::*;
+
+        #[test]
+        fn shell_paste_real_invocation_boundary_orders_observers_on_success_and_failure() {
+            for fail in [false, true] {
+                let events = RefCell::new(Vec::new());
+                let result = invoke_canonical_verb(
+                    HWND::default(),
+                    ShellClipboardVerb::Paste,
+                    || {
+                        events.borrow_mut().push("before");
+                        42
+                    },
+                    |state| {
+                        assert_eq!(state, 42);
+                        events.borrow_mut().push("after");
+                    },
+                    |info| {
+                        assert_eq!(info.hwnd, HWND::default());
+                        assert_eq!(unsafe { info.lpVerb.to_string() }.unwrap(), "paste");
+                        events.borrow_mut().push("invoke");
+                        if fail {
+                            Err(windows::core::Error::from_hresult(
+                                windows::Win32::Foundation::E_FAIL,
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                assert_eq!(result.is_err(), fail);
+                assert_eq!(*events.borrow(), ["before", "invoke", "after"]);
+            }
+        }
+
+        #[test]
+        fn shell_paste_real_background_boundary_skips_observers_on_bind_and_query_failure() {
+            for failure in ["bind", "query", "none"] {
+                let events = RefCell::new(Vec::new());
+                struct Menu<'a>(&'a RefCell<Vec<&'static str>>);
+                impl Drop for Menu<'_> {
+                    fn drop(&mut self) {
+                        self.0.borrow_mut().push("drop_menu");
+                    }
+                }
+                let result = with_background_menu(
+                    || {
+                        events.borrow_mut().push("bind");
+                        if failure == "bind" {
+                            Err("bind failed".to_owned())
+                        } else {
+                            Ok(Menu(&events))
+                        }
+                    },
+                    |_| {
+                        events.borrow_mut().push("query");
+                        if failure == "query" {
+                            Err("query failed".to_owned())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    |_| {
+                        let result = invoke_canonical_verb(
+                            HWND::default(),
+                            ShellClipboardVerb::Paste,
+                            || events.borrow_mut().push("before"),
+                            |()| events.borrow_mut().push("after"),
+                            |_| {
+                                events.borrow_mut().push("invoke");
+                                Ok(())
+                            },
+                        );
+                        events.borrow_mut().push("timing_output");
+                        result
+                    },
+                );
+                assert_eq!(result.is_err(), failure != "none");
+                let expected: &[&str] = match failure {
+                    "bind" => &["bind"],
+                    "query" => &["bind", "query", "drop_menu"],
+                    _ => &[
+                        "bind",
+                        "query",
+                        "before",
+                        "invoke",
+                        "after",
+                        "timing_output",
+                        "drop_menu",
+                    ],
+                };
+                assert_eq!(*events.borrow(), expected);
+            }
+        }
     }
 
     fn query_shell_context_menu(
@@ -1802,6 +1955,267 @@ mod windows_impl {
             }
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    #[cfg(test)]
+    mod clipboard_sta_tests {
+        use super::*;
+        use std::ffi::c_void;
+        use std::ptr::null_mut;
+        use std::sync::{Arc, Mutex};
+        use std::thread::ThreadId;
+        use std::time::Duration;
+        use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows::Win32::System::Com::{
+            CoCancelCall, CoDisableCallCancellation, CoDisconnectObject, CoEnableCallCancellation,
+            IAgileObject, TYMED_ISTREAM,
+        };
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+            PeekMessageW, QS_ALLINPUT,
+        };
+        use windows::core::{BOOL, GUID};
+
+        // Test-only declarations avoid enabling the Com_Marshal feature in production.
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoMarshalInterThreadInterfaceInStream(
+                iid: *const GUID,
+                unknown: *mut c_void,
+                stream: *mut *mut c_void,
+            ) -> HRESULT;
+            fn CoGetInterfaceAndReleaseStream(
+                stream: *mut c_void,
+                iid: *const GUID,
+                out: *mut *mut c_void,
+            ) -> HRESULT;
+        }
+
+        struct Sta;
+
+        impl Sta {
+            fn new() -> Self {
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
+                    .expect("initialize test STA");
+                Self
+            }
+        }
+
+        impl Drop for Sta {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+
+        type Calls = Arc<Mutex<Vec<(&'static str, ThreadId)>>>;
+
+        // No real Shell object or OS clipboard is involved in these tests.
+        #[windows::core::implement(IDataObject, Agile = false)]
+        struct RecordingDataObject {
+            calls: Calls,
+        }
+
+        impl IDataObject_Impl for RecordingDataObject_Impl {
+            fn GetData(&self, _format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(("GetData", std::thread::current().id()));
+                preferred_drop_effect_medium(DROP_EFFECT_MOVE_VALUE)
+            }
+
+            fn GetDataHere(
+                &self,
+                _format: *const FORMATETC,
+                _medium: *mut STGMEDIUM,
+            ) -> windows::core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+
+            fn QueryGetData(&self, _format: *const FORMATETC) -> HRESULT {
+                S_OK
+            }
+
+            fn GetCanonicalFormatEtc(
+                &self,
+                _format_in: *const FORMATETC,
+                _format_out: *mut FORMATETC,
+            ) -> HRESULT {
+                E_NOTIMPL
+            }
+
+            fn SetData(
+                &self,
+                _format: *const FORMATETC,
+                _medium: *const STGMEDIUM,
+                _release: BOOL,
+            ) -> windows::core::Result<()> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(("SetData", std::thread::current().id()));
+                // Preserve a delegated failure too. Ownership remains with the caller.
+                Err(E_NOTIMPL.into())
+            }
+
+            fn EnumFormatEtc(&self, _direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+                Err(E_NOTIMPL.into())
+            }
+
+            fn DAdvise(
+                &self,
+                _format: *const FORMATETC,
+                _flags: u32,
+                _sink: Ref<IAdviseSink>,
+            ) -> windows::core::Result<u32> {
+                Err(E_NOTIMPL.into())
+            }
+
+            fn DUnadvise(&self, _connection: u32) -> windows::core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+
+            fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+                Err(E_NOTIMPL.into())
+            }
+        }
+
+        fn wrapped() -> (IDataObject, Calls) {
+            let calls = Calls::default();
+            let inner: IDataObject = RecordingDataObject {
+                calls: calls.clone(),
+            }
+            .into();
+            let data = ClipboardDataObject {
+                inner,
+                preferred_format: 0x0200, // Private format; no registration or clipboard write.
+                preferred_effect: DROP_EFFECT_MOVE_VALUE,
+                owner_format: None,
+                cut_data_object: None,
+            }
+            .into();
+            (data, calls)
+        }
+
+        fn pump_until(mut done: impl FnMut() -> bool, duration: Duration) -> bool {
+            let deadline = Instant::now() + duration;
+            while !done() {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    let mut message = MSG::default();
+                    while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&message);
+                    }
+                }
+            }
+            true
+        }
+
+        #[test]
+        fn clipboard_data_object_does_not_implement_iagile_object() {
+            let _sta = Sta::new();
+            let (data, _) = wrapped();
+            assert_eq!(
+                data.cast::<IAgileObject>().err().map(|error| error.code()),
+                Some(E_NOINTERFACE)
+            );
+        }
+
+        #[test]
+        fn clipboard_data_object_marshaling_delegates_getdata_and_setdata_to_owner_sta() {
+            let _sta = Sta::new();
+            let owner_thread = std::thread::current().id();
+            let (data, calls) = wrapped();
+            let mut stream = null_mut();
+            unsafe {
+                CoMarshalInterThreadInterfaceInStream(
+                    &IDataObject::IID,
+                    data.as_raw(),
+                    &mut stream,
+                )
+                .ok()
+                .expect("marshal wrapper from owner STA");
+            }
+            // Transfer only the marshaled stream, never the apartment-bound interface.
+            let stream = stream as usize;
+            let (client_tx, client_rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || -> windows::core::Result<ThreadId> {
+                let _sta = Sta::new();
+                struct CallCancellation;
+                impl Drop for CallCancellation {
+                    fn drop(&mut self) {
+                        unsafe {
+                            let _ = CoDisableCallCancellation(None);
+                        }
+                    }
+                }
+                unsafe { CoEnableCallCancellation(None)? };
+                let _cancellation = CallCancellation;
+                client_tx.send(unsafe { GetCurrentThreadId() }).unwrap();
+                unsafe {
+                    let mut raw = null_mut();
+                    CoGetInterfaceAndReleaseStream(
+                        stream as *mut c_void,
+                        &IDataObject::IID,
+                        &mut raw,
+                    )
+                    .ok()?;
+                    let proxy = IDataObject::from_raw(raw);
+                    let format = preferred_drop_effect_format(0x0201);
+                    let mut medium = proxy.GetData(&format)?;
+                    ReleaseStgMedium(&mut medium);
+                    // A stream is not a cut-completion effect; no clipboard format
+                    // registration or clipboard access is needed for this delegation.
+                    let format = FORMATETC {
+                        tymed: TYMED_ISTREAM.0 as u32,
+                        ..format
+                    };
+                    let mut medium = STGMEDIUM {
+                        tymed: TYMED_ISTREAM.0 as u32,
+                        u: STGMEDIUM_0 {
+                            pstm: ManuallyDrop::new(Some(CreateStreamOnHGlobal(
+                                Default::default(),
+                                true,
+                            )?)),
+                        },
+                        pUnkForRelease: ManuallyDrop::new(None),
+                    };
+                    let result = proxy.SetData(&format, &medium, false);
+                    ReleaseStgMedium(&mut medium);
+                    assert_eq!(result.err().map(|error| error.code()), Some(E_NOTIMPL));
+                }
+                Ok(std::thread::current().id())
+            });
+
+            let completed = pump_until(|| worker.is_finished(), Duration::from_secs(10));
+            if !completed {
+                // Bound a failing RPC test without leaving the owner STA waiting on join.
+                if let Ok(thread) = client_rx.try_recv() {
+                    unsafe {
+                        let _ = CoCancelCall(thread, 0);
+                    }
+                }
+                unsafe {
+                    let _ = CoDisconnectObject(&data, None);
+                }
+                pump_until(|| worker.is_finished(), Duration::from_secs(2));
+            }
+            assert!(completed, "cross-STA IDataObject calls timed out");
+            let client_thread = worker
+                .join()
+                .expect("client STA thread")
+                .expect("proxy calls");
+            assert_ne!(client_thread, owner_thread);
+            assert_eq!(
+                *calls.lock().unwrap(),
+                vec![("GetData", owner_thread), ("SetData", owner_thread)]
+            );
+        }
     }
 
     #[cfg(test)]

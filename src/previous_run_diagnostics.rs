@@ -76,6 +76,8 @@ struct Shared {
     ready: (std::sync::Mutex<bool>, std::sync::Condvar),
     #[cfg(test)]
     after_panic_sink: OnceLock<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    device_maintenance_saves: std::sync::atomic::AtomicUsize,
 }
 impl Shared {
     fn new() -> Self {
@@ -93,6 +95,8 @@ impl Shared {
             ready: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
             #[cfg(test)]
             after_panic_sink: OnceLock::new(),
+            #[cfg(test)]
+            device_maintenance_saves: std::sync::atomic::AtomicUsize::new(0),
         }
     }
     fn wake(&self) {
@@ -534,6 +538,21 @@ fn diagnostic_model(value: Option<checkpoint::DiagnosticModel>) -> &'static str 
         Some(M::DenoiseRealplksr) => K::DenoiseRealplksr.display_label(),
         Some(M::InpaintMiGan) => K::InpaintMiGan.display_label(),
         Some(M::SubjectMatte) => K::SubjectMatte.display_label(),
+        Some(M::DepthDa3MonoLarge) => K::DepthDa3MonoLarge.display_label(),
+        Some(M::UpscaleMangaJaNai2x1200p) => K::UpscaleMangaJaNai2x1200p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1300p) => K::UpscaleMangaJaNai2x1300p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1400p) => K::UpscaleMangaJaNai2x1400p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1500p) => K::UpscaleMangaJaNai2x1500p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1600p) => K::UpscaleMangaJaNai2x1600p.display_label(),
+        Some(M::UpscaleMangaJaNai2x1920p) => K::UpscaleMangaJaNai2x1920p.display_label(),
+        Some(M::UpscaleMangaJaNai2x2048p) => K::UpscaleMangaJaNai2x2048p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1200p) => K::UpscaleMangaJaNai4x1200p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1300p) => K::UpscaleMangaJaNai4x1300p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1400p) => K::UpscaleMangaJaNai4x1400p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1500p) => K::UpscaleMangaJaNai4x1500p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1600p) => K::UpscaleMangaJaNai4x1600p.display_label(),
+        Some(M::UpscaleMangaJaNai4x1920p) => K::UpscaleMangaJaNai4x1920p.display_label(),
+        Some(M::UpscaleMangaJaNai4x2048p) => K::UpscaleMangaJaNai4x2048p.display_label(),
     }
 }
 fn diagnostic_backend(value: checkpoint::DiagnosticBackend) -> &'static str {
@@ -1066,6 +1085,12 @@ fn writer_sampling_with_setup(
                     // Save only the revision captured before sampling/I/O.
                     // Changes during either operation require another pass.
                     schedule.saved(shared.checkpoint.elapsed_ms(), active, boundary);
+                    #[cfg(test)]
+                    if new_device_event {
+                        shared
+                            .device_maintenance_saves
+                            .fetch_add(1, Ordering::Release);
+                    }
                     continue;
                 }
                 match schedule.wait(now, active) {
@@ -1422,6 +1447,37 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn diagnostic_model_labels_cover_mangajanai_and_existing_models() {
+        use crate::ai::ModelKind;
+        let kinds = ModelKind::upscale_models()
+            .iter()
+            .copied()
+            .chain(ModelKind::denoise_models().iter().copied())
+            .chain([
+                ModelKind::InpaintMiGan,
+                ModelKind::SubjectMatte,
+                ModelKind::DepthDa3MonoLarge,
+            ])
+            .chain(
+                crate::mangajanai_addon::MODELS
+                    .iter()
+                    .map(|entry| entry.kind),
+            );
+        for kind in kinds {
+            assert_eq!(
+                diagnostic_model(Some(kind.into())),
+                kind.display_label(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(diagnostic_model(None), "不明");
+        assert_eq!(
+            diagnostic_model(Some(checkpoint::DiagnosticModel::Unknown)),
+            "不明"
+        );
+    }
 
     fn finish(owner: &mut GuiRunDiagnostics, outcome: GuiRunOutcome) {
         assert!(owner.finish_until(outcome, Instant::now() + Duration::from_secs(20)));
@@ -2102,20 +2158,20 @@ mod tests {
         latch.observe(wgpu::DeviceLostReason::Unknown);
         // Only normal maintenance/initialization can consume and save the latch.
         publisher.publish_display(checkpoint::DisplaySnapshot::default());
+        let Owner::Admitted { shared, .. } = &owner.owner else {
+            panic!("fixture admission failed")
+        };
         let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if !device_loss::read_observations(&private, identity)
-                .unwrap()
-                .is_empty()
-            {
-                break;
-            }
+        while shared.device_maintenance_saves.load(Ordering::Acquire) == 0 {
             assert!(
                 Instant::now() < deadline,
                 "normal maintenance must wake idle writer"
             );
             std::thread::yield_now();
         }
+        // Observation append precedes state replacement. Wait for the latter
+        // before opening state.json; idle has no activity/boundary changes to
+        // trigger another replacement, even if the writer wakes spuriously.
         assert_eq!(
             test_support::record(directory.path()).unwrap().state,
             RunState::Running

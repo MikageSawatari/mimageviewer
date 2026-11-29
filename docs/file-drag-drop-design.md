@@ -9,6 +9,11 @@
 
 **改訂履歴**:
 
+- 2026-11-22: §1.858 A 実行後は中断状態を常時照会し、HRESULT・項目別ログと共通通知を保持する。自動再試行なし。
+
+- 2026-11-21: §1.844 (v5.6.0)。§1.836 のサブ PC 確認で、一覧の空白・ツリーの非行領域が「＋ コピー」のままだったため、受け側が拒否した decision はすべて明示の禁止画像 (`DROPIMAGE_NONE`) を書く。判定・effect・転送は変更しない。§12.3.1。
+- 2026-11-21: §1.836。`BHID_DataObject` の `SetData(DropDescription)` が E_NOTIMPL を返すことを実 Shell 回帰で再現したため、送出 wrapper が説明の値を所有する。転送と OLE effect は変更しない。契約と未検証範囲は §12.3.1。
+- 2026-11-20: §1.464 は [folder-tree-dnd-plan.md](folder-tree-dnd-plan.md) が正本。ROOT の受け取りを自前 OLE target へ置き換え、表示済み pass の形でツリー行を判定する。内部の移動・コピーは整理先と同じ Shell worker へ送り、外への送出効果は COPY のまま。generic Shell image と target の drop description を使い、独立した SetFlags・InitializeFrom*・custom IDropSource は追加しない。検証の実施状況は正本の実装記録を参照。
 - 2026-07-24: 一覧のクリック選択方式 (チェック方式 / エクスプローラー方式) を追加。
   `handle_cell_interaction` の選択状態遷移だけを共通 helper 化し、
   `drag_started_by(Primary)` と `decide_drag_payload()` の D&D 経路は変更しない。
@@ -235,7 +240,12 @@ where P1: Param<IDataObject>, P2: Param<IDropSource>;
 /// 指定パス群の OLE ドラッグ＆ドロップ (コピー) を開始する。
 /// この関数は SHDoDragDrop が戻る (ドロップ完了 or キャンセル) までブロックする。
 /// UI スレッドから、かつマウスボタンが押下中に呼ぶこと。
-pub fn start_file_drag(hwnd: isize, paths: &[std::path::PathBuf]) -> DragOutcome;
+pub(crate) fn start_file_drag(
+    hwnd: isize,
+    paths: &[std::path::PathBuf],
+    excluded_virtual: bool,
+    shared: &crate::main_drop_target::SharedMainDrop,
+) -> DragOutcome;
 
 /// `start_file_drag` の結果。呼び出し側 (§5.5b) はこれを見て
 /// ポインタリセットの要否・失敗トーストの要否を判断する。
@@ -255,7 +265,7 @@ pub struct DragOutcome {
 }
 // 構築は private コンストラクタ経由: not_started() / failed_before_start(failed,
 // error) / after_modal(failed, error, dropped)。started を取り違えないようにするため。
-// effect の数値はログ、dropped は mIV 自身への落下判定にだけ使う。
+// effect の数値はログ、dropped は drop の受理だけを表す。内部 drop は共有要求で判定する。
 
 /// `start_file_drag` の COM ステップ別エラー。どこで失敗したかを呼び出し側が
 /// 区別できるようにする (主にログの切り分け用)。
@@ -317,6 +327,8 @@ pub enum FileDragError {
    失敗したら `DragOutcome::failed_before_start(failed, FileDragError::BindToHandler(hr))`。
 7. §12 の送出専用 `DragDataObject` で inner を包み、async mode を有効にする。
    設定失敗は `AsyncCapability` の開始前失敗として通知し、黙って同期へ切り替えない。
+   §1.464 では Shell 解決前の全 `paths`、`excluded_virtual`、解決で得た `failed_paths` を
+   `MainDropShared::internal` に置いてから次を呼び、戻った直後に消す。共有状態の借用を COM 呼び出しへ持ち越さない。
    `SHDoDragDrop(Some(HWND(hwnd as *mut _)), &drag.data, None::<&IDropSource>,
    DROPEFFECT_COPY)` を呼ぶ。OLE モーダル区間はブロックする。
 8. 復帰時は成否・effect に関係なく `finish_modal` で InOperation を確認する。
@@ -403,8 +415,8 @@ pub(crate) struct PendingNativeDrag {
 動かなければ `clicked()` のどちらか一方しか発火しない。したがって:
 
 - **ドラッグ送出は modifier の有無に関わらず `drag_started_by(Primary)` で開始する。**
-  mIV は COPY 限定 (§6.4) なので、Ctrl (コピー強制) / Shift (移動強制) を握っていても
-  挙動は変わらない。OS 側がカーソル装飾を変える程度。
+  外部への許可効果は COPY 限定 (§6.4)。mIV のツリー行では OLE から渡される Ctrl / Shift を使い、
+  コピー／移動を決める。既定はルートの字句比較で予告し、worker は既定の Move だけボリュームを確認して必要なら Copy へ下げる。
 - Ctrl+クリック / Shift+クリックによる選択操作は `clicked()` 側のまま不変。drag とは
   co-fire しないので競合しない。
 - 既知のトレードオフ: Ctrl+クリックのつもりでもポインタが egui のドラッグ閾値
@@ -524,7 +536,10 @@ if std::mem::take(&mut self.native_drag_just_finished) {
 if let Some(PendingNativeDrag { paths, post_drag_toast }) = self.pending_native_drag.take() {
     match self.main_hwnd {
         Some(hwnd) => {
-            let outcome = crate::file_drag::start_file_drag(hwnd, &paths); // モーダルブロック
+            let outcome = crate::file_drag::start_file_drag(
+                hwnd, &paths, post_drag_toast.is_some(), &self.main_drop,
+            ); // モーダルブロック
+            self.consume_main_drops(ctx); // 内部 Drop の要求も外部と同じ投入境界へ
 
             // SHDoDragDrop に到達したときだけポインタリセットが要る (§5.1 / §6.1)。
             // 未到達 (paths 全滅・COM 失敗) なら winit が通常どおり WM_LBUTTONUP を
@@ -654,12 +669,13 @@ COM 呼び出しを配送し、source 側に独自 pump・転送完了待ち・�
 呼びたい」等で自前初期化が必要になったら、`Drop` で必ず対応する `OleUninitialize` を
 呼ぶ RAII ガード型に包む (アンバランスを型で防ぐ)。
 
-### 6.4 コピー限定 (移動を許さない)
+### 6.4 外部への送出はコピー限定
 
 `dwOKEffects` を `DROPEFFECT_COPY` のみにする。`DROPEFFECT_MOVE` を含めると、
 ドロップ先がデフォルトで MOVE を選んだ場合に **ユーザーの原本が移動してしまう** 事故に
 なりうる。ユーザー要望も「コピー」なので COPY 限定とする。`DROPEFFECT_LINK`
-(ショートカット作成) を加えるかは任意 — 当面は COPY のみ。
+(ショートカット作成) も加えず COPY のみ。§1.464 の内部移動は target が捕捉済みの全パスで
+`IFileOperation` を実行し、OLE へは COPY を返す。source の復帰 effect で原本を削除しない。
 
 ### 6.5 複数フォルダの同時ドラッグ
 
@@ -688,10 +704,10 @@ touch start から release / cancel まで抑止する。mouse-only frame は従
 
 ### 6.7 eframe の present タイミング
 
-§5.5(b) は「`update()` 末尾でブロックすると、このフレームの絵はまだ present されておらず
-画面には前フレームが残る」想定。eframe 0.33 が `update()` の戻り後にテッセレーション →
-present する順序であれば正しい。ドラッグ中に表示されるのは「ドラッグ開始 1 つ前の
-グリッド」になる — 実用上問題ないが、正確な present 順序は要確認。→ §8 Q6。
+§5.5(b) の `update()` 末尾ではその pass はまだ present されていない。§1.464 の当たり判定は
+`egui_wgpu::last_presented_pass(ctx, ROOT)` と一致する形だけを使う。vendor の `queue.present`
+が返った直後だけ番号を記録し、Surface Outdated・描画省略・capture だけのときは進めない。
+複数 pass のフレームでも、未表示の形やフレーム開始を表示済みの証拠に使わない。
 
 ## 7. テスト計画
 
@@ -822,79 +838,88 @@ CLAUDE.md「コード修正時のドキュメント同時更新」に従い、�
 
 ### 11.1 仕様
 
-> ⚠ **v1.1.0 で「フォルダのドロップ受け取り」は一旦無効化した** (同名衝突の無確認
-> 上書き・再帰コピーのデータ破壊リスクのため、Explorer 相当の衝突解決と合わせて将来へ
-> 延期)。現在はドロップされたディレクトリを `file_drag::partition_dropped_paths` で
-> **全て skip** し、ファイルのみコピーする (skip 件数は notice/toast で通知)。以下の
-> 自己再帰ガードや旧フローは、フォルダ再導入時に使う設計として残している。
-
-- エクスプローラ等から mIV ウィンドウへファイルをドロップすると、**現在表示中の実
-  フォルダへコピー** する (送出と対称の「ファイル整理」操作)。フォルダは上記のとおり skip。
-- コピー先は `App::current_favorite_target()` — 実ディレクトリ表示中だけ `Some`。
+- エクスプローラ等から mIV の一覧へファイルやフォルダをドロップすると、**落とし先の実フォルダへコピー** する (送出と対称の「ファイル整理」操作)。§1.821 / Q5 によりフォルダも受け付ける。
+  §1.858 の 2 では、通常の実フォルダ一覧のフォルダセル・詳細行ならそのフォルダ、それ以外のセルや空白なら現在表示中の実フォルダを使う。Shift を含め修飾キーにかかわらずコピーだけ。
+  本 (ZIP/PDF 等)・スタック集約・仮想項目は落とし先にせず、従来の空白扱いを保つ (本の中へは転送しない)。
+- 空白等へのコピー先は `App::current_favorite_target()` — 実ディレクトリ表示中だけ `Some`。
   ZIP / PDF / 変換アーカイブ表示中は `None` で **トーストで拒否**。
-- **検索結果ビュー (Ctrl+G 合成 / Ctrl+S favsearch) も拒否** する。これらは
+  フォルダセルの落とし先を公開するのは `is_physical_folder_listing()` かつ `grid_item_input_allowed()` の pass だけ。検索・タグ・コレクション等に並ぶフォルダは対象外。
+- **検索結果ビュー (Ctrl+G 合成 / Ctrl+S favsearch)・タグ表示も拒否** する。これらは
   `current_folder` を直前の実フォルダのまま残すため、`current_favorite_target()` だけ
   だと「直前のフォルダ」へ誤コピーしてしまう。`items_are_global_search_view` /
-  `favsearch.on_results_grid()` を明示的にチェックして拒否する (Codex 第 5 回 P2)。
-- **自己再帰ガード**: ドロップされたディレクトリが表示中フォルダ (= コピー先) の
-  祖先または自身だと、`Copy-Item -Recurse` が生成中のフォルダを再走査して無限増殖
-  する (例: `C:\A\B` 表示中に `C:\A` をドロップ → `C:\A\B\A\B\A...`)。該当ディレクトリは
-  コピー対象から除外する (Codex 第 5 回 P1)。ドライブルート / UNC 共有ルート
-  (`C:\` や `\\server\share`、`Path::file_name()` が `None`) は basename が無く
-  コピー先を一意化できないため、`dest` 自体がルート配下かで判定する (Codex 第 6 回 P1)。
-- 操作は **コピーのみ** (送出と同じ方針)。現行の外部ドロップ受け取りは
-  `Copy-Item -Force` 経路のため、同名既存ファイルは上書きされる。Ctrl+V の
-  クリップボード貼り付けは Windows Shell paste 経路で、衝突確認と進捗 UI は Windows 側に委ねる。
+  `favsearch.on_results_grid()` / `tag_view.on_results_grid()` / `items_are_tag_view` を明示的にチェックして拒否する。
+- **自身・配下へのコピーは要求全体を拒否**: `shell_file_ops::validate_transfer_request` が
+  全件を検証し、実体パスでコピー先が元フォルダ自身またはその配下なら Shell 実行前に拒否する。
+  有効なファイルと無効なフォルダが混在しても一部だけ実行しない。
+- 操作は **コピーのみ**。整理先と同じ STA の `IFileOperation` を使い、同名の衝突・進捗・取消・エラーは
+  Windows の画面へ委ねる。フラグは `FOF_ALLOWUNDO | FOFX_ADDUNDORECORD` で、取り消し履歴は Windows が持つ。
+- §1.860: 外部ドラッグ中だけ受理したツリー行・フォルダセルを強調し、空白は強調しない。内部ドラッグは説明のバッジだけを使う。
+  mIV で再生中の動画・音声を含むフォルダの移動・名前の変更は Windows の「使用中」の画面になることがあり、再生を閉じてから再試行する。
 
 ### 11.2 実装
 
-送出と違い COM ドラッグソースは不要。winit が `with_drag_and_drop` 既定 true で
-mIV ウィンドウを OS のドロップターゲットに登録済みで、eframe が
-`RawInput.dropped_files` にパスを届ける。よって実装は「それを読んで処理する」だけ。
+ROOT の HWND を得た最初のフレームで、winit が登録した受け取りを `RevokeDragDrop` →
+`RegisterDragDrop` で `main_drop_target` へ置き換える。OLE 初期化・破棄時の解除は winit が担当し、
+他 viewport の登録や経路には触れない。登録失敗はログと通知で終える。
 
-- `App::update` で `ctx.input(|i| i.raw.dropped_files)` を読み、`path` のあるものを
-  収集 → `handle_external_file_drop`。
+- `MainDropShared` は `Rc<RefCell<_>>` で UI STA に置く。各 pass の最後に全ペイン・clip・行全体の形を番号付きで公開し、
+  callback は表示済みの番号の形だけを使う。サイズ／DPI が変わったら NONE。手前のレイヤーと交差した行は全体を外す。
+  一覧のフォルダは実効クリップで切ってから前面レイヤーとの交差を見て、外したセルを `grid_blocked` に残す。詳細表示のクリップは横・縦 ScrollArea の交差。
+- `Folder { path, place: Tree | Grid }` は `FolderTransfer` として整理先と共有の受付・`FileOrganizeRequest::Running` へ投入する。`place` による転送規則の分岐はなく、完了処理も共通。
+  `TreeNonTarget` / `GridNonTarget` は NONE で、一覧の空白へ流さない。ツリーを先に、次に一覧のフォルダ／blocked、それ以外を `ExistingDropArea` と判定する。
+  `ExistingDropArea` の外部 drop だけ `GridFiles(paths)` を送り、App が
+  `handle_external_file_drop` を呼ぶ。sidecar 復元中は従来どおり捨てる。
+- 外部ドラッグで受理した `Folder` のパスと場所は `MainDropShared.hover` に置き、値が変わったときだけ再描画を要求する。App は一致するパスの行／セルだけを強調する。
+  内部ドラッグ・非受付・DragLeave・Drop では消し、古い強調を残さない。詳細は [§1.858 の 2・§1.860 設計 §5・§6](grid-folder-drop-and-handle-release-plan.md#5-2-一覧のフォルダのセルへのドロップ)。
+- 本棚自身・配下かどうかの判定はドラッグ中の形・受付には含めず、転送投入時に既存の `book_root_path()` を一回呼んで拒否する。
+  ツリーの「貼り付け」も有効判定では解決せず、押した時だけ確認する。既定パスの同期解決を毎 pass に増やさない (§1.464 設計 §16)。
+- callback は App・ファイルシステムに触れず、借用を COM 呼び出しやメッセージループ越しに保持しない。
+  内部 drag は `InternalDrag.paths` 全件を使い、仮想項目除外・パス解決失敗があれば拒否する。
 - `handle_external_file_drop`:
-  1. 検索結果ビュー (`items_are_global_search_view` / `favsearch.on_results_grid()`) なら
-     拒否トースト。
-  2. `current_favorite_target()` が `None` (ZIP/PDF 等) なら拒否トースト。
-  3. UI スレッドからは「N 件の項目をコピーしています…」トーストを即出して、検証 +
-     コピー起動 + 完了待ちを `file-drop-validate` worker thread に丸ごと投げる
-     (review #7 対応、`fs::canonicalize` × N が SMB 越しで UI を秒オーダー止めるのを回避)。
+  1. `viewer_mutation_modal_active()` なら拒否し、検索結果・タグ表示も拒否する。
+  2. `current_favorite_target()` が `None` (ZIP/PDF・本棚配下等) なら拒否トースト。
+  3. `admit_book_append_followup_mutation()` が通ったら、検証・Shell 実行を
+     `file-drop-validate` worker に投げ、「N 件の項目をコピーしています…」トーストを出す。
+     owner HWND は `main_hwnd` を渡す。UI スレッドで新しい同期 I/O は行わない。
 - worker (`file-drop-validate`) の処理:
-  1. `file_drag::partition_dropped_paths` で **ディレクトリを全て除外** (v1.1.0 で
-     フォルダ drop 無効化)。`folder_skipped` 件数は後段の notice/toast で通知する。
-     フォルダ再導入時はここで `dir_copy_would_recurse()` の自己再帰除外を併用する。
-  2. 残り 0 件 (= ドロップが全てフォルダ) なら `CopyOutcome::notice` に「フォルダのドロップは
-     現在無効です (N 件をスキップ)。ファイルのみコピーできます」をセットして送る (poll が
-     無音化しないよう notice 経由で必ず通知する)。ファイル + フォルダ混在で `folder_skipped`
-     が残った場合は、コピー完了後の `outcome.notice` に「フォルダ N 件はスキップしました」を補う。
-  3. 残りがあれば `copy_paths_into_folder` を呼んで内部 worker から `CopyOutcome` を受け取り、
-     UI へ転送。`recv()` の `Err` は `CopyOutcome::all_failed(attempted, reason)` で
-     全件失敗扱いに格上げする (Codex P2-1 対応: Disconnected を成功扱いに潰さない)。
-- `file_drag::dir_copy_would_recurse(src, dest)`: 両パスを `canonicalize` 正規化し、
-  コピー先 `dest/basename(src)` が `src` 自身または配下かを小文字化 + コンポーネント
-  単位の前方一致で判定する。純粋判定部 `copy_target_inside_src` はユニットテスト済み。
-  **v1.1.0 現在は未使用** (フォルダ drop を全 skip しているため)、フォルダ再導入用に保持。
-- コピーは `ui_dialogs::context_menu::copy_paths_into_folder` — **ディレクトリは skip し**
-  ファイルのみ `Copy-Item -LiteralPath -Force` (`-Recurse` なし) を `try/catch` で囲って失敗
-  カウントと先頭 5 件のエラーメッセージを stdout の `::FAILED::N` / `::ERR::msg` マーカーで
-  返す。spawn 失敗 /
-  tmp 書き込み失敗 / `powershell` 実行失敗 / 非ゼロ終了 / マーカー欠落はすべて
-  `failed=attempted` で報告する (Codex P2-1 対応: 旧実装は `SilentlyContinue` で全部
-  飲んでいた)。
+  1. ファイル・フォルダ全件を `ShellTransferRequest` (`operation: Copy`) にする。
+  2. `shell_file_ops::transfer_items_blocking` で `validate_transfer_request` → `run_transfer_items` を同期実行する。
+     整理先の `transfer_items_async` もこの入口を使い、検証と実行を重複させない。
+  3. 結果を `CopyOutcome` に写して UI へ送る。Completed は通知なし、Interrupted / Failed は
+     [Shell 終端契約](folder-tree-dnd-plan.md#81-1858-a-shell-転送名前変更の終端契約) の共通 notice。
+     中断は処理済みありなら「操作が中断されました。一部の項目は処理済みです。フォルダの内容を確認してください」、
+     処理済みなし・merged ありなら「操作が中断されました。フォルダの内容を確認してください」、
+     merged もなければ「操作が中断されました。移動・コピーした項目はありません」。結合だけでも元フォルダが変わり得るので未処理と断定しない。Failed はフォルダの確認を促し、
+     元の HRESULT と中断照会結果を次行へ出す。実行前の `Err(msg)` だけ従来どおり
+     `CopyOutcome::all_failed(attempted, msg)` で扱う。
+     実行後は成功・失敗にかかわらず中断状態を照会し、両結果を別々に保持する。
+     sink の処理済み／失敗／skip を全件集計、詳細は50件まで `shell_transfer:` へ記録する。
+     `COPYENGINE_S_PENDING` (`0x0027000B`) はログ用 pending のみとし、後続の確定 callback で一件を数える。
+     確定報告なしなら未処理として数えず、元パスごとの管理表は作らない。途中報告も詳細行に残す。
+     `COPYENGINE_S_NOT_HANDLED` (`0x00270003`) / `COPYENGINE_S_MERGE` (`0x00270006`) は結合開始の途中報告としてログ用 merged のみを増やす。
+     既存の先 item を伴っても親を processed / skipped に数えず、子の callback の結果を使う (根拠: Wine shlfileop.c `notifications6`、上記の共通契約を参照)。
+     中断コード (`0x80270000` / `0x800704C7`) は cancelled、その他の失敗 HRESULT は failed。
+     その他の成功は作成後 item が非 null なら processed、null なら skipped。
+     詳細上限を超えても同じ規則を使い、最初の実失敗 HRESULT (中断コードを除く) は結果と終端ログへ保持する。
+     終端ログには cancelled / pending / merged も出し、省略数は途中報告を含む callback 総数から求める。
+     項目行は終端でまとめて書くため、ログの時刻は終端時刻であり callback の発生時刻ではない。
+     中断で実失敗項目 (`failed > 0`) がある場合だけ2行目に `失敗した項目: {n} 件 (Shell: 0x{hr:08X})` を追加し、中断コードだけなら見出しのみ。
+     Failed の理由行は最初の実失敗 HRESULT が実行 HRESULT と異なる場合に `、項目: 0xHHHHHHHH` を末尾へ追加し、中断コードは項目理由に使わない。
+     callback 件数を要求件数へ当てはめて成功数を推測せず、実行後の結果は notice にする。再試行しない。
 - UI 側の受け取り経路:
   - 完了は `App::drop_copy_pending: Vec<Receiver<CopyOutcome>>` に積まれ、
     `poll_file_drop_pending` が `pending_reload` を立てつつ:
     - `failed > 0` のとき「成功 K / 失敗 N (例: ...)」トーストを出す
-    - `notice = Some(_)` のとき (全件除外等) その文面をトーストで出す
+    - `notice = Some(_)` のとき (実行後の中断・失敗) その文面をトーストで出す
     - それ以外 (`failed == 0 && notice == None`) は静かに reload のみ
 
 ### 11.3 送出との非干渉
 
-`SHDoDragDrop` (送出) と winit の `RegisterDragDrop` (受け取り) は独立。送出実装は
-受け取りを壊さない (送出追加前から受け取りの下地はあったが、それを読むコードが
-無かっただけ)。
+送出の async wrapper (§12) と ROOT の受け取り owner は独立。`SHDoDragDrop` 前後だけ共有の
+`internal` を設定／解除し、Drop が積んだ要求を復帰直後に消費する。内部 drop はツリー行と通常の実フォルダ一覧のフォルダセル・詳細行で受け付け、それ以外は NONE。
+一覧のフォルダでもツリーと同じ移動／コピー・自身／配下・同じ親への移動の拒否・混在仮想項目／PIDL 失敗の拒否を使う。
+`internal_drop_pending` / `cursor_over_window` の推定は削除する。外部への COPY・Shell 既定 IDropSource・
+非同期 data object の寿命契約は維持する。
 
 ## 12. §1.288 ドロップ後のコピーの非同期化 — 段1 設計メモ (2026-10-19)
 
@@ -921,12 +946,12 @@ Explorer がコピー完了まで処理するため、`App::update` が戻らな
   別の区間であり、今回 worker 化しない。開始前の大量パス・遅い共有の待ちは残る範囲外の課題。
 - `dwOKEffects` は **`DROPEFFECT_COPY` のみ**。MOVE / LINK は現在許可していない (§6.4)。
 - `effect` の数値はログに出すだけ。`effect != 0` を `DragOutcome.dropped` に変換し、
-  呼び出し側は mIV 自身への落下判定に使う。元ファイル削除やコピー成功通知には使わない。
+  drop の受理だけを表す。§1.464 では内部落下の推定に使わず、元ファイル削除やコピー成功通知にも使わない。
 - `shell_data_object_for_paths` は Copy/Cut、Open With 等でも共用される。
   **非同期対応は `start_file_drag` が送出直前に包む部分に限定**し、共有 helper の戻り値や
   クリップボードの完了通知・所有権には変更を入れない。
 
-不変条件は「既存の Shell データ形式・COPY 限定・ポインタ復旧・自己 drop 除外を保ち、
+不変条件は「既存の Shell データ形式・外への COPY 限定・ポインタ復旧を保ち、
 非同期対応 target へのドロップ後はコピー終了を UI が待たない」。全コピーをモーダルに
 する簡素化は、本件の解消対象を残すので採らない。代わりに **1ドラッグ1個の自己完結した
 COM owner** とし、App の一覧・選択・viewer context に非同期完了を戻さないことで、
@@ -934,8 +959,9 @@ COM owner** とし、App の一覧・選択・viewer context に非同期完了�
 
 ### 12.2 案2を採用する根拠と確認範囲
 
-**採用: Shell 実体を保持し、`IDataObject` 9メソッドを委譲するラッパーに
+**採用: Shell 実体を保持し、`IDataObject` 9メソッドを基本として委譲するラッパーに
 `IDataObjectAsyncCapability` を実装する (依頼の案2)。** 案1の QI 成功だけでは不十分だった。
+§1.836 では DropDescription だけを外側で所有する例外を追加した (§12.3.1)。
 
 製品の起動・デスクトップ入力・実コピーを伴わない調査用 COM プローブを、この環境で実行した。
 環境は Windows `10.0.26300.0`。Windows PowerShell の `Add-Type` による C# P/Invoke で
@@ -992,7 +1018,8 @@ Windows の標準 COM marshaling を利用する。`Send` / `Sync` の unsafe �
 
 Explorer が worker から正しく marshal した interface を呼ぶと、外側への
 `GetData` / `SetData` / `StartOperation` / `EndOperation` 等は **mIV の UI STA** で
-実行され、同じ STA 上の inner へ委譲される。`InOperation` は通常 mIV が
+実行され、Shell のファイル形式は同じ STA 上の inner へ委譲される
+(§1.836 の DropDescription は §12.3.1 の外側 owner が扱う)。`InOperation` は通常 mIV が
 `SHDoDragDrop` 復帰直後に問い合わせる。target が他スレッドから問い合わせる場合も同じ
 marshaling 境界を通る。非同期というのは **target のコピー処理**を別スレッドへ移す契約であり、
 source の `GetData` が worker 上で実行されるという意味ではない。
@@ -1012,16 +1039,91 @@ windows 0.61.3 の生成 vtable は `Result<T>` 型の実装成功を `S_OK` に
 
 | メソッド | 必要な成功コードと委譲契約 |
 | --- | --- |
-| QueryGetData / GetCanonicalFormatEtc | 生の HRESULT を保持。`S_FALSE` / `DATA_S_SAMEFORMATETC` も丸めず試験する |
-| GetData / GetDataHere / SetData | 有効な出力・所有権を伴う成功を `S_OK` として返す。失敗コードは保持 |
-| EnumFormatEtc / EnumDAdvise | 成功時は inner の列挙 interface をそのまま返し `S_OK`。列挙子自身の Next の `S_FALSE` はラップせず保持 |
+| QueryGetData / GetCanonicalFormatEtc | 委譲時は生の HRESULT を保持。`S_FALSE` / `DATA_S_SAMEFORMATETC` も丸めず試験する。保存済み DropDescription の QueryGetData は外側で判定 |
+| GetData / GetDataHere / SetData | 有効な出力・所有権を伴う成功を `S_OK` として返す。失敗コードは保持。DropDescription の SetData と保存後の GetData は外側で処理 |
+| EnumFormatEtc / EnumDAdvise | inner の列挙 interface をそのまま返し `S_OK`。DropDescription の保存後も列挙を拡張しない。Next の `S_FALSE` を維持 |
 | DAdvise / DUnadvise | 成功時の接続番号・解除を保ち `S_OK`。失敗コードは保持 |
 
 データを事前コピーしたり、全ファイルの
-内容をメモリへ読み込んだりしない。`SetData` が inner で未対応でも成功へ変換しない。
+内容をメモリへ読み込んだりしない。委譲する形式は `SetData` が inner で未対応でも成功へ変換しない。
+§1.836 の DropDescription は固定長の説明値だけを外側でコピーし、inner へ委譲しない。
 外側の COM メソッドは App / egui / viewer を参照せず、追加の I/O は行わない。
 inner 呼び出しが STA を再入し得るため、状態の `RefCell` borrow を委譲や COM Release、
 ログ出力をまたいで保持しない。
+
+### 12.3.1 DropDescription の外側所有 (§1.836、2026-11-21)
+
+サブ PC の実機報告では、ツリーへの実転送は正しく移動する一方、移動先と非受付の場所のいずれも
+コピーの＋が残り、受け側に `SetData(DropDescription)` の E_NOTIMPL が記録された。
+設計担当は `d8e7a0249` の実 Shell 回帰をメイン PC の共有 runner で実行し、最初の Move の
+本番 `OleData::set_description` が同じ E_NOTIMPL になることを確認した。
+FALSE の所有権指定だけが拒否理由だとは断定せず、TRUE なら受理するという未文書化の挙動には依存しない。
+これは §1.836 で mIV 自身の送出 object に説明の外側 owner を置いた判断の記録であり、外側 owner は維持する。
+§1.860 では開発機の Shell data object の probe で FALSE が E_NOTIMPL、TRUE が S_OK と読み戻し成功になることを確認したため、
+受け側の `OleData::set_description` は内部・外部とも **`fRelease = TRUE`** にそろえる。成功時は medium を相手へ渡し、失敗時だけ呼出元が `ReleaseStgMedium` してログを残す。
+外部 object には mIV の外側 owner を置けない。TRUE の書込みでも拒否されたら説明なしで続行し、外部ドラッグの落とし先は行／セルの強調で示す。
+別プロセスの Explorer を元にしたバッジ表示は実機確認待ちであり、probe だけで表示成功とは断定しない。正本は [§1.860 設計 §6.2](grid-folder-drop-and-handle-release-plan.md#62-外部からのドラッグの説明のバッジ)。
+
+`SHDoDragDrop` と `IDropTargetHelper` が受け取るのは `DragDataObject.data` の**外側**である。
+説明の正本はこの COM object ごとの `Option<DROPDESCRIPTION>` 一つとし、async state とは独立させる。
+追加 worker・待機・rollback/resume は不要で、同じ STA の短い値コピーだけで完結させる。
+
+- SetData は DropDescription のみを捕捉する。CONTENT、lindex=-1、HGLOBAL を含む FORMATETC と、
+  実 medium の HGLOBAL・構造体以上のサイズを確認して値をコピーする。不正ならエラーにし、前の値と呼出元の所有権を保つ。
+- 成功時、FALSE は medium を解放しない。TRUE は保存値の borrow を閉じた後、入力構造体の bit-copy に
+  `ReleaseStgMedium` を一度だけ呼ぶ (`pUnkForRelease` も尊重)。入力構造体自体は変更しない。
+  解放 callback の再入中も SetData の call reference が外側 object を保持する。
+  所有権は [IDataObject::SetData の契約](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nf-objidl-idataobject-setdata) に従う。
+- GetData / QueryGetData は保存前には従来どおり inner へ委譲する。保存後は有効な要求を外側で処理し、
+  GetData は呼出しごとに新しい HGLOBAL を返す。古い取得結果と兄弟 drag は、後の説明変更に影響されない。
+- EnumFormatEtc は説明の保存前後・direction に関係なく inner への単純委譲を保ち、意図的に拡張しない。
+  SHDoDragDrop の drag window と IDropTargetHelper は既知の DropDescription を GetData / QueryGetData で読むため、
+  外側の保存値を取得できる。列挙を必要とする具体的な consumer は確認されておらず、そのためだけの
+  列挙子再構成・`ptd` の所有権管理は追加しない。
+- Performed DropEffect の入力検証・inner への委譲・HRESULT/fRelease・async 完了の契約は変更しない。
+  mIV → Explorer の target による説明書込みも外側が受け、Explorer 等 → mIV は元の外部 object へ従来どおり書く。
+
+受理・拒否の説明の意味は維持する。本番 writer の所有権指定は上記の TRUE に変更する。Move は `DROPIMAGE_MOVE` と「%1 へ移動」、Copy は
+`DROPIMAGE_COPY` と「%1 へコピー」。§1.844 (v5.6.0) では**拒否した decision はすべて明示的な
+`Description::None` (`DROPIMAGE_NONE`)** とする。一覧の空白・同じ一覧・ツリーの非行領域・
+hit なし・パス形式を持たない外部 source も、この禁止画像を要求する。
+§1.858 の 2 で受理する一覧のフォルダセル・詳細行は、この非受付には含めない。
+`Description::Invalid` (`DROPIMAGE_INVALID`) は受理した外部一覧ドロップ (`Decision::Grid`) と、
+DragLeave / finish_session (Drop 後や次の DragEnter による前 session の終了を含む) のリセットだけに残す。
+成功後の `update_drag_window` と、
+説明が変わったときだけ一度書込み・失敗をログする `DragSession::describe` も維持する。
+画像の意味は [DROPIMAGETYPE の仕様](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ne-shlobj_core-dropimagetype) による。
+SHDoDragDrop の COPY 限定、target の COPY/NONE、実転送・競合・更新経路は変更しない。
+
+§1.844 の根拠 (§1.836 のサブ PC 確認。観測者: **サブ PC テスター、RDP 越し、build `833e7c7b5`**):
+ツリー行では「→ dst2 へ移動」「＋ dst2 へコピー」が Ctrl・行変更に追従し、実転送とも一致した。
+元の親やフォルダ自身等の拒否行では禁止画像が出て、`drop description failed` は 0 行だった。
+一方、内部 drag の一覧空白・ツリーのヘッダー帯ではコピーの＋が残り、行から一覧空白に移ると
+移動先の説明が「＋ コピー」へ変わった。離しても何も起きない点は正しかった。
+2 個目の mIV を外部 source とした場合もツリー非行領域はコピーの＋になり、受信側一覧への
+受理されたドロップはコピー表示・コピー結果とも正しかった。
+このため、初期設計の「INVALID と effect NONE なら禁止画像になる」という推測は撤回する。
+この観測では INVALID が Shell のコピー既定画像に戻り、明示的な NONE の行だけが禁止画像になった。
+`SHDoDragDrop done effect=1` は転送しなかった drag を含む全件で報告されたが、今回その返値や effect は変更しない。
+
+追加回帰は `drag_data_object_drop_description_`、`main_drop_shell_description_`、§1.844 の
+`main_drop_nodrop_` で選択できる。
+TRUE/FALSE の所有権、保存前委譲、独立した GetData 結果と置換、不正入力、
+drag ごとの分離、Performed 完了、実 Shell object と fake visuals による非受付・DragLeave を記述した。
+初回の独立した GPT-6.1 Sol / xhigh の設計・完了時の静的レビューは ACCEPT だったが、
+設計担当によるメイン PC の共有 runner 実行では、filter `test(/file_drag::|main_drop_target::|shell_file_ops/)` の
+53 件中 52 件が成功 (元の RED を含む)、形式列挙テスト 1 件が `0xc0000374` (heap corruption) で ABORT した。
+列挙子を再構成してから `ptd` を解放する実装、またはそのテスト fake の所有権の前提が安全でなかった。
+正確な破壊箇所は未確定だが、この結果を受けた設計担当の判断で列挙拡張と当該テスト、専用 mock 拡張を撤去した。
+静的 ACCEPT はこの実行失敗を否定する根拠にはしない。実装者は cargo fmt と静的検査だけを行い、
+撤去後のコンパイル・テスト実行は共有 runner に引き継ぐ。
+§1.844 では handler / session レベルと native callback で、拒否した一覧・ツリー非行領域・hit なし・
+パスのない外部 source が NONE と effect NONE、行→一覧が Transfer→None、受理した外部一覧が
+INVALID と COPY、離脱時が INVALID となることを記述した。実装者は実行していない。
+明示的な禁止画像に変えた一覧空白・ツリー非行領域の実表示と、外向き Explorer は実機確認に残る。
+既定 source / helper が後から DropDescription を書き直すかは、mIV のソースだけでは確定できない。
+wrapper は最後の SetData を保存し、DragSession は自分が要求した説明の変化だけを検出する。
+上書きを想定した再適用・追加の状態や effect の変更は、§1.844 には含めない。
 
 ### 12.4 寿命と async 状態の単一 owner
 
@@ -1091,11 +1193,9 @@ eframe の `wgpu_integration::save_and_destroy` → `App::on_exit` / `on_exit_in
 
 ### 12.5 既存入力・effect・完了通知
 
-- **mIV 自身への drop:** winit の `drop_handler.rs` は `CF_HDROP` を同期取得し
-  `DroppedFile` を送るだけで、async interface に QI / Start しない。従ってここは同期経路のまま。
-  `outcome.started` によるポインタ復旧、`outcome.dropped && cursor_over_window(hwnd)` による
-  `internal_drop_pending` の設定、`input_drop_and_activity` の `dropped_files` 到着時の消費を
-  維持する。EndOperation を起点にこのフラグを変更しない。
+- **mIV 自身への drop:** §1.464 で ROOT の自前 target が捕捉済みの全パスから転送要求を作り、
+  async interface の QI / Start はしない。OLE へは COPY を返し、転送は復帰後に Shell worker で行う。
+  ツリー行以外は NONE。`outcome.started` によるポインタ復旧は維持し、旧来の自己落下推定は削除する。
 - **1件:** 件数しきい値で経路を分けず同じラッパーを使う。target が非同期を選ばなくても正常。
 - **Esc / 無効な場所で解放:** 通常は effect=NONE / In=FALSE。自己保持を解除し、従来の
   ポインタ復旧だけ行う。コピー完了待ちや新たな通知は作らない。
@@ -1103,13 +1203,14 @@ eframe の `wgpu_integration::save_and_destroy` → `App::on_exit` / `on_exit_in
   対応 target でも非同期を選ぶ義務はない。UI を強制的に先へ進める回避策は入れない。
 - **effect:** 非同期時の `SHDoDragDrop` 復帰は drop の引き渡しであり、コピー完了ではない。
   `DragOutcome.dropped` は引き続き「drop 受理」の判定。`EndOperation` の結果から
-  `dropped` / `internal_drop_pending` を後で書き換えない。現行トーストも対象除外・開始失敗の
+  `dropped` を後で書き換えない。現行トーストも対象除外・開始失敗の
   通知だけで、コピー成功を宣言していない。
 - **EndOperation の結果:** hr / effects と operation の終端は診断ログに残すが、App の
   選択解除、reload、原本削除、DB 書き込み、成功トーストには利用しない。コピー途中の
   エラー・同名確認・キャンセル UI は実行主体の Explorer が担う。COM 外側の開始設定等の
   失敗は黙って同期へ切り替えず、既存のドラッグ失敗通知へ通す。
-- **MOVE:** 現在は許可しないので、本修正でも COPY 限定を維持する。仮に将来 MOVE を
+- **外への MOVE:** 送出の許可効果は COPY 限定を維持する。§1.464 の内部移動は target が自身で転送し、
+  外部 target の非同期 MOVE 契約を追加しない。仮に将来、外への MOVE を
   許す場合、非同期 optimized move の移動・削除は受け取り側が行い、復帰時 effect を根拠に
   mIV が原本を削除してはいけない。非最適化 move / delete-on-paste は別の source 側責務が
   あり得るため、「非同期 MOVE は常に target が削除する」と全般化しない。最終結果は
@@ -1158,7 +1259,7 @@ Windows COM ユニット / headless integration で確認する:
 | disposable 原本の改名・移動・削除 | Explorer / ファイルシステムの通常の競合処理となり、mIV が別ファイルを代用したり復元したりしない |
 | コピー中の mIV 終了 | mIV の終了が完了する (ハングしない)、Explorer が固まらない。コピー結果は問わない (§12.4 の利用者決定) |
 | 1件・単体フォルダ・日本語 / UNC パス | 従来の送出結果・カーソル・drag image が維持される。非同期選択の有無は件数から決め付けない |
-| mIV 自身へ drop / Esc / 無効 target | 跳ね返りコピーをしない、クリック等が固着しない、自己保持が漏れない |
+| mIV 自身へ drop / Esc / 無効 target | ツリー行への要求だけ転送し、一覧・空白へ跳ね返りコピーをしない。クリック等が固着せず、自己保持が漏れない |
 | 非同期非対応の画像ソフト等 | 従来の CF_HDROP 受け取りが成立し、同期処理であっても破綻しない |
 
 診断にはドラッグごとの識別子、生成 STA thread ID、Set / Start / End、

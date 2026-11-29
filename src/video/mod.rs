@@ -42,9 +42,17 @@ pub mod display_metadata;
 pub mod dsp;
 pub mod engine;
 pub mod ffmpeg_loader;
+#[cfg(windows)]
+mod frame_refresh;
 mod frame_selection;
 #[cfg(windows)]
+use frame_refresh::NativeFrameRefreshPresenter;
+#[cfg(windows)]
 pub mod gpu_renderer;
+pub(crate) mod keyframe_seek;
+#[cfg(test)]
+pub(crate) mod keyframe_seek_test_support;
+pub(crate) mod media_timeline;
 pub mod mvexport;
 #[cfg(windows)]
 pub(crate) mod native_cursor;
@@ -52,6 +60,8 @@ pub(crate) mod native_cursor;
 pub(crate) mod native_diagnostics;
 #[cfg(windows)]
 pub mod native_presenter;
+#[cfg(windows)]
+mod native_startup_timeline;
 pub(crate) mod native_touch;
 #[cfg(all(windows, feature = "test-script"))]
 pub(crate) mod native_ui_smoke;
@@ -87,6 +97,8 @@ pub mod swscale_helpers;
 pub mod thumbnail;
 pub mod tile_thumb_cache;
 pub mod tile_thumbnails;
+#[cfg(all(windows, test))]
+mod transcript_display_tests;
 pub mod upscale;
 #[allow(dead_code)]
 pub(crate) mod window_host_contract;
@@ -118,6 +130,13 @@ pub use engine::actor::{
 pub enum SeekOrigin {
     User,
     Internal(InternalContinuation),
+}
+
+/// Position changes preserve transport intent; explicit play commands start playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekPlayback {
+    PreserveIntent,
+    StartPlayback,
 }
 
 /// Worker/native-window notifications share one root-viewport wake owner per player.
@@ -244,6 +263,38 @@ pub(crate) fn sanitize_resume_for_duration(resume: Option<f64>, duration: f64) -
     let near_end = duration > 0.0 && resume >= duration - crate::app::VIDEO_RESUME_END_GUARD_SECS;
     (resume.is_finite() && resume >= crate::app::VIDEO_RESUME_MIN_POSITION_SECS && !near_end)
         .then_some(resume)
+}
+
+/// Resolve released raw resume values only once metadata supplies the source origin.
+fn resolve_resume_for_info(
+    resume: Option<crate::settings::VideoResumePosition>,
+    info: &VideoInfo,
+) -> Option<f64> {
+    let position = match resume? {
+        crate::settings::VideoResumePosition::LegacyRaw(raw) => {
+            let timeline =
+                media_timeline::MediaTimeline::for_resume_migration(info.timeline_origin_secs);
+            let media = timeline.raw_to_media_secs(raw);
+            if media < 0.0 {
+                return None;
+            }
+            media
+        }
+        crate::settings::VideoResumePosition::Media(media) => media,
+    };
+    sanitize_resume_for_duration(Some(position), info.duration_secs)
+}
+
+/// Known media values can freeze loading immediately; legacy raw values need VideoInfo first.
+fn initial_position_for_resume(resume: Option<crate::settings::VideoResumePosition>) -> f64 {
+    match resume {
+        Some(crate::settings::VideoResumePosition::Media(secs))
+            if secs.is_finite() && secs >= 0.0 =>
+        {
+            secs
+        }
+        _ => 0.0,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -435,7 +486,7 @@ pub struct VideoPlayer {
     /// 高 fps コンテンツでも display が channel head の far-future にジャンプしない。
     future_frames: std::collections::VecDeque<VideoFrame>,
     /// 起動時 resume 用の保留シーク target (秒)。info 到着後に 1 度だけ実行する。
-    pending_resume_secs: Option<f64>,
+    pending_resume_secs: Option<crate::settings::VideoResumePosition>,
     /// 直前 tick で観測した seek_serial。新世代に変わったら future_frames を一掃する。
     last_seen_seek_serial: u64,
     /// EOF 到達時に先頭から再生し直すか (= 設定の video_loop_mode != Off の effective)。
@@ -871,6 +922,13 @@ mod chrome_suppression_transport_tests {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeDisplayColorSnapshot {
+    pub transform: egui_wgpu::DisplayColorTransform,
+    pub label: String,
+}
+
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct NativeVideoOutputConfig {
     pub rect: windows::Win32::Foundation::RECT,
@@ -935,6 +993,7 @@ pub struct NativeVideoOutputConfig {
     /// Opaque sRGB-byte color for the video canvas outside decoded pixels.
     /// Audio-only presenters always receive black from the App boundary.
     pub video_canvas_color: [u8; 3],
+    pub display_color_transform: Option<NativeDisplayColorSnapshot>,
     /// presenter が最初のフレームを出す前から使う上下バー固定状態。
     /// これを渡さないと presenter は「固定なし」で生まれ、App の次フレームの
     /// `sync_native_video_metadata` が届くまで全域に描いてから縮む。
@@ -1197,6 +1256,7 @@ pub enum NativeVideoOutputEvent {
     },
     /// 動画 HUD のトグルボタン: ウィンドウ内再生 ⇔ 全画面 を切り替える。
     ToggleWindowMode,
+    ToggleDetachedViewerMode,
     PlacementReady {
         request_id: u64,
         placement: NativeVideoPlacement,
@@ -1288,6 +1348,7 @@ pub enum NativeVideoOutputEvent {
     FrameStep {
         direction: i32,
     },
+    AddBookmarkCurrent,
     AddBookmarkAt {
         target_secs: f64,
     },
@@ -1606,6 +1667,9 @@ enum NativeVideoOutputCommand {
     SetJumpEntries {
         entries: Vec<native_presenter::NativeOverlayJumpEntry>,
     },
+    SetTranscriptSnapshot {
+        snapshot: crate::transcript_display::TranscriptSnapshot,
+    },
     SetVideoGrade {
         grade: crate::creative_lut::VideoGradeSnapshot,
     },
@@ -1614,6 +1678,9 @@ enum NativeVideoOutputCommand {
     },
     SetVideoZoomState {
         state: Option<crate::video::zoom_view::VideoZoomState>,
+    },
+    SetDisplayColorTransform {
+        snapshot: Option<NativeDisplayColorSnapshot>,
     },
     SetVideoCanvasColor {
         color: [u8; 3],
@@ -2092,7 +2159,425 @@ impl<F> FramePresentationState<F> {
 }
 
 #[cfg(windows)]
-const NATIVE_COMMAND_LATEST_SLOTS: usize = 34;
+const NATIVE_COMMAND_LATEST_SLOTS: usize = 36;
+
+#[cfg(all(windows, test))]
+mod cvd_transport_tests {
+    use super::*;
+
+    fn snapshot(kind: crate::cvd_sim::CvdSimKind) -> NativeDisplayColorSnapshot {
+        NativeDisplayColorSnapshot {
+            transform: crate::cvd_sim::transform(kind, 100),
+            label: crate::cvd_sim::label(kind, 100),
+        }
+    }
+
+    #[test]
+    fn native_cvd_transport_uses_latest_slot_and_exact_deduplication() {
+        let mut output = NativeVideoOutput::disconnected_for_test();
+        let fault = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = native_command_bus(8, Arc::clone(&fault));
+        output.command_tx = tx;
+        assert!(
+            output
+                .last_display_color_transform
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        let command = NativeVideoOutputCommand::SetDisplayColorTransform {
+            snapshot: Some(selected.clone()),
+        };
+        assert_eq!(native_command_latest_slot(&command), Some(35));
+        assert_eq!(NATIVE_COMMAND_LATEST_SLOTS, 36);
+        output.set_display_color_transform(Some(selected.clone()));
+        let first = rx.drain();
+        assert!(
+            matches!(&first[..], [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: Some(actual) }] if actual == &selected)
+        );
+        output.set_display_color_transform(Some(selected.clone()));
+        assert!(
+            rx.drain().is_empty(),
+            "identical snapshots must not wake/render again"
+        );
+        let mut changed_label = selected.clone();
+        changed_label.label.push_str(" label");
+        output.set_display_color_transform(Some(changed_label));
+        assert_eq!(
+            rx.drain().len(),
+            1,
+            "indicator metadata shares the snapshot owner"
+        );
+        output.set_display_color_transform(Some(selected));
+        output.set_display_color_transform(None);
+        assert!(matches!(
+            &rx.drain()[..],
+            [NativeVideoOutputCommand::SetDisplayColorTransform { snapshot: None }]
+        ));
+        assert!(!fault.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn native_cvd_latest_slot_assignments_are_unique_and_in_bounds() {
+        // The exhaustive command match is the allowlist. Check every numeric
+        // slot, including the existing reserved gap, when a command is added.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn native_command_latest_slot(")
+            .unwrap()
+            .1
+            .split_once("struct SequencedNativeCommand")
+            .unwrap()
+            .0;
+        let slots: Vec<usize> = body
+            .split("=> Some(")
+            .skip(1)
+            .map(|tail| tail.split_once(')').unwrap().0.parse().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = slots.iter().copied().collect();
+        assert_eq!(slots.len(), unique.len());
+        assert!(slots.iter().all(|slot| *slot < NATIVE_COMMAND_LATEST_SLOTS));
+        assert!(unique.contains(&35));
+        assert_eq!(
+            unique.len(),
+            NATIVE_COMMAND_LATEST_SLOTS - 1,
+            "slot 29 remains reserved"
+        );
+    }
+
+    fn frame(pts_secs: f64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: VideoFrameData::Cpu(vec![25, 110, 190, 255]),
+            sar_num: 1,
+            sar_den: 1,
+            pts_secs,
+            seek_serial: 0,
+            orientation: display_metadata::VideoOrientation::IDENTITY,
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingDisplayColorPresenter {
+        updates: Vec<Option<NativeDisplayColorSnapshot>>,
+        presents: Vec<(f64, u32)>,
+        last_fence: u64,
+        update_error: Option<&'static str>,
+        present_error: Option<&'static str>,
+    }
+
+    impl NativeDisplayColorCommandPresenter for RecordingDisplayColorPresenter {
+        fn update_display_color(
+            &mut self,
+            snapshot: Option<NativeDisplayColorSnapshot>,
+        ) -> Result<(), String> {
+            self.updates.push(snapshot);
+            self.update_error.map_or(Ok(()), |error| Err(error.into()))
+        }
+
+        fn present_display_color_frame(
+            &mut self,
+            frame: &VideoFrame,
+            sync_interval: u32,
+        ) -> Result<u64, String> {
+            self.presents.push((frame.pts_secs, sync_interval));
+            if let Some(error) = self.present_error {
+                return Err(error.into());
+            }
+            self.last_fence += 1;
+            Ok(self.last_fence)
+        }
+
+        fn display_color_completed_copy_fence(&self) -> Option<u64> {
+            Some(self.last_fence)
+        }
+    }
+
+    fn scale_request() -> VideoScaleSettingsRequest {
+        VideoScaleSettingsRequest {
+            identity: VideoScaleRequestIdentity {
+                source_epoch: 7,
+                revision: 11,
+            },
+            filter: crate::settings::VideoScaleFilter::Standard,
+            smoothing_percent: 70,
+            anime4k_variant: None,
+            origin: VideoScaleChangeOrigin::Panel,
+        }
+    }
+
+    fn scale_state_snapshot(
+        state: &SourceVideoScaleState,
+    ) -> (&'static str, Option<VideoScaleSettingsRequest>) {
+        match state {
+            SourceVideoScaleState::Idle => ("idle", None),
+            SourceVideoScaleState::AwaitingFrame(request) => ("awaiting", Some(*request)),
+            SourceVideoScaleState::Preparing(request) => ("preparing", Some(*request)),
+            SourceVideoScaleState::Prepared(request) => ("prepared", Some(*request)),
+        }
+    }
+
+    struct DisplayColorCommandFixture {
+        current: Option<NativeDisplayColorSnapshot>,
+        presenter: RecordingDisplayColorPresenter,
+        frames: NativeFrameOutputContext,
+        scale_state: SourceVideoScaleState,
+        clock: AvClock,
+    }
+
+    impl DisplayColorCommandFixture {
+        fn dispatch(&mut self, command: NativeVideoOutputCommand) -> Result<bool, String> {
+            handle_native_display_color_command(
+                command,
+                &mut self.current,
+                &mut self.presenter,
+                &mut self.frames,
+                1,
+            )
+        }
+    }
+
+    #[test]
+    fn native_cvd_command_repaints_visible_frames_without_consuming_scale_preparation() {
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        let reduced = NativeDisplayColorSnapshot {
+            transform: crate::cvd_sim::transform(crate::cvd_sim::CvdSimKind::Tritan, 40),
+            label: crate::cvd_sim::label(crate::cvd_sim::CvdSimKind::Tritan, 40),
+        };
+        let request = scale_request();
+        for scale_phase in 0..4 {
+            for paused in [true, false] {
+                for visibility in ["empty", "hidden", "visible"] {
+                    let mut frames = NativeFrameOutputContext::new();
+                    frames.present_retire.push_back((frame(1.0), 8));
+                    frames.present_retire.push_back((frame(2.0), 100));
+                    match visibility {
+                        "hidden" => frames.hold_hidden(frame(3.0)),
+                        "visible" => frames.commit_presented(frame(3.0), 9),
+                        _ => {}
+                    }
+                    let clock = AvClock::new(1.0, Arc::new(AtomicU64::new(0)));
+                    clock.set_playing(!paused);
+                    let mut fixture = DisplayColorCommandFixture {
+                        current: None,
+                        presenter: RecordingDisplayColorPresenter {
+                            last_fence: 9,
+                            ..Default::default()
+                        },
+                        frames,
+                        scale_state: match scale_phase {
+                            0 => SourceVideoScaleState::Idle,
+                            1 => SourceVideoScaleState::AwaitingFrame(request),
+                            2 => SourceVideoScaleState::Preparing(request),
+                            _ => SourceVideoScaleState::Prepared(request),
+                        },
+                        clock,
+                    };
+                    let scale_before = scale_state_snapshot(&fixture.scale_state);
+                    // Exercise the actual command variant through the same dispatch
+                    // and bookkeeping used by the production output thread. Scale
+                    // state is deliberately outside the handler's ownership boundary.
+                    let mut expected_presents = 0;
+                    for (next, changed) in [
+                        (Some(selected.clone()), true),
+                        (Some(selected.clone()), false),
+                        (Some(reduced.clone()), true),
+                        (Some(reduced.clone()), false),
+                        (None, true),
+                        (None, false),
+                    ] {
+                        assert_eq!(
+                            fixture.dispatch(NativeVideoOutputCommand::SetDisplayColorTransform {
+                                snapshot: next.clone(),
+                            },),
+                            Ok(true)
+                        );
+                        if visibility == "visible" && changed {
+                            expected_presents += 1;
+                        }
+                        assert_eq!(fixture.current, next);
+                        assert_eq!(fixture.presenter.updates.last(), Some(&fixture.current));
+                        assert_eq!(fixture.presenter.presents.len(), expected_presents);
+                        assert!(
+                            fixture
+                                .presenter
+                                .presents
+                                .iter()
+                                .all(|item| *item == (3.0, 1))
+                        );
+                        assert_eq!(scale_state_snapshot(&fixture.scale_state), scale_before);
+                        assert_eq!(fixture.clock.is_playing(), !paused);
+                        match &fixture.frames.presentation {
+                            FramePresentationState::Visible { frame, fence } => {
+                                assert_eq!(frame.pts_secs, 3.0);
+                                assert_eq!(*fence, 9 + expected_presents as u64);
+                                assert_eq!(fixture.frames.retire_len(), 1);
+                                assert_eq!(fixture.frames.present_retire.front().unwrap().1, 100);
+                            }
+                            FramePresentationState::Hidden { frame } => {
+                                assert_eq!(frame.pts_secs, 3.0);
+                                assert_eq!(fixture.frames.retire_len(), 2);
+                            }
+                            FramePresentationState::Empty => {
+                                assert_eq!(fixture.frames.retire_len(), 2);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_cvd_command_keeps_initial_snapshot_and_ignores_other_variants() {
+        let initial = snapshot(crate::cvd_sim::CvdSimKind::Deutan);
+        let mut current = Some(initial.clone());
+        let mut presenter = RecordingDisplayColorPresenter::default();
+        let mut frames = NativeFrameOutputContext::new();
+        frames.commit_presented(frame(3.0), 9);
+        assert_eq!(
+            handle_native_display_color_command(
+                NativeVideoOutputCommand::SetDisplayColorTransform {
+                    snapshot: Some(initial.clone()),
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            ),
+            Ok(true)
+        );
+        assert_eq!(current, Some(initial));
+        assert!(presenter.presents.is_empty());
+        assert_eq!(
+            handle_native_display_color_command(
+                NativeVideoOutputCommand::SetVideoCanvasColor {
+                    color: [20, 30, 40]
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            ),
+            Ok(false)
+        );
+        assert_eq!(presenter.updates.len(), 1);
+        assert!(presenter.presents.is_empty());
+        assert!(matches!(
+            frames.presentation,
+            FramePresentationState::Visible { fence: 9, .. }
+        ));
+    }
+
+    #[test]
+    fn native_cvd_command_failures_keep_frame_fences_and_retirement_unchanged() {
+        let selected = snapshot(crate::cvd_sim::CvdSimKind::Tritan);
+        for update_fails in [true, false] {
+            let mut presenter = RecordingDisplayColorPresenter {
+                update_error: update_fails.then_some("update failed"),
+                present_error: Some("present failed"),
+                ..Default::default()
+            };
+            let mut frames = NativeFrameOutputContext::new();
+            frames.commit_presented(frame(3.0), 9);
+            frames.present_retire.push_back((frame(1.0), 8));
+            let mut current = None;
+            let result = handle_native_display_color_command(
+                NativeVideoOutputCommand::SetDisplayColorTransform {
+                    snapshot: Some(selected.clone()),
+                },
+                &mut current,
+                &mut presenter,
+                &mut frames,
+                1,
+            );
+            assert_eq!(
+                result,
+                if update_fails {
+                    Err("update failed".into())
+                } else {
+                    Ok(true)
+                }
+            );
+            assert_eq!(current, Some(selected.clone()));
+            assert_eq!(presenter.presents.len(), usize::from(!update_fails));
+            assert!(matches!(
+                frames.presentation,
+                FramePresentationState::Visible { fence: 9, .. }
+            ));
+            assert_eq!(frames.retire_len(), 1);
+            assert_eq!(frames.present_retire.front().unwrap().1, 8);
+        }
+    }
+
+    #[test]
+    fn native_cvd_failure_mailbox_is_output_owned_and_drained_once() {
+        let first = NativeVideoOutput::disconnected_for_test();
+        let sibling = NativeVideoOutput::disconnected_for_test();
+        publish_native_display_color_failure(&first.display_color_failure, "first pass".into());
+        publish_native_display_color_failure(&first.display_color_failure, "later pass".into());
+        // A source switch must neither reset nor invalidate this output failure.
+        first.source_epoch.store(9, Ordering::Release);
+        assert_eq!(
+            first
+                .display_color_failure
+                .lock()
+                .unwrap()
+                .take()
+                .as_deref(),
+            Some("first pass")
+        );
+        assert!(first.display_color_failure.lock().unwrap().take().is_none());
+        assert!(sibling.display_color_failure.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn native_cvd_player_diagnostic_drain_is_one_shot_and_context_local() {
+        let player = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/first.mp4",
+        ));
+        let sibling = VideoPlayer::stream_ready_disconnected_for_test(std::path::PathBuf::from(
+            "C:/cvd-mailbox/sibling.mp4",
+        ));
+        player.inject_native_display_color_failure_for_test("intermediate allocation".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("intermediate allocation")
+        );
+        assert!(player.take_native_display_color_failure().is_none());
+        assert!(sibling.take_native_display_color_failure().is_none());
+        // A later independent renderer failure is observable; the App's enabled
+        // gate, rather than source epochs or a recovery state, suppresses its toast.
+        player.inject_native_display_color_failure_for_test("late overlay failure".into());
+        assert_eq!(
+            player.take_native_display_color_failure().as_deref(),
+            Some("late overlay failure")
+        );
+    }
+
+    #[test]
+    fn native_cvd_initial_snapshot_and_placement_recreation_wiring_are_complete() {
+        // These constructors require real HWNDs. Guard their noninteractive
+        // config contract here; live placement scenarios stay with release QA.
+        let source = include_str!("mod.rs");
+        let body = source
+            .split_once("\nfn run_native_video_output(")
+            .unwrap()
+            .1
+            .split_once("\nfn ")
+            .unwrap()
+            .0;
+        assert!(body.contains("display_color_transform: config.display_color_transform.clone()"));
+        assert!(body.contains("display_color_transform: cur_display_color_transform.clone()"));
+        let constructor = source
+            .split_once("\n        let initial_display_color_transform =")
+            .unwrap()
+            .1;
+        assert!(constructor.contains("Mutex::new(initial_display_color_transform)"));
+    }
+}
 
 #[cfg(windows)]
 fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usize> {
@@ -2130,6 +2615,8 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetPanoramaPose { .. } => Some(31),
         NativeVideoOutputCommand::SetVideoZoomState { .. } => Some(32),
         NativeVideoOutputCommand::SetVideoCanvasColor { .. } => Some(33),
+        NativeVideoOutputCommand::SetTranscriptSnapshot { .. } => Some(34),
+        NativeVideoOutputCommand::SetDisplayColorTransform { .. } => Some(35),
         NativeVideoOutputCommand::ResetSidePanelSession
         | NativeVideoOutputCommand::StartAnime4kMeasurement
         | NativeVideoOutputCommand::ShowToast { .. }
@@ -2813,6 +3300,11 @@ pub(crate) struct NativeVideoOutput {
     last_checked: AtomicBool,
     last_text_contrast_strong: AtomicBool,
     last_video_canvas_color: AtomicU32,
+    last_display_color_transform: Mutex<Option<NativeDisplayColorSnapshot>>,
+    // Output-lifetime diagnostics, independent of source epochs and input events.
+    display_color_failure: Arc<Mutex<Option<String>>>,
+    // 新しい output は未配信から始まるため、presenter 再生成後も同じ本文を再配信する。
+    last_transcript_snapshot: Mutex<Option<crate::transcript_display::TranscriptSnapshot>>,
     visibility_gate: Arc<NativeVideoOutputVisibilityGate>,
     command_tx: NativeCommandSender,
     event_rx: std::sync::Mutex<NativeOutputEventReceiver>,
@@ -2915,6 +3407,9 @@ impl NativeVideoOutput {
             last_checked: AtomicBool::new(false),
             last_text_contrast_strong: AtomicBool::new(false),
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color([0, 0, 0])),
+            last_display_color_transform: Mutex::new(None),
+            display_color_failure: Arc::new(Mutex::new(None)),
+            last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -2973,6 +3468,9 @@ impl NativeVideoOutput {
         let initial_text_contrast_strong =
             matches!(config.text_contrast, crate::settings::TextContrast::Strong);
         let initial_video_canvas_color = config.video_canvas_color;
+        let initial_display_color_transform = config.display_color_transform.clone();
+        let display_color_failure = Arc::new(Mutex::new(None));
+        let thread_display_color_failure = Arc::clone(&display_color_failure);
         let channel_fault = Arc::new(AtomicBool::new(false));
         let health = native_window_health::NativeWindowHealth::new_registered();
         let (event_tx, event_rx) =
@@ -3034,6 +3532,7 @@ impl NativeVideoOutput {
                         config,
                         command_rx,
                         event_tx,
+                        thread_display_color_failure,
                         thread_cancel,
                         thread_first_presented,
                         thread_perf_overlay_visible,
@@ -3103,6 +3602,9 @@ impl NativeVideoOutput {
             last_video_canvas_color: AtomicU32::new(pack_native_video_canvas_color(
                 initial_video_canvas_color,
             )),
+            last_display_color_transform: Mutex::new(initial_display_color_transform),
+            display_color_failure,
+            last_transcript_snapshot: Mutex::new(None),
             visibility_gate,
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -3212,6 +3714,22 @@ impl NativeVideoOutput {
             .send(NativeVideoOutputCommand::SetJumpEntries { entries });
     }
 
+    fn set_transcript_snapshot(&self, snapshot: crate::transcript_display::TranscriptSnapshot) {
+        let mut previous = self.last_transcript_snapshot.lock().unwrap();
+        if previous
+            .as_ref()
+            .is_some_and(|old| old.same_presentation(&snapshot))
+        {
+            return;
+        }
+        *previous = Some(snapshot.clone());
+        drop(previous);
+        let _ = self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetTranscriptSnapshot { snapshot });
+        crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
     fn set_video_grade(&self, grade: crate::creative_lut::VideoGradeSnapshot) {
         let _ = self
             .command_tx
@@ -3234,6 +3752,26 @@ impl NativeVideoOutput {
             .command_tx
             .send(NativeVideoOutputCommand::SetVideoZoomState { state });
         crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+    }
+
+    fn set_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        let mut last = self
+            .last_display_color_transform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *last == snapshot {
+            return;
+        }
+        if self
+            .command_tx
+            .send(NativeVideoOutputCommand::SetDisplayColorTransform {
+                snapshot: snapshot.clone(),
+            })
+            .is_ok()
+        {
+            *last = snapshot;
+            crate::video::native_window::post_wake(self.hwnd.load(Ordering::Acquire));
+        }
     }
 
     fn set_video_canvas_color(&self, color: [u8; 3]) {
@@ -3454,6 +3992,8 @@ impl NativeVideoOutput {
 
     #[allow(dead_code)]
     fn switch_source(&self, payload: SwitchSourcePayload) {
+        // render 側の既存 source reset と対になる。次の同期を同じキーでも省略しない。
+        *self.last_transcript_snapshot.lock().unwrap() = None;
         self.first_presented.store(false, Ordering::Release);
         self.source_epoch
             .store(payload.source_epoch, Ordering::Release);
@@ -4205,8 +4745,11 @@ impl NativeFrameOutputContext {
         self.presentation.visible_frame()
     }
 
-    fn mark_current_visible(&mut self, fence: u64) -> bool {
-        self.presentation.mark_current_visible(fence)
+    /// Presentation already succeeded. Keep the visibility/fence update outside
+    /// the assertion so optimized builds execute the same transition.
+    fn did_present_current_frame(&mut self, fence: u64) {
+        let marked_visible = self.presentation.mark_current_visible(fence);
+        debug_assert!(marked_visible);
     }
 
     fn hold_hidden(&mut self, frame: VideoFrame) {
@@ -4263,6 +4806,81 @@ impl NativeFrameOutputContext {
     }
 }
 
+/// Only the GPU-facing operations of the display-color command are replaceable.
+/// Command dispatch, snapshot ownership, visible-frame selection and fence/retire
+/// bookkeeping stay shared with the output thread. Scale preparation is outside
+/// this boundary: a display-only update must not invalidate or consume it.
+#[cfg(windows)]
+trait NativeDisplayColorCommandPresenter {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String>;
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String>;
+    fn display_color_completed_copy_fence(&self) -> Option<u64>;
+}
+
+#[cfg(windows)]
+impl NativeDisplayColorCommandPresenter for native_presenter::NativeRenderCore {
+    fn update_display_color(
+        &mut self,
+        snapshot: Option<NativeDisplayColorSnapshot>,
+    ) -> Result<(), String> {
+        self.set_display_color_transform(snapshot)
+    }
+
+    fn present_display_color_frame(
+        &mut self,
+        frame: &VideoFrame,
+        sync_interval: u32,
+    ) -> Result<u64, String> {
+        self.present(frame, sync_interval)
+            .map(|outcome| outcome.copy_fence_value)
+    }
+
+    fn display_color_completed_copy_fence(&self) -> Option<u64> {
+        self.copy_fence_completed_value()
+    }
+}
+
+#[cfg(windows)]
+fn handle_native_display_color_command(
+    command: NativeVideoOutputCommand,
+    current: &mut Option<NativeDisplayColorSnapshot>,
+    presenter: &mut impl NativeDisplayColorCommandPresenter,
+    frame_output: &mut NativeFrameOutputContext,
+    sync_interval: u32,
+) -> Result<bool, String> {
+    let NativeVideoOutputCommand::SetDisplayColorTransform { snapshot } = command else {
+        return Ok(false);
+    };
+    let changed = *current != snapshot;
+    // The canonical snapshot also supplies placement reconstruction after a GPU
+    // update failure, just as it did in the output-thread command arm.
+    *current = snapshot.clone();
+    presenter.update_display_color(snapshot)?;
+    if frame_output.should_represent_for_visual_change(changed) {
+        let refresh = frame_output
+            .visible_frame()
+            .map(|frame| presenter.present_display_color_frame(frame, sync_interval));
+        match refresh {
+            Some(Ok(fence)) => {
+                frame_output.did_present_current_frame(fence);
+                frame_output.retire_completed(presenter.display_color_completed_copy_fence());
+            }
+            Some(Err(error)) => crate::logger::log(format!(
+                "[native-video] display color refresh failed: {error}"
+            )),
+            None => {}
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VisibleVideoLoopAction {
@@ -4286,7 +4904,7 @@ fn visible_video_loop_action(
 
 #[cfg(windows)]
 fn refresh_settled_resize_if_due(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     frame_output: &mut NativeFrameOutputContext,
     sync_interval: u32,
 ) {
@@ -4299,7 +4917,7 @@ fn refresh_settled_resize_if_due(
         .map(|frame| presenter.present(frame, sync_interval));
     match refresh {
         Some(Ok(outcome)) => {
-            debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+            frame_output.did_present_current_frame(outcome.copy_fence_value);
             frame_output.retire_completed(presenter.copy_fence_completed_value());
         }
         Some(Err(error)) => crate::logger::log(format!(
@@ -4501,7 +5119,7 @@ enum DesiredVideoScalePresent {
 
 #[cfg(windows)]
 fn begin_desired_video_scale_prepare(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     source_epoch: u64,
@@ -4528,7 +5146,7 @@ fn begin_desired_video_scale_prepare(
 
 #[cfg(windows)]
 fn finish_failed_video_scale_prepare(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     request: VideoScaleSettingsRequest,
     error: String,
@@ -4550,7 +5168,7 @@ fn log_failed_video_scale_prepare(request: VideoScaleSettingsRequest, error: &st
 
 #[cfg(windows)]
 fn show_rejected_video_scale_toast(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     origin: VideoScaleChangeOrigin,
 ) {
     if let Some(toast) = video_scale_feedback_toast(origin, VideoScaleFeedbackTransition::Rejected)
@@ -4561,7 +5179,7 @@ fn show_rejected_video_scale_toast(
 
 #[cfg(windows)]
 fn present_desired_video_scale_for_frame(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     source_epoch: u64,
@@ -4580,7 +5198,7 @@ fn present_desired_video_scale_for_frame(
 
 #[cfg(windows)]
 fn finish_desired_video_scale_present(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     frame: &VideoFrame,
     request: VideoScaleSettingsRequest,
@@ -4609,7 +5227,7 @@ fn finish_desired_video_scale_present(
 
 #[cfg(windows)]
 fn finish_rejected_video_scale_present(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     state: &mut SourceVideoScaleState,
     request: VideoScaleSettingsRequest,
     error: native_presenter::VideoScalePreparedPresentError,
@@ -4678,7 +5296,7 @@ fn log_video_scale_apply_reject(
 
 #[cfg(windows)]
 fn publish_video_scale_settings_committed(
-    presenter: &native_presenter::NativeRenderCore,
+    presenter: &impl NativeFrameRefreshPresenter,
     ui_event_tx: &NativeOutputEventSender,
     source_epoch: u64,
     request: VideoScaleSettingsRequest,
@@ -4704,7 +5322,7 @@ fn publish_video_scale_settings_committed(
 
 #[cfg(windows)]
 fn handle_video_scale_request_command(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     source: &mut PresenterSourceState,
     request: VideoScaleSettingsRequest,
 ) -> bool {
@@ -4726,7 +5344,7 @@ fn handle_video_scale_request_command(
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn apply_desired_video_scale_to_held_frame(
-    presenter: &mut native_presenter::NativeRenderCore,
+    presenter: &mut impl NativeFrameRefreshPresenter,
     source: &mut PresenterSourceState,
     frame_output: &mut NativeFrameOutputContext,
     sync_interval: u32,
@@ -4735,9 +5353,9 @@ fn apply_desired_video_scale_to_held_frame(
     cur_smoothing: &mut u32,
     cur_variant: &mut Option<anime4k_policy::VideoAnime4kVariant>,
     keep_hidden_after_present: bool,
-) {
+) -> Option<native_presenter::NativePresentOutcome> {
     if !source.video_scale_state.has_desired() {
-        return;
+        return None;
     }
     let Some(frame) = frame_output.frame() else {
         crate::logger::log(format!(
@@ -4745,7 +5363,7 @@ fn apply_desired_video_scale_to_held_frame(
             source.source_epoch,
             VideoScaleApplyRejectReason::NoFrame.code()
         ));
-        return;
+        return None;
     };
     let was_hidden = frame_output.is_hidden();
     let result = present_desired_video_scale_for_frame(
@@ -4756,7 +5374,7 @@ fn apply_desired_video_scale_to_held_frame(
         sync_interval,
     );
     if let DesiredVideoScalePresent::Presented { request, outcome } = result {
-        debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+        frame_output.did_present_current_frame(outcome.copy_fence_value);
         if was_hidden && keep_hidden_after_present {
             frame_output.hide();
         }
@@ -4770,13 +5388,15 @@ fn apply_desired_video_scale_to_held_frame(
             cur_smoothing,
             cur_variant,
         );
+        return Some(outcome);
     }
+    None
 }
 
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn finish_video_scale_commit(
-    presenter: &native_presenter::NativeRenderCore,
+    presenter: &impl NativeFrameRefreshPresenter,
     ui_event_tx: &NativeOutputEventSender,
     source_epoch: u64,
     request: VideoScaleSettingsRequest,
@@ -4977,6 +5597,7 @@ fn send_native_overlay_command(
         Command::ToggleAudioMode => NativeVideoOutputEvent::ToggleAudioMode,
         Command::CloseFullscreen => NativeVideoOutputEvent::CloseFullscreen { generation },
         Command::ToggleWindowMode => NativeVideoOutputEvent::ToggleWindowMode,
+        Command::ToggleDetachedViewerMode => NativeVideoOutputEvent::ToggleDetachedViewerMode,
         Command::SetVst3PanelVisible { visible } => {
             NativeVideoOutputEvent::SetVst3PanelVisible { visible }
         }
@@ -5034,6 +5655,7 @@ fn send_native_overlay_command(
         Command::FrameStep { direction } => NativeVideoOutputEvent::FrameStep { direction },
         Command::ToggleLoop => NativeVideoOutputEvent::ToggleLoop,
         Command::ToggleContinuous => NativeVideoOutputEvent::ToggleContinuous,
+        Command::AddBookmarkCurrent => NativeVideoOutputEvent::AddBookmarkCurrent,
         Command::AddBookmarkAt { target_secs } => {
             NativeVideoOutputEvent::AddBookmarkAt { target_secs }
         }
@@ -5203,6 +5825,7 @@ fn wait_for_native_window_published(
     request: u64,
     epoch: u64,
     cancel: &AtomicBool,
+    mut startup_timeline: Option<&mut native_startup_timeline::NativeStartupTimeline>,
 ) -> Result<(), String> {
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -5219,7 +5842,12 @@ fn wait_for_native_window_published(
             Ok(native_window_pump::PumpLifecycleEvent::Shutdown) => {
                 return Err("native window pump shut down during publish".to_string());
             }
-            Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Ok(_) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                if let Some(timeline) = startup_timeline.as_deref_mut() {
+                    timeline.checkpoint();
+                }
+            }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 return Err("native window pump disconnected during publish".to_string());
             }
@@ -5288,6 +5916,12 @@ fn wait_for_native_window_visibility(
 }
 
 #[cfg(windows)]
+fn publish_native_display_color_failure(slot: &Mutex<Option<String>>, error: String) {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    slot.get_or_insert(error);
+}
+
+#[cfg(windows)]
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
@@ -5299,6 +5933,7 @@ fn run_native_video_output(
     config: NativeVideoOutputConfig,
     command_rx: NativeCommandReceiver,
     ui_event_tx: NativeOutputEventSender,
+    display_color_failure: Arc<Mutex<Option<String>>>,
     cancel: Arc<AtomicBool>,
     first_presented_out: Arc<AtomicBool>,
     perf_overlay_visible: Arc<AtomicBool>,
@@ -5351,6 +5986,7 @@ fn run_native_video_output(
                     detached: config.chrome.detached.map(|fact| fact.host),
                 },
                 video_canvas_color: config.video_canvas_color,
+                display_color_transform: config.display_color_transform.clone(),
                 scale_filter: config.scale_filter,
                 downscale_smoothing_percent: config.downscale_smoothing_percent,
                 anime4k_variant: config.anime4k_variant,
@@ -5404,12 +6040,14 @@ fn run_native_video_output(
     let mut cur_video_compact: Option<bool> = None;
     let mut cur_fallback_file_name = config.fallback_file_name.clone();
     let mut cur_video_grade = config.video_grade.clone();
+    let mut cur_transcript_snapshot = crate::transcript_display::TranscriptSnapshot::default();
     let mut cur_panorama_pose: Option<(
         crate::panorama::PanoPose,
         crate::panorama::PanoUvTransform,
     )> = None;
     let mut cur_video_zoom_state: Option<zoom_view::VideoZoomState> = None;
     let mut cur_video_canvas_color = config.video_canvas_color;
+    let mut cur_display_color_transform = config.display_color_transform.clone();
     let mut cur_scale_filter = config.scale_filter;
     // presenter を作り直す経路 (F12 の placement 切替) でも固定状態を持ち越す。
     // open 時の config 値のまま作ると、切替のたびに固定なしの 1 枚が出る。
@@ -5463,13 +6101,20 @@ fn run_native_video_output(
     }
 
     let run_started = Instant::now();
+    use native_startup_timeline::{NativeStartupTimeline, StartupMilestone, StartupStage};
+    let mut startup_timeline = NativeStartupTimeline::new(run_started, !config.audio_only);
     presenter.set_overlay_vst3_available(config.vst3_available);
+    startup_timeline.enter(StartupStage::VideoGrade);
     presenter.set_video_grade(cur_video_grade.clone())?;
+    startup_timeline.enter(StartupStage::PanoramaPose);
     presenter.set_panorama_pose(cur_panorama_pose)?;
+    startup_timeline.enter(StartupStage::VideoZoom);
     presenter.set_video_zoom_state(cur_video_zoom_state)?;
+    startup_timeline.enter(StartupStage::OverlaySetup);
     presenter.set_overlay_audio_only(config.audio_only);
     presenter.set_overlay_checked(config.checked);
     presenter.set_overlay_fallback_file_name(cur_fallback_file_name.clone());
+    startup_timeline.enter(StartupStage::InitialOverlay);
     if config.initial_tile_overlay {
         presenter.set_overlay_tile_overlay(Some(
             crate::video::native_presenter::NativeOverlayTileOverlay::preparing_with_filename(
@@ -5523,14 +6168,24 @@ fn run_native_video_output(
             }
         }
     }
+    startup_timeline.enter(StartupStage::PumpReady);
     window_pump.target_ready(
         cur_window_request,
         cur_generation,
         topology,
         startup_window_intents,
     )?;
+    startup_timeline.enter(StartupStage::PumpCommit);
     window_pump.target_commit(cur_window_request, cur_generation, None)?;
-    wait_for_native_window_published(&window_pump, cur_window_request, cur_generation, &cancel)?;
+    startup_timeline.enter(StartupStage::WindowPublished);
+    wait_for_native_window_published(
+        &window_pump,
+        cur_window_request,
+        cur_generation,
+        &cancel,
+        Some(&mut startup_timeline),
+    )?;
+    startup_timeline.enter(StartupStage::PumpRetire);
     window_pump.target_retire(cur_window_request, cur_generation, None)?;
     // 音声のみ native シェル (Inc 6 ②-1): 映像 first frame が永久に来ないので、window を
     // publish できた時点で presenter を「表示準備完了」とみなす。これをしないと
@@ -5540,6 +6195,7 @@ fn run_native_video_output(
         first_presented_out.store(true, Ordering::Release);
     }
 
+    startup_timeline.enter(StartupStage::SourceSetup);
     let mut source = PresenterSourceState::new(SwitchSourcePayload {
         video_rx,
         clock,
@@ -5606,6 +6262,7 @@ fn run_native_video_output(
     // 唯一の正本にする。source swap はこの output-lifetime state を交換しない。
     let mut hidden_frame_scratch = Vec::with_capacity(MAX_NATIVE_SOURCE_QUEUE.saturating_mul(2));
     let mut deferred_transition_commands = std::collections::VecDeque::new();
+    startup_timeline.enter(StartupStage::VramTrace);
     emit_native_vram_trace(
         "native_presenter_started",
         "after_presenter_init",
@@ -5615,6 +6272,7 @@ fn run_native_video_output(
     );
     let mut anime4k_measurement: Option<crate::video::native_presenter::NativeAnime4kMeasurement> =
         None;
+    startup_timeline.enter(StartupStage::AdapterIdentity);
     match presenter.anime4k_adapter_key() {
         Ok(adapter) => send_native_output_event(
             &ui_event_tx,
@@ -5633,6 +6291,12 @@ fn run_native_video_output(
         }
     }
     while !cancel.load(Ordering::Acquire) {
+        startup_timeline.enter(StartupStage::LoopPrelude);
+        startup_timeline.mark(StartupMilestone::FirstLoop);
+        if let Some(error) = presenter.take_display_color_failure() {
+            publish_native_display_color_failure(&display_color_failure, error);
+            ui_event_tx.wake_ui();
+        }
         publish_pending_seek_strip_presentation(
             &mut presenter,
             &ui_event_tx,
@@ -5858,6 +6522,7 @@ fn run_native_video_output(
         // 取り残すと、同じ batch の `[Prepare, Abort]` で Prepare が待機に入り、その待機が
         // 待っている Abort が手の届かない場所にあって永久に止まる (Codex Q4-1)。
         // `deferred_transition_commands` は「次の frame へ送る分」専用に残す。
+        startup_timeline.enter(StartupStage::Commands);
         let mut pending_commands: std::collections::VecDeque<_> =
             std::mem::take(&mut deferred_transition_commands);
         command_rx.publish_raise_diagnostics(window_pump);
@@ -5876,164 +6541,43 @@ fn run_native_video_output(
                 NativeVideoOutputCommand::SetJumpEntries { entries } => {
                     presenter.set_overlay_jump_entries(entries);
                 }
-                NativeVideoOutputCommand::SetVideoGrade { grade } => {
-                    let render_grade_changed = video_grade_render_changed(&cur_video_grade, &grade);
-                    cur_video_grade = grade;
-                    match presenter.set_video_grade(cur_video_grade.clone()) {
-                        Ok(()) => {
-                            if render_grade_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            // Grade has its own paused-state refresh. Scaling selections
-                            // use the source-owned desired-state present path below.
-                            // Empty, Hidden, and render-equivalent snapshots stay idle.
-                            if frame_output.should_represent_for_grade_change(render_grade_changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] grade refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] Creative LUT shader update failed: {error}"
-                        )),
-                    }
+                NativeVideoOutputCommand::SetTranscriptSnapshot { snapshot } => {
+                    cur_transcript_snapshot = snapshot.clone();
+                    presenter.set_overlay_transcript_snapshot(snapshot);
                 }
-                NativeVideoOutputCommand::SetPanoramaPose { panorama_pose } => {
-                    let changed = cur_panorama_pose != panorama_pose;
-                    let activation_changed = cur_panorama_pose.is_some() != panorama_pose.is_some();
-                    cur_panorama_pose = panorama_pose;
-                    match presenter.set_panorama_pose(cur_panorama_pose) {
-                        Ok(()) => {
-                            if activation_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] panorama refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] panorama pose update failed: {error}"
-                        )),
-                    }
+                command @ (NativeVideoOutputCommand::SetVideoGrade { .. }
+                | NativeVideoOutputCommand::SetPanoramaPose { .. }
+                | NativeVideoOutputCommand::SetVideoZoomState { .. }
+                | NativeVideoOutputCommand::SetVideoCanvasColor { .. }) => {
+                    frame_refresh::handle_native_frame_visual_command(
+                        command,
+                        &mut presenter,
+                        &mut source,
+                        &mut frame_output,
+                        config.sync_interval,
+                        &mut cur_video_grade,
+                        &mut cur_panorama_pose,
+                        &mut cur_video_zoom_state,
+                        &mut cur_video_canvas_color,
+                        &mut desired_scale_apply_due,
+                    );
                 }
-                NativeVideoOutputCommand::SetVideoZoomState { state } => {
-                    let changed = cur_video_zoom_state != state;
-                    let activation_changed = cur_video_zoom_state.is_some() != state.is_some();
-                    cur_video_zoom_state = state;
-                    match presenter.set_video_zoom_state(cur_video_zoom_state) {
-                        Ok(()) => {
-                            if activation_changed
-                                && source
-                                    .video_scale_state
-                                    .invalidate_preparation_and_keep_desired()
-                            {
-                                presenter.discard_prepared_video_scale_settings();
-                                desired_scale_apply_due = true;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed)
-                                && !source.video_scale_state.has_desired()
-                            {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] zoom refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
+                command @ NativeVideoOutputCommand::SetDisplayColorTransform { .. } => {
+                    match handle_native_display_color_command(
+                        command,
+                        &mut cur_display_color_transform,
+                        &mut presenter,
+                        &mut frame_output,
+                        config.sync_interval,
+                    ) {
+                        Ok(handled) => debug_assert!(handled),
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "[native-video] display color update failed: {error}"
+                            ));
+                            publish_native_display_color_failure(&display_color_failure, error);
+                            ui_event_tx.wake_ui();
                         }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] zoom state update failed: {error}"
-                        )),
-                    }
-                }
-                NativeVideoOutputCommand::SetVideoCanvasColor { color } => {
-                    match presenter.set_video_canvas_color(color) {
-                        Ok(changed) => {
-                            if changed {
-                                cur_video_canvas_color = color;
-                            }
-                            if frame_output.should_represent_for_visual_change(changed) {
-                                let refresh = frame_output
-                                    .visible_frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval));
-                                match refresh {
-                                    Some(Ok(outcome)) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
-                                        frame_output.retire_completed(
-                                            presenter.copy_fence_completed_value(),
-                                        );
-                                    }
-                                    Some(Err(error)) => crate::logger::log(format!(
-                                        "[native-video] canvas color refresh present failed: {error}"
-                                    )),
-                                    None => {}
-                                }
-                            }
-                        }
-                        Err(error) => crate::logger::log(format!(
-                            "[native-video] canvas color update failed: {error}"
-                        )),
                     }
                 }
                 NativeVideoOutputCommand::StartAnime4kMeasurement => {
@@ -6252,49 +6796,20 @@ fn run_native_video_output(
                         // フレームを 1 回 present してから再表示する。これで音声モード中に
                         // seek していても正しい位置の映像で復帰し、hide 前の古いフレームが
                         // 一瞬見える flash を防ぐ。present は通常経路と同じ retire 管理を通す。
-                        if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-                            apply_desired_video_scale_to_held_frame(
-                                &mut presenter,
-                                &mut source,
-                                &mut frame_output,
-                                config.sync_interval,
-                                &ui_event_tx,
-                                &mut cur_scale_filter,
-                                &mut cur_downscale_smoothing_percent,
-                                &mut cur_anime4k_variant,
-                                false,
-                            );
-                        }
-                        let hidden_present = if frame_output.is_hidden() {
-                            frame_output.frame().map(|frame| {
-                                (
-                                    frame.pts_secs,
-                                    presenter.present(frame, config.sync_interval),
-                                )
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some((pts, result)) = hidden_present {
-                            match result {
-                                Ok(outcome) => {
-                                    source
-                                        .last_displayed_pts_bits
-                                        .store(pts.to_bits(), Ordering::Release);
-                                    debug_assert!(
-                                        frame_output.mark_current_visible(outcome.copy_fence_value)
-                                    );
-                                    frame_output
-                                        .retire_completed(presenter.copy_fence_completed_value());
-                                }
-                                Err(err) => {
-                                    crate::logger::log(format!(
-                                        "[native-video] hidden-show present failed: {err}"
-                                    ));
-                                    frame_output.clear_current();
-                                }
-                            }
-                        }
+                        let startup_present_started = startup_timeline.present_attempt_started();
+                        let startup_present = frame_refresh::handle_native_frame_visibility_command(
+                            &NativeVideoOutputCommand::SetWindowVisible { visible },
+                            &mut presenter,
+                            &mut source,
+                            &mut frame_output,
+                            config.sync_interval,
+                            &ui_event_tx,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
+                        startup_timeline
+                            .observe_present(startup_present_started, startup_present.as_ref());
                         window_pump.set_visibility(cur_generation, true)?;
                         wait_for_native_window_visibility(
                             window_pump,
@@ -6318,7 +6833,17 @@ fn run_native_video_output(
                             false,
                             &cancel,
                         )?;
-                        frame_output.hide();
+                        let _ = frame_refresh::handle_native_frame_visibility_command(
+                            &NativeVideoOutputCommand::SetWindowVisible { visible },
+                            &mut presenter,
+                            &mut source,
+                            &mut frame_output,
+                            config.sync_interval,
+                            &ui_event_tx,
+                            &mut cur_scale_filter,
+                            &mut cur_downscale_smoothing_percent,
+                            &mut cur_anime4k_variant,
+                        );
                         crate::logger::log(
                             "[native-video] presenter hidden (visibility transition)".to_string(),
                         );
@@ -6418,6 +6943,8 @@ fn run_native_video_output(
                     presenter.set_overlay_metadata(None);
                     presenter.set_overlay_timeline_markers(Vec::new());
                     presenter.set_overlay_jump_entries(Vec::new());
+                    cur_transcript_snapshot = Default::default();
+                    presenter.set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
                     if let Err(err) = presenter.reset_overlay_source_session() {
                         crate::logger::log(format!(
                             "[native-video] reset seek-strip transform failed: {err}"
@@ -6555,7 +7082,9 @@ fn run_native_video_output(
                         }
                         if visible && presenter_visibility.is_hidden() {
                             if frame_output.is_hidden() && source.video_scale_state.has_desired() {
-                                apply_desired_video_scale_to_held_frame(
+                                let startup_present_started =
+                                    startup_timeline.present_attempt_started();
+                                let startup_present = apply_desired_video_scale_to_held_frame(
                                     &mut presenter,
                                     &mut source,
                                     &mut frame_output,
@@ -6566,21 +7095,25 @@ fn run_native_video_output(
                                     &mut cur_anime4k_variant,
                                     false,
                                 );
+                                startup_timeline.observe_present(
+                                    startup_present_started,
+                                    startup_present.as_ref(),
+                                );
                             }
                             let hidden_present = if frame_output.is_hidden() {
-                                frame_output
-                                    .frame()
-                                    .map(|frame| presenter.present(frame, config.sync_interval))
+                                frame_output.frame().map(|frame| {
+                                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
+                                    presenter.present(frame, config.sync_interval)
+                                })
                             } else {
                                 None
                             };
                             if let Some(result) = hidden_present {
                                 match result {
                                     Ok(outcome) => {
-                                        debug_assert!(
-                                            frame_output
-                                                .mark_current_visible(outcome.copy_fence_value)
-                                        );
+                                        startup_timeline.presented(&outcome);
+                                        frame_output
+                                            .did_present_current_frame(outcome.copy_fence_value);
                                         frame_output.retire_completed(
                                             presenter.copy_fence_completed_value(),
                                         );
@@ -6704,6 +7237,7 @@ fn run_native_video_output(
                                     detached: chrome_host,
                                 },
                                 video_canvas_color: cur_video_canvas_color,
+                                display_color_transform: cur_display_color_transform.clone(),
                                 scale_filter: cur_scale_filter,
                                 downscale_smoothing_percent: cur_downscale_smoothing_percent,
                                 anime4k_variant: cur_anime4k_variant,
@@ -6740,6 +7274,9 @@ fn run_native_video_output(
                             cur_vst3_available && placement.is_fullscreen_borderless(),
                         );
                         new_presenter.set_video_grade(cur_video_grade.clone())?;
+                        // 配置の判断・viewport 経路は変えず、同じsourceの表示データだけを復元する。
+                        new_presenter
+                            .set_overlay_transcript_snapshot(cur_transcript_snapshot.clone());
                         new_presenter.set_panorama_pose(cur_panorama_pose)?;
                         new_presenter.set_video_zoom_state(cur_video_zoom_state)?;
                         new_presenter.set_overlay_audio_only(config.audio_only);
@@ -6793,8 +7330,10 @@ fn run_native_video_output(
                         let frame = frame_output.frame().ok_or_else(|| {
                             "presentation candidate has no frame to prime".to_string()
                         })?;
+                        startup_timeline.mark(StartupMilestone::FirstPresentCall);
                         let outcome = new_presenter.present(frame, config.sync_interval)?;
-                        debug_assert!(frame_output.mark_current_visible(outcome.copy_fence_value));
+                        startup_timeline.presented(&outcome);
+                        frame_output.did_present_current_frame(outcome.copy_fence_value);
                         let primed = true;
                         Ok((primed, overlay_outcome))
                     })();
@@ -6888,6 +7427,7 @@ fn run_native_video_output(
                         host_request,
                         candidate_epoch,
                         &cancel,
+                        None,
                     )?;
                     let wait_ms = wait_t0.elapsed().as_secs_f64() * 1000.0;
                     let publish_ms = publish_t0.elapsed().as_secs_f64() * 1000.0;
@@ -7010,6 +7550,7 @@ fn run_native_video_output(
                 }
             }
         }
+        startup_timeline.enter(StartupStage::InputAndOverlay);
         #[cfg(feature = "test-script")]
         let _ = publish_ui_smoke_inventory(
             &ui_smoke_render_publisher,
@@ -7126,7 +7667,8 @@ fn run_native_video_output(
 
         let presenter_hidden = presenter_visibility.is_hidden();
         if desired_scale_apply_due && !presenter_hidden {
-            apply_desired_video_scale_to_held_frame(
+            let startup_present_started = startup_timeline.present_attempt_started();
+            let startup_present = apply_desired_video_scale_to_held_frame(
                 &mut presenter,
                 &mut source,
                 &mut frame_output,
@@ -7137,6 +7679,7 @@ fn run_native_video_output(
                 &mut cur_anime4k_variant,
                 false,
             );
+            startup_timeline.observe_present(startup_present_started, startup_present.as_ref());
         }
         if presenter_hidden {
             publish_native_overlay_input_routing(
@@ -7606,6 +8149,13 @@ fn run_native_video_output(
                                     NativeVideoOutputEvent::ToggleWindowMode,
                                 );
                             }
+                            crate::video::native_presenter::NativeOverlayCommand::ToggleDetachedViewerMode => {
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    event_epoch,
+                                    NativeVideoOutputEvent::ToggleDetachedViewerMode,
+                                );
+                            }
                             crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelVisible {
                                 visible,
                             } => {
@@ -7808,6 +8358,13 @@ fn run_native_video_output(
                                     &ui_event_tx,
                                     event_epoch,
                                     NativeVideoOutputEvent::FrameStep { direction },
+                                );
+                            }
+                            crate::video::native_presenter::NativeOverlayCommand::AddBookmarkCurrent => {
+                                send_native_output_event(
+                                    &ui_event_tx,
+                                    event_epoch,
+                                    NativeVideoOutputEvent::AddBookmarkCurrent,
                                 );
                             }
                             crate::video::native_presenter::NativeOverlayCommand::AddBookmarkAt {
@@ -8148,6 +8705,7 @@ fn run_native_video_output(
             last_overlay_tick = Instant::now();
         }
 
+        startup_timeline.enter(StartupStage::Receive);
         let clock_serial = source.clock.current_seek_serial();
         if clock_serial != source.last_seen_serial {
             native_drain_unpresented_queue(&mut source.queue);
@@ -8169,6 +8727,7 @@ fn run_native_video_output(
                 &mut hidden_frame_scratch,
             );
             for frame in hidden_frame_scratch.drain(..) {
+                startup_timeline.mark(StartupMilestone::FirstReceive);
                 if frame.seek_serial < clock_serial {
                     native_reset_unpresented_frame(frame);
                     continue;
@@ -8194,6 +8753,7 @@ fn run_native_video_output(
                 let Ok(frame) = source.video_rx.try_recv() else {
                     break;
                 };
+                startup_timeline.mark(StartupMilestone::FirstReceive);
                 if frame.seek_serial < clock_serial {
                     native_reset_unpresented_frame(frame);
                     continue;
@@ -8282,6 +8842,11 @@ fn run_native_video_output(
             waiting_for_first_frame,
         ) == VisibleVideoLoopAction::RefreshSettledResizeThenIdle
         {
+            startup_timeline.enter(if presenter_hidden {
+                StartupStage::WaitHidden
+            } else {
+                StartupStage::WaitPaused
+            });
             source.last_present_wall = None;
             source.last_present_source_pts = None;
             refresh_settled_resize_if_due(&mut presenter, &mut frame_output, config.sync_interval);
@@ -8290,6 +8855,7 @@ fn run_native_video_output(
             continue;
         }
 
+        startup_timeline.enter(StartupStage::Select);
         let now = source.clock.now_secs();
         let candidates: Vec<frame_selection::FrameCandidate> = source
             .queue
@@ -8342,6 +8908,7 @@ fn run_native_video_output(
                     native_reset_unpresented_frame(frame);
                 }
                 frame_selection::PopAction::Display => {
+                    startup_timeline.mark(StartupMilestone::FirstCandidate);
                     debug_assert!(
                         latest_renderable.is_none(),
                         "FrameSelection invariant: at most one Display per tick"
@@ -8359,7 +8926,11 @@ fn run_native_video_output(
 
         let mut desired_scale_present = None;
         if !presenter_hidden && let Some(frame) = latest_renderable.as_ref() {
+            startup_timeline.enter(StartupStage::ScalePresent);
             let scale_present_t0 = Instant::now();
+            if source.video_scale_state.has_desired() {
+                startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+            }
             match present_desired_video_scale_for_frame(
                 &mut presenter,
                 &mut source.video_scale_state,
@@ -8368,6 +8939,8 @@ fn run_native_video_output(
                 config.sync_interval,
             ) {
                 DesiredVideoScalePresent::Presented { request, outcome } => {
+                    startup_timeline.mark_at(StartupMilestone::FirstPresentCall, scale_present_t0);
+                    startup_timeline.presented(&outcome);
                     finish_video_scale_commit(
                         &presenter,
                         &ui_event_tx,
@@ -8387,6 +8960,7 @@ fn run_native_video_output(
             let pts = frame.pts_secs;
             let serial = frame.seek_serial;
             if presenter_hidden {
+                startup_timeline.enter(StartupStage::WaitHidden);
                 // Inc 7 hidden presenter (consume-and-hold): present() は呼ばず、選択した
                 // フレームを hold するだけ。ただし **present 成功時と同じ再生状態 bookkeeping**
                 // (last_displayed_pts_bits / displayed_frame_seq / first_presented /
@@ -8451,6 +9025,8 @@ fn run_native_video_output(
             let (present_result, present_t0) = match desired_scale_present {
                 Some((outcome, started)) => (Ok(outcome), started),
                 None => {
+                    startup_timeline.enter(StartupStage::Present);
+                    startup_timeline.mark(StartupMilestone::FirstPresentCall);
                     let started = Instant::now();
                     (presenter.present(&frame, config.sync_interval), started)
                 }
@@ -8458,6 +9034,7 @@ fn run_native_video_output(
             match present_result {
                 Ok(outcome) => {
                     let total_ms = present_t0.elapsed().as_secs_f64() * 1000.0;
+                    startup_timeline.presented(&outcome);
                     let late_ms = ((source.clock.now_secs() - pts) * 1000.0).max(0.0);
                     let source_delta_ms = source
                         .last_present_source_pts
@@ -8757,10 +9334,16 @@ fn run_native_video_output(
                 Err(err) => {
                     crate::logger::log(format!("[native-video] present failed: {err}"));
                     native_reset_unpresented_frame(frame);
+                    startup_timeline.enter(StartupStage::WaitPresentFailure);
                     std::thread::sleep(Duration::from_millis(16));
                 }
             }
         } else {
+            startup_timeline.enter(if source.queue.is_empty() {
+                StartupStage::WaitFrame
+            } else {
+                StartupStage::WaitClock
+            });
             let wait_ms = if config.audio_only {
                 // 音声のみ native シェル (Inc 6 ②-1): 映像フレームが永久に来ないので、
                 // frame pacing 用の 1ms スピンではなく HUD periodic tick (250ms) に十分な
@@ -9125,6 +9708,7 @@ impl VideoPlayer {
             width: 640,
             height: 360,
             duration_secs: 30.0,
+            timeline_origin_secs: 0.0,
             video_codec: "h264".to_owned(),
             video_decoder: "test".to_owned(),
             d3d11va_supported: false,
@@ -9168,6 +9752,46 @@ impl VideoPlayer {
             sar_den: 1,
         });
         player
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_only_disconnected_for_test(path: PathBuf) -> Self {
+        let mut player = Self::stream_ready_disconnected_for_test(path);
+        player.audio = None;
+        player.info.as_mut().unwrap().has_audio = false;
+        player
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loading_resume_disconnected_for_test(
+        path: PathBuf,
+        resume: crate::settings::VideoResumePosition,
+        autoplay: bool,
+    ) -> (
+        Self,
+        crossbeam_channel::Sender<Result<VideoInfo, String>>,
+        VideoInfo,
+    ) {
+        let mut player = Self::stream_ready_disconnected_for_test(path);
+        let info = player.info.take().unwrap();
+        player.set_last_displayed_pts_for_test(f64::NAN);
+        let serial = Arc::new(AtomicU64::new(0));
+        player.clock = Arc::new(AvClock::new(1.0, Arc::clone(&serial)));
+        player.engine = Arc::new(Mutex::new(EngineActor::new(
+            OpenOptions {
+                autoplay,
+                initial_position_secs: initial_position_for_resume(Some(resume)),
+                ..Default::default()
+            },
+            serial,
+            Arc::clone(&player.clock),
+        )));
+        player.engine_state_atomic = player.engine.lock().unwrap().published_state_handle();
+        player.engine.lock().unwrap().begin_loading();
+        player.pending_resume_secs = Some(resume);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        player.decode.info_rx = rx;
+        (player, tx, info)
     }
 
     #[cfg(test)]
@@ -9379,6 +10003,18 @@ impl VideoPlayer {
         self.user_seek_base_secs()
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn enable_dsp_acquisition_for_test(&mut self) {
+        self.audio = Some(self.audio.take().unwrap().with_dsp_chain_for_test(
+            audio::AudioDspChain {
+                user: None,
+                effetune: Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: Arc::new(dsp::coordinator::DspProcessingCoordinator::default()),
+            },
+            true,
+        ));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_duration_for_test(&mut self, duration_secs: f64) {
         self.info
@@ -9462,7 +10098,7 @@ impl VideoPlayer {
         initial_normalize_gain: f64,
         initial_audio_preroll_suspended: bool,
         autoplay: bool,
-        resume_secs: Option<f64>,
+        resume_secs: Option<crate::settings::VideoResumePosition>,
         initial_audio_track: Option<SavedAudioTrackChoice>,
         hw_decode: bool,
         deinterlace: crate::settings::VideoDeinterlaceMode,
@@ -9500,7 +10136,7 @@ impl VideoPlayer {
         normalize_enabled: bool,
         initial_audio_preroll_suspended: bool,
         autoplay: bool,
-        resume_secs: Option<f64>,
+        resume_secs: Option<crate::settings::VideoResumePosition>,
         initial_audio_track: Option<SavedAudioTrackChoice>,
         hw_decode: bool,
         deinterlace: crate::settings::VideoDeinterlaceMode,
@@ -9551,7 +10187,7 @@ impl VideoPlayer {
                 OpenOptions {
                     initial_volume,
                     autoplay,
-                    resume_secs,
+                    initial_position_secs: initial_position_for_resume(resume_secs),
                     ..Default::default()
                 },
                 seek_serial,
@@ -9661,7 +10297,7 @@ impl VideoPlayer {
         let opts = OpenOptions {
             initial_volume,
             autoplay,
-            resume_secs,
+            initial_position_secs: initial_position_for_resume(resume_secs),
             loop_enabled: false, // VideoPlayer 側で個別管理 (Phase 3+ で統合予定)
             hw_decode,
             playback_start: PlaybackStartContext::default(),
@@ -10388,7 +11024,8 @@ impl VideoPlayer {
         self.clock.set_playback_speed(speed);
     }
 
-    /// Phase 9.G: シーク中 (= override 設定中、UI が post-seek 1 枚目を表示する前) か。
+    /// Phase 9.G: シーク中 (= override 設定中、映像提示／音声消費の前) か。
+    /// 音声のみの停止 seek は engine の readiness 完了で override を解除する。
     /// perf overlay の graph freeze 判定に使う。
     pub fn is_seeking(&self) -> bool {
         self.clock.is_seeking()
@@ -10445,6 +11082,21 @@ impl VideoPlayer {
                 LocalDspAcquisition::Idle => {}
             }
         }
+        // DSP acquisition temporarily pauses the engine. Move a coalesced position
+        // into the handoff owner before that pause, so Space resumes at the latest
+        // scrub target and no pending seek races the handoff's completion seek.
+        let pending_target = self
+            .user_seek_coalesce
+            .lock()
+            .unwrap()
+            .pending_target_secs
+            .take();
+        let requested_position = match (requested_position, pending_target) {
+            (LocalDspPosition::CurrentAfterMetadata, Some(target)) => {
+                LocalDspPosition::Exact(target)
+            }
+            (position, _) => position,
+        };
         let position_secs = requested_position.resolve(self.position());
         let requested_position = if self.info.is_some() {
             LocalDspPosition::Exact(position_secs)
@@ -10504,6 +11156,30 @@ impl VideoPlayer {
                 true
             }
         }
+    }
+
+    /// User Pause ends a pending play request, but keeps its selected position.
+    /// Supersession/configuration/close still use cancel_dsp_acquisition directly.
+    #[cfg(windows)]
+    fn pause_dsp_acquisition_for_user(&self) -> bool {
+        let requested_position = self.dsp_requested_position();
+        if !self.cancel_dsp_acquisition() {
+            return false;
+        }
+        self.engine.lock().unwrap().discard_playback_start();
+        self.clear_pending_user_seek();
+        self.clear_frame_step_target();
+        if let Some(LocalDspPosition::Exact(target)) = requested_position {
+            self.seek_paused_internal(target);
+        } else {
+            // CurrentAfterMetadata has no chosen position yet. Keep deferred resume
+            // resolution at metadata arrival, rather than superseding it with zero.
+            self.engine
+                .lock()
+                .unwrap()
+                .apply_internal_continuation(false, InternalContinuation::Transport);
+        }
+        true
     }
 
     #[cfg(windows)]
@@ -10633,8 +11309,7 @@ impl VideoPlayer {
 
     pub fn toggle_play(&self) {
         #[cfg(windows)]
-        if self.cancel_dsp_acquisition() {
-            self.engine.lock().unwrap().discard_playback_start();
+        if self.pause_dsp_acquisition_for_user() {
             return;
         }
         if self.is_at_eof() || !self.intent_playing() {
@@ -10730,6 +11405,10 @@ impl VideoPlayer {
 
     /// Explicit user/source request. Internal resumes must use the continuation API.
     pub fn set_playing_with_origin(&self, p: bool, origin: PlaybackStartOrigin) {
+        #[cfg(windows)]
+        if !p && self.pause_dsp_acquisition_for_user() {
+            return;
+        }
         if p {
             self.register_playback_start(origin);
         } else {
@@ -10857,12 +11536,59 @@ impl VideoPlayer {
         }
     }
 
-    fn user_seek_base_secs(&self) -> f64 {
-        self.user_seek_coalesce
+    /// Latest requested position for operations that choose a target from the
+    /// current position. Display and saved playback positions still use position().
+    /// Latest requested position for operations that select a target. Display and
+    /// saved playback position must continue to use the clock/presentation APIs.
+    pub(crate) fn user_seek_base_secs(&self) -> f64 {
+        let (pending, issued) = self
+            .user_seek_coalesce
             .lock()
             .ok()
-            .and_then(|state| state.pending_target_secs)
-            .unwrap_or_else(|| self.position())
+            .map(|state| (state.pending_target_secs, state.last_issued))
+            .unwrap_or((None, None));
+        if let Some(target) = pending {
+            return target;
+        }
+        #[cfg(windows)]
+        if let Some(position) = self.dsp_requested_position() {
+            return position.resolve(self.position());
+        }
+        if !self.is_at_eof()
+            && !self.info.as_ref().is_some_and(|info| !info.has_video)
+            && let Some(issued) = issued.filter(|issued| {
+                issued.serial == self.clock.current_seek_serial()
+                    && !self.clock.seek_was_interrupted(issued.serial)
+                    && self.displayed_frame_seq.load(Ordering::Acquire) <= issued.displayed_seq
+            })
+        {
+            return issued.target_secs;
+        }
+        self.position()
+    }
+
+    #[cfg(windows)]
+    fn dsp_requested_position(&self) -> Option<LocalDspPosition> {
+        match &*self.dsp_handoff.lock().unwrap() {
+            LocalDspAcquisition::AwaitingMetadata(position) => Some(*position),
+            LocalDspAcquisition::Waiting(pending) => Some(pending.requested_position),
+            LocalDspAcquisition::Idle => None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn update_dsp_seek_target(&self, target_secs: f64) -> bool {
+        match &mut *self.dsp_handoff.lock().unwrap() {
+            LocalDspAcquisition::AwaitingMetadata(position) => {
+                *position = LocalDspPosition::Exact(target_secs);
+                true
+            }
+            LocalDspAcquisition::Waiting(pending) => {
+                pending.requested_position = LocalDspPosition::Exact(target_secs);
+                true
+            }
+            LocalDspAcquisition::Idle => false,
+        }
     }
 
     /// A configuration seek supersedes a DSP handoff while preserving its original
@@ -10871,18 +11597,8 @@ impl VideoPlayer {
     fn configuration_seek_position_and_intent(&self) -> (f64, bool) {
         let should_play = self.intent_playing();
         #[cfg(windows)]
-        {
-            let requested = {
-                let handoff = self.dsp_handoff.lock().unwrap();
-                match &*handoff {
-                    LocalDspAcquisition::AwaitingMetadata(position) => Some(*position),
-                    LocalDspAcquisition::Waiting(pending) => Some(pending.requested_position),
-                    LocalDspAcquisition::Idle => None,
-                }
-            };
-            if let Some(requested) = requested {
-                return (requested.resolve(self.position()), true);
-            }
+        if let Some(requested) = self.dsp_requested_position() {
+            return (requested.resolve(self.position()), true);
         }
         (self.configuration_seek_base_secs(), should_play)
     }
@@ -10934,18 +11650,20 @@ impl VideoPlayer {
             .unwrap_or_else(|| self.position())
     }
 
-    fn issue_user_seek_locked(&self, state: &mut UserSeekCoalesceState, target_secs: f64) {
+    fn issue_user_seek_locked(
+        &self,
+        state: &mut UserSeekCoalesceState,
+        target_secs: f64,
+        should_play: bool,
+    ) {
         let displayed_seq_at_issue = self.displayed_frame_seq.load(Ordering::Acquire);
         self.clock.request_seek(target_secs);
         self.clear_audio_output_buffer();
-        // 2026-05 root fix: `clock.set_playing(true)` の直書きは撤去。続く
-        // `apply_command(Play)` が transition_to_playing 経由で AvClock を起動する。
-        // user 操作 seek は autoplay 強制。
-        // 呼び出し順注意: handle_seek_request → apply_command(Play)
-        // (詳細は toggle_play を参照)。
+        // Set intent after the seek transition (EOF replay advances the epoch once).
+        // A paused seek never passes through Play, including coalesced requests.
         let mut g = self.engine.lock().unwrap();
         g.handle_seek_request(target_secs);
-        g.apply_internal_continuation(true, InternalContinuation::Seek);
+        g.apply_internal_continuation(should_play, InternalContinuation::Seek);
         state.pending_target_secs = None;
         state.last_issued = Some(IssuedUserSeek {
             target_secs,
@@ -10965,13 +11683,18 @@ impl VideoPlayer {
         });
     }
 
-    fn request_user_seek(&self, target_secs: f64) {
+    fn request_user_seek(&self, target_secs: f64, should_play: bool) {
         let target = self.clamp_seek_target(target_secs);
         let mut state = self.user_seek_coalesce.lock().unwrap();
         let now = std::time::Instant::now();
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
-        if user_seek_ready_to_issue(&state, self.clock.is_seeking(), displayed_seq, now) {
-            self.issue_user_seek_locked(&mut state, target);
+        // Establish new play intent immediately. Pending owns only a position;
+        // later issuance reads the engine intent, including intervening Space input.
+        if should_play != self.intent_playing()
+            || self.is_at_eof()
+            || user_seek_ready_to_issue(&state, self.clock.is_seeking(), displayed_seq, now)
+        {
+            self.issue_user_seek_locked(&mut state, target, should_play);
         } else {
             state.pending_target_secs = Some(target);
             if crate::perf::is_enabled() {
@@ -11000,7 +11723,7 @@ impl VideoPlayer {
         let now = std::time::Instant::now();
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
         if user_seek_ready_to_issue(&state, self.clock.is_seeking(), displayed_seq, now) {
-            self.issue_user_seek_locked(&mut state, target);
+            self.issue_user_seek_locked(&mut state, target, self.intent_playing());
             None
         } else {
             state.last_issued.map(|issued| {
@@ -11012,16 +11735,18 @@ impl VideoPlayer {
     /// 絶対シーク (シークバークリック / ブックマーク等)。
     /// target 以前の keyframe から target まで preroll trim し、target ぴったりに着地する。
     /// target は `[0, duration - 0.1s)` にクランプされる。
-    /// 一時停止中なら自動的に再生再開する (post-EOF / pause からの seek を
-    /// ユーザー操作 1 回で完結させる)。
-    pub fn seek(&self, target_secs: f64, origin: SeekOrigin) {
-        self.register_seek_playback_start(origin);
+    /// PreserveIntent は一時停止を維持する。engine EOF 後と StartPlayback は再生を始める。
+    pub fn seek(&self, target_secs: f64, playback: SeekPlayback, origin: SeekOrigin) {
+        let should_play = self.seek_play_intent(playback);
+        if should_play {
+            self.register_seek_playback_start(origin);
+        }
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
         #[cfg(windows)]
         {
             self.cancel_dsp_acquisition();
-            if self.begin_dsp_acquisition(LocalDspPosition::Exact(clamped)) {
+            if should_play && self.begin_dsp_acquisition(LocalDspPosition::Exact(clamped)) {
                 return;
             }
         }
@@ -11033,7 +11758,7 @@ impl VideoPlayer {
             self.decode.video_rx.len(),
             self.decode.audio_rx.len()
         ));
-        self.request_user_seek(clamped);
+        self.request_user_seek(clamped, should_play);
         crate::logger::log(format!(
             "[video-debug] seek({target_secs:.3}) dispatched: engine_state={} seek_serial={} playing={} video_rx_len={} audio_rx_len={}",
             self.engine_state_name(),
@@ -11044,8 +11769,18 @@ impl VideoPlayer {
         ));
     }
 
-    /// シークストリップの確定用。シーク前の再生意図を保ったまま、coalescing を挟まず
-    /// 指定位置への 1 回の precise seek を発行する。
+    fn seek_play_intent(&self, playback: SeekPlayback) -> bool {
+        playback == SeekPlayback::StartPlayback
+            || self.is_at_eof()
+            || self.configuration_seek_position_and_intent().1
+    }
+
+    /// シークストリップ確定用。seek と同じ意図規則で即時に 1 回の precise seek を発行する。
+    pub fn seek_immediate(&self, target_secs: f64, playback: SeekPlayback, origin: SeekOrigin) {
+        self.seek_with_play_state(target_secs, self.seek_play_intent(playback), origin);
+    }
+
+    /// Configuration / DSP seek with an explicitly resolved intent, without coalescing.
     pub fn seek_with_play_state(&self, target_secs: f64, should_play: bool, origin: SeekOrigin) {
         if should_play {
             self.register_seek_playback_start(origin);
@@ -11065,7 +11800,7 @@ impl VideoPlayer {
         }
         if should_play {
             let mut state = self.user_seek_coalesce.lock().unwrap();
-            self.issue_user_seek_locked(&mut state, clamped);
+            self.issue_user_seek_locked(&mut state, clamped, true);
         } else {
             // paused seek 専用遷移を使い、途中で Play 状態を作らず到着後も停止を維持する。
             self.seek_paused_internal(clamped);
@@ -11079,7 +11814,7 @@ impl VideoPlayer {
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
         let mut state = self.user_seek_coalesce.lock().unwrap();
-        self.issue_user_seek_locked(&mut state, clamped);
+        self.issue_user_seek_locked(&mut state, clamped, true);
     }
 
     /// Freeze every player-owned input needed to start a clockless remote generation.
@@ -11206,12 +11941,14 @@ impl VideoPlayer {
 
     #[cfg(test)]
     pub(crate) fn set_pending_remote_resume_for_test(&mut self, target_secs: f64) {
-        self.pending_resume_secs = Some(target_secs);
+        self.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(target_secs));
     }
 
     #[cfg(test)]
     pub(crate) fn apply_pending_remote_resume_for_test(&mut self) {
-        if let Some(target_secs) = self.pending_resume_secs.take() {
+        if let Some(crate::settings::VideoResumePosition::Media(target_secs)) =
+            self.pending_resume_secs.take()
+        {
             let epoch = self.clock.current_seek_serial();
             self.engine.lock().unwrap().handle_decoder_event(
                 engine::state::DecoderEvent::InfoReceived {
@@ -11237,7 +11974,7 @@ impl VideoPlayer {
     /// 相対シーク (←→ ホットキー)。
     /// 絶対シークと同じ precise seek を使う。target 前の keyframe preview は表示せず、
     /// 現在フレームを保ったまま target 到達 frame を待つ。
-    /// 一時停止中なら自動的に再生再開する。
+    /// 再生意図は絶対シークと同じ規則で指定する。
     ///
     /// 既に先頭 / 末尾に居て要求方向へ実質シークできない場合は、シークを発行せず
     /// [`RelativeSeekOutcome::AtStart`] / [`AtEnd`](RelativeSeekOutcome::AtEnd) を
@@ -11250,7 +11987,12 @@ impl VideoPlayer {
     /// 明示クリアする。直前の相対シークが末尾付近を target にして「シーク中...」
     /// 固着 (= override が通常経路で解除されないまま) になっているケースを、
     /// この境界判定のタイミングで回収して HUD 表示を正常化するため。
-    pub fn seek_relative(&self, delta_secs: f64, origin: SeekOrigin) -> RelativeSeekOutcome {
+    pub fn seek_relative(
+        &self,
+        delta_secs: f64,
+        playback: SeekPlayback,
+        origin: SeekOrigin,
+    ) -> RelativeSeekOutcome {
         self.clear_frame_step_target();
         let cur = self.user_seek_base_secs();
         let raw = (cur + delta_secs).max(0.0);
@@ -11276,8 +12018,18 @@ impl VideoPlayer {
         } else if delta_secs < 0.0 && cur <= SEEK_START_BOUNDARY_TOLERANCE_SECS {
             RelativeSeekOutcome::AtStart
         } else {
-            self.register_seek_playback_start(origin);
-            self.request_user_seek(target);
+            let should_play = self.seek_play_intent(playback);
+            if should_play {
+                self.register_seek_playback_start(origin);
+            }
+            // Relative navigation must not acquire a token from another local
+            // player that owns the shared DSP. Only an already-running handoff
+            // owns a deferred play/position request to update here.
+            #[cfg(windows)]
+            if self.update_dsp_seek_target(target) {
+                return RelativeSeekOutcome::Seeked;
+            }
+            self.request_user_seek(target, should_play);
             return RelativeSeekOutcome::Seeked;
         };
         // 境界に達したときの pending / override クリアは **`is_demux_exhausted()` のときだけ**
@@ -11464,6 +12216,22 @@ impl VideoPlayer {
 
     pub fn position(&self) -> f64 {
         self.clock.now_secs()
+    }
+
+    /// A saved resume remains authoritative until metadata resolves and validates it.
+    /// In particular, the loading clock is zero for LegacyRaw and is not a new position.
+    pub(crate) fn resume_position_for_save(&self, audio_mode_without_vst: bool) -> Option<f64> {
+        if self.info.is_none() && self.pending_resume_secs.is_some() {
+            return None;
+        }
+        // Pure audio mode hides the presenter, so its last displayed PTS stops advancing.
+        // A visible VST host uses the ordinary video position instead.
+        Some(if audio_mode_without_vst {
+            self.position()
+        } else {
+            self.last_displayed_pts_secs()
+                .unwrap_or_else(|| self.position())
+        })
     }
 
     pub fn screenshot_target_secs(&self) -> f64 {
@@ -12037,6 +12805,28 @@ impl VideoPlayer {
     }
 
     #[cfg(windows)]
+    pub(crate) fn set_native_transcript_snapshot(
+        &self,
+        snapshot: crate::transcript_display::TranscriptSnapshot,
+    ) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_transcript_snapshot(snapshot);
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn native_transcript_snapshot_for_test(
+        &self,
+    ) -> Option<crate::transcript_display::TranscriptSnapshot> {
+        self.native_output
+            .as_ref()?
+            .last_transcript_snapshot
+            .lock()
+            .unwrap()
+            .clone()
+    }
+
+    #[cfg(windows)]
     pub fn set_native_video_grade(&self, grade: crate::creative_lut::VideoGradeSnapshot) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_grade(grade);
@@ -12057,6 +12847,31 @@ impl VideoPlayer {
     pub fn set_native_video_zoom_state(&self, state: Option<zoom_view::VideoZoomState>) {
         if let Some(output) = self.native_output.as_ref() {
             output.set_video_zoom_state(state);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn take_native_display_color_failure(&self) -> Option<String> {
+        self.native_output.as_ref().and_then(|output| {
+            output
+                .display_color_failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        })
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn inject_native_display_color_failure_for_test(&self, error: String) {
+        if let Some(output) = self.native_output.as_ref() {
+            publish_native_display_color_failure(&output.display_color_failure, error);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_native_display_color_transform(&self, snapshot: Option<NativeDisplayColorSnapshot>) {
+        if let Some(output) = self.native_output.as_ref() {
+            output.set_display_color_transform(snapshot);
         }
     }
 
@@ -12429,12 +13244,8 @@ impl VideoPlayer {
                             info.sar_den,
                             info.orientation,
                         );
-                        // Phase 3c: engine にも InfoReceived event を流す。
-                        // resume_secs は **AvClock 経由の旧経路** で処理し続け、
-                        // engine 側でも resume_secs を OpenOptions で受領済みなので
-                        // engine の InfoReceived ハンドラ内で並行処理される。
-                        // (= 二重で seek が走らないよう、Phase 3d で旧経路を撤去する。)
-                        if !self.info_event_emitted {
+                        // Validate outputs before restoring or publishing adopted metadata.
+                        let info_event = if !self.info_event_emitted {
                             // audio output 起動に失敗した場合 (`self.audio.is_none()`)
                             // は has_audio=false で engine に通知する。さもなくば engine が
                             // BufferReady を永久に待ち Buffering で固まる (= audio が決して
@@ -12453,16 +13264,15 @@ impl VideoPlayer {
                                 self.shutdown_workers_for_error();
                                 return None;
                             }
-                            let _ = self.engine_event_tx.try_send(EngineEvent::Decoder(
-                                engine::state::DecoderEvent::InfoReceived {
-                                    epoch: self.engine.lock().unwrap().current_seek_epoch(),
-                                    duration_secs: info.duration_secs,
-                                    has_audio: has_audio_effective,
-                                    has_video: has_video_effective,
-                                },
-                            ));
-                            self.info_event_emitted = true;
-                        }
+                            Some(engine::state::DecoderEvent::InfoReceived {
+                                epoch: self.engine.lock().unwrap().current_seek_epoch(),
+                                duration_secs: info.duration_secs,
+                                has_audio: has_audio_effective,
+                                has_video: has_video_effective,
+                            })
+                        } else {
+                            None
+                        };
 
                         // resume 指定があれば最初の info 到着時に 1 度だけ実行。
                         // 末尾近く (残り 5 秒以下) なら 0 から再生 (= 完走済みと見なす)。
@@ -12483,10 +13293,13 @@ impl VideoPlayer {
                             }
                         };
                         let pending_resume = self.pending_resume_secs.take();
-                        let resume = if requested_before_metadata {
+                        // Every issued seek advances this player's serial, including paused,
+                        // Remote and frame-step routes. A newer request supersedes saved resume.
+                        let resume = if requested_before_metadata || self.current_seek_serial() != 0
+                        {
                             None
                         } else {
-                            sanitize_resume_for_duration(pending_resume, info.duration_secs)
+                            resolve_resume_for_info(pending_resume, &info)
                         };
                         if let Some(resume) = resume {
                             self.clock.request_seek(resume);
@@ -12494,10 +13307,6 @@ impl VideoPlayer {
                             // 共有 seek_serial は clock.request_seek で 1 回 bump。
                             // 続く engine.handle_seek_request は adaptive ロジックで
                             // 「外部 bump 検知」となり、自身は bump せず state 更新のみ。
-                            // engine の InfoReceived ハンドラ内 resume 経路と二重に
-                            // 走ったとしても、後発側は observed (= bump 後) と
-                            // last_observed_serial (= 進行済) で外部判定 → 余計な
-                            // bump を避ける構造になっている。
                             //
                             // **意図的に apply_command(Play) は呼ばない**:
                             // open-time の resume は user 操作ではなく自動復元なので、
@@ -12506,6 +13315,13 @@ impl VideoPlayer {
                             // user 操作の seek/seek_relative/toggle_play は
                             // 別経路で apply_command(Play) を呼ぶ。
                             self.engine.lock().unwrap().handle_seek_request(resume);
+                        }
+                        // Complete adoption in this tick. A valid resume/newer seek already
+                        // owns Seeking, so metadata preserves its target. Without a seek,
+                        // Loading enters Buffering(0) before Remote can observe self.info.
+                        if let Some(event) = info_event {
+                            self.engine.lock().unwrap().handle_decoder_event(event);
+                            self.info_event_emitted = true;
                         }
                         self.info = Some(info);
                         #[cfg(windows)]
@@ -13484,6 +14300,186 @@ fn dummy_video_rx() -> crossbeam_channel::Receiver<VideoFrame> {
 
 #[cfg(test)]
 mod tests {
+    use super::SeekPlayback;
+    fn loading_resume_player(
+        resume: crate::settings::VideoResumePosition,
+        autoplay: bool,
+    ) -> (
+        super::VideoPlayer,
+        crossbeam_channel::Sender<Result<super::VideoInfo, String>>,
+        super::VideoInfo,
+    ) {
+        let (player, tx, mut info) = super::VideoPlayer::loading_resume_disconnected_for_test(
+            std::path::PathBuf::from("resume-origin.ts"),
+            resume,
+            autoplay,
+        );
+        info.duration_secs = 30.0;
+        info.timeline_origin_secs = 36000.0;
+        (player, tx, info)
+    }
+
+    #[test]
+    fn player_resume_media_and_legacy_restore_once_through_metadata_before_first_frame() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for (resume, initial) in [(Media(12.0), 12.0), (LegacyRaw(36012.0), 0.0)] {
+            for autoplay in [false, true] {
+                let (mut player, tx, info) = loading_resume_player(resume, autoplay);
+                assert_eq!(player.position(), initial);
+                assert!(!player.is_playing());
+                assert_eq!(player.current_seek_serial(), 0);
+                assert!(player.remote_stream_start_inputs().is_none());
+                assert_eq!(player.resume_position_for_save(false), None);
+                assert_eq!(player.resume_position_for_save(true), None);
+                tx.send(Ok(info)).unwrap();
+                let ctx = egui::Context::default();
+                player.tick(&ctx);
+                assert_eq!(player.position(), 12.0);
+                assert_eq!(player.current_seek_serial(), 1);
+                assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 12.0);
+                assert_eq!(player.intent_playing(), autoplay);
+                assert!(!player.is_playing());
+                assert!(player.pending_resume_secs.is_none());
+                assert_eq!(player.resume_position_for_save(false), Some(12.0));
+                assert_eq!(player.resume_position_for_save(true), Some(12.0));
+                assert_eq!(player.displayed_frame_seq.load(super::Ordering::Acquire), 0);
+                let remote = player.remote_stream_start_inputs().unwrap();
+                assert_eq!(remote.source_origin_secs, 12.0);
+                // Repeated metadata must not issue another restore or reset the target.
+                player.engine.lock().unwrap().handle_decoder_event(
+                    super::engine::state::DecoderEvent::InfoReceived {
+                        epoch: 0,
+                        duration_secs: 30.0,
+                        has_audio: true,
+                        has_video: true,
+                    },
+                );
+                player.tick(&ctx);
+                assert_eq!(player.position(), 12.0);
+                assert_eq!(player.current_seek_serial(), 1);
+                assert!(player.clock.take_seek_request().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn player_resume_rejects_invalid_or_finished_values_at_metadata() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for resume in [
+            Media(0.5),
+            Media(28.0),
+            Media(f64::NAN),
+            Media(f64::INFINITY),
+            Media(-1.0),
+            LegacyRaw(35999.0),
+            LegacyRaw(36000.5),
+            LegacyRaw(36028.0),
+        ] {
+            let (mut player, tx, info) = loading_resume_player(resume, false);
+            assert!(player.position().is_finite());
+            tx.send(Ok(info)).unwrap();
+            let ctx = egui::Context::default();
+            player.tick(&ctx);
+            assert!(player.pending_resume_secs.is_none());
+            assert_eq!(player.position(), 0.0, "{resume:?}");
+            assert_eq!(
+                player
+                    .remote_stream_start_inputs()
+                    .unwrap()
+                    .source_origin_secs,
+                0.0,
+                "{resume:?}"
+            );
+            assert_eq!(player.current_seek_serial(), 0, "{resume:?}");
+            assert!(player.clock.take_seek_request().is_none());
+            player.tick(&ctx);
+            assert_eq!(player.position(), 0.0, "{resume:?}");
+        }
+    }
+
+    #[test]
+    fn player_premetadata_seek_supersedes_saved_resume_across_sibling_routes() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        for resume in [Media(12.0), LegacyRaw(36012.0)] {
+            for route in ["absolute", "paused", "strip-paused", "remote"] {
+                let (mut player, tx, info) = loading_resume_player(resume, false);
+                match route {
+                    "absolute" => player.seek(
+                        20.0,
+                        super::SeekPlayback::PreserveIntent,
+                        super::SeekOrigin::User,
+                    ),
+                    "paused" => player.seek_paused(20.0),
+                    "strip-paused" => {
+                        player.seek_with_play_state(20.0, false, super::SeekOrigin::User)
+                    }
+                    "remote" => player.seek_for_remote_streaming(20.0),
+                    _ => unreachable!(),
+                }
+                assert_eq!(player.current_seek_serial(), 1);
+                assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 20.0);
+                tx.send(Ok(info)).unwrap();
+                let ctx = egui::Context::default();
+                player.tick(&ctx);
+                assert!(player.pending_resume_secs.is_none());
+                assert_eq!(player.position(), 20.0, "{route}");
+                assert_eq!(player.current_seek_serial(), 1, "{route}");
+                assert!(player.clock.take_seek_request().is_none(), "{route}");
+                assert_eq!(
+                    player
+                        .remote_stream_start_inputs()
+                        .unwrap()
+                        .source_origin_secs,
+                    20.0
+                );
+                player.tick(&ctx);
+                assert_eq!(player.position(), 20.0, "{route}");
+                assert_eq!(player.current_seek_serial(), 1, "{route}");
+            }
+        }
+    }
+
+    #[test]
+    fn resume_migration_resolves_raw_only_after_info_and_never_converts_media_twice() {
+        use crate::settings::VideoResumePosition::{LegacyRaw, Media};
+        let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+            std::path::PathBuf::from("resume-origin.ts"),
+        );
+        let info = player.info.as_mut().unwrap();
+        info.duration_secs = 12.0;
+        info.timeline_origin_secs = 36000.0;
+        assert_eq!(
+            super::resolve_resume_for_info(Some(LegacyRaw(36004.0)), info),
+            Some(4.0)
+        );
+        assert_eq!(
+            super::resolve_resume_for_info(Some(LegacyRaw(35999.0)), info),
+            None
+        );
+        assert_eq!(
+            super::resolve_resume_for_info(Some(Media(4.0)), info),
+            Some(4.0)
+        );
+        assert_eq!(
+            super::resolve_resume_for_info(Some(LegacyRaw(36008.0)), info),
+            None
+        );
+        assert_eq!(
+            super::resolve_resume_for_info(Some(LegacyRaw(f64::NAN)), info),
+            None
+        );
+        // Files outside the corrected demuxers have an identity timeline, even with raw start > 0.
+        info.timeline_origin_secs = 0.0;
+        assert_eq!(
+            super::resolve_resume_for_info(Some(LegacyRaw(4.0)), info),
+            Some(4.0)
+        );
+        assert_eq!(
+            super::resolve_resume_for_info(Some(Media(4.0)), info),
+            Some(4.0)
+        );
+    }
+
     #[test]
     fn playback_start_user_seek_from_eof_emits_one_new_success_for_each_api() {
         use super::{PlaybackStartOrigin, SeekOrigin};
@@ -13493,12 +14489,14 @@ mod tests {
             let first = player.take_playback_success().unwrap();
             player.mark_eof_for_test(30.0);
             match route {
-                "absolute" => player.seek(0.0, SeekOrigin::User),
+                "absolute" => player.seek(0.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
                 "relative" => assert_eq!(
-                    player.seek_relative(-10.0, SeekOrigin::User),
+                    player.seek_relative(-10.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
                     super::RelativeSeekOutcome::Seeked
                 ),
-                "strip" => player.seek_with_play_state(5.0, true, SeekOrigin::User),
+                "strip" => {
+                    player.seek_immediate(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User)
+                }
                 _ => unreachable!(),
             }
             assert!(player.intent_playing());
@@ -13521,9 +14519,13 @@ mod tests {
             let first = player.take_playback_success().unwrap();
             if eof {
                 player.mark_eof_for_test(30.0);
-                player.seek(0.0, SeekOrigin::Internal(InternalContinuation::Loop));
+                player.seek(
+                    0.0,
+                    SeekPlayback::StartPlayback,
+                    SeekOrigin::Internal(InternalContinuation::Loop),
+                );
             } else {
-                player.seek(5.0, SeekOrigin::User);
+                player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
                 // A second user request while autoplay is waiting for seek readiness.
                 assert!(!player.is_playing());
                 assert!(player.intent_playing());
@@ -13552,7 +14554,7 @@ mod tests {
             });
         }
         assert!(!player.is_playing());
-        player.seek(5.0, SeekOrigin::User);
+        player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
         player.complete_seek_for_test(5.0);
         assert_eq!(
             player.take_playback_success().unwrap().origin,
@@ -13562,14 +14564,17 @@ mod tests {
     }
 
     #[test]
-    fn playback_start_user_seek_after_user_pause_is_a_new_play() {
+    fn playback_start_user_seek_after_user_pause_waits_for_explicit_play() {
         use super::{PlaybackStartOrigin, SeekOrigin};
         let player = playback_start_test_player();
         player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
         let first = player.take_playback_success().unwrap();
         player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
-        player.seek(5.0, SeekOrigin::User);
+        player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
         player.complete_seek_for_test(5.0);
+        assert!(!player.intent_playing());
+        assert!(player.take_playback_success().is_none());
+        player.toggle_play();
         let next = player.take_playback_success().unwrap();
         assert_eq!(next.origin, PlaybackStartOrigin::UserPlay);
         assert_ne!(first.id, next.id);
@@ -13591,9 +14596,9 @@ mod tests {
             player.set_playing_internal(false, InternalContinuation::Normalize);
             assert!(!player.intent_playing());
             match route {
-                "seek" => player.seek(5.0, SeekOrigin::User),
+                "seek" => player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
                 "relative" => {
-                    player.seek_relative(5.0, SeekOrigin::User);
+                    player.seek_relative(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
                 }
                 "with_play_state" => player.seek_with_play_state(5.0, true, SeekOrigin::User),
                 "toggle" => player.toggle_play(),
@@ -13633,13 +14638,13 @@ mod tests {
                 true,
             ));
             // First seek starts acquisition; the second arrives while its internal Pause is active.
-            player.seek(0.0, SeekOrigin::User);
+            player.seek(0.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
             assert!(matches!(
                 &*player.dsp_handoff.lock().unwrap(),
                 super::LocalDspAcquisition::Waiting(_)
             ));
             assert!(!player.intent_playing());
-            player.seek(5.0, SeekOrigin::User);
+            player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while !player.audio.as_ref().unwrap().has_dsp_token()
                 && std::time::Instant::now() < deadline
@@ -13680,14 +14685,14 @@ mod tests {
             },
             true,
         ));
-        player.seek(4.0, SeekOrigin::User);
+        player.seek(4.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
         assert!(matches!(
             &*player.dsp_handoff.lock().unwrap(),
             super::LocalDspAcquisition::Waiting(_)
         ));
         assert!(player.take_playback_success().is_none());
         // A newer seek during acquisition must keep the same pending logical start.
-        player.seek(6.0, SeekOrigin::User);
+        player.seek(6.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !player.audio.as_ref().unwrap().has_dsp_token()
             && std::time::Instant::now() < deadline
@@ -13706,6 +14711,675 @@ mod tests {
         player.set_playing_internal(false, InternalContinuation::Normalize);
         player.set_playing_internal(true, InternalContinuation::Normalize);
         assert!(player.take_playback_success().is_none());
+    }
+
+    #[test]
+    fn paused_seek_audio_only_completes_on_readiness_for_position_and_configuration_apis() {
+        use super::{InternalContinuation, SeekOrigin};
+        for route in ["absolute", "relative", "strip", "configuration"] {
+            let player = audio_only_paused_seek_player();
+            player.clock.set_paused_position(10.0);
+            match route {
+                "absolute" => player.seek(15.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+                "relative" => {
+                    player.seek_relative(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+                }
+                "strip" => {
+                    player.seek_immediate(15.0, SeekPlayback::PreserveIntent, SeekOrigin::User)
+                }
+                "configuration" => player.seek_with_play_state(
+                    15.0,
+                    false,
+                    SeekOrigin::Internal(InternalContinuation::AudioTrack),
+                ),
+                _ => unreachable!(),
+            }
+            let request = player.clock.take_seek_request().unwrap();
+            assert_eq!(request.target_secs, 15.0, "{route}");
+            assert!(player.is_seeking());
+            assert!(!player.intent_playing());
+            player.engine.lock().unwrap().handle_decoder_event(
+                super::engine::state::DecoderEvent::SeekCompleted {
+                    epoch: request.serial,
+                    actual_pts: 15.0,
+                },
+            );
+            assert!(player.is_seeking(), "audio must be ready first: {route}");
+            player.engine.lock().unwrap().handle_audio_event(
+                super::engine::state::AudioEvent::BufferReady {
+                    epoch: request.serial,
+                    pts: 15.0,
+                    wall_now: std::time::Instant::now(),
+                },
+            );
+            assert!(!player.is_seeking(), "{route}");
+            assert_eq!(player.position(), 15.0, "{route}");
+            assert_eq!(player.engine_state_name(), "Paused", "{route}");
+            assert!(!player.intent_playing());
+            assert!(!player.is_playing());
+            assert!(player.take_playback_success().is_none());
+        }
+    }
+
+    fn audio_only_paused_seek_player() -> super::VideoPlayer {
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("paused.mp3".into());
+        player.set_has_video_for_test(false);
+        {
+            let mut engine = player.engine.lock().unwrap();
+            engine.begin_loading();
+            engine.handle_decoder_event(super::engine::state::DecoderEvent::InfoReceived {
+                epoch: 0,
+                duration_secs: 30.0,
+                has_audio: true,
+                has_video: false,
+            });
+        }
+        player.set_playing_with_origin(false, super::PlaybackStartOrigin::UserPlay);
+        player
+    }
+
+    fn complete_audio_seek_epoch(player: &super::VideoPlayer, epoch: u64, target: f64) {
+        let mut engine = player.engine.lock().unwrap();
+        engine.handle_decoder_event(super::engine::state::DecoderEvent::SeekCompleted {
+            epoch,
+            actual_pts: target,
+        });
+        engine.handle_audio_event(super::engine::state::AudioEvent::BufferReady {
+            epoch,
+            pts: target,
+            wall_now: std::time::Instant::now(),
+        });
+    }
+
+    #[test]
+    fn paused_seek_audio_only_pending_completes_without_playing() {
+        let player = audio_only_paused_seek_player();
+        player.seek(5.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        let first = player.clock.take_seek_request().unwrap();
+        player.seek(8.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        assert_eq!(
+            player
+                .user_seek_coalesce
+                .lock()
+                .unwrap()
+                .pending_target_secs,
+            Some(8.0)
+        );
+        assert_eq!(player.current_seek_serial(), first.serial);
+        complete_audio_seek_epoch(&player, first.serial, 5.0);
+        assert!(!player.is_seeking());
+        assert_eq!(player.position(), 5.0);
+        player.maybe_issue_pending_user_seek();
+        let second = player.clock.take_seek_request().unwrap();
+        assert_eq!(second.serial, first.serial + 1);
+        assert_eq!(second.target_secs, 8.0);
+        assert!(player.is_seeking());
+        complete_audio_seek_epoch(&player, second.serial, 8.0);
+        assert!(!player.is_seeking());
+        assert_eq!(player.position(), 8.0);
+        assert!(!player.is_playing());
+        assert!(!player.intent_playing());
+        assert!(player.take_playback_success().is_none());
+    }
+
+    #[test]
+    fn paused_seek_audio_only_stale_readiness_keeps_newer_override() {
+        let player = audio_only_paused_seek_player();
+        player.seek(5.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        let old_epoch = player.current_seek_serial();
+        player.seek_immediate(12.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        let epoch = player.current_seek_serial();
+        assert!(epoch > old_epoch);
+        complete_audio_seek_epoch(&player, old_epoch, 5.0);
+        assert!(player.is_seeking());
+        assert_eq!(player.position(), 12.0);
+        assert_eq!(player.engine_state_name(), "Seeking");
+        complete_audio_seek_epoch(&player, epoch, 12.0);
+        assert!(!player.is_seeking());
+        complete_audio_seek_epoch(&player, old_epoch, 5.0);
+        assert_eq!(player.position(), 12.0);
+        assert!(!player.is_playing());
+        assert!(!player.intent_playing());
+    }
+
+    #[test]
+    fn paused_seek_readiness_keeps_playing_audio_and_paused_video_overrides() {
+        let audio = audio_only_paused_seek_player();
+        audio.seek(5.0, SeekPlayback::StartPlayback, super::SeekOrigin::User);
+        complete_audio_seek_epoch(&audio, audio.current_seek_serial(), 5.0);
+        assert!(audio.is_playing());
+        assert!(
+            audio.is_seeking(),
+            "playing audio still waits for sample consumption"
+        );
+
+        let video = playback_start_test_player();
+        video.confirm_playback_start_for_test(super::PlaybackStartOrigin::NewSource);
+        video.take_playback_success();
+        video.set_playing_with_origin(false, super::PlaybackStartOrigin::UserPlay);
+        video.seek(5.0, SeekPlayback::PreserveIntent, super::SeekOrigin::User);
+        video.complete_seek_for_test(5.0);
+        assert!(!video.is_playing());
+        assert!(
+            video.is_seeking(),
+            "video still waits for frame presentation"
+        );
+    }
+
+    #[test]
+    fn paused_seek_preserves_intent_across_position_apis_and_demux_eof() {
+        use super::{PlaybackStartOrigin, SeekOrigin};
+        for playing in [false, true] {
+            for route in ["absolute", "relative", "strip"] {
+                let player = playback_start_test_player();
+                player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+                player.take_playback_success();
+                player.set_playing_with_origin(playing, PlaybackStartOrigin::UserPlay);
+                player.clock.set_paused_position(10.0);
+                // Demux read-ahead EOF is not the published engine EOF replay exception.
+                player.clock.notify_demux_exhausted();
+                match route {
+                    "absolute" => player.seek(15.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+                    "relative" => assert_eq!(
+                        player.seek_relative(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+                        super::RelativeSeekOutcome::Seeked,
+                    ),
+                    "strip" => {
+                        player.seek_immediate(15.0, SeekPlayback::PreserveIntent, SeekOrigin::User)
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(player.intent_playing(), playing, "{playing}/{route}");
+                assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 15.0);
+                assert!(
+                    !player
+                        .engine
+                        .lock()
+                        .unwrap()
+                        .has_awaiting_playback_start_for_test()
+                );
+                player.complete_seek_for_test(15.0);
+                assert_eq!(player.intent_playing(), playing, "{playing}/{route}");
+                assert_eq!(player.is_playing(), playing, "{playing}/{route}");
+                assert!(
+                    player.take_playback_success().is_none(),
+                    "{playing}/{route}"
+                );
+                if !playing {
+                    player.toggle_play();
+                    assert!(player.intent_playing());
+                    assert_eq!(player.position(), 15.0);
+                    assert_eq!(
+                        player.take_playback_success().unwrap().origin,
+                        PlaybackStartOrigin::UserPlay
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paused_seek_explicit_start_overrides_pending_position_without_double_epoch() {
+        use super::{PlaybackStartOrigin, SeekOrigin};
+        for eof in [false, true] {
+            let player = playback_start_test_player();
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.seek(8.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            assert_eq!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs,
+                Some(8.0)
+            );
+            if eof {
+                player.mark_eof_for_test(30.0);
+            }
+            let serial = player.current_seek_serial();
+            player.seek(12.0, SeekPlayback::StartPlayback, SeekOrigin::User);
+            assert_eq!(player.current_seek_serial(), serial + 1);
+            assert!(player.intent_playing());
+            assert!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs
+                    .is_none()
+            );
+            assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 12.0);
+            player.complete_seek_for_test(12.0);
+            assert_eq!(
+                player.take_playback_success().unwrap().origin,
+                PlaybackStartOrigin::UserPlay
+            );
+        }
+    }
+
+    #[test]
+    fn paused_seek_pending_inherits_space_intent_and_pause_cancels_pending() {
+        use super::{PlaybackStartOrigin, SeekOrigin};
+        for interrupt in ["none", "play", "pause"] {
+            let player = playback_start_test_player();
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.set_playing_with_origin(interrupt == "pause", PlaybackStartOrigin::UserPlay);
+            player.seek(10.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.seek(15.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            assert_eq!(player.current_seek_serial(), 1);
+            assert_eq!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs,
+                Some(15.0)
+            );
+            if interrupt != "none" {
+                player.toggle_play();
+            }
+            // A newly displayed frame makes the pending request ready, without wall-clock sleeps.
+            player
+                .displayed_frame_seq
+                .fetch_add(1, super::Ordering::Release);
+            player.maybe_issue_pending_user_seek();
+            let playing = interrupt == "play";
+            assert_eq!(player.intent_playing(), playing, "{interrupt}");
+            assert_eq!(
+                player
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .has_awaiting_playback_start_for_test(),
+                playing
+            );
+            assert_eq!(
+                player.current_seek_serial(),
+                if interrupt == "pause" { 1 } else { 2 }
+            );
+            let target = if interrupt == "pause" { 10.0 } else { 15.0 };
+            assert_eq!(
+                player.clock.take_seek_request().unwrap().target_secs,
+                target
+            );
+            player.complete_seek_for_test(target);
+            assert_eq!(player.is_playing(), playing, "{interrupt}");
+            assert_eq!(
+                player.take_playback_success().is_some(),
+                playing,
+                "{interrupt}"
+            );
+        }
+    }
+
+    #[test]
+    fn paused_seek_repeated_relative_uses_pending_and_unshown_issued_target() {
+        use super::{PlaybackStartOrigin, RelativeSeekOutcome, SeekOrigin};
+        let player = playback_start_test_player();
+        player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+        player.take_playback_success();
+        player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+        player.set_last_displayed_pts_for_test(20.0);
+        player.set_position_for_test(20.0);
+        for expected in [18.0, 16.0, 14.0] {
+            assert_eq!(
+                player.seek_relative(-2.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+                RelativeSeekOutcome::Seeked
+            );
+            assert_eq!(player.user_seek_base_secs(), expected);
+            assert_eq!(player.configuration_seek_base_secs(), expected);
+            assert!(!player.intent_playing());
+        }
+        player
+            .displayed_frame_seq
+            .fetch_add(1, super::Ordering::Release);
+        player.maybe_issue_pending_user_seek();
+        // Audio consumption can retire the clock override before the frame is displayed.
+        player
+            .clock
+            .clear_seek_target_override(player.current_seek_serial());
+        assert_eq!(
+            player.seek_relative(-2.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+            RelativeSeekOutcome::Seeked
+        );
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 12.0);
+        assert_eq!(player.configuration_seek_base_secs(), 12.0);
+        assert!(!player.intent_playing());
+        player.complete_seek_for_test(12.0);
+        assert!(player.take_playback_success().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paused_seek_does_not_acquire_dsp_and_clears_frame_step() {
+        use super::{PlaybackStartOrigin, SeekOrigin};
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("paused-dsp.mp4".into());
+        player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+        player.take_playback_success();
+        player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            super::audio::AudioDspChain {
+                user: None,
+                effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: std::sync::Arc::new(
+                    super::dsp::coordinator::DspProcessingCoordinator::default(),
+                ),
+            },
+            true,
+        ));
+        player.step_frame(1);
+        assert!(player.is_frame_step_active());
+        player
+            .displayed_frame_seq
+            .fetch_add(1, super::Ordering::Release);
+        player.set_audio_processed_secs_for_test(0.5);
+        player.seek(8.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+        assert_eq!(player.clock.audio_processed_secs(), 0.0);
+        assert!(!player.clock.is_playing());
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 8.0);
+        assert!(!player.is_frame_step_active());
+        assert!(!player.intent_playing());
+        assert!(matches!(
+            &*player.dsp_handoff.lock().unwrap(),
+            super::LocalDspAcquisition::Idle
+        ));
+        assert!(!player.audio.as_ref().unwrap().has_dsp_token());
+        player.complete_seek_for_test(8.0);
+        assert!(player.take_playback_success().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paused_seek_relative_dry_playback_preserves_sibling_dsp_token() {
+        use super::dsp::coordinator::{DspOwner, DspProcessingCoordinator};
+        use super::{PlaybackStartOrigin, RelativeSeekOutcome, SeekOrigin};
+        let coordinator = std::sync::Arc::new(DspProcessingCoordinator::default());
+        const SIBLING: u64 = u64::MAX;
+        let request = coordinator
+            .reserve(DspOwner::Local {
+                pump_instance: SIBLING,
+                epoch: 1,
+            })
+            .unwrap();
+        let handoff = coordinator
+            .wait_handoff(
+                request,
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(handoff.grant());
+        let mut player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("relative-dry.mp4".into());
+        player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+        player.take_playback_success();
+        player.clock.set_paused_position(5.0);
+        player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+            super::audio::AudioDspChain {
+                user: None,
+                effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                coordinator: std::sync::Arc::clone(&coordinator),
+            },
+            true,
+        ));
+        player.audio.as_ref().unwrap().note_dsp_activation_handled();
+        assert_eq!(
+            player.seek_relative(3.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+            RelativeSeekOutcome::Seeked
+        );
+        assert!(player.intent_playing());
+        assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 8.0);
+        assert_eq!(
+            player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+            0
+        );
+        assert!(player.dsp_requested_position().is_none());
+        assert!(coordinator.local_has_token(SIBLING));
+        player.complete_seek_for_test(8.0);
+        assert!(player.is_playing());
+        drop(player);
+        assert!(coordinator.local_has_token(SIBLING));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paused_seek_space_moves_pending_target_to_dsp_owner_and_relative_advances_it() {
+        use super::{LocalDspAcquisition, LocalDspPosition, PlaybackStartOrigin, SeekOrigin};
+        for metadata in [false, true] {
+            let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                "paused-dsp-space.mp4".into(),
+            );
+            player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+            player.take_playback_success();
+            player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            player.set_last_displayed_pts_for_test(1.0);
+            player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+                super::audio::AudioDspChain {
+                    user: None,
+                    effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                    coordinator: std::sync::Arc::new(
+                        super::dsp::coordinator::DspProcessingCoordinator::default(),
+                    ),
+                },
+                true,
+            ));
+            let info = if metadata { None } else { player.info.take() };
+            player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            player.seek(8.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            assert_eq!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs,
+                Some(8.0)
+            );
+            player.toggle_play();
+            assert!(
+                player
+                    .user_seek_coalesce
+                    .lock()
+                    .unwrap()
+                    .pending_target_secs
+                    .is_none()
+            );
+            assert!(matches!(
+                player.dsp_requested_position(),
+                Some(LocalDspPosition::Exact(8.0))
+            ));
+            let attempts = player.audio.as_ref().unwrap().handoff_attempts_for_test();
+            let request = match &*player.dsp_handoff.lock().unwrap() {
+                LocalDspAcquisition::Waiting(pending) => Some(pending.handoff.request),
+                _ => None,
+            };
+            player.seek_relative(2.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            assert_eq!(
+                player.audio.as_ref().unwrap().handoff_attempts_for_test(),
+                attempts
+            );
+            let updated_request = match &*player.dsp_handoff.lock().unwrap() {
+                LocalDspAcquisition::Waiting(pending) => Some(pending.handoff.request),
+                _ => None,
+            };
+            assert_eq!(updated_request, request);
+            assert!(matches!(
+                player.dsp_requested_position(),
+                Some(LocalDspPosition::Exact(10.0))
+            ));
+            assert_eq!(player.user_seek_base_secs(), 10.0);
+            if !metadata {
+                assert!(matches!(
+                    &*player.dsp_handoff.lock().unwrap(),
+                    LocalDspAcquisition::AwaitingMetadata(_)
+                ));
+                player.info = info;
+                player.start_dsp_acquisition_after_metadata();
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ) && std::time::Instant::now() < deadline
+            {
+                player.poll_dsp_acquisition();
+                std::thread::yield_now();
+            }
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::Idle
+            ));
+            assert!(player.audio.as_ref().unwrap().has_dsp_token());
+            assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 10.0);
+            assert!(player.intent_playing());
+            player.complete_seek_for_test(10.0);
+            assert_eq!(
+                player.take_playback_success().unwrap().origin,
+                PlaybackStartOrigin::UserPlay
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paused_seek_user_pause_during_dsp_keeps_latest_target_without_play_reservation() {
+        use super::{PlaybackStartOrigin, SeekOrigin};
+        for metadata in [false, true] {
+            for route in ["space", "pause"] {
+                let mut player = super::VideoPlayer::stream_ready_disconnected_for_test(
+                    "cancel-paused-dsp.mp4".into(),
+                );
+                player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+                player.take_playback_success();
+                player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+                player.audio =
+                    Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+                        super::audio::AudioDspChain {
+                            user: None,
+                            effetune: std::sync::Arc::new(
+                                crate::effetune::EffetuneAudioSlot::default(),
+                            ),
+                            coordinator: std::sync::Arc::new(
+                                super::dsp::coordinator::DspProcessingCoordinator::default(),
+                            ),
+                        },
+                        true,
+                    ));
+                if !metadata {
+                    player.info = None;
+                }
+                player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+                player.seek(8.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+                player.toggle_play();
+                assert!(matches!(
+                    player.dsp_requested_position(),
+                    Some(super::LocalDspPosition::Exact(8.0))
+                ));
+                let serial = player.current_seek_serial();
+                match route {
+                    "space" => player.toggle_play(),
+                    "pause" => player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay),
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    player.current_seek_serial(),
+                    serial + 1,
+                    "{metadata}/{route}"
+                );
+                assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 8.0);
+                assert_eq!(player.user_seek_base_secs(), 8.0);
+                assert_eq!(player.position(), 8.0);
+                assert!(!player.intent_playing());
+                assert!(
+                    !player
+                        .engine
+                        .lock()
+                        .unwrap()
+                        .has_awaiting_playback_start_for_test()
+                );
+                player.poll_dsp_acquisition();
+                assert!(player.dsp_requested_position().is_none());
+                assert_eq!(player.current_seek_serial(), serial + 1);
+                player.complete_seek_for_test(8.0);
+                assert!(!player.is_playing());
+                assert!(player.take_playback_success().is_none());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paused_seek_user_pause_before_metadata_keeps_deferred_saved_resume() {
+        use super::{LocalDspAcquisition, LocalDspPosition, PlaybackStartOrigin};
+        use crate::settings::VideoResumePosition::Media;
+        for route in ["toggle", "explicit"] {
+            let (mut player, tx, info) = loading_resume_player(Media(12.0), false);
+            player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
+                super::audio::AudioDspChain {
+                    user: None,
+                    effetune: std::sync::Arc::new(crate::effetune::EffetuneAudioSlot::default()),
+                    coordinator: std::sync::Arc::new(
+                        super::dsp::coordinator::DspProcessingCoordinator::default(),
+                    ),
+                },
+                true,
+            ));
+            player.toggle_play();
+            assert!(matches!(
+                &*player.dsp_handoff.lock().unwrap(),
+                LocalDspAcquisition::AwaitingMetadata(LocalDspPosition::CurrentAfterMetadata)
+            ));
+            match route {
+                "toggle" => player.toggle_play(),
+                "explicit" => player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay),
+                _ => unreachable!(),
+            }
+            assert_eq!(player.current_seek_serial(), 0);
+            assert!(player.clock.take_seek_request().is_none());
+            assert!(!player.intent_playing());
+            assert!(
+                !player
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .has_awaiting_playback_start_for_test()
+            );
+            tx.send(Ok(info)).unwrap();
+            player.tick(&egui::Context::default());
+            assert_eq!(player.clock.take_seek_request().unwrap().target_secs, 12.0);
+            assert!(!player.intent_playing());
+            assert_eq!(player.position(), 12.0);
+            assert_eq!(player.current_seek_serial(), 1);
+            assert!(player.pending_resume_secs.is_none());
+            assert!(
+                !player
+                    .engine
+                    .lock()
+                    .unwrap()
+                    .has_awaiting_playback_start_for_test()
+            );
+        }
+    }
+
+    #[test]
+    fn paused_seek_relative_eof_boundary_uses_clock_after_last_display() {
+        use super::{PlaybackStartOrigin, RelativeSeekOutcome, SeekOrigin};
+        let player =
+            super::VideoPlayer::stream_ready_disconnected_for_test("eof-seek-base.mp4".into());
+        player.confirm_playback_start_for_test(PlaybackStartOrigin::NewSource);
+        player.set_last_displayed_pts_for_test(20.0);
+        player.mark_eof_for_test(30.0);
+        assert_eq!(
+            player.seek_relative(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+            RelativeSeekOutcome::AtEnd
+        );
+        assert_eq!(player.current_seek_serial(), 0);
+        assert!(player.is_at_eof());
     }
 
     fn playback_start_test_player() -> super::VideoPlayer {
@@ -14912,7 +16586,11 @@ mod tests {
         use super::AudioTrackSelectOutcome as Outcome;
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.seek(10.0, crate::video::SeekOrigin::User);
+        player.seek(
+            10.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         let old_serial = player.clock.current_seek_serial();
         player.clock.clear_seek_target_override(old_serial);
         assert!(!player.clock.is_seeking());
@@ -14925,7 +16603,11 @@ mod tests {
         use super::AudioTrackSelectOutcome as Outcome;
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.seek(10.0, crate::video::SeekOrigin::User);
+        player.seek(
+            10.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         let serial = player.clock.current_seek_serial();
         player.clock.clear_seek_target_override(serial); // normal audio consumption
         assert!((player.configuration_seek_base_secs() - 10.0).abs() < 1e-9);
@@ -14940,11 +16622,19 @@ mod tests {
         use super::{AudioTrackSelectOutcome as Outcome, RelativeSeekOutcome};
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.seek(29.9, crate::video::SeekOrigin::User);
+        player.seek(
+            29.9,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         let serial = player.clock.current_seek_serial();
         player.clock.notify_demux_exhausted();
         assert_eq!(
-            player.seek_relative(1.0, crate::video::SeekOrigin::User),
+            player.seek_relative(
+                1.0,
+                crate::video::SeekPlayback::PreserveIntent,
+                crate::video::SeekOrigin::User
+            ),
             RelativeSeekOutcome::AtEnd
         );
         assert!(player.clock.seek_was_interrupted(serial));
@@ -14960,7 +16650,11 @@ mod tests {
             player.native_output = None;
         }
         player.set_last_displayed_pts_for_test(5.0);
-        player.seek(29.9, crate::video::SeekOrigin::User);
+        player.seek(
+            29.9,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         let serial = player.clock.current_seek_serial();
         player.clock.notify_demux_exhausted();
         player.seek_eof_stuck_since =
@@ -14976,7 +16670,11 @@ mod tests {
         let player = selection_player_with_demux_at_eof();
         player.set_last_displayed_pts_for_test(4.0);
         player.clock.fail_next_demux_seek_for_test();
-        player.seek(5.0, crate::video::SeekOrigin::User);
+        player.seek(
+            5.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         let aborted_serial = player.clock.current_seek_serial();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !player.clock.seek_was_interrupted(aborted_serial)
@@ -15018,7 +16716,11 @@ mod tests {
         use std::sync::atomic::Ordering;
         let player = selection_player(true);
         player.set_last_displayed_pts_for_test(5.0);
-        player.seek(10.0, crate::video::SeekOrigin::User);
+        player.seek(
+            10.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         player.set_last_displayed_pts_for_test(10.1);
         player.displayed_frame_seq.fetch_add(1, Ordering::Release);
         assert!(player.clock.is_seeking());
@@ -15543,7 +17245,7 @@ mod tests {
             let info = player.info.take().unwrap();
             let (info_tx, info_rx) = crossbeam_channel::bounded(1);
             player.decode.info_rx = info_rx;
-            player.pending_resume_secs = Some(12.0);
+            player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
             player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
                 AudioDspChain {
                     user: None,
@@ -15594,7 +17296,7 @@ mod tests {
         let info = player.info.take().unwrap();
         let (info_tx, info_rx) = crossbeam_channel::bounded(1);
         player.decode.info_rx = info_rx;
-        player.pending_resume_secs = Some(12.0);
+        player.pending_resume_secs = Some(crate::settings::VideoResumePosition::Media(12.0));
         player.audio = Some(player.audio.take().unwrap().with_dsp_chain_for_test(
             AudioDspChain {
                 user: None,
@@ -16977,6 +18679,39 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn native_detached_toggle_command_conversions_keep_source_epoch() {
+        let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = super::native_output_event_bus(
+            8,
+            fault,
+            std::sync::Arc::new(super::VideoUiWake::default()),
+        );
+        super::send_native_overlay_command(
+            &tx,
+            41,
+            31,
+            crate::video::native_presenter::NativeOverlayCommand::ToggleDetachedViewerMode,
+        );
+        let events = rx.drain();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source_epoch, 41);
+        assert!(matches!(
+            events[0].event,
+            super::NativeVideoOutputEvent::ToggleDetachedViewerMode
+        ));
+        // presenter loopはHWND/GPUを必要とする。専用match腕が同じepoch付き送信へ
+        // 接続されることを配線のsource検査で補い、実機の動作検証とは区別する。
+        let source = include_str!("mod.rs");
+        let arm = source.split_once("crate::video::native_presenter::NativeOverlayCommand::ToggleDetachedViewerMode => {")
+            .unwrap().1.split_once("crate::video::native_presenter::NativeOverlayCommand::SetVst3PanelVisible").unwrap().0;
+        assert!(arm.contains("send_native_output_event("));
+        assert!(arm.contains("&ui_event_tx,"));
+        assert!(arm.contains("event_epoch,"));
+        assert!(arm.contains("NativeVideoOutputEvent::ToggleDetachedViewerMode,"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn native_strip_config_commands_preserve_the_full_expected_layout_stamp() {
         let fault = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = super::native_output_event_bus(
@@ -17374,7 +19109,11 @@ mod tests {
         let mut player =
             super::VideoPlayer::disconnected_for_test(std::path::PathBuf::from("stuck.mp4"), 29.0);
         player.configure_native_timing_for_test(29.0, 30.0, true, false);
-        player.seek(29.9, crate::video::SeekOrigin::User);
+        player.seek(
+            29.9,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
         player.notify_demux_exhausted_for_test();
 
         let due = player.tick(&egui::Context::default()).unwrap();
@@ -17390,8 +19129,16 @@ mod tests {
             5.0,
         );
         player.configure_native_timing_for_test(5.0, 30.0, true, false);
-        player.seek(10.0, crate::video::SeekOrigin::User);
-        player.seek(12.0, crate::video::SeekOrigin::User);
+        player.seek(
+            10.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+        player.seek(
+            12.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
 
         let due = player.tick(&egui::Context::default()).unwrap();
         assert!(due > std::time::Duration::from_millis(240), "due={due:?}");
