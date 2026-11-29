@@ -360,7 +360,7 @@ fn mangajanai_installed_startup_first_panel_selection_applies_without_dialog() {
     let mut app = app();
     let root = app.tmp.path().join("installed-mangajanai");
     crate::mangajanai_addon::tests::installed_fixture(&root);
-    app.mangajanai_addon = crate::mangajanai_addon::MangaJaNaiAddon::new(root);
+    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new(root));
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while app.mangajanai_addon.is_busy() {
@@ -411,7 +411,7 @@ fn mangajanai_selection_during_startup_keeps_preparing_dialog_path() {
     let mut app = app();
     let root = app.tmp.path().join("starting-mangajanai");
     crate::mangajanai_addon::tests::installed_fixture(&root);
-    app.mangajanai_addon = crate::mangajanai_addon::MangaJaNaiAddon::new(root);
+    app.mangajanai_addon = Box::new(crate::mangajanai_addon::MangaJaNaiAddon::new(root));
     let ctx = egui::Context::default();
     app.apply_manga_selection(
         &ctx,
