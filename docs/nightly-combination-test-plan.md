@@ -555,3 +555,68 @@ R3 に反映した。
 
 所有未確認で Sandbox が残った場合に翌晩が `sandbox-busy` になるのは、利用者が手で開いた Sandbox を壊さないための
 許容した結果として報告だけにする。Sandbox・タスクの実機の動作はサブ PC の 1 周で確かめる (未確認)。
+
+### 14.5 master への追従 (2026-11-29、統括の子セッション。修正 GPT-6.1 Sol / high、レビュー 別の GPT-6.1 Sol / xhigh)
+
+夜間用ブランチが master から 2429 コミット遅れていたので、`git merge master` (40a761d50、master 117af6c7c) で追従した。
+衝突は 5 ファイル 14 か所で、両方の変更を残した: `App::update` の末尾は master の
+`publish_main_drop_geometry`・`end_root_input_gate_pass` の後に S2a の `publish_tail`、`key_input.rs` は master の
+`Arc<Mutex<PreparedSyntheticFrame>>` と `SyntheticRoutingTarget` に `released_ops` を載せ、`TestScriptSnapshot`・
+`RunnerBridge` は master の `gamepad` と S2a の観測の欄を併記、全画面描画は S2a の `finish_draw` の後に master の
+`record_fs_scroll_drawn_unit`。そのうえで master の API の変化に合わせ、test-script とテストのコードだけを直した。
+
+| 回 | 対象 | 判定 | 主な指摘と対応 |
+| --- | --- | --- | --- |
+| 1 | 40a761d50 | ACCEPT WITH CHANGES | P1 単独の横長ページを回転して見開きの組に変わるとき、需要キーが変わらず旧い単ページの描画で完了と認めた → 需要キーに、組み立て済みの見開き構成のページ集合を入れる (読み取り専用の `peek_spread_display_composition_for_anchor`)。P2 RawInput が受け付けていない Up でも完了を通知した → op を同じ batch の Up と routing 先 (hwnd + viewport) に結び付け、受け付けて投入した後に 1 回だけ通知。P2 crop 枠のある見開きで content の観測が枠の mesh を見て記録されない → 画像の mesh の直後に観測 |
+| 2 | 910d43c14 | ACCEPT | なし。既存のモード切替の回帰テストは、master がキーの後に同じ pass で組み直す (`FsKeyPageTransition::Rebased`、117af6c7c にもある) ので、op の pass で新しい構成が描かれ認定される形に改めた。レビューはこの理由を確認した |
+
+既定ビルドへの漏れは無い (レビューの確認)。detached については「structural / not a symptom patch」に同意を得た。
+master の script のゲームパッド入力と clipboard の貼り付け (`down_for_target`) は S2a の op 番号を持たないが、
+S2b の生成器がまだ無いので S2a では許容とした。さらに後から入った master (7b4e6af92、lib テスト 3 件の修正を含む) を
+取り込み (4e06c1674)、`viewer_context_audit` の A4 が `ContextRef::test_script_stability` を未承認の API として
+止めたので、master の前例 (`video_seek_strip_test_script_snapshot`) と同じく許可リストへ足した (dbb9a0d25)。
+本体 lib の全件は既定 22261 件・`--features test-script` 22445 件とも成功。画面に窓が出る段階 3
+(page-turn-smoke・ui-smoke) は省略し、夜間 S1 の結果で代える (統括の判断)。
+
+## 15. キットの更新 (リリースごとに master から作り直す)
+
+夜間試験は、キットに入れた試験用ビルドを試す。キットが古いままだと、出荷する版ではなく
+古い版を毎晩試し続けることになる (2026-11-29 時点でキットは 11-08 のビルド 423c00109 のままで、
+master から 2429 コミット遅れていた)。そこでキットは次のときに作り直す。
+
+| 項目 | 内容 |
+| --- | --- |
+| 担当 | 統括 (ClaudeCode Opus 5.5)。作業は子セッションに任せてよい。サブ PC への配置はサブ PC 担当 |
+| 時期 | (1) リリースを公開した後、そのリリースのタグのコミットから。(2) test-script の観測・runner・判定器の変更が master へ入ったとき |
+| 元にするソース | master (または (1) ではリリースのタグ)。S2a が master に入るまでは、夜間用ブランチ `nightly-s1a-exit-evidence` に先に master を取り込み、取り込んだ HEAD から作る |
+
+手順 (メイン PC、どれもアプリを起動しない):
+
+1. 夜間用の worktree (`G:\home\mimageviewer-nightly`) で `git merge master` を行う。S2a が master に
+   入った後はこの手順は不要で、master の worktree から作る。衝突を解いた結果は独立レビュー (GPT-6.1 Sol / xhigh)
+   にかけ、本体 lib の全件を既定と `--features test-script` の両方で流す
+   (`run-heavy.ps1 -FullTest -Command ".\scripts\test-lib-full.ps1"` と `... -Features test-script`)。
+2. `vendor/` を master の worktree (`C:\home\mimageviewer\vendor`) と揃える。build.rs が不足を名指しで止める。
+3. 試験用の package を作る: `run-heavy.ps1` 経由で `.\scripts\prepare-portable-smoke.ps1 -TestScript`。
+   `target\portable-smoke-package\.test-script-build.json` の flavor が `portable-test-script` になる。
+4. コミット済みで未変更のツリーからキットを作る:
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\combo\stage-nightly-kit.ps1 -Destination C:\miv-sandbox\nightly-kit-<YYYYMMDD>-<短いSHA>
+   ```
+
+   名前には作成日と元のコミットの短い SHA を入れる。`kit.json` の `source_dirty=false` と、
+   `build.source_head` が元のコミットと一致することを確かめる。
+5. `kit.json` の SHA-256 とファイル数を、サブ PC 担当への依頼と本書 §12 に記録する。
+
+サブ PC 側 (サブ PC 担当、昼間に):
+
+1. キットを `\\tsclient\C` 経由で `C:\miv-combo\drop\<キットの名前>` へコピーし、`kit.json` の一覧と
+   SHA-256 を照合する。ホストは `drop` の直下で最終更新が最新のキットを選び、最新が不正なら古いものへ戻らない
+   ([runbook](nightly-s1-runbook.md#結果の読み方))。コピーの途中でタスクを動かさない。
+2. `C:\miv-combo\host` の 3 ファイル (`Nightly.ps1`・`combo-host.ps1`・`register-nightly-task.ps1`) が
+   新しいキットの `scripts\combo\` と違えば、ホストが止まっている昼間に 3 つを同時に入れ替える。
+3. 古いキットは消さずに残す (前のキットへ戻すときは、新しいキットを drop の外へ移す)。
+4. 手で開いた Sandbox が残っていないことを確かめる (残っていると夜間が `sandbox-busy` で始まらない)。
+
+翌朝、§8 のとおり結果を読む。新しいキットで 1 晩 Success が戻ることが、作り直しの完了の条件。
