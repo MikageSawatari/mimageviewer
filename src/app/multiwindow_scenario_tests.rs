@@ -4830,6 +4830,117 @@ fn multiwindow_depth_independent_addon_dialog_is_drawn_only_in_owner_live_pass()
 fn multiwindow_depth_independent_export_dialog_is_drawn_only_in_owner_live_pass() {
     independent_depth_dialog_scenario(true, false);
 }
+
+#[test]
+fn mangajanai_dialog_owner_surface_and_sibling_remain_independent() {
+    std::thread::spawn(|| {
+        let _input = crate::key_input::lock_test_input();
+        let mut app = setup_app_for_test();
+        app.initialized = true;
+        app.indexer_init.mark_unavailable_if_not_ready();
+        // Main stays embedded; only the independent child owns the active session slot.
+        let viewer = super::depth_main_window_tests::RootDepthViewer::new(&mut app);
+        let ctx = viewer.ctx.clone();
+        app.set_fs_exclusive_view(
+            crate::fs_exclusive_view::FsExclusiveView::None,
+            "manga_fixture",
+        );
+        let child =
+            app.build_active_context_for_test(Some(88_990), DetachedSource::Image, |owner| {
+                super::depth_view_tests::install_pages(owner, &ctx);
+                super::source_texture_test_support::seed(owner, &ctx, 0);
+                owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+                owner.detached_viewer_independent_active = true;
+                owner.native_video_in_window_active = false;
+            });
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+        let main_params = app.effective_params(0).clone();
+        let main_generation = app.items_generation;
+        app.with_viewer_context(child, |owner| {
+            owner.mark_active_detached_viewport_rendered(&ctx);
+            owner.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            let value = crate::ai::upscale_selection::MangaOverlay::parse("mono:auto");
+            assert!(!owner.admit_manga_overlay(&ctx, value));
+            owner.mangajanai_setup.confirm_for_test();
+            assert!(owner.mangajanai_addon_dialog_in_mounted_viewer());
+            assert!(!owner.mangajanai_addon_dialog_on_main());
+            assert!(owner.depth_independent_modal_owned_by(child));
+        })
+        .unwrap();
+        assert!(!app.mangajanai_addon_dialog_in_mounted_viewer());
+        assert!(!app.depth_independent_modal_owned_by(app.edit_request_owner_context()));
+        let mut driver = ScenarioDriver::with_ctx(ctx.clone());
+        let assert_embedded_main = |app: &App| {
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+            assert!(app.fullscreen_embedded_still_active());
+        };
+        driver.focus(App::detached_image_window_viewport_id(88_990));
+        for pass in 0..7 {
+            let frame = driver.root(&mut app);
+            assert_embedded_main(&app);
+            app.with_viewer_context(child, |owner| {
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                assert_eq!(
+                    owner.viewer_presentation,
+                    ViewerPresentation::DetachedWindow
+                );
+            })
+            .unwrap();
+            if pass >= 4 {
+                let surfaces: Vec<_> = frame
+                    .labels
+                    .iter()
+                    .filter(|(_, labels)| labels.iter().any(|s| s == "白黒漫画モデルの追加"))
+                    .map(|(id, _)| *id)
+                    .collect();
+                assert_eq!(
+                    surfaces,
+                    vec![App::detached_image_window_viewport_id(88_990)]
+                );
+            }
+        }
+        assert_eq!(app.items_generation, main_generation);
+        assert_eq!(app.effective_params(0), &main_params);
+        assert_eq!(
+            app.accept_active_detached_window_close(&ctx, 88_990, "manga_modal_close"),
+            Some(false)
+        );
+        app.mangajanai_setup.close_for_test();
+        assert_eq!(app.mangajanai_setup.dialog_owner_context(), None);
+        assert!(!app.document_open_modal_admission_blocked());
+        let main = app.edit_request_owner_context();
+        app.request_mangajanai_setup(&ctx, Some(main));
+        app.mangajanai_setup.confirm_for_test();
+        assert!(app.mangajanai_addon_dialog_on_main());
+        assert!(app.mangajanai_addon_dialog_in_mounted_viewer());
+        app.with_viewer_context(child, |owner| {
+            assert!(!owner.mangajanai_addon_dialog_in_mounted_viewer());
+            assert!(!owner.depth_independent_modal_owned_by(child));
+        })
+        .unwrap();
+        driver.focus(egui::ViewportId::ROOT);
+        for _ in 0..6 {
+            driver.root(&mut app);
+            assert_embedded_main(&app);
+        }
+        let frame = driver.root(&mut app);
+        assert_embedded_main(&app);
+        let surfaces: Vec<_> = frame
+            .labels
+            .iter()
+            .filter(|(_, labels)| labels.iter().any(|s| s == "白黒漫画モデルの追加"))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(surfaces, vec![egui::ViewportId::ROOT]);
+        app.mangajanai_setup.close_for_test();
+        assert_eq!(app.mangajanai_setup.dialog_owner_context(), None);
+        crate::key_input::clear_test_frame();
+    })
+    .join()
+    .unwrap();
+}
 #[test]
 fn multiwindow_depth_independent_running_addon_returns_to_actual_root_after_os_close() {
     independent_depth_dialog_scenario(false, true);

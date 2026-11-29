@@ -10490,6 +10490,8 @@ fn draw_sliders(
     ai_denoise_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     ai_upscale_disabled_limit: Option<crate::ai::upscale::AiProcessSizeLimit>,
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
+    manga_request: &mut Option<Option<crate::ai::upscale_selection::MangaOverlay>>,
+    manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10799,41 +10801,19 @@ fn draw_sliders(
                 .italics(),
             );
         }
-        let upscale_items = crate::adjustment::upscale_menu_items_for_mode(ai_feature_mode);
         let current_upscale_blocked = match params.upscale_model_kind() {
             None => false,
-            Some(None) => matches!(ai_feature_mode, crate::settings::AiFeatureMode::Disabled),
+            Some(None) => ai_feature_mode == crate::settings::AiFeatureMode::Disabled,
             Some(Some(kind)) => !ai_feature_mode.allows_upscale_model(kind),
         };
-        if current_upscale_blocked {
-            ui.label(
-                egui::RichText::new(format!(
-                    "（現在の選択「{}」は {} モードでは実行されません）",
-                    crate::adjustment::upscale_model_label(params.upscale_model.as_deref()),
-                    ai_feature_mode.label()
-                ))
-                .size(SECTION_FONT - 1.0)
-                .weak()
-                .italics(),
-            );
-        }
-        for (label, val) in &upscale_items {
-            let is_sel = match (val, params.upscale_model.as_deref()) {
-                (None, None) => true,
-                (Some(a), Some(b)) => *a == b,
-                _ => false,
-            };
-            if ui
-                .radio(
-                    is_sel,
-                    egui::RichText::new(*label).color(ui.visuals().text_color()),
-                )
-                .clicked()
-            {
-                params.upscale_model = val.map(|s| s.to_string());
-                changed = true;
-            }
-        }
+        changed |= crate::ui_mangajanai::draw_base_models(ui, params, ai_feature_mode);
+
+        *manga_request = crate::ui_mangajanai::draw_controls(
+            ui,
+            params.manga_overlay(),
+            ai_feature_mode,
+            manga_result,
+        );
 
         // ── シャープ化 (最終表示段スマートシャープ、サムネ非反映) ──
         ui.add_space(12.0);
@@ -17515,6 +17495,12 @@ impl App {
         let anime_upscale_disabled_limit =
             self.anime_upscale_limit_warning(fs_idx, body_child.ctx().pixels_per_point());
 
+        let mut manga_request = None;
+        let manga_result =
+            match self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)) {
+                crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
+                _ => None,
+            };
         let scroll_output = body_child.allocate_ui_with_layout(
             egui::vec2(body_width, body_height),
             egui::Layout::top_down(egui::Align::LEFT),
@@ -17690,6 +17676,8 @@ impl App {
                             ai_denoise_disabled_limit,
                             ai_upscale_disabled_limit,
                             anime_upscale_disabled_limit,
+                            &mut manga_request,
+                            manga_result,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17780,7 +17768,7 @@ impl App {
                     .inner
             },
         );
-        let (changed, is_dragging, settings_changed) = scroll_output.inner;
+        let (mut changed, is_dragging, settings_changed) = scroll_output.inner;
         if cvd_sim_before
             != (
                 self.cvd_sim.enabled,
@@ -17791,7 +17779,12 @@ impl App {
             self.sync_cvd_sim_display(ui.ctx());
             self.show_feedback_toast(self.cvd_sim_status_label());
         }
-
+        if let Some(value) = manga_request {
+            if self.admit_manga_overlay(ui.ctx(), value) {
+                edit_params.manga_upscale = value.map(|v| v.as_str().to_owned());
+                changed = true;
+            }
+        }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。
         if should_save_settings(settings_changed, is_dragging) {

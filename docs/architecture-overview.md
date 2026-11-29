@@ -1,5 +1,14 @@
 # アーキテクチャ概観
 
+## 白黒漫画モデル (§1.925)
+
+`mangajanai_addon` はApp共通の追加モデルownerで、確認中・導入済み・未導入・削除予約の不変Snapshotを公開する。
+`ai::upscale_selection` が画素なしの受付とworkerでの具体化を持つ。UIはSnapshotと結果情報だけを読み、I/O・パス確認・画素走査をしない。
+`ui_mangajanai` は共通の選択部品・モデルと注記・クレジット、`ui_dialogs::mangajanai_addon::MangaSetup` は取得画面と開いたowner contextを持つ。
+取得画面の所有は選択要求の保留ではない。導入後の自動適用はせず、もう一度選ぶ。
+描画先は既存 `depth_dialog_owner_surface` の導出を共用し、独立viewerのmodal保護も深度モデルと同じ入口を使う。
+既存のviewport生成・切替・context mount・採用条件は変えない。詳細は [設計 §11](mangajanai-925-plan.md#11-実装の記録)。
+
 Windows のボタン入力は vendor egui-winit のプロセス共通時計・wndproc 呼出単位の証跡から egui の `EdgeTime` へ運ぶ。
 egui・一覧・ツリーは両端の入力時刻が分かる組だけ実入力の間隔を使い、処理待ちをクリックの時間へ混ぜない ([設計 §16](fullscreen-double-click-close-plan.md))。
 

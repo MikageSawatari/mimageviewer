@@ -2265,7 +2265,13 @@ mod tests {
             ModelKind::SubjectMatte,
             ModelKind::DepthDa3MonoLarge,
             ModelKind::UpscaleRealEsrGeneralV3,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            crate::mangajanai_addon::MODELS
+                .iter()
+                .map(|entry| entry.kind),
+        ) {
             assert!(!owner.route_or_begin(kind).uses_worker());
         }
         assert_eq!(factory.starts.load(Ordering::Acquire), 0);

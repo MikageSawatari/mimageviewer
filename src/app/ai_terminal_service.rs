@@ -45,6 +45,7 @@ impl App {
                 source_size,
                 image,
                 used_upscale,
+                info,
                 ..
             } => {
                 let retained_stored = retained_key.is_some_and(|retained_key| {
@@ -55,6 +56,7 @@ impl App {
                         Arc::new(image),
                         used_upscale,
                         canonical_dims,
+                        info,
                     )
                 });
                 diagnostic_stage(
@@ -181,6 +183,7 @@ mod tests {
 
     fn ready(key: FinalAiKey, job_id: u64) -> FinalAiResult {
         FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             job_id,
             key,
@@ -328,6 +331,7 @@ mod tests {
         app.retained_final_ai_orphans.insert(key, 12);
         assert!(!app.local_ai_remote_barrier_snapshot().is_quiesced());
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             job_id: 12,
             key,

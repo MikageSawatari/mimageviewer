@@ -55,7 +55,7 @@ pub(crate) trait RemoteAiExecutor: Send + Sync {
 }
 
 pub(crate) enum RemoteAiPageExecutionOutcome {
-    Ready(PagePayload),
+    Ready(PagePayload, crate::ai::upscale_selection::AiResultInfo),
     NotApplicable {
         code: RemoteAiTerminalCode,
         message: String,
@@ -284,6 +284,8 @@ impl RemoteAiJobRegistry {
             page_count: request.pages.len() as u32,
             page_outcomes: (0..request.pages.len())
                 .map(|page_index| RemoteAiPageOutcome {
+                    model_label: None,
+                    note: None,
                     page_index: page_index as u32,
                     state: RemoteAiPageOutcomeState::Pending,
                     terminal: None,
@@ -478,17 +480,23 @@ impl RemoteAiJobRegistry {
                     job.snapshot.page_outcomes.clear();
                     for (page_index, outcome) in outcomes.into_iter().enumerate() {
                         match outcome {
-                            RemoteAiPageExecutionOutcome::Ready(result) => {
+                            RemoteAiPageExecutionOutcome::Ready(result, info) => {
                                 job.results.push(Some(result));
                                 job.snapshot.page_outcomes.push(RemoteAiPageOutcome {
                                     page_index: page_index as u32,
                                     state: RemoteAiPageOutcomeState::Ready,
+                                    model_label: info
+                                        .upscale_model
+                                        .map(|kind| kind.display_label().to_owned()),
+                                    note: info.note(),
                                     terminal: None,
                                 });
                             }
                             RemoteAiPageExecutionOutcome::NotApplicable { code, message } => {
                                 job.results.push(None);
                                 job.snapshot.page_outcomes.push(RemoteAiPageOutcome {
+                                    model_label: None,
+                                    note: None,
                                     page_index: page_index as u32,
                                     state: RemoteAiPageOutcomeState::NotApplicable,
                                     terminal: Some(terminal_detail(
@@ -911,7 +919,12 @@ mod tests {
                     request
                         .pages
                         .iter()
-                        .map(|_| RemoteAiPageExecutionOutcome::Ready(fake_page_payload()))
+                        .map(|_| {
+                            RemoteAiPageExecutionOutcome::Ready(
+                                fake_page_payload(),
+                                Default::default(),
+                            )
+                        })
                         .collect(),
                 ),
                 FakeCompletion::Failed(message) => {
@@ -939,7 +952,10 @@ mod tests {
                         .enumerate()
                         .map(|(index, _)| {
                             if index == 0 {
-                                RemoteAiPageExecutionOutcome::Ready(fake_page_payload())
+                                RemoteAiPageExecutionOutcome::Ready(
+                                    fake_page_payload(),
+                                    Default::default(),
+                                )
                             } else {
                                 RemoteAiPageExecutionOutcome::NotApplicable {
                                     code,

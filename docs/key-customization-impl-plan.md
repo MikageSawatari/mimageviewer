@@ -265,6 +265,10 @@ AccessKit 無効時はホバーしたキーだけ作り、有効時は全キー�
 tooltip の幅・Label と文字列は従来の `on_hover_text` と同じにする。
 計測・回帰の証拠は [ホバー負荷計測](hover-805-measurement.md) に記録する。
 
+§1.925: `FsMangaScopeCycle` / `FsMangaScaleCycle` をFsImage / Press / 既定なしで追加。
+通常モデルの循環とリング候補は維持する。`FsAiModelReset` は実効キーから2項目をモード別に戻す。
+詳細とhandler-level回帰は [MangaJaNai設計](mangajanai-925-plan.md) §5.7・§11。
+
 ## 0. スコープ確定 (前提)
 
 ユーザー合意済みの割り切り (詳細は design doc §8):

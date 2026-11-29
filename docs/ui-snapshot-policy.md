@@ -230,6 +230,12 @@ ON・100%・1行のフォルダ代表画像あり／なし、ZIP、VIDEO表示�
 
 ## 目的
 
+§1.925 段Cは `tests/ui_snapshot.rs` の `mangajanai_panel_dark`、
+`mangajanai_download_small_light`、`mangajanai_preferences_dark` を追加する。
+純描画fixtureだけを使い、App・worker・モデルファイル・製品起動は含まない。
+取得画面の1093×614と546.5×307の操作行・タイトル×はgeometryとクリックのテストでも検査する。
+実装担当はPNGを生成していない。UPDATE_SNAPSHOTS=1での生成・目視・通常比較は設計担当へ引き継ぐ。
+
 §1.672 の実親移動は `physical_parent_folder_bar_dark`（760×90）の1枚で、
 論理親と独立したフォルダ＋上矢印ボタンのON表示を保持する。本体共通のpainterと
 folder controls／幅調整／address inputを使う純描画fixtureで、App・実ファイルを開かない。

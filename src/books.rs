@@ -40,6 +40,7 @@ pub struct BookAppendSummary {
     pub edit_copies: Vec<BookPathMapping>,
     pub semantic_copies: Vec<BookPathMapping>,
     pub erase_fallback_pages: usize,
+    pub ai_notes: crate::ai::upscale_selection::AiNoteCounts,
     pub skipped_hidden: usize,
     pub(crate) undo_files: Option<crate::book_append_undo::AppendFilesReceipt>,
     pub(crate) metadata_copy: crate::book_append_undo::BookAppendMetadataCopySummary,
@@ -433,6 +434,7 @@ pub struct BookAiResult {
     /// スマートシャープの「AI 拡大した出力には掛けない」規則の入力になる
     /// ([`crate::adjustment::AdjustParams::effective_smart_sharpen`])。
     pub used_upscale: bool,
+    pub info: crate::ai::upscale_selection::AiResultInfo,
 }
 
 pub type BookAiRunner =
@@ -454,6 +456,7 @@ pub struct BookAiSnapshot {
 /// [`crate::ai::final_pipeline`] へ委ねる — 表示 / 単枚エクスポートと同じ 1 つの答えを使う。
 #[derive(Clone)]
 pub struct BookAiMaterials {
+    pub manga: crate::mangajanai_addon::AdmissionSnapshot,
     pub manager: Arc<crate::ai::model_manager::ModelManager>,
     pub policy: BookAiPolicy,
 }
@@ -563,6 +566,10 @@ pub fn book_ai_snapshot(
     params: crate::adjustment::AdjustParams,
 ) -> BookAiSnapshot {
     let run: BookAiRunner = Box::new(move |image, cancel| {
+        let snapshot = materials
+            .manga
+            .admit(&params, materials.policy.feature_mode, cancel)
+            .ok_or_else(materialization_cancelled_error)?;
         let Some(models) = crate::ai::final_pipeline::select_final_ai_models(
             image,
             &params,
@@ -570,12 +577,21 @@ pub fn book_ai_snapshot(
             materials.policy.upscale_limit,
             materials.policy.denoise_limit,
             None,
+            snapshot.clone(),
         ) else {
             return Ok(BookAiResult {
                 image: image.clone(),
                 used_upscale: false,
+                info: Default::default(),
             });
         };
+        if models.denoise.is_none() && models.upscale.is_none() {
+            return Ok(BookAiResult {
+                image: image.clone(),
+                used_upscale: false,
+                info: models.info,
+            });
+        }
         // ここまで来た = このページはこの寸法で本当に AI を通す。worker 上で共通
         // runtime owner の terminal を待ち、request cancel は待機中にも反映する。
         let runtime = match runtime_init.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
@@ -590,9 +606,10 @@ pub fn book_ai_snapshot(
         let request = crate::ai::final_pipeline::FinalAiExecutionRequest {
             source: Arc::new(image.clone()),
             // 色調補正は `compose_book_page` がこの直前で済ませている。
-            adjust_before_ai: None,
             denoise_kind: models.denoise,
             upscale_kind: models.upscale,
+            snapshot,
+            info: models.info,
             background_mode: materials.policy.transparent_bg_mode,
         };
         match crate::ai::final_pipeline::execute_selected_final_ai(
@@ -605,6 +622,7 @@ pub fn book_ai_snapshot(
             Ok(output) => Ok(BookAiResult {
                 image: output.image,
                 used_upscale: output.used_upscale,
+                info: output.info,
             }),
             Err(crate::ai::final_pipeline::FinalAiExecutionError::Cancelled) => {
                 Err(materialization_cancelled_error())
@@ -1169,6 +1187,7 @@ fn append_pages_at_with_raw_observed(
     let mut edit_copies = Vec::new();
     let mut semantic_copies = Vec::new();
     let mut erase_fallback_pages = 0;
+    let mut ai_notes = crate::ai::upscale_selection::AiNoteCounts::default();
     let mut restore_declines =
         crate::content_identity::InternalByteCopyDeclineRecorder::new(&data_dir);
     for (offset, source) in sources.into_iter().enumerate() {
@@ -1198,8 +1217,10 @@ fn append_pages_at_with_raw_observed(
         }
         observe(AppendPageBoundary::BeforeFileCreate, &dest);
         match write_source(source, &dest, raw) {
-            Ok(true) => erase_fallback_pages += 1,
-            Ok(false) => {}
+            Ok((fallback, info)) => {
+                erase_fallback_pages += usize::from(fallback);
+                ai_notes.add(info);
+            }
             Err(error) => {
                 // Initialized rows for a failed output are deliberately retained.
                 // The error is logged and returned for the existing notification.
@@ -1249,6 +1270,7 @@ fn append_pages_at_with_raw_observed(
         edit_copies,
         semantic_copies,
         erase_fallback_pages,
+        ai_notes,
         skipped_hidden,
         undo_files,
         metadata_copy: metadata.finish(),
@@ -1683,12 +1705,12 @@ fn write_source(
     source: BookPageSource,
     dest: &Path,
     raw: Option<&crate::raw::RawDecodeContext>,
-) -> Result<bool, String> {
+) -> Result<(bool, crate::ai::upscale_selection::AiResultInfo), String> {
     match source {
         BookPageSource::Qualified { .. } => Err("output source was not admitted".into()),
         BookPageSource::File { src, .. } => {
             copy_file_snapshot(&src, dest)?;
-            Ok(false)
+            Ok((false, Default::default()))
         }
         BookPageSource::ZipEntry {
             zip_path,
@@ -1698,11 +1720,11 @@ fn write_source(
             let bytes = crate::zip_loader::read_entry_bytes(&zip_path, &entry_name)
                 .map_err(|e| format!("ZIP 内画像を読み取れません: {}: {e}", entry_name))?;
             write_bytes_create_new(dest, &bytes)?;
-            Ok(false)
+            Ok((false, Default::default()))
         }
         BookPageSource::Composited { source, edits, .. } => {
             // 本ページは原寸で焼く。上限サイズを持たせるならここへ渡す段が既にある。
-            write_composited_page(
+            write_composited_page_with_info(
                 &source,
                 &edits,
                 dest,
@@ -1719,7 +1741,7 @@ fn write_source(
             crate::capture::save_rgba_exact_with_matte(
                 dest, format, jpeg_matte, width, height, &rgba,
             )?;
-            Ok(false)
+            Ok((false, Default::default()))
         }
         BookPageSource::VideoFrame {
             path,
@@ -1738,7 +1760,7 @@ fn write_source(
                 frame.height,
                 &frame.rgba,
             )?;
-            Ok(false)
+            Ok((false, Default::default()))
         }
         BookPageSource::ClipboardImage {
             format, jpeg_matte, ..
@@ -1747,7 +1769,7 @@ fn write_source(
             crate::capture::save_rgba_exact_with_matte(
                 dest, format, jpeg_matte, width, height, &rgba,
             )?;
-            Ok(false)
+            Ok((false, Default::default()))
         }
     }
 }
@@ -1956,9 +1978,18 @@ pub(crate) fn decode_composite_source_for_materialization_with_target(
     }
 }
 
-struct BookCompositeResult {
-    image: egui::ColorImage,
+#[derive(Debug)]
+pub(crate) struct BookCompositeResult {
+    pub(crate) info: crate::ai::upscale_selection::AiResultInfo,
+    pub(crate) image: egui::ColorImage,
     used_diffusion_fallback: bool,
+}
+
+impl std::ops::Deref for BookCompositeResult {
+    type Target = egui::ColorImage;
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
 }
 
 /// 表示の source 解像度 edit chain を、選択された段まで headless に再構成する。
@@ -1974,8 +2005,8 @@ pub(crate) fn compose_book_page_for_materialization(
     image: egui::ColorImage,
     edits: &BakedEditSnapshot,
     cancel: Arc<AtomicBool>,
-) -> Result<egui::ColorImage, String> {
-    Ok(compose_book_page_with_cancel(image, edits, None, None, cancel)?.image)
+) -> Result<BookCompositeResult, String> {
+    compose_book_page_with_cancel(image, edits, None, None, cancel)
 }
 
 /// Ctrl+E の 1 エントリぶんを、製本・一括書き出しと同じ順序で合成する。
@@ -1988,12 +2019,16 @@ pub(crate) fn compose_export_entry(
     conceal_preset: Option<&crate::conceal::ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: Arc<AtomicBool>,
-) -> Result<egui::ColorImage, String> {
+) -> Result<BookCompositeResult, String> {
     ensure_materialization_not_cancelled(cancel.as_ref())?;
     if !export_entry_requires_composite(edits, conceal_preset, crop_override) {
-        return Ok(image);
+        return Ok(BookCompositeResult {
+            image,
+            info: Default::default(),
+            used_diffusion_fallback: false,
+        });
     }
-    Ok(compose_book_page_with_cancel(image, edits, conceal_preset, crop_override, cancel)?.image)
+    compose_book_page_with_cancel(image, edits, conceal_preset, crop_override, cancel)
 }
 
 fn export_entry_requires_composite(
@@ -2131,12 +2166,17 @@ fn compose_book_page_with_cancel(
     // 大きさに残っていた (v3.5.0 レビュー R06)。**index の有無で注釈座標の意味を変えない。**
     let source_dims_before_ai = image.size;
     let mut used_ai_upscale = false;
+    let mut info = crate::ai::upscale_selection::AiResultInfo::default();
     if edits.stage.includes_ai()
         && let Some(ai) = &edits.ai
     {
         let result = (ai.run)(&image, &cancel)?;
         image = result.image;
         used_ai_upscale = result.used_upscale;
+        info = result.info;
+        if let Some(note) = info.note() {
+            crate::logger::log(format!("[AI] {note}"));
+        }
         ensure_materialization_not_cancelled(cancel.as_ref())?;
     }
     if edits.stage.includes_display_adjust() {
@@ -2201,6 +2241,7 @@ fn compose_book_page_with_cancel(
     ensure_materialization_not_cancelled(cancel.as_ref())?;
 
     Ok(BookCompositeResult {
+        info,
         image,
         used_diffusion_fallback,
     })
@@ -2220,6 +2261,15 @@ pub fn write_composited_page(
     scale: crate::export_dialog::ExportScale,
     raw: Option<&crate::raw::RawDecodeContext>,
 ) -> Result<bool, String> {
+    write_composited_page_with_info(source, edits, dest, scale, raw).map(|(fallback, _)| fallback)
+}
+fn write_composited_page_with_info(
+    source: &CompositeSource,
+    edits: &BakedEditSnapshot,
+    dest: &Path,
+    scale: crate::export_dialog::ExportScale,
+    raw: Option<&crate::raw::RawDecodeContext>,
+) -> Result<(bool, crate::ai::upscale_selection::AiResultInfo), String> {
     let image = decode_composite_source(source, raw)?;
     let result = compose_book_page(image, edits)?;
     let image = crate::export_dialog::scale_export_pixels(
@@ -2227,7 +2277,7 @@ pub fn write_composited_page(
         scale,
     )?;
     write_composited_color_image(dest, image.as_ref(), edits.format, edits.jpeg_matte)?;
-    Ok(result.used_diffusion_fallback)
+    Ok((result.used_diffusion_fallback, result.info))
 }
 
 /// 注釈 (comic) を合成済み画像へ焼き込む。
@@ -3015,6 +3065,55 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_overlay_only_book_noop_keeps_the_note_without_runtime() {
+        let params = crate::adjustment::AdjustParams {
+            manga_upscale: Some("all:auto".into()),
+            ..Default::default()
+        };
+        let mode = crate::settings::AiFeatureMode::HighQuality;
+        assert!(stage_requests_ai(
+            crate::bake_stage::BakeStage::Ai,
+            &params,
+            mode
+        ));
+        assert!(page_requires_full_composite(
+            &params,
+            crate::rotation_db::Rotation::None,
+            false,
+            false,
+            false,
+            false,
+            false,
+            crate::bake_stage::BakeStage::Ai
+        ));
+        let materials = BookAiMaterials {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(Arc::new(
+                crate::mangajanai_addon::Snapshot {
+                    generation: 1,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            )),
+            manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
+            policy: BookAiPolicy {
+                feature_mode: mode,
+                upscale_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                denoise_limit: crate::ai::upscale::AiProcessSizeLimit::square(4096),
+                transparent_bg_mode: 1,
+            },
+        };
+        let ai = book_ai_snapshot(
+            materials,
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused"),
+            params,
+        );
+        let image = egui::ColorImage::filled([2, 3], egui::Color32::WHITE);
+        let result = (ai.run)(&image, &Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(result.image, image);
+        assert!(!result.used_upscale);
+        assert!(result.info.note().unwrap().contains("拡大していません"));
+    }
+
     use super::*;
 
     fn append_through_shelf_wrapper(
@@ -3419,8 +3518,9 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
 
         let plain = empty_baked_edits();
-        let actual =
-            compose_export_entry(source.clone(), &plain, None, None, Arc::clone(&cancel)).unwrap();
+        let actual = compose_export_entry(source.clone(), &plain, None, None, Arc::clone(&cancel))
+            .unwrap()
+            .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], &plain, None).unwrap(),
             actual.size
@@ -3430,7 +3530,8 @@ mod tests {
         rotated.rotation = crate::rotation_db::Rotation::Cw90;
         let actual =
             compose_export_entry(source.clone(), &rotated, None, None, Arc::clone(&cancel))
-                .unwrap();
+                .unwrap()
+                .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], &rotated, None).unwrap(),
             actual.size
@@ -3449,7 +3550,8 @@ mod tests {
         ));
         let actual =
             compose_export_entry(source.clone(), &cropped, None, None, Arc::clone(&cancel))
-                .unwrap();
+                .unwrap()
+                .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], &cropped, None).unwrap(),
             actual.size
@@ -3461,8 +3563,9 @@ mod tests {
             max_x: 3.0,
             max_y: 2.0,
         };
-        let actual =
-            compose_export_entry(source, &plain, None, Some((sns_crop, [3, 2])), cancel).unwrap();
+        let actual = compose_export_entry(source, &plain, None, Some((sns_crop, [3, 2])), cancel)
+            .unwrap()
+            .image;
         assert_eq!(
             predicted_export_entry_size([6, 4], &plain, Some((sns_crop, [3, 2]))).unwrap(),
             actual.size
@@ -3494,7 +3597,8 @@ mod tests {
 
         let actual =
             compose_export_entry(source, &edits, None, None, Arc::new(AtomicBool::new(false)))
-                .unwrap();
+                .unwrap()
+                .image;
 
         assert_eq!(actual.size, [2, 1]);
         assert_eq!(
@@ -3522,7 +3626,8 @@ mod tests {
 
         let actual =
             compose_export_entry(source, &edits, None, None, Arc::new(AtomicBool::new(false)))
-                .unwrap();
+                .unwrap()
+                .image;
 
         assert_eq!(actual.size, [2, 2]);
         assert_eq!(actual.pixels, vec![px(5), px(2), px(6), px(3)]);
@@ -3564,7 +3669,8 @@ mod tests {
             Some((entry_crop, [4, 1])),
             Arc::new(AtomicBool::new(false)),
         )
-        .unwrap();
+        .unwrap()
+        .image;
 
         assert_eq!(actual.size, [1, 1]);
         assert_eq!(actual.pixels, vec![egui::Color32::RED]);
@@ -3600,7 +3706,8 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(false)),
         )
-        .unwrap();
+        .unwrap()
+        .image;
         assert_eq!(
             bypassed.pixels.as_ptr(),
             source_pixels,
@@ -3616,7 +3723,8 @@ mod tests {
             None,
             Arc::new(AtomicBool::new(false)),
         )
-        .unwrap();
+        .unwrap()
+        .image;
 
         assert_eq!(bypassed, composed);
     }
@@ -4021,6 +4129,7 @@ mod tests {
         edits.ai = Some(crate::books::BookAiSnapshot {
             run: Box::new(|image, _cancel| {
                 Ok(crate::books::BookAiResult {
+                    info: Default::default(),
                     image: image.clone(),
                     used_upscale: true,
                 })
@@ -4071,6 +4180,7 @@ mod tests {
                         }
                     }
                     Ok(BookAiResult {
+                        info: Default::default(),
                         image: out,
                         used_upscale: true,
                     })
@@ -4110,6 +4220,12 @@ mod tests {
         let mut wants = crate::adjustment::AdjustParams::default();
         wants.upscale_model = Some("auto".to_string());
         let materials = BookAiMaterials {
+            manga: crate::mangajanai_addon::AdmissionSnapshot::Ready(std::sync::Arc::new(
+                crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            )),
             manager: Arc::new(crate::ai::model_manager::ModelManager::new()),
             policy: BookAiPolicy {
                 feature_mode: crate::settings::AiFeatureMode::HighQuality,

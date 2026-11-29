@@ -81,6 +81,7 @@ fn after_ai(app: &mut App, idx: usize) -> Arc<egui::ColorImage> {
     app.final_ai_cache.insert(
         key,
         FinalAiEntry {
+            info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size: [12, 18],
@@ -352,6 +353,7 @@ fn e3_after_ai_freezes_pre_ai_size_and_never_reapplies_tone() {
     assert_eq!(
         ai_applied,
         Some(FinalAiStages {
+            info: Default::default(),
             denoise: false,
             upscale: true
         })

@@ -560,6 +560,7 @@ fn d3_2_worker_pixels_match_actual_synchronous_final_and_display_takeover_never_
             app.final_ai_cache.insert(
                 key,
                 FinalAiEntry {
+                    info: Default::default(),
                     diagnostic_metadata: None,
                     canonical_dims: None,
                     source_size: [80, 120],
@@ -658,6 +659,7 @@ fn d3_2_cpu_only_inputs_skip_missing_edit_materialization_and_reuse_completed_ai
     app.final_ai_cache.insert(
         ai_key,
         FinalAiEntry {
+            info: Default::default(),
             diagnostic_metadata: None,
             canonical_dims: None,
             source_size: [80, 120],

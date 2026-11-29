@@ -57,6 +57,7 @@ fn pending() -> FinalAiPending {
 
 fn ai_entry() -> FinalAiEntry {
     FinalAiEntry {
+        info: Default::default(),
         diagnostic_metadata: None,
         canonical_dims: None,
         source_size: [4, 6],
@@ -148,6 +149,7 @@ fn final_ai_status_displayed_uses_completed_provenance_and_actual_texture_dimens
         true,
     );
     entry.ai_applied = Some(FinalAiStages {
+        info: Default::default(),
         denoise: false,
         upscale: true,
     });
@@ -158,6 +160,7 @@ fn final_ai_status_displayed_uses_completed_provenance_and_actual_texture_dimens
             width: 7,
             height: 9,
             stages: FinalAiStages {
+                info: Default::default(),
                 denoise: false,
                 upscale: true
             }
@@ -170,6 +173,7 @@ fn final_ai_status_displayed_uses_completed_provenance_and_actual_texture_dimens
             width: 7,
             height: 9,
             stages: FinalAiStages {
+                info: Default::default(),
                 denoise: false,
                 upscale: true
             }
@@ -305,6 +309,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
             // Limits are exclusive (`should_process_rect`), so stay below 1024.
             [1000, 1000],
             FinalAiStages {
+                info: Default::default(),
                 denoise: true,
                 upscale: true,
             },
@@ -312,6 +317,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
         (
             [1200, 1600],
             FinalAiStages {
+                info: Default::default(),
                 denoise: true,
                 upscale: false,
             },
@@ -319,6 +325,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
         (
             [5000, 5000],
             FinalAiStages {
+                info: Default::default(),
                 denoise: false,
                 upscale: false,
             },
@@ -339,6 +346,7 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
         app.settings.ai_upscale_limit(),
         app.settings.ai_denoise_limit(),
         None,
+        app.mangajanai_addon.snapshot(),
     )
     .unwrap();
     assert_eq!(
@@ -348,15 +356,17 @@ fn final_ai_status_stage_admission_is_shared_with_key_and_worker_selection() {
     assert_eq!(selected.upscale, None);
     // A result that did not upscale cannot acquire an upscale label later.
     assert_eq!(
-        app.final_ai_result_stages(params, [1200, 1600], false),
+        app.final_ai_result_stages(params, [1200, 1600], false, Default::default(),),
         FinalAiStages {
+            info: Default::default(),
             denoise: true,
             upscale: false
         }
     );
     assert_eq!(
-        app.final_ai_result_stages(params, [4, 6], false),
+        app.final_ai_result_stages(params, [4, 6], false, Default::default(),),
         FinalAiStages {
+            info: Default::default(),
             denoise: true,
             upscale: false
         }
@@ -402,6 +412,7 @@ fn final_ai_status_composite_records_selected_ai_base_for_sync_and_worker_paths(
                 width: 8,
                 height: 12,
                 stages: FinalAiStages {
+                    info: _,
                     denoise: false,
                     upscale: true
                 }
@@ -432,12 +443,14 @@ fn final_ai_status_denoise_only_result_records_input_range_through_final_effect(
             )
             .unwrap();
         let expected = Some(FinalAiStages {
+            info: Default::default(),
             denoise: true,
             upscale: false,
         });
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1200, 1600],
@@ -462,6 +475,7 @@ fn final_ai_status_denoise_only_result_records_input_range_through_final_effect(
             app.displayed_final_ai_state(0, app.fs_display_stage(0, false)),
             DisplayedFinalAiState::Applied {
                 stages: FinalAiStages {
+                    info: _,
                     denoise: true,
                     upscale: false
                 },
@@ -499,4 +513,278 @@ fn final_ai_status_composite_failed_and_no_key_bases_are_not_ai_applied() {
             );
         }
     }
+}
+
+#[test]
+fn mangajanai_hash_compatibility_and_availability_invalidation() {
+    use crate::mangajanai_addon::{InstallationState, Snapshot};
+    use std::hash::Hash;
+    let snapshots = [
+        Snapshot {
+            generation: 0,
+            state: InstallationState::Checking,
+        },
+        Snapshot::installed_for_test(1),
+        Snapshot {
+            generation: 2,
+            state: InstallationState::Missing,
+        },
+        Snapshot {
+            generation: 3,
+            state: InstallationState::RemovalPending,
+        },
+    ];
+    for mode in [
+        crate::settings::AiFeatureMode::Disabled,
+        crate::settings::AiFeatureMode::Light,
+        crate::settings::AiFeatureMode::HighQuality,
+    ] {
+        let mut params = crate::adjustment::AdjustParams::default();
+        for base in [None, Some("auto"), Some("realesr_general_v3")] {
+            params.upscale_model = base.map(str::to_owned);
+            // Frozen released stream, deliberately omitting the new overlay.
+            let legacy = runtime_hash_with(|h| {
+                params.brightness.to_bits().hash(h);
+                params.contrast.to_bits().hash(h);
+                params.gamma.to_bits().hash(h);
+                params.saturation.to_bits().hash(h);
+                params.temperature.to_bits().hash(h);
+                params.black_point.hash(h);
+                params.white_point.hash(h);
+                params.midtone.to_bits().hash(h);
+                params.auto_mode.map(|v| format!("{v:?}")).hash(h);
+                params.upscale_model.hash(h);
+                params.denoise_model.hash(h);
+                mode.hash(h);
+            });
+            for snapshot in &snapshots {
+                assert_eq!(hash_adjust_color_ai_params(&params, mode, snapshot), legacy);
+            }
+        }
+        params.manga_upscale = Some("mono:auto".into());
+        let keys: Vec<_> = snapshots
+            .iter()
+            .map(|state| hash_adjust_color_ai_params(&params, mode, state))
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_ne!(keys[0], keys[2]);
+        assert_eq!(keys[2], keys[3]);
+        let mut newer = snapshots[1].clone();
+        newer.generation += 1;
+        assert_eq!(hash_adjust_color_ai_params(&params, mode, &newer), keys[1]);
+    }
+}
+
+#[test]
+fn mangajanai_checking_display_stays_provisional_until_scan_admission() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.manga_upscale = Some("mono:auto".into());
+    let params = app.effective_params(0).clone();
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), [4, 6], &params)
+        .unwrap();
+    assert_eq!(app.final_ai_job_state(0), FinalAiJobState::Waiting);
+    assert!(app.maybe_start_final_ai(
+        0,
+        key,
+        Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE)),
+        params,
+        true
+    ));
+    assert!(app.final_ai_pending.is_empty());
+    assert!(!app.final_ai_failed.contains(&key));
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let settled = app
+        .final_ai_key_for_pixels(
+            app.current_edit_result_key(0),
+            [4, 6],
+            app.effective_params(0),
+        )
+        .unwrap();
+    assert_ne!(key, settled);
+}
+
+#[test]
+fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
+    use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+    let ctx = egui::Context::default();
+    let mut app = fixture_with_source_size(&ctx, [2, 1761]);
+    app.items[0] = GridItem::PdfPage {
+        pdf_path: app.tmp.path().join("manga.pdf"),
+        page_num: 0,
+        content_type: Some(crate::pdf_loader::PdfPageContentType::Raster { w: 2, h: 1760 }),
+    };
+    app.settings.retained_final_ai_cache_max_entries = 8;
+    app.settings.retained_final_ai_cache_max_mib = 8;
+    app.settings.global_preset.manga_upscale = Some("all:2x".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let params = app.effective_params(0).clone();
+    let size = [2, 1761];
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), size, &params)
+        .unwrap();
+    let retained = app.retained_final_ai_key_for(0, key, size).unwrap();
+    let info = AiResultInfo {
+        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+        manga_unavailable: Some(MangaUnavailable::NotInstalled),
+    };
+    let pixels = Arc::new(egui::ColorImage::filled([4, 3522], egui::Color32::WHITE));
+    assert!(app.insert_retained_pdf_final_ai_with_dimensions(
+        0,
+        retained,
+        pixels.clone(),
+        true,
+        None,
+        info
+    ));
+    let (restored_key, result, edit_size) = app
+        .lookup_retained_pdf_final_ai(0, "mangajanai_test")
+        .unwrap();
+    assert_eq!(restored_key, key);
+    assert_eq!(edit_size, size);
+    assert_eq!(result.info, info);
+    assert!(Arc::ptr_eq(&result.pixels, &pixels));
+    assert_eq!(result.source_size, [2, 1761]);
+}
+
+#[test]
+fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let params = crate::adjustment::AdjustParams {
+        manga_upscale: Some("mono:auto".into()),
+        saturation: -100.0,
+        ..Default::default()
+    };
+    let raw = Arc::new(egui::ColorImage::filled([2, 1761], egui::Color32::RED));
+    let adjusted = Arc::new(crate::adjustment::apply_adjustments_fast(&raw, &params));
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(0), raw.size, &params)
+        .unwrap();
+    let mut outputs = Vec::new();
+    for (priority, source, adjust_before_ai) in [
+        (AiJobPriority::Display, adjusted.clone(), None),
+        (AiJobPriority::Prefetch, raw, Some(params.clone())),
+    ] {
+        let job = AiJob {
+            diagnostic: None,
+            canonical_dims: None,
+            job_id: 925,
+            key,
+            priority,
+            cancel: Arc::new(AtomicBool::new(false)),
+            retained_key: None,
+            retained_epoch: 0,
+            runtime: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("no model is needed"),
+            manager: app.ai_model_manager.clone(),
+            source,
+            adjust_before_ai,
+            selection: crate::ai::upscale_selection::FinalAiSelection {
+                params: params.clone(),
+                mode: app.settings.ai_feature_mode,
+                upscale_limit: app.settings.ai_upscale_limit(),
+                denoise_limit: app.settings.ai_denoise_limit(),
+                snapshot: app.mangajanai_addon.snapshot(),
+            },
+            _local_activity: app.local_ai_activity_lease(),
+        };
+        match run_final_ai_job(&job) {
+            FinalAiResult::Ready {
+                image,
+                info,
+                source_size,
+                used_upscale,
+                ..
+            } => {
+                assert_eq!(source_size, [2, 1761]);
+                assert!(!used_upscale);
+                assert!(info.note().is_some());
+                outputs.push((image, info));
+            }
+            _ => panic!("valid completed fallback"),
+        }
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0].0, *adjusted);
+}
+
+#[test]
+fn final_ai_failed_runtime_admission_keeps_ordinary_fallback_complete_and_stable() {
+    for overlay in [None, Some("future:8x")] {
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx);
+        app.settings.global_preset.manga_upscale = overlay.map(str::to_owned);
+        app.ai_runtime_init =
+            crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("known initialization failure");
+        for _ in 0..2 {
+            app.ensure_final_composite_texture(&ctx, 0).unwrap();
+            let (_, entry) = app.exact_complete_final_composite_entry(0).unwrap();
+            assert!(entry.ai_applied.is_none());
+            assert!(app.final_ai_pending.is_empty());
+            assert!(app.ai_job_queue.is_none());
+        }
+        let first = app
+            .exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .texture
+            .id();
+        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        assert_eq!(
+            app.exact_complete_final_composite_entry(0)
+                .unwrap()
+                .1
+                .texture
+                .id(),
+            first
+        );
+    }
+}
+
+#[test]
+fn mangajanai_failed_runtime_admission_still_completes_an_overlay_only_note() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.upscale_model = None;
+    app.settings.global_preset.manga_upscale = Some("all:auto".into());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+        "no runtime is needed for the unavailable overlay note",
+    );
+    let key = ai_key(&app);
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(app.final_ai_pending.contains_key(&key));
+    let terminal = app
+        .final_ai_rx
+        .as_ref()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("overlay-only worker terminal");
+    assert!(
+        matches!(&terminal, FinalAiResult::Ready { key: ready_key, used_upscale: false, info, .. }
+        if *ready_key == key && info.upscale_model.is_none() && info.note().is_some())
+    );
+    app.final_ai_result_backlog.push(terminal);
+    app.poll_final_ai(&ctx);
+    assert!(app.final_ai_pending.is_empty());
+    assert!(!app.final_ai_failed.contains(&key));
+    assert!(app.final_ai_cache[&key].info.note().is_some());
+    app.ensure_final_composite_texture(&ctx, 0).unwrap();
+    assert!(
+        app.exact_complete_final_composite_entry(0)
+            .unwrap()
+            .1
+            .ai_applied
+            .unwrap()
+            .info
+            .note()
+            .is_some()
+    );
 }

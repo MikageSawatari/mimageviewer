@@ -92,6 +92,7 @@ filter = '''
     | test(/^app::multiwindow_scenario_tests::multiwindow_depth_accepted_(folder|pdf|zip)_transition_rejects_entry_and_export_then_reopens_same_context$/)
     | test(/^app::multiwindow_scenario_tests::multiwindow_depth_independent_(addon_dialog_is_drawn_only_in_owner_live_pass|export_dialog_is_drawn_only_in_owner_live_pass|running_addon_returns_to_actual_root_after_os_close)$/)
     | test(=app::multiwindow_scenario_tests::multiwindow_depth_paused_last_active_resume_close_does_not_register_passive_again)
+    | test(=app::multiwindow_scenario_tests::mangajanai_dialog_owner_surface_and_sibling_remain_independent)
     | test(/^app::startup_ops::tests::realmachine50_(bookmark_preparing_context_leaf_open_keeps_its_owner_and_sibling|cancelled_bookmark_resolve_does_not_handoff_live_owner|stale_bookmark_resolve_does_not_handoff_live_owner)$/)
     | test(=app::tests::smart_folder_transition_tests::realmachine50_foreign_zip_offer_transfers_main_origin_and_cancel_does_not_handoff)
     | test(=app::tests::startup_restore_tests::realmachine50_forwarded_warm_pdf_keeps_main_origin_without_delaying_cached_rows)

@@ -2681,6 +2681,7 @@ fn depth_background_cycle_actual_viewer_updates_underlay_and_retires_replaced_ma
         assert_eq!(ai_key.bg, 1);
         let ai_pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
         app.final_ai_cache.insert(ai_key, FinalAiEntry {
+    info: Default::default(),
             diagnostic_metadata: None, canonical_dims: None, source_size: [2, 3],
             pixels: ai_pixels.clone(), used_upscale: true,
         });

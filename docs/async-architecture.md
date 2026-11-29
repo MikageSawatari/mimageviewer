@@ -9,6 +9,17 @@ import は既存 producer の drain 後に非 blocking で registry を確認し
 tag writer の接続解放と5秒の期限を始める。終了時・tag writer 内で join しない。
 settings.db / collection.db は同期のまま。詳細は [正本の設計](db-backup-async-design.md)。
 
+## 白黒漫画モデルの取得画面 (§1.925)
+
+取得・走査・削除予約は既存 `MangaJaNaiAddon` のworkerが直列に所有する。
+`MangaSetup` は画面と開いたviewer contextを保持する。未導入の確認画面に出す容量は、
+別workerで共通 `addon::fetch_validated_index_for_kind` を呼び、検証済みindexの合計bytesだけをchannelで受け取る。
+UIでHTTP・ファイルI/O・ハッシュ・パス確認をしない。閉じると取消を通知して受け口を捨て、完了を待たない。
+モデル取得の進捗は非モーダル、確認中・取得確認・削除確認だけ既存共通modalに登録する。
+削除予約後の再追加確認はネットワーク取得をせず、既存ownerの予約解除・再走査だけを開始する。
+フォルダを開く操作も別workerで作成・Explorer起動を行う。エラーはログと通知で終え、新しい再試行・回復経路は作らない。
+導入が完了しても選択操作は再開せず、再選択を案内する。詳細は [設計 §11](mangajanai-925-plan.md#11-実装の記録)。
+
 ## マスクの自動検出（§1.914 段 2、実装・検証状況は §23）
 
 3 ツール共通の `MaskDetectPending` は viewer context ごとに 1 つで、開始時の対象を固定した要求・取消フラグ・受信口を所有する。

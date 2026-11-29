@@ -36,6 +36,7 @@ pub mod trt_worker_runtime;
 #[cfg(windows)]
 pub mod trt_worker_shm;
 pub mod upscale;
+pub mod upscale_selection;
 #[cfg(windows)]
 pub mod vlm_worker;
 #[cfg(windows)]
@@ -162,6 +163,21 @@ pub enum ModelKind {
     SubjectMatte,
     /// 3D 写真用 DA3 Mono-Large (追加アドオン、fp16 内部計算・fp32 I/O、固定 504²)。
     DepthDa3MonoLarge,
+    /// MangaJaNai V1 (追加パック、fp16 RGB 入出力)。
+    UpscaleMangaJaNai2x1200p,
+    UpscaleMangaJaNai2x1300p,
+    UpscaleMangaJaNai2x1400p,
+    UpscaleMangaJaNai2x1500p,
+    UpscaleMangaJaNai2x1600p,
+    UpscaleMangaJaNai2x1920p,
+    UpscaleMangaJaNai2x2048p,
+    UpscaleMangaJaNai4x1200p,
+    UpscaleMangaJaNai4x1300p,
+    UpscaleMangaJaNai4x1400p,
+    UpscaleMangaJaNai4x1500p,
+    UpscaleMangaJaNai4x1600p,
+    UpscaleMangaJaNai4x1920p,
+    UpscaleMangaJaNai4x2048p,
 }
 
 impl ModelKind {
@@ -177,6 +193,20 @@ impl ModelKind {
             ModelKind::UpscaleRealCugan4x => "realcugan_4x",
             ModelKind::SubjectMatte => "subject_matte",
             ModelKind::DepthDa3MonoLarge => "depth_da3_mono_large",
+            ModelKind::UpscaleMangaJaNai2x1200p => "mangajanai_2x_1200p",
+            ModelKind::UpscaleMangaJaNai2x1300p => "mangajanai_2x_1300p",
+            ModelKind::UpscaleMangaJaNai2x1400p => "mangajanai_2x_1400p",
+            ModelKind::UpscaleMangaJaNai2x1500p => "mangajanai_2x_1500p",
+            ModelKind::UpscaleMangaJaNai2x1600p => "mangajanai_2x_1600p",
+            ModelKind::UpscaleMangaJaNai2x1920p => "mangajanai_2x_1920p",
+            ModelKind::UpscaleMangaJaNai2x2048p => "mangajanai_2x_2048p",
+            ModelKind::UpscaleMangaJaNai4x1200p => "mangajanai_4x_1200p",
+            ModelKind::UpscaleMangaJaNai4x1300p => "mangajanai_4x_1300p",
+            ModelKind::UpscaleMangaJaNai4x1400p => "mangajanai_4x_1400p",
+            ModelKind::UpscaleMangaJaNai4x1500p => "mangajanai_4x_1500p",
+            ModelKind::UpscaleMangaJaNai4x1600p => "mangajanai_4x_1600p",
+            ModelKind::UpscaleMangaJaNai4x1920p => "mangajanai_4x_1920p",
+            ModelKind::UpscaleMangaJaNai4x2048p => "mangajanai_4x_2048p",
         }
     }
 
@@ -192,6 +222,20 @@ impl ModelKind {
             ModelKind::InpaintMiGan => "補完 (MI-GAN)",
             ModelKind::SubjectMatte => "被写体マット (BiRefNet)",
             ModelKind::DepthDa3MonoLarge => "3D 写真 (DA3 Mono-Large)",
+            ModelKind::UpscaleMangaJaNai2x1200p => "MangaJaNai 2 倍 1200p",
+            ModelKind::UpscaleMangaJaNai2x1300p => "MangaJaNai 2 倍 1300p",
+            ModelKind::UpscaleMangaJaNai2x1400p => "MangaJaNai 2 倍 1400p",
+            ModelKind::UpscaleMangaJaNai2x1500p => "MangaJaNai 2 倍 1500p",
+            ModelKind::UpscaleMangaJaNai2x1600p => "MangaJaNai 2 倍 1600p",
+            ModelKind::UpscaleMangaJaNai2x1920p => "MangaJaNai 2 倍 1920p",
+            ModelKind::UpscaleMangaJaNai2x2048p => "MangaJaNai 2 倍 2048p",
+            ModelKind::UpscaleMangaJaNai4x1200p => "MangaJaNai 4 倍 1200p",
+            ModelKind::UpscaleMangaJaNai4x1300p => "MangaJaNai 4 倍 1300p",
+            ModelKind::UpscaleMangaJaNai4x1400p => "MangaJaNai 4 倍 1400p",
+            ModelKind::UpscaleMangaJaNai4x1500p => "MangaJaNai 4 倍 1500p",
+            ModelKind::UpscaleMangaJaNai4x1600p => "MangaJaNai 4 倍 1600p",
+            ModelKind::UpscaleMangaJaNai4x1920p => "MangaJaNai 4 倍 1920p",
+            ModelKind::UpscaleMangaJaNai4x2048p => "MangaJaNai 4 倍 2048p",
         }
     }
 
@@ -210,8 +254,29 @@ impl ModelKind {
             // "subject_u2netp" は旧名 (v1.1.0 開発中の埋め込み U²-Netp)。BiRefNet 移行後の互換用。
             "subject_matte" | "subject_u2netp" => Some(ModelKind::SubjectMatte),
             "depth_da3_mono_large" => Some(ModelKind::DepthDa3MonoLarge),
+            "mangajanai_2x_1200p" => Some(ModelKind::UpscaleMangaJaNai2x1200p),
+            "mangajanai_2x_1300p" => Some(ModelKind::UpscaleMangaJaNai2x1300p),
+            "mangajanai_2x_1400p" => Some(ModelKind::UpscaleMangaJaNai2x1400p),
+            "mangajanai_2x_1500p" => Some(ModelKind::UpscaleMangaJaNai2x1500p),
+            "mangajanai_2x_1600p" => Some(ModelKind::UpscaleMangaJaNai2x1600p),
+            "mangajanai_2x_1920p" => Some(ModelKind::UpscaleMangaJaNai2x1920p),
+            "mangajanai_2x_2048p" => Some(ModelKind::UpscaleMangaJaNai2x2048p),
+            "mangajanai_4x_1200p" => Some(ModelKind::UpscaleMangaJaNai4x1200p),
+            "mangajanai_4x_1300p" => Some(ModelKind::UpscaleMangaJaNai4x1300p),
+            "mangajanai_4x_1400p" => Some(ModelKind::UpscaleMangaJaNai4x1400p),
+            "mangajanai_4x_1500p" => Some(ModelKind::UpscaleMangaJaNai4x1500p),
+            "mangajanai_4x_1600p" => Some(ModelKind::UpscaleMangaJaNai4x1600p),
+            "mangajanai_4x_1920p" => Some(ModelKind::UpscaleMangaJaNai4x1920p),
+            "mangajanai_4x_2048p" => Some(ModelKind::UpscaleMangaJaNai4x2048p),
             _ => None,
         }
+    }
+
+    /// Inference-only models, excluded from the ordinary model selection menu.
+    pub fn is_mangajanai(self) -> bool {
+        crate::mangajanai_addon::MODELS
+            .iter()
+            .any(|entry| entry.kind == self)
     }
 
     /// デノイズ用モデル一覧（UI プルダウンに表示するもの）。

@@ -152,7 +152,7 @@ if (typeof window !== "undefined") window.__mivRemoteAppStarted = true;
 
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
-const REMOTE_PROTOCOL_VERSION = 74;
+const REMOTE_PROTOCOL_VERSION = 75;
 
 const app = document.querySelector("#app");
 const hudElement = document.querySelector("#telemetry-hud");
@@ -12027,6 +12027,9 @@ export class ViewerAdjustmentPanel {
     this.aiAvailability.textContent = adjustmentState.effective_ai_enabled
       ? "この設定では、表示時に AI 処理を行います。"
       : "この設定では、表示時に AI 処理を行いません。";
+    if (adjustmentState.read_only?.manga_overlay_label) {
+      this.aiAvailability.textContent += ` ${adjustmentState.read_only.manga_overlay_label}`;
+    }
     this.syncControls();
     this.setDisabled(false);
   }
@@ -14234,7 +14237,7 @@ export class RemoteAiController {
       .filter((index) => Number.isInteger(index) && index >= 0 && index < this.pages.length);
     const notApplicable = (snapshot.page_outcomes ?? [])
       .filter((outcome) => outcome.state === "not_applicable");
-    const completionMessage = remoteAiCompletionMessage({
+    let completionMessage = remoteAiCompletionMessage({
       readyCount: ready.length,
       notApplicableCount: notApplicable.length,
     });
@@ -14242,6 +14245,10 @@ export class RemoteAiController {
       this.hide();
       return;
     }
+    const resultNotes = [...new Set((snapshot.page_outcomes ?? []).flatMap((outcome) =>
+      [outcome.model_label ? `実際のモデル: ${outcome.model_label}` : null, outcome.note].filter(Boolean)
+    ))];
+    if (resultNotes.length) completionMessage += ` ${resultNotes.join("。")}`;
     const appliedIdentity = `${snapshot.job_id}:${this.displayVersion}`;
     if (this.appliedIdentity === appliedIdentity) {
       return;

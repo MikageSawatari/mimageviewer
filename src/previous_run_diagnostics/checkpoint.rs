@@ -36,6 +36,20 @@ pub enum DiagnosticModel {
     InpaintMiGan,
     SubjectMatte,
     DepthDa3MonoLarge,
+    UpscaleMangaJaNai2x1200p,
+    UpscaleMangaJaNai2x1300p,
+    UpscaleMangaJaNai2x1400p,
+    UpscaleMangaJaNai2x1500p,
+    UpscaleMangaJaNai2x1600p,
+    UpscaleMangaJaNai2x1920p,
+    UpscaleMangaJaNai2x2048p,
+    UpscaleMangaJaNai4x1200p,
+    UpscaleMangaJaNai4x1300p,
+    UpscaleMangaJaNai4x1400p,
+    UpscaleMangaJaNai4x1500p,
+    UpscaleMangaJaNai4x1600p,
+    UpscaleMangaJaNai4x1920p,
+    UpscaleMangaJaNai4x2048p,
 }
 impl From<crate::ai::ModelKind> for DiagnosticModel {
     fn from(model: crate::ai::ModelKind) -> Self {
@@ -50,6 +64,20 @@ impl From<crate::ai::ModelKind> for DiagnosticModel {
             ModelKind::InpaintMiGan => Self::InpaintMiGan,
             ModelKind::SubjectMatte => Self::SubjectMatte,
             ModelKind::DepthDa3MonoLarge => Self::DepthDa3MonoLarge,
+            ModelKind::UpscaleMangaJaNai2x1200p => Self::UpscaleMangaJaNai2x1200p,
+            ModelKind::UpscaleMangaJaNai2x1300p => Self::UpscaleMangaJaNai2x1300p,
+            ModelKind::UpscaleMangaJaNai2x1400p => Self::UpscaleMangaJaNai2x1400p,
+            ModelKind::UpscaleMangaJaNai2x1500p => Self::UpscaleMangaJaNai2x1500p,
+            ModelKind::UpscaleMangaJaNai2x1600p => Self::UpscaleMangaJaNai2x1600p,
+            ModelKind::UpscaleMangaJaNai2x1920p => Self::UpscaleMangaJaNai2x1920p,
+            ModelKind::UpscaleMangaJaNai2x2048p => Self::UpscaleMangaJaNai2x2048p,
+            ModelKind::UpscaleMangaJaNai4x1200p => Self::UpscaleMangaJaNai4x1200p,
+            ModelKind::UpscaleMangaJaNai4x1300p => Self::UpscaleMangaJaNai4x1300p,
+            ModelKind::UpscaleMangaJaNai4x1400p => Self::UpscaleMangaJaNai4x1400p,
+            ModelKind::UpscaleMangaJaNai4x1500p => Self::UpscaleMangaJaNai4x1500p,
+            ModelKind::UpscaleMangaJaNai4x1600p => Self::UpscaleMangaJaNai4x1600p,
+            ModelKind::UpscaleMangaJaNai4x1920p => Self::UpscaleMangaJaNai4x1920p,
+            ModelKind::UpscaleMangaJaNai4x2048p => Self::UpscaleMangaJaNai4x2048p,
         }
     }
 }

@@ -115,7 +115,7 @@ required-features = ["dev-tools"]
 [[bin]]
 name = "bench_ai"
 path = "src/bin/bench_ai.rs"
-test = false
+test = true # Explicit model-path parsing tests; enabled only with dev-tools.
 bench = false
 required-features = ["dev-tools"]
 
@@ -469,7 +469,7 @@ pdfium-render = { version = "0.8", features = ["thread_safe"] }
 windows-dpapi = "0.2"
 base64 = "0.22"
 # API 24 matches bundled DirectML 1.24.4 and TensorRT pack GPU 1.24.2; rc.15 defaults to API 31.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "api-24", "directml", "cuda", "tensorrt", "load-dynamic"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "half", "tracing", "api-24", "directml", "cuda", "tensorrt", "load-dynamic"] }
 ndarray = "0.17"
 half = "2.7"
 # mXD (mxdownloader) が埋め込む X/Twitter メタデータは XMP RDF パケットとして

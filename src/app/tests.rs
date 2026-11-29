@@ -51850,6 +51850,7 @@ mod favorite_adjustment_defaults_tests {
                         .expect("release second entry");
                 }
                 Ok(crate::books::BookAiResult {
+                    info: Default::default(),
                     image: image.clone(),
                     used_upscale: false,
                 })
@@ -51979,6 +51980,7 @@ mod favorite_adjustment_defaults_tests {
         });
         tx.send(crate::export_dialog::ExportEvent::Completed(
             crate::export_dialog::ExportSuccess {
+                ai_results: Vec::new(),
                 label: "current".to_string(),
                 path: output.clone(),
             },
@@ -57067,6 +57069,7 @@ mod pipeline_cache_refactor_tests {
                     app.final_ai_cache.insert(
                         key,
                         FinalAiEntry {
+                            info: Default::default(),
                             diagnostic_metadata: None,
                             canonical_dims: None,
                             source_size: [4, 6],
@@ -57413,6 +57416,7 @@ mod pipeline_cache_refactor_tests {
                 bg: 0,
             },
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1, 1],
@@ -58232,6 +58236,7 @@ mod pipeline_cache_refactor_tests {
         app.final_ai_pending.insert(ai_key, pending);
         final_ai_tx
             .send(FinalAiResult::Ready {
+                info: Default::default(),
                 diagnostic: None,
                 canonical_dims: None,
                 job_id: 0,
@@ -61446,6 +61451,7 @@ mod pipeline_cache_refactor_tests {
         let (pending, _c) = make_fake_final_ai_pending();
         app.final_ai_pending.insert(ready_key, pending);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -61473,6 +61479,7 @@ mod pipeline_cache_refactor_tests {
         // (3) Unknown: pending に無い key の Ready → 捨てる (cache に入らない)
         let unknown_key = mk_key(2);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -61590,6 +61597,7 @@ mod pipeline_cache_refactor_tests {
         };
         app.retained_final_ai_orphans.insert(key, 0);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -61649,6 +61657,7 @@ mod pipeline_cache_refactor_tests {
         let (new_pending, _cancel) = make_fake_final_ai_pending_with_job_id(2);
         app.final_ai_pending.insert(key, new_pending);
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 1,
@@ -61714,6 +61723,7 @@ mod pipeline_cache_refactor_tests {
         app.retained_final_ai_orphans.insert(key, 0);
         app.clear_retained_final_ai_cache("test_epoch_bump");
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 0,
@@ -64795,6 +64805,7 @@ ar{n}.png"
         app.final_ai_cache.insert(
             base_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [1, 1],
@@ -65195,7 +65206,14 @@ ar{n}.png"
         // なることがあるため、incomplete を明示的に作る)。
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         for (key, entry) in app.final_composite_cache.iter_mut() {
@@ -65305,7 +65323,14 @@ ar{n}.png"
 
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         let complete = app
@@ -65553,13 +65578,43 @@ ar{n}.png"
         };
 
         assert_ne!(
-            hash_adjust_final_params(&base, mode, false),
-            hash_adjust_final_params(&sharpened, mode, false),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "smart_sharpen must invalidate the final composite cache"
         );
         assert_eq!(
-            hash_adjust_color_ai_params(&base, mode),
-            hash_adjust_color_ai_params(&sharpened, mode),
+            hash_adjust_color_ai_params(
+                &base,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_color_ai_params(
+                &sharpened,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "smart_sharpen must NOT invalidate the final AI cache"
         );
         // 強度違い同士も別 key になる。
@@ -65568,14 +65623,46 @@ ar{n}.png"
             ..Default::default()
         };
         assert_ne!(
-            hash_adjust_final_params(&sharpened, mode, false),
-            hash_adjust_final_params(&stronger, mode, false),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &stronger,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
         );
         // post_filter バイパス中 (消しゴム / 隠蔽 / 分析) もシャープ化は hash に乗る
         // (= バイパス中も適用されたまま)。
         assert_ne!(
-            hash_adjust_final_params(&base, mode, true),
-            hash_adjust_final_params(&sharpened, mode, true),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                true,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &sharpened,
+                mode,
+                true,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
         );
     }
 
@@ -65588,13 +65675,43 @@ ar{n}.png"
         normalized.colorize.density_normalization_strength = 60;
 
         assert_ne!(
-            hash_adjust_final_params(&base, mode, false),
-            hash_adjust_final_params(&normalized, mode, false),
+            hash_adjust_final_params(
+                &base,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_final_params(
+                &normalized,
+                mode,
+                false,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "着色前補正の変更では final composite を再生成する"
         );
         assert_eq!(
-            hash_adjust_color_ai_params(&base, mode),
-            hash_adjust_color_ai_params(&normalized, mode),
+            hash_adjust_color_ai_params(
+                &base,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
+            hash_adjust_color_ai_params(
+                &normalized,
+                mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing
+                },
+            ),
             "着色前補正の変更では final AI を再実行しない"
         );
     }
@@ -65641,12 +65758,20 @@ ar{n}.png"
         let ai_image = edge_row(4, 1);
         let ai_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         app.final_ai_cache.insert(
             ai_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [4, 1],
@@ -65682,12 +65807,20 @@ ar{n}.png"
         let dn_image = edge_row(4, 1);
         let dn_key = FinalAiKey {
             edit_key,
-            color_ai_hash: hash_adjust_color_ai_params(&params_dn, app.settings.ai_feature_mode),
+            color_ai_hash: hash_adjust_color_ai_params(
+                &params_dn,
+                app.settings.ai_feature_mode,
+                &crate::mangajanai_addon::Snapshot {
+                    generation: 0,
+                    state: crate::mangajanai_addon::InstallationState::Missing,
+                },
+            ),
             bg: 0,
         };
         app.final_ai_cache.insert(
             dn_key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: [4, 1],
@@ -87832,6 +87965,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             );
         });
         tx.send(FinalAiResult::Ready {
+            info: Default::default(),
             diagnostic: None,
             canonical_dims: None,
             job_id: 99,

@@ -947,6 +947,7 @@ impl crate::app::App {
             std::sync::Arc::clone(&self.ai_runtime_init),
             std::sync::Arc::clone(&self.ai_model_manager),
             self.fs_transparent_bg_mode,
+            self.mangajanai_addon.snapshot_source(),
         ));
         handle.install_archive_cache_db(self.archive_cache_db.clone());
         handle.install_spread_shift_service(self.spread_shift_service.clone());
@@ -3520,6 +3521,21 @@ impl crate::app::App {
                 || crate::ai::final_pipeline::effective_denoise_request(ai_mode, &effective)
                     .is_some(),
             read_only: RemoteAdjustmentReadOnlyState {
+                manga_overlay_label: effective.manga_overlay().map(|overlay| {
+                    format!(
+                        "白黒漫画モデル: {} / {} (適用予定)",
+                        if overlay.scope == crate::ai::upscale_selection::MangaScope::Mono {
+                            "モノクロのページだけ"
+                        } else {
+                            "すべてのページ"
+                        },
+                        match overlay.scale {
+                            crate::ai::upscale_selection::MangaScale::Auto => "自動",
+                            crate::ai::upscale_selection::MangaScale::X2 => "2 倍",
+                            crate::ai::upscale_selection::MangaScale::X4 => "4 倍",
+                        },
+                    )
+                }),
                 upscale_label: crate::adjustment::upscale_model_label(
                     effective.upscale_model.as_deref(),
                 )
@@ -5294,6 +5310,90 @@ fn format_elapsed(elapsed: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_remote_value_save_preview_reload_and_standard_scope() {
+        use crate::adjustment::AdjustParams;
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("mangajanai-remote.png");
+        std::fs::write(&path, b"fixture").unwrap();
+        app.install_new_items(
+            vec![crate::grid_item::GridItem::Image(path.clone())],
+            vec![Some((2, 3))],
+        );
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.global_preset = AdjustParams {
+            manga_upscale: Some("mono:2x".into()),
+            ..Default::default()
+        };
+        let page = AdjustParams {
+            manga_upscale: Some("all:4x".into()),
+            ..Default::default()
+        };
+        app.set_page_params(0, page.clone());
+        let address = mimageviewer_ipc::RemoteAddress {
+            path: path.to_string_lossy().into_owned(),
+            subresource: mimageviewer_ipc::RemoteSubresource::File,
+        };
+        let mut values = super::super::remote_adjustment_values(&page);
+        values.brightness = 17.0;
+        let preview = mimageviewer_ipc::RemoteAdjustmentPreview {
+            scope: RemoteAdjustmentScope::Page,
+            values: values.clone(),
+        };
+        let previewed = super::super::container::remote_preview_params_for_test(
+            &path,
+            Some(&page),
+            &app.settings.global_preset,
+            &preview,
+        );
+        assert_eq!(previewed.manga_upscale.as_deref(), Some("all:4x"));
+        assert_eq!(previewed.brightness, 17.0);
+        assert!(matches!(
+            app.persist_remote_adjustment(&address, RemoteAdjustmentScope::Page, &values),
+            RemoteWriteResponse::Success(_)
+        ));
+        let key = crate::adjustment_db::normalize_path(&path);
+        let db = crate::adjustment_db::AdjustmentDb::open().unwrap();
+        let saved = db.get_page_params(&key).unwrap();
+        assert_eq!(saved, previewed);
+        let target = remote_adjustment_target(&app.settings, &address).unwrap();
+        let state = app.remote_adjustment_state_for_target(&target);
+        assert!(
+            state
+                .read_only
+                .manga_overlay_label
+                .unwrap()
+                .contains("すべてのページ")
+        );
+        let standard_values = super::super::remote_adjustment_values(&app.settings.global_preset);
+        let standard_preview = mimageviewer_ipc::RemoteAdjustmentPreview {
+            scope: RemoteAdjustmentScope::Standard,
+            values: standard_values.clone(),
+        };
+        let previewed = super::super::container::remote_preview_params_for_test(
+            &path,
+            Some(&saved),
+            &app.settings.global_preset,
+            &standard_preview,
+        );
+        assert_eq!(previewed.manga_upscale.as_deref(), Some("mono:2x"));
+        assert!(matches!(
+            app.persist_remote_adjustment(
+                &address,
+                RemoteAdjustmentScope::Standard,
+                &standard_values
+            ),
+            RemoteWriteResponse::Success(_)
+        ));
+        assert!(db.get_page_params(&key).is_none());
+        assert_eq!(
+            app.effective_params_for_target(&target)
+                .manga_upscale
+                .as_deref(),
+            Some("mono:2x")
+        );
+    }
+
     include!("browser870_ui_tests.rs");
     use eframe::egui;
 

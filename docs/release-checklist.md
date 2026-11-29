@@ -830,6 +830,26 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
    公開済みタグ・assets を上書き・削除しない。旧本体の取得先として残す。
    新タグへの本体の取得先変更は開発側へ戻し、モデル ID・検証・LICENSE / NOTICE・公開文書との整合を確認してから本体を公開する。
 
+#### 白黒漫画モデルの公開（初回・モデル更新時）
+
+`mangajanai-model-v1` は本体と独立したGitHub Release。prereleaseとし、**latestにしない**。
+版ごとの作業ではない。一度公開したモデルを残し、本体リリースごとに作り直さない。
+公開は利用者の了承を得て公開担当が行う。この手順で製品バイナリは起動しない。
+
+1. [資産作成の手順](../tools/mangajanai_model/README.md)に従い、作者の固定アーカイブと現在・タグ時点の2つのLICENSEを用意する。
+   作者・入手元・sha256・ライセンスの来歴は [設計 §2.5・§4.3](mangajanai-925-plan.md) とbuilderの固定値を正本にする。
+2. 空の出力先へ `python tools/mangajanai_model/build_mangajanai_addon.py --archive <元7z> --license <現在のLICENSE> --tag-license <タグ時点のLICENSE> --output target/mangajanai-addon` を実行する。
+   14個のONNX・`mangajanai-model-index.json`・`LICENSE`・`LICENSE-1.0.0`・`NOTICE` の18資産を揃える。
+   本体・ポータブルzip・Store配布物・TensorRTパックに含めない。
+3. `python -m unittest discover -s tools/mangajanai_model -p test_build_mangajanai_addon.py` と
+   `python tools/mangajanai_model/build_mangajanai_addon.py --verify-assets target/mangajanai-addon` を通す。
+   元のONNXを変更していないこと、全ファイルのbytes/sha256、両LICENSEの全文、NOTICEの作者・来歴・入手元・変更なしの記載を確認する。
+4. 公開担当がタグ `mangajanai-model-v1` のprereleaseを作り、18資産すべてを添付する。
+   公開後、`releases/download/mangajanai-model-v1/` から別の空の場所へ取得し、indexを検証して各ファイルのbytes/sha256を照合する。
+   取得先の正本は `src/addon.rs::AddonKind::MangaJaNai` の `default_base_url()` / `index_name()`。
+5. 公開済みのタグ・資産は上書き・削除しない。変更が必要なら新しいタグで別Releaseを作り、
+   本体の取得先・固定構成・クレジット・公開文書の変更を開発側へ戻す。
+
 #### 文字起こしの追加モデルの公開（初回・モデル更新時）
 
 `asr-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。

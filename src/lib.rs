@@ -87,6 +87,7 @@ pub mod derived_text;
 pub mod detached_window_geometry;
 pub(crate) mod feedback;
 pub(crate) mod main_drop_target;
+pub mod mangajanai_addon;
 pub mod transcript_db;
 pub(crate) mod transcript_display;
 pub(crate) mod transcript_display_cache;
@@ -350,6 +351,11 @@ pub mod source_coverage;
 mod test_script;
 pub mod ui_depth_export;
 pub mod ui_depth_parallax;
+pub mod ui_mangajanai;
+pub use ui_dialogs::mangajanai_addon::{
+    draw_download_snapshot_fixture as draw_mangajanai_download_snapshot_fixture,
+    draw_preferences_snapshot_fixture as draw_mangajanai_preferences_snapshot_fixture,
+};
 mod ui_depth_wait;
 mod ui_slideshow_progress;
 #[doc(hidden)]

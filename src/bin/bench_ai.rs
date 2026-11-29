@@ -5,6 +5,7 @@ use mimageviewer::ai::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -88,7 +89,46 @@ impl Synthetic {
         }
     }
 }
+fn parse_model_path(value: &str) -> Result<(ModelKind, PathBuf), String> {
+    let (name, path) = value
+        .split_once('=')
+        .ok_or("--model-path expects MODEL=PATH")?;
+    let kind = ModelKind::from_str(name).ok_or("Unknown explicit model kind")?;
+    if !kind.is_mangajanai() || path.is_empty() {
+        return Err("--model-path requires a concrete MangaJaNai model and nonempty path".into());
+    }
+    Ok((kind, PathBuf::from(path)))
+}
+
+#[cfg(test)]
+mod mangajanai_tests {
+    use super::*;
+
+    #[test]
+    fn mangajanai_bench_paths_are_explicit_and_do_not_consult_addon_state() {
+        for entry in mimageviewer::mangajanai_addon::MODELS {
+            let value = format!(
+                "{}=C:\\fixtures\\{}.onnx",
+                entry.kind.as_str(),
+                entry.kind.as_str()
+            );
+            let (kind, path) = parse_model_path(&value).unwrap();
+            assert_eq!(kind, entry.kind);
+            assert!(path.to_string_lossy().starts_with("C:\\fixtures\\"));
+        }
+        for value in [
+            "mangajanai_2x_1200p",
+            "mangajanai_2x_1200p=",
+            "unknown=model.onnx",
+            "realesrgan_anime6b=model.onnx",
+        ] {
+            assert!(parse_model_path(value).is_err());
+        }
+    }
+}
+
 struct Args {
+    model_paths: HashMap<ModelKind, PathBuf>,
     images: Vec<PathBuf>,
     synthetic: Vec<Synthetic>,
     models: Vec<(&'static str, ModelKind)>,
@@ -104,6 +144,7 @@ struct Args {
 }
 fn parse_args() -> Args {
     let mut args = Args {
+        model_paths: HashMap::new(),
         images: Vec::new(),
         synthetic: Vec::new(),
         models: Vec::new(),
@@ -140,6 +181,13 @@ fn parse_args() -> Args {
                     let model = ModelKind::from_str(name)
                         .unwrap_or_else(|| panic!("unknown model: {name}"));
                     args.models.push((model.as_str(), model));
+                }
+            }
+            "--model-path" => {
+                let (kind, path) = parse_model_path(&value).unwrap_or_else(|e| panic!("{e}"));
+                args.model_paths.insert(kind, path);
+                if !args.models.iter().any(|(_, model)| *model == kind) {
+                    args.models.push((kind.as_str(), kind));
                 }
             }
             "--runs" => args.runs = value.parse().expect("--runs expects integer"),
@@ -185,11 +233,16 @@ fn parse_args() -> Args {
             ("denoise_realplksr", ModelKind::DenoiseRealplksr),
         ];
     }
+    for (_, kind) in &args.models {
+        if kind.is_mangajanai() && !args.model_paths.contains_key(kind) {
+            panic!("MangaJaNai requires --model-path {}=PATH", kind.as_str());
+        }
+    }
     args
 }
 fn print_help() {
     println!(
-        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
+        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
     );
 }
 struct LoggingShutdown;
@@ -397,8 +450,17 @@ fn main() {
     let manager = model_manager::ModelManager::new();
     let mut model_loads = Vec::new();
     for (label, model) in &args.models {
-        let path = manager
-            .model_path(*model)
+        let path = args
+            .model_paths
+            .get(model)
+            .cloned()
+            .or_else(|| {
+                if model.is_mangajanai() {
+                    None
+                } else {
+                    manager.model_path(*model)
+                }
+            })
             .unwrap_or_else(|| panic!("model not found: {label}"));
         let t0 = Instant::now();
         runtime

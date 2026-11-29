@@ -869,6 +869,7 @@ fn batch_export_endings_keep_notices_after_disconnect_and_refresh_matching_folde
         app.export_pending = Some(p);
         for path in [app.tmp.path().join("other/a.png"), current.join("b.png")] {
             tx.send(ExportEvent::Completed(ExportSuccess {
+                ai_results: Vec::new(),
                 label: "image".into(),
                 path: path.clone(),
             }))
@@ -931,6 +932,7 @@ fn single_export_success_with_warning_keeps_window_without_saved_output_toast() 
     app.fs_feedback_toast_action = None;
     let path = app.tmp.path().join("single.jpg");
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "single".into(),
         path: path.clone(),
     }))
@@ -1015,6 +1017,7 @@ fn batch_export_poll_implements_every_completion_notification_and_plain_cancel()
         app.fs_feedback_toast_action = None;
         for i in 0..success {
             tx.send(ExportEvent::Completed(ExportSuccess {
+                ai_results: Vec::new(),
                 label: "image".into(),
                 path: app.tmp.path().join(format!("output-{i}.png")),
             }))

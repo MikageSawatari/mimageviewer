@@ -36,6 +36,7 @@ fn physical_listing(relative: &str) -> (crate::app::AppTestEnvForTest, PathBuf, 
 
 fn send_success(tx: &mpsc::Sender<ExportEvent>, output: &Path) {
     tx.send(ExportEvent::Completed(ExportSuccess {
+        ai_results: Vec::new(),
         label: "export".into(),
         path: output.to_path_buf(),
     }))

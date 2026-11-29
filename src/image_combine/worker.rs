@@ -177,6 +177,7 @@ type PdfAnalyzer = Box<
 >;
 
 struct LoadedPixels {
+    info: crate::ai::upscale_selection::AiResultInfo,
     image: RgbaImage,
     decode_ms: f64,
     compose_ms: f64,
@@ -247,6 +248,7 @@ fn materialize(
     )
     .ok_or("画像の寸法が無効です")?;
     Ok(LoadedPixels {
+        info: pixels.info,
         image: rgba,
         decode_ms,
         compose_ms,
@@ -359,10 +361,11 @@ impl Worker {
                     Command::Write(spec) => {
                         let progress = spec.progress.clone();
                         match self.write(&spec) {
-                            Ok(Some(path)) => {
+                            Ok(Some((path, ai_results))) => {
                                 let recipe_error =
                                     save_recipe_stage_c_hook(&path, &spec, &self.items).err();
                                 let _ = progress.send(ExportEvent::Completed(ExportSuccess {
+                                    ai_results,
                                     label: path
                                         .file_name()
                                         .unwrap_or_default()
@@ -506,7 +509,11 @@ impl Worker {
         Ok((canvas, layout, labels.not_drawn))
     }
 
-    fn encode(&mut self, spec: &WriteSpec) -> Result<Vec<u8>, String> {
+    fn encode(
+        &mut self,
+        spec: &WriteSpec,
+    ) -> Result<(Vec<u8>, Vec<crate::ai::upscale_selection::AiResultInfo>), String> {
+        let mut ai_results = Vec::new();
         let (layout, labels) = self.plan(&spec.render)?;
         let options = &spec.render.options;
         check_cancel(&self.cancel)?;
@@ -515,6 +522,7 @@ impl Worker {
             check_cancel(&self.cancel)?;
             let loaded = &self.items[id];
             let pixels = (self.load)(&loaded.item, &self.cancel)?;
+            ai_results.push(pixels.info);
             let image = &pixels.image;
             let (decode_ms, compose_ms) = (pixels.decode_ms, pixels.compose_ms);
             if image.dimensions() != loaded.dims {
@@ -594,15 +602,18 @@ impl Worker {
             );
         }
         drop(canvas);
-        Ok(encoded.bytes)
+        Ok((encoded.bytes, ai_results))
     }
 
-    fn write(&mut self, spec: &WriteSpec) -> Result<Option<PathBuf>, String> {
+    fn write(
+        &mut self,
+        spec: &WriteSpec,
+    ) -> Result<Option<(PathBuf, Vec<crate::ai::upscale_selection::AiResultInfo>)>, String> {
         // Establish the protected identities before materializing any source.
         if let Some(path) = &spec.replace {
             protect_replace_sources(path, &spec.render)?;
         }
-        let encoded = match self.encode(spec) {
+        let (encoded, ai_results) = match self.encode(spec) {
             Ok(bytes) => bytes,
             Err(_) if self.cancel.load(Ordering::Relaxed) => return Ok(None),
             Err(message) => return Err(message),
@@ -631,7 +642,7 @@ impl Worker {
                 previous,
                 std::time::SystemTime::now(),
             )?;
-            return Ok(Some(path.clone()));
+            return Ok(Some((path.clone(), ai_results)));
         }
         write_new(
             &spec.directory,
@@ -640,6 +651,7 @@ impl Worker {
             &encoded,
             &self.cancel,
         )
+        .map(|path| path.map(|path| (path, ai_results)))
     }
 }
 

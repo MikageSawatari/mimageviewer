@@ -793,6 +793,19 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ["3D", "奥行き", "深度", "モデル", "ダウンロード", "削除"]
     ),
     entry!(
+        "manga-addon/manage",
+        MangaAddon,
+        "白黒漫画モデル",
+        [
+            "MangaJaNai",
+            "漫画",
+            "高画質",
+            "モデル",
+            "ダウンロード",
+            "削除"
+        ]
+    ),
+    entry!(
         "editing-addon/manage",
         EditingAddon,
         "編集用追加ファイル",
@@ -2097,6 +2110,11 @@ mod tests {
                         "PreferencesPage::OperationScript => operation_script::page(ui, state)"
                     ));
                     OPERATION_SCRIPT_SOURCE
+                } else if entry.anchor == "manga-addon/manage" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::super::mangajanai_addon::draw_preferences(ui, &state.manga_view)"
+                    ));
+                    include_str!("../mangajanai_addon.rs")
                 } else if entry.anchor == "depth-addon/manage" {
                     assert!(PAGES_SOURCE.contains(
                         "super::super::depth_addon::draw_preferences(ui, &state.depth_view)"

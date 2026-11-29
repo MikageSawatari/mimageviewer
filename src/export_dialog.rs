@@ -204,7 +204,7 @@ mod composite_tests {
         let compose = started.elapsed();
 
         let started = Instant::now();
-        let scaled = scale_export_pixels(Cow::Owned(composed), ExportScale::Full)
+        let scaled = scale_export_pixels(Cow::Owned(composed.image), ExportScale::Full)
             .unwrap()
             .into_owned();
         let scale = started.elapsed();
@@ -687,6 +687,7 @@ pub(crate) fn plan_export_entries(
 
 #[derive(Clone, Debug)]
 pub struct ExportSuccess {
+    pub ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
     pub label: String,
     pub path: PathBuf,
 }
@@ -1010,6 +1011,8 @@ fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sen
             let _ = tx.send(ExportEvent::Cancelled);
             return;
         }
+        let ai_results = pixels.ai_results;
+        let pixels = pixels.image;
         let pixels = match if plane_view {
             Ok(Cow::Owned(pixels))
         } else {
@@ -1044,6 +1047,7 @@ fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sen
         ) {
             Ok(kinds) => {
                 let _ = tx.send(ExportEvent::Completed(ExportSuccess {
+                    ai_results,
                     label: entry.label.clone(),
                     path: path.clone(),
                 }));
@@ -1171,16 +1175,53 @@ pub(crate) fn decode_export_composite<'a>(
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RenderedExportImage {
+    pub(crate) image: egui::ColorImage,
+    pub(crate) ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+}
+impl std::ops::Deref for RenderedExportImage {
+    type Target = egui::ColorImage;
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+impl RenderedExportImage {
+    fn plain(image: egui::ColorImage) -> Self {
+        Self {
+            image,
+            ai_results: Vec::new(),
+        }
+    }
+    fn spread(left: Self, right: Self) -> Result<Self, String> {
+        let image = crate::capture::combine_spread_color_images(&left, &right)?;
+        let mut ai_results = left.ai_results;
+        ai_results.extend(right.ai_results);
+        Ok(Self { image, ai_results })
+    }
+}
+impl PartialEq<egui::ColorImage> for RenderedExportImage {
+    fn eq(&self, other: &egui::ColorImage) -> bool {
+        self.image == *other
+    }
+}
+impl PartialEq<RenderedExportImage> for egui::ColorImage {
+    fn eq(&self, other: &RenderedExportImage) -> bool {
+        *self == other.image
+    }
+}
+
 fn render_export_composite(
     decoded: &DecodedExportComposite<'_>,
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     match decoded {
-        DecodedExportComposite::PlaneView(request) => {
-            request.color_image().map_err(ExportRenderError::Failed)
-        }
+        DecodedExportComposite::PlaneView(request) => request
+            .color_image()
+            .map(RenderedExportImage::plain)
+            .map_err(ExportRenderError::Failed),
         DecodedExportComposite::Single(decoded) => render_export_page(
             decoded.edits,
             decoded.image.clone(),
@@ -1203,7 +1244,7 @@ fn render_export_composite(
                 crop_override,
                 cancel,
             )?;
-            Ok(crate::capture::combine_spread_color_images(&left, &right)?)
+            Ok(RenderedExportImage::spread(left, right)?)
         }
     }
 }
@@ -1213,11 +1254,12 @@ pub(crate) fn render_export_composite_owned(
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     match decoded {
-        DecodedExportComposite::PlaneView(request) => {
-            request.color_image().map_err(ExportRenderError::Failed)
-        }
+        DecodedExportComposite::PlaneView(request) => request
+            .color_image()
+            .map(RenderedExportImage::plain)
+            .map_err(ExportRenderError::Failed),
         DecodedExportComposite::Single(decoded) => {
             render_export_page(decoded.edits, decoded.image, preset, crop_override, cancel)
         }
@@ -1225,7 +1267,7 @@ pub(crate) fn render_export_composite_owned(
             let left = render_export_page(left.edits, left.image, preset, crop_override, cancel)?;
             let right =
                 render_export_page(right.edits, right.image, preset, crop_override, cancel)?;
-            Ok(crate::capture::combine_spread_color_images(&left, &right)?)
+            Ok(RenderedExportImage::spread(left, right)?)
         }
     }
 }
@@ -1236,8 +1278,12 @@ fn render_export_page(
     preset: Option<&ConcealPreset>,
     crop_override: Option<(crate::export_crop::CropRect, [usize; 2])>,
     cancel: &Arc<AtomicBool>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<RenderedExportImage, ExportRenderError> {
     crate::books::compose_export_entry(decoded, edits, preset, crop_override, Arc::clone(cancel))
+        .map(|result| RenderedExportImage {
+            image: result.image,
+            ai_results: vec![result.info],
+        })
         .map_err(|message| {
             if cancel.load(Ordering::Relaxed) {
                 ExportRenderError::Cancelled

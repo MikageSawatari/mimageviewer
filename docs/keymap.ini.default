@@ -525,6 +525,8 @@
 # FsAiModelNext = U ; AIモデルを次へ切り替える
 # FsAiModelPrev = Shift+U ; AIモデルを前へ切り替える
 # FsAiModelReset = Alt+U ; AIモデルを標準に戻す
+# FsMangaScopeCycle = none ; 白黒漫画モデルの適用範囲を切り替える
+# FsMangaScaleCycle = none ; 白黒漫画モデルの倍率を切り替える
 # FsAiModelAuto = none ; AIモデルを自動（画像タイプ判別）にする
 # FsAiModelRealEsrganX4Plus = none ; AIモデルを写真・CG（ノイズ除去強）にする
 # FsAiModelRealEsrganAnime6B = none ; AIモデルをイラスト・アニメにする

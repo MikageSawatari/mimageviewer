@@ -497,6 +497,7 @@ pub enum AddonKind {
     Vlm,
     Depth,
     Asr,
+    MangaJaNai,
 }
 
 impl AddonKind {
@@ -505,6 +506,7 @@ impl AddonKind {
             Self::Vlm => "VLM",
             Self::Depth => "Depth",
             Self::Asr => "ASR",
+            Self::MangaJaNai => "MangaJaNai",
         }
     }
     pub(crate) fn cancelled(self) -> &'static str {
@@ -512,6 +514,7 @@ impl AddonKind {
             Self::Vlm => http::CANCELLED,
             Self::Depth => "Depth installation cancelled",
             Self::Asr => "ASR installation cancelled",
+            Self::MangaJaNai => "MangaJaNai installation cancelled",
         }
     }
     fn scan_thread_name(self) -> &'static str {
@@ -519,6 +522,7 @@ impl AddonKind {
             Self::Vlm => "vlm-model-scan",
             Self::Depth => "depth-model-scan",
             Self::Asr => "asr-model-scan",
+            Self::MangaJaNai => "mangajanai-model-scan",
         }
     }
     fn install_thread_name(self) -> &'static str {
@@ -526,6 +530,7 @@ impl AddonKind {
             Self::Vlm => "vlm-model-install",
             Self::Depth => "depth-model-install",
             Self::Asr => "asr-model-install",
+            Self::MangaJaNai => "mangajanai-model-install",
         }
     }
     fn remove_thread_name(self) -> &'static str {
@@ -533,6 +538,7 @@ impl AddonKind {
             Self::Vlm => "vlm-model-remove",
             Self::Depth => "depth-model-remove",
             Self::Asr => "asr-model-remove",
+            Self::MangaJaNai => "mangajanai-model-remove",
         }
     }
     pub fn index_name(self) -> &'static str {
@@ -540,6 +546,7 @@ impl AddonKind {
             Self::Vlm => INDEX_NAME,
             Self::Depth => "depth-model-index.json",
             Self::Asr => "asr-model-index.json",
+            Self::MangaJaNai => "mangajanai-model-index.json",
         }
     }
     pub fn default_base_url(self) -> &'static str {
@@ -551,13 +558,17 @@ impl AddonKind {
             Self::Asr => {
                 "https://github.com/MikageSawatari/mimageviewer/releases/download/asr-model-v1"
             }
+            Self::MangaJaNai => {
+                "https://github.com/MikageSawatari/mimageviewer/releases/download/mangajanai-model-v1"
+            }
         }
     }
-    fn base_url(self) -> String {
+    pub(crate) fn base_url(self) -> String {
         let variable = match self {
             Self::Vlm => "MIV_VLM_MODEL_BASE_URL",
             Self::Depth => "MIV_DEPTH_MODEL_BASE_URL",
             Self::Asr => "MIV_ASR_MODEL_BASE_URL",
+            Self::MangaJaNai => "MIV_MANGAJANAI_MODEL_BASE_URL",
         };
         #[cfg(debug_assertions)]
         if let Ok(value) = std::env::var(variable) {
@@ -620,6 +631,7 @@ impl ModelIndex {
             AddonKind::Vlm => self.validate(),
             AddonKind::Depth => crate::depth_addon::validate_index(self),
             AddonKind::Asr => crate::asr_addon::validate_index(self),
+            AddonKind::MangaJaNai => crate::mangajanai_addon::validate_index(self),
         }
     }
 
@@ -867,6 +879,9 @@ impl ModelAddon {
 
     pub fn start_install(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
+        if self.kind == AddonKind::MangaJaNai {
+            return Err("Use the GUI MangaJaNai addon owner".into());
+        }
         let kind = self.kind;
         let running = self.spawn(kind.install_thread_name(), move |root, cancel, tx| {
             let result = install_for_kind(kind, &root, &kind.base_url(), &cancel, tx);
@@ -895,6 +910,9 @@ impl ModelAddon {
 
     pub fn start_remove(&mut self) -> Result<(), String> {
         self.ensure_idle()?;
+        if self.kind == AddonKind::MangaJaNai {
+            return Err("Use the GUI MangaJaNai addon owner".into());
+        }
         let kind = self.kind;
         let running = self.spawn(kind.remove_thread_name(), move |root, _, _| {
             let event = match remove_for_kind(kind, &root) {
@@ -1044,6 +1062,26 @@ fn scan_inner(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<AddonStatus>, String> {
+    let Some((index, pack)) = scan_verified_pack(kind, root, cancel)? else {
+        return Ok(None);
+    };
+    Ok(Some(AddonStatus::Valid {
+        model_id: index.model_id.clone(),
+        bytes: index.total_bytes(),
+        model_path: pack.join(&index.file(FileKind::Model).name),
+        mmproj_path: index
+            .files
+            .iter()
+            .find(|file| file.kind == FileKind::Mmproj)
+            .map(|file| pack.join(&file.name)),
+    }))
+}
+/// Worker-only verification of every indexed file, without consuming removal markers.
+pub(crate) fn scan_verified_pack(
+    kind: AddonKind,
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<(ModelIndex, PathBuf)>, String> {
     let label = kind.label();
     reject_links_for_kind(kind, root)?;
     let pointer_path = root.join("active.json");
@@ -1088,19 +1126,10 @@ fn scan_inner(
             return Err(format!("{label} file is corrupt: {}", file.name));
         }
     }
-    Ok(Some(AddonStatus::Valid {
-        model_id: index.model_id.clone(),
-        bytes: index.total_bytes(),
-        model_path: pack.join(&index.file(FileKind::Model).name),
-        mmproj_path: index
-            .files
-            .iter()
-            .find(|file| file.kind == FileKind::Mmproj)
-            .map(|file| pack.join(&file.name)),
-    }))
+    Ok(Some((index, pack)))
 }
 
-fn remove_tree(kind: AddonKind, path: &Path) -> Result<(), String> {
+pub(crate) fn remove_tree(kind: AddonKind, path: &Path) -> Result<(), String> {
     let label = kind.label();
     reject_links_for_kind(kind, path)?;
     if !path
@@ -1148,11 +1177,20 @@ fn install_for_kind(
     cancel: &AtomicBool,
     tx: &mpsc::SyncSender<WorkerMessage>,
 ) -> Result<String, String> {
+    install_with_progress_for_kind(kind, root, base, cancel, &|progress| {
+        let _ = tx.try_send(WorkerMessage::Progress(progress));
+    })
+}
+
+pub(crate) fn install_with_progress_for_kind(
+    kind: AddonKind,
+    root: &Path,
+    base: &str,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(InstallProgress),
+) -> Result<String, String> {
     let label = kind.label();
-    let raw = http::fetch_index_for_kind(kind, &format!("{base}/{}", kind.index_name()), cancel)?;
-    let index: ModelIndex =
-        serde_json::from_slice(&raw).map_err(|e| format!("Invalid {label} index: {e}"))?;
-    index.validate_for(kind)?;
+    let (index, raw) = fetch_validated_index_for_kind(kind, base, cancel)?;
     reject_links_for_kind(kind, root)?;
     let downloads = root.join("downloads").join(&index.model_id);
     reject_links_for_kind(kind, &downloads)?;
@@ -1187,7 +1225,7 @@ fn install_for_kind(
     for file in &index.files {
         let staged_file = staging.join(&file.name);
         reject_links_for_kind(kind, &staged_file)?;
-        let _ = tx.try_send(WorkerMessage::Progress(InstallProgress::Verifying));
+        progress(InstallProgress::Verifying);
         match fs::metadata(&staged_file) {
             Ok(metadata) if metadata.is_file() && metadata.len() == file.bytes => {
                 if http::sha256_file_for_kind(kind, &staged_file, cancel)?
@@ -1213,10 +1251,10 @@ fn install_for_kind(
                         }
                     }
                     done += file.bytes;
-                    let _ = tx.try_send(WorkerMessage::Progress(InstallProgress::Downloading {
+                    progress(InstallProgress::Downloading {
                         bytes_done: done,
                         bytes_total: index.total_bytes(),
-                    }));
+                    });
                     continue;
                 }
             }
@@ -1250,11 +1288,10 @@ fn install_for_kind(
                     if current == bytes
                         || last_progress.elapsed() >= std::time::Duration::from_millis(50)
                     {
-                        let _ =
-                            tx.try_send(WorkerMessage::Progress(InstallProgress::Downloading {
-                                bytes_done: done + current,
-                                bytes_total: index.total_bytes(),
-                            }));
+                        progress(InstallProgress::Downloading {
+                            bytes_done: done + current,
+                            bytes_total: index.total_bytes(),
+                        });
                         last_progress = std::time::Instant::now();
                     }
                 },
@@ -1262,7 +1299,7 @@ fn install_for_kind(
             done += bytes;
             sources.push(partial);
         }
-        let _ = tx.try_send(WorkerMessage::Progress(InstallProgress::Concatenating));
+        progress(InstallProgress::Concatenating);
         concatenate_for_kind(kind, &sources, &staged_file, file, cancel)?;
         // Verified source assets can be removed only after the whole file matches.
         for source in sources {
@@ -1282,7 +1319,7 @@ fn install_for_kind(
     // Commit boundary: once replacing the destination starts, finish publishing
     // rather than allowing cancellation to leave the old pointer without a pack.
     remove_tree(kind, &destination)?;
-    let _ = tx.try_send(WorkerMessage::Progress(InstallProgress::Installing));
+    progress(InstallProgress::Installing);
     fs::rename(&staging, &destination).map_err(|e| format!("Publish {label} model: {e}"))?;
     fs::write(destination.join("INSTALL_OK"), b"1\n")
         .map_err(|e| format!("Write {label} sentinel: {e}"))?;
@@ -1298,6 +1335,19 @@ fn install_for_kind(
     fs::rename(temporary, root.join("active.json"))
         .map_err(|e| format!("Publish {label} pointer: {e}"))?;
     Ok(index.model_id)
+}
+
+/// Worker-only metadata request, also used by the download confirmation screen.
+pub(crate) fn fetch_validated_index_for_kind(
+    kind: AddonKind,
+    base: &str,
+    cancel: &AtomicBool,
+) -> Result<(ModelIndex, Vec<u8>), String> {
+    let raw = http::fetch_index_for_kind(kind, &format!("{base}/{}", kind.index_name()), cancel)?;
+    let index: ModelIndex =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid {} index: {e}", kind.label()))?;
+    index.validate_for(kind)?;
+    Ok((index, raw))
 }
 
 fn concatenate_for_kind(

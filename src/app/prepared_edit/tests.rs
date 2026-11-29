@@ -542,6 +542,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         app.final_ai_cache.insert(
             key,
             FinalAiEntry {
+                info: Default::default(),
                 diagnostic_metadata: None,
                 canonical_dims: None,
                 source_size: pixels.size,
@@ -577,6 +578,7 @@ fn completed_erase_pixels_are_the_input_and_after_ai_does_not_reapply_adjustment
         assert_eq!(
             app.final_composite_cache[&final_key].ai_applied,
             Some(FinalAiStages {
+                info: Default::default(),
                 denoise: false,
                 upscale: used_upscale
             })
@@ -1698,4 +1700,182 @@ fn started_b_worker_finishes_its_annotation_inside_park_without_starting_a_new_j
         .unwrap();
     assert_eq!(app.final_prepare_cpu.snapshot().bytes, 0);
     assert!(app.final_effect_pending.is_empty());
+}
+
+fn mangajanai_ai_result(
+    app: &mut App,
+    idx: usize,
+    info: crate::ai::upscale_selection::AiResultInfo,
+) -> FinalAiKey {
+    let mut params = app.effective_params(idx).clone();
+    params.upscale_model = Some("realesr_general_v3".into());
+    params.manga_upscale = Some("all:2x".into());
+    app.adjustment_page_params.insert(idx, params.clone());
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+    let source_size = match app.fs_cache.get(&idx).unwrap() {
+        FsCacheEntry::Static { pixels, .. } => pixels.size,
+        _ => panic!("still"),
+    };
+    let key = app
+        .final_ai_key_for_pixels(app.current_edit_result_key(idx), source_size, &params)
+        .unwrap();
+    let pixels = Arc::new(egui::ColorImage::filled(source_size, egui::Color32::GOLD));
+    app.final_ai_cache.insert(
+        key,
+        FinalAiEntry {
+            diagnostic_metadata: None,
+            canonical_dims: None,
+            source_size,
+            pixels,
+            used_upscale: info.upscale_model.is_some(),
+            info,
+        },
+    );
+    key
+}
+
+#[test]
+fn mangajanai_live_retained_and_both_prepared_after_ai_inputs_keep_result_info() {
+    use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+    for info in [
+        AiResultInfo {
+            upscale_model: Some(crate::ai::ModelKind::UpscaleMangaJaNai2x1500p),
+            manga_unavailable: None,
+        },
+        AiResultInfo {
+            upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        },
+        AiResultInfo {
+            upscale_model: None,
+            manga_unavailable: Some(MangaUnavailable::NotInstalled),
+        },
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.settings.retained_final_ai_cache_max_entries = 8;
+        app.settings.retained_final_ai_cache_max_mib = 8;
+        let key = mangajanai_ai_result(&mut app, 1, info);
+        let original = app.final_ai_cache[&key].clone();
+        let retained = app
+            .retained_final_ai_key_for(1, key, original.source_size)
+            .unwrap();
+        let epoch = app.retained_final_ai_epoch;
+        assert!(app.insert_retained_final_ai_with_key_and_dimensions(
+            1,
+            retained,
+            epoch,
+            original.pixels.clone(),
+            original.used_upscale,
+            None,
+            info
+        ));
+        app.final_ai_cache.remove(&key);
+        let restored = app
+            .lookup_retained_final_ai(1, key, original.source_size)
+            .unwrap();
+        assert_eq!(restored.info, info);
+        assert!(Arc::ptr_eq(&original.pixels, &restored.pixels));
+        app.final_ai_cache.insert(key, restored);
+        let (_, pixels, _, _, stages) = app.final_prepare_plan_from_resident(1).unwrap();
+        assert!(Arc::ptr_eq(&pixels, &original.pixels));
+        assert_eq!(stages.unwrap().info, info);
+        let input = app.prepared_edit_input(1).unwrap();
+        match &input.final_input {
+            PreparedFinalInput::AfterAi(pixels, stages) => {
+                assert!(Arc::ptr_eq(pixels, &original.pixels));
+                assert_eq!(stages.info, info)
+            }
+            _ => panic!("AfterAi"),
+        }
+        let key = ready(&mut app, &ctx, input);
+        assert_eq!(
+            app.final_effect_pending[&key].ai_applied.unwrap().info,
+            info
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn mangajanai_preparing_one_context_does_not_change_sibling_prepared_result() {
+    use crate::ai::upscale_selection::{AiResultInfo, MangaUnavailable};
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let sibling_info = AiResultInfo {
+        upscale_model: Some(crate::ai::ModelKind::UpscaleRealEsrGeneralV3),
+        manga_unavailable: Some(MangaUnavailable::RemovalPending),
+    };
+    let window = 991925;
+    let sibling = app.build_active_context_for_test(Some(window), DetachedSource::Image, |owner| {
+        seed_context(owner, &ctx);
+        owner.viewer_presentation = ViewerPresentation::DetachedWindow;
+        owner.detached_viewer_independent_active = true;
+        owner.set_detached_window_binding_for_test(Some(window));
+    });
+    let (key, cancel, source, result_pixels) = app
+        .with_active_viewer_context(|owner| {
+            owner.activate_mounted_as_independent_detached(window);
+            let ai_key = mangajanai_ai_result(owner, 1, sibling_info);
+            let source = owner.final_ai_cache[&ai_key].pixels.clone();
+            let input = owner.prepared_edit_input(1).unwrap();
+            let key = ready(owner, &ctx, input);
+            (
+                key,
+                owner.final_effect_pending[&key].cancel.clone(),
+                source,
+                match &owner.final_effect_pending[&key].state {
+                    FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) => ready
+                        .output
+                        .as_ref()
+                        .unwrap()
+                        .final_pixels
+                        .as_ref()
+                        .unwrap()
+                        .clone(),
+                    _ => panic!("prepared result"),
+                },
+            )
+        })
+        .unwrap();
+    let info = AiResultInfo {
+        upscale_model: None,
+        manga_unavailable: Some(MangaUnavailable::NotInstalled),
+    };
+    mangajanai_ai_result(&mut app, 1, info);
+    let input = app.prepared_edit_input(1).unwrap();
+    let own = ready(&mut app, &ctx, input);
+    assert_eq!(
+        app.final_effect_pending[&own].ai_applied.unwrap().info,
+        info
+    );
+    app.with_viewer_context(sibling, |owner| {
+        assert_eq!(owner.final_effect_pending.len(), 1);
+        let pending = &owner.final_effect_pending[&key];
+        let FinalEffectState::CpuReady(FinalEffectReady::Edited(ready)) = &pending.state else {
+            panic!("same prepared state")
+        };
+        assert!(Arc::ptr_eq(
+            ready
+                .output
+                .as_ref()
+                .unwrap()
+                .final_pixels
+                .as_ref()
+                .unwrap(),
+            &result_pixels
+        ));
+        assert!(Arc::ptr_eq(&pending.cancel, &cancel));
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(pending.ai_applied.unwrap().info, sibling_info);
+        match &ready.input.final_input {
+            PreparedFinalInput::AfterAi(pixels, stages) => {
+                assert!(Arc::ptr_eq(pixels, &source));
+                assert_eq!(stages.info, sibling_info)
+            }
+            _ => panic!("unchanged sibling AfterAi"),
+        }
+    })
+    .unwrap();
 }

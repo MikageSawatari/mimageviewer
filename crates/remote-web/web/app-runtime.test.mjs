@@ -1459,6 +1459,42 @@ test("adjustment tabs keep shared actions outside and preserve range pointer han
   }
 });
 
+test("MangaJaNai planned label refreshes from server state on adjustment reload", async () => {
+  const panel = new ViewerAdjustmentPanel();
+  panel.currentTarget = () => ({ address: TEST_PAGE_ADDRESS, identity: "mangajanai-reload" });
+  const originalFetch = globalThis.fetch;
+  let label = "白黒漫画モデル: モノクロのページだけ / 自動 (適用予定)";
+  let enabled = true;
+  let reloads = 0;
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(JSON.parse(options.body).kind, "get_adjustment_state");
+    reloads += 1;
+    return new Response(JSON.stringify({ adjustment_state: {
+      selected_scope: "standard",
+      standard_available: true,
+      effective_values: {},
+      effective_ai_enabled: enabled,
+      read_only: { manga_overlay_label: label },
+    } }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    label = "白黒漫画モデル: すべてのページ / 2 倍 (適用予定)";
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, `この設定では、表示時に AI 処理を行います。 ${label}`);
+    label = null;
+    enabled = false;
+    await panel.refresh();
+    assert.equal(panel.aiAvailability.textContent, "この設定では、表示時に AI 処理を行いません。");
+    assert.equal(reloads, 4);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("post filter groups keep server order and show the paint-time note once in basic", async () => {
   const panel = new ViewerAdjustmentPanel();
   const catalog = normalizeRemotePostFilterState({
@@ -4938,7 +4974,7 @@ test("reading progress retains requested raw scope when the visible ZIP level co
     if (url.pathname === "/api/write") {
       const body = JSON.parse(init.body);
       if (body.kind === "record_reading_progress") {
-        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "74",
+        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "75",
           "a collapsed-root progress POST attests the raw-context contract");
         const paths = url.searchParams.getAll("path");
         const expandAddress = ({ path_query_index, ...address }) => {

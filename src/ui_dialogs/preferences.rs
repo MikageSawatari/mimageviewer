@@ -488,6 +488,7 @@ pub(crate) enum PreferencesPage {
     AiBackend,
     AiCaption,
     DepthAddon,
+    MangaAddon,
     Cache,
     Folder,
     /// v1.7.0: 製本（本棚の保存先ルート）
@@ -697,6 +698,7 @@ impl PreferencesPage {
         Self::AiBackend,
         Self::AiCaption,
         Self::DepthAddon,
+        Self::MangaAddon,
         Self::Cache,
         Self::Folder,
         Self::Book,
@@ -740,6 +742,7 @@ impl PreferencesPage {
             Self::AiBackend => "AI バックエンド",
             Self::AiCaption => "AI 説明文",
             Self::DepthAddon => "3D 写真の追加モデル",
+            Self::MangaAddon => "白黒漫画モデル",
             Self::Cache => "キャッシュ",
             Self::Folder => "フォルダ・ファイル",
             Self::Book => "製本",
@@ -1023,6 +1026,7 @@ const TREE: &[TreeCategory] = &[
         children: &[
             PreferencesPage::AiCaption,
             PreferencesPage::DepthAddon,
+            PreferencesPage::MangaAddon,
             PreferencesPage::EditingAddon,
             PreferencesPage::OperationScript,
             PreferencesPage::Developer,
@@ -1479,6 +1483,10 @@ pub(crate) struct PreferencesState {
     pub editing_addon_status: crate::editing_addon::AddonStatus,
     pub vlm_view: super::vlm_addon::VlmPreferencesView,
     pub depth_view: super::depth_addon::DepthPreferencesView,
+    pub manga_view: super::mangajanai_addon::PreferencesView,
+    pub manga_download_requested: bool,
+    pub manga_remove_requested: bool,
+    pub manga_folder_requested: bool,
     pub depth_download_requested: bool,
     pub depth_remove_requested: bool,
     pub depth_folder_requested: bool,
@@ -2010,6 +2018,10 @@ impl PreferencesState {
             editing_addon_status: crate::editing_addon::AddonStatus::Missing,
             vlm_view: Default::default(),
             depth_view: Default::default(),
+            manga_view: Default::default(),
+            manga_download_requested: false,
+            manga_remove_requested: false,
+            manga_folder_requested: false,
             depth_download_requested: false,
             depth_remove_requested: false,
             depth_folder_requested: false,
@@ -3548,6 +3560,7 @@ impl App {
         }
         self.refresh_vlm_preferences(ctx);
         self.refresh_depth_preferences();
+        self.refresh_manga_preferences();
         // A fresh draft gets a fresh ScrollArea id, with one explicit restore.
         // This also works when close and reopen happen without a hidden frame.
         let mut restore_scroll_y = (self
@@ -4179,6 +4192,7 @@ impl App {
 
         self.process_vlm_preferences_requests(ctx);
         self.process_depth_preferences_requests(ctx);
+        self.process_manga_preferences_requests(ctx);
 
         // 「インストール先を開く」が押されていたら Explorer で開く。
         if let Some(ps) = self.pref_state.as_mut() {
@@ -4804,6 +4818,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut PreferencesState, enter_pressed: boo
         PreferencesPage::AiBackend => page_ai_backend(ui, state),
         PreferencesPage::AiCaption => page_ai_caption(ui, state),
         PreferencesPage::DepthAddon => page_depth_addon(ui, state),
+        PreferencesPage::MangaAddon => page_manga_addon(ui, state),
         PreferencesPage::Cache => page_cache(ui, state),
         PreferencesPage::Folder => page_folder(ui, state),
         PreferencesPage::Book => page_book(ui, state),

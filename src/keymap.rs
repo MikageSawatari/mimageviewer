@@ -1868,6 +1868,8 @@ pub enum KeyAction {
     FsAiModelNext,
     FsAiModelPrev,
     FsAiModelReset,
+    FsMangaScopeCycle,
+    FsMangaScaleCycle,
     FsAiModelAuto,
     FsAiModelRealEsrganX4Plus,
     FsAiModelRealEsrganAnime6B,
@@ -2527,6 +2529,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsAiModelNext,
     KeyAction::FsAiModelPrev,
     KeyAction::FsAiModelReset,
+    KeyAction::FsMangaScopeCycle,
+    KeyAction::FsMangaScaleCycle,
     KeyAction::FsAiModelAuto,
     KeyAction::FsAiModelRealEsrganX4Plus,
     KeyAction::FsAiModelRealEsrganAnime6B,
@@ -4865,6 +4869,8 @@ impl KeyAction {
             FsAiModelNext => "FsAiModelNext",
             FsAiModelPrev => "FsAiModelPrev",
             FsAiModelReset => "FsAiModelReset",
+            FsMangaScopeCycle => "FsMangaScopeCycle",
+            FsMangaScaleCycle => "FsMangaScaleCycle",
             FsAiModelAuto => "FsAiModelAuto",
             FsAiModelRealEsrganX4Plus => "FsAiModelRealEsrganX4Plus",
             FsAiModelRealEsrganAnime6B => "FsAiModelRealEsrganAnime6B",
@@ -5689,6 +5695,8 @@ impl KeyAction {
             FsAiModelNext => "AIモデルを次へ切り替える",
             FsAiModelPrev => "AIモデルを前へ切り替える",
             FsAiModelReset => "AIモデルを標準に戻す",
+            FsMangaScopeCycle => "白黒漫画モデルの適用範囲を切り替える",
+            FsMangaScaleCycle => "白黒漫画モデルの倍率を切り替える",
             FsAiModelAuto => "AIモデルを自動（画像タイプ判別）にする",
             FsAiModelRealEsrganX4Plus => "AIモデルを写真・CG（ノイズ除去強）にする",
             FsAiModelRealEsrganAnime6B => "AIモデルをイラスト・アニメにする",
@@ -6327,6 +6335,8 @@ impl KeyAction {
             | FsAiModelNext
             | FsAiModelPrev
             | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
             | FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B
@@ -6933,6 +6943,8 @@ impl KeyAction {
             | FsAiModelNext
             | FsAiModelPrev
             | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
             | FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B
@@ -7556,6 +7568,7 @@ impl KeyAction {
             FsAiModelNext => ChordList::one(Chord::key(U)),
             FsAiModelPrev => ChordList::one(Chord::shift(U)),
             FsAiModelReset => ChordList::one(Chord::alt(U)),
+            FsMangaScopeCycle | FsMangaScaleCycle => ChordList::EMPTY,
             FsAiModelAuto
             | FsAiModelRealEsrganX4Plus
             | FsAiModelRealEsrganAnime6B

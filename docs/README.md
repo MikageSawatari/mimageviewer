@@ -169,6 +169,7 @@
 | [auto-conceal-detection-plan.md](auto-conceal-detection-plan.md) | §1.914 消しゴム・隠蔽加工・補正レイヤー共通のマスク自動検出。同梱 YuNet と BYO の Ultralytics detect / segment、App 共通の一覧 worker、要求の検出器情報の複製、図形と輪郭パッチ。段 2 の実装・未実施検証は §23、公開モデルの表とライセンス調査は §8・§17 |
 | [depth-parallax-plan.md](depth-parallax-plan.md) | **設計・実装前レビュー待ち** (ブランチ `depth-parallax`)。「3D 写真」モード: 表示中テクスチャから深度を推定し視差シェーダで描く、パネル・マウス追従・GIF / APNG / MP4 書き出し、モデルの追加ダウンロード |
 | [depth-parallax-research.md](depth-parallax-research.md) | 3D 写真の調査とスパイク結果。既存製品の手法、モデルのライセンス、描画方式、所要時間・VRAM・fp16 化の計測 |
+| [mangajanai-925-plan.md](mangajanai-925-plan.md) | **§1.925 調査・設計 (2026-11-28、R5: 配布方式を利用者が決定)、実装は未着手**。漫画向け MangaJaNai (CC BY-NC 4.0、V1 の公開時は CC BY-NC-SA 4.0) を AI アップスケールに追加する。ほかの追加モデルと同じく mIV の GitHub Releases に無変更のファイルを置き、ライセンスは来歴を併記する。非営利条件・変更の表示の整理、Release の資産と公開作業、実ファイルで確かめる点、「倍率は手動・元の高さで自動」の選び方、DirectML だけの初版、未導入時・リモート・キー操作の扱い |
 | [panorama-360-view-plan.md](panorama-360-view-plan.md) | **コード実装済み・実素材／実機性能の手動確認は記録上未確認**。360° パノラマ表示、GPano crop、mipmap、settle refinement、fullscreen 合成の現行仕様と設計経緯 |
 | [fullscreen-side-panel-mode-plan.md](fullscreen-side-panel-mode-plan.md) | **実装済み・手動実機確認は記録上未確認**。静止画・動画・音楽で共通のサイドパネル表示モード仕様 |
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |

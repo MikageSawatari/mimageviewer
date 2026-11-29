@@ -288,5 +288,11 @@ mod tests {
             assert_eq!(manager.model_path(kind), Some(path));
         }
         assert_eq!(ModelManager::model_filename(ModelKind::SubjectMatte), None);
+        // MangaJaNai resolves exclusively from an admitted addon snapshot or an
+        // explicit bench path. The generic manager never scans its addon root.
+        for entry in crate::mangajanai_addon::MODELS {
+            assert_eq!(ModelManager::model_filename(entry.kind), None);
+            assert_eq!(manager.model_path(entry.kind), None);
+        }
     }
 }

@@ -47,7 +47,21 @@ impl EditedClipboardPages {
 
 pub(crate) struct EditedClipboardCopyPending {
     cancel: Arc<AtomicBool>,
-    rx: mpsc::Receiver<ClipboardImageWriteResult>,
+    rx: mpsc::Receiver<EditedCopyResult>,
+}
+
+#[derive(Debug)]
+struct EditedCopyResult {
+    write: ClipboardImageWriteResult,
+    ai_results: Vec<crate::ai::upscale_selection::AiResultInfo>,
+}
+impl From<ClipboardImageWriteResult> for EditedCopyResult {
+    fn from(write: ClipboardImageWriteResult) -> Self {
+        Self {
+            write,
+            ai_results: Vec::new(),
+        }
+    }
 }
 
 impl Drop for EditedClipboardCopyPending {
@@ -58,10 +72,10 @@ impl Drop for EditedClipboardCopyPending {
 
 /// Kept separate from the real renderer/writer so worker lifetime and wake contracts
 /// can be tested without touching the OS clipboard or starting an application.
-fn spawn_worker(
+fn spawn_worker<R: Into<EditedCopyResult> + Send + 'static>(
     ctx: egui::Context,
     lease: LocalAiActivityLease,
-    work: impl FnOnce(&Arc<AtomicBool>) -> ClipboardImageWriteResult + Send + 'static,
+    work: impl FnOnce(&Arc<AtomicBool>) -> R + Send + 'static,
 ) -> Result<EditedClipboardCopyPending, String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = Arc::clone(&cancel);
@@ -70,7 +84,7 @@ fn spawn_worker(
         .name("clipboard-edited-copy".into())
         .spawn(move || {
             let _lease = lease;
-            let result = work(&worker_cancel);
+            let result = work(&worker_cancel).into();
             let _ = tx.send(result);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         })
@@ -82,7 +96,7 @@ fn render_pages(
     pages: &EditedClipboardPages,
     cancel: &Arc<AtomicBool>,
     raw: Option<&crate::raw::RawDecodeContext>,
-) -> Result<egui::ColorImage, ExportRenderError> {
+) -> Result<crate::export_dialog::RenderedExportImage, ExportRenderError> {
     fn decode<'a>(
         page: &'a EditedClipboardPage,
         cancel: &Arc<AtomicBool>,
@@ -121,11 +135,14 @@ fn run_copy(
     raw: &crate::raw::RawDecodeContext,
     request: EditedClipboardWriteRequest,
     cancel: &Arc<AtomicBool>,
-) -> ClipboardImageWriteResult {
+) -> EditedCopyResult {
     let started = std::time::Instant::now();
     let mut size = None;
+    let mut ai_results = Vec::new();
     let result = match render_pages(pages, cancel, Some(raw)) {
         Ok(image) => {
+            ai_results = image.ai_results;
+            let image = image.image;
             size = Some(image.size);
             if cancel.load(Ordering::Acquire) {
                 ClipboardImageWriteResult::Superseded
@@ -169,7 +186,10 @@ fn run_copy(
             ],
         );
     }
-    result
+    EditedCopyResult {
+        write: result,
+        ai_results,
+    }
 }
 
 impl App {
@@ -241,13 +261,17 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => {
                 let message = "画像コピーの処理が中断されました".to_string();
                 crate::logger::log(&message);
-                ClipboardImageWriteResult::Failed(message)
+                ClipboardImageWriteResult::Failed(message).into()
             }
         };
         self.edited_clipboard_copy = None;
-        match result {
+        let mut notes = crate::ai::upscale_selection::AiNoteCounts::default();
+        for info in result.ai_results {
+            notes.add(info);
+        }
+        match result.write {
             ClipboardImageWriteResult::Written => {
-                self.show_feedback_toast("編集を反映した画像をコピーしました".to_string());
+                self.show_feedback_toast(format!("編集を反映した画像をコピーしました{}", notes.suffix()));
             }
             ClipboardImageWriteResult::Superseded => {}
             ClipboardImageWriteResult::ClipboardChanged => self.show_feedback_warning(
@@ -266,6 +290,29 @@ mod tests;
 
 #[cfg(test)]
 mod worker_tests {
+    #[test]
+    fn mangajanai_edited_copy_completion_keeps_the_results_note() {
+        let mut app = crate::app::setup_app_for_test();
+        let (tx, rx) = mpsc::channel();
+        tx.send(EditedCopyResult {
+            write: ClipboardImageWriteResult::Written,
+            ai_results: vec![crate::ai::upscale_selection::AiResultInfo {
+                upscale_model: None,
+                manga_unavailable: Some(
+                    crate::ai::upscale_selection::MangaUnavailable::NotInstalled,
+                ),
+            }],
+        })
+        .unwrap();
+        app.edited_clipboard_copy = Some(EditedClipboardCopyPending {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        app.feedback_toasts_for_test.clear();
+        app.poll_edited_clipboard_copy();
+        assert!(app.feedback_toasts_for_test[0].0.contains("拡大なし 1 件"));
+    }
+
     use super::*;
     use crate::bake_stage::BakeStage;
     use crate::export_dialog::{ExportComposite, ExportPageComposite};
@@ -328,6 +375,7 @@ mod worker_tests {
                     run: Box::new(|image, _| {
                         let [w, h] = image.size;
                         Ok(crate::books::BookAiResult {
+                            info: Default::default(),
                             image: egui::ColorImage::new(
                                 [w * 2, h * 2],
                                 (0..h * 2)
@@ -396,7 +444,10 @@ mod worker_tests {
                     Arc::clone(&cancel),
                 )
                 .unwrap();
-                assert_eq!(actual, batch, "batch {stage:?}, canonical={canonical}");
+                assert_eq!(
+                    actual, batch.image,
+                    "batch {stage:?}, canonical={canonical}"
+                );
                 let spread = EditedClipboardPages::Spread {
                     left: Box::new(page(&path, stage, canonical)),
                     right: Box::new(page(&path, stage, canonical)),
@@ -537,7 +588,11 @@ mod worker_tests {
         })
         .unwrap();
         assert!(matches!(
-            pending.rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            pending
+                .rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .write,
             ClipboardImageWriteResult::Failed(_)
         ));
         assert_eq!(
@@ -582,7 +637,7 @@ mod worker_tests {
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
         assert!(
-            matches!(result, ClipboardImageWriteResult::Failed(_)),
+            matches!(result.write, ClipboardImageWriteResult::Failed(_)),
             "only the newer decode failure reaches the current receiver"
         );
     }
@@ -613,7 +668,7 @@ mod worker_tests {
         ] {
             let mut app = crate::app::setup_app_for_test();
             let (tx, rx) = mpsc::channel();
-            tx.send(result).unwrap();
+            tx.send(result.into()).unwrap();
             app.edited_clipboard_copy = Some(EditedClipboardCopyPending {
                 cancel: Arc::new(AtomicBool::new(false)),
                 rx,

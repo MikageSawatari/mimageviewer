@@ -29,6 +29,79 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn mangajanai_panel_dark() {
+    use mimageviewer::ai::upscale_selection::{
+        AiResultInfo, MangaOverlay, MangaScale, MangaScope, MangaUnavailable,
+    };
+    let mut params = mimageviewer::adjustment::AdjustParams::default();
+    params.upscale_model = Some("auto".into());
+    snapshot_with_theme_at_size(
+        "mangajanai_panel_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(292.0, 600.0),
+        None,
+        move |ui| {
+            ui.label("AI アップスケール");
+            mimageviewer::ui_mangajanai::draw_base_models(
+                ui,
+                &mut params,
+                mimageviewer::settings::AiFeatureMode::HighQuality,
+            );
+            let _ = mimageviewer::ui_mangajanai::draw_controls(
+                ui,
+                Some(MangaOverlay { scope: MangaScope::Mono, scale: MangaScale::Auto }),
+                mimageviewer::settings::AiFeatureMode::HighQuality,
+                Some(AiResultInfo {
+                    upscale_model: Some(mimageviewer::ai::ModelKind::UpscaleRealCugan4x),
+                    manga_unavailable: Some(MangaUnavailable::NotInstalled),
+                }),
+            );
+        },
+    );
+}
+
+#[test]
+fn mangajanai_download_small_light() {
+    snapshot_with_theme_at_size(
+        "mangajanai_download_small_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        egui::vec2(1093.0, 614.0),
+        None,
+        |ui| mimageviewer::draw_mangajanai_download_snapshot_fixture(ui.ctx()),
+    );
+}
+
+#[test]
+fn mangajanai_preferences_dark() {
+    snapshot_with_theme_at_size(
+        "mangajanai_preferences_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        egui::vec2(680.0, 580.0),
+        None,
+        mimageviewer::draw_mangajanai_preferences_snapshot_fixture,
+    );
+}
+
+#[test]
+fn mangajanai_download_small_viewport_actions_are_visible_and_clickable() {
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(546.5, 307.0)] {
+        for label in ["ダウンロード", "今はしない", "Close window"] {
+            let mut harness = test_ui::builder()
+                .with_context_setup(install_app_fonts)
+                .with_size(size)
+                .build_ui(|ui| {
+                    mimageviewer::draw_mangajanai_download_snapshot_fixture(ui.ctx());
+                });
+            harness.run_steps(6);
+            let bounds = harness.ctx.content_rect();
+            assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        }
+    }
+}
+
+#[test]
 fn image_combine_dialog_default_light() {
     image_combine_snapshot(
         "image_combine_dialog_default_light",
