@@ -1,6 +1,6 @@
-//! ?1.940: pinned book reading intent survives classification, preflight and hydration.
+//! Section 1.940: pinned book reading intent survives classification, preflight and hydration.
 use super::*;
-use crate::app::{AppTestEnvForTest, setup_app_for_test};
+use crate::app::*;
 use crate::grid_item::{GridItem, ThumbnailState};
 use crate::snapshot::SnapshotSourceLabel;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,9 @@ fn drain_all(app: &mut App) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         app.finish_snapshot_entry_scan_for_test();
+        app.poll_book_composition_service_for_test(&ctx);
+        app.poll_book_composition_read(&ctx);
+        app.poll_book_presentation_permission(&ctx);
         let busy = app.top_level_grid_view.open_path_classification().is_some()
             || app
                 .top_level_grid_view
@@ -31,7 +34,8 @@ fn drain_all(app: &mut App) {
                 .is_some()
             || app.zip_enumerate_pending.is_some()
             || app.pdf_enumerate_pending.is_some()
-            || app.sidecar_restore_active();
+            || app.sidecar_restore_active()
+            || app.book_deferred_open_wait_active();
         if !busy {
             break;
         }
@@ -113,6 +117,318 @@ fn assert_preflighting(app: &mut App) {
         state(app)
     );
     assert!(app.fs_nav_after_pdf_enumerate.is_none());
+}
+
+fn assert_handoff_keeps_unbound_sequence(app: &App, generation: u64) {
+    assert_eq!(app.fs_nav_locked_gen, Some(generation));
+    assert!(
+        matches!(
+            app.fs_holdover_tex.as_ref(),
+            Some(FsHoldover::FolderNavigation(_, _))
+                | Some(FsHoldover::NavigationSequence(FsNavigationSequence {
+                    target: FsNavigationSequenceTarget::FolderItems { .. },
+                    ..
+                }))
+        ),
+        "handoff must not bind to the old page or release the sequence"
+    );
+}
+
+fn cached_rar(app: &AppTestEnvForTest) -> (PathBuf, PathBuf) {
+    let source = app.tmp.path().join("cached.rar");
+    let backing = app.tmp.path().join("converted.zip");
+    std::fs::write(&source, crate::rar_loader::direct_read_test_fixture_bytes()).unwrap();
+    write_zip(&backing, &["page.png"]);
+    let metadata = std::fs::metadata(&source).unwrap();
+    app.archive_cache_db
+        .as_ref()
+        .unwrap()
+        .record(
+            &source,
+            crate::ui_helpers::mtime_secs(&metadata),
+            metadata.len() as i64,
+            crate::archive_converter::ArchiveFormat::Rar,
+            &backing,
+            std::fs::metadata(&backing).unwrap().len() as i64,
+            1,
+            false,
+        )
+        .unwrap();
+    (source, backing)
+}
+
+#[test]
+fn section1940_handed_off_keeps_lock_and_never_binds_source_page() {
+    for route in ["zip", "folder", "rar", "pdf"] {
+        for wrapper in [false, true] {
+            let mut app = setup_app_for_test();
+            let (_, zip, folder) = fixture(&app);
+            let pdf = app.tmp.path().join("book.pdf");
+            let pool = if route == "pdf" {
+                write_two_page_history_pdf(&pdf);
+                Some(crate::pdf_loader::TestPdfEnumeratePool::new(&pdf))
+            } else {
+                None
+            };
+            let destination = match route {
+                "zip" => GridItem::ZipFile(zip),
+                "folder" => {
+                    let next = app.tmp.path().join("next-folder");
+                    std::fs::create_dir(&next).unwrap();
+                    image::RgbImage::new(2, 3)
+                        .save(next.join("next.png"))
+                        .unwrap();
+                    GridItem::Folder(next)
+                }
+                "rar" => GridItem::ConvertibleArchive {
+                    path: cached_rar(&app).0,
+                    format: crate::archive_converter::ArchiveFormat::Rar,
+                },
+                "pdf" => GridItem::PdfFile(pdf),
+                _ => unreachable!(),
+            };
+            pin_pair(&mut app, GridItem::Folder(folder), destination, true);
+            let generation = app.items_generation;
+            let source_idx = app.fullscreen_idx.unwrap();
+            app.capture_fs_nav_holdover(source_idx);
+            let ctx = egui::Context::default();
+            if wrapper {
+                assert!(app.snapshot_open_entry_release_lock_if_direct(
+                    1,
+                    false,
+                    HistoryTrigger::UserChosen,
+                    Some(&ctx),
+                ));
+            } else {
+                assert_eq!(
+                    app.snapshot_open_entry_with_navigation(
+                        1,
+                        false,
+                        HistoryTrigger::UserChosen,
+                        Some(&ctx),
+                    ),
+                    SnapshotEntryOpen::HandedOff
+                );
+            }
+            assert_handoff_keeps_unbound_sequence(&app, generation);
+            if let Some(pool) = &pool {
+                pool.take().complete(2);
+            }
+            drain_all(&mut app);
+            assert!(app.fullscreen_idx.is_some(), "{route}: {}", state(&app));
+        }
+    }
+}
+
+#[test]
+fn section1940_opened_here_binds_new_page_and_refused_releases_lock() {
+    for sequence in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, _, folder) = fixture(&app);
+        pin_rows(
+            &mut app,
+            vec![
+                GridItem::Image(folder.join("a1.png")),
+                GridItem::Image(folder.join("a2.png")),
+            ],
+        );
+        enter_reader(&mut app, 0);
+        let ctx = egui::Context::default();
+        assert_eq!(
+            app.snapshot_open_entry_with_navigation(
+                1,
+                false,
+                HistoryTrigger::UserChosen,
+                Some(&ctx),
+            ),
+            SnapshotEntryOpen::OpenedHere
+        );
+        app.open_fullscreen(0, HistoryTrigger::UserChosen);
+        let generation = app.items_generation;
+        if sequence {
+            app.begin_fs_folder_navigation_sequence(&ctx, 0);
+        } else {
+            app.capture_fs_nav_holdover(0);
+        }
+        assert!(app.snapshot_open_entry_release_lock_if_direct(
+            1,
+            false,
+            HistoryTrigger::UserChosen,
+            Some(&ctx),
+        ));
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(app.items_generation, generation);
+        if sequence {
+            assert_eq!(app.fs_nav_locked_gen, Some(generation));
+            assert!(matches!(app.fs_holdover_tex.as_ref(),
+                Some(FsHoldover::NavigationSequence(FsNavigationSequence {
+                    target: FsNavigationSequenceTarget::Display(target), ..
+                })) if target.anchor_idx == 1 && target.items_generation == generation));
+        } else {
+            assert!(!app.fs_nav_is_locked());
+        }
+        app.begin_fs_folder_navigation_sequence(&ctx, 1);
+        assert_eq!(
+            app.snapshot_open_entry_with_navigation(
+                usize::MAX,
+                false,
+                HistoryTrigger::UserChosen,
+                Some(&ctx),
+            ),
+            SnapshotEntryOpen::Refused
+        );
+        assert!(!app.snapshot_open_entry_release_lock_if_direct(
+            usize::MAX,
+            false,
+            HistoryTrigger::UserChosen,
+            Some(&ctx),
+        ));
+        assert!(!app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_none());
+        assert_eq!(app.fullscreen_idx, Some(1));
+    }
+}
+
+#[test]
+fn section1940_convertible_cache_miss_finishes_handed_off_lock() {
+    let mut app = setup_app_for_test();
+    let (_, _, folder) = fixture(&app);
+    let source = app.tmp.path().join("no-cache.rar");
+    std::fs::write(&source, crate::rar_loader::direct_read_test_fixture_bytes()).unwrap();
+    pin_pair(
+        &mut app,
+        GridItem::Folder(folder.clone()),
+        GridItem::ConvertibleArchive {
+            path: source,
+            format: crate::archive_converter::ArchiveFormat::Rar,
+        },
+        true,
+    );
+    let generation = app.items_generation;
+    let idx = app.fullscreen_idx.unwrap();
+    app.capture_fs_nav_holdover(idx);
+    assert!(app.snapshot_open_entry_release_lock_if_direct(
+        1,
+        false,
+        HistoryTrigger::UserChosen,
+        Some(&egui::Context::default()),
+    ));
+    assert_handoff_keeps_unbound_sequence(&app, generation);
+    drain_all(&mut app);
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert!(app.fullscreen_idx.is_some());
+    assert!(!app.fs_nav_is_locked());
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(
+        app.fs_feedback_toast
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("変換対応アーカイブ")
+    );
+    assert!(app.archive_convert.is_none());
+}
+
+#[test]
+fn section1940_esc_during_rar_cache_preflight_keeps_existing_reopen() {
+    let mut app = setup_app_for_test();
+    let (_, _, folder) = fixture(&app);
+    let (source, backing) = cached_rar(&app);
+    pin_pair(
+        &mut app,
+        GridItem::Folder(folder),
+        GridItem::ConvertibleArchive {
+            path: source,
+            format: crate::archive_converter::ArchiveFormat::Rar,
+        },
+        true,
+    );
+    let idx = app.fullscreen_idx.unwrap();
+    app.capture_fs_nav_holdover(idx);
+    navigate(&mut app, true);
+    app.settle_open_path_classification_for_test();
+    assert!(matches!(
+        app.top_level_grid_view.history_navigation_transition(),
+        Some(HistoryNavigationTransition::Physical(
+            PhysicalHistoryTransition {
+                phase: PhysicalHistoryPhase::ArchivePreflighting { .. },
+                dfs_continuation: Some(_),
+                ..
+            }
+        ))
+    ));
+    assert_eq!(
+        app.handle_fullscreen_close_request(),
+        FullscreenCloseRequestOutcome::ClosedNow
+    );
+    assert!(!app.fs_nav_is_locked());
+    assert!(app.fs_holdover_tex.is_none());
+    assert!(
+        app.top_level_grid_view
+            .history_navigation_transition()
+            .is_some()
+    );
+    drain_all(&mut app);
+    assert_zip_page(&app, &backing, "page.png");
+}
+
+#[test]
+fn section1940_esc_during_ordinary_inner_book_preflight_keeps_existing_reopen() {
+    let mut app = setup_app_for_test();
+    let (_, _, source) = fixture(&app);
+    let books = app.tmp.path().join("books-only");
+    std::fs::create_dir(&books).unwrap();
+    let inner = books.join("inner.zip");
+    write_zip(&inner, &["page.png"]);
+    app.current_folder = Some(source.clone());
+    app.install_new_items(vec![GridItem::Image(source.join("a1.png"))], vec![None]);
+    app.visible_indices = vec![0];
+    app.open_fullscreen(0, HistoryTrigger::UserChosen);
+    let ctx = egui::Context::default();
+    app.begin_fs_folder_navigation_sequence(&ctx, 0);
+    app.apply_folder_nav_result(
+        &ctx,
+        FolderNavResult {
+            target: Some(FolderNavTarget {
+                route: FolderNavRoute::FullFeature(books.clone()),
+                smart_kind: None,
+                scanned: FolderNavScanResult::Ready(crate::app::folder_scan::scan_directory(
+                    &books,
+                )),
+            }),
+            hit_image_folder: true,
+            forward: true,
+            mode: FolderNavMode::Fullscreen,
+            queued_steps: 0,
+        },
+    );
+    // Let the ordinary Ctrl traversal adopt the container-only folder and hand its inner
+    // ZIP to attach_inner_book_reading_continuation, stopping before that ZIP is adopted.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        app.settle_open_path_classification_for_test();
+        if matches!(app.top_level_grid_view.history_navigation_transition(),
+            Some(HistoryNavigationTransition::Physical(request))
+                if request.path == inner && request.dfs_continuation.is_some())
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "inner book preflight was not reached"
+        );
+        app.poll_collection_history_transition(&ctx);
+        app.poll_sidecar_restore(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(app.current_folder.as_ref(), Some(&books));
+    assert!(app.fs_nav_is_locked());
+    app.handle_fullscreen_close_request();
+    assert!(!app.fs_nav_is_locked());
+    assert!(app.fs_holdover_tex.is_none());
+    assert_preflighting(&mut app);
+    drain_all(&mut app);
+    assert_zip_page(&app, &inner, "page.png");
 }
 
 #[test]
@@ -258,9 +574,14 @@ fn section1940_zip_to_folder_and_image_preserves_fullscreen() {
                 "{}",
                 state(&app)
             );
+            let expected = if image_target {
+                image
+            } else {
+                folder.join("a1.png")
+            };
             assert!(
                 matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-                Some(GridItem::Image(path)) if path == &if image_target { image } else { folder.join("a1.png") }),
+                Some(GridItem::Image(path)) if path == &expected),
                 "{}",
                 state(&app)
             );
@@ -298,6 +619,10 @@ fn section1940_unfix_during_classification_or_preflight_retires_reopen() {
             state(&app)
         );
         assert!(app.fs_nav_after_pdf_enumerate.is_none());
+        assert!(
+            !app.fs_nav_is_locked(),
+            "unfix must finish the invalidated request"
+        );
         // An unrelated subsequent load must not inherit the discarded reopen.
         app.close_fullscreen();
         let other = app.tmp.path().join("later.zip");
@@ -483,21 +808,33 @@ fn section1940_zip_to_pdf_preserves_fullscreen_and_grid_stays_grid() {
 }
 
 #[test]
-fn section1940_true_close_during_preflight_cancels_reading_intent() {
-    let mut app = setup_app_for_test();
-    let (_, book, folder) = fixture(&app);
-    pin_pair(
-        &mut app,
-        GridItem::Folder(folder),
-        GridItem::ZipFile(book),
-        false,
-    );
-    navigate(&mut app, false);
-    assert_preflighting(&mut app);
-    app.close_fullscreen();
-    drain_all(&mut app);
-    assert!(app.fullscreen_idx.is_none(), "{}", state(&app));
-    assert!(app.fs_nav_after_pdf_enumerate.is_none());
+fn section1940_esc_during_snapshot_preflight_matches_existing_reopen() {
+    for leaf in [false, true] {
+        let mut app = setup_app_for_test();
+        let (_, book, folder) = fixture(&app);
+        let destination = if leaf {
+            GridItem::ZipImage {
+                zip_path: book.clone(),
+                entry_name: "p2.png".into(),
+            }
+        } else {
+            GridItem::ZipFile(book.clone())
+        };
+        pin_pair(&mut app, GridItem::Folder(folder), destination, false);
+        navigate(&mut app, false);
+        assert_preflighting(&mut app);
+        assert!(app.fs_nav_is_locked());
+        assert_eq!(
+            app.handle_fullscreen_close_request(),
+            FullscreenCloseRequestOutcome::ClosedNow
+        );
+        assert!(!app.fs_nav_is_locked());
+        assert!(app.fs_holdover_tex.is_none());
+        // Esc ends the display sequence, but does not consume the staged request's DFS intent.
+        assert_preflighting(&mut app);
+        drain_all(&mut app);
+        assert_zip_page(&app, &book, if leaf { "p2.png" } else { "p1.png" });
+    }
 }
 
 fn fixture(app: &AppTestEnvForTest) -> (PathBuf, PathBuf, PathBuf) {

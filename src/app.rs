@@ -31179,12 +31179,23 @@ impl App {
         };
         if Some(candidate.request_id) != request_id
             || candidate.context != self.projected_viewer_context_id()
-            || candidate.cancel.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if candidate.cancel.load(Ordering::Acquire)
             || candidate
                 .navigation
                 .as_ref()
                 .is_some_and(|navigation| !self.main_list_navigation_is_current(navigation))
         {
+            // This is still the mounted classification owner, but its fixed entry has
+            // been invalidated (for example by unfixing). Its caller handed off the
+            // sequence, so this terminal must finish it rather than bind the old page.
+            if candidate.navigation.as_ref().is_some_and(|navigation| {
+                matches!(navigation.source_proof, MainListSourceProof::Snapshot(_))
+            }) {
+                self.finish_rejected_open_path_classification(&candidate);
+            }
             return;
         }
         let Ok(ClassifiedOpenPath {
@@ -31468,15 +31479,17 @@ impl App {
     }
 
     fn finish_rejected_open_path_classification(&mut self, candidate: &OpenPathClassification) {
-        // A DFS continuation owns the queued steps and lock for this candidate. A refused
-        // destination ends that DFS step without retiring an unrelated direct or staged owner.
+        // A DFS or pinned-entry classification owns its lock after handoff. A refused
+        // destination ends that request without retiring an unrelated direct or staged owner.
         if matches!(
             candidate.continuation.as_deref(),
             Some(ClassifiedOpenContinuation::Physical {
                 dfs_continuation: Some(_),
                 ..
             })
-        ) {
+        ) || matches!(candidate.continuation.as_deref(),
+            Some(ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request)) if request.opens_entry())
+        {
             self.clear_pending_folder_nav_steps();
             self.release_fs_nav_lock();
         }
