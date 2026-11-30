@@ -1503,3 +1503,16 @@ cargo nextest run -p mimageviewer --test integration -E 'test(/^ui_snapshot::man
 - 回帰・既存検査への追記: `src/ai/upscale_selection/tests.rs`、`src/app/final_ai_status_tests.rs`、
   `src/remote_ipc/mod.rs`、`src/remote_ipc/ui.rs` (ほかの新規テストは上記の実装ファイル内)。
 - 文書: `docs/mangajanai-925-plan.md`、`docs/preset-and-adjustment.md`、`docs/spec.md`、`htdocs/mimageviewer/manual/adjustment.html`。
+
+### 色味の許容量の実機確認 (サブ PC2、2026-11-30)
+
+- 観測者: サブ PC2 の Claude (RTX 3080 Laptop、RDP)。ビルドは master e106359ef の確認用 dev-runtime (core の SHA-256 `af7f754b…7a3d9d`)、
+  data は隔離した試験用。依頼は brief-925d、結果は `C:\home\mimageviewer-subpc\v5100-check\results-925d\`。
+- 期待どおりだったこと: 「モノクロのページだけ」の間だけスライダーが出て (既定 12、「↩」なし)、「すべてのページ」では消える。
+  値を変えると AI の処理が走り直し、「↩」で 12 に戻る。起動し直しても「モノクロのページだけ」・12 のまま、案内の画面は出ない。
+- 判定の観測: 白黒の試験画像は許容量 1 でも 64 でも MangaJaNai (2 倍 1500p)。彩度の強いカラーの試験画像は 1 でも 64 でも
+  漫画 (トーン保持) でカラーのまま。値を変えて判定がモノクロ側へ切り替わる実機の例は、この試験画像では観測していない
+  (判定の境界は単体テストで検査している)。
+- 操作の注記: ツールの一瞬のクリック (押してすぐ離す) ではスライダーの値が変わらなかった。押して 0.3 秒置いてから同じ位置で離すと、
+  押した位置の値になった。スライダーはドラッグにだけ反応する egui の部品で、ほかのスライダー (SNS 分割の枚数) でも同じだった
+  (サブ PC2 の観測)。人の通常のクリックで同じことが起きるかは未確認。今回の変更による退行ではない。
