@@ -156,16 +156,34 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">12 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">13 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">85 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">86 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.10.0">v5.10.0 <span class="ver-date">2026-12-01</span></h2>
+
+      <ul>
+        <li><strong>漫画向けの高画質化モデル MangaJaNai を、AI アップスケールで使えるようになりました。</strong> 補正パネルの「AI アップスケール」の下の「白黒漫画モデル」で、「モノクロのページだけ」か「すべてのページ」を選びます。「モノクロのページだけ」では、カラーのページは上で選んだ通常のモデルで拡大します。モノクロと見なす「色味の許容量」も調整できます。倍率は「自動」「2 倍」「4 倍」から選べ、元の画像の高さに合うモデルを自動で選びます。環境設定の「表示時の AI 処理」が「高画質」のときに使えます。モデル（約 0.48 GB）は別に取得します。初めて選んだときに取得の画面が開くほか、環境設定 → 拡張と診断 → 白黒漫画モデルからも追加・削除できます。モデルは作者の the-database によるもので、mIV とは別のライセンス（CC BY-NC 4.0 / CC BY-NC-SA 4.0）で提供されています。</li>
+        <li><strong>色覚シミュレーションを加えました。</strong> 補正パネルの「フィルタ」タブの「色覚シミュレーション（表示のみ）」で、色の見え方が異なる場合の見え方を、表示だけで再現します。型は「1 型」「2 型」「3 型」「1 色覚」から選べ、1〜3 型は程度も選べます。一覧・画像・動画を含めウィンドウの表示全体にかかり、保存・書き出し・コピー・キャプチャには含まれません。標準のキーは <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> で、起動時は常にオフです。</li>
+        <li>AI アップスケールの処理を速くしました。効果は画像の大きさ・モデル・環境によって変わります。</li>
+        <li>操作のスクリプトのスロットを、フル機能ウィンドウから <kbd>F12</kbd> で別ウィンドウにした画像でも呼び出せるようにしました。この別ウィンドウでは、イベントによる自動実行は行いません。</li>
+        <li>★固定の一覧でフォルダへ移るとき、フォルダを読み込む間に画面が止まらないようにしました。読み込み中は「移動先を読み込み中…」と表示し、その間に押したページ送りは受け付けません。</li>
+        <li>起動した後、最初にタグ・評価・本棚などを書き込むとき、数秒止まることがある問題を修正しました。書き込みの前に作るデータベースの控えを、裏で作るようにしました。</li>
+        <li>複数ウィンドウモードで、直下にページが無く、中にフォルダや書庫だけが入っている ZIP などを一覧から開くと、別ウィンドウが一瞬出て閉じ、中を見られなかった問題を修正しました。メインの一覧がその書庫の中の一覧になり、そこから各フォルダを別ウィンドウで読めます。また、表示できるページが無い本を別ウィンドウで開いたときは、通知を出すようにしました。</li>
+        <li>★固定の一覧に PDF・ZIP・RAR などの本があるとき、本のページを全画面で見ている状態から <kbd>Ctrl</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> などで前後の項目へ移ると、一覧の先頭か末尾の項目へ移ってしまう問題を修正しました。</li>
+        <li>★固定の一覧で、全画面から <kbd>Ctrl</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> やスライドショーで ZIP・CBZ・EPUB の本へ移ると、全画面が閉じてページの一覧になっていた問題を修正しました。</li>
+        <li>モデルの取得中、検証などの処理に移るたびに進み具合のバーが消えて見づらかった問題を修正しました（3D 写真・AI 説明文・文字起こし・白黒漫画モデル）。</li>
+        <li>一時停止した動画を、音声モードなどで一度隠してから戻すと、その後に明るさなどの補正や窓の大きさを変えても、止まった画面に反映されなかった問題を修正しました。</li>
+        <li>隠蔽加工・消しゴムを開いている間、何も操作していなくても画面を描き直し続けていた問題を修正しました。</li>
+        <li>動画を一時停止している間、ログに同じ内容が書き込まれ続けることがある問題を修正しました。</li>
+      </ul>
+
       <h2 id="v5.9.0">v5.9.0 <span class="ver-date">2026-11-28</span></h2>
 
       <ul>

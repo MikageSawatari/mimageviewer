@@ -1447,6 +1447,23 @@ const TABLE: &[VersionHighlights] = &[
             },
         ],
     },
+    VersionHighlights {
+        version: "5.10.0",
+        must_read: &[HighlightItem {
+            title: "★固定の一覧でフォルダへ移る間のページ送りは、読み込み後に押し直してください",
+            body: "★固定の一覧でフォルダへ移るとき、読み込みの間も画面が止まらなくなった代わりに、その間に押したページ送りは受け付けません。読み込み中は「移動先を読み込み中…」と表示します。",
+        }],
+        highlights: &[
+            HighlightItem {
+                title: "白黒漫画モデル (MangaJaNai)",
+                body: "AI アップスケールで、漫画向けの高画質化モデル MangaJaNai を使えます。補正パネルの「白黒漫画モデル」で選びます。モデル (約 0.48 GB) は別に取得します。",
+            },
+            HighlightItem {
+                title: "色覚シミュレーション",
+                body: "補正パネルの「フィルタ」タブで、色の見え方が異なる場合の見え方を、表示だけで再現します。標準のキーは Ctrl+Alt+V です。",
+            },
+        ],
+    },
 ];
 
 #[cfg(test)]
