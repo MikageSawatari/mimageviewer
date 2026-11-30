@@ -438,6 +438,7 @@ esults-871)**。既存の通知の仕組みで、§1.843 の変更が原因で�
 - (i) **未対応 (2026-11-30、v5.10.0 の取り込み後の全件で発見)**: 負荷で 1 回だけ落ち、単独では通ったテスト 2 件。製品のコードではなく、テストの待ちの前提の問題と見ている (未調査)。
   - 11-29: `video::tests::real_decoder_eof_partial_tail_drains_during_quiet_before_loop_seek` (10-15 からある動画の EOF のテスト) が既定の本体 lib 全件で失敗。test-script 版の全件と、単独の 5 回連続はすべて成功 (統括が確認)。
   - 11-30: `auto_aspect_cache::tests::collection_cache_clear_orders_get_and_rejects_old_epoch` が master fbfac96a5 の既定の本体 lib 全件で `src/auto_aspect_cache.rs:686` の unwrap で失敗 (`get_bounded` の 1 秒の待ちが負荷で切れたと見ている)。test-script 版の全件と、単独の 5 回連続はすべて成功 (統括が確認)。
+  - 12-01: 同じ `video::tests::real_decoder_eof_partial_tail_drains_during_quiet_before_loop_seek` が、v5.10.0 のリリース前の test-script 版の lib 全件 (master ac23cec6a、22,504 件中この 1 件だけ) で `src/video/mod.rs:15868` の `(processed - 0.010).abs() < 1.0 / f64::from(RATE)` (EOF の時点で処理済みの尾が 10 ms ちょうど) に失敗。同じ構成で単独に 10 回流して 10 回とも成功 (統括)。実時間で尾の長さを測るテストで、負荷のもとでは尾の一部が先に処理されると見ている (推定)。
   - 方針は (h) と同じ。待ちの上限を延ばして隠さず、テストが何を待っているかを見直す。
 
 ### 1.809 UI 全般のマウス移動に伴う GPU 負荷を減らせるか確認する — 5ch >>805・810 (2026-11-18)
