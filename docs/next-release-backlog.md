@@ -52,7 +52,7 @@
 - 観測 (利用者、v5.10.0 のインストーラ版、2026-12-01): B を使っている状態で A を押しても無反応。mIV を再起動しても同じ。A の説明には、A の最後の場所 (利用者の画像フォルダ) が出ていた。ログには何も出ていない (A/B の操作はログに書かない作り)。
 - 状況 (統括がメイン PC で読み取りだけ確認): A の最後の場所のフォルダは今は存在せず、上の階層の一部 (2 段上まで) は存在した。
 - 原因 (統括のコード読み): `ui_main.rs` の A/B ボタンは、記憶した場所を `resolve_folder_bar_nav_path` で解決する。これは `folder_tree::resolve_openable_path_detailed` を使い、フォルダが無いと**存在する上の階層まで遡って**その場所を返す。続く `App::start_quick_folder_slot_switch` は、解決した場所が記憶した場所と同じでないと `false` を返して何もしない。ボタン側はこの戻り値を見ないので、表示も切り替えも起きない。解決が `None` (上の階層も無い) のときだけ「最後の場所が見つかりません。ドライブ一覧へ切り替えます」の警告が出るので、上の階層が残っている場合だけ無言で止まる。
-- 退行ではない: `start_quick_folder_slot_switch`・`resolve_folder_bar_nav_path`・`resolve_openable_path_detailed` と、ボタンの処理は v5.9.0 と本文が同じ (統括が比較)。`start_quick_folder_slot_switch` の一致の確認は 2026-10-06 (83d2ac3c1) から。サブ PC2 の確認 (v5.10.0 と v5.9.0 のポータブル版、場所が在る場合) では、どちらの版も A/B は期待どおりに動いた (`C:\home\mimageviewer-subpc5100-checkesults-ab\`)。
+- 退行ではない: `start_quick_folder_slot_switch`・`resolve_folder_bar_nav_path`・`resolve_openable_path_detailed` と、ボタンの処理は v5.9.0 と本文が同じ (統括が比較)。`start_quick_folder_slot_switch` の一致の確認は 2026-10-06 (83d2ac3c1) から。サブ PC2 の確認 (v5.10.0 と v5.9.0 のポータブル版、場所が在る場合) では、どちらの版も A/B は期待どおりに動いた (`C:\home\mimageviewer-subpc\v5100-check\results-ab\`)。
 - 回避 (コード読み、未確認): フォルダバーの履歴メニューの「A/B の記憶した場所をクリア」で記憶を消すと、A はドライブ一覧へ切り替わる。
 - 直し方の候補: 無い場所のときの扱いを 1 つに決める。たとえば、上の階層へ遡って開き、その場所を A の記憶にする (アドレス欄の Enter と同じ)。または、上の階層が残っていても、今の「見つかりません」の警告と同じくドライブ一覧へ切り替える。どちらでも、`start_quick_folder_slot_switch` が `false` を返したときに無言で終わらないようにする (少なくとも警告を出す)。同じ形で戻り値を見ていない入口 (キー・リング・ゲームパッドの A/B 切り替え) も確かめる。
 
