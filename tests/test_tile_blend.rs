@@ -157,13 +157,8 @@ fn test_manga_tile_blend() {
     )
     .unwrap();
     let t0 = std::time::Instant::now();
-    let result = mimageviewer::ai::upscale::upscale(
-        &runtime,
-        prepared,
-        &img,
-        &cancel,
-    )
-    .expect("Upscale failed");
+    let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &img, &cancel)
+        .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
     let [w, h] = result.size;
@@ -235,13 +230,8 @@ fn test_screentone_patterns() {
         )
         .unwrap();
         let t0 = std::time::Instant::now();
-        let result = mimageviewer::ai::upscale::upscale(
-            &runtime,
-            prepared,
-            &img,
-            &cancel,
-        )
-        .expect("Upscale failed");
+        let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &img, &cancel)
+            .expect("Upscale failed");
         let elapsed = t0.elapsed();
 
         let out_path = format!("target/tone_{name}_output.png");
@@ -355,13 +345,8 @@ fn test_screentone_tile_blend() {
     )
     .unwrap();
     let t0 = std::time::Instant::now();
-    let result = mimageviewer::ai::upscale::upscale(
-        &runtime,
-        prepared,
-        &screentone,
-        &cancel,
-    )
-    .expect("Upscale failed");
+    let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &screentone, &cancel)
+        .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
     let [w, h] = result.size;
