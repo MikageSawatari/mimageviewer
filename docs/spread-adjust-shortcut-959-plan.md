@@ -3,7 +3,9 @@
 - 正本のバックログ: [next-release-backlog.md §1.959](next-release-backlog.md)
 - 対象版: v5.11.0 (2026-12-03 公開予定)
 - 担当: 設計・検収 = ClaudeCode Opus 5.5 / 実装 = Codex GPT-6.1 Sol / high / 独立レビュー = GPT-6.1 Sol / xhigh (別会話)
-- 状態: R2 (設計レビュー R2 の指摘を反映)
+- 状態: 設計 ACCEPT (21401e41b)。実装へ。C1・C2 は統括の回答待ちで、それまでは案 A で進める。
+- 設計レビューの記録 (設計担当が記入): 独立レビュー = Codex GPT-6.1 Sol / xhigh、別の会話 (thread 01a2322d…)。
+  R0 (b65cf17d4) REVISE (P2×5・P3×2) → R1 (e2a85a6bb) REVISE (P2×1・P3×1) → R2 (21401e41b) ACCEPT。
 
 ## 1. 何が問題か
 
