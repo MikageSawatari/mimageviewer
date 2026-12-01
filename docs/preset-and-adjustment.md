@@ -197,7 +197,7 @@ UndoのGlobal→Favorite→Page、Redoの既存順序とPage区間ごとのpubli
 書き込み先はパネルのラジオ上段と同じ規則 (`active_favorite_default_id_for_idx`、
 無ければ global) で決まるので、**OFF のお気に入り配下では共通の標準へ書く**
 (= 黙って行を作って ON にしてしまわない)。置き換えたうえで対象ページの個別設定を解除する。
-見開き Double では補正パネルの L/R 対象に従う。
+見開き Double のキー操作は表示中の 2 ページに働く (§1.959、[spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md))。補正パネルのスロット名ボタンは L/R 対象に従う。
 この操作は標準側の更新と個別解除を 1 件の Undo として記録する。
 
 `Ctrl+Alt+-` (`FsAdjustCopyGlobalDefaultToFavorite`) は「共通の標準をこの場所の
@@ -1559,7 +1559,8 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 片側だけを対象にする。左パネルを開いている間は対象ページを枠線で示す。
 
 U / N / T、Ctrl+数字、Ctrl+Alt+数字、Ctrl+Backspace の補正系ショートカットも連結読みで
-利用でき、各操作は既存の対象解決規則をそのまま使う。消しゴム、補正レイヤー、隠蔽加工、
+利用できる。見開きユニットでは、補正パネルと違い、表示中の 2 ページの両方に同じ変更を書く
+(§1.959、[spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md))。消しゴム、補正レイヤー、隠蔽加工、
 切り取り、テキスト注釈、エクスポートの加工機能はページ単位モード専用で、連結読み中は
 「ページ単位モードでのみ使用できます」と表示して無効化する。
 

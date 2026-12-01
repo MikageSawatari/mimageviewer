@@ -317,6 +317,20 @@ Ctrl／sibling navigation → Confirm → その他の一覧操作／固定 curs
 toggle を Enter に割り当てると Confirm との競合を表示し、実行時は toggle だけで一回取消す。
 潜在的な競合は一時的な modal／nav lock によって消さず、一覧の全許可集合で検査する。
 
+## 見開きでの補正ショートカット（§1.959）
+
+正本: [spread-adjust-shortcut-959-plan.md](spread-adjust-shortcut-959-plan.md)。画像フルスクリーンで補正の値を書く
+ショートカット (`FsAiModelNext/Prev/Reset`・`FsAiModel*` 直接・`FsMangaScopeCycle`・`FsMangaScaleCycle`・
+`FsDenoiseCycle`・`FsPostFilter*`・`FsAdjustSlot1..10`・`FsAdjustSlotDefault1..10`・
+`FsAdjustCopyGlobalDefaultToFavorite`・`FsClearAdjust`) は、見開きで画面に 2 ページが出ているとき、
+**表示中の 2 ページに同じ変更**を書く。対象のページは `App::shortcut_adjust_pages` だけが決める
+(末尾の表紙補助表示・同じ idx・補正できない項目は除き、単ページ・表紙単独・横長単独は基準の 1 ページ)。
+各ページは単独で押したときと同じ層 (`resolve_adjust_scope`) に、前のページを書いた後の状態で解決し直して書く。
+循環の行き先は基準のページ (`fullscreen_idx`) の値から決める。Undo は 1 件。トーストは見開きのときだけ
+「（見開きの 2 ページ…）」を足す。補正パネルの操作 (L/R セレクタで選んだ片側) と、ゲームパッドのリング
+ピッカー (基準のページ) は対象外。製本した本のページでは `FsAdjustSlotDefault*` と
+`FsAdjustCopyGlobalDefaultToFavorite` は選んだ側の 1 ページのまま (§1.958 まで)。
+
 ## 見開きのまま 1 ページ送り（§1.796）
 
 | Action | Context | Trigger | 既定 |
@@ -1554,8 +1568,8 @@ keyzoom-1470 の dev-runtime ビルド、JIS 配列): 1200×900 の PNG を画�
 | <kbd>Shift</kbd>+<kbd>B</kbd> | `FsBgCycle`。透過背景色サイクル (黒 → 白 → 市松)。AI アップスケール時は黒 ↔ 白の 2 段 (市松は出力に焼き込まれるため不可) + 背景変更時に `clear_adjustment_caches` を呼び背景別 `(idx,bg)` 結果を表示し直す (idx キーの派生キャッシュ取り違えによる固着防止)。透過 (alpha) の無い画像では無効化してトースト案内 |
 | <kbd>E</kbd> | 消しゴムモード開始 / 確定 |
 | <kbd>Ctrl</kbd>+<kbd>G</kbd> | 補正レイヤーモードを開始する。Action: `FsLocalAdjustMode`。画像フルスクリーンの操作カスタマイズ対象。モード終了は <kbd>Esc</kbd> |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd>〜<kbd>9</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> | 画像補正保存スロット 1〜10 を現在ページの個別設定として読み込む。Action: `FsAdjustSlot1..10`。通常数字とテンキー数字の両方を既定割り当てにする |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>〜<kbd>9</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>0</kbd> | 画像補正保存スロット 1〜10 を**その場所の標準**へ読み込み、ページ個別設定を解除する。「このお気に入り用に標準を分ける」が ON のお気に入り配下ならそのお気に入り標準、それ以外は共通の標準を更新する。Action: `FsAdjustSlotDefault1..10`。通常数字とテンキー数字の両方を既定割り当てにする |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd>〜<kbd>9</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd> | 画像補正保存スロット 1〜10 を現在ページ (見開きでは表示中の 2 ページ、§1.959) の個別設定として読み込む。Action: `FsAdjustSlot1..10`。通常数字とテンキー数字の両方を既定割り当てにする |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>〜<kbd>9</kbd> / <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>0</kbd> | 画像補正保存スロット 1〜10 を**その場所の標準**へ読み込み、ページ個別設定 (見開きでは表示中の 2 ページ、§1.959) を解除する。「このお気に入り用に標準を分ける」が ON のお気に入り配下ならそのお気に入り標準、それ以外は共通の標準を更新する。Action: `FsAdjustSlotDefault1..10`。通常数字とテンキー数字の両方を既定割り当てにする |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>-</kbd> | 共通の標準の内容を、この場所のお気に入り標準へ複製する。書き込み先が共通の標準のときは no-op + トースト。Action: `FsAdjustCopyGlobalDefaultToFavorite`。上段の `-` とテンキーの `-` の両方を既定割り当てにする (JIS 配列の上段 `-` は実機確認が必要) |
 | <kbd>Ctrl</kbd>+<kbd>M</kbd> | 隠蔽加工モード開始 / 終了 |
 | <kbd>F7</kbd> / <kbd>F8</kbd> | 消しゴムマスクスロット 1 / 2 を現在ページに即適用 |
@@ -1570,7 +1584,7 @@ keyzoom-1470 の dev-runtime ビルド、JIS 配列): 1200×900 の PNG を画�
 | <kbd>Shift</kbd>+<kbd>C</kbd> | Wipe 比較を ON/OFF (左=ピン、右=現在) |
 | <kbd>Ctrl</kbd> (Wipe 境界を左ドラッグ中) | 押している間だけ境界線を隠す。ドラッグを継続したまま見え方を一時的に変える修飾であり、単独のキー操作ではないため keymap 対象外の固定入力とする。フルスクリーン viewport の stale な modifier event を避け、ドラッグ中の各フレームで OS の押下状態を読む |
 | <kbd>Alt</kbd>+<kbd>C</kbd> | 差分比較を ON/OFF (RGB チャンネルごとの差分を色付きで強調表示) |
-| <kbd>U</kbd> / <kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>Alt</kbd>+<kbd>U</kbd> | AI モデル 次 / 前 / リセット。標準キーなしの `FsAiModelAuto` / `FsAiModelRealEsrganX4Plus` / `FsAiModelRealEsrganAnime6B` / `FsAiModelRealCugan4x` / `FsAiModelNmkdSiax4x` / `FsAiModelRealEsrGeneralV3` にキーを割り当てると、任意の AI モデルへ直接切り替えられる |
+| <kbd>U</kbd> / <kbd>Shift</kbd>+<kbd>U</kbd> / <kbd>Alt</kbd>+<kbd>U</kbd> | AI モデル 次 / 前 / リセット。見開きでは表示中の 2 ページに同じ変更を書く (§1.959)。標準キーなしの `FsAiModelAuto` / `FsAiModelRealEsrganX4Plus` / `FsAiModelRealEsrganAnime6B` / `FsAiModelRealCugan4x` / `FsAiModelNmkdSiax4x` / `FsAiModelRealEsrGeneralV3` にキーを割り当てると、任意の AI モデルへ直接切り替えられる |
 | <kbd>T</kbd> / <kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>Alt</kbd>+<kbd>T</kbd> | ポストフィルタ 次 / 前 / 標準 (リセット)。標準キーなしの `FsPostFilterUpscaleSharp` / `FsPostFilterUpscaleAnime` / `FsPostFilterUpscalePixelArt` など `FsPostFilter...` 系 Action にキーを割り当てると、任意のポストフィルタへ直接切り替えられる |
 | <kbd>V</kbd> | 360 度パノラマモード トグル (360 候補画像のみ) |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | 現在画像 / アニメーション現在フレーム / ZIP 内画像 / PDF ページをキャプチャ保存フォルダへ保存 |
