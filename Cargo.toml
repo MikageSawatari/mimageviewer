@@ -120,6 +120,13 @@ bench = false
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "build_mangajanai_trt"
+path = "src/bin/build_mangajanai_trt.rs"
+test = true
+bench = false
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "bench_dupe"
 path = "src/bin/bench_dupe.rs"
 test = true # D11 RAW decode routing regression runs only with --features dev-tools --bin bench_dupe.

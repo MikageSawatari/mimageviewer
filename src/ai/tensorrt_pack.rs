@@ -107,3 +107,22 @@ pub fn pack_status() -> PackStatus {
 pub fn is_pack_installed() -> bool {
     matches!(pack_status(), PackStatus::Valid)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_pack_version_matches_runtime() {
+        let script = include_str!("../../scripts/setup-tensorrt-pack.ps1");
+        for field in ["version", "manifest_format"] {
+            let marker = format!("\"{field}\":");
+            let values: Vec<u32> = script
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(marker.as_str()))
+                .map(|value| value.trim().trim_end_matches(',').parse().unwrap())
+                .collect();
+            assert_eq!(values, [EXPECTED_TRT_PACK_VERSION], "{field}");
+        }
+    }
+}

@@ -3,6 +3,7 @@
 # Usage (PowerShell):
 #   cd C:\home\mimageviewer\.claude\worktrees\dazzling-mcclintock-d0be64
 #   .\scripts\setup-tensorrt-pack.ps1
+#   .\scripts\setup-tensorrt-pack.ps1 -CacheDir G:\trt-build\cache -TargetDir G:\trt-build\data\tensorrt
 #   or
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-tensorrt-pack.ps1
 #
@@ -20,6 +21,11 @@
 #   - Windows 10/11, PowerShell 5.1+
 #   - ~3 GB download + ~1.5 GB extracted
 #   - 100 Mbps: ~5 min, 20 Mbps: ~25 min
+
+param(
+    [string]$TargetDir,
+    [string]$CacheDir
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -43,8 +49,8 @@ $TRT_CUDA_TAG = 'cuda-12.9'
 # Directories
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $RepoRoot = Split-Path -Parent $ScriptDir
-$CacheDir = Join-Path $RepoRoot 'vendor\tensorrt-cache'
-$TargetDir = Join-Path $env:APPDATA 'mimageviewer\tensorrt'
+if (-not $CacheDir) { $CacheDir = Join-Path $RepoRoot 'vendor\tensorrt-cache' }
+if (-not $TargetDir) { $TargetDir = Join-Path $env:APPDATA 'mimageviewer\tensorrt' }
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
@@ -295,9 +301,11 @@ if ($cudnnCount -eq 0) {
     -ReportPath 'target\vcrt-pe-reports\tensorrt-setup.json'
 
 $installedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+# Keep version and manifest_format aligned with tensorrt_pack.rs EXPECTED_TRT_PACK_VERSION.
 $json = @"
 {
-  "version": 1,
+  "version": 3,
+  "manifest_format": 3,
   "ort_gpu_version": "$ORT_GPU_VERSION",
   "cuda_cudart_version": "$CUDA_CUDART_VERSION",
   "cuda_cublas_version": "$CUDA_CUBLAS_VERSION",
@@ -306,7 +314,9 @@ $json = @"
   "installed_at": "$installedAt"
 }
 "@
-Set-Content -Path $sentinelPath -Value $json -Encoding utf8
+# This JSON is ASCII (also valid UTF-8 without BOM). PowerShell 5.1's
+# -Encoding utf8 adds a BOM, which serde_json rejects.
+Set-Content -Path $sentinelPath -Value $json -Encoding ascii
 
 $dllCount = (Get-ChildItem -Path $TargetDir -Filter '*.dll').Count
 $totalBytes = (Get-ChildItem -Path $TargetDir -Filter '*.dll' | Measure-Object -Property Length -Sum).Sum

@@ -118,7 +118,7 @@ pub struct UpscaledImage {
 }
 
 /// The f32 path preserves its owned array and borrowed output. Only fp16 converts.
-fn tile_input_tensor(
+pub fn tile_input_tensor(
     input: ndarray::Array4<f32>,
     element_type: Option<ort::value::TensorElementType>,
 ) -> Result<ort::value::DynTensor, AiError> {
