@@ -1844,6 +1844,20 @@ fn validate_remote_ai_result_identity(
     }
 }
 
+/// Model-file identity is sampled before execution. Route identity is replaced
+/// with the immutable generations carried by the actual execution result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct RemoteAiModelEpoch {
+    model_identity: [u8; 32],
+    routes: crate::ai::final_pipeline::FinalAiRouteGenerations,
+}
+
+impl RemoteAiModelEpoch {
+    fn with_routes(self, routes: crate::ai::final_pipeline::FinalAiRouteGenerations) -> Self {
+        Self { routes, ..self }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct RemoteAiNativeCacheKey {
     manga_snapshot: Option<Arc<crate::mangajanai_addon::Snapshot>>,
@@ -1860,7 +1874,7 @@ struct RemoteAiNativeCacheKey {
     ai_backend: Option<String>,
     background_mode: u8,
     pipeline_schema: u32,
-    model_epoch: [u8; 32],
+    model_epoch: RemoteAiModelEpoch,
 }
 
 #[derive(Clone, PartialEq)]
@@ -5774,7 +5788,7 @@ impl ContainerEngine {
                 ai_backend: prepared.settings.ai_backend.clone(),
                 background_mode,
                 pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-                model_epoch: resources.as_ref().map_or([0; 32], |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot)),
+                model_epoch: resources.as_ref().map_or_else(RemoteAiModelEpoch::default, |resources| remote_ai_model_epoch(&resources.runtime, &resources.manager, selected, &selection_snapshot)),
             };
             let (max_entries, max_bytes) =
                 remote_ai_native_budget(&prepared.settings).unwrap_or((0, 0));
@@ -5801,7 +5815,7 @@ impl ContainerEngine {
                         &resources.manager,
                         crate::ai::final_pipeline::FinalAiExecutionRequest {
                             source: adjusted,
-                                                snapshot: selection_snapshot,
+                            snapshot: selection_snapshot,
                             info: selected.info,
                             denoise_kind: selected.denoise,
                             upscale_kind: selected.upscale,
@@ -5818,14 +5832,18 @@ impl ContainerEngine {
                             RemoteAiRunError::Failed(error.to_string())
                         }
                     })? } else {
-                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info }
+                        crate::ai::final_pipeline::FinalAiExecutionOutput { source_size: adjusted.size, image: (*adjusted).clone(), used_upscale: false, info: selected.info, routes: Default::default() }
+                    };
+                    let storage_key = RemoteAiNativeCacheKey {
+                        model_epoch: native_key.model_epoch.with_routes(output.routes),
+                        ..native_key
                     };
                     let pixels = Arc::new(output.image);
                     self.remote_ai_native_cache
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .insert(
-                            native_key,
+                            storage_key,
                             Arc::clone(&pixels),
                             output.used_upscale,
                             output.info,
@@ -9354,19 +9372,28 @@ fn remote_ai_model_epoch(
     manager: &crate::ai::model_manager::ModelManager,
     selected: crate::ai::final_pipeline::SelectedFinalAiModels,
     snapshot: &crate::mangajanai_addon::Snapshot,
-) -> [u8; 32] {
+) -> RemoteAiModelEpoch {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(REMOTE_AI_PIPELINE_SCHEMA.to_le_bytes());
     digest.update(runtime.active_backend().requested.as_str().as_bytes());
     digest.update(runtime.active_backend().effective.as_str().as_bytes());
     digest.update(crate::ai::tensorrt_pack::EXPECTED_TRT_PACK_VERSION.to_le_bytes());
-    for kind in [selected.denoise, selected.upscale].into_iter().flatten() {
+    let mut routes = crate::ai::final_pipeline::FinalAiRouteGenerations::default();
+    for (kind, generation) in [
+        (selected.denoise, &mut routes.denoise),
+        (selected.upscale, &mut routes.upscale),
+    ] {
+        let Some(kind) = kind else {
+            continue;
+        };
         digest.update(format!("{kind:?}").as_bytes());
-        digest.update(runtime.trt_route_generation(kind).digest_bytes());
         if let Some(path) =
             crate::ai::final_pipeline::model_path_for_request(manager, kind, snapshot)
         {
+            // An unavailable stage cannot produce a PreparedModel; keep its
+            // lookup identity absent too so unchanged partial results can hit.
+            *generation = Some(runtime.trt_route_generation(kind));
             digest.update(path.as_os_str().to_string_lossy().as_bytes());
             if let Ok(metadata) = std::fs::metadata(path) {
                 digest.update(metadata.len().to_le_bytes());
@@ -9380,7 +9407,10 @@ fn remote_ai_model_epoch(
             }
         }
     }
-    digest.finalize().into()
+    RemoteAiModelEpoch {
+        model_identity: digest.finalize().into(),
+        routes,
+    }
 }
 
 fn remote_ai_progress(
@@ -10377,6 +10407,10 @@ fn thumbnail_error_from_media(error: MediaError) -> ThumbnailResponse {
 fn thumbnail_error(code: ThumbnailErrorCode, message: impl Into<String>) -> ThumbnailResponse {
     ThumbnailResponse::Error(ThumbnailError::new(code, message))
 }
+
+#[cfg(test)]
+#[path = "container_route_generation_tests.rs"]
+mod route_generation_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -16671,7 +16705,7 @@ pub(super) mod tests {
         RemoteAddress::file(logical.to_string_lossy().into_owned())
     }
 
-    struct NoRemoteAiProgress;
+    pub(super) struct NoRemoteAiProgress;
 
     impl super::super::ai_job::RemoteAiProgressSink for NoRemoteAiProgress {
         fn update(
@@ -16682,7 +16716,7 @@ pub(super) mod tests {
         }
     }
 
-    fn remote_ai_test_png(width: u32, height: u32) -> Vec<u8> {
+    pub(super) fn remote_ai_test_png(width: u32, height: u32) -> Vec<u8> {
         let image = image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([
                 (x * 53 + y * 7) as u8,
@@ -17603,7 +17637,7 @@ pub(super) mod tests {
         std::fs::write(path, remote_ai_test_zip_bytes(entries)).unwrap();
     }
 
-    fn remote_ai_test_request(address: RemoteAddress) -> RemoteAiStartRequest {
+    pub(super) fn remote_ai_test_request(address: RemoteAddress) -> RemoteAiStartRequest {
         RemoteAiStartRequest {
             request_id: "remote-ai-container-test".to_owned(),
             pages: vec![mimageviewer_ipc::RemoteAiPageRequest {
@@ -17839,7 +17873,7 @@ pub(super) mod tests {
             ai_backend: Some("directml".to_owned()),
             background_mode: 0,
             pipeline_schema: REMOTE_AI_PIPELINE_SCHEMA,
-            model_epoch: [0; 32],
+            model_epoch: RemoteAiModelEpoch::default(),
         }
     }
 

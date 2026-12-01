@@ -291,10 +291,12 @@ worker demand を発生させるのは現在の配布 engine 対象だけであ�
 Remote は App と同じ runtime / lifecycle owner を使う。AI resources 取得後の共通 upscale entry が
 最初の TRT demand になれるため、Remote 専用 start path は作らない。
 
-Remote cache digest は `should_route_to_worker: bool` の瞬間値ではなく、owner の read-only
-`TrtRouteGeneration` (`DirectMl` または `Worker { revision, pool_id }`) を含める。digest read は start を
-起こさない。digest 後に route が変わった場合、その旧 generation の result は新 generation から参照
-されない。
+Remote cache は、検索時だけ owner の read-only `TrtRouteGeneration` (`DirectMl` または
+`Worker { revision, pool_id }`) を読む。検索は start を起こさない。
+§1.950 の初回待機後は検索時と実行時の経路が異なり得るので、保存には各 `PreparedModel` が取得した
+不変の generation を結果から使う。T51 で lease を手放しても取得元の Worker generation は保持し、
+完了時の lifecycle の読み直しで Starting の DirectML generation へ置き換えない。
+モデルファイルなどの identity は検索前の値を維持し、旧 pool の結果は新 pool から参照されない。
 
 local → Remote control handoff の barrier は `trt_restart_in_flight: AtomicBool` を廃止し、owner snapshot の
 `Starting` だけを blocker とする。`Eligible` / `Failed` / `Disabled` は background spawn が無いので blocker

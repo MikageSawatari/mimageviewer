@@ -110307,6 +110307,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             image: (*request.source).clone(),
             used_upscale: false,
             info: models.info,
+            routes: Default::default(),
         })
     } else {
         match job

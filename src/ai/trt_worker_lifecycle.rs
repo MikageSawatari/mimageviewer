@@ -938,7 +938,9 @@ impl TrtWorkerLifecycleOwner {
             }
             if !model_uses_trt_worker(kind) {
                 break (
-                    Ok(TrtInferenceRoute::direct_ml()),
+                    Ok(TrtInferenceRoute::direct_ml_at_revision(
+                        inner.state.revision(),
+                    )),
                     "direct_ml",
                     "model outside pack".to_owned(),
                 );
@@ -985,14 +987,18 @@ impl TrtWorkerLifecycleOwner {
                 }
                 TrtWorkerState::Disabled { reason, .. } => {
                     break (
-                        Ok(TrtInferenceRoute::direct_ml()),
+                        Ok(TrtInferenceRoute::direct_ml_at_revision(
+                            inner.state.revision(),
+                        )),
                         "direct_ml",
                         format!("disabled: {reason:?}"),
                     );
                 }
                 TrtWorkerState::Failed { failure, .. } => {
                     break (
-                        Ok(TrtInferenceRoute::direct_ml()),
+                        Ok(TrtInferenceRoute::direct_ml_at_revision(
+                            inner.state.revision(),
+                        )),
                         "direct_ml",
                         format!("start failed: {}", failure.detail()),
                     );
@@ -1466,6 +1472,7 @@ enum TrtStartOutcome {
 }
 
 pub struct TrtInferenceRoute {
+    generation: TrtRouteGeneration,
     worker: Option<TrtWorkerLease>,
 }
 
@@ -1477,8 +1484,17 @@ struct TrtWorkerLease {
 }
 
 impl TrtInferenceRoute {
+    /// Local-only callers and fixtures have no lifecycle revision. Production request routing
+    /// captures its current revision with `direct_ml_at_revision` under the lifecycle lock.
     pub(crate) fn direct_ml() -> Self {
-        Self { worker: None }
+        Self::direct_ml_at_revision(TrtLifecycleRevision(0))
+    }
+
+    fn direct_ml_at_revision(revision: TrtLifecycleRevision) -> Self {
+        Self {
+            generation: TrtRouteGeneration::DirectMl { revision },
+            worker: None,
+        }
     }
 
     fn worker(
@@ -1488,6 +1504,7 @@ impl TrtInferenceRoute {
         owner: Weak<TrtWorkerLifecycleOwner>,
     ) -> Self {
         Self {
+            generation: TrtRouteGeneration::Worker { revision, pool_id },
             worker: Some(TrtWorkerLease {
                 revision,
                 pool_id,
@@ -1499,6 +1516,12 @@ impl TrtInferenceRoute {
 
     pub fn uses_worker(&self) -> bool {
         self.worker.is_some()
+    }
+
+    /// Immutable provenance acquired with the request route, independent of later lifecycle
+    /// changes or T51 fallback. Mixed worker/DirectML results keep their original worker identity.
+    pub fn generation(&self) -> TrtRouteGeneration {
+        self.generation
     }
 
     pub fn effective_backend(&self) -> AiBackend {
@@ -1609,6 +1632,36 @@ pub(crate) mod test_support {
         pub(crate) starts: Arc<AtomicUsize>,
     }
 
+    pub(crate) struct ControlledPipeline {
+        pub(crate) owner: Arc<TrtWorkerLifecycleOwner>,
+        pub(crate) fail: Arc<AtomicBool>,
+        pub(crate) infer_calls: Arc<AtomicUsize>,
+        pub(crate) starts: Arc<AtomicUsize>,
+        spawner: Arc<super::tests::QueuedSpawner>,
+    }
+
+    impl ControlledPipeline {
+        pub(crate) fn run_start(&self) {
+            self.spawner.run_next();
+        }
+
+        pub(crate) fn wait_for_start(&self) {
+            self.spawner.wait_for_pending(1);
+        }
+
+        pub(crate) fn report_worker_death(&self) {
+            let pool_id = {
+                let inner = self.owner.inner.lock().unwrap();
+                match &inner.state {
+                    TrtWorkerState::Attached { pool_id, .. } => *pool_id,
+                    _ => panic!("controlled pipeline requires an attached worker"),
+                }
+            };
+            self.owner
+                .report_worker_died(pool_id, "controlled pipeline worker died".to_owned());
+        }
+    }
+
     struct PipelineEndpoint {
         fail: Arc<AtomicBool>,
         dead: AtomicBool,
@@ -1691,6 +1744,27 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn fake_pipeline() -> FakePipeline {
+        pipeline_with_spawner(super::tests::InlineSpawner::success())
+    }
+
+    pub(crate) fn controlled_pipeline() -> ControlledPipeline {
+        let spawner = super::tests::QueuedSpawner::new();
+        let FakePipeline {
+            owner,
+            fail,
+            infer_calls,
+            starts,
+        } = pipeline_with_spawner(spawner.clone());
+        ControlledPipeline {
+            owner,
+            fail,
+            infer_calls,
+            starts,
+            spawner,
+        }
+    }
+
+    fn pipeline_with_spawner(spawner: Arc<dyn TrtTaskSpawner>) -> FakePipeline {
         let fail = Arc::new(AtomicBool::new(false));
         let infer_calls = Arc::new(AtomicUsize::new(0));
         let starts = Arc::new(AtomicUsize::new(0));
@@ -1699,8 +1773,7 @@ pub(crate) mod test_support {
             infer_calls: infer_calls.clone(),
             starts: starts.clone(),
         });
-        let owner =
-            TrtWorkerLifecycleOwner::new_for_test(factory, super::tests::InlineSpawner::success());
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner);
         owner.configure_at_app_start(AiBackend::TensorRt);
         FakePipeline {
             owner,
@@ -1965,14 +2038,14 @@ mod tests {
         }
     }
 
-    struct QueuedSpawner {
+    pub(super) struct QueuedSpawner {
         calls: AtomicUsize,
         tasks: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
         changed: Condvar,
     }
 
     impl QueuedSpawner {
-        fn new() -> Arc<Self> {
+        pub(super) fn new() -> Arc<Self> {
             Arc::new(Self {
                 calls: AtomicUsize::new(0),
                 tasks: Mutex::new(VecDeque::new()),
@@ -1980,7 +2053,7 @@ mod tests {
             })
         }
 
-        fn run_next(&self) {
+        pub(super) fn run_next(&self) {
             let task = self
                 .tasks
                 .lock()
@@ -1994,7 +2067,7 @@ mod tests {
             self.tasks.lock().unwrap().len()
         }
 
-        fn wait_for_pending(&self, count: usize) {
+        pub(super) fn wait_for_pending(&self, count: usize) {
             let tasks = self.tasks.lock().unwrap();
             let (tasks, _) = self
                 .changed
@@ -2314,16 +2387,27 @@ mod tests {
         let spawner = QueuedSpawner::new();
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
+        let eligible_generation = owner.route_generation(anime_kind());
 
         let (_, request) = spawn_request(&owner);
         spawner.wait_for_pending(1);
         assert_request_waiting(&request);
         spawner.run_next();
-        let attached_route = receive_route(&request);
+        let mut attached_route = receive_route(&request);
         assert!(attached_route.uses_worker());
+        let acquired_generation = attached_route.generation();
+        assert_eq!(acquired_generation, owner.route_generation(anime_kind()));
+        assert_ne!(acquired_generation, eligible_generation);
         owner.select_backend(AiBackend::DirectMl);
         assert!(attached_route.uses_worker());
         assert!(!route(&owner, anime_kind()).uses_worker());
+        assert_ne!(acquired_generation, owner.route_generation(anime_kind()));
+        attached_route.fall_back_to_direct_ml();
+        assert!(!attached_route.uses_worker());
+        assert_eq!(attached_route.generation(), acquired_generation);
+        owner.retire();
+        drop(owner);
+        assert_eq!(attached_route.generation(), acquired_generation);
     }
 
     #[test]
@@ -2348,7 +2432,12 @@ mod tests {
             assert_request_waiting(&request);
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
             spawner.run_next();
-            assert_eq!(receive_route(&request).uses_worker(), succeeds);
+            let acquired_route = receive_route(&request);
+            assert_eq!(acquired_route.uses_worker(), succeeds);
+            assert_eq!(
+                acquired_route.generation(),
+                owner.route_generation(anime_kind())
+            );
             assert_eq!(factory.starts.load(Ordering::Acquire), 2);
         }
     }
@@ -2682,6 +2771,67 @@ mod tests {
         spawner.run_next();
         let replaced = owner.route_generation(anime_kind());
         assert_ne!(replaced.digest_bytes(), attached.digest_bytes());
+    }
+
+    #[test]
+    fn direct_ml_route_generation_captures_the_terminal_revision() {
+        let factory = FakeFactory::new([]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let outside_pack = ModelKind::UpscaleRealEsrGeneralV3;
+        let outside_route = route(&owner, outside_pack);
+        assert_eq!(
+            outside_route.generation(),
+            TrtRouteGeneration::DirectMl {
+                revision: owner.snapshot().revision,
+            }
+        );
+
+        owner.select_backend(AiBackend::DirectMl);
+        let disabled_route = route(&owner, anime_kind());
+        let disabled_generation = disabled_route.generation();
+        assert_eq!(
+            disabled_generation,
+            TrtRouteGeneration::DirectMl {
+                revision: owner.snapshot().revision,
+            }
+        );
+        assert_ne!(disabled_generation, outside_route.generation());
+        owner.retire();
+        drop(owner);
+        assert_eq!(disabled_route.generation(), disabled_generation);
+    }
+
+    #[test]
+    fn worker_route_generation_stays_frozen_through_same_revision_retry_and_t51() {
+        let fixture = test_support::controlled_pipeline();
+        fixture.owner.select_backend(AiBackend::TensorRt);
+        fixture.wait_for_start();
+        fixture.run_start();
+        let mut old_route = route(&fixture.owner, anime_kind());
+        let old_generation = old_route.generation();
+        let revision = fixture.owner.snapshot().revision;
+
+        fixture.report_worker_death();
+        fixture.wait_for_start();
+        assert_eq!(fixture.owner.snapshot().phase, TrtWorkerPhase::Starting);
+        assert_eq!(fixture.owner.snapshot().revision, revision);
+        let pending_generation = fixture.owner.route_generation(anime_kind());
+        assert_eq!(
+            pending_generation,
+            TrtRouteGeneration::DirectMl { revision }
+        );
+        old_route.fall_back_to_direct_ml();
+        assert!(!old_route.uses_worker());
+        assert_eq!(old_route.generation(), old_generation);
+        assert_ne!(old_route.generation(), pending_generation);
+
+        fixture.run_start();
+        let replacement = route(&fixture.owner, anime_kind());
+        assert_eq!(fixture.owner.snapshot().revision, revision);
+        assert_ne!(replacement.generation(), old_generation);
+        assert_eq!(old_route.generation(), old_generation);
+        assert_eq!(fixture.starts.load(Ordering::Acquire), 2);
     }
 
     #[test]

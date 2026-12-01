@@ -1735,6 +1735,12 @@ TRT の初回起動中は AI 要求のスレッドだけが owner の Condvar �
 TRT 経路では本体の GPU セッションも倍率検出の推論も作らない。倍率は ModelKind の固定表を使い、
 T51 のときだけ要求が保持するパスから本体のセッションを遅れて読み込む。動画の lease はフレーム単位。
 保持結果と Remote のキャッシュのヒットは、モデル準備へ入る前に返す境界を維持する。
+Remote native AI cache の検索用 generation は待機前の read-only snapshot、保存用 generation は
+各 `PreparedModel` の取得経路から `FinalAiExecutionOutput.routes` へ運ぶ不変の値を使う。
+待機後の Worker 結果を Eligible / Starting の DirectML generation で保存せず、完了時にも lifecycle を読み直さない。
+T51 後も取得元の Worker identity を保持するため、同 revision の再起動中や新 pool には古い結果が当たらない。
+モデルファイルのパス・更新時刻等は検索前に確定した identity を保持し、保存時に差し替えるのは経路だけ。
+表示・retained・PDF retained・materializer は元画像・補正等の論理キーを使い、経路の瞬間値をキーへ追加しない。
 本体の DirectML はプロセスで一度 DXGI の性能優先候補を選び、LUID で元のアダプタ番号へ対応させる。
 選択 GPU の登録・初期化失敗時は新しい builder で既定を一度だけ試し、それも失敗なら CPU へ移る。
 CPU 専用セッションはこの選択を呼ばない。

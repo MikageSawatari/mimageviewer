@@ -23,11 +23,19 @@ pub(crate) struct FinalAiExecutionRequest {
     pub(crate) info: AiResultInfo,
 }
 
+/// Route identity captured from each prepared request, never from completion-time state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct FinalAiRouteGenerations {
+    pub(crate) denoise: Option<super::trt_worker_lifecycle::TrtRouteGeneration>,
+    pub(crate) upscale: Option<super::trt_worker_lifecycle::TrtRouteGeneration>,
+}
+
 pub(crate) struct FinalAiExecutionOutput {
     pub(crate) image: egui::ColorImage,
     pub(crate) source_size: [usize; 2],
     pub(crate) used_upscale: bool,
     pub(crate) info: AiResultInfo,
+    pub(crate) routes: FinalAiRouteGenerations,
 }
 
 pub(crate) enum FinalAiExecutionError {
@@ -211,6 +219,18 @@ pub(crate) fn execute_selected_final_ai(
         .ok()
         .and_then(|m| m.as_ref())
         .map(|m| m.kind);
+    let routes = FinalAiRouteGenerations {
+        denoise: denoise_load
+            .as_ref()
+            .ok()
+            .and_then(|model| model.as_ref())
+            .map(|model| model.route.generation()),
+        upscale: upscale_load
+            .as_ref()
+            .ok()
+            .and_then(|model| model.as_ref())
+            .map(|model| model.route.generation()),
+    };
     if request.upscale_kind.is_some_and(ModelKind::is_mangajanai) && upscale_model.is_none() {
         return Err(FinalAiExecutionError::Failed(
             upscale_load.err().unwrap_or_else(|| {
@@ -232,6 +252,7 @@ pub(crate) fn execute_selected_final_ai(
             source_size,
             used_upscale: false,
             info,
+            routes,
         });
     }
     if denoise_model.is_none() && upscale_model.is_none() {
@@ -275,6 +296,7 @@ pub(crate) fn execute_selected_final_ai(
                     source_size,
                     used_upscale: false,
                     info,
+                    routes,
                 });
             }
             Err(_error) if cancel.load(Ordering::Relaxed) => {
@@ -308,6 +330,7 @@ pub(crate) fn execute_selected_final_ai(
             image: crate::app::clamp_color_image_for_gpu(result.image),
             source_size,
             used_upscale: result.used_upscale,
+            routes,
             info: AiResultInfo {
                 upscale_model: result.used_upscale.then_some(kind),
                 ..info
