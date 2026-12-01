@@ -101,7 +101,7 @@ fn unsupported_local_model_is_rejected_before_model_load() {
         None,
         &|_, _| {
             loads.fetch_add(1, Ordering::AcqRel);
-            Ok(())
+            Ok(None)
         },
     );
     assert!(matches!(result, Err(AiError::ImageProcessing(_))));

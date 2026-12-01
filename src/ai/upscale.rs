@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::runtime::AiRuntime;
+use super::runtime::{AiRuntime, ModelLease};
 use super::{AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{Dimensions, JobStage, JobUpdate};
 
@@ -19,6 +19,7 @@ pub struct PreparedModel {
     pub kind: ModelKind,
     pub path: PathBuf,
     pub route: super::trt_worker_lifecycle::TrtInferenceRoute,
+    model_lease: Option<ModelLease>,
 }
 
 impl PreparedModel {
@@ -33,7 +34,7 @@ impl PreparedModel {
             path,
             cancel,
             || runtime.trt_request_route(kind, cancel),
-            |path| runtime.load_model(kind, path),
+            |path| runtime.acquire_model(kind, path).map(Some),
         )
     }
 
@@ -42,7 +43,7 @@ impl PreparedModel {
         path: PathBuf,
         cancel: &AtomicBool,
         route: impl FnOnce() -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError>,
-        load: impl FnOnce(&Path) -> Result<(), AiError>,
+        load: impl FnOnce(&Path) -> Result<Option<ModelLease>, AiError>,
     ) -> Result<Self, AiError> {
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
@@ -55,18 +56,27 @@ impl PreparedModel {
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
-        if !route.uses_worker() {
-            load(&path)?;
-        }
-        Ok(Self { kind, path, route })
+        let model_lease = if route.uses_worker() {
+            None
+        } else {
+            load(&path)?
+        };
+        Ok(Self {
+            kind,
+            path,
+            route,
+            model_lease,
+        })
     }
 
-    /// Explicit local route for callers with a CPU-only/preloaded session.
+    /// Explicit local route for CPU-only fixtures/preloaded ordinary models.
+    /// Product MangaJaNai requests must use prepare and acquire_model.
     pub fn local(kind: ModelKind, path: PathBuf) -> Self {
         Self {
             kind,
             path,
             route: super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml(),
+            model_lease: None,
         }
     }
 }
@@ -538,7 +548,7 @@ fn upscale_with_timings_impl(
         tile_size_override,
         target_max_dim,
         progress,
-        &|kind, path| runtime.load_model(kind, path),
+        &|kind, path| runtime.acquire_model(kind, path).map(Some),
     )
 }
 
@@ -552,7 +562,7 @@ fn upscale_with_timings_using(
     tile_size_override: Option<u32>,
     target_max_dim: Option<u32>,
     progress: Option<&dyn Fn(usize, usize)>,
-    load: &(dyn Fn(ModelKind, &Path) -> Result<(), AiError> + Sync),
+    load: &(dyn Fn(ModelKind, &Path) -> Result<Option<ModelLease>, AiError> + Sync),
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let t_all = std::time::Instant::now();
     let t_prep = t_all;
@@ -564,7 +574,16 @@ fn upscale_with_timings_using(
         kind: model_kind,
         path: model_path,
         route: mut inference_route,
+        mut model_lease,
     } = model;
+    if model_kind.is_mangajanai()
+        && model_lease.is_none()
+        && runtime.active_backend().effective != super::AiBackend::Cpu
+    {
+        return Err(AiError::ImageProcessing(
+            "MangaJaNai requires a prepared model lease".into(),
+        ));
+    }
     let route = if inference_route.uses_worker() {
         "trt"
     } else {
@@ -575,8 +594,8 @@ fn upscale_with_timings_using(
     let scale = model_kind.pipeline_scale()?;
     let scale_detect_hit = true;
     let scale_detect_ms = t_detect.elapsed().as_secs_f64() * 1000.0;
-    if !inference_route.uses_worker() {
-        load(model_kind, &model_path)?;
+    if !inference_route.uses_worker() && model_lease.is_none() {
+        model_lease = load(model_kind, &model_path)?;
     }
     let tile_size =
         tile_size_override.unwrap_or_else(|| model_tile_size(model_kind, effective_backend));
@@ -585,6 +604,9 @@ fn upscale_with_timings_using(
     let (out_w, out_h) = target_max_dim.map_or((full_w, full_h), |max_dim| {
         upscale_target_size_for_max_dim(input.width(), input.height(), scale, max_dim)
     });
+    // This named request local outlives the inference closure and the blender.
+    // In particular it is dropped only after the session callback released its lock.
+    let request_lease = &mut model_lease;
     run_tiled_pipeline(
         input,
         cancel,
@@ -628,6 +650,7 @@ fn upscale_with_timings_using(
                     tile_total: u32::try_from(tiles_len).ok(),
                 },
                 load,
+                request_lease,
             )
         },
         |last_route, tiles_len| {
@@ -1393,7 +1416,8 @@ fn run_tile_inference(
     crop_h: usize,
     buffers: &mut TileBufferPool,
     mut observation: JobUpdate,
-    load: &dyn Fn(ModelKind, &Path) -> Result<(), AiError>,
+    load: &dyn Fn(ModelKind, &Path) -> Result<Option<ModelLease>, AiError>,
+    model_lease: &mut Option<ModelLease>,
 ) -> Result<(TileMessage, InferBreakdown), AiError> {
     let mut breakdown = InferBreakdown {
         route: "dml",
@@ -1437,7 +1461,7 @@ fn run_tile_inference(
                 route.fall_back_to_direct_ml();
                 // T51 first prepares the local session from the resolved request path.
                 // This rare fallback intentionally does not consult cancellation.
-                load(model_kind, model_path)?;
+                *model_lease = load(model_kind, model_path)?;
                 // fall through to the local DirectML branch below
             }
         }
@@ -1519,6 +1543,10 @@ mod mangajanai_cpu_tests;
 #[cfg(test)]
 #[path = "upscale/first_request_tests.rs"]
 mod first_request_tests;
+
+#[cfg(all(test, windows))]
+#[path = "upscale/model_lease_tests.rs"]
+mod model_lease_tests;
 
 #[cfg(test)]
 mod tests {

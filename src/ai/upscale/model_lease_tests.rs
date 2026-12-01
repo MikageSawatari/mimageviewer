@@ -1,0 +1,466 @@
+//! Request-owned leases through the real prepare/infer/blend/finalize pipeline.
+//! Synthetic CPU graphs test ownership, not the real MangaJaNai model scale table.
+//! Each ORT test runs in a separate libtest process to isolate load-dynamic globals.
+use super::*;
+use crate::ai::trt_worker_lifecycle::TrtInferenceRoute;
+use ort::session::Session;
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const X: ModelKind = ModelKind::UpscaleMangaJaNai2x1200p;
+const Y: ModelKind = ModelKind::UpscaleMangaJaNai2x1300p;
+const Z: ModelKind = ModelKind::UpscaleMangaJaNai2x1400p;
+
+fn environment() -> ort::environment::Environment {
+    ort::init_from(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll"))
+        .expect("vendor ORT DLL must load")
+        .with_telemetry(false)
+        .build()
+        .expect("CPU-only lease test environment")
+}
+
+fn session(environment: &ort::environment::Environment, scale: u32) -> Session {
+    let graph: &[u8] = match scale {
+        2 => include_bytes!("fixtures/resize_f32_2x.onnx"),
+        4 => include_bytes!("fixtures/resize_f32_4x.onnx"),
+        _ => panic!("unsupported synthetic scale"),
+    };
+    Session::builder(environment)
+        .unwrap()
+        .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
+        .unwrap()
+        .with_intra_threads(1)
+        .unwrap()
+        .commit_from_memory(graph)
+        .expect("synthetic CPU resize session")
+}
+
+fn acquire(
+    runtime: &AiRuntime,
+    environment: &ort::environment::Environment,
+    kind: ModelKind,
+) -> ModelLease {
+    runtime
+        .acquire_model_with_for_test(kind, || Ok(session(environment, kind.pipeline_scale()?)))
+        .unwrap()
+}
+
+fn model_path(directory: &tempfile::TempDir) -> PathBuf {
+    let path = directory.path().join("synthetic-resize.onnx");
+    std::fs::write(&path, include_bytes!("fixtures/resize_f32_2x.onnx")).unwrap();
+    path
+}
+
+fn prepare(
+    runtime: &AiRuntime,
+    environment: &ort::environment::Environment,
+    kind: ModelKind,
+    path: PathBuf,
+) -> PreparedModel {
+    PreparedModel::prepare_with(
+        kind,
+        path,
+        &AtomicBool::new(false),
+        || Ok(TrtInferenceRoute::direct_ml()),
+        |_| Ok(Some(acquire(runtime, environment, kind))),
+    )
+    .unwrap()
+}
+
+fn input() -> image::DynamicImage {
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        70,
+        65,
+        image::Rgba([51, 102, 153, 127]),
+    ))
+}
+
+fn pipeline(
+    runtime: &AiRuntime,
+    prepared: PreparedModel,
+    cancel: &Arc<AtomicBool>,
+    progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
+    upscale_with_timings_using(
+        runtime,
+        prepared,
+        &input(),
+        cancel,
+        Some(64),
+        // Exercise the actual output resampling and alpha finalization too.
+        Some(80),
+        progress,
+        &|_, _| panic!("PreparedModel must transfer its existing lease into the pipeline"),
+    )
+}
+
+#[test]
+fn prepared_request_is_pinned_before_inference_and_through_last_tile() {
+    if isolated("prepared_request_is_pinned_before_inference_and_through_last_tile") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    drop(acquire(&runtime, &environment, Y));
+    drop(acquire(&runtime, &environment, Z));
+    assert!(runtime.is_loaded(X));
+    assert!(!runtime.is_loaded(Y));
+    assert!(runtime.is_loaded(Z));
+
+    let progress_calls = AtomicUsize::new(0);
+    let (output, timings) = pipeline(
+        &runtime,
+        prepared,
+        &Arc::new(AtomicBool::new(false)),
+        Some(&|_, _| {
+            assert_eq!(runtime.model_lease_count_for_test(X), 1);
+            // Progress runs outside the session callback: the lock is available.
+            runtime.with_typed_session(X, |_, _| Ok(())).unwrap();
+            progress_calls.fetch_add(1, Ordering::Relaxed);
+        }),
+    )
+    .unwrap();
+    assert!(timings.tiles.len() > 1);
+    assert_eq!(
+        progress_calls.load(Ordering::Relaxed),
+        timings.tiles.len() + 1
+    );
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    assert_eq!(output.image.size, [80, 74]);
+    let expected = egui::Color32::from_rgba_unmultiplied(51, 102, 153, 127).to_array();
+    assert!(output.image.pixels.iter().all(|pixel| {
+        pixel
+            .to_array()
+            .iter()
+            .zip(expected)
+            .all(|(&actual, expected)| actual.abs_diff(expected) <= 1)
+    }));
+}
+
+#[test]
+fn another_thread_can_evict_between_tiles_without_removing_request_model() {
+    if isolated("another_thread_can_evict_between_tiles_without_removing_request_model") {
+        return;
+    }
+    let environment = environment();
+    let runtime = Arc::new(AiRuntime::empty_for_test());
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let request_runtime = runtime.clone();
+    let request = std::thread::spawn(move || {
+        pipeline(
+            &request_runtime,
+            prepared,
+            &Arc::new(AtomicBool::new(false)),
+            Some(&|completed, total| {
+                assert_eq!(request_runtime.model_lease_count_for_test(X), 1);
+                if completed == 1 {
+                    assert!(total > 1);
+                    paused_tx.send(()).unwrap();
+                    resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }),
+        )
+    });
+    paused_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(acquire(&runtime, &environment, Y));
+    drop(acquire(&runtime, &environment, Z));
+    assert!(runtime.is_loaded(X));
+    assert!(!runtime.is_loaded(Y));
+    assert!(runtime.is_loaded(Z));
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    resume_tx.send(()).unwrap();
+    let (output, timings) = request.join().unwrap().unwrap();
+    assert_eq!(output.image.size, [80, 74]);
+    assert!(timings.tiles.len() > 1);
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+}
+
+#[test]
+fn request_releases_lease_on_cancellation_tile_error_and_panic() {
+    if isolated("request_releases_lease_on_cancellation_tile_error_and_panic") {
+        return;
+    }
+    let environment = environment();
+    let directory = tempfile::tempdir().unwrap();
+    let path = model_path(&directory);
+
+    let runtime = AiRuntime::empty_for_test();
+    let prepared = prepare(&runtime, &environment, X, path.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = pipeline(
+        &runtime,
+        prepared,
+        &cancel,
+        Some(&|completed, total| {
+            assert_eq!(runtime.model_lease_count_for_test(X), 1);
+            if completed == 1 {
+                assert!(total > 1);
+                cancel.store(true, Ordering::Release);
+            }
+        }),
+    );
+    assert!(matches!(result, Err(AiError::Cancelled)));
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+
+    // Cancellation at the entry also returns ownership held by PreparedModel.
+    let prepared = prepare(&runtime, &environment, X, path.clone());
+    assert!(matches!(
+        pipeline(&runtime, prepared, &cancel, None),
+        Err(AiError::Cancelled)
+    ));
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+
+    let bad_kind = ModelKind::UpscaleMangaJaNai4x1200p;
+    let prepared = PreparedModel::prepare_with(
+        bad_kind,
+        path.clone(),
+        &AtomicBool::new(false),
+        || Ok(TrtInferenceRoute::direct_ml()),
+        |_| {
+            runtime
+                .acquire_model_with_for_test(bad_kind, || Ok(session(&environment, 2)))
+                .map(Some)
+        },
+    )
+    .unwrap();
+    // Real ORT inference succeeds, then product tile-shape validation fails.
+    assert!(pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).is_err());
+    assert_eq!(runtime.model_lease_count_for_test(bad_kind), 0);
+
+    let prepared = prepare(&runtime, &environment, X, path);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = pipeline(
+            &runtime,
+            prepared,
+            &Arc::new(AtomicBool::new(false)),
+            Some(&|completed, _| {
+                assert_eq!(runtime.model_lease_count_for_test(X), 1);
+                if completed == 1 {
+                    panic!("injected panic between real ORT tiles");
+                }
+            }),
+        );
+    }));
+    assert!(panic.is_err());
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    runtime.with_typed_session(X, |_, _| Ok(())).unwrap();
+}
+
+#[test]
+fn failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins() {
+    if isolated("failed_preparation_has_no_pin_and_two_prepared_requests_keep_two_pins") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let path = model_path(&directory);
+    let failed = PreparedModel::prepare_with(
+        X,
+        path.clone(),
+        &AtomicBool::new(false),
+        || Ok(TrtInferenceRoute::direct_ml()),
+        |_| {
+            runtime
+                .acquire_model_with_for_test(X, || {
+                    Err(AiError::Ort("injected creation failure".into()))
+                })
+                .map(Some)
+        },
+    );
+    assert!(failed.is_err());
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    assert!(!runtime.is_loaded(X));
+
+    let first = prepare(&runtime, &environment, X, path.clone());
+    let second = PreparedModel::prepare_with(
+        X,
+        path,
+        &AtomicBool::new(false),
+        || Ok(TrtInferenceRoute::direct_ml()),
+        |_| {
+            runtime
+                .acquire_model_with_for_test(X, || panic!("same model must reuse session"))
+                .map(Some)
+        },
+    )
+    .unwrap();
+    let y = acquire(&runtime, &environment, Y);
+    let z = acquire(&runtime, &environment, Z);
+    assert_eq!(runtime.model_lease_count_for_test(X), 2);
+    drop(first);
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    assert!(runtime.is_loaded(X));
+    assert!(runtime.is_loaded(Y));
+    assert!(runtime.is_loaded(Z));
+    // X remains protected despite the cache temporarily exceeding its limit.
+    pipeline(&runtime, second, &Arc::new(AtomicBool::new(false)), None).unwrap();
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+    assert!(!runtime.is_loaded(X));
+    drop(y);
+    drop(z);
+}
+
+#[test]
+fn session_callback_blocks_acquisition_and_eviction_until_it_returns() {
+    if isolated("session_callback_blocks_acquisition_and_eviction_until_it_returns") {
+        return;
+    }
+    let environment = environment();
+    let runtime = Arc::new(AiRuntime::empty_for_test());
+    drop(acquire(&runtime, &environment, X));
+    drop(acquire(&runtime, &environment, Y));
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let callback_runtime = runtime.clone();
+    let callback = std::thread::spawn(move || {
+        callback_runtime
+            .with_typed_session(X, |_, _| {
+                held_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+    });
+    held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Build outside the runtime mutex so only cache acquisition is being tested.
+    let replacement = session(&environment, 2);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (created_tx, created_rx) = mpsc::channel();
+    let acquisition_runtime = runtime.clone();
+    let acquisition = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        acquisition_runtime
+            .acquire_model_with_for_test(Z, || {
+                created_tx.send(()).unwrap();
+                Ok(replacement)
+            })
+            .unwrap()
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        created_rx.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    release_tx.send(()).unwrap();
+    callback.join().unwrap();
+    created_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(acquisition.join().unwrap());
+    assert!(!runtime.is_loaded(X));
+    assert!(runtime.is_loaded(Y));
+    assert!(runtime.is_loaded(Z));
+}
+
+#[test]
+fn poisoned_session_callback_unwinds_before_request_lease_drop_without_second_panic() {
+    if isolated("poisoned_session_callback_unwinds_before_request_lease_drop_without_second_panic")
+    {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let prepared = prepare(&runtime, &environment, X, model_path(&directory));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // The request owner is outside the session closure. The mutex guard
+        // unwinds first; dropping the owner must recover its poisoned mutex.
+        let _request = prepared;
+        let _: Result<(), AiError> = runtime.with_typed_session(X, |_, _| {
+            panic!("injected panic while the ORT session lock is held");
+        });
+    }));
+    assert!(panic.is_err());
+    assert_eq!(runtime.model_lease_count_for_test(X), 0);
+}
+
+#[test]
+fn alternating_color_and_mono_pipeline_requests_create_each_session_once() {
+    if isolated("alternating_color_and_mono_pipeline_requests_create_each_session_once") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let path = model_path(&directory);
+    let color = ModelKind::UpscaleRealEsrganAnime6B;
+    let color_creations = AtomicUsize::new(0);
+    let mono_creations = AtomicUsize::new(0);
+    for kind in [color, X, color, X] {
+        let prepared = PreparedModel::prepare_with(
+            kind,
+            path.clone(),
+            &AtomicBool::new(false),
+            || Ok(TrtInferenceRoute::direct_ml()),
+            |_| {
+                runtime
+                    .acquire_model_with_for_test(kind, || {
+                        if kind == color {
+                            color_creations.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            mono_creations.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Ok(session(&environment, kind.pipeline_scale()?))
+                    })
+                    .map(Some)
+            },
+        )
+        .unwrap();
+        pipeline(&runtime, prepared, &Arc::new(AtomicBool::new(false)), None).unwrap();
+        assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    }
+    assert_eq!(color_creations.load(Ordering::Relaxed), 1);
+    assert_eq!(mono_creations.load(Ordering::Relaxed), 1);
+    assert!(runtime.is_loaded(color));
+    assert!(runtime.is_loaded(X));
+}
+
+#[test]
+fn runtime_can_drop_before_outstanding_model_lease() {
+    if isolated("runtime_can_drop_before_outstanding_model_lease") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let lease = acquire(&runtime, &environment, X);
+    assert_eq!(runtime.model_lease_count_for_test(X), 1);
+    drop(runtime);
+    // ModelLease contains a weak reference. Its late Drop must be harmless;
+    // fake-session store tests separately count destruction of all sessions.
+    drop(lease);
+}
+
+fn isolated(name: &str) -> bool {
+    const CHILD_ENV: &str = "MIV_AI_MODEL_LEASE_CPU_TEST_CHILD";
+    let test_name = format!("ai::upscale::model_lease_tests::{name}");
+    if std::env::var(CHILD_ENV).ok().as_deref() == Some(test_name.as_str()) {
+        return false;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name.as_str(), "--nocapture"])
+        .env(CHILD_ENV, &test_name)
+        .spawn()
+        .expect("spawn isolated lease CPU ORT test");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().expect("poll lease CPU ORT test") {
+            assert!(
+                status.success(),
+                "isolated lease CPU ORT test failed: {status}"
+            );
+            return true;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("isolated lease CPU ORT test timed out: {test_name}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

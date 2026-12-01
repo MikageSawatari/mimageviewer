@@ -6,6 +6,12 @@
 候補選択と登録手順の注入テスト、および実モデルの CPU 倍率テストは GPU group に入れない。
 今回のコンパイル・実行と nextest の所属一覧の実確認は、設計担当による実行待ち。
 
+§1.950 R4 の `ai::runtime::ort_logging::gpu_tests` は vendor の実モデルで、セッション作成・同じセッションの
+複数タイル・LRU による外しと作り直しを通した通常ログの warning/error 行数を別々に出力する。
+既存 `gpu_tests` prefix と `assert_gpu_test_group()` を使い、子プロセスへ隔離する。件数の上限は assert しない。
+LRU の偽セッションと製品 pipeline の CPU fixture テストは GPU group に入れない。
+前段の DirectML LUID テストは設計担当がメイン PC で成功を報告したが、今回のログ量テストは未実施。
+
 §1.934 の `video::gpu_renderer::d3d11_device::tests::gpu_tests::reader_ready_texture_times_out_for_writer_key`
 は実 D3D11 device と KEYEDMUTEX 付き共有 texture を作る。既存の `gpu_tests` prefix で
 gpu group に所属し、device 作成前に `assert_gpu_test_group()` を呼ぶ。

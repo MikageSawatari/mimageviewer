@@ -150,11 +150,10 @@ fn pipeline_scale_matches_vendor_models_cpu_output_sizes() {
 }
 
 #[test]
+#[ignore = "needs MIV_TEST_MANGAJANAI_DIR (14 MangaJaNai onnx)"]
 fn pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes() {
-    let Some(models) = std::env::var_os("MIV_TEST_MANGAJANAI_DIR") else {
-        eprintln!("未実施 (MIV_TEST_MANGAJANAI_DIR 未設定)");
-        return;
-    };
+    let models = std::env::var_os("MIV_TEST_MANGAJANAI_DIR")
+        .expect("MIV_TEST_MANGAJANAI_DIR must contain all fourteen MangaJaNai ONNX models");
     if run_isolated_cpu_test(
         "ai::upscale::mangajanai_cpu_tests::pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes",
         Duration::from_secs(240),
@@ -265,8 +264,9 @@ fn trt_950_t51_lazily_loads_local_session_from_request_path() {
                 .unwrap()
                 .commit_from_file(loaded_path)
                 .unwrap();
-            runtime.insert_cpu_session_for_test(kind, session);
-            Ok(())
+            runtime
+                .acquire_model_with_for_test(kind, || Ok(session))
+                .map(Some)
         },
     )
     .unwrap();
@@ -289,8 +289,14 @@ fn run_isolated_cpu_test(test_name: &str, timeout: Duration) -> bool {
     if std::env::var(CHILD_ENV).ok().as_deref() == Some(test_name) {
         return false;
     }
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test_name, "--nocapture"])
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test_name, "--nocapture"]);
+    if test_name
+        .ends_with("::pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes")
+    {
+        command.arg("--ignored");
+    }
+    let mut child = command
         .env(CHILD_ENV, test_name)
         .spawn()
         .expect("spawn isolated CPU ORT test");

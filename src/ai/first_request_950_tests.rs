@@ -62,7 +62,8 @@ fn prepare_selected(
                         .lock()
                         .unwrap()
                         .push((prepared_kind, loaded_path.to_owned()));
-                    Ok(())
+                    // Route/path transfer only; no inference or cache access in this seam.
+                    Ok(None)
                 },
             )
         },

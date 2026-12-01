@@ -1,6 +1,7 @@
 # §1.950 起動直後の最初の AI アップスケールが終わらない / ノート PC で暗転して落ちる — 原因の調査と修正設計
 
-状態: 設計 R4 (2026-12-01、§6.5・§7 を追加、§7 は R3 レビューの指摘を反映)。(1)(2) は実装済み (`82aa2ba52`、テスト前)。§7 は実装前。R0・R1 の独立レビュー (Codex gpt-6.1-sol / xhigh) の指摘を反映した。
+状態: 設計 R4 (2026-12-01、§6.5・§7 を追加、§7 は R3 レビューの指摘を反映)。(1)(2) は実装済み (`82aa2ba52`)。設計担当が関連 lib 362 件と実 GPU の LUID・既定への移行テストの成功を報告。
+§5.5 の ignored 化・§6.5・§7 は追加実装、今回分のコンパイル・自動テスト・ログ量と実機メモリの実測は未実施。R0・R1 の独立レビュー (Codex gpt-6.1-sol / xhigh) の指摘を反映した。
 §5.4 は利用者が (a) 待つ を選んだ (2026-12-01、統括経由)。v5.10.1 として、この修正だけで出すことを利用者が検討している。
 
 観測の出どころの表記: (コード) = v5.10.0 / v5.9.0 タグのソース、(利用者ログ) = 利用者のメイン PC の
@@ -159,12 +160,12 @@ materializer・CLI。UI・動画再生・HTTP 受付のスレッドから同期�
   保持済みの結果・リモートのキャッシュに当たったときに起動も待ちも起きないこと。
 
 ### 5.6 要求とモデル準備の受け渡し (R1 レビュー P2)
-- 要求側 (final pipeline・旧 App 経路・ベンチ) は、具体モデルの決定後に、モデルごとの `PreparedModel { kind, path: PathBuf, route: TrtInferenceRoute }` を作る。
+- 要求側 (final pipeline・旧 App 経路・ベンチ) は、具体モデルの決定後に、モデルごとの `PreparedModel { kind, path: PathBuf, route: TrtInferenceRoute, model_lease: Option<ModelLease> }` を作る。
   - `path` は既存の振り分け (通常モデルは `ModelManager`、MangaJaNai は snapshot、`model_path_for_request` `final_pipeline.rs:320`) で解決する。ベンチの明示パスはそのまま使う。
   - `route` は §5.1 の 6 の待ちを経て決まる。
 - 共通の pipeline (`upscale_with_timings_impl` / `run_tile_inference`) は `PreparedModel` を受け取り、経路を取り直さない。
-  DirectML の経路なら最初のタイルの前に `runtime.load_model(kind, &path)` を呼ぶ (読み込み済みなら何もしない)。
-  T51 で DirectML へ落ちたときも、同じ `path` で遅れて読み込む。
+  DirectML の経路なら `runtime.acquire_model(kind, &path)` を呼び、読み込み済みなら再利用して要求の lease を保持する (§7.3.1)。
+  T51 で DirectML へ落ちたときも、同じ `path` で遅れて取得し、要求の最後まで lease を保持する。
 - 今の `runtime.with_typed_session` は未読み込みなら `ModelNotFound` (`runtime.rs:1060`) なので、事前の読み込みを外すときは、この受け渡しを必ず同時に入れる。
 
 ## 6. 修正 (2): 本体の DirectML は性能優先の GPU を明示する
@@ -285,6 +286,8 @@ materializer・CLI。UI・動画再生・HTTP 受付のスレッドから同期�
 - `PreparedModel::local` と公開フィールドの直接の組み立ては、白黒漫画モデルの製品の要求では使わない (CPU の倍率表テストなど、DirectML の cache の対象外に限る)。
   通常の `load_model` / `with_session` に白黒漫画モデルを渡すと lease を通らないので、`load_model` は白黒漫画モデルを拒否する (デバッグ時の assert ではなくエラー)、
   または `acquire_model` に一本化する。どちらにしたかを実装の報告に書く。
+  - 実装では `load_model` / `load_model_cpu` の両方で白黒漫画モデルをエラーとして拒否し、製品の要求は `acquire_model` を使う。
+    CPU の倍率表テストは、直接作った CPU セッションを入れるテスト専用入口を使う。
 
 ### 7.4 費用
 - 高さの段が N 種類を超えて交互に来る本では、読み込み直しが起きる (メイン PC で約 0.6 秒、遅い GPU では数秒)。
