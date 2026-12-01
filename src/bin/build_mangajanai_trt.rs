@@ -460,6 +460,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimageviewer::ai::ModelKind;
 
     fn args(extra: &[&str]) -> Result<Args, String> {
         parse_args(

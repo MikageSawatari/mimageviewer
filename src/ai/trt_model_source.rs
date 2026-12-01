@@ -1,5 +1,6 @@
 //! Request-owned TensorRT model identity. Product construction reads only admitted snapshots.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::ModelKind;
@@ -12,6 +13,32 @@ pub enum TrtModelSource {
         onnx_path: PathBuf,
         engine_dir: PathBuf,
     },
+}
+
+/// Source identities of the sessions owned by one worker, or its parent-side cache.
+/// Replacement forgets the old identity before loading: a failed load may already
+/// have unloaded the old session and must never leave a cache hit for it.
+#[derive(Default)]
+pub(crate) struct LoadedTrtSources {
+    sources: HashMap<ModelKind, TrtModelSource>,
+}
+
+impl LoadedTrtSources {
+    pub(crate) fn load_if_needed<T, E>(
+        &mut self,
+        source: &TrtModelSource,
+        session_is_loaded: impl FnOnce() -> bool,
+        load: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        let kind = source.kind();
+        if self.sources.get(&kind) == Some(source) && session_is_loaded() {
+            return Ok(None);
+        }
+        self.sources.remove(&kind);
+        let result = load()?;
+        self.sources.insert(kind, source.clone());
+        Ok(Some(result))
+    }
 }
 
 impl TrtModelSource {

@@ -25,8 +25,7 @@
 //!   └─ stdin に Shutdown 送信 → 子 exit → child.wait()
 //! ```
 
-use super::trt_model_source::TrtModelSource;
-use std::collections::HashMap;
+use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -471,7 +470,7 @@ pub struct TrtWorkerPool {
     /// The worker also keeps sessions cached, but sending an idempotent
     /// LoadModel command before every tile still costs a JSON IPC round trip.
     /// Cache it here so steady-state inference only sends Infer commands.
-    loaded_models: Mutex<HashMap<super::ModelKind, TrtModelSource>>,
+    loaded_models: Mutex<LoadedTrtSources>,
     /// 永続入力共有メモリ。pool 起動時に 1 回 create、Drop で破棄。
     in_shm: Mutex<Option<super::trt_worker_shm::SharedMem>>,
     /// 永続出力共有メモリ。同上。
@@ -488,7 +487,7 @@ pub struct TrtWorkerPool {
 #[cfg(not(windows))]
 pub struct TrtWorkerPool {
     worker: Mutex<Option<WorkerHandle>>,
-    loaded_models: Mutex<HashMap<super::ModelKind, TrtModelSource>>,
+    loaded_models: Mutex<LoadedTrtSources>,
     is_dead: AtomicBool,
 }
 
@@ -549,7 +548,7 @@ impl TrtWorkerPool {
         ));
         Ok(Self {
             worker: Mutex::new(Some(worker)),
-            loaded_models: Mutex::new(HashMap::new()),
+            loaded_models: Mutex::new(LoadedTrtSources::default()),
             in_shm: Mutex::new(Some(in_shm)),
             out_shm: Mutex::new(Some(out_shm)),
             in_shm_name,
@@ -644,37 +643,39 @@ impl TrtWorkerPool {
             .loaded_models
             .lock()
             .map_err(|_| "loaded_models mutex poisoned".to_owned())?;
-        if loaded.get(&kind) == Some(source) {
-            return Ok(0);
-        }
-        let (onnx_path, engine_dir) = match source {
-            TrtModelSource::Builtin(_) => (None, None),
-            TrtModelSource::MangaJaNai {
-                onnx_path,
-                engine_dir,
-                ..
-            } => (Some(onnx_path.clone()), Some(engine_dir.clone())),
-        };
-        // A failed replacement can have unloaded the previous session in the worker.
-        loaded.remove(&kind);
-        let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
-            kind: kind.as_str().to_owned(),
-            onnx_path,
-            engine_dir,
-        }) {
-            Ok(response) => response,
-            Err(error) => {
-                self.classify_io_error(&error);
-                return Err(error);
-            }
-        };
-        if !resp.ok {
-            return Err(resp
-                .error
-                .unwrap_or_else(|| "worker model load failed".to_owned()));
-        }
-        loaded.insert(kind, source.clone());
-        Ok(resp.elapsed_ms.unwrap_or(0))
+        loaded
+            .load_if_needed(
+                source,
+                || true,
+                || {
+                    let (onnx_path, engine_dir) = match source {
+                        TrtModelSource::Builtin(_) => (None, None),
+                        TrtModelSource::MangaJaNai {
+                            onnx_path,
+                            engine_dir,
+                            ..
+                        } => (Some(onnx_path.clone()), Some(engine_dir.clone())),
+                    };
+                    let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
+                        kind: kind.as_str().to_owned(),
+                        onnx_path,
+                        engine_dir,
+                    }) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            self.classify_io_error(&error);
+                            return Err(error);
+                        }
+                    };
+                    if !resp.ok {
+                        return Err(resp
+                            .error
+                            .unwrap_or_else(|| "worker model load failed".to_owned()));
+                    }
+                    Ok(resp.elapsed_ms.unwrap_or(0))
+                },
+            )
+            .map(|elapsed_ms| elapsed_ms.unwrap_or(0))
     }
 
     /// 指定モデルで推論を実行する。入力 NCHW Array4<f32> を永続共有メモリに書き、
@@ -899,6 +900,121 @@ unsafe impl Sync for TrtWorkerPool {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manga_source(kind: super::super::ModelKind, onnx: &str, engines: &str) -> TrtModelSource {
+        TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: onnx.into(),
+            engine_dir: engines.into(),
+        }
+    }
+
+    #[test]
+    fn worker_948_pool_source_cache_reloads_same_kind_for_each_identity_component() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let source_a = manga_source(kind, "admission-a/model.onnx", "admission-a/engines");
+        for source_b in [
+            // Identity comparison also distinguishes variants for the same kind; the
+            // worker protocol separately rejects pathless MangaJaNai commands.
+            TrtModelSource::Builtin(kind),
+            manga_source(kind, "admission-b/model.onnx", "admission-a/engines"),
+            manga_source(kind, "admission-a/model.onnx", "admission-b/engines"),
+        ] {
+            let mut loaded = LoadedTrtSources::default();
+            let mut loads = Vec::new();
+            for source in [&source_a, &source_b, &source_a] {
+                let result = loaded.load_if_needed(
+                    source,
+                    || true,
+                    || {
+                        loads.push(source.clone());
+                        Ok::<_, ()>(17)
+                    },
+                );
+                assert_eq!(result, Ok(Some(17)));
+                assert_eq!(
+                    loaded.load_if_needed(
+                        source,
+                        || true,
+                        || -> Result<u64, ()> {
+                            panic!("an unchanged source must not send LoadModel")
+                        }
+                    ),
+                    Ok(None)
+                );
+            }
+            assert_eq!(loads, vec![source_a.clone(), source_b, source_a.clone()]);
+        }
+        for kind in super::super::trt_worker_lifecycle::TRT_WORKER_MODEL_KINDS {
+            let mut loaded = LoadedTrtSources::default();
+            let source = TrtModelSource::Builtin(kind);
+            assert_eq!(
+                loaded.load_if_needed(&source, || true, || Ok::<_, ()>(())),
+                Ok(Some(()))
+            );
+            assert_eq!(
+                loaded.load_if_needed(
+                    &source,
+                    || true,
+                    || -> Result<(), ()> { panic!("existing builtin session must remain cached") }
+                ),
+                Ok(None)
+            );
+        }
+    }
+
+    #[test]
+    fn worker_948_pool_source_cache_failed_replacement_forgets_only_its_kind() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let other_kind = crate::mangajanai_addon::MODELS[1].kind;
+        let source_a = manga_source(kind, "model.onnx", "engines-a");
+        let source_b = manga_source(kind, "model.onnx", "engines-b");
+        // Identical paths with a different kind must have an independent slot.
+        let other = manga_source(other_kind, "model.onnx", "engines-a");
+        let mut loaded = LoadedTrtSources::default();
+        for source in [&source_a, &other] {
+            assert_eq!(
+                loaded.load_if_needed(source, || true, || Ok::<_, &str>(())),
+                Ok(Some(()))
+            );
+        }
+        assert_eq!(
+            loaded.load_if_needed(&source_b, || true, || Err::<(), _>("load failed")),
+            Err("load failed")
+        );
+        assert_eq!(
+            loaded.load_if_needed(
+                &other,
+                || true,
+                || -> Result<(), &str> { panic!("replacement must not evict another kind") }
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            loaded.load_if_needed(&source_a, || true, || Ok::<_, &str>(())),
+            Ok(Some(())),
+            "failed replacement must not advertise the previous source as loaded"
+        );
+        assert_eq!(
+            loaded.load_if_needed(&source_b, || true, || Err::<(), _>("load failed")),
+            Err("load failed")
+        );
+        assert_eq!(
+            loaded.load_if_needed(&source_b, || true, || Ok::<_, &str>(())),
+            Ok(Some(())),
+            "the failed source must not be cached either"
+        );
+        assert_eq!(
+            loaded.load_if_needed(
+                &other,
+                || true,
+                || -> Result<(), &str> {
+                    panic!("successful replacement must not evict another kind")
+                }
+            ),
+            Ok(None)
+        );
+    }
 
     #[test]
     fn upscale_926_worker_args_propagate_only_an_explicit_data_dir() {

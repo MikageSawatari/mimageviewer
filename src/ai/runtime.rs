@@ -733,6 +733,21 @@ impl AiRuntime {
         runtime
     }
 
+    /// Observe real handler/queue routing while replacing only native tile work.
+    #[cfg(test)]
+    pub(crate) fn observed_trt_for_test() -> (
+        Self,
+        Arc<Mutex<Vec<super::trt_model_source::TrtModelSource>>>,
+    ) {
+        let (owner, sources) =
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::observed_upscale_for_test();
+        let mut runtime = Self::empty_for_test();
+        runtime.backend.requested = AiBackend::TensorRt;
+        runtime.backend.effective = AiBackend::TensorRt;
+        runtime.trt_worker_lifecycle = owner;
+        (runtime, sources)
+    }
+
     /// CPU session supplied by an isolated test's directly loaded vendor ORT.
     /// Reuse the production cache entry construction without touching data_dir,
     /// DLL extraction, ORT_INIT, or any GPU provider.

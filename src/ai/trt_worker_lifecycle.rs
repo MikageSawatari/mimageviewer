@@ -560,6 +560,11 @@ impl TrtWorkerLifecycleOwner {
         tests::attached_owner()
     }
 
+    #[cfg(test)]
+    pub(crate) fn observed_upscale_for_test() -> (Arc<Self>, Arc<Mutex<Vec<TrtModelSource>>>) {
+        tests::observed_upscale_owner()
+    }
+
     pub fn new() -> Arc<Self> {
         Self::new_with_worker_exe(None)
     }
@@ -1595,6 +1600,20 @@ mod tests {
         owner
     }
 
+    pub(super) fn observed_upscale_owner() -> (
+        Arc<TrtWorkerLifecycleOwner>,
+        Arc<Mutex<Vec<TrtModelSource>>>,
+    ) {
+        let mut endpoint = FakeEndpoint::healthy();
+        Arc::get_mut(&mut endpoint).unwrap().output = FakeOutput::Upscale;
+        let sources = endpoint.sources.clone();
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint)]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        owner.route_or_begin(anime_kind(), None);
+        (owner, sources)
+    }
+
     fn manga_source(kind: ModelKind, folder: &str) -> TrtModelSource {
         let entry = crate::mangajanai_addon::MODELS
             .iter()
@@ -1821,11 +1840,17 @@ mod tests {
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
     }
 
+    enum FakeOutput {
+        Legacy,
+        Upscale,
+    }
+
     struct FakeEndpoint {
         dead: AtomicBool,
         fail: AtomicBool,
         load_error: AtomicBool,
-        sources: Mutex<Vec<TrtModelSource>>,
+        sources: Arc<Mutex<Vec<TrtModelSource>>>,
+        output: FakeOutput,
     }
 
     impl FakeEndpoint {
@@ -1834,7 +1859,8 @@ mod tests {
                 dead: AtomicBool::new(false),
                 fail: AtomicBool::new(false),
                 load_error: AtomicBool::new(false),
-                sources: Mutex::new(Vec::new()),
+                sources: Arc::new(Mutex::new(Vec::new())),
+                output: FakeOutput::Legacy,
             })
         }
 
@@ -1856,8 +1882,8 @@ mod tests {
 
         fn infer(
             &self,
-            _source: &TrtModelSource,
-            _input: &Array4<f32>,
+            source: &TrtModelSource,
+            input: &Array4<f32>,
             output: &mut Vec<f32>,
             measure_timings: bool,
         ) -> TrtInferenceResult<String> {
@@ -1880,6 +1906,16 @@ mod tests {
             if self.fail.load(Ordering::Acquire) {
                 Err(("fake infer failure".to_owned(), timings))
             } else {
+                if matches!(self.output, FakeOutput::Upscale) {
+                    self.sources.lock().unwrap().push(source.clone());
+                    let scale = super::super::upscale::mangajanai_scale_factor(source.kind())
+                        .expect("MangaJaNai fixture") as usize;
+                    let shape = input.shape();
+                    let (height, width) = (shape[2] * scale, shape[3] * scale);
+                    output.resize(3 * height * width, 0.0);
+                    output.fill(0.0);
+                    return Ok((vec![1, 3, height as i64, width as i64], timings));
+                }
                 output.resize(3, 0.0);
                 output.fill(0.0);
                 Ok((vec![1, 3, 1, 1], timings))

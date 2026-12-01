@@ -19,10 +19,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 
-use super::trt_model_source::TrtModelSource;
+use super::trt_model_source::{LoadedTrtSources, TrtModelSource};
 use super::trt_worker_proto::{TRT_INFER_WORKER_ARG, WorkerCmd, WorkerInferBreakdown, WorkerResp};
 use super::{AiBackend, ModelKind};
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// 子プロセス側のエントリ。`main.rs` から `--tensorrt-infer-worker` 引数で
@@ -88,7 +87,7 @@ pub fn run_infer_worker() -> ! {
     crate::logger::log("[TRT-worker] 初期化完了、コマンド待機開始".to_string());
 
     let mm = super::model_manager::ModelManager::new();
-    let mut loaded_sources = HashMap::new();
+    let mut loaded_sources = LoadedTrtSources::default();
 
     // 永続共有メモリのキャッシュ。Infer cmd で渡される shm 名が同じなら
     // 開き直さない (親側も pool 起動時の 1 回だけ create するので名前は固定)。
@@ -425,7 +424,7 @@ fn worker_model_source(
 fn handle_load_model(
     runtime: &super::runtime::AiRuntime,
     mm: &super::model_manager::ModelManager,
-    loaded_sources: &mut HashMap<ModelKind, TrtModelSource>,
+    loaded_sources: &mut LoadedTrtSources,
     kind_str: &str,
     onnx_path: Option<PathBuf>,
     engine_dir: Option<PathBuf>,
@@ -435,34 +434,35 @@ fn handle_load_model(
         Err(error) => return WorkerResp::err(error),
     };
     let kind = source.kind();
-    if loaded_sources.get(&kind) == Some(&source) && runtime.is_loaded(kind) {
-        return WorkerResp::ok_simple(0);
-    }
-    // Same kind may refer to an earlier request's addon paths. A failed replacement must
-    // leave no stale identity advertised as loaded to subsequent commands.
-    loaded_sources.remove(&kind);
-    runtime.unload_model(kind);
-    let t0 = std::time::Instant::now();
-    let result = match &source {
-        TrtModelSource::MangaJaNai {
-            onnx_path,
-            engine_dir,
-            ..
-        } => runtime.load_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
-        TrtModelSource::Builtin(_) => match mm.model_path(kind) {
-            Some(path) => runtime.load_model(kind, &path),
-            None => return WorkerResp::err(format!("model file not found for {kind:?}")),
+    let result = loaded_sources.load_if_needed(
+        &source,
+        || runtime.is_loaded(kind),
+        || {
+            runtime.unload_model(kind);
+            let t0 = std::time::Instant::now();
+            let result = match &source {
+                TrtModelSource::MangaJaNai {
+                    onnx_path,
+                    engine_dir,
+                    ..
+                } => runtime.load_model_with_trt_engine_dir(kind, onnx_path, engine_dir),
+                TrtModelSource::Builtin(_) => match mm.model_path(kind) {
+                    Some(path) => runtime.load_model(kind, &path),
+                    None => return Err(format!("model file not found for {kind:?}")),
+                },
+            };
+            result.map_err(|error| format!("load_model failed: {error}"))?;
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            crate::logger::log(format!(
+                "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
+            ));
+            Ok(elapsed_ms)
         },
-    };
-    if let Err(error) = result {
-        return WorkerResp::err(format!("load_model failed: {error}"));
+    );
+    match result {
+        Ok(elapsed_ms) => WorkerResp::ok_simple(elapsed_ms.unwrap_or(0)),
+        Err(error) => WorkerResp::err(error),
     }
-    loaded_sources.insert(kind, source);
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    crate::logger::log(format!(
-        "[TRT-worker] LoadModel {kind_str}: {elapsed_ms} ms"
-    ));
-    WorkerResp::ok_simple(elapsed_ms)
 }
 
 /// レスポンスを stdout に行単位 JSON で書く。flush も毎回。
@@ -483,6 +483,107 @@ pub fn is_worker_invocation() -> bool {
 #[cfg(test)]
 mod mangajanai_tests {
     use super::*;
+
+    #[test]
+    fn worker_948_worker_source_cache_requires_full_identity_and_a_live_session() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let source_a = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "admission-a/model.onnx".into(),
+            engine_dir: "admission-a/engines".into(),
+        };
+        for source_b in [
+            TrtModelSource::Builtin(kind),
+            TrtModelSource::MangaJaNai {
+                kind,
+                onnx_path: "admission-b/model.onnx".into(),
+                engine_dir: "admission-a/engines".into(),
+            },
+            TrtModelSource::MangaJaNai {
+                kind,
+                onnx_path: "admission-a/model.onnx".into(),
+                engine_dir: "admission-b/engines".into(),
+            },
+        ] {
+            let mut loaded = LoadedTrtSources::default();
+            for source in [&source_a, &source_b, &source_a] {
+                assert_eq!(
+                    loaded.load_if_needed(
+                        source,
+                        || panic!("a different source cannot reuse the runtime session"),
+                        || Ok::<_, ()>(23)
+                    ),
+                    Ok(Some(23))
+                );
+                assert_eq!(
+                    loaded.load_if_needed(
+                        source,
+                        || true,
+                        || -> Result<u64, ()> {
+                            panic!("same source and live session must be a cache hit")
+                        }
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    loaded.load_if_needed(source, || false, || Ok::<_, ()>(29)),
+                    Ok(Some(29)),
+                    "runtime.is_loaded=false must force reload even for the same source"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn worker_948_worker_source_cache_failed_load_leaves_neither_old_nor_new_identity() {
+        let kind = crate::mangajanai_addon::MODELS[0].kind;
+        let other_kind = crate::mangajanai_addon::MODELS[1].kind;
+        let source_a = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-a".into(),
+        };
+        let source_b = TrtModelSource::MangaJaNai {
+            kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-b".into(),
+        };
+        let other = TrtModelSource::MangaJaNai {
+            kind: other_kind,
+            onnx_path: "model.onnx".into(),
+            engine_dir: "engines-a".into(),
+        };
+        for failed in [&source_a, &source_b] {
+            for retried in [&source_a, &source_b] {
+                let mut loaded = LoadedTrtSources::default();
+                for source in [&source_a, &other] {
+                    assert_eq!(
+                        loaded.load_if_needed(source, || true, || Ok::<_, &str>(())),
+                        Ok(Some(()))
+                    );
+                }
+                assert_eq!(
+                    loaded.load_if_needed(failed, || false, || Err::<(), _>("runtime load failed")),
+                    Err("runtime load failed")
+                );
+                assert_eq!(
+                    loaded.load_if_needed(
+                        &other,
+                        || true,
+                        || -> Result<(), &str> {
+                            panic!("unload/load failure must not affect another kind")
+                        }
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    loaded.load_if_needed(retried, || true, || Ok::<_, &str>(())),
+                    Ok(Some(())),
+                    "neither old nor failed identity may survive a failed load"
+                );
+            }
+        }
+    }
 
     #[test]
     fn worker_948_pathless_and_partial_manga_reject_before_runtime_or_model_resolution() {
