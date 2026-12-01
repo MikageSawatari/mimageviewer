@@ -513,7 +513,9 @@ S2a (`nightly-s1a-exit-evidence` 607634879) を master へ取り込んだので�
 | core の SHA-256 | `e7b0220ad2963ab326d6dd7a19db444b6e5a1e64ee11e549215701c7169249b6` (`build\mimageviewer.exe`) |
 
 `scripts\combo\` の 3 ファイル (`Nightly.ps1`・`combo-host.ps1`・`register-nightly-task.ps1`) は、前のキットと改行コードだけが違う
-(前は LF、今回は CRLF。中身は同じ)。サブ PC への配置と、翌晩の結果の確認は統括が行う (**未確認**)。
+(前は LF、今回は CRLF。中身は同じ)。
+
+配置 (2026-12-01 14:5x、観測者: サブ PC の Claude、結果は `C:\home\mimageviewer-subpc\nightly-kit-1201\results\`): robocopy 655 ファイル (終了コード 1)、`kit.json` の SHA-256 一致、入れ替え前の `Nightly.ps1` の `Assert-ComboKit` で `ok` (654 ファイル)、ホストの 3 本を新しいキットのものへ入れ替え (前の 3 本は `C:\miv-combo\deploy-20261201\host-before\`)、drop の先頭が新しいキット、Sandbox なし。タスクは Ready、NextRunTime 12-02 01:05。前のキット (`ad6dac26f`) での 11-30 と 12-01 の 01:05 の回は、どちらも Batch completed・Trial 001-multi-window-stills が Success (12-01 00:17 に手で起動した outside-window の回が 1 件ある)。新しいキットでの初回 (12-02 01:05) の結果の確認は統括が行う (**未確認**)。
 
 ## 13. 設計の簡素化について (CLAUDE.md の方針)
 
