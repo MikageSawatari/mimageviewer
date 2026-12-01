@@ -18076,7 +18076,8 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
-    pub(crate) quick_folder_missing_prompt: Option<QuickFolderMissingPrompt>,
+    /// §1.949: boxed so the rarely-open prompt keeps `App` under its stack footprint bound.
+    pub(crate) quick_folder_missing_prompt: Option<Box<QuickFolderMissingPrompt>>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
     /// ワンショット。検索中は `global_search.active` / `favsearch.active` で判定できるが、
     /// `close_global_search` / `close_favsearch` は `active` を false にしてから
