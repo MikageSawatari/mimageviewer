@@ -20,7 +20,9 @@ mod reading_history_origin;
 use reading_history_origin::MainListRestoreDestination;
 mod grid_parent;
 mod music_bass;
+mod shortcut_adjust;
 mod transcript_display;
+pub(crate) use shortcut_adjust::ShortcutAdjustToast;
 
 #[cfg(test)]
 use crate::test_native_focus as foreground_observer;
@@ -13507,16 +13509,7 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Option<VisibleSpreadEditPages> {
-        let pages = if self.spread_mode.is_spread()
-            && let Some(pages) = self.fullscreen_page_layout.spread_occurrences()
-            && pages.iter().any(|page| {
-                page.role == crate::ui_fullscreen::SpreadPageRole::Navigation && page.idx == idx
-            }) {
-            pages.to_vec()
-        } else {
-            self.spread_display_composition_for_anchor(idx)
-                .pages_in_screen_order(self.spread_mode)
-        };
+        let pages = self.visible_spread_page_occurrences(idx);
         let [left, right] = pages.as_slice() else {
             return None;
         };
@@ -13524,6 +13517,24 @@ impl App {
             pair: (left.idx, right.idx),
             reading_start: AdjustSpreadTarget::reading_start(self.spread_mode, &pages),
         })
+    }
+
+    /// 編集パネルと補正ショートカットで、役割と画面上の順序を共有する。
+    fn visible_spread_page_occurrences(
+        &mut self,
+        idx: usize,
+    ) -> Vec<crate::ui_fullscreen::SpreadPageOccurrence> {
+        if self.spread_mode.is_spread()
+            && let Some(pages) = self.fullscreen_page_layout.spread_occurrences()
+            && pages.iter().any(|page| {
+                page.role == crate::ui_fullscreen::SpreadPageRole::Navigation && page.idx == idx
+            })
+        {
+            pages.to_vec()
+        } else {
+            self.spread_display_composition_for_anchor(idx)
+                .pages_in_screen_order(self.spread_mode)
+        }
     }
 
     /// 編集するページと、見開きなら戻すための退避を決める。**この時点では何も変えない。**
@@ -99066,12 +99077,12 @@ impl App {
     /// 標準側を書き換えたときに、この一覧でまだ個別設定を持っているページ数を数える。
     /// 個別設定は標準より優先されるので、この数が残っていると「標準を変えたのに
     /// 表示が変わらない」状態になる。トーストで理由を示すために使う。
-    /// `exclude_idx` は直前に個別設定を解除した対象ページ (二重に数えない)。
-    fn remaining_page_override_count(&self, exclude_idx: Option<usize>) -> usize {
+    /// `excluded` は直前に操作した対象ページ (二重に数えない)。
+    fn remaining_page_override_count(&self, excluded: &[usize]) -> usize {
         (0..self.items.len())
             .filter(|idx| {
                 self.smart_folder_rule_qualifies_index(*idx)
-                    && Some(*idx) != exclude_idx
+                    && !excluded.contains(idx)
                     && self.adjustment_page_params.contains_key(idx)
             })
             .count()
@@ -99080,7 +99091,11 @@ impl App {
     /// 標準を書き換えた操作のトーストに足す「まだ個別設定が残っている」注記。
     /// 残っていなければ空文字。
     pub(crate) fn page_override_toast_suffix(&self, exclude_idx: Option<usize>) -> String {
-        match self.remaining_page_override_count(exclude_idx) {
+        self.page_override_toast_suffix_for(exclude_idx.as_slice())
+    }
+
+    pub(crate) fn page_override_toast_suffix_for(&self, excluded: &[usize]) -> String {
+        match self.remaining_page_override_count(excluded) {
             0 => String::new(),
             n => format!(" (他{n}枚は個別設定のまま)"),
         }
@@ -99755,84 +99770,21 @@ impl App {
     /// 対象ページがお気に入り配下ならお気に入り標準を、そうでなければアプリ全体標準を置き換え、
     /// いずれの場合もそのページの個別設定は解除する。
     pub(crate) fn apply_slot_to_default_scope(&mut self, slot_idx: usize) {
-        let Some(idx) = self.current_adjust_target_idx() else {
-            return;
-        };
-        let key_label = crate::adjustment::slot_key_label(slot_idx);
-        let Some(slot) = self.settings.preset_slots.slots[slot_idx].clone() else {
-            self.show_feedback_warning(format!("[スロット{key_label} は空です]"));
-            return;
-        };
-
-        let standard_scope = self.adjustment_standard_scope_for_idx(idx);
-        crate::logger::log(format!(
-            "[adjust slot] load->default slot={} idx={} target={} {}",
-            key_label,
-            idx,
-            match standard_scope {
-                AdjustmentStandardScope::Favorite(id) => format!("favorite:{id}"),
-                AdjustmentStandardScope::Global => "global".to_string(),
-            },
-            crate::adjustment::color_log_summary(&slot.params),
-        ));
-        if let AdjustmentStandardScope::Favorite(favorite_id) = standard_scope {
-            let favorite_name = self
-                .settings
-                .favorites
-                .iter()
-                .find(|favorite| favorite.id == favorite_id)
-                .map(|favorite| crate::ui_helpers::truncate_name(&favorite.name, 10))
-                .unwrap_or_default();
-            self.set_favorite_default(favorite_id, slot.params.clone());
-            self.clear_page_params(idx);
-            let remaining = self.page_override_toast_suffix(Some(idx));
-            self.show_feedback_toast(format!(
-                "[スロット{key_label}:{} → 標準（お気に入り「{favorite_name}」）{remaining}]",
-                slot.name
-            ));
-        } else {
-            self.copy_params_to_global(slot.params.clone());
-            self.clear_page_params(idx);
-            let remaining = self.page_override_toast_suffix(Some(idx));
-            self.show_feedback_toast(format!(
-                "[スロット{key_label}:{} → 標準（共通）{remaining}]",
-                slot.name
-            ));
+        if let Some(idx) = self.current_adjust_target_idx() {
+            self.apply_slot_to_default_scope_for(
+                &[shortcut_adjust::ShortcutAdjustPage::single(idx)],
+                slot_idx,
+            );
         }
     }
 
-    /// 共通標準を、現在のページで実際に有効な ON お気に入り標準へ複製する。
-    /// パネルボタンと Ctrl+Alt+- が同じ undo / prune / toast 経路を使う。
+    /// パネルからのコピーは選択中の1ページを基準にする。
     pub(crate) fn copy_global_default_to_current_favorite(&mut self) {
-        let Some(idx) = self.current_adjust_target_idx() else {
-            return;
-        };
-        let AdjustmentStandardScope::Favorite(favorite_id) =
-            self.adjustment_standard_scope_for_idx(idx)
-        else {
-            self.show_feedback_toast("[共通の標準を選択中です]".to_string());
-            return;
-        };
-        let favorite_name = self
-            .settings
-            .favorite_by_id(favorite_id)
-            .map(|favorite| favorite.name.clone())
-            .unwrap_or_default();
-        let label = format!("標準（お気に入り「{favorite_name}」）へ共通の標準をコピー");
-        let params = self.settings.global_preset.clone();
-        self.capture_adjust_full(label.clone(), |app| {
-            app.set_favorite_default(favorite_id, params)
-        });
-        self.show_feedback_toast(label);
-    }
-
-    /// 現在のフルスクリーンページに保存スロットを適用する (Ctrl+0..9 等のショートカット用)。
-    /// 見開き Double のときは `adjust_spread_target` の選択 (左/右) を尊重する。
-    pub(crate) fn apply_slot_to_current_page(&mut self, slot_idx: usize) {
-        let Some(idx) = self.current_adjust_target_idx() else {
-            return;
-        };
-        self.apply_slot_to_idx(slot_idx, idx);
+        if let Some(idx) = self.current_adjust_target_idx() {
+            self.copy_global_default_to_favorite_for(&[
+                shortcut_adjust::ShortcutAdjustPage::single(idx),
+            ]);
+        }
     }
 
     /// フルスクリーン補正パネルが現在編集対象としているページ idx を返す。

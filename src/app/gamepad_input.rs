@@ -14470,6 +14470,33 @@ mod next_input_tests {
     use crate::ui_dialogs::file_organize::FileOrganizeRequest;
 
     #[test]
+    fn spread_shortcut_12_ring_picker_commit_keeps_partner_override() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::shortcut_adjust::tests::spread_app(&ctx);
+        for (idx, brightness) in [(0, 12.0), (1, 22.0)] {
+            app.set_page_params(
+                idx,
+                crate::adjustment::AdjustParams {
+                    brightness,
+                    ..Default::default()
+                },
+            );
+        }
+        let partner = app.effective_params(1).clone();
+        let mut picker = app.build_ring_picker_state(RingShortcutContext::ImageFullscreen);
+        picker.post_filter = PostFilter::Sepia;
+        picker.upscale_model_key = Some("auto".into());
+        picker.dirty_rows = vec![RingPickerRowId::PostFilter, RingPickerRowId::UpscaleModel];
+        app.apply_image_picker_state(&ctx, 0, picker);
+        assert_eq!(app.effective_params(0).post_filter, PostFilter::Sepia);
+        assert_eq!(
+            app.effective_params(0).upscale_model.as_deref(),
+            Some("auto")
+        );
+        assert_eq!(app.effective_params(1), &partner);
+    }
+
+    #[test]
     fn depth_fit_picker_row_rejects_preview_value_list_and_commit() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
