@@ -1042,6 +1042,21 @@ enum RatingPhysicalLoadIntent {
     Restore,
 }
 
+/// A read-only parent decision shared by Rating input and fullscreen close admission.
+pub(super) enum RatingParentNavPlan {
+    Back(RatingViewBackPlan),
+    CancelPending,
+    RestoreOrigin(Box<top_level_grid_view::TopLevelGridOrigin>),
+    ClearInPlace,
+    None,
+}
+
+pub(super) enum RatingViewBackPlan {
+    ZipBack,
+    RatingRoot { opened: PathBuf },
+    PhysicalRestore(top_level_grid_view::RatingPhysicalRestore),
+}
+
 /// One build owns the main Bookmark surface, independently of row hydration/sorting.
 pub(crate) struct BookmarkBrowserBuild {
     source: smart_folder::SmartFolderSourceLease,
@@ -25575,7 +25590,14 @@ impl App {
     /// では `effective_folder() == current_folder` なので挙動不変)。親が取れない
     /// (ドライブ root 等) ときは `None` を返し、呼び出し側が close にフォールバックする。
     pub(crate) fn resolve_return_to_parent_nav(&mut self) -> Option<crate::ui_main::AddressBarNav> {
-        let (nav, selection) = self.resolve_close_return_navigation()?;
+        let close_return::CloseReturnTarget::Navigation {
+            nav,
+            select_after_load: selection,
+        } = self.resolve_close_return_navigation()?
+        else {
+            // Tray close keeps its current-list contract for fixed-list returns.
+            return None;
+        };
         if selection.is_some() {
             self.select_after_load = selection.map(crate::app::AfterLoadSelection::Name);
         }
@@ -40939,6 +40961,11 @@ impl App {
     }
 
     pub(crate) fn close_rating_view(&mut self) {
+        let plan = self.close_rating_view_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    fn close_rating_view_plan(&self) -> RatingParentNavPlan {
         // A navigation prepare still belongs to its source location. Backspace during that
         // prepare cancels the request; it must not close or rewrite the visible source grid.
         if self
@@ -40946,27 +40973,12 @@ impl App {
             .as_ref()
             .is_some_and(|pending| pending.navigation.is_some())
         {
-            if let Some(pending) = self.rating_view_pending.take() {
-                pending.cancel();
-            }
-            self.rating_view_request_sequence = self.rating_view_request_sequence.wrapping_add(1);
-            return;
+            return RatingParentNavPlan::CancelPending;
         }
-        if let Some(origin) = self.rating_view_return_to.as_deref().cloned() {
-            self.restore_view_return_origin(origin);
+        if let Some(origin) = self.rating_view_return_to.clone() {
+            RatingParentNavPlan::RestoreOrigin(origin)
         } else {
-            if let Some(pending) = self.rating_view_pending.take() {
-                pending.cancel();
-            }
-            self.note_session_grid_positions();
-            self.rating_view_request_sequence = self.rating_view_request_sequence.wrapping_add(1);
-            self.rating_view_rows.clear();
-            self.rating_view_rows_stars = None;
-            self.rating_view_skipped = 0;
-            self.rating_view_nav_stack.clear();
-            self.pending_rating_view_zipdir_open = None;
-            self.items_are_rating_view = false;
-            self.reset_details_sort_if_hidden();
+            RatingParentNavPlan::ClearInPlace
         }
     }
 
@@ -40979,37 +40991,35 @@ impl App {
     }
 
     pub(crate) fn rating_view_parent_nav(&mut self) {
+        let plan = self.rating_parent_nav_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    pub(super) fn rating_parent_nav_plan(&self) -> RatingParentNavPlan {
         if !self.rating_view_nav_stack.is_empty() {
-            self.rating_view_back();
-            return;
+            return self.rating_view_back_plan();
         }
         if self.items_are_rating_view || self.rating_view_pending.is_some() {
-            self.close_rating_view();
+            self.close_rating_view_plan()
+        } else {
+            RatingParentNavPlan::None
         }
     }
 
     pub(crate) fn rating_view_back(&mut self) {
-        if self.zip_nav_back() {
-            return;
+        let plan = self.rating_view_back_plan();
+        self.apply_rating_parent_nav_plan(plan);
+    }
+
+    fn rating_view_back_plan(&self) -> RatingParentNavPlan {
+        if self.zip_nav.as_ref().is_some_and(|nav| !nav.at_root()) {
+            return RatingParentNavPlan::Back(RatingViewBackPlan::ZipBack);
         }
-        if self.rating_view_nav_stack.is_empty() {
-            return;
-        }
-        let opened = self.rating_view_nav_stack.last().cloned().unwrap();
+        let Some(opened) = self.rating_view_nav_stack.last().cloned() else {
+            return RatingParentNavPlan::None;
+        };
         if self.rating_view_nav_stack.len() == 1 {
-            self.start_rating_navigation(
-                self.rating_view_stars.clamp(1, 5),
-                RatingNavigationIntent::Direct {
-                    from: self.folder_nav_current_target(),
-                },
-                self.rating_view_return_to.clone(),
-            );
-            if let Some(pending) = self.rating_view_pending.as_mut()
-                && let Some(transition) = pending.navigation.as_mut()
-            {
-                transition.select_opened_path = Some(opened);
-            }
-            return;
+            return RatingParentNavPlan::Back(RatingViewBackPlan::RatingRoot { opened });
         }
         let mut nav_chain = self.rating_view_nav_stack.clone();
         nav_chain.pop();
@@ -41019,9 +41029,63 @@ impl App {
             nav_chain,
             return_to: self.rating_view_return_to.clone(),
         };
-        // BS restores a copied parent chain, rather than activating a current source row.
-        // The common Direct operation still records this move only after successful adoption.
-        self.start_rating_physical_restore(restore, None, RatingPhysicalLoadIntent::Restore);
+        RatingParentNavPlan::Back(RatingViewBackPlan::PhysicalRestore(restore))
+    }
+
+    pub(super) fn apply_rating_parent_nav_plan(&mut self, plan: RatingParentNavPlan) {
+        match plan {
+            RatingParentNavPlan::Back(RatingViewBackPlan::ZipBack) => {
+                self.zip_nav_back();
+            }
+            RatingParentNavPlan::Back(RatingViewBackPlan::RatingRoot { opened }) => {
+                self.start_rating_navigation(
+                    self.rating_view_stars.clamp(1, 5),
+                    RatingNavigationIntent::Direct {
+                        from: self.folder_nav_current_target(),
+                    },
+                    self.rating_view_return_to.clone(),
+                );
+                if let Some(pending) = self.rating_view_pending.as_mut()
+                    && let Some(transition) = pending.navigation.as_mut()
+                {
+                    transition.select_opened_path = Some(opened);
+                }
+            }
+            RatingParentNavPlan::Back(RatingViewBackPlan::PhysicalRestore(restore)) => {
+                // Restore a copied chain; history records the move only after adoption.
+                self.start_rating_physical_restore(
+                    restore,
+                    None,
+                    RatingPhysicalLoadIntent::Restore,
+                );
+            }
+            RatingParentNavPlan::CancelPending => {
+                if let Some(pending) = self.rating_view_pending.take() {
+                    pending.cancel();
+                }
+                self.rating_view_request_sequence =
+                    self.rating_view_request_sequence.wrapping_add(1);
+            }
+            RatingParentNavPlan::RestoreOrigin(origin) => {
+                self.restore_view_return_origin(*origin);
+            }
+            RatingParentNavPlan::ClearInPlace => {
+                if let Some(pending) = self.rating_view_pending.take() {
+                    pending.cancel();
+                }
+                self.note_session_grid_positions();
+                self.rating_view_request_sequence =
+                    self.rating_view_request_sequence.wrapping_add(1);
+                self.rating_view_rows.clear();
+                self.rating_view_rows_stars = None;
+                self.rating_view_skipped = 0;
+                self.rating_view_nav_stack.clear();
+                self.pending_rating_view_zipdir_open = None;
+                self.items_are_rating_view = false;
+                self.reset_details_sort_if_hidden();
+            }
+            RatingParentNavPlan::None => {}
+        }
     }
 
     fn select_rating_view_row_for_opened_path(&mut self, path: &Path) {

@@ -345,7 +345,10 @@ fn close_return_requires_the_accepted_book_and_logical_source() {
         assert!(!app.auto_open_for_current_container());
         assert!(!matches!(
             app.resolve_close_return_navigation(),
-            Some((crate::ui_main::AddressBarNav::EverythingResults, _))
+            Some(crate::app::close_return::CloseReturnTarget::Navigation {
+                nav: crate::ui_main::AddressBarNav::EverythingResults,
+                ..
+            })
         ));
         app.projection_recipe = ProjectionRecipe::Book(BookScope::ImageFolder(root.join("other")));
         assert!(!app.everything_book_close_return_available());
@@ -700,10 +703,17 @@ fn detached_close_keeps_main_results_in_both_window_modes() {
             assert!(viewer.fullscreen_idx.is_some());
             assert!(viewer.rating_filter_suppressed_at.is_none());
             assert_eq!(viewer.effective_rating_filter(), filter);
-            assert_eq!(viewer.visible_indices.len(), 1, "independent reader keeps the unrated page");
+            assert_eq!(
+                viewer.visible_indices.len(),
+                1,
+                "independent reader keeps the unrated page"
+            );
             assert_ne!(viewer.projected_viewer_context_id(), main_context);
             assert!(!viewer.global_search.active);
-            assert!(matches!(viewer.global_search.accepted, SearchAccepted::Metadata { .. }));
+            assert!(matches!(
+                viewer.global_search.accepted,
+                SearchAccepted::Metadata { .. }
+            ));
             assert!(!viewer.everything_has_physical_child());
             if multi_window {
                 let enabled = viewer.settings.detached_viewer_enabled;
@@ -717,7 +727,9 @@ fn detached_close_keeps_main_results_in_both_window_modes() {
             }
             assert!(viewer.auto_open_for_current_container());
             assert!(matches!(viewer.resolve_close_return_navigation(),
-                Some((crate::ui_main::AddressBarNav::Direct(ref parent, _), _)) if parent == &root));
+                Some(crate::app::close_return::CloseReturnTarget::Navigation {
+                    nav: crate::ui_main::AddressBarNav::Direct(ref parent, _), ..
+                }) if parent == &root));
             assert!(viewer.close_return_origin().is_none());
             viewer.handle_fullscreen_close_request_immediate();
         })

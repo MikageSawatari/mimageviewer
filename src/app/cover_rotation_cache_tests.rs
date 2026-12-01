@@ -978,6 +978,7 @@ fn cover_cache_direct_reader_split_restores_stale_saved_basis_without_pixels_or_
             saved_selected: Some(0),
             saved_zip_nav: None,
             list_view_items: vec![basis.clone(), direct],
+            list_view_archive_source_override: None,
             list_view_projection_recipe: app.projection_recipe.clone(),
             list_view_thumbnails: vec![ThumbnailState::Pending; 2],
             list_view_converted_archive_sources: Default::default(),

@@ -3,6 +3,8 @@
 use super::*;
 use crate::bookmark_browser::{BookmarkBrowserRow, BookmarkViewReturnTarget};
 
+mod star_lock_947;
+
 fn app() -> AppTestEnvForTest {
     let mut env = setup_app_for_test();
     env.initialized = true;

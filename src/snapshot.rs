@@ -642,6 +642,8 @@ pub struct SnapshotState {
     /// `reconstruct_grid_item` での再構築だと ZipImage/PdfPage の細部 (= content_type 等)
     /// が失われるため、初回 activate 時の clone を保持する。
     pub list_view_items: Vec<crate::grid_item::GridItem>,
+    /// Logical identity of the fixed listing, including converted-archive origins.
+    pub(crate) list_view_archive_source_override: Option<PathBuf>,
     pub(crate) list_view_projection_recipe: crate::app::book_materialization::ProjectionRecipe,
     /// 同上、サムネイル状態 (= GPU texture 含む、ロード済みフォルダ代表サムネ保持)。
     /// 子フォルダから BS で戻った際にサムネが Pending に戻らないために必要。
