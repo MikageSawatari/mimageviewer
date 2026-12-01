@@ -1,5 +1,13 @@
 # アーキテクチャ概観
 
+## AI の要求経路 (§1.950、検証待ち)
+
+具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路を保持し、共通のタイル処理へ渡す。
+初回の TRT 起動待ちと取り消しは既存 lifecycle owner が担い、UI は待たない。
+本体の DirectML は DXGI の性能優先候補をプロセスで一度選ぶ。
+受入条件と未実施の実機確認は [設計 R2](ai-first-request-950-plan.md)、非同期境界は
+[非同期設計](async-architecture.md) を参照。コンパイル・自動テストは設計担当による実行待ち。
+
 ## 白黒漫画モデル (§1.925)
 
 `mangajanai_addon` はApp共通の追加モデルownerで、確認中・導入済み・未導入・削除予約の不変Snapshotを公開する。

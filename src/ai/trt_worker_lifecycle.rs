@@ -5,6 +5,7 @@
 //! asks it for a request route, while backend/pack/manual operations use explicit rearm methods.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -920,43 +921,103 @@ impl TrtWorkerLifecycleOwner {
         }
     }
 
-    pub fn route_or_begin(self: &Arc<Self>, kind: ModelKind) -> TrtInferenceRoute {
-        if !model_uses_trt_worker(kind) {
-            return TrtInferenceRoute::direct_ml();
-        }
-        let mut launch = None;
-        let route = {
-            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+    /// Resolve one model's route on an AI request thread, before GPU model preparation.
+    /// Request cancellation never cancels the process-wide worker startup.
+    pub fn request_route(
+        self: &Arc<Self>,
+        kind: ModelKind,
+        cancel: &AtomicBool,
+    ) -> Result<TrtInferenceRoute, AiError> {
+        let mut wait_started = None;
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let (result, outcome, reason) = loop {
+            // Cancellation wins over every lifecycle terminal, including a concurrently
+            // attached pool or failed startup, just as it does for runtime initialization.
+            if cancel.load(Ordering::Acquire) {
+                break (Err(AiError::Cancelled), "cancelled", "cancelled".to_owned());
+            }
+            if !model_uses_trt_worker(kind) {
+                break (
+                    Ok(TrtInferenceRoute::direct_ml()),
+                    "direct_ml",
+                    "model outside pack".to_owned(),
+                );
+            }
             match &inner.state {
                 TrtWorkerState::Attached {
                     revision,
                     pool_id,
                     pool,
                     ..
-                } => TrtInferenceRoute::worker(
-                    *revision,
-                    *pool_id,
-                    Arc::clone(pool),
-                    Arc::downgrade(self),
-                ),
+                } => {
+                    break (
+                        Ok(TrtInferenceRoute::worker(
+                            *revision,
+                            *pool_id,
+                            Arc::clone(pool),
+                            Arc::downgrade(self),
+                        )),
+                        "trt",
+                        "attached".to_owned(),
+                    );
+                }
                 TrtWorkerState::Eligible { revision, budget } => {
                     let revision = *revision;
                     let budget = *budget;
                     let ticket = inner.allocate_ticket(revision, TrtStartCause::LazyDemand);
                     inner.state = TrtWorkerState::Starting { ticket, budget };
-                    launch = Some(ticket);
-                    TrtInferenceRoute::direct_ml()
+                    wait_started.get_or_insert_with(Instant::now);
+                    drop(inner);
+                    self.changed.notify_all();
+                    self.launch_attempt(ticket, Duration::ZERO);
+                    inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
                 }
-                TrtWorkerState::Disabled { .. }
-                | TrtWorkerState::Starting { .. }
-                | TrtWorkerState::Failed { .. } => TrtInferenceRoute::direct_ml(),
+                TrtWorkerState::Starting { .. } => {
+                    wait_started.get_or_insert_with(Instant::now);
+                    // A waiter owns no retire activity and never waits for an uninstall
+                    // barrier. Reconsider the current state after every wake, including
+                    // revision changes and retries within the same revision.
+                    inner = self
+                        .changed
+                        .wait_timeout(inner, Duration::from_millis(50))
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0;
+                }
+                TrtWorkerState::Disabled { reason, .. } => {
+                    break (
+                        Ok(TrtInferenceRoute::direct_ml()),
+                        "direct_ml",
+                        format!("disabled: {reason:?}"),
+                    );
+                }
+                TrtWorkerState::Failed { failure, .. } => {
+                    break (
+                        Ok(TrtInferenceRoute::direct_ml()),
+                        "direct_ml",
+                        format!("start failed: {}", failure.detail()),
+                    );
+                }
             }
         };
-        if let Some(ticket) = launch {
-            self.changed.notify_all();
-            self.launch_attempt(ticket, Duration::ZERO);
+        drop(inner);
+        if let Some(started) = wait_started {
+            let wait_ms = started.elapsed().as_secs_f64() * 1000.0;
+            crate::logger::log(format!(
+                "[AI] TRT route wait: {wait_ms:.1} ms -> {outcome} ({reason})"
+            ));
+            crate::perf::event(
+                "ai",
+                "trt_route_wait",
+                None,
+                0,
+                &[
+                    ("wait_ms", wait_ms.into()),
+                    ("result", outcome.into()),
+                    ("reason", reason.into()),
+                ],
+            );
         }
-        route
+        result
     }
 
     /// Read the startup handshake before diagnostic callers load any GPU model.
@@ -1416,7 +1477,7 @@ struct TrtWorkerLease {
 }
 
 impl TrtInferenceRoute {
-    fn direct_ml() -> Self {
+    pub(crate) fn direct_ml() -> Self {
         Self { worker: None }
     }
 
@@ -1536,6 +1597,121 @@ pub fn model_uses_trt_worker(kind: ModelKind) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    pub(crate) struct FakePipeline {
+        pub(crate) owner: Arc<TrtWorkerLifecycleOwner>,
+        pub(crate) fail: Arc<AtomicBool>,
+        pub(crate) infer_calls: Arc<AtomicUsize>,
+        pub(crate) starts: Arc<AtomicUsize>,
+    }
+
+    struct PipelineEndpoint {
+        fail: Arc<AtomicBool>,
+        dead: AtomicBool,
+        infer_calls: Arc<AtomicUsize>,
+    }
+
+    impl TrtWorkerEndpoint for PipelineEndpoint {
+        fn load_model(&self, _kind: ModelKind) -> Result<u64, String> {
+            Ok(0)
+        }
+
+        fn infer(
+            &self,
+            kind: ModelKind,
+            input: &Array4<f32>,
+            output: &mut Vec<f32>,
+            _measure_timings: bool,
+        ) -> TrtInferenceResult<String> {
+            self.infer_calls.fetch_add(1, Ordering::AcqRel);
+            let timings = TrtInferenceTimings::default();
+            if self.fail.load(Ordering::Acquire) {
+                self.dead.store(true, Ordering::Release);
+                return Err(("fake pipeline worker died".to_owned(), timings));
+            }
+            let scale = kind.pipeline_scale().expect("pipeline model") as usize;
+            let (batch, channels, height, width) = input.dim();
+            output.clear();
+            output.reserve(batch * channels * height * width * scale * scale);
+            for n in 0..batch {
+                for c in 0..channels {
+                    for y in 0..height * scale {
+                        for x in 0..width * scale {
+                            output.push(input[[n, c, y / scale, x / scale]]);
+                        }
+                    }
+                }
+            }
+            Ok((
+                vec![
+                    batch as i64,
+                    channels as i64,
+                    (height * scale) as i64,
+                    (width * scale) as i64,
+                ],
+                timings,
+            ))
+        }
+
+        fn diagnostic_data_dir(&self) -> Result<PathBuf, String> {
+            Ok(PathBuf::from("fake-pipeline-worker-data"))
+        }
+
+        fn is_dead(&self) -> bool {
+            self.dead.load(Ordering::Acquire)
+        }
+    }
+
+    struct PipelineFactory {
+        fail: Arc<AtomicBool>,
+        infer_calls: Arc<AtomicUsize>,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl TrtPoolFactory for PipelineFactory {
+        fn pack_status(&self) -> PackStatus {
+            PackStatus::Valid
+        }
+
+        fn start(
+            &self,
+            _worker_exe: Option<&Path>,
+        ) -> Result<Arc<dyn TrtWorkerEndpoint>, WorkerStartError> {
+            self.starts.fetch_add(1, Ordering::AcqRel);
+            Ok(Arc::new(PipelineEndpoint {
+                fail: self.fail.clone(),
+                dead: AtomicBool::new(false),
+                infer_calls: self.infer_calls.clone(),
+            }))
+        }
+    }
+
+    pub(crate) fn fake_pipeline() -> FakePipeline {
+        let fail = Arc::new(AtomicBool::new(false));
+        let infer_calls = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let factory = Arc::new(PipelineFactory {
+            fail: fail.clone(),
+            infer_calls: infer_calls.clone(),
+            starts: starts.clone(),
+        });
+        let owner =
+            TrtWorkerLifecycleOwner::new_for_test(factory, super::tests::InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        FakePipeline {
+            owner,
+            fail,
+            infer_calls,
+            starts,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1548,8 +1724,8 @@ mod tests {
         let factory = FakeFactory::new([FactoryOutcome::Success(endpoint.clone())]);
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
-        let route = owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
+        let route = route(&owner, anime_kind());
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
         let mut plain_output = vec![9.0; 12];
         let mut timed_output = vec![7.0; 12];
@@ -1601,7 +1777,7 @@ mod tests {
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         assert!(owner.diagnostic_data_dir().is_err());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         assert_eq!(
             owner.diagnostic_data_dir().unwrap(),
             PathBuf::from("fake-worker-data")
@@ -1614,8 +1790,8 @@ mod tests {
         let factory = FakeFactory::new([FactoryOutcome::Success(endpoint.clone())]);
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
-        let route = owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
+        let route = route(&owner, anime_kind());
         endpoint.load_error.store(true, Ordering::Release);
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
         for measured in [false, true] {
@@ -1717,6 +1893,7 @@ mod tests {
     struct FakeFactory {
         starts: AtomicUsize,
         outcomes: Mutex<VecDeque<FactoryOutcome>>,
+        pack_status: Mutex<PackStatus>,
     }
 
     impl FakeFactory {
@@ -1724,13 +1901,14 @@ mod tests {
             Arc::new(Self {
                 starts: AtomicUsize::new(0),
                 outcomes: Mutex::new(outcomes.into_iter().collect()),
+                pack_status: Mutex::new(PackStatus::Valid),
             })
         }
     }
 
     impl TrtPoolFactory for FakeFactory {
         fn pack_status(&self) -> PackStatus {
-            PackStatus::Valid
+            self.pack_status.lock().unwrap().clone()
         }
 
         fn start(
@@ -1748,13 +1926,13 @@ mod tests {
         }
     }
 
-    struct InlineSpawner {
+    pub(super) struct InlineSpawner {
         failures_remaining: AtomicUsize,
         calls: AtomicUsize,
     }
 
     impl InlineSpawner {
-        fn success() -> Arc<Self> {
+        pub(super) fn success() -> Arc<Self> {
             Arc::new(Self {
                 failures_remaining: AtomicUsize::new(0),
                 calls: AtomicUsize::new(0),
@@ -1790,6 +1968,7 @@ mod tests {
     struct QueuedSpawner {
         calls: AtomicUsize,
         tasks: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+        changed: Condvar,
     }
 
     impl QueuedSpawner {
@@ -1797,6 +1976,7 @@ mod tests {
             Arc::new(Self {
                 calls: AtomicUsize::new(0),
                 tasks: Mutex::new(VecDeque::new()),
+                changed: Condvar::new(),
             })
         }
 
@@ -1813,18 +1993,64 @@ mod tests {
         fn pending(&self) -> usize {
             self.tasks.lock().unwrap().len()
         }
+
+        fn wait_for_pending(&self, count: usize) {
+            let tasks = self.tasks.lock().unwrap();
+            let (tasks, _) = self
+                .changed
+                .wait_timeout_while(tasks, Duration::from_secs(1), |tasks| tasks.len() < count)
+                .unwrap();
+            assert_eq!(
+                tasks.len(),
+                count,
+                "request must queue exactly the expected starts"
+            );
+        }
     }
 
     impl TrtTaskSpawner for QueuedSpawner {
         fn spawn(&self, _name: &str, task: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
             self.calls.fetch_add(1, Ordering::AcqRel);
             self.tasks.lock().unwrap().push_back(task);
+            self.changed.notify_all();
             Ok(())
         }
     }
 
     fn anime_kind() -> ModelKind {
         ModelKind::UpscaleRealEsrganAnime6B
+    }
+
+    fn route(owner: &Arc<TrtWorkerLifecycleOwner>, kind: ModelKind) -> TrtInferenceRoute {
+        owner.request_route(kind, &AtomicBool::new(false)).unwrap()
+    }
+
+    fn spawn_request(
+        owner: &Arc<TrtWorkerLifecycleOwner>,
+    ) -> (
+        Arc<AtomicBool>,
+        mpsc::Receiver<Result<TrtInferenceRoute, AiError>>,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let request_cancel = Arc::clone(&cancel);
+        let owner = Arc::clone(owner);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = owner.request_route(anime_kind(), &request_cancel);
+            tx.send(result).unwrap();
+        });
+        (cancel, rx)
+    }
+
+    fn assert_request_waiting(rx: &mpsc::Receiver<Result<TrtInferenceRoute, AiError>>) {
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    }
+
+    fn receive_route(rx: &mpsc::Receiver<Result<TrtInferenceRoute, AiError>>) -> TrtInferenceRoute {
+        rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap()
     }
 
     #[test]
@@ -1835,10 +2061,10 @@ mod tests {
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
 
-        assert!(!owner.route_or_begin(anime_kind()).uses_worker());
+        assert!(!route(&owner, anime_kind()).uses_worker());
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
         for _ in 0..12 {
-            assert!(!owner.route_or_begin(anime_kind()).uses_worker());
+            assert!(!route(&owner, anime_kind()).uses_worker());
         }
         assert_eq!(factory.starts.load(Ordering::Acquire), 1);
         assert!(matches!(
@@ -1860,7 +2086,7 @@ mod tests {
         let owner =
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         assert_eq!(factory.starts.load(Ordering::Acquire), 2);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
     }
@@ -1871,7 +2097,7 @@ mod tests {
         let owner =
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         assert_eq!(factory.starts.load(Ordering::Acquire), 1);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
         assert!(matches!(
@@ -1886,7 +2112,7 @@ mod tests {
         let spawner = InlineSpawner::fail(2);
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         assert_eq!(spawner.calls.load(Ordering::Acquire), 2);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
     }
@@ -1901,10 +2127,10 @@ mod tests {
         let owner =
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         let failed = owner.snapshot();
         for _ in 0..4 {
-            owner.route_or_begin(anime_kind());
+            route(&owner, anime_kind());
         }
         assert_eq!(owner.snapshot(), failed);
         assert_eq!(factory.starts.load(Ordering::Acquire), 1);
@@ -1920,7 +2146,7 @@ mod tests {
         let owner =
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         let notice = owner.take_notice().expect("terminal failure notice");
 
         owner.select_backend(AiBackend::DirectMl);
@@ -1940,7 +2166,7 @@ mod tests {
         let owner =
             TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         let notice = owner.take_notice().expect("terminal failure notice");
 
         owner.pack_installed();
@@ -1957,10 +2183,10 @@ mod tests {
         let factory = FakeFactory::new(endpoints.iter().cloned().map(FactoryOutcome::Success));
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
 
         for endpoint in endpoints.iter().take(3) {
-            let route = owner.route_or_begin(anime_kind());
+            let route = route(&owner, anime_kind());
             assert!(route.uses_worker());
             endpoint.kill();
             let input = Array4::<f32>::zeros((1, 3, 1, 1));
@@ -1972,7 +2198,7 @@ mod tests {
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
 
-        let fourth = owner.route_or_begin(anime_kind());
+        let fourth = route(&owner, anime_kind());
         endpoints[3].kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
         assert!(
@@ -1997,12 +2223,12 @@ mod tests {
         ]);
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
-        let old_route = owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
+        let old_route = route(&owner, anime_kind());
         let old_id = old_route.pool_id().unwrap();
 
         owner.select_backend(AiBackend::TensorRt);
-        let new_route = owner.route_or_begin(anime_kind());
+        let new_route = route(&owner, anime_kind());
         assert_ne!(new_route.pool_id(), Some(old_id));
         old.kill();
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
@@ -2012,10 +2238,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
-        assert_eq!(
-            owner.route_or_begin(anime_kind()).pool_id(),
-            new_route.pool_id()
-        );
+        assert_eq!(route(&owner, anime_kind()).pool_id(), new_route.pool_id());
     }
 
     #[test]
@@ -2027,8 +2250,9 @@ mod tests {
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
 
-        let initial_route = owner.route_or_begin(anime_kind());
-        assert!(!initial_route.uses_worker());
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
         let (old_ticket, old_activity) = {
             let inner = owner.inner.lock().unwrap();
             let ticket = match &inner.state {
@@ -2047,6 +2271,7 @@ mod tests {
         owner.complete_attempt(old_ticket, TrtStartOutcome::Started(old), old_activity);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
         assert_eq!(owner.snapshot().revision, new_revision);
+        assert_request_waiting(&request);
         spawner.run_next();
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
         assert_eq!(owner.snapshot().revision, new_revision);
@@ -2054,6 +2279,7 @@ mod tests {
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         assert_eq!(owner.snapshot().revision, new_revision);
         assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+        assert!(receive_route(&request).uses_worker());
     }
 
     #[test]
@@ -2063,14 +2289,17 @@ mod tests {
         let spawner = QueuedSpawner::new();
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
         spawner.run_next();
         assert_eq!(factory.starts.load(Ordering::Acquire), 1);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
         assert_eq!(spawner.pending(), 1, "transient retry is queued");
+        assert_request_waiting(&request);
 
         owner.select_backend(AiBackend::DirectMl);
         let disabled = owner.snapshot();
+        assert!(!receive_route(&request).uses_worker());
         spawner.run_next();
         assert_eq!(owner.snapshot(), disabled);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Disabled);
@@ -2079,18 +2308,308 @@ mod tests {
     }
 
     #[test]
-    fn request_route_does_not_switch_after_late_attach() {
+    fn request_route_waits_for_attach_and_keeps_its_lease_after_backend_change() {
         let endpoint = FakeEndpoint::healthy();
         let factory = FakeFactory::new([FactoryOutcome::Success(endpoint)]);
         let spawner = QueuedSpawner::new();
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
 
-        let route_before_attach = owner.route_or_begin(anime_kind());
-        assert!(!route_before_attach.uses_worker());
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
         spawner.run_next();
-        assert!(!route_before_attach.uses_worker());
-        assert!(owner.route_or_begin(anime_kind()).uses_worker());
+        let attached_route = receive_route(&request);
+        assert!(attached_route.uses_worker());
+        owner.select_backend(AiBackend::DirectMl);
+        assert!(attached_route.uses_worker());
+        assert!(!route(&owner, anime_kind()).uses_worker());
+    }
+
+    #[test]
+    fn request_route_waits_through_transient_retry_to_success_or_final_failure() {
+        for succeeds in [true, false] {
+            let last = if succeeds {
+                FactoryOutcome::Success(FakeEndpoint::healthy())
+            } else {
+                FactoryOutcome::Failure(WorkerStartFailureKind::Transport)
+            };
+            let factory = FakeFactory::new([
+                FactoryOutcome::Failure(WorkerStartFailureKind::Transport),
+                last,
+            ]);
+            let spawner = QueuedSpawner::new();
+            let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+            owner.configure_at_app_start(AiBackend::TensorRt);
+            let (_, request) = spawn_request(&owner);
+            spawner.wait_for_pending(1);
+            assert_request_waiting(&request);
+            spawner.run_next();
+            assert_request_waiting(&request);
+            assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+            spawner.run_next();
+            assert_eq!(receive_route(&request).uses_worker(), succeeds);
+            assert_eq!(factory.starts.load(Ordering::Acquire), 2);
+        }
+    }
+
+    #[test]
+    fn request_route_waits_for_infer_death_retry() {
+        let first = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([
+            FactoryOutcome::Success(first.clone()),
+            FactoryOutcome::Success(FakeEndpoint::healthy()),
+        ]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.select_backend(AiBackend::TensorRt);
+        spawner.run_next();
+        let old_route = route(&owner, anime_kind());
+        let old_id = old_route.pool_id();
+        first.kill();
+        assert!(
+            old_route
+                .infer(
+                    anime_kind(),
+                    &Array4::zeros((1, 3, 1, 1)),
+                    &mut Vec::new(),
+                    false
+                )
+                .is_err()
+        );
+        assert!(matches!(
+            owner.inner.lock().unwrap().state,
+            TrtWorkerState::Starting {
+                ticket: TrtStartTicket {
+                    cause: TrtStartCause::InferDeathRetry,
+                    ..
+                },
+                ..
+            }
+        ));
+        let (_, request) = spawn_request(&owner);
+        assert_request_waiting(&request);
+        assert_eq!(spawner.pending(), 1);
+        spawner.run_next();
+        let new_route = receive_route(&request);
+        assert!(new_route.uses_worker());
+        assert_ne!(new_route.pool_id(), old_id);
+        assert_eq!(factory.starts.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn request_route_retire_releases_waiter_before_queued_start_completes() {
+        let factory = FakeFactory::new([]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
+        owner.retire();
+        assert!(!receive_route(&request).uses_worker());
+        spawner.run_next();
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Disabled);
+        assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn request_route_missing_pack_releases_waiter_without_starting_endpoint() {
+        let factory = FakeFactory::new([]);
+        *factory.pack_status.lock().unwrap() = PackStatus::Missing;
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
+        spawner.run_next();
+        assert!(!receive_route(&request).uses_worker());
+        assert!(matches!(
+            owner.inner.lock().unwrap().state,
+            TrtWorkerState::Disabled {
+                reason: TrtDisabledReason::PackUnavailable(PackStatus::Missing),
+                ..
+            }
+        ));
+        assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn request_route_cancel_returns_without_notification_and_shared_start_continues() {
+        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let (cancel, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(
+            request.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Err(AiError::Cancelled)
+        ));
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+        let (_, next_request) = spawn_request(&owner);
+        assert_request_waiting(&next_request);
+        assert_eq!(spawner.pending(), 1, "all waiters share one start");
+        spawner.run_next();
+        assert!(receive_route(&next_request).uses_worker());
+        assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn request_route_cancel_wins_when_attach_or_failure_becomes_available() {
+        // Hold the owner mutex while publishing both conditions, so the waiter must
+        // observe cancellation and the lifecycle terminal in the same iteration.
+        for succeeds in [true, false] {
+            let factory = FakeFactory::new([]);
+            let spawner = QueuedSpawner::new();
+            let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+            owner.configure_at_app_start(AiBackend::TensorRt);
+            let (cancel, request) = spawn_request(&owner);
+            spawner.wait_for_pending(1);
+            assert_request_waiting(&request);
+            owner.ensure_reaper().unwrap();
+            {
+                let mut inner = owner.inner.lock().unwrap();
+                let revision = inner.state.revision();
+                if succeeds {
+                    let pool_id = inner.allocate_pool_id();
+                    let pool = TrtAttachedPool::new(
+                        FakeEndpoint::healthy(),
+                        inner.retire_group.begin().unwrap(),
+                        owner.reaper_sender().unwrap(),
+                    );
+                    inner.state = TrtWorkerState::Attached {
+                        revision,
+                        pool_id,
+                        pool,
+                        budget: TrtRecoveryBudget::default(),
+                    };
+                } else {
+                    TrtWorkerLifecycleOwner::publish_failed(
+                        &mut inner,
+                        revision,
+                        TrtLifecycleFailure::Start(WorkerStartError::new(
+                            WorkerStartFailureKind::RuntimeInit,
+                            "racing failure".to_owned(),
+                        )),
+                    );
+                }
+                cancel.store(true, Ordering::Release);
+            }
+            owner.changed.notify_all();
+            assert!(matches!(
+                request.recv_timeout(Duration::from_secs(1)).unwrap(),
+                Err(AiError::Cancelled)
+            ));
+            assert_eq!(
+                owner.snapshot().phase,
+                if succeeds {
+                    TrtWorkerPhase::Attached
+                } else {
+                    TrtWorkerPhase::Failed
+                }
+            );
+            spawner.run_next();
+            assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn request_route_already_cancelled_never_starts_eligible_or_non_pack_models() {
+        let factory = FakeFactory::new([]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        for kind in [anime_kind(), ModelKind::UpscaleRealEsrGeneralV3] {
+            assert!(matches!(
+                owner.request_route(kind, &AtomicBool::new(true)),
+                Err(AiError::Cancelled)
+            ));
+        }
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+        assert_eq!(spawner.pending(), 0);
+        assert_eq!(factory.starts.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn request_route_wait_records_each_terminal_once_in_log_and_perf() {
+        const CHILD_ENV: &str = "MIV_TRT_ROUTE_WAIT_PERF_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ai::trt_worker_lifecycle::tests::request_route_wait_records_each_terminal_once_in_log_and_perf", "--nocapture"])
+                .env(CHILD_ENV, "1")
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "isolated route wait diagnostics failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let writer = crate::log_writer::test_support::writer(temp.path(), 128, 128 * 1024);
+        crate::log_writer::test_support::install_global(&writer);
+        for outcome in ["trt", "direct_ml", "cancelled"] {
+            let factory = FakeFactory::new([if outcome == "direct_ml" {
+                FactoryOutcome::Failure(WorkerStartFailureKind::RuntimeInit)
+            } else {
+                FactoryOutcome::Success(FakeEndpoint::healthy())
+            }]);
+            let spawner = QueuedSpawner::new();
+            let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
+            owner.configure_at_app_start(AiBackend::TensorRt);
+            let (cancel, request) = spawn_request(&owner);
+            spawner.wait_for_pending(1);
+            assert_request_waiting(&request);
+            if outcome == "cancelled" {
+                cancel.store(true, Ordering::Release);
+                assert!(matches!(
+                    request.recv_timeout(Duration::from_secs(1)).unwrap(),
+                    Err(AiError::Cancelled)
+                ));
+                assert!(matches!(
+                    owner.request_route(anime_kind(), &cancel),
+                    Err(AiError::Cancelled)
+                ));
+                spawner.run_next();
+            } else {
+                spawner.run_next();
+                assert_eq!(receive_route(&request).uses_worker(), outcome == "trt");
+                // A subsequent immediate route must not emit another wait record.
+                assert_eq!(route(&owner, anime_kind()).uses_worker(), outcome == "trt");
+            }
+        }
+        assert!(writer.shutdown());
+        let normal = std::fs::read_to_string(temp.path().join("mimageviewer.log")).unwrap();
+        let waits: Vec<_> = normal
+            .lines()
+            .filter(|line| line.contains("[AI] TRT route wait:"))
+            .collect();
+        assert_eq!(waits.len(), 3);
+        let events: Vec<serde_json::Value> =
+            std::fs::read_to_string(temp.path().join("perf_events.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .filter(|event: &serde_json::Value| {
+                    event["cat"] == "ai" && event["kind"] == "trt_route_wait"
+                })
+                .collect();
+        assert_eq!(events.len(), 3);
+        for ((event, normal), (outcome, reason)) in events.iter().zip(waits).zip([
+            ("trt", "attached"),
+            ("direct_ml", "start failed: fake RuntimeInit"),
+            ("cancelled", "cancelled"),
+        ]) {
+            assert_eq!(event["result"], outcome);
+            assert_eq!(event["reason"], reason);
+            assert!(event["wait_ms"].as_f64().unwrap() >= 0.0);
+            assert!(normal.contains(&format!("-> {outcome} ({reason})")));
+        }
     }
 
     #[test]
@@ -2099,17 +2618,17 @@ mod tests {
         let factory = FakeFactory::new(endpoints.iter().cloned().map(FactoryOutcome::Success));
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        route(&owner, anime_kind());
         let input = Array4::<f32>::zeros((1, 3, 1, 1));
 
-        let first = owner.route_or_begin(anime_kind());
+        let first = route(&owner, anime_kind());
         endpoints[0].kill();
         assert!(
             first
                 .infer(anime_kind(), &input, &mut Vec::new(), false)
                 .is_err()
         );
-        let recovered = owner.route_or_begin(anime_kind());
+        let recovered = route(&owner, anime_kind());
         assert!(
             recovered
                 .infer(anime_kind(), &input, &mut Vec::new(), false)
@@ -2117,7 +2636,7 @@ mod tests {
         );
 
         for endpoint in endpoints.iter().skip(1).take(3) {
-            let route = owner.route_or_begin(anime_kind());
+            let route = route(&owner, anime_kind());
             endpoint.kill();
             assert!(
                 route
@@ -2126,7 +2645,7 @@ mod tests {
             );
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
         }
-        let fourth_after_success = owner.route_or_begin(anime_kind());
+        let fourth_after_success = route(&owner, anime_kind());
         endpoints[4].kill();
         assert!(
             fourth_after_success
@@ -2153,8 +2672,10 @@ mod tests {
         assert_eq!(spawner.pending(), 0);
         assert_eq!(owner.route_generation(anime_kind()), eligible);
 
-        owner.route_or_begin(anime_kind());
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
         spawner.run_next();
+        drop(receive_route(&request));
         let attached = owner.route_generation(anime_kind());
         assert_ne!(attached.digest_bytes(), eligible.digest_bytes());
         owner.select_backend(AiBackend::TensorRt);
@@ -2170,9 +2691,14 @@ mod tests {
         let spawner = QueuedSpawner::new();
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, spawner.clone());
         owner.configure_at_app_start(AiBackend::TensorRt);
-        owner.route_or_begin(anime_kind());
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
         let starting_permit = owner.begin_pack_uninstall().unwrap();
         assert!(owner.snapshot().is_pack_uninstalling());
+        assert!(
+            !receive_route(&request).uses_worker(),
+            "waiter must exit before start retirement completes"
+        );
 
         let (start_done_tx, start_done_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -2191,7 +2717,7 @@ mod tests {
 
         owner.select_backend(AiBackend::TensorRt);
         spawner.run_next();
-        let route = owner.route_or_begin(anime_kind());
+        let route = route(&owner, anime_kind());
         assert!(route.uses_worker());
         let attached_permit = owner.begin_pack_uninstall().unwrap();
         let (route_done_tx, route_done_rx) = std::sync::mpsc::channel();
@@ -2229,10 +2755,12 @@ mod tests {
         assert_eq!(spawner.pending(), 0);
         permit.complete();
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
-        assert!(!owner.route_or_begin(anime_kind()).uses_worker());
-        assert_eq!(spawner.pending(), 1);
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_request_waiting(&request);
         spawner.run_next();
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+        assert!(receive_route(&request).uses_worker());
     }
 
     #[test]
@@ -2248,7 +2776,7 @@ mod tests {
         owner.pack_installed();
         assert!(!owner.manual_restart(retired.revision));
         assert!(owner.begin_pack_uninstall().is_none());
-        assert!(!owner.route_or_begin(anime_kind()).uses_worker());
+        assert!(!route(&owner, anime_kind()).uses_worker());
         assert_eq!(owner.snapshot(), retired);
         assert_eq!(spawner.pending(), 0);
         assert_eq!(factory.starts.load(Ordering::Acquire), 0);
@@ -2272,7 +2800,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.kind),
         ) {
-            assert!(!owner.route_or_begin(kind).uses_worker());
+            assert!(!route(&owner, kind).uses_worker());
         }
         assert_eq!(factory.starts.load(Ordering::Acquire), 0);
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
@@ -2287,7 +2815,7 @@ mod tests {
                 TrtWorkerLifecycleOwner::new_for_test(factory.clone(), InlineSpawner::success());
             owner.configure_at_app_start(AiBackend::TensorRt);
 
-            assert!(!owner.route_or_begin(kind).uses_worker(), "{kind:?}");
+            assert!(!route(&owner, kind).uses_worker(), "{kind:?}");
             assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed, "{kind:?}");
             assert_eq!(factory.starts.load(Ordering::Acquire), 1, "{kind:?}");
         }

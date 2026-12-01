@@ -30,6 +30,9 @@ use ort::session::Session;
 use super::{AiBackend, AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{ActivityLease, CheckpointPublisher};
 
+#[path = "directml.rs"]
+mod directml;
+
 /// GUI process 全体の DirectML runtime 初期化を一度だけ所有する。
 ///
 /// App、Remote、materializer は同じ `Arc<AiRuntimeInitOwner>` を共有し、ここ以外から
@@ -681,6 +684,23 @@ impl AiRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn empty_with_lifecycle_for_test(
+        owner: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
+    ) -> Self {
+        let mut runtime = Self::empty_for_test();
+        runtime.trt_worker_lifecycle = owner;
+        runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_cpu_session_for_test(&self, kind: ModelKind, session: Session) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(kind, ModelSession::new(session));
+    }
+
     /// CPU session supplied by an isolated test's directly loaded vendor ORT.
     /// Reuse the production cache entry construction without touching data_dir,
     /// DLL extraction, ORT_INIT, or any GPU provider.
@@ -771,11 +791,12 @@ impl AiRuntime {
         self.trt_worker_lifecycle.route_generation(kind)
     }
 
-    pub fn trt_route_or_begin(
+    pub fn trt_request_route(
         &self,
         kind: ModelKind,
-    ) -> super::trt_worker_lifecycle::TrtInferenceRoute {
-        self.trt_worker_lifecycle.route_or_begin(kind)
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError> {
+        self.trt_worker_lifecycle.request_route(kind, cancel)
     }
 
     /// 指定モデルのセッションがロード済みか確認する。
@@ -848,22 +869,20 @@ impl AiRuntime {
         kind: Option<ModelKind>,
     ) -> Result<Session, AiError> {
         let initialized = ensure_ort_initialized(self.backend.effective)?;
-        let mut builder = Session::builder(&initialized.environment)
-            .map_err(|e| AiError::ort_status(&e, format!("Session::builder: {e}")))?;
-        builder = builder
-            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
-            .map_err(|e| AiError::ort_status(&e, format!("optimization_level: {e}")))?;
-        builder = builder
-            .with_intra_threads(4)
-            .map_err(|e| AiError::ort_status(&e, format!("intra_threads: {e}")))?;
-        if !force_cpu {
-            builder = match kind {
-                Some(kind) => self.register_eps(builder, kind),
-                None => match self.backend.effective {
-                    AiBackend::DirectMl | AiBackend::TensorRt => self.register_directml_ep(builder),
-                    AiBackend::Cpu => builder,
-                },
+        let directml = !force_cpu
+            && match self.backend.effective {
+                AiBackend::DirectMl => true,
+                AiBackend::TensorRt => kind.is_none_or(ModelKind::is_mangajanai),
+                AiBackend::Cpu => false,
             };
+        if directml || force_cpu || self.backend.effective == AiBackend::Cpu {
+            return directml::create_session(&initialized.environment, model_path, directml);
+        }
+        let mut builder = directml::session_builder(&initialized.environment)?;
+        if !force_cpu && self.backend.effective == AiBackend::TensorRt {
+            if let Some(kind) = kind {
+                builder = self.register_tensorrt_eps(builder, kind);
+            }
         }
         builder.commit_from_file(model_path).map_err(|e| {
             AiError::ort_status(&e, format!("Failed to load {}: {e}", model_path.display()))
@@ -914,38 +933,6 @@ impl AiRuntime {
         })?;
         drop(prepare);
         f(session)
-    }
-
-    /// 現在のバックエンドに応じて EP を登録する。失敗時は CPU フォールバック。
-    fn register_eps(
-        &self,
-        builder: ort::session::builder::SessionBuilder,
-        kind: ModelKind,
-    ) -> ort::session::builder::SessionBuilder {
-        match self.backend.effective {
-            AiBackend::DirectMl => self.register_directml_ep(builder),
-            AiBackend::TensorRt if kind.is_mangajanai() => self.register_directml_ep(builder),
-            AiBackend::TensorRt => self.register_tensorrt_eps(builder, kind),
-            AiBackend::Cpu => builder, // EP 未登録 = CPU
-        }
-    }
-
-    fn register_directml_ep(
-        &self,
-        builder: ort::session::builder::SessionBuilder,
-    ) -> ort::session::builder::SessionBuilder {
-        #[cfg(test)]
-        crate::test_gpu_group::assert_gpu_test_group();
-        match builder.with_execution_providers([ort::ep::DirectML::default().build()]) {
-            Ok(b) => b,
-            Err(e) => {
-                crate::logger::log(format!(
-                    "[AI] DirectML EP registration failed, falling back to CPU: {}",
-                    e
-                ));
-                e.recover()
-            }
-        }
     }
 
     /// TensorRT + CUDA EP を登録する。

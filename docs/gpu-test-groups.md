@@ -1,5 +1,11 @@
 # GPU device / session テストの並列数制限
 
+§1.950 の `ai::runtime::directml::gpu_tests` は vendor ORT を子プロセスで読み、
+明示 GPU と既定の DML 登録、queue の実 LUID、小さいモデルの実行、範囲外番号からの既定への移行を確かめる。
+既存の `gpu_tests` prefix で GPU group に所属し、子プロセスも所属情報を引き継ぐ。
+候補選択と登録手順の注入テスト、および実モデルの CPU 倍率テストは GPU group に入れない。
+今回のコンパイル・実行と nextest の所属一覧の実確認は、設計担当による実行待ち。
+
 §1.934 の `video::gpu_renderer::d3d11_device::tests::gpu_tests::reader_ready_texture_times_out_for_writer_key`
 は実 D3D11 device と KEYEDMUTEX 付き共有 texture を作る。既存の `gpu_tests` prefix で
 gpu group に所属し、device 作成前に `assert_gpu_test_group()` を呼ぶ。
@@ -77,8 +83,8 @@ Linux の WGSL 検査とは分け、Windows の GPU gate で必ず実行する�
 | WebView2 worker の既存テスト | 不正引数、URL / PDF / process-record helper 等で、有効な変換の `webview::Host::new` へ進まない。将来の実変換テストは対象にする |
 | lab / editor main、開発 probe bin | main を呼ばない unit-test harness や `test=false` のツールは実 GUI / device 起動と区別する。現行 eframe glow tests は context 作成を注入した fake を使う |
 
-repository の Rust に直接の `D3D12CreateDevice` / MF DXGI device manager 呼び出しはなく、
-DX12 は wgpu、MF は FFmpeg `h264_mf` 経由。情報照会の除外は仮説の境界であり、
+§1.950 の本体 DirectML の候補確認は `D3D12CreateDevice` の出力なしの probe を使う。
+描画の DX12 は wgpu、MF は FFmpeg `h264_mf` 経由。情報照会の除外は仮説の境界であり、
 それらの API やテストが停止に無関係だという実験結果ではない。
 
 ## 製品側の生成点の検査（2026-11-16、再レビューP1）

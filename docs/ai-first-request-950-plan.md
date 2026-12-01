@@ -146,8 +146,10 @@ materializer・CLI。UI・動画再生・HTTP 受付のスレッドから同期�
 - 取り消し: 待機中の取り消しで `Cancelled` がすぐ返る。取り消しと接続・失敗が同時でも推論へ進まない。取り消しで起動が止まらない。
 - T51: TRT のタイルの失敗から、DirectML のセッションを遅れて作って続きを処理できる。
 - 倍率の表: 表の全行を、実モデル (vendor の ONNX 5 つ + RealPLKSR、MangaJaNai の配布モデル 14 個) で、出力の大きさから得た倍率と突き合わせる
-  (CPU の EP、小さい入力。RealPLKSR は固定 256 入力を守る)。MangaJaNai の実モデルはリポジトリに無いので、置き場所 (環境変数等) が無ければ
-  skip ではなく「未実施」と分かる形にし、統括の全件実行の環境で必ず通す。合成の Resize fixture のテストは「テンソル処理のテスト」として分け、
+  (CPU の EP、小さい入力。RealPLKSR は固定 256 入力を守る)。既存の 5 モデルと RealPLKSR は vendor の実モデルで、通常のテストにする。
+  MangaJaNai の実モデルはリポジトリに無いので、`#[ignore = "needs MIV_TEST_MANGAJANAI_DIR (14 MangaJaNai onnx)"]` を付けた別のテストにし、
+  中では環境変数が無ければ失敗にする (確かめていないのに成功として通る分岐を作らない)。統括が v5.10.1 の確認で
+  `MIV_TEST_MANGAJANAI_DIR=%APPDATA%\mimageviewer\addons\mangajanai\packs\mangajanai-v1-fp16` を付けて ignored のテストとして明示的に流す。合成の Resize fixture のテストは「テンソル処理のテスト」として分け、
   実モデルの一致の証明には使わない。表で拒否する `ModelKind` のテストも足す。
 - 既存の `mangajanai_cpu_tests.rs` (62 行で x4plus に 2 倍の合成モデルを登録し、163 行以降で実際の検出と `SCALE_CACHE` を確かめている) は、
   合成グラフのテンソル処理のテストと、製品の倍率表の検証に分け直す。

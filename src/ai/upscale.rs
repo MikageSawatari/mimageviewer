@@ -3,9 +3,9 @@
 //! 入力画像をオーバーラップ付きタイルに分割し、
 //! 各タイルを ONNX モデルでアップスケールして結合する。
 //! オーバーラップ領域は線形ブレンド（フェザリング）でタイル境界の継ぎ目を除去する。
-//! モデルの倍率（2x/4x）は推論結果のシェイプから自動検出する。
+//! Fixed-model scale comes from the ModelKind table.
 
-use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,10 +13,63 @@ use super::runtime::AiRuntime;
 use super::{AiError, ModelKind};
 use crate::previous_run_diagnostics::checkpoint::{Dimensions, JobStage, JobUpdate};
 
-/// ModelKind ごとのスケール倍率キャッシュ。
-/// 同一モデルの detect_scale_factor を毎回実行する無駄を省く。
-static SCALE_CACHE: std::sync::LazyLock<Mutex<HashMap<ModelKind, u32>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A concrete model and its request-owned route. Resolve after model selection,
+/// before local GPU preparation; the pipeline never acquires another route.
+pub struct PreparedModel {
+    pub kind: ModelKind,
+    pub path: PathBuf,
+    pub route: super::trt_worker_lifecycle::TrtInferenceRoute,
+}
+
+impl PreparedModel {
+    pub fn prepare(
+        runtime: &AiRuntime,
+        kind: ModelKind,
+        path: PathBuf,
+        cancel: &AtomicBool,
+    ) -> Result<Self, AiError> {
+        Self::prepare_with(
+            kind,
+            path,
+            cancel,
+            || runtime.trt_request_route(kind, cancel),
+            |path| runtime.load_model(kind, path),
+        )
+    }
+
+    pub(crate) fn prepare_with(
+        kind: ModelKind,
+        path: PathBuf,
+        cancel: &AtomicBool,
+        route: impl FnOnce() -> Result<super::trt_worker_lifecycle::TrtInferenceRoute, AiError>,
+        load: impl FnOnce(&Path) -> Result<(), AiError>,
+    ) -> Result<Self, AiError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        kind.pipeline_scale()?;
+        if !path.is_file() {
+            return Err(AiError::ModelNotFound(kind));
+        }
+        let route = route()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        if !route.uses_worker() {
+            load(&path)?;
+        }
+        Ok(Self { kind, path, route })
+    }
+
+    /// Explicit local route for callers with a CPU-only/preloaded session.
+    pub fn local(kind: ModelKind, path: PathBuf) -> Self {
+        Self {
+            kind,
+            path,
+            route: super::trt_worker_lifecycle::TrtInferenceRoute::direct_ml(),
+        }
+    }
+}
 
 /// デフォルトのタイルサイズ（入力ピクセル）。
 const TILE_SIZE: u32 = 192;
@@ -168,14 +221,6 @@ fn tile_output_tensor(
     }
 }
 
-fn scale_from_shape(dims: &[i64], input_size: usize) -> u32 {
-    if dims.len() >= 4 {
-        ((dims[2] as f64 / input_size as f64).round() as u32).max(1)
-    } else {
-        4
-    }
-}
-
 /// 1 タイル分のタイミング内訳（ベンチマーク用）。
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct TileTiming {
@@ -260,6 +305,7 @@ pub struct UpscaleTimings {
     pub prep_ms: f64,
     pub prep_rgb_ms: f64,
     pub alpha_ms: f64,
+    /// Compatibility timing fields: fixed table lookup, never inference.
     pub scale_detect_ms: f64,
     pub scale_detect_hit: bool,
     pub alloc_ms: f64,
@@ -382,76 +428,27 @@ pub fn pdf_render_differs_from_native_ai_target(
     ai_at_native && !(0.9..=1.1).contains(&ratio)
 }
 
-/// 1 タイルを推論してスケール倍率を検出する（結果をキャッシュ）。
-fn detect_scale_factor(
-    runtime: &AiRuntime,
-    model_kind: ModelKind,
-    effective_backend: super::AiBackend,
-) -> Result<(u32, bool), AiError> {
-    // キャッシュ済みならそのまま返す
-    if let Some(&scale) = SCALE_CACHE.lock().unwrap().get(&model_kind) {
-        return Ok((scale, true));
-    }
-
-    let test_size = model_tile_size(model_kind, effective_backend) as usize;
-    let dummy = ndarray::Array4::<f32>::zeros((1, 3, test_size, test_size));
-    let scale = runtime.with_typed_session(model_kind, |session, element_type| {
-        let tensor = tile_input_tensor(dummy, element_type)?;
-        // Scale detection always uses the local session, even when the image's
-        // tile route is TensorRT. The routed backend above selects tile size.
-        super::diagnostic_observation::publish(JobUpdate {
-            stage: JobStage::ScaleDetect,
-            backend: Some(runtime.active_backend().effective.into()),
-            model: Some(model_kind.into()),
-            output: None,
-            tile: Some(Dimensions {
-                width: test_size as u32,
-                height: test_size as u32,
-            }),
-            tile_index: Some(1),
-            tile_total: Some(1),
-        });
-        let outputs = session
-            .run(ort::inputs![tensor])
-            .map_err(|e| AiError::ort_status(&e, format!("detect_scale run: {e}")))?;
-        let (dims, _) = tile_output_tensor(&outputs[0])?;
-        if dims.len() >= 4 {
-            let s = scale_from_shape(&dims, test_size);
-            crate::logger::log(format!(
-                "[AI] detect_scale: {model_kind:?} input={test_size}x{test_size} → output={}x{} → scale={s}x",
-                dims[3], dims[2]
-            ));
-            Ok(s.max(1))
-        } else {
-            Ok(4)
-        }
-    })?;
-
-    SCALE_CACHE.lock().unwrap().insert(model_kind, scale);
-    Ok((scale, false))
-}
-
 /// 画像をアップスケールする。
 ///
 /// タイル分割 + オーバーラップ線形ブレンドで VRAM オーバーフローを防止し、
 /// タイル境界の継ぎ目を除去する。
 pub fn upscale(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
 ) -> Result<egui::ColorImage, AiError> {
-    upscale_with_timings(runtime, model_kind, input, cancel, None).map(|(img, _)| img)
+    upscale_with_timings(runtime, model, input, cancel, None).map(|(img, _)| img)
 }
 
 pub(crate) fn upscale_with_progress(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<egui::ColorImage, AiError> {
-    upscale_with_timings_impl(runtime, model_kind, input, cancel, None, None, progress)
+    upscale_with_timings_impl(runtime, model, input, cancel, None, None, progress)
         .map(|(result, _)| result.image)
 }
 
@@ -459,41 +456,25 @@ pub(crate) fn upscale_with_progress(
 /// ターゲットサイズへ直接合成する。
 pub fn upscale_to_max_dim(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     max_dim: u32,
 ) -> Result<UpscaledImage, AiError> {
-    upscale_with_timings_impl(
-        runtime,
-        model_kind,
-        input,
-        cancel,
-        None,
-        Some(max_dim),
-        None,
-    )
-    .map(|(result, _)| result)
+    upscale_with_timings_impl(runtime, model, input, cancel, None, Some(max_dim), None)
+        .map(|(result, _)| result)
 }
 
 pub fn upscale_to_max_dim_with_progress(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     max_dim: u32,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<UpscaledImage, AiError> {
-    upscale_with_timings_impl(
-        runtime,
-        model_kind,
-        input,
-        cancel,
-        None,
-        Some(max_dim),
-        progress,
-    )
-    .map(|(result, _)| result)
+    upscale_with_timings_impl(runtime, model, input, cancel, None, Some(max_dim), progress)
+        .map(|(result, _)| result)
 }
 
 /// `upscale` のタイミング計測版。ベンチマーク用。
@@ -502,14 +483,14 @@ pub fn upscale_to_max_dim_with_progress(
 /// 固定入力サイズの ONNX モデル (例: RealPLKSR 256) では override すると推論が失敗する。
 pub fn upscale_with_timings(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile_size_override: Option<u32>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), AiError> {
     upscale_with_timings_impl(
         runtime,
-        model_kind,
+        model,
         input,
         cancel,
         tile_size_override,
@@ -522,7 +503,7 @@ pub fn upscale_with_timings(
 /// Benchmark the same capped-output pipeline used by the final AI stage.
 pub fn upscale_with_timings_to_max_dim(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile_size_override: Option<u32>,
@@ -530,7 +511,7 @@ pub fn upscale_with_timings_to_max_dim(
 ) -> Result<(egui::ColorImage, UpscaleTimings), AiError> {
     upscale_with_timings_impl(
         runtime,
-        model_kind,
+        model,
         input,
         cancel,
         tile_size_override,
@@ -542,17 +523,48 @@ pub fn upscale_with_timings_to_max_dim(
 
 fn upscale_with_timings_impl(
     runtime: &AiRuntime,
-    model_kind: ModelKind,
+    model: PreparedModel,
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile_size_override: Option<u32>,
     target_max_dim: Option<u32>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
+    upscale_with_timings_using(
+        runtime,
+        model,
+        input,
+        cancel,
+        tile_size_override,
+        target_max_dim,
+        progress,
+        &|kind, path| runtime.load_model(kind, path),
+    )
+}
+
+// The seam includes model preparation, scale lookup and the complete tiled request;
+// CPU tests can observe local loading without creating a GPU session.
+fn upscale_with_timings_using(
+    runtime: &AiRuntime,
+    model: PreparedModel,
+    input: &image::DynamicImage,
+    cancel: &Arc<AtomicBool>,
+    tile_size_override: Option<u32>,
+    target_max_dim: Option<u32>,
+    progress: Option<&dyn Fn(usize, usize)>,
+    load: &(dyn Fn(ModelKind, &Path) -> Result<(), AiError> + Sync),
+) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let t_all = std::time::Instant::now();
     let t_prep = t_all;
     // One route lease per request; fallback stays one-way for subsequent tiles.
-    let mut inference_route = runtime.trt_route_or_begin(model_kind);
+    if cancel.load(Ordering::Acquire) {
+        return Err(AiError::Cancelled);
+    }
+    let PreparedModel {
+        kind: model_kind,
+        path: model_path,
+        route: mut inference_route,
+    } = model;
     let route = if inference_route.uses_worker() {
         "trt"
     } else {
@@ -560,8 +572,12 @@ fn upscale_with_timings_impl(
     };
     let effective_backend = effective_backend_for_route(runtime, &inference_route);
     let t_detect = std::time::Instant::now();
-    let (scale, scale_detect_hit) = detect_scale_factor(runtime, model_kind, effective_backend)?;
+    let scale = model_kind.pipeline_scale()?;
+    let scale_detect_hit = true;
     let scale_detect_ms = t_detect.elapsed().as_secs_f64() * 1000.0;
+    if !inference_route.uses_worker() {
+        load(model_kind, &model_path)?;
+    }
     let tile_size =
         tile_size_override.unwrap_or_else(|| model_tile_size(model_kind, effective_backend));
     let full_w = input.width().saturating_mul(scale).max(1);
@@ -591,6 +607,7 @@ fn upscale_with_timings_impl(
                 runtime,
                 &mut inference_route,
                 model_kind,
+                &model_path,
                 tile_input,
                 crop_w,
                 crop_h,
@@ -610,6 +627,7 @@ fn upscale_with_timings_impl(
                     tile_index: u32::try_from(tile_idx + 1).ok(),
                     tile_total: u32::try_from(tiles_len).ok(),
                 },
+                load,
             )
         },
         |last_route, tiles_len| {
@@ -1369,11 +1387,13 @@ fn run_tile_inference(
     runtime: &AiRuntime,
     route: &mut super::trt_worker_lifecycle::TrtInferenceRoute,
     model_kind: ModelKind,
+    model_path: &Path,
     input: ndarray::Array4<f32>,
     crop_w: usize,
     crop_h: usize,
     buffers: &mut TileBufferPool,
     mut observation: JobUpdate,
+    load: &dyn Fn(ModelKind, &Path) -> Result<(), AiError>,
 ) -> Result<(TileMessage, InferBreakdown), AiError> {
     let mut breakdown = InferBreakdown {
         route: "dml",
@@ -1415,6 +1435,9 @@ fn run_tile_inference(
                     "[AI upscale] TRT worker failed for tile ({model_kind:?}): {e} — DirectML フォールバックを試行"
                 ));
                 route.fall_back_to_direct_ml();
+                // T51 first prepares the local session from the resolved request path.
+                // This rare fallback intentionally does not consult cancellation.
+                load(model_kind, model_path)?;
                 // fall through to the local DirectML branch below
             }
         }
@@ -1492,6 +1515,10 @@ fn sample_tile_channel(tile_out: &TileOutput, channel: usize, x: f32, y: f32) ->
 
 #[cfg(all(test, windows))]
 mod mangajanai_cpu_tests;
+
+#[cfg(test)]
+#[path = "upscale/first_request_tests.rs"]
+mod first_request_tests;
 
 #[cfg(test)]
 mod tests {

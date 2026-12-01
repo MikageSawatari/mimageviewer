@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::upscale::PreparedModel;
 use super::upscale_selection::{AiResultInfo, FinalAiSelection};
 use super::{ModelKind, model_manager::ModelManager, runtime::AiRuntime};
 
@@ -183,17 +184,33 @@ pub(crate) fn execute_selected_final_ai(
         manager,
         request.denoise_kind,
         &request.snapshot,
+        cancel,
         progress,
     );
+    if cancel.load(Ordering::Acquire) {
+        return Err(FinalAiExecutionError::Cancelled);
+    }
     let upscale_load = load_requested_model(
         runtime,
         manager,
         request.upscale_kind,
         &request.snapshot,
+        cancel,
         progress,
     );
-    let denoise_model = denoise_load.as_ref().ok().copied().flatten();
-    let upscale_model = upscale_load.as_ref().ok().copied().flatten();
+    if cancel.load(Ordering::Acquire) {
+        return Err(FinalAiExecutionError::Cancelled);
+    }
+    let denoise_model = denoise_load
+        .as_ref()
+        .ok()
+        .and_then(|m| m.as_ref())
+        .map(|m| m.kind);
+    let upscale_model = upscale_load
+        .as_ref()
+        .ok()
+        .and_then(|m| m.as_ref())
+        .map(|m| m.kind);
     if request.upscale_kind.is_some_and(ModelKind::is_mangajanai) && upscale_model.is_none() {
         return Err(FinalAiExecutionError::Failed(
             upscale_load.err().unwrap_or_else(|| {
@@ -240,11 +257,11 @@ pub(crate) fn execute_selected_final_ai(
     };
     let mut image = final_ai_input(&source, upscale_model.is_some(), background);
 
-    if let Some(kind) = denoise_model {
+    if let Some(model) = denoise_load.ok().flatten() {
         let tile_progress = |completed, total| progress.denoising(completed, total);
         match crate::ai::denoise::denoise_with_progress(
             runtime,
-            kind,
+            model,
             &image,
             cancel,
             Some(&tile_progress),
@@ -272,15 +289,16 @@ pub(crate) fn execute_selected_final_ai(
         }
     }
 
-    let Some(kind) = upscale_model else {
+    let Some(model) = upscale_load.ok().flatten() else {
         return Err(FinalAiExecutionError::Failed(
             super::failure::FinalAiFailure::model_unavailable("no upscale model after denoise"),
         ));
     };
+    let kind = model.kind;
     let tile_progress = |completed, total| progress.upscaling(completed, total);
     match crate::ai::upscale::upscale_to_max_dim_with_progress(
         runtime,
-        kind,
+        model,
         &image,
         cancel,
         crate::canonical_image_loader::CANONICAL_RASTER_MAX_LONG_EDGE,
@@ -329,21 +347,33 @@ fn load_requested_model(
     manager: &ModelManager,
     kind: Option<ModelKind>,
     snapshot: &crate::mangajanai_addon::Snapshot,
+    cancel: &AtomicBool,
     progress: &dyn FinalAiProgressSink,
-) -> Result<Option<ModelKind>, super::failure::FinalAiFailure> {
+) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
+    load_requested_model_with(
+        kind,
+        progress,
+        |kind| model_path_for_request(manager, kind, snapshot),
+        |kind, path| PreparedModel::prepare(runtime, kind, path, cancel),
+    )
+}
+
+fn load_requested_model_with(
+    kind: Option<ModelKind>,
+    progress: &dyn FinalAiProgressSink,
+    resolve: impl FnOnce(ModelKind) -> Option<std::path::PathBuf>,
+    prepare: impl FnOnce(ModelKind, std::path::PathBuf) -> Result<PreparedModel, super::AiError>,
+) -> Result<Option<PreparedModel>, super::failure::FinalAiFailure> {
     let Some(kind) = kind else {
         return Ok(None);
     };
     progress.loading_model(kind);
-    if runtime.is_loaded(kind) {
-        return Ok(Some(kind));
-    }
-    let path = model_path_for_request(manager, kind, snapshot);
+    let path = resolve(kind);
     let Some(path) = path else {
         return Ok(None);
     };
-    match runtime.load_model(kind, &path) {
-        Ok(()) => Ok(Some(kind)),
+    match prepare(kind, path) {
+        Ok(model) => Ok(Some(model)),
         Err(error) => {
             crate::logger::log(format!(
                 "[AI] Final model load failed kind={kind:?}: {error}"
@@ -352,3 +382,7 @@ fn load_requested_model(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "first_request_950_tests.rs"]
+mod first_request_950_tests;

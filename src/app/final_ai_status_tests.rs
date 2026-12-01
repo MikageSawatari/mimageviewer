@@ -652,6 +652,46 @@ fn mangajanai_pdf_retained_restores_exact_result_info_and_actual_raster_size() {
 }
 
 #[test]
+fn first_request_950_retained_display_hit_does_not_start_or_wait_for_trt() {
+    use crate::ai::trt_worker_lifecycle::{TrtWorkerPhase, test_support};
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    app.settings.global_preset.upscale_model = Some(
+        crate::ai::ModelKind::UpscaleRealEsrganAnime6B
+            .as_str()
+            .into(),
+    );
+    app.settings.retained_final_ai_cache_max_entries = 8;
+    app.settings.retained_final_ai_cache_max_mib = 8;
+    let test_support::FakePipeline {
+        owner,
+        fail: _fail,
+        infer_calls: infers,
+        starts,
+    } = test_support::fake_pipeline();
+    let runtime =
+        Arc::new(crate::ai::runtime::AiRuntime::empty_with_lifecycle_for_test(owner.clone()));
+    app.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+    let key = ai_key(&app);
+    let pixels = ai_entry().pixels;
+    assert!(app.insert_retained_final_ai(0, key, [4, 6], pixels.clone()));
+    assert!(!app.final_ai_cache.contains_key(&key));
+    assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+
+    for _ in 0..2 {
+        app.ensure_final_composite_texture(&ctx, 0).unwrap();
+        assert!(app.exact_complete_final_composite_entry(0).is_some());
+        assert!(Arc::ptr_eq(&app.final_ai_cache[&key].pixels, &pixels));
+        assert!(app.final_ai_pending.is_empty());
+        assert!(app.ai_job_queue.is_none());
+        assert!(!runtime.is_loaded(crate::ai::ModelKind::UpscaleRealEsrganAnime6B));
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+        assert_eq!(starts.load(Ordering::Acquire), 0);
+        assert_eq!(infers.load(Ordering::Acquire), 0);
+    }
+}
+
+#[test]
 fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx);
