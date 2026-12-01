@@ -1,6 +1,6 @@
 # §1.948 MangaJaNai (白黒漫画モデル) を TensorRT で動かす — 設計
 
-状態: **設計案 R0 (2026-12-01、独立設計レビュー前)**。方式は利用者が選んだ案 (a)「事前に作ったエンジンを MangaJaNai 側のアドオンに入れて配る」。
+状態: **設計案 R1 (2026-12-01、独立設計レビュー R1 で REVISE、指摘を反映済み)。Q1〜Q4 は決定済み (§9)**。方式は利用者が選んだ案 (a)「事前に作ったエンジンを MangaJaNai 側のアドオンに入れて配る」。
 収録予定は v5.11.0。起票は [next-release-backlog.md §1.948](next-release-backlog.md)。
 
 - 前提として読む設計: [mangajanai-925-plan.md](mangajanai-925-plan.md) (アドオン `mangajanai-model-v1`、ライセンスの来歴、§2.4・§5.5)、
@@ -23,7 +23,7 @@
 4. **14 個すべてをエンジンにする (推奨、利用者の確認待ち)**。入力の形は高さの帯に関係なく `[1, 3, 256, 256]` の 1 種 (タイルの大きさ)。
 5. **worker の通信は f32 のまま**。fp16 への変換は worker の中で行う。worker の `LoadModel` は、MangaJaNai だけ本体から
    検証済みのパス (ONNX とエンジンのフォルダ) を受け取る。
-6. **TensorRT に回すかは、要求の受付時に取った MangaJaNai の snapshot だけで決める** (エンジンの導入状態を snapshot に入れる)。
+6. **TensorRT に回すかは、要求の受付時に取った MangaJaNai の 2 つの snapshot (モデル・エンジン) だけで決める** (エンジンはモデルと別の snapshot にし、本体と Remote の結果の比較を変えない)。
    取得の完了で次の要求から TensorRT になり、再起動は要らない。削除は今の MangaJaNai と同じく次回起動時。
 7. ライセンス (変換物の表示と、NVIDIA の条件と CC の「追加の制限を課さない」の関係) とパックの大きさは**利用者の判断が要る** (§9)。
 
@@ -120,45 +120,83 @@
 
 ## 4. アプリの中の経路
 
-### 4.1 エンジンが使われる条件 (1 か所で判定)
+### 4.1 エンジンの状態は別の snapshot に持つ (R1 で改訂)
 
-要求の受付時に取る MangaJaNai の snapshot に、エンジンの状態を入れる (`InstalledModels` に `trt_engines: Option<...>` のような形。形は実装担当が決めてよい)。
-**MangaJaNai の具体モデル k を worker に回すのは、次の全部が成り立つときだけ**:
+- MangaJaNai のアドオンが持つ snapshot を **2 つ**にする。走査は今の 1 つの worker が両方を行う。
+  - **モデルの snapshot** (今の `mangajanai_addon::Snapshot`): 意味・generation・比較を**変えない**。結果の鍵・Remote の native key と完了の
+    identity (`remote_ipc/container.rs` の `RemoteAiNativeCacheKey` / `RemoteAiResultIdentity` の `manga_snapshot`) は今のまま、これだけを見る。
+  - **エンジンの snapshot** (新しい型。例: `TrtEngineSnapshot { generation, state: Checking | Usable(EngineSet) | Unusable(理由) }`):
+    `EngineSet` は種類 → エンジンのフォルダ (検証済み) を持つ。モデルの snapshot の比較・generation には入れない。
+- 理由 (R1 #3): モデルの snapshot に入れると、Remote は snapshot 全体を比較するので、エンジンの取得が終わっただけで進行中の結果が `Superseded` になる。
+  エンジンは「何を出力するか」ではなく「どこで計算するか」なので、Remote でも経路の世代 (下の `route_generation`) の側で扱う。
+- 受付時 (`FinalAiExecutionRequest` を作るとき、今 `manga: AdmissionSnapshot::capture(...)` を取る所) に、エンジンの snapshot も**同時に 1 回**取って
+  要求に持たせる。要求の途中では読み直さない。
 
-1. snapshot が Installed (本体の 14 個が揃っている)。
-2. snapshot のエンジンの状態が「使える」(エンジンの index の `model_id` が期待値と一致し、ファイルが揃い、削除予約が無い)。
-3. TensorRT のパックが Valid で、TensorRT の worker が Attached (今の `route_or_begin` の判定と同じ)。
+### 4.2 経路の契約 (R1 #1 で確定)
 
-どれかが欠ければ今と同じ DirectML。判定の入力は snapshot と lifecycle の状態だけにする。**グローバルな登録表や「失敗したら次回から外す」状態は作らない**。
+**MangaJaNai の具体モデル k を TensorRT の対象にするのは、次の全部が成り立つときだけ**:
 
-- `TRT_WORKER_MODEL_KINDS` (パックに入るモデルの正本、`build_trt_pack` が必須のエンジンをここから取る) には**足さない**。MangaJaNai 用の別の判定を置く。
-- `route_generation(kind)` も同じ判定に揃える。リモートの結果の鍵が使っている (`remote_ipc/container.rs` の `trt_route_generation(kind).digest_bytes()`)。
-  ここに snapshot が届かない場合の扱いは実装担当が経路を調べて決め、本書に記録する。
+1. その要求のモデルの snapshot が Installed (本体の 14 個が揃っている)。
+2. その要求のエンジンの snapshot が `Usable` で、k のエンジンを持つ (index の `model_id` が期待値と一致し、ファイルが揃い、削除予約が無い)。
+3. TensorRT のパックが Valid で、要求されたバックエンドが TensorRT (今の lifecycle が Disabled でない)。
+
+これを**起動の対象**とし、worker の状態で次のように分ける (今の `route_or_begin` の既存モデルと同じ動き):
+
+| lifecycle | その要求の経路 |
+| --- | --- |
+| Eligible | worker の起動を始め、この要求は DirectML (今の既存モデルの初回と同じ) |
+| Starting / Failed / Disabled | DirectML |
+| Attached | worker。`LoadModel` に k・ONNX のパス・エンジンのフォルダを渡す |
+
+条件 1〜3 のどれかが欠ければ、起動もせず今と同じ DirectML。**グローバルな登録表や「失敗したら次回から外す」状態は作らない。**
+
+受け渡しの型 (名前は実装担当が決めてよいが、次の契約は守る):
+
+- `TrtModelSource` = 「組み込みのモデル (今の 5 種)」または「MangaJaNai { kind, onnx_path, engine_dir }」。MangaJaNai の値は**受付時の 2 つの snapshot からだけ**作る。
+- 経路の入口 `AiRuntime::trt_route_or_begin` と `trt_route_generation` は、kind に加えて `Option<&TrtModelSource>` を受け取る。MangaJaNai の kind で
+  source が無ければ DirectML (今の挙動)。組み込みの 5 種は source を見ずに今の判定 (`model_uses_trt_worker`) のまま。
+- `upscale` の入口 (`upscale_to_max_dim_with_progress` ほか、`final_pipeline.rs` の呼び出し) は source を受け取り、`route_or_begin` へ渡す。
+  final pipeline 以外の入口 (本の書き出し・先読み・旧経路・bench) は、実装担当が呼び出し元を列挙し、source を渡さない入口は DirectML のままにする
+  (遅くなるだけで結果は変わらない)。列挙の結果を本書に記録する。
+- `TrtWorkerPool::load_model` と `WorkerCmd::LoadModel` は MangaJaNai の形 (kind・ONNX のパス・エンジンのフォルダ) を持つ。worker のプロトコルの版の
+  定数があれば上げる。
+- Remote の `remote_ai_model_epoch` は、受付時のエンジンの snapshot から作った source で `trt_route_generation` を呼ぶ。エンジンの取得で
+  MangaJaNai の経路が DirectML → worker に変わると epoch が変わるのは、今の既存モデルで worker が Attached になったときと同じ意味の変化で、
+  受け入れる (Remote の既存の挙動に揃える)。
+- `TRT_WORKER_MODEL_KINDS` (パックに入るモデルの正本、`build_trt_pack` が必須のエンジンをここから取る) には**足さない**。
 - 実装担当は着手前に `model_uses_trt_worker`・`TRT_WORKER_MODEL_KINDS`・`is_mangajanai`・`trt_route_or_begin`・`trt_route_generation`・
-  `register_eps` の呼び出し元を grep で列挙し、漏れを確かめる。
+  `register_eps`・`upscale` の各入口の呼び出し元を grep で列挙し、漏れを確かめる。
 
-### 4.2 worker
+### 4.3 worker
 
-- `LoadModel` に MangaJaNai 用の形を足す: 種類・ONNX のパス・エンジンのフォルダ (snapshot の検証済みの値)。worker は MangaJaNai のとき
-  `ModelManager` を使わない。それ以外の種類の `LoadModel` は今のまま。今の明示の拒否 (`handle_load_model`) は「パスの無い MangaJaNai の LoadModel」の拒否に変える。
-- worker での EP の設定は今と同じ値で、**キャッシュのフォルダだけ** MangaJaNai のエンジンのフォルダにする。ORT がエンジンを作り直そうとした場合
-  (版・形が合わない) は builder resource が無いので失敗する見込みで、そのタイルは今の仕組みで DirectML に落ちる (`upscale.rs` の
-  `trt_fallback_dml`)。この場合の追加の対処はしない (§8)。
-- **通信は f32 のまま** (共有メモリの byte 数の検査も今のまま)。worker の中で、セッションの入力の要素型 (`with_typed_session` が渡す) が fp16 なら
-  f32 → f16、出力を f16 → f32 にする。本体側の DirectML 経路の変換 (`tile_input_tensor` / `tile_output_tensor`) と同じ関数を使う。
+- worker は MangaJaNai のとき `ModelManager` を使わず、渡された ONNX のパスで読む。今の明示の拒否 (`handle_load_model`) は「パスの無い MangaJaNai の
+  LoadModel」の拒否に変える。セッションは今どおり種類ごとに持つ。
+- EP の設定は今と同じ値で、**キャッシュのフォルダだけ**渡されたエンジンのフォルダにする (`register_tensorrt_eps` にフォルダを渡す形)。
+- **エンジンが使われないときの終端は S0 で確かめて成立条件にする** (R1 #2)。ORT 1.24 の TensorRT EP はキャッシュが無い・形が profile の外のとき
+  作成の経路に入り、成功するとキャッシュを書く (ORT のソースと文書、Codex の R1 の指摘)。今の登録は TensorRT + CUDA で、登録の失敗時は CPU で続ける
+  (`runtime.rs` の `register_tensorrt_eps`)。S0 で次を確かめ、どれかが満たされなければ**段 2 に進まず設計に戻す**:
+  1. 配布する 17 個の DLL だけの環境で、期待するエンジンがデシリアライズされる (ORT の詳細ログで確かめる)。
+  2. 推論が TensorRT の EP で行われる (CUDA EP・CPU に流れていない。ORT の詳細ログ・プロファイルで確かめる)。
+  3. 推論の前後でエンジンのフォルダの全ファイルの sha256 と一覧が変わらない。
+  4. エンジンを消した場合・別の形 (例: 192) を渡した場合の終端が「短時間で失敗を返す」こと (作り直しに成功してフォルダを書き換えない、長く止まらない)。
+  4 が「作り直しに成功する」なら、配布フォルダが書き換わり得るので、ORT の EP context モデル (`trt_ep_context_*`) で読み込む形などに設計を改める。
+- 通信は f32 のまま (共有メモリの byte 数の検査も今のまま)。worker の中で、セッションの入力の要素型が fp16 なら f32 → f16、出力を f16 → f32 にする。
+  本体の DirectML 経路の変換 (`tile_input_tensor` / `tile_output_tensor`、`upscale.rs`) と同じ関数を共有する。
 - `--tensorrt-build` の拒否は残す (製品の exe ではエンジンを作らない。作るのは §2.3 の開発用 exe)。
+- **読み込み・推論の失敗はログと通知** (R1 #5): MangaJaNai の worker の失敗でタイルが DirectML に落ちたとき、ログに加えて既存の lifecycle の通知の
+  経路 (`WorkerNotice` の 1 枠) に「TensorRT のエンジンを使えなかったので DirectML で処理した」を出す。再試行・失敗の記憶は足さない。
 
-### 4.3 倍率の検出・本体側のセッション
+### 4.4 倍率の検出・本体側のセッション
 
 - 今は倍率の検出を本体の DirectML のセッションで行う (`detect_scale_factor` のコメント「Scale detection always uses the local session」)。
   worker に回す MangaJaNai でも本体に DirectML のセッションを読み込むかを実装担当が確かめる。読み込むなら、その時間と VRAM を計測 (§7) に含める。
   MangaJaNai は倍率が種類で決まっている (2 倍 / 4 倍) ので、検出を省けるなら省く (結果は今の検出と同じ値になることをテストで固定する)。
 
-### 4.4 結果の鍵
+### 4.5 結果の鍵
 
-- 結果の鍵 (`hash_adjust_color_ai_params`) にはエンジンの状態を**入れない**。DirectML と TensorRT の出力の差は FP16 の丸め程度
-  (`runtime.rs` の `TRT_FP16` のコメントの記録) で、今の他のモデルもバックエンドを鍵に入れていない。エンジンを入れた直後も、表示済みの
-  DirectML の結果をそのまま使う。
+- 本体の結果の鍵 (`hash_adjust_color_ai_params`) にはエンジンの状態を**入れない**。今の他のモデルもバックエンドを鍵に入れていない。
+  エンジンを入れた直後も、表示済みの DirectML の結果をそのまま使う。Remote は §4.2 のとおり経路の世代で区別する (既存と同じ)。
+- 出力の差 (DirectML とタイルの大きさの違う TensorRT) と継ぎ目は、§7.5 の公開前の関門で確かめる。「丸め程度」とは決め打ちしない (R1 #4)。
 
 ---
 
@@ -173,8 +211,8 @@
 - **削除は次回起動時** (本体の MangaJaNai と同じ `REMOVE_PENDING` の印)。印を置いた時点で snapshot のエンジンは「使えない」になり、次の要求から DirectML。
   **本体の削除はエンジンにも削除の印を置く** (エンジンだけ残る状態を作らない)。本体の再追加は本体の印だけ外し、エンジンはもう一度追加してもらう (印を外すだけ)。
 - 起動時の走査は本体と同じく大きさと `INSTALL_OK` まで、取得・再追加の直後は sha256 まで (`Snapshot` のコメントの方針と同じ)。走査は本体の走査と同じ worker で行い、
-  結果を 1 つの snapshot にまとめる (エンジンだけの別の snapshot を作らない)。
-- 自動では取得しない。取得の完了でエンジンを自動に有効化するのは条件 (§4.1) が揃うからで、別の操作は要らない。
+  モデルの snapshot とエンジンの snapshot を出す (§4.1)。
+- 自動では取得しない。取得の完了でエンジンが次の要求から使われるのは条件 (§4.2) が揃うからで、別の操作は要らない。
 - リモート (mIV Remote) からは取得させない (本体の MangaJaNai と同じ)。
 - 公開文書: マニュアルの AI アップスケールの頁に「TensorRT を使っているときは、白黒漫画モデル用のエンジンを追加できる」を足す。版固有・実装用語は書かない。
   プライバシーの「ネットワーク通信」は「追加のモデルを GitHub Releases から取得する」という今の書き方に入るかを確かめる。
@@ -187,7 +225,7 @@
   「入力形の固定・グラフの書き換えなどをファイルとして配るなら、NOTICE に変更内容を書き、利用者に諮る」と決めている。ここがその場面にあたる。
 - 非営利の照合 (無料・費用の経路なし・Store も無料・広告なし) は §1.925 と同じ ([mangajanai-925-plan.md](mangajanai-925-plan.md) §2.3)。エンジンも本体の配布物・Store の配布物・
   高速化パックに入れない。
-- NOTICE の案 (英語、利用者の判断 §9 Q1 の後に確定):
+- NOTICE の案 (英語。Q1 の決定 (下と §6.1) を反映済み):
 
 ```text
 MangaJaNai V1 TensorRT engines (for mImageViewer's TensorRT acceleration pack v3)
@@ -198,16 +236,52 @@ Modification: mImageViewer converted each ONNX file into a TensorRT engine
   (TensorRT 10.16.1.11, ONNX Runtime 1.24.2, FP16, hardware-compatible mode
   for compute capability 8.0 and later, input 1x3x256x256). The network
   weights were not retrained or otherwise changed; numerical precision of the
-  computation may differ from the original files. SHA-256 values of the source
-  files and the engines are listed in mangajanai-trt-index.json.
+  computation may differ from the original files. SHA-256 values of the 14 source
+  ONNX files are listed below; those of the engines are in mangajanai-trt-index.json.
+  (14 lines: <source file name>  <sha256>  ->  <engine file name>)
 License history of the source models (the author's repository):
-  (same as the MangaJaNai model pack NOTICE)
+  (same as the MangaJaNai model pack NOTICE; both license texts included)
+The engines were generated with NVIDIA TensorRT 10.16.1.11. Running them requires
+mImageViewer's TensorRT acceleration pack, which is distributed under NVIDIA's
+license terms.
 Provided "as is", without warranties.
 ```
 
-- 未決 (§9 Q1): (1) 変換を「技術的な変更」(CC 2(a)(4)、翻案物ではない) と扱うか、翻案物として mIV の寄与に付けるライセンスを決めるか。
-  (2) 今のパックの NVIDIA の通知はエンジンについて「mImageViewer での利用に限る」「リバースエンジニアリングの禁止」を書いている。CC BY-NC 2(a)(5)(B)
-  (受け手に追加の制限を課さない) と BY-NC-SA 3(b)(3) (翻案物に追加の条件を課さない) との関係。**本書は決めない。**
+- **利用者の決定 (2026-12-01、統括経由)**: (1) 変換は CC 2(a)(4) の「技術的な変更」(形式の変換) として扱い、NOTICE に変換したことと内容
+  (TensorRT の版・精度・入力の形・対象の GPU 世代) を書く。元の 2 つのライセンスを今までどおり併記し、mIV の寄与に別のライセンスは付けない。
+  (2) 今のパックの NVIDIA の通知 (「mImageViewer での利用に限る」「リバースエンジニアリングの禁止」) は、このアドオンに**付けない**。
+  条件は「NVIDIA の一次資料で、エンジンの再配布の条件に反しないことを示す。反する見込みがあれば実装の前に統括へ返す」。
+
+### 6.1 TensorRT のライセンスの確認 (一次資料、2026-12-01)
+
+読んだもの: <https://docs.nvidia.com/deeplearning/tensorrt/latest/reference/sla.html> (本体の SDK SLA は v. May 24, 2021、
+TensorRT Supplement は v. February 25, 2021、頁の更新は Nov 18, 2026)。読み取りは web 取得の担当 (サブエージェント) が行い、引用はその報告による。
+
+- 再配布してよい部分: Supplement の 2. "the runtime files .so and .dll"。1.1(3) は「本契約で distributable とされた部分」を、要件を満たす
+  アプリケーションに組み込んで配ることを許す。
+- **engine・plan・serialized・生成物 (output) という語は文書のどこにも無い**。builder が作ったファイルが distributable かどうかは書かれていない。
+- 2.2: 明示に許した場合を除き、SDK のどの部分も複製・配布・改変・派生物の作成をしてはならない。3.1: SDK とその改変物・派生物の権利は NVIDIA。
+  3.2: 開発者のアプリケーション (と、サンプルコードの派生物) の権利は開発者。エンジンがどちらに当たるかは書かれていない。
+- 1.2 Distribution Requirements: (1) SDK の部分を超える機能があること、(2) 配布した SDK の部分はアプリだけが使うこと、(3) 通知の文
+  (サンプルコードの派生物だけが対象)、(5) アプリの配布条件が本契約 (NVIDIA の知的財産の保護を含む) と整合すること。
+  通知の同梱を求める条文は (3) だけで、エンジンについての通知の義務は書かれていない。
+
+**整理 (法的な断定ではない)**: エンジンを開発者の生成物と読めば、NVIDIA の通知を付ける義務は無い。SDK の派生物と読めば、通知の有無に関係なく
+再配布の許諾の範囲がはっきりしない。後者は今の高速化パックのエンジン (`engines-ampere_plus.zip`) にも同じく当てはまる、既存の未確定事項である
+(パックの NOTICE は「runtime の配布の条項による」と解釈を書いているだけ、`build_trt_pack.rs` の NOTICE 文)。したがって
+**「付けなくても条件に反しない」とは一次資料から示せない**。2026-12-01 にこの結果を統括へ返した。段 1 と S0 は配布を伴わないので先に進め、
+アプリの実装 (段 2) と公開はこの判断の後にする。
+
+**利用者の決定 (2026-12-01、統括経由、上の整理と「今のパックのエンジンも同じく未確定」を伝えたうえで)**: **事実だけを書く**。アドオンに制限は書かない。
+NOTICE には次の趣旨の一文だけを入れる (TensorRT の版を含める):
+
+```text
+The engines were generated with NVIDIA TensorRT 10.16.1.11. Running them requires
+mImageViewer's TensorRT acceleration pack, which is distributed under NVIDIA's
+license terms.
+```
+
+エンジンの再配布の扱いは、今の高速化パックのエンジンと同じ (どちらも SLA に明示が無い状態のまま配る)。NVIDIA が条件を明示した場合は両方を見直す。
 
 ---
 
@@ -220,30 +294,37 @@ Provided "as is", without warranties.
   (今は `register_eps` で DirectML に落ちる)。製品の経路 (`register_eps` の本体側・worker・`--tensorrt-build`) は変えない。
 - テスト: 道具の引数の検査、エンジンの数・名前の重なりの検査 (偽のフォルダで)。
 
-### 7.2 S0 (エージェントがメイン PC で行う。製品の exe は起動しない)
+### 7.2 S0 (エージェントがメイン PC で行う。製品の GUI は起動しない)
 
-隔離フォルダ (`G:\home\mimageviewer-mangajanai-assets\trt-build\`) で:
+隔離フォルダ (`G:\home\mimageviewer-mangajanai-assets\trt-build\`) で。**配布の候補のエンジンは `build_mangajanai_trt` が空のフォルダに作ったものだけ**とし、
+計測 (bench) の実行はそれぞれ別のキャッシュのフォルダを使う。動的な profile は形が増えると同じ名前のエンジンを作り直すので、計測で配布の候補を書き換えない (R1 #4)。
 
-1. 全 DLL を展開し、`build_mangajanai_trt` で 14 種のエンジンを作る。作成時間・エンジンの bytes・グラフの分割の有無を記録する。
-2. **builder resource の無い環境で作り直されないこと**: 別の隔離フォルダに、パック v3 の配布 17 個だけ (`licensing-tensorrt.md` の REQUIRED) を置き、
-   ONNX を**別のフォルダ**に置いて (ファイル名は同じ) `bench_ai --legacy-direct-trt` で読み込み、キャッシュが使われる (新しいファイルができない・
-   読み込みが数秒以内) ことを確かめる。
-3. 速度 (`bench_ai`、warmup 1・runs 3、同じ PC・同じ入力): DirectML と TensorRT (プロセス内)、入力の高さ 1200px と 2048px、2 倍と 4 倍、
-   入力は §1.925 の比較で使った利用者の白黒ページ (高さを縮小したもの)。タイル 256 と 512。VRAM (可能なら `nvidia-smi` の値)。
-4. 出力の差 (DirectML と TensorRT の画素の差の最大・平均)。
+1. 全 DLL を展開し、`build_mangajanai_trt` で 14 種のエンジンを作る。作成時間・エンジンの bytes・グラフの分割の有無・`.profile` の有無を記録する。
+2. **配布する DLL だけの環境での成立条件** (§4.3 の 1〜4): 別の隔離フォルダにパック v3 の配布 17 個だけ (`licensing-tensorrt.md` の REQUIRED) を置き、
+   ONNX を**別のフォルダ** (ファイル名は同じ) に、エンジンを配布の形 (平らなフォルダ) で置く。ORT の詳細ログを有効にし、デシリアライズ・使われた EP・
+   前後の sha256 と一覧、エンジンを消したとき・形 192 を渡したときの終端と時間を記録する。
+3. 速さの目安 (プロセス内、`bench_ai --legacy-direct-trt`、warmup 1・runs 3、同じ PC・同じ入力): 基準は**今の既定の DirectML (タイル 192)**。
+   TensorRT はタイル 256 と 512 (それぞれ別のキャッシュ)。入力の高さ 1200px と 2048px、2 倍と 4 倍。入力は §1.925 の比較で使った利用者の白黒ページを
+   縮小したもの。VRAM (`nvidia-smi`)。
+4. 出力の差 (DirectML 192 と TensorRT の画素の差の最大・平均) と、拡大した画像でのタイルの継ぎ目の目視用の切り出し。
 
-**関門**: S0 の結果 (速度の比、エンジンの合計の大きさ) を統括へ報告し、§9 Q2 の判断を得てから段 2 に進む。速くならない
-(例: 1.3 倍未満) なら止めて報告する。
+**関門 S0**: 2 の成立条件を全部満たし、3 で今の DirectML より明らかに速い (目安 1.3 倍以上) こと。結果 (速度の比・エンジンの合計の大きさ・終端の挙動) を
+統括へ報告してから段 2 に進む。大きさが推定 (約 1.1 GB) から大きく外れたら §9 Q2 を確かめ直す。
 
-### 7.3 worker 経由の計測
+### 7.3 worker 経由の計測 (段 2 の後、公開前の関門)
 
-- worker 経由 (`bench_ai --backend tensorrt`) は `mimageviewer-core.exe` を worker として起動する。メイン PC での製品の exe の起動にあたるので、
-  **統括の可否を待つ** (隔離した `--data-dir`、画面なし)。不可ならサブ PC2 (RTX 3080 Laptop) で同じキットを流してもらう
-  ([upscale-speed-926-bench.md](upscale-speed-926-bench.md) と同じ形)。worker の通信の上乗せは §1.926 の記録で 1 タイル約 7 ms。
+- worker 経由 (`bench_ai --backend tensorrt`) は `mimageviewer-core.exe` を画面なしの worker として起動する。統括の可 (§9 Q3) の条件で、
+  メイン PC で隔離した `--data-dir` を明示して行い、終わったらプロセスが残っていないことを確かめる。
+- 段 2 の実装 (worker の fp16 変換・本体側のセッションの扱いを含む) で、基準の DirectML (192) と比べ、速さ (1200px・2048px × 2 倍・4 倍)、
+  VRAM (本体と worker の両方)、出力の差と継ぎ目を記録する。worker の通信の上乗せは §1.926 の記録で 1 タイル約 7 ms。
+- **関門 (公開前)**: 実際の worker 経由で今の DirectML より明らかに速く、出力の差と継ぎ目が §1.925 の評価を損なわない (目視用の切り出しを統括へ渡し、
+  必要なら利用者が見る)。満たさなければ公開しない。
+- Ampere (RTX 3080 Laptop) での確認は、サブ PC2 に同じキットを流してもらう ([upscale-speed-926-bench.md](upscale-speed-926-bench.md) と同じ形)。
+  手順は統括へ返す。
 
 ### 7.4 段 2 (実装: Codex) — アプリ
 
-§3〜§5 の全部: `AddonKind::MangaJaNaiTrt`、index の検証と対応表、snapshot への統合、§4.1 の判定、worker の `LoadModel` と fp16 の変換、
+§3〜§5 の全部: `AddonKind::MangaJaNaiTrt`、index の検証と対応表、2 つ目の snapshot (§4.1)、§4.2 の経路の契約、worker の `LoadModel` と fp16 の変換、
 削除の連動、アドオン一覧・補正パネルの案内・取得の画面、文書 (本書・[mangajanai-925-plan.md](mangajanai-925-plan.md) §5.5・
 [tensorrt-worker-design.md](tensorrt-worker-design.md)・[preset-and-adjustment.md](preset-and-adjustment.md)・マニュアル・
 [release-checklist.md](release-checklist.md) の追加モデルの公開の節・[tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) の版上げの項目)。
@@ -261,17 +342,18 @@ Provided "as is", without warranties.
 | エンジンを事前に作って配る (利用者の PC で作らない) | **採用** (利用者決定) | 作成中の待ち・作成中の表示・作成中は DirectML か、の組み合わせが無くなる |
 | GPU 世代ごとに作らず AMPERE_PLUS の 1 組 | **採用** | 世代 × 版の組み合わせを作らない。費用は 5〜9% の速度 |
 | 版を `model_id` に入れ、合わなければ使わない | **採用** | 版の比較・移行の処理を作らない。index の検証 1 か所 |
-| 本体のアドオンと別のアドオンにする | **採用** | DirectML の利用者の取得を増やさない。代わりに「本体だけ」「両方」の 2 状態が増えるが、使うかの判定は §4.1 の 1 か所 |
+| 本体のアドオンと別のアドオンにする | **採用** | DirectML の利用者の取得を増やさない。代わりに「本体だけ」「両方」の 2 状態が増えるが、使うかの判定は §4.2 の 1 か所 |
 | 本体の削除でエンジンにも削除の印 | **採用** | 「エンジンだけ残る」を作らない |
 | 2 倍だけをエンジンにする | **不採用 (推奨)** | 倍率ごとに速さが変わる表が増える。大きさは利用者に確かめる |
-| エンジンの状態を snapshot に入れ、受付時に 1 回だけ読む | **採用** | 要求の途中で経路が変わらない。取得・削除の後の失効処理が要らない |
-| エンジンの状態を結果の鍵に入れない | **採用** | バックエンドの差は丸め程度。context ごとの失効を作らない |
+| エンジンの状態をモデルと別の snapshot にし、受付時に 1 回だけ読む (R1) | **採用** | 要求の途中で経路が変わらない。取得・削除の後の失効処理が要らない。モデルの snapshot の比較が変わらないので、Remote の進行中の結果を失効させない |
+| エンジンの状態を本体の結果の鍵に入れない | **採用** | 今の他のモデルもバックエンドを鍵に入れていない。context ごとの失効を作らない。出力の差は §7.3 の関門で確かめる |
 | worker での失敗を覚えて次回から外す | **作らない** | 状態が増える。失敗は今の仕組みでそのタイルから DirectML に落ちる。版の検査で通常は起きない |
 | エンジンの取得をモーダルにする | **不採用** | 取得中は「未導入」で、完了の 1 点で変わる (本体と同じ) |
-| エンジンの導入後に再起動を求める | **不採用** | §4.1 の判定が snapshot で閉じているので要らない |
+| エンジンの導入後に再起動を求める | **不採用** | §4.2 の判定が受付時の snapshot で閉じているので要らない |
 
-まれな失敗は割り切り (ログ + 通知 [+ もう一度追加])。取得の失敗・sha256 の不一致・ディスクフルは今のアドオンと同じ。ORT がエンジンを作り直そうとして
-失敗する場合 (版・形の不一致、ドライバーが古いなど) は、そのタイルから DirectML に落ちる今の仕組みとログだけにする。
+まれな失敗は割り切り (ログ + 通知 [+ もう一度追加])。取得の失敗・sha256 の不一致・ディスクフルは今のアドオンと同じ。ORT がエンジンを読めない場合
+(ドライバーが古いなど) は、そのタイルから DirectML に落ちる今の仕組みに、ログと既存の lifecycle の通知を足すだけにする (§4.3)。
+作り直しの経路に入ったときの終端は S0 で確かめて成立条件にする (§4.3、仕組みで塞ぐのではなく前提の確認)。
 
 ---
 
@@ -279,13 +361,24 @@ Provided "as is", without warranties.
 
 | # | 内容 | 推奨 | 相手 |
 | --- | --- | --- | --- |
-| Q1 | エンジン (変換物) の再配布の表示: (1) 変換を「技術的な変更」として NOTICE に変更内容を書く扱いでよいか。翻案物として扱い mIV の寄与にライセンス (例: CC BY-NC-SA 4.0) を付けるか。(2) NVIDIA の通知の「mImageViewer での利用に限る」等をこのアドオンにも付けるか (CC の「追加の制限を課さない」との関係) | (1) 技術的な変更として変更内容を表示する。(2) 判断材料を示して利用者に決めてもらう (推奨は付けない形を NVIDIA の条件と照らして検討、だが本書は決めない) | 利用者 (統括経由) |
-| Q2 | パックの大きさ: 14 個すべて (推定 約 1.1 GB) か 2 倍の 7 個 (約 0.55 GB) か | 14 個 (S0 の実測を添えて確認) | 利用者 (統括経由) |
-| Q3 | worker 経由の計測で、メイン PC で `mimageviewer-core.exe` を画面なしの worker として隔離 data dir で起動してよいか | 不可ならサブ PC2 | 統括 |
-| Q4 | S0 のための NVIDIA / NuGet の公開配布の取得 (約 3.2 GB、G: に置く) | 実施する | 統括 (報告のみ) |
+| Q1 | エンジン (変換物) の再配布の表示 | **決定 (利用者、12-01)**: (1) 技術的な変更として変換の内容を NOTICE に書き、元の 2 つのライセンスを併記する。(2) NVIDIA の通知は付けない。一次資料に明示が無いこと (§6.1) を伝えたうえで、制限を書かず事実の一文だけを NOTICE に書くと決めた (今のパックのエンジンと同じ扱い) | 利用者 (統括経由) |
+| Q2 | パックの大きさ | **決定 (利用者、12-01)**: 14 個すべて。S0 の実測が推定から大きく外れたら確かめ直す | 利用者 (統括経由) |
+| Q3 | worker 経由の計測で `mimageviewer-core.exe` を画面なしの worker として起動 | **可 (統括、12-01)**。条件: 隔離した `--data-dir` を明示する。引数なし・`%APPDATA%\mimageviewer` 向けの起動はしない。窓を出さない (出る形なら事前に統括へ)。終わったらプロセスが残っていないことを確かめる | 統括 |
+| Q4 | S0 のための NVIDIA / NuGet の公開配布の取得 (約 3.2 GB) | **可 (利用者、12-01)**。G: の隔離フォルダに置き、`%APPDATA%`・システムに入れない。builder resource など再配布できないファイルが配布物・リポジトリに入らないことを確かめる | 利用者 |
 
 ---
 
 ## 10. 独立レビューの記録
 
-(未実施)
+### R1 (2026-12-01、対象 `e5460b6e9`、Codex gpt-6.1-sol / xhigh / read-only、MCP 無効) — 判定 REVISE
+
+別アドオンで配る選択・f32 の共有メモリを保つ方針・`model_id` で版を固定する方針は妥当とされた。指摘と対応:
+
+| # | 指摘 | 対応 |
+| --- | --- | --- |
+| P2-1 | Attached を入口の判定に使うと初回に worker を起動できない。snapshot から LoadModel までの受け渡しが未定 | §4.2 で「起動の対象」と lifecycle ごとの経路を表で確定。`TrtModelSource` を受付時の snapshot から作り、route・upscale・pool・LoadModel まで渡す契約にした |
+| P2-2 | 「builder resource が無いので失敗」は保証されない。ORT は cache miss・profile 外で作成の経路に入り、成功すればキャッシュを書く。CUDA / CPU への流れもあり得る | §4.3 に S0 の成立条件 1〜4 (デシリアライズ・使われた EP・前後の sha256・cache miss と形の不一致の終端) を置き、満たさなければ段 2 に進まない。作り直しに成功するなら EP context の形へ設計を改める |
+| P2-3 | snapshot に入れると Remote は snapshot 全体を比べるので、エンジンの取得だけで進行中の結果が Superseded になる | §4.1 でエンジンをモデルと別の snapshot にした。Remote は経路の世代 (既存の worker の Attached と同じ意味) で区別する |
+| P2-4 | S0 の速度の関門が出荷の経路を判定できない。基準は DirectML 192、worker 経由の費用、出力の差と継ぎ目、計測がキャッシュを書き換える | §7.2 で基準を DirectML 192 にし、配布の候補と計測のキャッシュを分けた。§7.3 に worker 経由の公開前の関門 (速さ・VRAM・出力の差・継ぎ目) を置いた。§4.5 で「丸め程度」の決め打ちをやめた |
+| P3-5 | エンジンの読み込みの失敗が「ログだけ」 | §4.3 で既存の lifecycle の通知の枠にも出す。再試行・記憶は足さない |
+| P3-6 | 元の ONNX の sha256 を index で表せない | NOTICE に 14 行で載せる (§6 の案) |
