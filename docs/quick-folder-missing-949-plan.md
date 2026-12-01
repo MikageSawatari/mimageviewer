@@ -1,6 +1,6 @@
 # A/B の記憶した場所が無いときの扱い (§1.949) 設計
 
-- 状態: 設計 (2026-12-01)。v5.11.0 で直す。正本の不具合記録は [next-release-backlog.md](next-release-backlog.md) §1.949。
+- 状態: 設計は独立レビューで ACCEPT (c4bdae85d)、実装済み (10359481d・407a96a24、実装レビュー ACCEPT)。実機は未確認 (2026-12-01)。v5.11.0 で直す。正本の不具合記録は [next-release-backlog.md](next-release-backlog.md) §1.949。
 - 対象: フォルダバーの A/B ボタン (`src/ui_main.rs` の `show_quick_folders` の節)、`App::activate_quick_folder_slot`・`App::start_quick_folder_slot_switch` (`src/app.rs`)。
 
 ## 1. 今の挙動と原因
