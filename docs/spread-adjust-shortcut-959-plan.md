@@ -3,10 +3,10 @@
 - 正本のバックログ: [next-release-backlog.md §1.959](next-release-backlog.md)
 - 対象版: v5.11.0 (2026-12-03 公開予定)
 - 担当: 設計・検収 = ClaudeCode Opus 5.5 / 実装 = Codex GPT-6.1 Sol / high / 独立レビュー = GPT-6.1 Sol / xhigh (別会話)
-- 状態: R3 (利用者の決定 2026-12-02 を反映。C1 = 案 A、C2 =「基準のページの書き先に合わせる」)。
-  21401e41b で一度 ACCEPT になったが、C2 の決定で §3.2 を変えたので再レビュー。
+- 状態: 設計 ACCEPT (3e184edfe)。利用者の決定 2026-12-02 (C1 = 案 A、C2 =「基準のページの書き先に合わせる」) を反映済み。
 - 設計レビューの記録 (設計担当が記入): 独立レビュー = Codex GPT-6.1 Sol / xhigh、別の会話 (thread 01a2322d…)。
   R0 (b65cf17d4) REVISE (P2×5・P3×2) → R1 (e2a85a6bb) REVISE (P2×1・P3×1) → R2 (21401e41b) ACCEPT。
+  利用者の決定で §3.2 を変えて再レビュー: f2b7e2089 REVISE (P2×2) → 5f87b375f REVISE (P3×1) → 3e184edfe ACCEPT。
 
 ## 1. 何が問題か
 
