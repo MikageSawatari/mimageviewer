@@ -92,6 +92,8 @@ pub(super) struct PinnedListAnchor {
     page: Option<SnapshotKey>,
     /// 閉じる前の入れ物 (effective_folder) のキー。
     container: Option<SnapshotKey>,
+    /// 決めた時点の★固定 (`SnapshotState.generation_id`)。実行時に今の★固定と一致しなければ差し替えない。
+    snapshot_generation: u64,
 }
 ```
 
@@ -119,11 +121,14 @@ pub(super) struct PinnedListAnchor {
 
 - `RatingViewBack` の dispatcher は `rating_view_parent_nav` を呼ぶ。スタックが空なら
   `close_rating_view` (準備中の要求の取消・保存した origin の復元) に進み、空でなければ `rating_view_back`。
-  外側の `rating_view_parent_nav` と `close_rating_view` は変えない。計画型へ分けるのは空でないスタックの
-  `rating_view_back` だけ。空のスタックの close は物理の範囲判定を受けないので対象外 (実装担当が確かめる)。
-- `RatingViewBack` の行き先を resolver で読み直すために、`rating_view_back` の分岐を複製しない。
-  `rating_view_back` を「純粋な計画 (`RatingViewBackPlan` = ZipBack / RatingRoot / PhysicalRestore(restore)
-  / None) を返す関数」と「計画を実行する関数」に分け、resolver も BS も同じ計画を使う。
+  空のスタックの `close_rating_view` も、保存した origin があれば `restore_view_return_origin` で物理遷移し、
+  採用前に `snapshot_scope_allows_open` を通る (実装担当の照合、app.rs 40190 付近。通常操作から到達するかは
+  未確定)。到達の可否を論じず、`rating_view_parent_nav` 全体を同じ規則で扱う。
+- `RatingViewBack` の行き先を resolver で読み直すために、分岐を複製しない。`rating_view_parent_nav` 全体を
+  「純粋な計画 (`RatingParentNavPlan` = Back(ZipBack / RatingRoot / PhysicalRestore(restore)) /
+  CancelPending / RestoreOrigin(origin) / ClearInPlace / None) を返す関数」と「計画を実行する関数」に分け、
+  resolver も BS も同じ計画を使う。実行の挙動 (取消・origin の復元・その場での後始末) は今と同じにする。
+  resolver は PhysicalRestore と RestoreOrigin の物理の行き先を、受付と同じ owner で範囲判定する。
 - 判定の述語を複製しない。「戻り先 → (パス, owner)」の対応を 1 つの関数に置き、受付と同じ
   `snapshot_scope_allows_open` に渡す。実装担当は、上の表をコードで確かめ直し、食い違いがあれば
   設計担当へ返す。
@@ -161,8 +166,9 @@ pub(super) struct PinnedListAnchor {
     (BS の戻り先は変えず、論理的な現在地だけが正しくなる)。実装担当は、`effective_folder()`・
     `current_location_root`・アドレス・BS の行き先など、一覧の識別に使う他の値も差し替えで起点の値に
     戻るかを確かめ、漏れがあれば同じ所で戻す (無関係な状態の一括 reset はしない)。
-- Terminal の凍結から消化までの間に★固定が解除された・起点が変わった場合は、差し替えずに閉じるだけで
-  終える (固定の一覧が無いので)。まれな組み合わせとして扱い、仕組みは足さない。
+- Terminal の凍結から消化までの間に★固定が解除された・替わった場合は、差し替えずに閉じるだけで
+  終える。見分けは anchor の `snapshot_generation` と今の `SnapshotState.generation_id` の一致で行う
+  (既存の世代を使い、新しい仕組みは足さない)。
 
 ### 3.4 変えないもの
 
