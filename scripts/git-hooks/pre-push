@@ -1,0 +1,86 @@
+#!/bin/sh
+# Pre-push gate for mimageviewer (Policy: docs/git-workflow.md "Formatting" + CI plan).
+# Template: scripts/git-hooks/pre-push; install with scripts/install-git-hooks.ps1.
+#   1. cargo fmt --all --check - formatting must be clean (cloud-mirrored by .github/workflows/ci.yml)
+#   2. cargo clippy --all-targets - fail on DENY-level lints (the high-signal, likely-bug ones)
+#   3. cargo check --bin mimageviewer-core --features portable - portable build guard
+# then the original Git LFS pre-push step (models/*.onnx are LFS-tracked - do NOT remove).
+#
+# Emergency bypass:  PUSH_SKIP_CHECKS=1 git push
+#
+# clippy is intentionally NOT run with `-D warnings`: the repo currently has a
+# backlog of ~700 warn-level lints. This gate blocks NEW deny-level lints
+# (erasing_op, approx_constant, etc.) and formatting regressions. Tightening to
+# `-D warnings` requires clearing that backlog first (tracked in ci.yml).
+
+fail_git() {
+    echo "[pre-push] Git query failed: $*. Push stopped." >&2
+    exit 1
+}
+
+file=$(mktemp) || { echo "[pre-push] Cannot create temporary ref-list file." >&2; exit 1; }
+trap 'rm -f "$file"' 0
+trap 'exit 1' HUP INT TERM
+cat > "$file" || { echo "[pre-push] Cannot save push ref list." >&2; exit 1; }
+
+if [ -z "$PUSH_SKIP_CHECKS" ]; then
+    counted=0
+    while IFS=' ' read -r lref lsha rref rsha; do
+        # Only the local SHA identifies a deletion; a zero remote SHA is a new ref.
+        case "$lsha" in
+            ''|*[!0]*) ;;
+            *) continue ;;
+        esac
+        if ! commit=$(git rev-parse --verify --quiet "$lsha^{commit}"); then
+            # A valid tree/blob target is intentionally outside the Cargo gate.
+            # Missing objects and other Git failures must not silently pass.
+            kind=$(git cat-file -t "$lsha^{}") || fail_git "resolve $lref ($lsha)"
+            case "$kind" in
+                tree|blob) continue ;;
+                *) fail_git "peel $lref ($lsha) to a commit" ;;
+            esac
+        fi
+        if [ "$counted" -eq 0 ]; then
+            head_commit=$(git rev-parse --verify HEAD^{commit}) || fail_git "resolve HEAD commit"
+            head_tree=$(git rev-parse HEAD^{tree}) || fail_git "resolve HEAD tree"
+        fi
+        counted=1
+        tree=$(git rev-parse "$commit^{tree}") || fail_git "resolve tree for $lref ($commit)"
+        if [ "$tree" != "$head_tree" ]; then
+            echo "[pre-push] Push stopped: $lref at $commit has a different tree from HEAD $head_commit." >&2
+            echo "[pre-push] Push from a checkout of commit $commit. Push refs with different trees separately." >&2
+            echo "[pre-push] If this content was already checked, use 'PUSH_SKIP_CHECKS=1 git push' to bypass." >&2
+            exit 1
+        fi
+    done < "$file"
+
+    if [ "$counted" -eq 1 ]; then
+        echo "[pre-push] cargo fmt --all --check ..." >&2
+        # </dev/null so cargo never consumes the ref list on stdin meant for git-lfs below.
+        if ! cargo fmt --all --check </dev/null; then
+            echo "[pre-push] Formatting not clean. Run 'cargo fmt' and re-push (or 'PUSH_SKIP_CHECKS=1 git push' to bypass)." >&2
+            exit 1
+        fi
+        echo "[pre-push] cargo clippy --all-targets ... (incremental; first run after a clean build is slow)" >&2
+        if ! cargo clippy --all-targets </dev/null; then
+            echo "[pre-push] clippy reported deny-level lints (see above). Fix them, or 'PUSH_SKIP_CHECKS=1 git push' to bypass." >&2
+            exit 1
+        fi
+        # Portable build guard: keep the `portable` feature's cfg branches compiling.
+        # The portable distribution (docs/portable-build-plan.md) is a second build
+        # config; without this, its cfg branches could silently break because normal
+        # dev builds never compile them. Incremental, so cheap after the first run.
+        echo "[pre-push] cargo check --features portable ... (portable build guard)" >&2
+        if ! cargo check --bin mimageviewer-core --features portable </dev/null; then
+            echo "[pre-push] portable build broken (see above). Fix, or 'PUSH_SKIP_CHECKS=1 git push' to bypass." >&2
+            exit 1
+        fi
+    else
+        echo "[pre-push] No commit refs to check; skipping Cargo checks." >&2
+    fi
+fi
+
+# Original Git LFS pre-push (do NOT remove: models/*.onnx use LFS).
+command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\n%s\n\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the 'pre-push' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks')."; exit 2; }
+git lfs pre-push "$@" < "$file"
+exit $?
