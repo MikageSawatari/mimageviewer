@@ -672,10 +672,12 @@ mod media_resume_meter_tests;
 pub(crate) use folder_scan::OmittedFolderEntryCounts;
 mod gamepad_input;
 mod grid_scroll;
+mod quick_folder_missing;
 pub(crate) use gamepad_input::{GridSelectionEdge, RightDragGuide, draw_right_drag_guide};
 pub(crate) use grid_scroll::{
     GRID_SCROLL_MIN_VIEWPORT_H, GridAspectLayout, GridScrollGeometry, GridScrollState,
 };
+pub(crate) use quick_folder_missing::QuickFolderMissingPrompt;
 mod container_type_icon_fixture;
 mod folder_background_fixture;
 #[doc(hidden)]
@@ -1073,6 +1075,7 @@ pub(crate) struct QuickFolderSwitchLoadOwner {
     source_slot_switch_sequence: u64,
     target_slot: QuickFolderSlotId,
     target_path: PathBuf,
+    expected_remembered: Option<PathBuf>,
 }
 
 enum CollectionHistoryIntent {
@@ -1140,6 +1143,7 @@ enum PhysicalHistoryIntent {
     },
     QuickFolder {
         slot: QuickFolderSlotId,
+        expected_remembered: Option<PathBuf>,
     },
     MainGridArchive {
         owner: MainGridArchiveTransitionIntent,
@@ -18057,6 +18061,7 @@ pub struct App {
     /// Monotonic switch intent identity; even a same-path Current shortcut retires older replay.
     /// Shared main surface-switch epoch; row publication and phase handoff never advance it.
     pub(crate) quick_folder_switch_sequence: u64,
+    pub(crate) quick_folder_missing_prompt: Option<QuickFolderMissingPrompt>,
     /// 検索クローズで検索前フォルダへ復帰する `load_folder` を履歴に積まないための
     /// ワンショット。検索中は `global_search.active` / `favsearch.active` で判定できるが、
     /// `close_global_search` / `close_favsearch` は `active` を false にしてから
@@ -21964,6 +21969,7 @@ impl App {
             quick_folder_workspaces,
             active_quick_folder_slot,
             quick_folder_switch_sequence: 0,
+            quick_folder_missing_prompt: None,
             suppress_nav_record_for_search_restore: false,
             folder_history: std::collections::HashMap::new(),
             show_search_bar: false,
@@ -24878,6 +24884,7 @@ impl App {
             self.network_data_dir_notice_visible() => "network_data_dir_notice",
             self.show_context_shortcuts_help => "context_shortcuts_help",
             self.show_toolbar_reset_confirm => "toolbar_reset_confirm",
+            self.quick_folder_missing_prompt.is_some() => "quick_folder_missing",
             self.show_cache_manager => "cache_manager",
             self.show_archive_cache_manager => "archive_cache_manager",
             self.show_epub_cache_manager => "epub_cache_manager",
@@ -27187,7 +27194,10 @@ impl App {
             return false;
         }
         self.start_physical_history_transition(
-            PhysicalHistoryIntent::QuickFolder { slot },
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered: None,
+            },
             path,
             crate::app::StartupListIntent::ExplicitList,
         )
@@ -27427,6 +27437,17 @@ impl App {
             && self.active_quick_folder_slot == owner.source_slot
             && self.quick_folder_switch_sequence == owner.source_slot_switch_sequence
             && crate::folder_tree::path_eq(path, &owner.target_path)
+            && self
+                .quick_folder_target(owner.target_slot)
+                .is_some_and(|target| {
+                    crate::folder_tree::path_eq(
+                        target,
+                        owner
+                            .expected_remembered
+                            .as_deref()
+                            .unwrap_or(&owner.target_path),
+                    )
+                })
     }
 
     pub(crate) fn view_return_rating_view_stars_for_path(&self, path: Option<&Path>) -> Option<u8> {
@@ -33331,6 +33352,9 @@ impl App {
                     self.top_level_grid_view
                         .replace_surface(top_level_grid_view::TopLevelGridSurface::Folder);
                 }
+                if switch.expected_remembered.is_some() {
+                    self.update_active_quick_folder_target(path);
+                }
                 true
             }
             OpenRequestOwner::MainGridArchive(intent) if intent.rating_grid_owner.is_some() => self
@@ -33946,6 +33970,11 @@ impl App {
                 authority,
                 token.with_install_boundary(boundary),
             );
+            if matches!(&owner, OpenRequestOwner::QuickFolderSwitch(switch)
+                if switch.expected_remembered.is_some())
+            {
+                app.update_active_quick_folder_target(&path);
+            }
             if !detached_physical {
                 app.commit_staged_search_navigation_effects(
                     &path,
@@ -39237,9 +39266,15 @@ impl App {
             PhysicalHistoryIntent::CollectionGrid { owner } => {
                 self.collection_grid_physical_load_owner_is_current(owner, &request.path)
             }
-            PhysicalHistoryIntent::QuickFolder { slot } => self
-                .quick_folder_target(*slot)
-                .is_some_and(|target| crate::folder_tree::path_eq(target, &request.path)),
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered,
+            } => self.quick_folder_target(*slot).is_some_and(|target| {
+                crate::folder_tree::path_eq(
+                    target,
+                    expected_remembered.as_deref().unwrap_or(&request.path),
+                )
+            }),
             PhysicalHistoryIntent::MainGridArchive { owner, .. } => {
                 crate::folder_tree::path_eq(&owner.source_path, &request.path)
                     && self.main_grid_archive_transition_is_current(
@@ -40170,16 +40205,18 @@ impl App {
             PhysicalHistoryIntent::MainGridArchive { owner, .. } => {
                 OpenRequestOwner::MainGridArchive(owner.clone())
             }
-            PhysicalHistoryIntent::QuickFolder { slot } => {
-                OpenRequestOwner::QuickFolderSwitch(QuickFolderSwitchLoadOwner {
-                    source_context: request.source_context,
-                    source_surface_generation: request.source_surface_generation,
-                    source_slot: request.source_slot,
-                    source_slot_switch_sequence: request.source_slot_switch_sequence,
-                    target_slot: *slot,
-                    target_path: request.path.clone(),
-                })
-            }
+            PhysicalHistoryIntent::QuickFolder {
+                slot,
+                expected_remembered,
+            } => OpenRequestOwner::QuickFolderSwitch(QuickFolderSwitchLoadOwner {
+                source_context: request.source_context,
+                source_surface_generation: request.source_surface_generation,
+                source_slot: request.source_slot,
+                source_slot_switch_sequence: request.source_slot_switch_sequence,
+                target_slot: *slot,
+                target_path: request.path.clone(),
+                expected_remembered: expected_remembered.clone(),
+            }),
             _ => OpenRequestOwner::Navigation,
         };
         // A pinned archive/document page authorizes its own container load, without admitting the
@@ -40435,6 +40472,11 @@ impl App {
                 restore_intent.clone(),
                 token.with_install_boundary(boundary),
             );
+            if matches!(&owner, OpenRequestOwner::QuickFolderSwitch(switch)
+                if switch.expected_remembered.is_some())
+            {
+                app.update_active_quick_folder_target(&path);
+            }
             if let Some((continuation, _)) = hydration.as_mut() {
                 continuation.navigation_after_hydration = collection_navigation
                     .take()
@@ -105886,6 +105928,7 @@ impl App {
         let t_root_input = frame_t0.elapsed();
         mark_update_perf(&mut update_perf, UpdatePerfStage::Input);
 
+        self.discard_stale_quick_folder_missing_prompt();
         // Root input may open a modal; retire old menus before any dialog draws its own popup.
         self.note_main_chrome_pointer_block_transition(ctx);
 
@@ -106036,6 +106079,10 @@ impl App {
             (t_detached_backstop - t_detached_image_windows).as_secs_f64() * 1000.0,
         );
         mark_update_perf(&mut update_perf, UpdatePerfStage::FullscreenViewport);
+        // Root-owned confirmation also draws before fullscreen early returns, regardless
+        // of fullscreen_idx or main_viewer_blocked. Fullscreen input saw its modal gate.
+        self.discard_stale_quick_folder_missing_prompt();
+        self.show_quick_folder_missing_dialog(ctx);
         // Esc/Enter/短い右クリックは root/embedded/fullscreen viewport のどこで処理されても
         // `pending_return_to_parent` を立てる。`handle_keyboard` だけで消化すると、
         // フルスクリーン入力が root 側で処理されたフレームや専用 viewport の repaint だけが

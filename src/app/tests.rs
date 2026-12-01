@@ -66,6 +66,7 @@ mod direct_navigation_worker_scan;
 mod grid_edge_buttons_1855;
 #[cfg(windows)]
 mod primary_suppression_906;
+mod quick_folder_missing_949;
 mod repro742;
 #[cfg(windows)]
 mod search_scan_853_tests;
@@ -4121,6 +4122,7 @@ fn test_script_does_not_count_rejected_folder_starts() {
             source_slot_switch_sequence: app.quick_folder_switch_sequence.wrapping_add(1),
             target_slot: QuickFolderSlotId::B,
             target_path: folder.clone(),
+            expected_remembered: None,
         });
         let before = app.test_script_folder_load_requests;
         let outcome = if convert_dispatch {
@@ -27549,6 +27551,8 @@ mod phase_c_folder_nav_history_tests {
         write_1328_zip(&book);
         app.load_folder_and_finish_for_test(book.clone());
         finish_staged_physical_history_for_test(&mut app);
+        app.set_quick_folder_slot_target(QuickFolderSlotId::A, parent.clone());
+        app.active_quick_folder_slot = None;
         let owner = crate::app::QuickFolderSwitchLoadOwner {
             source_context: app.projected_viewer_context_id(),
             source_surface_generation: app.top_level_grid_view.generation(),
@@ -27556,6 +27560,7 @@ mod phase_c_folder_nav_history_tests {
             source_slot_switch_sequence: app.quick_folder_switch_sequence,
             target_slot: QuickFolderSlotId::A,
             target_path: parent.clone(),
+            expected_remembered: None,
         };
         assert!(app.quick_folder_switch_owner_is_current(&owner, &parent));
         assert!(app.set_folder_thumb_pin(
