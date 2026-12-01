@@ -7,6 +7,10 @@
 - 設計レビューの記録 (設計担当が記入): 独立レビュー = Codex GPT-6.1 Sol / xhigh、別の会話 (thread 01a2322d…)。
   R0 (b65cf17d4) REVISE (P2×5・P3×2) → R1 (e2a85a6bb) REVISE (P2×1・P3×1) → R2 (21401e41b) ACCEPT。
   利用者の決定で §3.2 を変えて再レビュー: f2b7e2089 REVISE (P2×2) → 5f87b375f REVISE (P3×1) → 3e184edfe ACCEPT。
+- 実装: Codex GPT-6.1 Sol / high (別の会話)。8249e62bb (実装) → aeedcfacc (テストの前提 3 件の修正) →
+  e35ac9d00 (実装レビュー P3: 白黒漫画モデルと Alt+U の見開きのトーストに書き先を出す)。
+- 実装レビューの記録 (設計担当が記入): 設計レビューと同じ Sol / xhigh の会話 (実装者とは別)。
+  aeedcfacc REVISE (P3×1) → e35ac9d00 ACCEPT。関連テスト 2,134 件成功 (run-heavy、e35ac9d00)。
 
 ## 1. 何が問題か
 
