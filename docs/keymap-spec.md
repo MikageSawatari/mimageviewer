@@ -104,6 +104,21 @@ engine EOF 後の位置移動と、`VideoSeekStart`（既定 W）の「最初か
 
 ## スクリプト操作の割り当て（§1.363 段1〜5）
 
+§1.939: `GridScriptSlot1..20` / `FsImageScriptSlot1..20` / `FsVideoScriptSlot1..20` を
+Grid / FsImage / FsVideo に追加する。いずれも Press、既定キーなし、表示名は同じ「スクリプト操作 N」で、
+同じ番号のスロットを実行する。Global の `ScriptSlot1..20` と保存済み設定は維持する。
+既存の3つのキー受付位置で、その画面の組 → Global の組の順に問い合わせる。別画面の組は消費しない。
+これはスクリプト同士の順序で、ほかの全操作に優先する意味ではない。nativeのVideoPlayPauseなど、既存の前段の操作は先に受け付ける。
+ほかの操作と同じキーにすると画面・処理位置によって優先順が異なるため、重ならないキーを選ぶ。
+操作カスタマイズの「キーから割り当て」では、場所が「すべて」または複数の編集モードなら候補名に実際の場所名を添える。
+競合の操作名にも場所名を添え、一覧の場所欄は個々の編集モード名を示す。表示名が同じでも区別でき、ini名と保存内容は変えない。
+egui の動画・音楽は既存 `fs_video_key_context_active` で FsVideo を選び、native の転送も FsVideo を含む。
+同一画面内は Hard、Global と画面別の重複は ActiveOverlap の警告とし、設定の保存は妨げない。
+編集・ページ一覧・IME・自動繰り返し・利用資格と F12 の所有経路は従来どおり。
+リング等は既存の画面別 `RingActionId::ScriptSlotN` を使い、新しい RingActionId は足さない。
+MCP は表示名ではなく一意な ini_name で指定する。画面別の取得は既存の context から導出する。
+実装と未実施の検証は [操作スクリプト設計](operation-script-plan.md) §19 を参照。
+
 `ScriptSlot1`〜`ScriptSlot20` は Global / Press の20操作で、表示名は
 「スクリプト操作 N」。既定キーはすべてなし。操作カスタマイズでキーの変更・解除と、
 一覧・画像フルスクリーン・動画フルスクリーンのリング／マウスジェスチャ／

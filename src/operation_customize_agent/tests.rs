@@ -32,6 +32,69 @@ fn key_value(bundle: &OperationCustomizeBundle, action: KeyAction) -> Value {
     KeyOverrides::new(&bundle.keymap).value(&bundle.keymap, action)
 }
 
+#[test]
+fn operations_script_939_screen_slots_have_unambiguous_ids_and_scoped_queries() {
+    let defaults = OperationCustomizeBundle::defaults();
+    for (prefix, context, screen) in [
+        ("GridScriptSlot", "Grid", "grid"),
+        ("FsImageScriptSlot", "FsImage", "image_fullscreen"),
+        ("FsVideoScriptSlot", "FsVideo", "video_fullscreen"),
+    ] {
+        for number in 1..=20 {
+            let name = format!("{prefix}{number}");
+            let request = query(json!({"actions":[name], "screen":screen}));
+            let rows = key_rows(get_operations(&defaults, &request).unwrap());
+            assert_eq!(rows.len(), 1, "{name}");
+            let row = &rows[0];
+            assert_eq!(row.action, name);
+            assert_eq!(row.label, format!("スクリプト操作 {number}"));
+            assert_eq!(row.context, context);
+            assert_eq!(row.screens, vec![screen.to_owned()]);
+            assert!(row.keys.is_empty() && row.default.is_empty() && row.inputs.is_empty());
+            for other in [
+                "grid",
+                "image_fullscreen",
+                "video_fullscreen",
+                "page_overview",
+                "erase",
+            ] {
+                if other == screen {
+                    continue;
+                }
+                assert!(
+                    key_rows(
+                        get_operations(
+                            &defaults,
+                            &query(json!({
+                                "actions":[name], "screen":other,
+                            }))
+                        )
+                        .unwrap()
+                    )
+                    .is_empty(),
+                    "{name}/{other}"
+                );
+            }
+            let (changed, _) =
+                prepare_edits(&defaults, &edits(json!({"keys":{(name.clone()):["F16"]}}))).unwrap();
+            assert_eq!(
+                key_rows(get_operations(&changed, &request).unwrap())[0].keys,
+                vec!["F16"]
+            );
+            assert!(key_value(&changed, KeyAction::ScriptSlot1).is_null());
+        }
+    }
+    assert!(action("スクリプト操作 1").is_err());
+    for name in [
+        "ScriptSlot1",
+        "GridScriptSlot1",
+        "FsImageScriptSlot1",
+        "FsVideoScriptSlot1",
+    ] {
+        assert_eq!(action(name).unwrap().ini_name(), name);
+    }
+}
+
 fn undo(result: &OperationsWriteResult) -> OperationEdits {
     let mut keys = serde_json::Map::new();
     let mut inputs = serde_json::Map::new();

@@ -986,15 +986,13 @@ impl App {
             && !main_viewer_blocked
             && !self.any_dialog_open()
         {
-            for (index, action) in super::operation_script_runtime::SCRIPT_SLOT_ACTIONS
-                .iter()
-                .copied()
-                .enumerate()
-            {
+            for action in super::operation_script_runtime::script_slot_actions(
+                crate::keymap::KeyContext::Grid,
+            ) {
                 if self.keymap.consume_action_no_repeat(ctx, action) {
                     return match self.run_script_slot(
                         ctx,
-                        index as u8 + 1,
+                        super::operation_script_runtime::script_slot_number(action).unwrap(),
                         super::operation_script_runtime::ScriptInputSurface::Grid,
                         false,
                     ) {
@@ -2787,6 +2785,99 @@ mod operation_script_file_service_tests {
 #[cfg(test)]
 mod operation_script_grid_key_tests {
     use super::*;
+
+    #[test]
+    fn script_939_grid_foreign_screen_keys_preserve_grid_actions_and_local_slots_win_global() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        for (bindings, expected_notice, expected_columns) in [
+            ("[FsImage]\nFsImageScriptSlot1 = F13\n", None, 4),
+            ("[FsVideo]\nFsVideoScriptSlot1 = F13\n", None, 4),
+            (
+                "[Global]\nScriptSlot1 = F13\n[Grid]\nGridScriptSlot20 = F13\n",
+                Some("screen"),
+                2,
+            ),
+            ("[Grid]\nGridScriptSlot20 = F13\n", Some("screen"), 2),
+            ("[Global]\nScriptSlot1 = F13\n", Some("global"), 2),
+        ] {
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.operation_script_enabled = true;
+            app.settings.grid_cols = 2;
+            app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "{bindings}[Grid]\nGridColumnCount4 = F13\n"
+            ));
+            app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+                crate::operation_script::CompiledOperationScript::compile(
+                    r#"fn slots() { [#{slot:1,label:"g",run:"global_entry"}, #{slot:20,label:"s",run:"screen_entry"}] }
+                    fn global_entry(s) { #{run:[],notice:"global"} }
+                    fn screen_entry(s) { #{run:[],notice:"screen"} }"#,
+                ).unwrap(),
+            ));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F13,
+                    physical_key: Some(egui::Key::F13),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            });
+            app.input_update_begin(&ctx);
+            assert!(app.input_main_grid_shortcuts(&ctx, false).is_none());
+            assert_eq!(app.settings.grid_cols, expected_columns, "{bindings}");
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                expected_notice,
+                "{bindings}"
+            );
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
+
+    #[test]
+    fn script_939_grid_screen_slot_rejects_repeat_and_blocked_viewer() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.operation_script_enabled = true;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[Grid]\nGridScriptSlot1 = F13\n");
+        app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+            crate::operation_script::CompiledOperationScript::compile(
+                r#"fn slots() { [#{slot:1,label:"screen",run:"entry"}] } fn entry(s) { #{run:[],notice:"screen"} }"#,
+            ).unwrap(),
+        ));
+        let ctx = egui::Context::default();
+        for (pressed, blocked, expected) in [
+            (true, false, true),
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+            app.fs_feedback_toast = None;
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F13,
+                    physical_key: Some(egui::Key::F13),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            });
+            app.input_update_begin(&ctx);
+            assert!(app.input_main_grid_shortcuts(&ctx, blocked).is_none());
+            assert_eq!(app.fs_feedback_toast.is_some(), expected);
+            let _ = crate::test_ui::headless_paint_output(ctx.end_pass());
+        }
+    }
 
     #[test]
     fn grid_script_shortcut_uses_global_assignment_and_ignores_repeat_and_blocked_viewer() {

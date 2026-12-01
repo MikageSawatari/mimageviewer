@@ -42,11 +42,103 @@ pub(crate) const SCRIPT_SLOT_ACTIONS: [KeyAction; 20] = [
     KeyAction::ScriptSlot20,
 ];
 
+pub(crate) const GRID_SCRIPT_SLOT_ACTIONS: [KeyAction; 20] = [
+    KeyAction::GridScriptSlot1,
+    KeyAction::GridScriptSlot2,
+    KeyAction::GridScriptSlot3,
+    KeyAction::GridScriptSlot4,
+    KeyAction::GridScriptSlot5,
+    KeyAction::GridScriptSlot6,
+    KeyAction::GridScriptSlot7,
+    KeyAction::GridScriptSlot8,
+    KeyAction::GridScriptSlot9,
+    KeyAction::GridScriptSlot10,
+    KeyAction::GridScriptSlot11,
+    KeyAction::GridScriptSlot12,
+    KeyAction::GridScriptSlot13,
+    KeyAction::GridScriptSlot14,
+    KeyAction::GridScriptSlot15,
+    KeyAction::GridScriptSlot16,
+    KeyAction::GridScriptSlot17,
+    KeyAction::GridScriptSlot18,
+    KeyAction::GridScriptSlot19,
+    KeyAction::GridScriptSlot20,
+];
+
+pub(crate) const FS_IMAGE_SCRIPT_SLOT_ACTIONS: [KeyAction; 20] = [
+    KeyAction::FsImageScriptSlot1,
+    KeyAction::FsImageScriptSlot2,
+    KeyAction::FsImageScriptSlot3,
+    KeyAction::FsImageScriptSlot4,
+    KeyAction::FsImageScriptSlot5,
+    KeyAction::FsImageScriptSlot6,
+    KeyAction::FsImageScriptSlot7,
+    KeyAction::FsImageScriptSlot8,
+    KeyAction::FsImageScriptSlot9,
+    KeyAction::FsImageScriptSlot10,
+    KeyAction::FsImageScriptSlot11,
+    KeyAction::FsImageScriptSlot12,
+    KeyAction::FsImageScriptSlot13,
+    KeyAction::FsImageScriptSlot14,
+    KeyAction::FsImageScriptSlot15,
+    KeyAction::FsImageScriptSlot16,
+    KeyAction::FsImageScriptSlot17,
+    KeyAction::FsImageScriptSlot18,
+    KeyAction::FsImageScriptSlot19,
+    KeyAction::FsImageScriptSlot20,
+];
+
+pub(crate) const FS_VIDEO_SCRIPT_SLOT_ACTIONS: [KeyAction; 20] = [
+    KeyAction::FsVideoScriptSlot1,
+    KeyAction::FsVideoScriptSlot2,
+    KeyAction::FsVideoScriptSlot3,
+    KeyAction::FsVideoScriptSlot4,
+    KeyAction::FsVideoScriptSlot5,
+    KeyAction::FsVideoScriptSlot6,
+    KeyAction::FsVideoScriptSlot7,
+    KeyAction::FsVideoScriptSlot8,
+    KeyAction::FsVideoScriptSlot9,
+    KeyAction::FsVideoScriptSlot10,
+    KeyAction::FsVideoScriptSlot11,
+    KeyAction::FsVideoScriptSlot12,
+    KeyAction::FsVideoScriptSlot13,
+    KeyAction::FsVideoScriptSlot14,
+    KeyAction::FsVideoScriptSlot15,
+    KeyAction::FsVideoScriptSlot16,
+    KeyAction::FsVideoScriptSlot17,
+    KeyAction::FsVideoScriptSlot18,
+    KeyAction::FsVideoScriptSlot19,
+    KeyAction::FsVideoScriptSlot20,
+];
+
+/// Only the owning screen is queried, before the preserved Global assignments.
+pub(crate) fn script_slot_actions(
+    context: crate::keymap::KeyContext,
+) -> impl Iterator<Item = KeyAction> {
+    use crate::keymap::KeyContext;
+    let screen: &[KeyAction] = match context {
+        KeyContext::Grid => &GRID_SCRIPT_SLOT_ACTIONS,
+        KeyContext::FsImage => &FS_IMAGE_SCRIPT_SLOT_ACTIONS,
+        KeyContext::FsVideo => &FS_VIDEO_SCRIPT_SLOT_ACTIONS,
+        _ => &[],
+    };
+    screen.iter().chain(SCRIPT_SLOT_ACTIONS.iter()).copied()
+}
+
 pub(crate) fn script_slot_number(action: KeyAction) -> Option<u8> {
-    SCRIPT_SLOT_ACTIONS
-        .iter()
-        .position(|candidate| *candidate == action)
-        .map(|index| index as u8 + 1)
+    [
+        &SCRIPT_SLOT_ACTIONS,
+        &GRID_SCRIPT_SLOT_ACTIONS,
+        &FS_IMAGE_SCRIPT_SLOT_ACTIONS,
+        &FS_VIDEO_SCRIPT_SLOT_ACTIONS,
+    ]
+    .into_iter()
+    .find_map(|group| {
+        group
+            .iter()
+            .position(|candidate| *candidate == action)
+            .map(|index| index as u8 + 1)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

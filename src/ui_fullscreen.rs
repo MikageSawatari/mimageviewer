@@ -37640,13 +37640,15 @@ impl App {
         }
 
         if !self.ime_input_active(ctx) && !self.is_overlay_edit_mode_active() {
-            for (index, key_action) in crate::app::operation_script_runtime::SCRIPT_SLOT_ACTIONS
-                .iter()
-                .copied()
-                .enumerate()
-            {
+            let context = if self.fs_video_key_context_active(fs_idx) {
+                crate::keymap::KeyContext::FsVideo
+            } else {
+                crate::keymap::KeyContext::FsImage
+            };
+            for key_action in crate::app::operation_script_runtime::script_slot_actions(context) {
                 if self.keymap.consume_action_no_repeat(ctx, key_action) {
-                    action.script_slot = Some((index + 1) as u8);
+                    action.script_slot =
+                        crate::app::operation_script_runtime::script_slot_number(key_action);
                     return action;
                 }
             }
@@ -107360,6 +107362,78 @@ mod operation_script_fullscreen_tests {
                 "{} (copy uses menu refusal; capture uses busy refusal)",
                 operation.action.ini_name()
             );
+        }
+    }
+
+    #[test]
+    fn script_939_fullscreen_screen_slot_uses_current_media_and_precedes_global_and_image_action() {
+        #[cfg(windows)]
+        let _serial = crate::key_input::lock_test_input();
+        for media in [0, 1, 2] {
+            for own in [false, true] {
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+                let ctx = egui::Context::default();
+                let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+                if media != 0 {
+                    let path =
+                        app.tmp
+                            .path()
+                            .join(if media == 1 { "scope.mp4" } else { "scope.mp3" });
+                    app.items[0] = if media == 1 {
+                        GridItem::Video(path)
+                    } else {
+                        GridItem::Audio(path)
+                    };
+                }
+                let (context, prefix) = if media == 0 {
+                    ("FsImage", "FsImageScriptSlot")
+                } else {
+                    ("FsVideo", "FsVideoScriptSlot")
+                };
+                let foreign = if media == 0 {
+                    "[FsVideo]\nFsVideoScriptSlot3 = F16\n"
+                } else {
+                    "[FsImage]\nFsImageScriptSlot3 = F16\n"
+                };
+                let bindings = if own {
+                    format!(
+                        "[Global]\nScriptSlot1 = F16\n[{context}]\n{prefix}20 = F16\n[FsImage]\nFsSlideshow = F16\n"
+                    )
+                } else {
+                    foreign.to_owned()
+                };
+                app.keymap = crate::keymap::Keymap::from_ini_str(&bindings);
+                let before = app.fs_zoom;
+                for repeat in [false, true] {
+                    frame(&ctx, vec![key(repeat)], |ctx| {
+                        let action = app.handle_fs_key_input(ctx, 0, false);
+                        assert_eq!(
+                            action.script_slot,
+                            (own && !repeat).then_some(20),
+                            "media={media} own={own} repeat={repeat}"
+                        );
+                        assert!(action.page_nav.is_none() && !action.close);
+                        assert_eq!(app.fs_zoom, before);
+                        assert!(
+                            !app.slideshow_playing,
+                            "script must precede the image action"
+                        );
+                        if !own {
+                            assert!(ctx.input(|input| input.events.iter().any(|event| matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::F16,
+                                    pressed: true,
+                                    ..
+                                }
+                            ))));
+                        }
+                    });
+                    #[cfg(windows)]
+                    crate::key_input::clear_test_frame();
+                }
+            }
         }
     }
 

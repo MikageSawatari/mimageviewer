@@ -119,6 +119,32 @@ fn click(app: &mut App, ctx: &egui::Context, pos: egui::Pos2) {
 }
 
 #[test]
+fn script_939_media_screen_slot_reaches_egui_video_audio_owner_tail_once() {
+    let _serial = crate::key_input::lock_test_input();
+    for audio in [false, true] {
+        crate::key_input::clear_test_frame();
+        let ctx = egui::Context::default();
+        let mut app = ready(
+            &ctx,
+            Some(audio),
+            r#"#{run:["VideoMute"],notice:"screen media"}"#,
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[Global]\nScriptSlot20 = F17\n[FsImage]\nFsImageScriptSlot2 = F17\n[FsVideo]\nFsVideoScriptSlot1 = F17\n",
+        );
+        frame(&mut app, &ctx, vec![]);
+        let before = app.settings.video_muted;
+        frame(&mut app, &ctx, vec![key(true)]);
+        assert_eq!(app.settings.video_muted, !before, "audio={audio}");
+        assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, "screen media");
+        app.fs_feedback_toast = None;
+        frame(&mut app, &ctx, vec![key(true)]);
+        assert_eq!(app.settings.video_muted, !before);
+        assert!(app.fs_feedback_toast.is_none());
+    }
+}
+
+#[test]
 fn operation_script_media_actual_menu_choice_reaches_owner_tail_after_menu_closes() {
     let _input = crate::key_input::lock_test_input();
     for media in [None, Some(true), Some(false)] {

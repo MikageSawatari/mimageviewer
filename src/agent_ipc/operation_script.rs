@@ -11,7 +11,7 @@ use mimageviewer_agent_ipc::{
     mcp_content_chars,
 };
 
-const MESSAGE: &str = "有効化は利用者が環境設定の「操作のスクリプト」で行います。有効なら書いた内容を自動で使い、OFF なら有効にすると使えます。スロットのキーへの割り当ては set_operations の「スクリプト操作 N」です。仕様は search_help の「操作のスクリプト」を参照してください。";
+const MESSAGE: &str = "有効化は利用者が環境設定の「操作のスクリプト」で行います。有効なら書いた内容を自動で使い、OFF なら有効にすると使えます。スロットのキーは、使う画面の欄の「スクリプト操作 N」を get_operations で調べ、返された一意の操作名を set_operations に指定します。全体共通の欄は一覧・画像・動画で共通です。仕様は search_help の「操作のスクリプト」を参照してください。";
 
 #[derive(Clone, Debug)]
 pub(crate) struct AdmissionSnapshot {

@@ -144,6 +144,36 @@ fn middle(pressed: bool) -> egui::Event {
 
 #[cfg(windows)]
 #[test]
+fn script_939_image_screen_slot_reaches_main_and_linked_f12_owner_tail() {
+    let _serial = crate::key_input::lock_test_input();
+    for linked in [false, true] {
+        crate::key_input::clear_test_frame();
+        let ctx = egui::Context::default();
+        let mut app = if linked {
+            ready_linked(&ctx, r#"#{run:[],notice:"screen image"}"#)
+        } else {
+            ready(&ctx, r#"#{run:[],notice:"screen image"}"#)
+        };
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[Global]\nScriptSlot20 = F16\n[FsImage]\nFsImageScriptSlot1 = F16\nFsSlideshow = F16\n",
+        );
+        render_owner(&mut app, &ctx, vec![]);
+        render_owner(&mut app, &ctx, vec![key(false)]);
+        assert_eq!(toast(&app), "screen image", "linked={linked}");
+        assert!(!app.slideshow_playing);
+        assert_eq!(
+            app.fs_feedback_toast_surface,
+            Some(crate::app::ActionSurface::Viewer)
+        );
+        app.fs_feedback_toast = None;
+        render_owner(&mut app, &ctx, vec![key(true)]);
+        assert!(app.fs_feedback_toast.is_none());
+        assert!(!app.slideshow_playing);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn operation_script_owner_real_f12_on_off_middle_same_pass_rejects_old_owner() {
     let _serial = crate::key_input::lock_test_input();
     for initially_detached in [false, true] {

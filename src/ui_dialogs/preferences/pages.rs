@@ -2999,9 +2999,30 @@ fn natural_operation_label_cmp(a: &str, b: &str) -> Ordering {
 }
 
 fn key_action_context_label(action: KeyAction) -> &'static str {
-    operation_keyboard_context_filter_label(operation_keyboard_context_filter_for_context(
-        action.context(),
-    ))
+    action.context().description()
+}
+
+/// Use the actual context, including individual edit modes, when no place column is present.
+fn contextual_key_action_label(action: KeyAction) -> String {
+    format!(
+        "{} ({})",
+        compact_key_action_label(action),
+        key_action_context_label(action)
+    )
+}
+
+fn chord_assignment_candidate_label(
+    action: KeyAction,
+    context_filter: Option<KeyContext>,
+) -> String {
+    // The edit-mode filter groups several contexts, just like "all" does.
+    if context_filter.is_none_or(|context| {
+        operation_keyboard_context_filter_for_context(context) == Some(KeyContext::Erase)
+    }) {
+        contextual_key_action_label(action)
+    } else {
+        compact_key_action_label(action)
+    }
 }
 
 fn key_action_detail_label(action: KeyAction) -> &'static str {
@@ -3757,12 +3778,15 @@ fn command_editor_source_chord_section(
                 });
             }
         } else {
-            // 特定の場所を選んでいる場合は 1 場所ぶん (通常 1 件) なので横並びで足りる。
+            // 特定の場所では横並び。複数文脈を含む編集モードは候補と同じ場所名を添える。
             ui.horizontal_wrapped(|ui| {
                 ui.label("現在の割り当て:");
                 for action in matches {
-                    ui.label(compact_key_action_label(action))
-                        .on_hover_text(action.description());
+                    ui.label(chord_assignment_candidate_label(
+                        action,
+                        state.operation_assignment_keyboard_context,
+                    ))
+                    .on_hover_text(action.description());
                 }
             });
         }
@@ -3819,7 +3843,10 @@ fn command_editor_source_chord_section(
                             if ui.small_button("割り当て").clicked() {
                                 assign_chord_to_action_editor(state, keymap, action, chord);
                             }
-                            ui.label(compact_key_action_label(action))
+                            ui.label(chord_assignment_candidate_label(
+                                action,
+                                state.operation_assignment_keyboard_context,
+                            ))
                                 .on_hover_text(action.description());
                             assignment_values(ui, &labels, 0.0);
                             ui.label(chord_assignment_candidate_status(keymap, action, chord))
@@ -4724,7 +4751,7 @@ fn command_conflict_summary(
                     ui.label(binding_conflict_kind_label(conflict.kind))
                         .on_hover_text(binding_conflict_kind_help(conflict.kind));
                     if ui
-                        .button(compact_key_action_label(conflict.action))
+                        .button(contextual_key_action_label(conflict.action))
                         .on_hover_text(conflict.action.description())
                         .clicked()
                     {
@@ -4732,7 +4759,7 @@ fn command_conflict_summary(
                     }
                     if let Some(other) = conflict.other_action {
                         if ui
-                            .button(compact_key_action_label(other))
+                            .button(contextual_key_action_label(other))
                             .on_hover_text(other.description())
                             .clicked()
                         {
@@ -5071,7 +5098,7 @@ fn command_editor_for_action(
                 };
                 if let Some(other) = other {
                     if ui
-                        .button(compact_key_action_label(other))
+                        .button(contextual_key_action_label(other))
                         .on_hover_text(other.description())
                         .clicked()
                     {
@@ -5143,10 +5170,10 @@ fn command_slot_conflict_label(
         let peer = if conflict.action == action {
             conflict
                 .other_action
-                .map(compact_key_action_label)
+                .map(contextual_key_action_label)
                 .or_else(|| conflict.reserved_kind.map(|kind| kind.label().to_string()))
         } else {
-            Some(compact_key_action_label(conflict.action))
+            Some(contextual_key_action_label(conflict.action))
         };
         if let Some(peer) = peer
             && !peers.contains(&peer)
@@ -5375,6 +5402,13 @@ fn command_action_matches_filter(action: KeyAction, filter: &str) -> bool {
         &compact_key_action_label(action),
         key_action_detail_label(action),
         key_action_context_label(action),
+        filter,
+    ) || operation_text_matches_filter(
+        "",
+        "",
+        operation_keyboard_context_filter_label(operation_keyboard_context_filter_for_context(
+            action.context(),
+        )),
         filter,
     )
 }
@@ -13158,7 +13192,7 @@ mod tests {
         RingShortcutContext, RingShortcutSettings,
     };
     use eframe::egui;
-    use std::sync::Arc;
+    use std::{collections::HashSet, sync::Arc};
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -13679,6 +13713,175 @@ mod tests {
         assert!(command_key_labels_match_filter(&key_labels, "f11"));
         assert!(command_key_labels_match_filter(&key_labels, "numpad9"));
         assert!(!command_key_labels_match_filter(&key_labels, "F12"));
+    }
+
+    #[test]
+    fn script_939_source_chord_candidates_identify_all_slot_contexts_and_select_exact_action() {
+        let keymap = crate::keymap::Keymap::default();
+        let mut state = zoom_key_editor_state();
+        let chord = Chord::key(crate::keymap::KeyName::F16);
+        for number in 1..=20 {
+            let mut labels = HashSet::new();
+            for (prefix, place) in [
+                ("ScriptSlot", "全体共通"),
+                ("GridScriptSlot", "サムネイル一覧"),
+                ("FsImageScriptSlot", "画像フルスクリーン"),
+                ("FsVideoScriptSlot", "動画フルスクリーン"),
+            ] {
+                let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+                let label = super::chord_assignment_candidate_label(action, None);
+                assert_eq!(label, format!("スクリプト操作 {number} ({place})"));
+                assert!(labels.insert(label));
+                assert_eq!(
+                    super::chord_assignment_candidate_label(action, Some(action.context())),
+                    format!("スクリプト操作 {number}")
+                );
+                super::assign_chord_to_action_editor(&mut state, &keymap, action, chord);
+                assert_eq!(
+                    state.operation_assignment_editor.as_ref().unwrap().target,
+                    OperationAssignmentTarget::Key(action)
+                );
+                assert_eq!(state.command_edit_loaded_for, Some(action));
+                assert!(
+                    state
+                        .command_chord_inputs
+                        .iter()
+                        .any(|input| input == "F16")
+                );
+            }
+            assert_eq!(labels.len(), 4);
+        }
+    }
+
+    #[test]
+    fn script_939_edit_candidates_lists_and_keyboard_tooltips_keep_each_actual_context() {
+        let actions = [
+            KeyAction::FsScrubZoomHold,
+            KeyAction::EraseScrubZoomHold,
+            KeyAction::ConcealScrubZoomHold,
+            KeyAction::CropScrubZoomHold,
+            KeyAction::TextScrubZoomHold,
+            KeyAction::LaScrubZoomHold,
+        ];
+        let mut state = zoom_key_editor_state();
+        state.operation_keyboard_context = None;
+        state.command_filter.clear();
+        state.command_key_filter.clear();
+        let keymap = crate::keymap::Keymap::default();
+        let overview = super::command_overview_rows(&state, &keymap, &Default::default());
+        let list =
+            super::command_list_rows(&state, &keymap, &Default::default(), &Default::default());
+        let tooltip = super::keyboard_chord_tooltip(
+            &keymap,
+            Chord::ctrl(crate::keymap::KeyName::Space),
+            None,
+        );
+        let mut labels = HashSet::new();
+        for action in actions {
+            let label = super::chord_assignment_candidate_label(action, None);
+            assert!(label.contains(action.context().description()));
+            assert!(labels.insert(label.clone()));
+            for rows in [&overview, &list] {
+                let row = rows
+                    .iter()
+                    .find(|row| row.target == super::OperationOverviewTarget::Key(action))
+                    .unwrap();
+                assert_eq!(row.context, action.context().description());
+            }
+            assert!(tooltip.contains(action.context().description()));
+            assert!(super::command_action_matches_filter(
+                action,
+                action.context().description()
+            ));
+            if action != KeyAction::FsScrubZoomHold {
+                assert_eq!(
+                    super::chord_assignment_candidate_label(
+                        action,
+                        Some(crate::keymap::KeyContext::Erase)
+                    ),
+                    label
+                );
+                assert!(super::command_action_matches_filter(action, "編集モード"));
+            }
+        }
+        assert_eq!(labels.len(), 6);
+    }
+
+    #[test]
+    fn script_939_conflict_labels_preserve_same_named_peers_from_every_screen() {
+        let keymap = crate::keymap::Keymap::from_ini_str(
+            "[Global]\nScriptSlot1 = F16\n[Grid]\nGridScriptSlot1 = F16\n[FsImage]\nFsImageScriptSlot1 = F16\n[FsVideo]\nFsVideoScriptSlot1 = F16\n",
+        );
+        let conflicts = keymap.binding_conflicts();
+        let label =
+            super::command_slot_conflict_label(&conflicts, KeyAction::ScriptSlot1, "F16").unwrap();
+        for (action, place) in [
+            (KeyAction::GridScriptSlot1, "サムネイル一覧"),
+            (KeyAction::FsImageScriptSlot1, "画像フルスクリーン"),
+            (KeyAction::FsVideoScriptSlot1, "動画フルスクリーン"),
+        ] {
+            let expected = format!("スクリプト操作 1 ({place})");
+            assert_eq!(super::contextual_key_action_label(action), expected);
+            assert_eq!(label.matches(&expected).count(), 1);
+            let reverse = super::command_slot_conflict_label(&conflicts, action, "F16").unwrap();
+            assert_eq!(reverse, "「スクリプト操作 1 (全体共通)」と競合");
+        }
+    }
+
+    #[test]
+    fn script_939_screen_slots_use_scoped_key_rows_and_preserve_global_ring_rows() {
+        let mut state = zoom_key_editor_state();
+        state.command_filter = "スクリプト操作".into();
+        state.command_key_filter.clear();
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = RingActionId::ScriptSlot1;
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let keymap = crate::keymap::Keymap::default();
+        for (context, prefix) in [
+            (crate::keymap::KeyContext::Grid, "GridScriptSlot"),
+            (crate::keymap::KeyContext::FsImage, "FsImageScriptSlot"),
+            (crate::keymap::KeyContext::FsVideo, "FsVideoScriptSlot"),
+        ] {
+            state.operation_keyboard_context = Some(context);
+            let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+            for number in 1..=20 {
+                let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+                let matching: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.target == super::OperationOverviewTarget::Key(action))
+                    .collect();
+                assert_eq!(matching.len(), 1);
+                assert_eq!(matching[0].label, format!("スクリプト操作 {number}"));
+                assert_eq!(
+                    matching[0].assignments,
+                    vec![("キー", Vec::<String>::new())]
+                );
+            }
+            for row in &rows {
+                if let super::OperationOverviewTarget::Key(action) = row.target {
+                    assert!(
+                        action.context() == context
+                            || action.context() == crate::keymap::KeyContext::Global
+                    );
+                }
+            }
+            let global = rows
+                .iter()
+                .find(|row| {
+                    row.target == super::OperationOverviewTarget::Key(KeyAction::ScriptSlot1)
+                })
+                .unwrap();
+            assert!(
+                global
+                    .assignments
+                    .iter()
+                    .any(|(kind, labels)| *kind == "リング" && labels.len() == 3)
+            );
+        }
     }
 
     #[test]
