@@ -12,7 +12,7 @@
 
 ---
 
-## v5.10.1 (準備中、2026-12-01 時点)
+## v5.10.1 (2026-12-01)
 
 - **対象**: §1.950 だけ (v5.10.0 のタグ `54d5f5102` から切ったブランチ `fix-950-ai-first-request` で開発。master の新しい作業は入れない)。(1) TensorRT のモデルは起動直後の 1 枚目も TensorRT の準備を待つ、(2) DirectML は性能優先の GPU を使い選んだ GPU をログに出す、(A) 白黒漫画モデルの DirectML のセッションは最大 2 個、ORT の警告をログに残す。
 - **更新履歴は利用者承認済み (2026-12-01)**。日付は公開日に入れる。本文:
@@ -30,7 +30,8 @@
 - **署名・成果物** (build-dist 22:57 完了、全 PE / VC runtime gate 通過): 単体exe・setup.exe・ポータブル版の mimageviewer.exe を `signtool verify /pa /v` で確認 (Open Source Developer Taku Sano、タイムスタンプあり)。Vector 用 zip は手順 11 どおり `Compress-Archive` で別に作った。sha256: 単体exe `5f689409de9a74ce59376b9009224ddef4f5b960827859c0af6983bd15169ac2` (625,478,232 bytes)、setup.exe `0dece31078c74f63fab2302c83953d9749a21635ef520b55c855191253f3a256` (276,387,848 bytes)、ポータブル版 zip `2426f443364995a7b34ace70c6cc8a5d6fbcb8299e5bdcaa22150a6fbf34f08c` (329,059,148 bytes)、Vector 用 zip `ecc612cb68fd750a6c4a44714281697d4866fd8849032eef6a13e7f56bf6d0af` (275,960,326 bytes)。
 - **VirusTotal**: 省略。VST3 host (`-SkipVst3Bridge`、vendor の実体は本体の checkout と同じ) と mIV Sound は v5.10.0 から変更なし (再署名のみ)。
 - **サブ PC の確認 (修正版の dev-runtime ビルド `e71faf21d`、観測者: サブ PC の Claude、RTX 4060 Ti 16 GB)**: TensorRT の起動直後の 1 枚目が TRT で処理された (待ち 90〜99 ms、写真 (質感保持) 約 11 秒 → 約 5 秒)。DirectML の GPU はソフトウェアのアダプタを除いて RTX 4060 Ti を選んだ。白黒漫画モデルの GPU メモリの最大は 8.8 GB → 4.2 GB。
-- **残り**: サブ PC での修正版の確認、本体 lib の全件 (AI の共有の土台に手が入っているので必ず)、MangaJaNai の実モデル 14 個の倍率テスト (`--run-ignored only`、`MIV_TEST_MANGAJANAI_DIR`)、版番号の変更と配布ビルド、公開。サイトは master から全体を上げず、v5.10.1 のブランチの分だけを上げる (master には未公開の §1.949 のマニュアルがある)。
+- **公開 (2026-12-01 23:28〜23:31、利用者の合図「今夜公開でお願いします」)**: 利用者がインストーラ版で確かめた (「いつもと同じくらい」)。統括がログで、`runtime\5.10.1` で動き、TensorRT の 1 枚目が `TRT route wait: 151.8 ms -> trt (attached)` で TensorRT に回ったこと、DirectML が RTX 4090 を選びソフトウェアのアダプタを除いたこと、エラーが無いことを確かめた。日付を 2026-12-01 に直し (`887b1e13c`)、テストのファイル `tests/test_tile_blend.rs` の整形を直して (`af1692a72`、製品の exe に入らない)、タグ `v5.10.1` を `af1692a72` に付けた。ビルドの入力 `2eba61b19` との差は、日付 3 ファイルとこのテストのファイルだけ。push の前の検査は、`.claude\worktrees\` では `cargo fmt --all` がワークスペースを取り違えて失敗し、本体の作業場所から push すると master を検査して長くかかったため、利用者の了承で `PUSH_SKIP_CHECKS=1` で push した (中身の整形は、変えた Rust のファイルを `rustfmt --check` で確かめた。§1.961)。GitHub `main` は動かしていない (v5.10.1 のブランチは master と別の流れ。master へ取り込んだ後に同期する)。GitHub Release に CHANGELOG の節 (715 バイト) と 4 点を添付し、digest が上の sha256 と一致、`releases/latest` が v5.10.1、`releases/latest/download/` の 3 点が 200 でサイズ一致。mikage.to は v5.10.1 のブランチの作業ツリーから `deploy-site.ps1 -Apply` で 6 ファイル (製品ページ・adjustment・changelog・known-issues・settings・sitemap) を上げた。作業ツリーの改行コードが本体と違い、変えていないファイルまで差分に出たので、各ファイルの改行コードを本体の作業場所 (今のサイトの元) に合わせてから上げた。`verify-site.py` は 411 件中 410 件一致 (`.htaccess` の 403 のみ)。
+- **残り**: Vector 申請 (利用者)、X の告知、v5.10.1 のブランチの master への取り込みと GitHub `main` の同期、5ch への返信。
 
 ## v5.10.0 (2026-12-01)
 
