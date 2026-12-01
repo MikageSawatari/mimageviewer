@@ -16,3 +16,17 @@ multipart RAR.
 The local patch uses `WideCString::from_ptr_str`, which follows the callback
 contract and copies through the first nul terminator only. Remove this fork once
 an upstream release contains an equivalent fix.
+
+## Standalone workspace table
+
+`Cargo.toml` ends with an empty `[workspace]` table. The root workspace lists
+this crate in `exclude`, so Cargo keeps searching parent directories for a
+workspace root. When the repository is checked out as a worktree inside the
+main checkout (for example `C:\home\mimageviewer\.claude\worktrees\<name>`),
+that search reaches the main checkout's `Cargo.toml`, which does not list the
+crate, and `cargo fmt --all` (it runs `cargo metadata` on path dependencies)
+fails with "current package believes it's in a workspace when it's not". The
+empty table makes this crate its own workspace root. Cargo ignores the table
+when the crate is used as a dependency, so the build and `Cargo.lock` are
+unchanged. The vendored crates under `vendor/` use the same table. Keep it when
+replacing this fork with a newer upstream copy (release-flow review 1.961).
