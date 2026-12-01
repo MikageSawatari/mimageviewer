@@ -23,7 +23,7 @@ impl App {
         parent: PathBuf,
     ) {
         // The button has already retired earlier requests and advanced the switch epoch.
-        self.quick_folder_missing_prompt = Some(QuickFolderMissingPrompt {
+        self.quick_folder_missing_prompt = Some(Box::new(QuickFolderMissingPrompt {
             slot,
             remembered,
             parent,
@@ -35,7 +35,7 @@ impl App {
             remote_acquisition_sequence: self
                 .remote_session_handle()
                 .map(|handle| handle.snapshot().acquisition_sequence),
-        });
+        }));
     }
 
     fn quick_folder_missing_prompt_is_current(&self, prompt: &QuickFolderMissingPrompt) -> bool {
