@@ -102,9 +102,18 @@
 
 - 事実: hook の cargo は、run-heavy の枠の外で走る。リリースの時期は全件テストと重なりやすく、R1 の取り合いの一因。
 
+### R12〜R14 (設計レビューで足した)
+
+- R12: run-heavy は呼び出し側が `-FullTest` を付けたときだけ全件のロックを取る。build-dist の中の全体テストも全件。
+- R13: 6.3 の依存物の確認のスクリプトが、PDFium・FFmpeg・LibRaw の `check` も呼ぶ。7・10・10.1 の問い合わせと重なる。
+- R14: 6.5 の CI の説明 (main への push でしか流れない) が、実際の CI の設定 (main / master の push・PR・手動) と合わない。
+
 ## 2. (a) v5.11.0 の配布ビルドの前に入れる
 
 どれも配布ビルドの動き・署名・同梱物・全体テストの範囲を変えない。
+
+時期 (統括 2026-12-02): A1 は v5.11.0 の前に master へ取り込み、取り込み後の全件で確かめる。A3 の手順書は v5.11.0 の公開作業から使う。
+A2 は雛形と install のスクリプトだけを先に入れ、install は v5.11.0 の公開の後 (A2 の「時期」)。
 
 ### A1. `unrar-patched` に空の `[workspace]` を足す (R2)
 
@@ -122,34 +131,52 @@
 - 雛形を `scripts/git-hooks/pre-push` に置く。`.gitattributes` で `text eol=lf` にする (sh は CRLF で動かない)。
   配る手段として `scripts/install-git-hooks.ps1` (ASCII のみ) を足す。`git rev-parse --git-path hooks` (`core.hooksPath` を反映する) へ
   写し、中身が違う既存の hook は `pre-push.bak-<日時>` に残す。worktree は hooks を共有するので、**入れた時点で全セッションに効く**。
-  入れるのは統括が master へ取り込んだ後 (時期は統括が決める)。
-- 新しい hook の判定 (標準入力の ref の一覧を読み、あとで git-lfs にそのまま渡す):
-  1. 消す ref (local の sha が 0) と、commit を指さない ref (木や blob を指すタグ) は数えない。数える ref が無ければ cargo の検査を省く
-     (検査する Rust の中身が無い)。
-  2. 数える ref の commit の木 (`<sha>^{tree}`) がすべて、作業場所の `HEAD^{tree}` と同じなら、今までどおり 3 つの検査を流す。
-     作業場所の未コミットの変更は今までどおり検査に含まれる (今の挙動を変えない)。
+  **時期 (統括 2026-12-02)**: 雛形と install のスクリプトは v5.11.0 の前に master へ入れてよい。install (全セッションに効かせる) は
+  **v5.11.0 の公開の後**に統括が行う。公開の直前に、新しい判定で push が止まる危険を避けるため。v5.11.0 の公開の push は今の hook で行う。
+- 新しい hook の判定。標準入力の ref の一覧は一時のファイルへ保存し、`while IFS= read -r ...; done < "$file"` で読む
+  (pipe の中のループの変数の更新に頼らない)。比べるのは各 ref の先端の commit で、転送される祖先の commit 全部ではない。
+  1. 消す ref (local の sha が全部 0) は数えない。`<sha>^{commit}` で commit まで剥がせない ref (木や blob を指すタグ) も数えない
+     (`^{tree}` は木を指すタグでも成功するので、commit かどうかの判定には `^{commit}` を使う)。注釈付きのタグは commit まで剥がして比べる。
+     新しいブランチ (remote の sha が全部 0) は普通に数える。数える ref が無ければ cargo の検査を省く (検査する Rust の中身が無い)。
+  2. 数える ref の commit の木 (`<commit>^{tree}`) がすべて、作業場所の `HEAD^{tree}` と同じなら、今までどおり 3 つの検査を流す。
+     detached HEAD でも同じ。作業場所の未コミットの変更は今までどおり検査に含まれる (今の挙動を変えない。したがって
+     「push する中身そのものを検査した」とは言い切れない。言えるのは「push する commit を checkout した作業場所を検査した」まで)。
   3. 1 つでも違えば、**検査せずに止める** (exit 1)。何が違うか (ref・commit・HEAD) と、次の手を出す:
-     その commit を checkout した作業場所から push する (A1 で `.claude\worktrees\` からも通る)、
-     または中身が検査済みなら `PUSH_SKIP_CHECKS=1` で省く。
+     その commit を checkout した作業場所から push する (A1 で `.claude\worktrees\` からも通る)、木の違う複数の ref は分けて push する、
+     または中身が検査済みなら `PUSH_SKIP_CHECKS=1` で省く。警告だけで通さないのは、clippy の deny 級の lint を代わりに見る段が無いため。
+  4. **git-lfs を呼ぶのは通す経路だけ** (検査が成功した / 数える ref が無い / `PUSH_SKIP_CHECKS=1`)。保存した ref の一覧をそのまま
+     標準入力に、`"$@"` をそのまま引数にして `git lfs pre-push` を呼び、その終了コードを hook の終了コードにする。止める経路
+     (不一致・検査の失敗) では呼ばない (今の hook も、検査の失敗では git-lfs へ進まない)。
 - 守るもの: 3 つの検査の中身は変えない。変わるのは「別の中身を検査して成功と言う」場合を止めることだけ。
   今まで通っていた push のうち止まるのは、作業場所の HEAD と違う commit を push する場合 (例: 機能のブランチの worktree から
   `master:main` を push する) だけで、その場合の今の検査は push する中身を守っていなかった。
 - `PUSH_SKIP_CHECKS=1` の扱いは今のまま (cargo の検査だけを省き、git-lfs は必ず走る)。
 - 検査: `scripts/test-git-hooks.ps1` を足す。一時の git リポジトリに雛形を入れ、`PATH` の先頭に偽の `cargo` と `git-lfs`
-  (呼ばれた引数と標準入力を記録する sh) を置いて、次を確かめる。HEAD の push → 3 つが流れる / 別の commit のタグ → 止まり cargo は
-  呼ばれない / 同じ木の別 commit (例: タグ) → 流れる / 消すだけ → cargo を呼ばない / `PUSH_SKIP_CHECKS=1` → cargo を呼ばない /
-  どの場合も git-lfs に同じ ref の一覧が渡る / fmt が失敗すれば止まり後の検査を呼ばない。install のスクリプトの写し先と
-  `.bak` の残し方も一時のフォルダで確かめる。`scripts/test-test-tools.ps1` と同じく非対話・製品を起動しない。
+  (呼ばれた引数と標準入力を記録する sh) を置いて、次を確かめる。HEAD の push → 3 つが流れる / HEAD を指す軽量タグ・注釈付きタグ → 流れる /
+  別の commit のタグ → 止まり cargo も git-lfs も呼ばれない / 同じ木の別 commit → 流れる / 木の違う 2 つの ref を一度に → 止まる /
+  新しいブランチ (remote の sha が 0) → 流れる / detached HEAD → 流れる / 消すだけ → cargo を呼ばず git-lfs は呼ぶ /
+  木・blob を指すタグだけ → cargo を呼ばず git-lfs は呼ぶ / `PUSH_SKIP_CHECKS=1` → cargo を呼ばず git-lfs は呼ぶ /
+  通す経路では git-lfs に元のとおりの ref の一覧と引数が渡る / git-lfs が失敗すれば hook も失敗する /
+  fmt が失敗すれば止まり、後の検査と git-lfs を呼ばない。install のスクリプトの写し先 (`core.hooksPath`) と `.bak` の残し方も
+  一時のフォルダで確かめる。`scripts/test-test-tools.ps1` と同じく非対話・製品を起動しない。
 
 ### A3. 手順書に書くこと (R3・R6・R7・R8・R5)
 
 `docs/release-checklist.md` と `docs/release-operations.md` に足す。手順の順番と必須の段は変えない。
 
-- **新しい worktree で配布ビルドするとき (R3)**: 全体テストに要るのは `target\release` の 6 本だけ。`build-release.ps1` ではなく
-  `docs/development-build-and-test.md` の「リリースゲート」の 6 つの `cargo build --release` を run-heavy で流す
-  (VST3 の確認・VLM worker・launcher・mIV Sound の staging を省ける)。依存の crate の release ビルドは build-dist でも使うので無駄にならない。
-  mIV の package のコンパイルが 2 回になるのは (b) の B1 まで残る。6 本はテストのコンパイルにだけ使われ、配布物は build-dist の
-  clean の後に作り直される (§2.1 の守りは変わらない)。
+- **新しい worktree で配布ビルドするとき (R3)**: 全体テストが `target\release` から求めるのは 6 本の exe。`build-release.ps1` の代わりに
+  `docs/development-build-and-test.md` の「リリースゲート」の 6 つの `cargo build --release` を run-heavy で流してよい
+  (launcher・mIV Sound の署名用 staging・VST3 の再ビルドを省ける)。**前提**: worktree の `vendor/` は [git-workflow.md](git-workflow.md) の
+  決まりどおり実体でそろえてある (launcher の build.rs は 6 本のほかに FFmpeg の DLL・CRT 4 本・承認済みの mIV Sound の原本を、
+  core は VLM worker を、test-full の冒頭は VST3 host の CRT を求める)。`LIBCLANG_PATH` などの環境も通常のビルドと同じ。
+  6 つは 1 つずつ流し、どれかが失敗したらそこで止める。build.rs が不足を示したら、その復旧手順に従うか `build-release.ps1` を使う。
+  依存の crate の release ビルドは build-dist でも使うので無駄にならない。mIV の package のコンパイルが 2 回になるのは (b) の B1 まで残る。
+  6 本は全体テストのコンパイルにだけ使われ、配布物は build-dist の clean の後に作り直される (§2.1 の守りは変わらない)。
+- **全件は run-heavy の `-FullTest` で (R12)**: `build-dist.ps1` (中で全体テストを流す)・`test-full.ps1`・`test-lib-full.ps1` を run-heavy で
+  流すときは `-FullTest` を付ける。run-heavy は呼び出し側の指定でしか全件のロックを取らない。
+- **依存物の問い合わせの重なり (R13)**: 6.3 の `check-dependency-updates.ps1` は、PDFium・FFmpeg・LibRaw の `setup-*.sh check` も呼んで表に出す
+  (`scripts/check-dependency-updates.ps1` の `Add-SetupCheck`)。6.3 を流した版では、7・10・10.1 の「更新の確認 (`check`)」はその表で済む。
+  それぞれのライセンス・実体・同一性の確認 (PDFium のライセンス全文、FFmpeg の `ProductVersion` と対応ソース、LibRaw の SHA-256 など) は残す。
 - **監査の重なり (R6)**: Phase 2 6.5 の viewer context 監査は、9.8 の `test-lib-full.ps1 -Features test-script` が最初に同じ 2 つを
   流して止まるので、9.8 を流す版では 6.5 は `cargo fmt --all --check` だけでよい。9.8 を流さない版はない (毎リリース必須) ので、
   監査が抜けることはない。`gh run list` による CI の確認は残す。
@@ -157,16 +184,23 @@
   push する commit を checkout した作業場所から流す (A2)。
 - **整形は配布ビルドの前に (R2 の v5.10.1 の事例)**: Phase 2 6.5 の `cargo fmt --all --check` を、配布ビルドの入力の作業場所で
   流す (A1 で `.claude\worktrees\` でも通る)。タグとビルドの入力がずれる原因を 1 つ減らす。
-- **パッチ版の省略の基準 (R8)**: 前の版のタグから切ったブランチで、修正だけを入れる版。次のときだけ省ける。省いたら理由を記録に書く。
-  - 依存物の確認 (6.3・7〜11・9.5) — `git diff --quiet v<前版> <入力> -- Cargo.lock rust-toolchain.toml .cargo` が成功し、
-    `vendor/` をその版のビルドから入れ替えていないとき。前の版の確認がそのまま有効 (依存を上げない版なので、上げるかの判断も要らない)。
+- **パッチ版の省略の基準 (R8)**: 前の版のタグから切ったブランチで、修正だけを入れ、依存を上げない版。省いたら理由を記録に書く。
+  - 省けるのは**上流に新しい版があるかの問い合わせ**だけ: 6.3 (`check-dependency-updates.ps1`) と、7・10・10.1・10.2 の `check`、
+    11 の VST3 SDK の版の確認。条件は `git diff --quiet v<前版> <入力> -- Cargo.lock rust-toolchain.toml .cargo` が成功すること
+    (依存を上げないので、上げるかの判断が要らない)。
+  - **省けないもの (依存の問い合わせ以外)**: 8 (ORT の配置)・9 (Susie ワーカーの再ビルド。build-dist は vendor の worker を作り直さないので、
+    `crates/susie-worker` の修正が配布物に入るのはこの手順だけ)・11 の VST3 host が最新のソースでビルド済みであること、
+    7・10・10.1・10.2 のライセンス・実体・同一性の確認、9.5 の bench (今の実施条件のまま。検索の修正は依存を変えずに性能を変え得る)。
   - VirusTotal (12.6) — 今の決まり (中身が変わったときだけ) のまま。
   - ReleaseChecks (9.6・9.7) — 省けるのは利用者が決めたときだけ (今の決まりのまま。基準は作らない)。
-  - 省けないもの: Phase 0 の承認、Phase 1 の版番号・更新履歴・既知の問題・サイトマップ、panic.log の棚卸し (6.4)、
+  - ほかに省けないもの: Phase 0 の承認、Phase 1 の版番号・更新履歴・既知の問題・サイトマップ、panic.log の棚卸し (6.4)、
     9.8 の 2 つのテスト、build-dist、署名の確認、Phase 4〜6。
 - **run-heavy のコマンドの書き方 (R5)**: `-Command` の中で `exit` を使わない (run-heavy の終了の表示が `exit=1` のままになる。
-  プロセスの終了コードは正しい)。終了コードは最後の native のコマンドの `$LASTEXITCODE` で返す。`$ErrorActionPreference='Stop'` と
-  native の `2>&1` を組み合わせない。
+  プロセスの終了コードは正しい)。終了コードは最後の native のコマンドの `$LASTEXITCODE` で返す。native のコマンドを複数並べるときは、
+  最後の成功で途中の失敗が隠れないよう、各段で `$LASTEXITCODE` を確かめるか、1 本のスクリプトにまとめる。
+  `$ErrorActionPreference='Stop'` と native の `2>&1` を組み合わせない。
+- **CI の説明の直し (R14)**: Phase 2 6.5 の「CI は main への push でしか流れず」は、`.github/workflows/ci.yml` (main / master への push・
+  PR・手動の実行) と合わない。「master は公開まで push せず、PR も通常は作らないので、公開前に手元で流す」に直す。結論は変わらない。
 
 ## 3. (b) v5.12.0 以降に回す
 
@@ -196,3 +230,10 @@
 - hook の判定は「数える ref の木がすべて HEAD の木と同じか」の 1 つだけ。部分的に流す・ref ごとに流す、は作らない。
 - まれな失敗 (一時のファイルが作れない、git の問い合わせが失敗する) は既定の割り切り: 検査できない理由を出して止める (exit 1)。
   利用者は `PUSH_SKIP_CHECKS=1` で進められる。
+
+## 6. レビューの記録
+
+- 設計 1 回目 (Codex GPT-6.1 Sol / xhigh、`b6ed427dd`、2026-12-02): REVISE。P2 2 件 (パッチ版の省略で Susie ワーカーの再ビルドが抜ける・
+  9.5 の bench を依存の不変を理由に省ける)、P3 1 件 (git-lfs を呼ぶ条件)。A1 は問題なし、R6・R5 の根拠は確認済み。
+  対応: 省略を「上流への問い合わせ」だけに絞り、再ビルド・同一性・ライセンスの確認と 9.5 を省略から外した。git-lfs は通す経路だけ。
+  判定を `^{commit}` で行う形と、テストの場合を足した。6 本のビルドの前提 (vendor・環境) を書いた。R12〜R14 を足した。
