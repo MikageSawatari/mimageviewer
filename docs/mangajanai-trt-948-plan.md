@@ -394,6 +394,29 @@ license terms.
 - Ampere (RTX 3080 Laptop) での確認は、サブ PC2 に同じキットを流してもらう ([upscale-speed-926-bench.md](upscale-speed-926-bench.md) と同じ形)。
   手順は統括へ返す。
 
+### 7.3.1 worker 経由の計測の結果 (2026-12-01、メイン PC RTX 4090、実行と集計: ClaudeCode)
+
+段 2 の実装 (`cd0b0b359`) の release の `bench_ai.exe` と、worker としての `mimageviewer-core.exe` (画面なし、隔離した `--data-dir`、§9 Q3 の条件)。
+TensorRT 側は配布の 17 DLL だけの `data-runtime` と、配布の候補 (`engines-256`) の平らな複製のフォルダ。入力は S0 と同じ利用者の白黒ページ 3 枚、warmup 1・runs 3 の中央値 (ms)。
+
+| 入力の高さ | 倍率 | DirectML (タイル 192) | TensorRT の worker (タイル 256) | 比 |
+| --- | --- | --- | --- | --- |
+| 1200px | 2 倍 | 1,089〜1,218 | 436〜489 | 2.23〜2.64 |
+| 1200px | 4 倍 | 1,689〜1,801 | 997〜1,052 | 1.61〜1.81 |
+| 2048px | 2 倍 | 2,704〜3,205 | 1,230〜1,426 | 1.90〜2.41 |
+| 2048px | 4 倍 | 5,736〜5,877 | 2,766〜2,916 | 2.02〜2.10 |
+
+- **経路**: bench の JSON の全タイルが `trt` (1200px は 588 タイル、2048px は 1,524 タイル)、`trt_fallback_dml` は 0、errors は空。
+- **出力**: worker 経由の出力は S0 のプロセス内の TensorRT (タイル 256) と画素が完全に一致した (4 枚で最大差 0)。DirectML (192) との差は S0 §7.2.1 の 4 のとおりで、
+  大半はタイルの大きさによる網点の並びの違い。
+- **VRAM** (`nvidia-smi` の全体の最大 − 開始時、他のプロセスを含む目安): TensorRT の worker 約 +600〜+820 MiB、DirectML 約 +470〜+960 MiB。
+- 計測の前後でエンジンのフォルダの全ファイルのハッシュは同じ。計測の後に worker のプロセスは残っていない。
+- 補足: 最初の実行では worker が起動直後に終わった (`target
+elease` に FFmpeg の DLL が無かったため。計測の道具の準備漏れで、製品の配布物は DLL を同梱する)。
+  `scripts\setup-test-dlls.ps1 -CargoProfile release` で置いてから計測した。
+- **関門 (公開前) の残り**: 出力の見え方の利用者の確認 (切り出し `G:\home\mimageviewer-mangajanai-assets\trt-build\bench\crops\`)、Ampere (サブ PC2) での確認、
+  取得から表示までの実機の確認 (§7.5 の手順)。
+
 ### 7.4 段 2 (実装: Codex) — アプリ
 
 §3〜§5 の全部: `AddonKind::MangaJaNaiTrt`、index の検証と対応表、2 つ目の snapshot (§4.1)、§4.2 の経路の契約、worker の `LoadModel` と fp16 の変換、
