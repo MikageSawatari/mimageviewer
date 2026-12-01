@@ -902,7 +902,7 @@ Release の作成・公開は利用者の了承を得て公開担当 (ClaudeCode
   ```
 
   出力は `target\portable-smoke-debug-assertions\mimageviewer.exe`、データは同じフォルダの `data`。
-  この local HTTP 試験の別出力先は利用者指定 (2026-12-01)。通常の `portable-smoke` だけに限定する一般手順に対し、
+  この local HTTP 試験の別出力先は §1.948 の設計担当の指示 (2026-12-01、段 3 の独立レビューの P3 への対応)。通常の `portable-smoke` だけに限定する一般手順に対し、
   本手順で準備した専用の使い捨て portable に限る例外であり、対話確認の明示承認と実データ保護の要件は変えない。
   通常の `target\portable-smoke` とビルドキャッシュ・梱包先も分かれる。自動操作用の `test-script` も有効にする承認済みの試験では `-TestScript -DebugAssertions` とし、
   `target\portable-smoke-test-script-debug-assertions` を使う。`-FromKit` との併用は不可。
