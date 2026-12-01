@@ -311,6 +311,20 @@ materializer・CLI。UI・動画再生・HTTP 受付のスレッドから同期�
   **2 個を残す範囲で頭打ちになり、周回ごとに増え続けないこと**を確かめる。セッションの drop の直後に GPU のメモリがちょうど 1 個分減ることまでは
   保証されない (ドライバのキャッシュ等) ので、待ちや再試行の仕組みは足さない。N = 2 はセッションの cache の上限で、アプリ全体のメモリの保証ではない。
 
+### 7.7 修正版の実機の結果 (2026-12-01、サブ PC の Claude、RTX 4060 Ti 16 GB、`e71faf21d` の dev-runtime ビルド、`C:\home\mimageviewer-subpc\ai950-fix\results\`)
+- TensorRT の起動直後の最初の 1 枚: 「写真 (質感保持)」・閉じて開き直し・「漫画 (トーン保持)」の 3 回とも、`[AI] TRT route wait: 90〜99 ms -> trt (attached)` の後に
+  TensorRT (256 px・35 タイル) で処理し、本体の `Loading model ... (DirectML)` は 0 回。最初の 1 枚は約 5.0 秒 / 開き直し約 4.0 秒 / 約 1.2 秒
+  (同じサブ PC の v5.10.0 は約 11 秒 / 約 5 秒 / 約 1.7 秒、DirectML の 192 px・70 タイル)。
+- DirectML: 候補は RTX 4060 Ti (2 つの LUID で列挙) と Microsoft Basic Render Driver (`excluded: software`)。選んだのは RTX 4060 Ti (`device_id=0`)。
+  「写真 (質感保持)」の最初の 1 枚は約 10.4 秒 (v5.10.0 は約 11 秒)。
+- 白黒漫画モデルの GPU メモリ (§7.1 と同じ本・手順): 最大 ded 4,172 MB / GPU 全体 5,459 MiB (v5.10.0 は 8,819 MB / 10,124 MiB)。
+  2 倍の 7 段では ded 2,312 → 2,568 MB にしか増えない。`MangaJaNai session evicted` は 14 回。全画面を閉じた後は 3,131 MB で横ばい、終了で戻る。
+  費用 (§7.4): 別の本 (bookB) で、外していた 4x1500p・4x1200p を読み込み直し、最初のページが約 7.5 秒 (v5.10.0 は読み込み直し無し)。
+- ORT の警告 (§6.5): Real-CUGAN と白黒漫画モデルの 2 倍のモデルの読み込みのたびに 2 行
+  (`Some nodes were not assigned to the preferred execution providers … shape related ops to CPU` と `Rerunning with verbose output …`)。
+  4 倍のモデル・NmkdSiax では 0 行。読み込みの回数に比例するだけで、タイルごとには出ない。正常な環境でも出る警告なので、A の切り分けの決め手にはならない。
+- 暗転・停止・落ちることは無かった。8 GB 以下の GPU・内蔵 GPU での挙動は未確認。
+
 ## 8. ブランチと取り込み
 
 - ブランチ `fix-950-ai-first-request` を **v5.10.0 のタグ (`54d5f5102`) から**切った。master の新しい作業 (S2a・§1.939 など) に依存させない。
