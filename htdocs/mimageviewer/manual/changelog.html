@@ -156,16 +156,24 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">13 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">14 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">86 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">87 版</span></button>
     </div>
 
     <section class="ver-group" id="v5">
+      <h2 id="v5.10.1">v5.10.1 <span class="ver-date">2026-12-01</span></h2>
+
+      <ul>
+        <li>TensorRT を使う設定で、起動して最初の AI アップスケールだけが DirectML で処理され、環境によっては終わらないように見えた問題を修正しました。最初の 1 枚から、TensorRT の準備ができるのを待って処理します。</li>
+        <li>白黒漫画モデルを使うと、ページの高さに合わせて読み込んだモデルが残り続け、GPU のメモリを使い続けていた問題を修正しました。白黒漫画モデルは使った順に 2 つまで残し、それより前のものは解放します。</li>
+        <li>DirectML で AI を動かすとき、性能の高い GPU を選ぶようにしました。選んだ GPU はログに記録します。</li>
+      </ul>
+
       <h2 id="v5.10.0">v5.10.0 <span class="ver-date">2026-12-01</span></h2>
 
       <ul>

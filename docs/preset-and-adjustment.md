@@ -292,6 +292,10 @@ disabled だった頃は顕在化していなかった 2 点を併せて修正�
 使えないページの注記と実モデル名はworkerの `AiResultInfo` を表示し、保存設定から求め直さない。
 詳細は [MangaJaNai設計](mangajanai-925-plan.md) §5〜§6。
 
+§1.950 R4: 白黒漫画モデルのセッションは `acquire_model` の要求 lease と同じロック内の LRU で通常 2 個まで保持する。
+全候補が使用中なら一時的な超過を許し、返却時に外す。通常モデルは数えず、カラーと白黒の交互処理でも保持する。
+画素の保持キャッシュのヒットでは新しいセッションを取得しない。今回追加分のコンパイル・テスト・実測は未実施。
+
 `adjustment.rs::AdjustParams`:
 
 - `brightness`, `contrast`, `gamma`, `saturation` (色情報の定番)

@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use mimageviewer::ai::upscale::PreparedModel;
+
 use crate::test_gpu_group;
 
 fn find_models_dir() -> PathBuf {
@@ -137,9 +139,6 @@ fn test_manga_tile_blend() {
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
-    runtime
-        .load_model(mimageviewer::ai::ModelKind::UpscaleRealCugan4x, &cugan_path)
-        .unwrap();
 
     let img = image::open(&img_path).expect("Failed to open test image");
     println!(
@@ -150,14 +149,16 @@ fn test_manga_tile_blend() {
     );
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let t0 = std::time::Instant::now();
-    let result = mimageviewer::ai::upscale::upscale(
+    let prepared = PreparedModel::prepare(
         &runtime,
         mimageviewer::ai::ModelKind::UpscaleRealCugan4x,
-        &img,
+        cugan_path,
         &cancel,
     )
-    .expect("Upscale failed");
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &img, &cancel)
+        .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
     let [w, h] = result.size;
@@ -195,9 +196,6 @@ fn test_screentone_patterns() {
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
-    runtime
-        .load_model(mimageviewer::ai::ModelKind::UpscaleRealCugan4x, &cugan_path)
-        .unwrap();
 
     let cancel = Arc::new(AtomicBool::new(false));
 
@@ -224,14 +222,16 @@ fn test_screentone_patterns() {
         let in_path = format!("target/tone_{name}_input.png");
         img.save(&in_path).unwrap();
 
-        let t0 = std::time::Instant::now();
-        let result = mimageviewer::ai::upscale::upscale(
+        let prepared = PreparedModel::prepare(
             &runtime,
             mimageviewer::ai::ModelKind::UpscaleRealCugan4x,
-            &img,
+            cugan_path.clone(),
             &cancel,
         )
-        .expect("Upscale failed");
+        .unwrap();
+        let t0 = std::time::Instant::now();
+        let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &img, &cancel)
+            .expect("Upscale failed");
         let elapsed = t0.elapsed();
 
         let out_path = format!("target/tone_{name}_output.png");
@@ -323,9 +323,6 @@ fn test_screentone_tile_blend() {
 
     test_gpu_group::assert_gpu_test_group();
     let runtime = mimageviewer::ai::runtime::AiRuntime::new().unwrap();
-    runtime
-        .load_model(mimageviewer::ai::ModelKind::UpscaleRealCugan4x, &cugan_path)
-        .unwrap();
 
     // テスト用スクリーントーン画像: 400x400, ドット間隔 8px, 半径 2.5px
     let screentone = generate_screentone(400, 400, 8, 2.5);
@@ -340,14 +337,16 @@ fn test_screentone_tile_blend() {
     println!("Input saved to: target/test_screentone_input.png");
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let t0 = std::time::Instant::now();
-    let result = mimageviewer::ai::upscale::upscale(
+    let prepared = PreparedModel::prepare(
         &runtime,
         mimageviewer::ai::ModelKind::UpscaleRealCugan4x,
-        &screentone,
+        cugan_path,
         &cancel,
     )
-    .expect("Upscale failed");
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    let result = mimageviewer::ai::upscale::upscale(&runtime, prepared, &screentone, &cancel)
+        .expect("Upscale failed");
     let elapsed = t0.elapsed();
 
     let [w, h] = result.size;

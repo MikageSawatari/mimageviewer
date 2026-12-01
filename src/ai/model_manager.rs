@@ -216,6 +216,12 @@ impl ModelManager {
         }
     }
 
+    /// Isolated model paths for fake-worker tests; never uses the process data_dir.
+    #[cfg(test)]
+    pub(crate) fn at_for_test(models_dir: PathBuf) -> Self {
+        Self { models_dir }
+    }
+
     /// モデルファイルのパスを返す。
     /// 深度は追加アドオンを worker 側で検証する。未導入・不正なら None。
     /// その他は既存の同梱モデルを参照する。UI から深度の解決を呼ばないこと。

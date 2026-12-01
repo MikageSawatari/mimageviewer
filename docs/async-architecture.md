@@ -1728,6 +1728,35 @@ pending 中は追加ホイール入力を捨て、queue も delta 累積もし�
 
 ### 3.2.1 final AI パイプライン (upscale/denoise) の単一ワーカー + 優先度キュー
 
+§1.950: 具体モデルの決定後、`PreparedModel { kind, path, route }` をモデルごとに作る。
+TRT の初回起動中は AI 要求のスレッドだけが owner の Condvar で待ち、50ms ごとに取り消しを確認する。
+取り消しを接続・失敗より優先し、起動自体は止めない。待ちは既存の ModelLoad 段階に含め、
+各要求の待機終了時に時間・結果・理由を通常ログと `ai/trt_route_wait` に一度記録する。
+TRT 経路では本体の GPU セッションも倍率検出の推論も作らない。倍率は ModelKind の固定表を使い、
+T51 のときだけ要求が保持するパスから本体のセッションを遅れて読み込む。動画の lease はフレーム単位。
+保持結果と Remote のキャッシュのヒットは、モデル準備へ入る前に返す境界を維持する。
+Remote native AI cache の検索用 generation は待機前の read-only snapshot、保存用 generation は
+各 `PreparedModel` の取得経路から `FinalAiExecutionOutput.routes` へ運ぶ不変の値を使う。
+待機後の Worker 結果を Eligible / Starting の DirectML generation で保存せず、完了時にも lifecycle を読み直さない。
+T51 後も取得元の Worker identity を保持するため、同 revision の再起動中や新 pool には古い結果が当たらない。
+モデルファイルのパス・更新時刻等は検索前に確定した identity を保持し、保存時に差し替えるのは経路だけ。
+表示・retained・PDF retained・materializer は元画像・補正等の論理キーを使い、経路の瞬間値をキーへ追加しない。
+本体の DirectML はプロセスで一度 DXGI の性能優先候補を選び、LUID で元のアダプタ番号へ対応させる。
+選択 GPU の登録・初期化失敗時は新しい builder で既定を一度だけ試し、それも失敗なら CPU へ移る。
+CPU 専用セッションはこの選択を呼ばない。
+
+§1.950 R4: `acquire_model` が白黒漫画モデルの要求 lease を返す。`PreparedModel` から名前付きの
+ローカル変数へ移し、全タイル・合成・仕上げまで保持する。T51 の取得結果も要求側に保持する。
+同じセッション用 mutex の中で LRU と lease 数を管理し、新しいセッションを作る前に未使用のものを外す。
+通常は 2 個まで、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
+従来モデルは数えず、外さない。`load_model` / `load_model_cpu` は白黒漫画モデルをエラーで拒否する。
+CPU の倍率検証は直接作った CPU セッションを使うテスト専用入口に限る。
+lease はセッションの callback の中で drop せず、drop 時のロックが poison でも中身を回収して返す。
+保持結果と Remote のキャッシュのヒットでは取得を追加しない。
+ORT の両初期化経路は共通の警告 logger を登録し、環境作成後のレベルを Warning にする。
+callback は文字列を組み立てる前にレベルを除外し、既存の非同期ログへ送るだけで ORT 呼び直し・flush をしない。
+ワーカーでは `trt-worker.log` に残し、本体へ転送しない。今回追加分のコンパイル・テスト・ログ量と実機メモリの実測は未実施。
+
 タイル処理内では request ごとの blender がタイル順に合成する。§1.926 段 1 では TensorRT の生の出力を
 request 内の最大 4 本の受け取りバッファで渡し、変換と blend を blender 側で行う。DirectML は借用した
 ORT 出力から推論スレッドで変換する従来の形を維持する。送信は `sync_channel(2)`、返却は容量 4 の

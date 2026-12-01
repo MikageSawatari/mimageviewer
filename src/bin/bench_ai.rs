@@ -355,11 +355,13 @@ fn distribution(values: &[f64]) -> Value {
 fn call_upscale(
     runtime: &AiRuntime,
     model: ModelKind,
+    model_path: &std::path::Path,
     image: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile: Option<u32>,
     max_dim: Option<u32>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
+    let model = upscale::PreparedModel::prepare(runtime, model, model_path.to_path_buf(), cancel)?;
     match max_dim {
         Some(max_dim) => {
             upscale::upscale_with_timings_to_max_dim(runtime, model, image, cancel, tile, max_dim)
@@ -449,6 +451,7 @@ fn main() {
     model_manager::ensure_models_extracted();
     let manager = model_manager::ModelManager::new();
     let mut model_loads = Vec::new();
+    let mut resolved_model_paths = std::collections::HashMap::new();
     for (label, model) in &args.models {
         let path = args
             .model_paths
@@ -463,17 +466,19 @@ fn main() {
             })
             .unwrap_or_else(|| panic!("model not found: {label}"));
         let t0 = Instant::now();
-        runtime
-            .load_model(*model, &path)
-            .unwrap_or_else(|e| panic!("load_model {label}: {e}"));
-        let parent_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        model_loads.push((*label, path, parent_load_ms));
+        model
+            .pipeline_scale()
+            .unwrap_or_else(|e| panic!("model {label}: {e}"));
+        assert!(path.is_file(), "model not found: {}", path.display());
+        resolved_model_paths.insert(*model, path.clone());
+        let path_check_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        model_loads.push((*label, path, path_check_ms));
     }
-    let startup_and_model_ms = startup.elapsed().as_secs_f64() * 1000.0;
+    let startup_and_path_check_ms = startup.elapsed().as_secs_f64() * 1000.0;
     let model_files: Vec<_> = model_loads
         .into_iter()
-        .map(|(label, path, parent_load_ms)| {
-            json!({"model": label, "file": file_identity(&path), "parent_load_ms": parent_load_ms})
+        .map(|(label, path, path_check_ms)| {
+            json!({"model": label, "file": file_identity(&path), "parent_load_ms": null, "path_check_ms": path_check_ms, "model_preparation": "per_request"})
         })
         .collect();
     if let Some(dir) = &args.save_output {
@@ -529,8 +534,15 @@ fn main() {
                 let mut failure = None;
                 for warmup in 0..args.warmup {
                     let t0 = Instant::now();
-                    match call_upscale(&runtime, *model, image, &cancel, tile, args.target_max_dim)
-                    {
+                    match call_upscale(
+                        &runtime,
+                        *model,
+                        &resolved_model_paths[model],
+                        image,
+                        &cancel,
+                        tile,
+                        args.target_max_dim,
+                    ) {
                         Ok((output, timings)) => {
                             let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;
                             warmup_ms.push(caller_ms);
@@ -559,6 +571,7 @@ fn main() {
                         let result = call_upscale(
                             &runtime,
                             *model,
+                            &resolved_model_paths[model],
                             image,
                             &cancel,
                             tile,
@@ -663,7 +676,7 @@ fn main() {
             "ort_intra_threads": 4, "ort_inter_threads": "runtime default", "rayon_num_threads": std::env::var("RAYON_NUM_THREADS").ok(),
             "rayon_threads": rayon::current_num_threads(), "miv_trt_bench_loop": std::env::var("MIV_TRT_BENCH_LOOP").ok(),
             "build": {"package_version": env!("CARGO_PKG_VERSION"), "debug_assertions": cfg!(debug_assertions), "portable": cfg!(feature = "portable"), "arch": std::env::consts::ARCH, "os": std::env::consts::OS},
-            "worker_start_ms": worker_start_ms, "startup_and_parent_model_load_ms": startup_and_model_ms
+            "worker_start_ms": worker_start_ms, "startup_and_parent_model_load_ms": null, "startup_and_path_check_ms": startup_and_path_check_ms
         }, "records": records, "errors": errors
     });
     if let Some(path) = &args.json_output {

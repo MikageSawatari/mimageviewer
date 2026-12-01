@@ -341,9 +341,6 @@ pub fn run_job(
     let model_path = model_manager
         .model_path(model_kind)
         .ok_or_else(|| format!("AIモデルが見つかりません: {}", model_kind.as_str()))?;
-    runtime
-        .load_model(model_kind, &model_path)
-        .map_err(|e| format!("AIモデルの読み込みに失敗しました: {e}"))?;
 
     let (out_w, out_h) = job.info.output_size(job.options.scale);
     if !output_within_mvp_limit(out_w, out_h) {
@@ -391,8 +388,14 @@ pub fn run_job(
 
     let part_path = final_part_path_for(&job.source_path);
     let _ = fs::remove_file(&part_path);
-    let result =
-        run_segmented_video_only(&job, &part_path, runtime.clone(), &cancel, progress.clone());
+    let result = run_segmented_video_only(
+        &job,
+        &part_path,
+        runtime.clone(),
+        &model_path,
+        &cancel,
+        progress.clone(),
+    );
     if result.is_err() || cancel.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&part_path);
     }
@@ -921,6 +924,7 @@ fn run_segmented_video_only(
     job: &VideoUpscaleJob,
     final_part_path: &Path,
     runtime: Arc<AiRuntime>,
+    model_path: &Path,
     cancel: &Arc<AtomicBool>,
     progress: Arc<VideoUpscaleProgressShared>,
 ) -> Result<FinalizeResult, String> {
@@ -1006,6 +1010,7 @@ fn run_segmented_video_only(
             &planned_segments,
             &work_dir,
             runtime,
+            model_path,
             cancel,
             progress.clone(),
             completed_before,
@@ -1037,6 +1042,7 @@ fn run_segmented_video_only(
             planned,
             &seg_part,
             runtime.as_ref(),
+            model_path,
             cancel,
             progress.as_ref(),
             SegmentProgressMode::Sequential {
@@ -1129,6 +1135,7 @@ fn run_segments_parallel(
     planned_segments: &[PlannedSegment],
     work_dir: &Path,
     runtime: Arc<AiRuntime>,
+    model_path: &Path,
     cancel: &Arc<AtomicBool>,
     progress: Arc<VideoUpscaleProgressShared>,
     completed_before: u64,
@@ -1228,6 +1235,7 @@ fn run_segments_parallel(
 
             let worker_job = job.clone();
             let worker_runtime = runtime.clone();
+            let worker_model_path = model_path.to_path_buf();
             let worker_cancel = cancel.clone();
             let worker_progress = progress.clone();
             let worker_committed = committed_frames.clone();
@@ -1247,6 +1255,7 @@ fn run_segments_parallel(
                     &worker_planned,
                     &worker_part,
                     worker_runtime.as_ref(),
+                    &worker_model_path,
                     &worker_cancel,
                     worker_progress.as_ref(),
                     progress_mode,
@@ -2251,11 +2260,13 @@ fn packet_sort_key(packet: &ffmpeg::Packet, time_base: ffmpeg::Rational) -> i128
     ts * time_base.numerator() as i128 * 1_000_000_000_i128 / time_base.denominator() as i128
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_video_segment(
     job: &VideoUpscaleJob,
     planned: &PlannedSegment,
     part_path: &Path,
     runtime: &AiRuntime,
+    model_path: &Path,
     cancel: &Arc<AtomicBool>,
     progress: &VideoUpscaleProgressShared,
     progress_mode: SegmentProgressMode,
@@ -2397,6 +2408,7 @@ fn encode_video_segment(
                         job,
                         planned,
                         runtime,
+                        model_path,
                         cancel,
                         progress,
                         started,
@@ -2427,6 +2439,7 @@ fn encode_video_segment(
             job,
             planned,
             runtime,
+            model_path,
             cancel,
             progress,
             started,
@@ -2455,6 +2468,7 @@ fn encode_video_segment(
             job,
             planned,
             runtime,
+            model_path,
             cancel,
             progress,
             started,
@@ -2507,6 +2521,7 @@ fn receive_and_encode_frames(
     job: &VideoUpscaleJob,
     planned: &PlannedSegment,
     runtime: &AiRuntime,
+    model_path: &Path,
     cancel: &Arc<AtomicBool>,
     progress: &VideoUpscaleProgressShared,
     started: Instant,
@@ -2547,7 +2562,15 @@ fn receive_and_encode_frames(
             .run(&decoded, &mut rgba)
             .map_err(|e| format!("RGBA変換に失敗しました: {e}"))?;
         let input_image = dynamic_image_from_rgba_frame(&rgba)?;
-        let upscaled = crate::ai::upscale::upscale(runtime, model_kind, &input_image, cancel)
+        // Each frame owns its route only until its upscale request completes.
+        let prepared = crate::ai::upscale::PreparedModel::prepare(
+            runtime,
+            model_kind,
+            model_path.to_path_buf(),
+            cancel,
+        )
+        .map_err(|e| format!("AIモデルの読み込みに失敗しました: {e}"))?;
+        let upscaled = crate::ai::upscale::upscale(runtime, prepared, &input_image, cancel)
             .map_err(|e| format!("AIアップスケールに失敗しました: {e}"))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("キャンセルされました".to_owned());

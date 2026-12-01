@@ -88448,28 +88448,17 @@ impl App {
         };
         let manager = self.ai_model_manager.clone();
 
-        // デノイズモデル選択・ロード
+        // Only choose kinds on the UI thread; route waiting and GPU preparation
+        // belong to the existing AI worker below.
         let denoise_model = if denoise_enabled && denoise_in_range {
-            let kind = match self.ai_denoise_model {
-                Some(k) => k,
-                None => return, // デノイズ有効だがモデル未設定
-            };
-            let Some(model_path) = manager.model_path(kind) else {
-                // モデル未ダウンロード → スキップ（起動時ダイアログでダウンロード）
-                return;
-            };
-            if !runtime.is_loaded(kind) {
-                if let Err(e) = runtime.load_model(kind, &model_path) {
-                    crate::logger::log(format!("[AI] Denoise model load failed: {e}"));
-                    return;
-                }
+            match self.ai_denoise_model {
+                Some(kind) => Some(kind),
+                None => return,
             }
-            Some(kind)
         } else {
             None
         };
 
-        // アップスケールモデル選択・ロード
         let upscale_model = if upscale_enabled && upscale_in_range {
             let kind = match self.ai_upscale_model_override {
                 Some(k) => k,
@@ -88491,33 +88480,7 @@ impl App {
                     kind
                 }
             };
-            match manager.model_path(kind) {
-                Some(model_path) => {
-                    if !runtime.is_loaded(kind) {
-                        if let Err(e) = runtime.load_model(kind, &model_path) {
-                            crate::logger::log(format!("[AI] Upscale model load failed: {e}"));
-                            if denoise_model.is_none() {
-                                return;
-                            }
-                            None
-                        } else {
-                            Some(kind)
-                        }
-                    } else {
-                        Some(kind)
-                    }
-                }
-                None => {
-                    crate::logger::log(format!(
-                        "[AI] Upscale model {:?} not available, skipping for idx={current_idx}",
-                        kind
-                    ));
-                    if denoise_model.is_none() {
-                        return;
-                    }
-                    None
-                }
-            }
+            Some(kind)
         } else {
             None
         };
@@ -88535,11 +88498,42 @@ impl App {
         let bg_rgb: [u8; 3] = if bg == 1 { [255, 255, 255] } else { [0, 0, 0] };
         // composite-first はアップスケールパスのみ必要 (1x のデノイズは Lanczos 拡大の
         // ズレが生じないため、アルファ保持パスでそのまま処理できる)。
-        let composite_first = upscale_model.is_some();
         let local_ai_activity = self.local_ai_activity_lease();
 
         std::thread::spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let prepare = |kind: Option<crate::ai::ModelKind>| {
+                kind.and_then(|kind| {
+                    let path = manager.model_path(kind)?;
+                    match crate::ai::upscale::PreparedModel::prepare(
+                        &runtime,
+                        kind,
+                        path,
+                        &cancel_clone,
+                    ) {
+                        Ok(model) => Some(model),
+                        Err(error) => {
+                            crate::logger::log(format!(
+                                "[AI] Model preparation failed {kind:?}: {error}"
+                            ));
+                            None
+                        }
+                    }
+                })
+            };
+            let denoise_requested = denoise_model.is_some();
+            let denoise_model = prepare(denoise_model);
+            if denoise_requested && denoise_model.is_none() {
+                return;
+            }
+            if cancel_clone.load(Ordering::Acquire) {
+                return;
+            }
+            let upscale_model = prepare(upscale_model);
+            if cancel_clone.load(Ordering::Acquire) {
+                return;
+            }
+            let composite_first = upscale_model.is_some();
             // composite-first: アップスケールあり時のみ bg 単色に合成してから AI に渡す。
             // これにより AI モデルがアルファ境界の RGB ガベージに引きずられず、
             // 輪郭がきれいにアップスケールされる。背景色は出力に焼き付くため、
@@ -110422,6 +110416,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             image: (*request.source).clone(),
             used_upscale: false,
             info: models.info,
+            routes: Default::default(),
         })
     } else {
         match job

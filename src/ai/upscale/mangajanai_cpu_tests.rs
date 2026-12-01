@@ -1,71 +1,43 @@
-//! Synthetic CPU-only ORT regression tests. The parent isolates load-dynamic
-//! globals in a libtest child, following runtime::tests' vendor-DLL convention.
+//! CPU-only ORT tests. Synthetic graphs cover tensor processing; real models
+//! independently validate the product scale table. Every ORT test isolates
+//! load-dynamic globals in a libtest child, following runtime::tests.
 use super::*;
 use crate::ai::AiBackend;
 use ort::session::Session;
-use ort::value::TensorElementType;
+use ort::value::{TensorElementType, ValueType};
 use std::borrow::Cow;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[test]
-fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
-    const CHILD_ENV: &str = "MIV_MANGAJANAI_CPU_TEST_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "ai::upscale::mangajanai_cpu_tests::mangajanai_cpu_tensor_io_scale_detection_and_cache",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .spawn()
-            .expect("spawn isolated CPU ORT test");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = child.try_wait().expect("poll CPU ORT test") {
-                assert!(status.success(), "isolated CPU ORT test failed: {status}");
-                return;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("isolated CPU ORT test did not finish within thirty seconds");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+fn synthetic_resize_cpu_tensor_processing() {
+    if run_isolated_cpu_test(
+        "ai::upscale::mangajanai_cpu_tests::synthetic_resize_cpu_tensor_processing",
+        Duration::from_secs(30),
+    ) {
+        return;
     }
 
     // No product data_dir, embedded DLL extraction, ORT_INIT or GPU EP is used.
     // CPU-only sessions are outside nextest's GPU-device/session group.
-    let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll");
-    let environment = ort::init_from(dll)
-        .expect("vendor ORT DLL must load")
-        .with_telemetry(false)
-        .build()
-        .expect("CPU test environment");
-    assert!(SCALE_CACHE.lock().unwrap().is_empty());
-    let cases: [(ModelKind, &[u8], u32, TensorElementType); 4] = [
+    let environment = cpu_environment();
+    let cases: [(&[u8], u32, TensorElementType); 4] = [
         (
-            ModelKind::UpscaleMangaJaNai2x1200p,
             include_bytes!("fixtures/resize_fp16_2x.onnx"),
             2,
             TensorElementType::Float16,
         ),
         (
-            ModelKind::UpscaleMangaJaNai4x1200p,
             include_bytes!("fixtures/resize_fp16_4x.onnx"),
             4,
             TensorElementType::Float16,
         ),
         (
-            ModelKind::UpscaleRealEsrganX4Plus,
             include_bytes!("fixtures/resize_f32_2x.onnx"),
             2,
             TensorElementType::Float32,
         ),
         (
-            ModelKind::UpscaleRealEsrganAnime6B,
             include_bytes!("fixtures/resize_f32_4x.onnx"),
             4,
             TensorElementType::Float32,
@@ -79,8 +51,8 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
         ],
     )
     .unwrap();
-    for (ordinal, &(kind, model, scale, expected_type)) in cases.iter().enumerate() {
-        let session = Session::builder(&environment)
+    for (model, scale, expected_type) in cases {
+        let mut session = Session::builder(&environment)
             .unwrap()
             .with_execution_providers([ort::ep::CPU::default().build()])
             .unwrap()
@@ -90,10 +62,13 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
             .unwrap()
             .commit_from_memory(model)
             .expect("synthetic CPU model");
-        // This inserts a real Session through the production ModelSession constructor,
-        // so input-type selection is read from ONNX metadata, never supplied by the test.
-        let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
-        assert_eq!(runtime.active_backend().effective, AiBackend::Cpu);
+        // A synthetic 2x graph is not registered as a product 4x ModelKind.
+        // The table is validated only by the separate real-model tests below.
+        let element_type = match session.inputs()[0].dtype() {
+            ValueType::Tensor { ty, .. } => Some(*ty),
+            other => panic!("synthetic tensor input expected: {other:?}"),
+        };
+        assert_eq!(element_type, Some(expected_type));
         let expected: Vec<f32> = input
             .iter()
             .map(|&value| {
@@ -104,79 +79,239 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
                 }
             })
             .collect();
-        runtime
-            .with_typed_session(kind, |session, element_type| {
-                assert_eq!(element_type, Some(expected_type));
-                let tensor = tile_input_tensor(input.clone(), element_type)?;
-                if expected_type == TensorElementType::Float16 {
-                    let (_, raw) = tensor.try_extract_tensor::<half::f16>().unwrap();
-                    assert_eq!(
-                        raw.iter().map(|value| value.to_f32()).collect::<Vec<_>>(),
-                        expected
-                    );
-                    assert!(tensor.try_extract_tensor::<f32>().is_err());
-                } else {
-                    let (_, raw) = tensor.try_extract_tensor::<f32>().unwrap();
-                    assert_eq!(raw, input.as_slice().unwrap());
-                    assert!(tensor.try_extract_tensor::<half::f16>().is_err());
-                }
-                let outputs = session
-                    .run(ort::inputs![tensor])
-                    .map_err(|e| AiError::ort_status(&e, format!("synthetic resize: {e}")))?;
-                let (dims, raw) = tile_output_tensor(&outputs[0])?;
-                assert_eq!(dims, [1, 3, 2 * i64::from(scale), 3 * i64::from(scale)]);
-                assert_eq!(
-                    matches!(&raw, Cow::Borrowed(_)),
-                    expected_type == TensorElementType::Float32
-                );
-                assert_nearest_values(&raw, &expected, scale, false);
-                Ok(())
-            })
-            .unwrap();
+        let tensor = tile_input_tensor(input.clone(), element_type).unwrap();
+        if expected_type == TensorElementType::Float16 {
+            let (_, raw) = tensor.try_extract_tensor::<half::f16>().unwrap();
+            assert_eq!(
+                raw.iter().map(|value| value.to_f32()).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(tensor.try_extract_tensor::<f32>().is_err());
+        } else {
+            let (_, raw) = tensor.try_extract_tensor::<f32>().unwrap();
+            assert_eq!(raw, input.as_slice().unwrap());
+            assert!(tensor.try_extract_tensor::<half::f16>().is_err());
+        }
+        let outputs = session
+            .run(ort::inputs![tensor])
+            .expect("synthetic resize inference");
+        let (dims, raw) = tile_output_tensor(&outputs[0]).unwrap();
+        assert_eq!(dims, [1, 3, 2 * i64::from(scale), 3 * i64::from(scale)]);
+        assert_eq!(
+            matches!(&raw, Cow::Borrowed(_)),
+            expected_type == TensorElementType::Float32
+        );
+        assert_nearest_values(&raw, &expected, scale, false);
 
-        // Also cover the production tile entry, which must use the same conversion.
-        let mut route = runtime.trt_route_or_begin(kind);
-        assert!(!route.uses_worker());
-        // The CPU route never uses the TensorRT worker, so no raw buffer pool is needed.
-        let mut buffers = TileBufferPool::Retired;
-        let (message, _) = run_tile_inference(
-            &runtime,
-            &mut route,
-            kind,
-            input.clone(),
-            3 * scale as usize,
-            2 * scale as usize,
-            &mut buffers,
-            JobUpdate::default(),
-        )
-        .unwrap();
-        let TileMessage::Converted(tile) = message else {
-            panic!("the local CPU route must return a converted tile");
-        };
+        let (tile, _) =
+            build_tile_output(&raw, &dims, 3 * scale as usize, 2 * scale as usize).unwrap();
         assert_eq!((tile.width, tile.height), (3 * scale, 2 * scale));
         assert_nearest_values(&tile.data, &expected, scale, true);
+    }
+}
 
-        // Run the actual scale probe against dynamic fp16/f32 graphs, then prove
-        // that each concrete model has its own real SCALE_CACHE entry.
-        assert!(!SCALE_CACHE.lock().unwrap().contains_key(&kind));
-        assert_eq!(
-            detect_scale_factor(&runtime, kind, AiBackend::Cpu).unwrap(),
-            (scale, false)
+#[test]
+fn pipeline_scale_matches_vendor_models_cpu_output_sizes() {
+    if run_isolated_cpu_test(
+        "ai::upscale::mangajanai_cpu_tests::pipeline_scale_matches_vendor_models_cpu_output_sizes",
+        Duration::from_secs(240),
+    ) {
+        return;
+    }
+    let environment = cpu_environment();
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/models");
+    for (kind, filename, input_size) in [
+        (
+            ModelKind::UpscaleRealEsrganX4Plus,
+            "realesrgan_x4plus.onnx",
+            16,
+        ),
+        (
+            ModelKind::UpscaleRealEsrganAnime6B,
+            "realesrgan_x4plus_anime_6b.onnx",
+            16,
+        ),
+        (
+            ModelKind::UpscaleRealEsrGeneralV3,
+            "realesr_general_x4v3.onnx",
+            16,
+        ),
+        (
+            ModelKind::UpscaleRealCugan4x,
+            "realcugan_4x_conservative.onnx",
+            64,
+        ),
+        (ModelKind::UpscaleNmkdSiax4x, "4x_NMKD-Siax_200k.onnx", 16),
+        // RealPLKSR's product graph has a fixed 256x256 input.
+        (ModelKind::DenoiseRealplksr, "dejpg_realplksr_otf.onnx", 256),
+    ] {
+        assert_real_model_scale(&environment, kind, &models.join(filename), input_size);
+    }
+}
+
+#[test]
+#[ignore = "needs MIV_TEST_MANGAJANAI_DIR (14 MangaJaNai onnx)"]
+fn pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes() {
+    let models = std::env::var_os("MIV_TEST_MANGAJANAI_DIR")
+        .expect("MIV_TEST_MANGAJANAI_DIR must contain all fourteen MangaJaNai ONNX models");
+    if run_isolated_cpu_test(
+        "ai::upscale::mangajanai_cpu_tests::pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes",
+        Duration::from_secs(240),
+    ) {
+        return;
+    }
+    let models = Path::new(&models);
+    // A configured pack must contain all fourteen real models; missing files fail.
+    for entry in crate::mangajanai_addon::MODELS {
+        assert!(
+            models.join(entry.filename).is_file(),
+            "missing {}",
+            entry.filename
         );
-        assert_eq!(SCALE_CACHE.lock().unwrap().len(), ordinal + 1);
-        for &(cached_kind, _, cached_scale, _) in &cases[..=ordinal] {
-            assert_eq!(
-                SCALE_CACHE.lock().unwrap().get(&cached_kind),
-                Some(&cached_scale)
-            );
+    }
+    let environment = cpu_environment();
+    for entry in crate::mangajanai_addon::MODELS {
+        assert_real_model_scale(&environment, entry.kind, &models.join(entry.filename), 16);
+    }
+}
+
+fn assert_real_model_scale(
+    environment: &ort::environment::Environment,
+    kind: ModelKind,
+    path: &Path,
+    input_size: usize,
+) {
+    let session = Session::builder(environment)
+        .unwrap()
+        .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
+        .unwrap()
+        .with_intra_threads(1)
+        .unwrap()
+        .commit_from_file(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    // Reuse the production metadata owner and tensor conversion on the real graph.
+    let runtime = AiRuntime::cpu_with_session_for_test(kind, session);
+    assert_eq!(runtime.active_backend().effective, AiBackend::Cpu);
+    runtime
+        .with_typed_session(kind, |session, element_type| {
+            let input = ndarray::Array4::from_elem((1, 3, input_size, input_size), 0.5_f32);
+            let tensor = tile_input_tensor(input, element_type)?;
+            let outputs = session.run(ort::inputs![tensor]).map_err(|error| {
+                AiError::ort_status(&error, format!("{}: {error}", path.display()))
+            })?;
+            let (dims, _) = tile_output_tensor(&outputs[0])?;
+            let output_size = input_size as i64 * i64::from(kind.pipeline_scale()?);
+            assert_eq!(dims, [1, 3, output_size, output_size], "{}", path.display());
+            eprintln!("{kind:?}: input={input_size}x{input_size}, output={dims:?}");
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn cpu_environment() -> ort::environment::Environment {
+    let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort/onnxruntime.dll");
+    ort::init_from(dll)
+        .expect("vendor ORT DLL must load")
+        .with_telemetry(false)
+        .build()
+        .expect("CPU test environment")
+}
+
+#[test]
+fn trt_950_t51_lazily_loads_local_session_from_request_path() {
+    if run_isolated_cpu_test(
+        "ai::upscale::mangajanai_cpu_tests::trt_950_t51_lazily_loads_local_session_from_request_path",
+        Duration::from_secs(30),
+    ) {
+        return;
+    }
+    let crate::ai::trt_worker_lifecycle::test_support::FakePipeline {
+        owner,
+        fail,
+        infer_calls,
+        ..
+    } = crate::ai::trt_worker_lifecycle::test_support::fake_pipeline();
+    let runtime = AiRuntime::empty_with_lifecycle_for_test(owner);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("resolved-manager-model.onnx");
+    std::fs::write(&path, include_bytes!("fixtures/resize_f32_4x.onnx")).unwrap();
+    let kind = ModelKind::UpscaleRealEsrganAnime6B;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = PreparedModel::prepare(&runtime, kind, path.clone(), &cancel).unwrap();
+    assert!(prepared.route.uses_worker());
+    assert!(!runtime.is_loaded(kind));
+    let environment = cpu_environment();
+    let loads = std::sync::atomic::AtomicUsize::new(0);
+    fail.store(true, Ordering::Release);
+    let (output, timings) = upscale_with_timings_using(
+        &runtime,
+        prepared,
+        &image::DynamicImage::new_rgb8(9, 7),
+        &cancel,
+        Some(8),
+        None,
+        None,
+        &|loaded_kind, loaded_path| {
+            assert_eq!(loaded_kind, kind);
+            assert_eq!(loaded_path, path.as_path());
+            assert_eq!(loads.fetch_add(1, Ordering::AcqRel), 0);
+            assert!(!runtime.is_loaded(kind));
+            let session = Session::builder(&environment)
+                .unwrap()
+                .with_execution_providers([ort::ep::CPU::default().build().error_on_failure()])
+                .unwrap()
+                .with_intra_threads(1)
+                .unwrap()
+                .commit_from_file(loaded_path)
+                .unwrap();
+            runtime
+                .acquire_model_with_for_test(kind, || Ok(session))
+                .map(Some)
+        },
+    )
+    .unwrap();
+    assert_eq!(output.image.size, [36, 28]);
+    assert_eq!(loads.load(Ordering::Acquire), 1);
+    assert_eq!(infer_calls.load(Ordering::Acquire), 1);
+    assert!(runtime.is_loaded(kind));
+    assert!(timings.tiles.len() > 1);
+    assert_eq!(timings.tiles[0].route, "trt_fallback_dml");
+    assert!(
+        timings.tiles[1..]
+            .iter()
+            .all(|timing| timing.route == "dml")
+    );
+}
+
+/// Returns true in the parent after the isolated test has completed.
+fn run_isolated_cpu_test(test_name: &str, timeout: Duration) -> bool {
+    const CHILD_ENV: &str = "MIV_AI_PIPELINE_SCALE_CPU_TEST_CHILD";
+    if std::env::var(CHILD_ENV).ok().as_deref() == Some(test_name) {
+        return false;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test_name, "--nocapture"]);
+    if test_name
+        .ends_with("::pipeline_scale_matches_all_fourteen_mangajanai_models_cpu_output_sizes")
+    {
+        command.arg("--ignored");
+    }
+    let mut child = command
+        .env(CHILD_ENV, test_name)
+        .spawn()
+        .expect("spawn isolated CPU ORT test");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("poll CPU ORT test") {
+            assert!(status.success(), "isolated CPU ORT test failed: {status}");
+            return true;
         }
-        runtime.unload_model(kind);
-        assert!(!runtime.is_loaded(kind));
-        // With the session gone this succeeds only through the production cache.
-        assert_eq!(
-            detect_scale_factor(&runtime, kind, AiBackend::Cpu).unwrap(),
-            (scale, true)
-        );
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("isolated CPU ORT test exceeded {timeout:?}: {test_name}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
