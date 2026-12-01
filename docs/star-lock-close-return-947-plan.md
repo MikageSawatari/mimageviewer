@@ -2,7 +2,8 @@
 
 - 状態: 設計 (2026-12-01、設計担当 ClaudeCode Opus 5.5)。独立レビュー (GPT-6.1 Sol / xhigh) 1 回目は
   5a2df0ad2 で REJECT (P2 3 件: 評価の帰路の内部の行き先、override の復元、ページ単位の固定のカーソル。
-  P3 2 件: 入口表の限定、失敗後の状態の書き分け)。本版で反映。detached の主張には 1 回目で AGREE。
+  P3 2 件: 入口表の限定、失敗後の状態の書き分け)。2 回目は 6e028b750 で **ACCEPT** (P3 2 件: 評価の
+  帰路の外側の分岐、テスト 2b の前提。本版で反映)。detached の主張には 1・2 回目とも AGREE。
 - 正本の不具合: [next-release-backlog.md §1.947](next-release-backlog.md)。★固定の設計は
   [star-lock-snapshot-design.md](star-lock-snapshot-design.md) §4.4・§4.6。
 - 観測 (利用者、v5.10.0 と v5.9.0 のインストーラ版): ★固定した一覧で PDF を開き、全画面を Esc か右上の ×
@@ -116,6 +117,10 @@ pub(super) struct PinnedListAnchor {
   | `ZipListReturn` | 入れ物の open 受付を通らない (既存の ticket / plan を検証) | 対象外 |
   | `EverythingResults`・`Collection`・`Bookmarks`・`ReadingHistory(Return)` | 範囲判定なし (結果一覧・root・合成の一覧への復帰) | 対象外 |
 
+- `RatingViewBack` の dispatcher は `rating_view_parent_nav` を呼ぶ。スタックが空なら
+  `close_rating_view` (準備中の要求の取消・保存した origin の復元) に進み、空でなければ `rating_view_back`。
+  外側の `rating_view_parent_nav` と `close_rating_view` は変えない。計画型へ分けるのは空でないスタックの
+  `rating_view_back` だけ。空のスタックの close は物理の範囲判定を受けないので対象外 (実装担当が確かめる)。
 - `RatingViewBack` の行き先を resolver で読み直すために、`rating_view_back` の分岐を複製しない。
   `rating_view_back` を「純粋な計画 (`RatingViewBackPlan` = ZipBack / RatingRoot / PhysicalRestore(restore)
   / None) を返す関数」と「計画を実行する関数」に分け、resolver も BS も同じ計画を使う。
@@ -200,9 +205,11 @@ BS は★固定中なら起点以外どこからでも固定の一覧へ戻る�
    後の現在地・BS の行き先も起点に基づくこと。BS で戻った場合も同じ (共有の差し替え)。
 2a. 変換した書庫のページ一覧で★固定 (起点の override = 元のファイル) → 固定の一覧の外へ移ってから戻る →
     override が元のファイルに戻ること。
-2b. ★固定 = [PDF の 3 ページ目 (PdfPage)、別の画像]。別の画像から Ctrl+↑↓ でその PDF に入り、全画面で
-    閉じる → カーソルが PdfPage の項目 (anchor.page)。固定していないページで閉じた場合は anchor.container
-    の所属先、無ければカーソルなし。
+2b. ★固定 = [PDF の 3 ページ目 (PdfPage)、別の ZIP や PDF の入れ物]。固定の一覧の PdfPage は入れ物を
+    読み込まずに直接開く (`snapshot_open_entry_with_navigation`) ので、それでは anchor を通らない。
+    先に別の入れ物を開いて items が差し替わった状態 (current_folder が起点でない) から、その PDF の 3 ページ目
+    を表示して閉じる → resolver が `PinnedList` を返し、anchor.page で PdfPage の行が選ばれること。
+    ZipImage も同じ形で。固定していないページで閉じた場合は anchor.container の所属先、無ければカーソルなし。
 2c. 評価一覧 → 物理の子 → PDF のページ一覧で★固定、または評価の物理遷移が 2 段以上ある状態で★固定の
     入れ物を閉じる → `RatingViewBack` の物理の行き先が範囲外なら固定の一覧、範囲内なら今までどおり。
 3. 固定したフォルダ A の中の Z.zip を開いて閉じる → 今までどおり A の一覧へ戻り Z を選ぶ (Direct のまま)。
