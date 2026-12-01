@@ -499,6 +499,22 @@ ClaudeCode が読んだもの):
 
 サブ PC への配置と、翌晩の結果の確認は統括が行う (**未確認**)。
 
+#### キットの作り直し (2026-12-01、v5.10.0 公開と S2a の master 取り込みの後)
+
+S2a (`nightly-s1a-exit-evidence` 607634879) を master へ取り込んだので、§15 の手順 1 は不要になり、master の作業ツリーから作った。
+ソースとビルドはどちらも master `45670e775` (`source_dirty=false`、`build.source_head` 一致)。取り込み後の lib 全件は、
+既定で 22,370 件成功。test-script 版は 22,554 件中 1 件だけ失敗した (§1.447 の既知のページめくりのテストで、単独では成功)。
+
+| 項目 | 値 |
+| --- | --- |
+| キット | `C:\miv-sandbox\nightly-kit-20261201-45670e775` (メイン PC) |
+| `kit.json` の SHA-256 | `9F182A7EEE0C352883BB3799F648673F46BF87A0AC2BD625D958EEC6F1AFA777` |
+| `kit.json` の一覧 | 654 ファイル (`kit.json` を含めて 655、591.4 MB) |
+| core の SHA-256 | `e7b0220ad2963ab326d6dd7a19db444b6e5a1e64ee11e549215701c7169249b6` (`build\mimageviewer.exe`) |
+
+`scripts\combo\` の 3 ファイル (`Nightly.ps1`・`combo-host.ps1`・`register-nightly-task.ps1`) は、前のキットと改行コードだけが違う
+(前は LF、今回は CRLF。中身は同じ)。サブ PC への配置と、翌晩の結果の確認は統括が行う (**未確認**)。
+
 ## 13. 設計の簡素化について (CLAUDE.md の方針)
 
 - **組み合わせを減らす**: 環境は batch ごとに必ず捨て、試行ごとに data を作り直す。異常終了の後は batch ごと
