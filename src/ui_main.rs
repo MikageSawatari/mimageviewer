@@ -14247,6 +14247,40 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
     }
 
+    /// A/B button routing shared with state-transition tests. Retirement stays first.
+    pub(crate) fn quick_folder_button_navigation(
+        &mut self,
+        slot: QuickFolderSlotId,
+    ) -> Option<AddressBarNav> {
+        match self.activate_quick_folder_slot(slot) {
+            QuickFolderSwitchTarget::Current => {
+                if self.fullscreen_idx.is_none() {
+                    self.finish_main_list_open(crate::app::StartupListIntent::ExplicitList);
+                }
+                None
+            }
+            QuickFolderSwitchTarget::DriveList => Some(AddressBarNav::DriveList(None)),
+            QuickFolderSwitchTarget::Folder(raw_target) => {
+                if let Some(resolved) = resolve_folder_bar_nav_path(&raw_target) {
+                    if crate::folder_tree::path_eq(&raw_target, &resolved) {
+                        self.start_quick_folder_slot_switch(slot, resolved);
+                    } else {
+                        self.prompt_quick_folder_missing(slot, raw_target, resolved);
+                    }
+                    None
+                } else {
+                    let label = slot.label();
+                    self.show_feedback_warning(format!(
+                        "{label} の最後の場所が見つかりません。ドライブ一覧へ切り替えます: {}",
+                        raw_target.to_string_lossy()
+                    ));
+                    self.commit_quick_folder_slot_drive_list(slot);
+                    Some(AddressBarNav::DriveList(None))
+                }
+            }
+        }
+    }
+
     /// 「ツールバーを既定に戻す」確認ダイアログ (v2.0.0)。`設定→ツールバー` からのみ起動。
     pub(crate) fn show_toolbar_reset_confirm_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_toolbar_reset_confirm {
@@ -17744,31 +17778,8 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 )
                                 .hover_tip(tooltip);
                             if response.clicked() {
-                                match self.activate_quick_folder_slot(slot) {
-                                    QuickFolderSwitchTarget::Current => {
-                                        if self.fullscreen_idx.is_none() {
-                                            self.finish_main_list_open(
-                                                crate::app::StartupListIntent::ExplicitList,
-                                            );
-                                        }
-                                    }
-                                    QuickFolderSwitchTarget::DriveList => {
-                                        result = Some(AddressBarNav::DriveList(None));
-                                    }
-                                    QuickFolderSwitchTarget::Folder(raw_target) => {
-                                        if let Some(resolved) =
-                                            resolve_folder_bar_nav_path(&raw_target)
-                                        {
-                                            self.start_quick_folder_slot_switch(slot, resolved);
-                                        } else {
-                                            self.show_feedback_warning(format!(
-                                                "{label} の最後の場所が見つかりません。ドライブ一覧へ切り替えます: {}",
-                                                raw_target.to_string_lossy()
-                                            ));
-                                            self.commit_quick_folder_slot_drive_list(slot);
-                                            result = Some(AddressBarNav::DriveList(None));
-                                        }
-                                    }
+                                if let Some(nav) = self.quick_folder_button_navigation(slot) {
+                                    result = Some(nav);
                                 }
                             }
                         }
@@ -38782,6 +38793,70 @@ mod section207_tests {
                 .accesskit_node()
                 .is_disabled()
         );
+    }
+
+    #[test]
+    fn quick_folder_missing_949_toolbar_button_sets_prompt_and_modal_blocks_other_slot() {
+        let mut env = crate::app::setup_app_for_test();
+        only_folder_and_tree(&mut env);
+        env.settings.show_address_bar_quick_folders = true;
+        env.settings.sidecar_backup_enabled = false;
+        let source = env.tmp.path().join("quick-folder-visible");
+        let parent = env.tmp.path().join("quick-folder-parent");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        let remembered = parent.join("missing-child");
+        env.current_folder = Some(source.clone());
+        env.set_quick_folder_slot_target(QuickFolderSlotId::A, source.clone());
+        env.set_quick_folder_slot_target(QuickFolderSlotId::B, remembered.clone());
+        env.active_quick_folder_slot = Some(QuickFolderSlotId::A);
+        let sequence = env.quick_folder_switch_sequence;
+        let app = Rc::new(RefCell::new(env));
+        let render = Rc::clone(&app);
+        let nav = Rc::new(RefCell::new(Vec::new()));
+        let captured_nav = Rc::clone(&nav);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui(move |ui| {
+                if let Some(value) = render.borrow_mut().render_toolbar(ui).1 {
+                    captured_nav.borrow_mut().push(value);
+                }
+            });
+        harness.run();
+        harness.get_by_label("B").click();
+        harness.run();
+        {
+            let app = app.borrow();
+            let prompt = app
+                .quick_folder_missing_prompt
+                .as_ref()
+                .expect("actual button prompt");
+            assert_eq!(prompt.slot, QuickFolderSlotId::B);
+            assert_eq!(prompt.remembered, remembered);
+            assert_eq!(prompt.parent, parent);
+            assert_eq!(app.current_folder.as_ref(), Some(&source));
+            assert_eq!(app.active_quick_folder_slot, Some(QuickFolderSlotId::A));
+            assert_eq!(
+                app.quick_folder_target(QuickFolderSlotId::B),
+                Some(&remembered)
+            );
+            assert_eq!(app.quick_folder_switch_sequence, sequence.wrapping_add(1));
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+        }
+        assert!(nav.borrow().is_empty());
+        assert!(harness.get_by_label("A").accesskit_node().is_disabled());
+        harness.get_by_label("A").click();
+        harness.run();
+        assert_eq!(
+            app.borrow().quick_folder_switch_sequence,
+            sequence.wrapping_add(1)
+        );
+        assert!(app.borrow().quick_folder_missing_prompt.is_some());
     }
 
     #[test]

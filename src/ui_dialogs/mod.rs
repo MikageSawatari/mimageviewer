@@ -61,9 +61,12 @@ pub use omitted_entries::draw_omitted_entries_snapshot_fixture;
 mod pdf_password;
 mod pdf_worker_notice;
 pub(crate) mod preferences;
+mod quick_folder_missing;
 pub(crate) mod rename_item;
 mod rename_migration_recovery;
 mod rotation_reset;
+#[doc(hidden)]
+pub use quick_folder_missing::{QuickFolderMissingAction, draw_quick_folder_missing_dialog};
 mod settings_incompatible;
 pub(crate) mod settings_restore;
 pub(crate) mod sidecar_restore;
