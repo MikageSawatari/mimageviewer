@@ -1,6 +1,8 @@
 # ★固定中に全画面を閉じたときの戻り先 (§1.947) 設計
 
-- 状態: 設計 (2026-12-01、設計担当 ClaudeCode Opus 5.5)。独立レビュー前。
+- 状態: 設計 (2026-12-01、設計担当 ClaudeCode Opus 5.5)。独立レビュー (GPT-6.1 Sol / xhigh) 1 回目は
+  5a2df0ad2 で REJECT (P2 3 件: 評価の帰路の内部の行き先、override の復元、ページ単位の固定のカーソル。
+  P3 2 件: 入口表の限定、失敗後の状態の書き分け)。本版で反映。detached の主張には 1 回目で AGREE。
 - 正本の不具合: [next-release-backlog.md §1.947](next-release-backlog.md)。★固定の設計は
   [star-lock-snapshot-design.md](star-lock-snapshot-design.md) §4.4・§4.6。
 - 観測 (利用者、v5.10.0 と v5.9.0 のインストーラ版): ★固定した一覧で PDF を開き、全画面を Esc か右上の ×
@@ -17,8 +19,10 @@
 特別な戻り先 (書庫の中の一覧・Everything・コレクション・ブックマーク・閲覧履歴・評価・展開・スマート
 フォルダ) が無いとき、最後に `AddressBarNav::Direct(effective_folder の親, ExplicitList)` を返す。
 この関数は★固定を見ない。そのナビは `OpenRequestOwner::Navigation` で受付に入り、
-`snapshot_scope_allows_open` が親を固定の範囲外として断り、トーストを出す。全画面は閉じられたまま
-戻り先へ移れず、利用者には「閉じられない」に見える (受付で断られた後の表示は実装時に確かめる)。
+`snapshot_scope_allows_open` が親を固定の範囲外として断り、トーストを出す。
+Live の閉じる要求 (Esc など) は戻り先の予約だけを作り、内容を閉じるのはナビの読み込みなので、
+断られると全画面が残る (利用者の「閉じられない」)。Terminal (× / OS の閉じる) は viewer を先に畳むので、
+全画面は閉じるが戻り先へは移らず、トーストが出る (独立レビューの指摘で書き分けた)。
 
 一方、一覧の BS (`grid_parent_action`、src/app/grid_parent.rs) は★固定を最初に見て、固定の一覧の
 外にいれば `GridParentAction::SnapshotList` → `snapshot_return_to_list_view` で固定の一覧へ戻る。
@@ -30,15 +34,26 @@
 
 | producer | 状態 | 戻り先を決める時点 | 入口 |
 | --- | --- | --- | --- |
-| `handle_fullscreen_close_request` (app.rs) | `FullscreenCloseState::Live` / `LiveWithPresentation` | 消化 (`take_close_return_navigation`) の時点で `resolve_close_return_navigation` | 全画面の Esc・Enter・右クリック (ui_fullscreen.rs 34780・48006)、ゲームパッド (gamepad_input.rs 9542)、native 動画の閉じる (native_video.rs の 7 か所は `_immediate`)、viewer context の閉じる (viewer_context_registry.rs 7309)、コレクション (collection_grid.rs) |
-| `transfer_terminal_close_return` (close_return.rs) | `FullscreenCloseState::Terminal(CloseReturn)` | 移す時点で `resolve_close_return_navigation`、結果を `CloseReturnEffect` に凍結 | 全画面の viewport の × / OS の閉じる (ui_fullscreen.rs 28369・28542 の `transfer_projected_terminal_close_return`)、viewport の退役 (viewport_retirement.rs 71・133)、viewer context の閉じる (app.rs 68812・69858・72790・105545、viewer_context_registry.rs 7303) |
+| `handle_fullscreen_close_request` (app.rs) | `FullscreenCloseState::Live` / `LiveWithPresentation` | 消化 (`take_close_return_navigation`) の時点で `resolve_close_return_navigation` | 全画面の Esc・Enter・右クリック (ui_fullscreen.rs 34780・48006)、ゲームパッド (gamepad_input.rs 9542)、native 動画の閉じる (native_video.rs の 7 か所は `_immediate`) |
+| `transfer_terminal_close_return` (close_return.rs) | `FullscreenCloseState::Terminal(CloseReturn)` | 移す時点で `resolve_close_return_navigation`、結果を `CloseReturnEffect` に凍結 | 全画面の viewport の × / OS の閉じる (ui_fullscreen.rs 28369・28542 の `transfer_projected_terminal_close_return`)、viewport の退役 (viewport_retirement.rs 71・133)、viewer context の閉じる (app.rs 68812・69858・72790・105545) |
+
+(viewer_context_registry.rs 7303・7309 と collection_grid.rs 9217 はテストの中の呼び出しで、製品の入口ではない。)
+
+resolver を直接使う所がもう 1 つある: トレイへの閉じる (`resolve_return_to_parent_nav`、
+startup_list_restore.rs 458)。`take_close_return_navigation` を通らず、resolver が `Direct` を返し、
+それが保存済みの起動時の一覧と一致するときだけ読み込み、それ以外は `close_fullscreen` する。戻り値の
+型を変えるので実装の対象。`PinnedList` のときは今の「それ以外」(閉じるだけ) に入る。
+
+resolver を通らない閉じる (意図して L2 へ戻すもの、変えない): ゲームパッド・リングの `VideoFullscreen`
+(gamepad_input.rs 9551) と egui 動画の `VideoCloseFullscreen` (native_video.rs 12863) は
+`close_fullscreen_to_page_list` を直接呼ぶ。全画面の BS も同じく L2。
 
 ほかに `chosen_zip_list_return` (書庫の一覧から選んだ内側の本) が `LiveZipListReturn` を作るが、
 これは書庫の中の一覧へ戻るので★固定の範囲の内側に留まる (固定した ZIP の中)。今回は変えない。
 
 消化する所は `take_pending_return_to_parent_nav[_with_focus]` (update の合流点 app.rs 62126・106043、
-`handle_fullscreen_close_request_immediate`) だけで、どれも `take_close_return_navigation` を通る。
-**入口がいくつあっても、戻り先は `resolve_close_return_navigation` の 1 か所で決まる**。
+`handle_fullscreen_close_request_immediate`) で、どれも `take_close_return_navigation` を通る。
+**親へ戻る閉じる要求の戻り先は、入口がいくつあっても `resolve_close_return_navigation` の 1 か所で決まる**。
 直す場所はここ 1 か所にする。
 
 ### 2.2 場合ごと
@@ -66,11 +81,22 @@ pub(super) enum CloseReturnTarget {
     /// 今までの戻り先 (ナビと、着地後に選ぶ名前)。
     Navigation { nav: AddressBarNav, select_after_load: Option<String> },
     /// ★固定の範囲が受け付けない戻り先の代わりに、固定の一覧へ戻る (§1.947)。
-    PinnedList,
+    PinnedList { anchor: PinnedListAnchor },
+}
+
+/// 固定の一覧へ戻ったときにカーソルを置く項目。index ではなく SnapshotKey で持ち、
+/// 実行時に今の★固定の中で引き直す (凍結から消化までの間に★固定が替わっても誤った行を選ばない)。
+pub(super) struct PinnedListAnchor {
+    /// 閉じる前に表示していたページ・画像 (ZipImage / PdfPage を含む) のキー。
+    page: Option<SnapshotKey>,
+    /// 閉じる前の入れ物 (effective_folder) のキー。
+    container: Option<SnapshotKey>,
 }
 ```
 
-`CloseReturnEffect` (Terminal に凍結する効果) にも `PinnedList` を足す。
+`CloseReturnEffect` (Terminal に凍結する効果) にも `PinnedList { anchor }` を足す。anchor は resolver が
+決める時点で取る。Live も Terminal も resolver は viewer を畳む前に呼ばれるので、表示中のページを読める
+(Terminal は teardown の前に凍結する既存の順序を使う)。
 
 ### 3.2 戻り先を決める規則 (★固定の範囲の所有者に聞く)
 
@@ -79,14 +105,23 @@ pub(super) enum CloseReturnTarget {
 **同じ述語** `snapshot_scope_allows_open(path, owner)` を、受付と同じ owner で使う。
 こうすると「決めた戻り先を受付が断る」組み合わせが、構造上なくなる (§1 の不変条件)。
 
-- 判定の対象は、パスを持って受付に入るナビだけ。今の関数が返し得るナビのうち、少なくとも
-  `Direct` (owner = `Navigation`) と `CollectionSource` (owner = `CollectionGridPhysical`) がそれに当たる
-  (設計担当のコード読み)。**実装担当は、この関数が返し得る全ナビを列挙し、どれが
-  `snapshot_scope_allows_open` を通るかをコードで確かめて、その全部を同じ判定に掛ける**。
-  パスを持たないナビ (`EverythingResults`・`Bookmarks`・`RatingViewBack`・`ZipListReturn` など) は、
-  受付で★固定の判定を受けないことを確かめたうえで対象外にする。
-- 判定の述語を複製しない。ナビ → (パス, owner) の対応を 1 つの関数に置き、受付側と食い違わないように
-  する (できれば受付側もこの対応を使う。範囲を広げすぎるなら resolver 側だけでよい)。
+- 判定の対象は **ナビの variant ではなく、そのナビが内部で解決する遷移先と owner**。resolver が返す
+  8 種のナビと範囲判定 (独立レビューの照合、`close_return.rs` 675〜724):
+
+  | ナビ | 範囲判定と owner | 扱い |
+  | --- | --- | --- |
+  | `Direct` (展開・スマートフォルダの帰路も含む) | あり。`Navigation` | パスで判定 |
+  | `CollectionSource` | あり。`CollectionGridPhysical(owner)` | パスと owner で判定 |
+  | `RatingViewBack` | 状態による。`rating_view_back` は (a) `zip_nav_back`、(b) スタックが 1 段なら評価一覧の root へ、(c) 2 段以上なら `start_rating_physical_restore` で一つ前の物理パスへ。(c) は準備結果の採用前に `RatingPhysical` で範囲判定される | (c) のときだけ、その物理パスと owner で判定 |
+  | `ZipListReturn` | 入れ物の open 受付を通らない (既存の ticket / plan を検証) | 対象外 |
+  | `EverythingResults`・`Collection`・`Bookmarks`・`ReadingHistory(Return)` | 範囲判定なし (結果一覧・root・合成の一覧への復帰) | 対象外 |
+
+- `RatingViewBack` の行き先を resolver で読み直すために、`rating_view_back` の分岐を複製しない。
+  `rating_view_back` を「純粋な計画 (`RatingViewBackPlan` = ZipBack / RatingRoot / PhysicalRestore(restore)
+  / None) を返す関数」と「計画を実行する関数」に分け、resolver も BS も同じ計画を使う。
+- 判定の述語を複製しない。「戻り先 → (パス, owner)」の対応を 1 つの関数に置き、受付と同じ
+  `snapshot_scope_allows_open` に渡す。実装担当は、上の表をコードで確かめ直し、食い違いがあれば
+  設計担当へ返す。
 - 親が無い (`current.parent()` が None) ときの今の扱い (戻り先なし → 閉じるだけ) は変えない。
 
 ### 3.3 `PinnedList` の実行
@@ -106,10 +141,21 @@ pub(super) enum CloseReturnTarget {
     閉じるだけで終わる。今の `snapshot_return_to_list_view` は起点の判定より前に EPUB の lease を
     取ろうとするので、起点の判定を先にする (BS の動きは変えない)。
   - **カーソル**: 閉じる経路は今まで「閉じた本を親の一覧で選ぶ」(`select_after_load`) 契約を持つ。
-    固定の一覧へ戻るときも、閉じた入れ物を持つ★固定の項目 (`snapshot_owner_entry(閉じる前の
-    effective_folder)`) にカーソルを置き、見える位置へスクロールする。既存のカーソル・スクロールの仕組み
-    を使い、新しい pending の旗を足さない。`select_after_load` は**設定しない** (読み込みを通らないので、
-    残ると次の無関係な読み込みで適用されてしまう)。BS は今のまま (カーソルなし・先頭) にする。
+    固定の一覧へ戻るときも、anchor から★固定の項目を引いてカーソルを置き、見える位置へスクロールする。
+    引く順: (1) `anchor.page` が★固定の項目に完全一致すればその項目 (ページ単位で固定した PdfPage /
+    ZipImage)、(2) `anchor.container` の所属先 (`snapshot_owner_entry`)、(3) どちらも無ければカーソルなし・
+    先頭 (BS と同じ)。既存のカーソル・スクロールの仕組みを使い、新しい pending の旗を足さない。
+    `select_after_load` は**設定しない** (読み込みを通らないので、残ると次の無関係な読み込みで適用されて
+    しまう)。BS は今のまま (カーソルなし・先頭) にする。
+  - **一覧の識別情報の復元**: 今の `snapshot_return_to_list_view` は items・`current_folder`・address
+    などを戻すが、`archive_source_override` を戻さない。`effective_folder()` は override を優先するので、
+    固定の一覧から EPUB・変換した書庫を開いて戻ると、表示は起点なのに論理的な現在地は閉じた書庫のまま
+    になる (BS にもある既存の不足、独立レビューの指摘)。★固定を有効にした時点の起点の一覧の
+    override (通常のフォルダなら None、変換した書庫のページ一覧で固定したなら元のファイル) を Snapshot に
+    取っておき、一覧への差し替えで戻す。差し替えは BS と共有の関数なので、BS の不足も同時に直る
+    (BS の戻り先は変えず、論理的な現在地だけが正しくなる)。実装担当は、`effective_folder()`・
+    `current_location_root`・アドレス・BS の行き先など、一覧の識別に使う他の値も差し替えで起点の値に
+    戻るかを確かめ、漏れがあれば同じ所で戻す (無関係な状態の一括 reset はしない)。
 - Terminal の凍結から消化までの間に★固定が解除された・起点が変わった場合は、差し替えずに閉じるだけで
   終える (固定の一覧が無いので)。まれな組み合わせとして扱い、仕組みは足さない。
 
@@ -147,9 +193,18 @@ BS は★固定中なら起点以外どこからでも固定の一覧へ戻る�
 状態遷移 (App を組み立て、閉じる要求 → 消化 → 状態):
 
 1. 物理フォルダ P で★固定 = [book.pdf, 画像, …]。book.pdf を「ページを直接開く」ON で開いて全画面 →
-   閉じる要求 → 消化: 全画面が閉じ、items が固定の一覧、`current_folder == origin`、★固定は有効のまま、
-   範囲外のトーストが出ない、カーソルが book.pdf の項目。
+   閉じる要求 → 消化: 全画面が閉じ、items が固定の一覧、`current_folder == origin`、
+   `effective_folder() == origin`、★固定は有効のまま、範囲外のトーストが出ない、カーソルが book.pdf の項目。
 2. 1 と同じ形を ZIP・CBZ・EPUB (`archive_source_override`)・変換した RAR (override)・画像だけのフォルダの本で。
+   EPUB・変換書庫では、戻った後の `archive_source_override` が起点の値 (None) で、続けて★固定を解除した
+   後の現在地・BS の行き先も起点に基づくこと。BS で戻った場合も同じ (共有の差し替え)。
+2a. 変換した書庫のページ一覧で★固定 (起点の override = 元のファイル) → 固定の一覧の外へ移ってから戻る →
+    override が元のファイルに戻ること。
+2b. ★固定 = [PDF の 3 ページ目 (PdfPage)、別の画像]。別の画像から Ctrl+↑↓ でその PDF に入り、全画面で
+    閉じる → カーソルが PdfPage の項目 (anchor.page)。固定していないページで閉じた場合は anchor.container
+    の所属先、無ければカーソルなし。
+2c. 評価一覧 → 物理の子 → PDF のページ一覧で★固定、または評価の物理遷移が 2 段以上ある状態で★固定の
+    入れ物を閉じる → `RatingViewBack` の物理の行き先が範囲外なら固定の一覧、範囲内なら今までどおり。
 3. 固定したフォルダ A の中の Z.zip を開いて閉じる → 今までどおり A の一覧へ戻り Z を選ぶ (Direct のまま)。
 4. PDF のページ一覧で★固定 (origin = PDF) → ページを開いて閉じる → 全画面が閉じるだけ、一覧は固定の一覧の
    まま、トーストなし。
@@ -157,6 +212,13 @@ BS は★固定中なら起点以外どこからでも固定の一覧へ戻る�
 6. `handle_fullscreen_close_request_immediate` (native 動画の経路) で 1 と同じ結果。
 7. 「ページを直接開く」OFF で閉じる → L2 (変わらない)。全画面の BS → L2 (変わらない)。
 8. Terminal の凍結後に★固定を解除してから消化 → 差し替えず閉じるだけ、トーストなし。
+8a. `LiveWithPresentation` の描画資源が `PinnedList` で使われずに捨てられること。Focus が 1 回だけ送られる
+    こと。同じフレームで 2 回 take しても 2 回差し替えないこと。EPUB を起点にした★固定で、起点で閉じる
+    (lease を取りに行かず、トーストなし)。main 以外の context (独立の別窓) の items・cursor が変わらないこと。
+8b. 連動した静止画の別窓 (linked still) の × で、固定の一覧へ戻り、その viewport が実際に終了すること
+    (既存の keep-alive の後始末、ui_fullscreen.rs 28578)。
+8c. トレイへの閉じる (`resolve_return_to_parent_nav`): ★固定で範囲外なら閉じるだけ、範囲内の親で保存済み
+    の一覧と一致すれば今までどおり読み込む。
 9. resolver の単体: 範囲内の親なら `Navigation(Direct)`、範囲外なら `PinnedList`、★固定なしなら今までどおり。
    `CollectionSource` など、受付で★固定の判定を受ける他のナビも同じ。
 
