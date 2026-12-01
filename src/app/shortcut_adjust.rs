@@ -37,6 +37,8 @@ pub(crate) struct ShortcutAdjustOutcome {
 #[derive(Clone, Copy)]
 pub(crate) enum ShortcutAdjustToast {
     Value,
+    /// 本文に層の名前を含めない通知。見開きの書き先は末尾に出す。
+    ValueScopeInSuffix,
     Pages,
     Cleared,
     Standard,
@@ -56,7 +58,8 @@ impl ShortcutAdjustOutcome {
             return text;
         }
         let suffix = match kind {
-            ShortcutAdjustToast::Value => {
+            ShortcutAdjustToast::Value | ShortcutAdjustToast::ValueScopeInSuffix => {
+                let scope_in_suffix = matches!(kind, ShortcutAdjustToast::ValueScopeInSuffix);
                 let created = self.pages.iter().any(|page| page.created_override);
                 if !same_layer || created {
                     let mut pages: Vec<_> = self.pages.iter().collect();
@@ -66,7 +69,7 @@ impl ShortcutAdjustOutcome {
                     });
                     let details = pages
                         .into_iter()
-                        .filter(|page| !same_layer || page.created_override)
+                        .filter(|page| scope_in_suffix || !same_layer || page.created_override)
                         .map(|page| {
                             format!(
                                 "{}は{}",
@@ -81,6 +84,8 @@ impl ShortcutAdjustOutcome {
                         .collect::<Vec<_>>()
                         .join("・");
                     format!("（見開きの 2 ページ: {details}）")
+                } else if scope_in_suffix {
+                    format!("（見開きの 2 ページ: {label}）")
                 } else {
                     "（見開きの 2 ページ）".to_owned()
                 }

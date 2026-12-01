@@ -200,9 +200,11 @@ impl App {
             "白黒漫画モデルの選択".into(),
             |params| params.manga_upscale = next.clone(),
         );
-        self.show_feedback_toast(outcome.toast(crate::app::ShortcutAdjustToast::Value, |_| {
-            "白黒漫画モデルの選択を変更しました".to_owned()
-        }));
+        self.show_feedback_toast(
+            outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix, |_| {
+                "白黒漫画モデルの選択を変更しました".to_owned()
+            }),
+        );
     }
     pub(crate) fn apply_manga_key_action(
         &mut self,
@@ -273,12 +275,14 @@ impl App {
             },
         );
         if mode == AiFeatureMode::Light {
-            self.show_feedback_warning(outcome.toast(crate::app::ShortcutAdjustToast::Value,
+            self.show_feedback_warning(outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix,
                 |_| "白黒漫画モデルの保存済み選択は保持しました。このモードで変更できない通常のモデルも保持します。".to_owned()));
         } else {
-            self.show_feedback_toast(outcome.toast(crate::app::ShortcutAdjustToast::Value, |_| {
-                "AI アップスケールと白黒漫画モデルをリセットしました".to_owned()
-            }));
+            self.show_feedback_toast(
+                outcome.toast(crate::app::ShortcutAdjustToast::ValueScopeInSuffix, |_| {
+                    "AI アップスケールと白黒漫画モデルをリセットしました".to_owned()
+                }),
+            );
         }
     }
     fn manga_preferences_view(&self) -> PreferencesView {

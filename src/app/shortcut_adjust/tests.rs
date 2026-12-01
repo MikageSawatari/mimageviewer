@@ -485,6 +485,97 @@ fn spread_shortcut_11_other_adjustment_actions_share_both_page_edit() {
 }
 
 #[test]
+fn spread_shortcut_11b_manga_and_ai_reset_handler_toasts_include_shared_scope() {
+    for scope in ["標準", "お気に入り", "個別"] {
+        let ctx = egui::Context::default();
+        let mut app = spread_app(&ctx);
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        match scope {
+            "お気に入り" => {
+                favorite(
+                    &mut app,
+                    "標準の場所",
+                    "c:/page-turn",
+                    AdjustParams::default(),
+                );
+            }
+            "個別" => {
+                app.set_page_params(0, params(12.0, None));
+                app.set_page_params(1, params(22.0, None));
+            }
+            _ => {}
+        }
+        assert_eq!(app.shortcut_adjust_pages(0).len(), 2);
+        let suffix = format!("（見開きの 2 ページ: {scope}）");
+        send_action(&mut app, &ctx, KeyAction::FsMangaScopeCycle);
+        assert_eq!(
+            toast(&app),
+            format!("白黒漫画モデルの選択を変更しました{suffix}")
+        );
+        send_action(&mut app, &ctx, KeyAction::FsAiModelReset);
+        assert_eq!(
+            toast(&app),
+            format!("AI アップスケールと白黒漫画モデルをリセットしました{suffix}")
+        );
+        // Lightの警告側も、同じhandlerから通常モデルをリセットする。
+        send_action(&mut app, &ctx, KeyAction::FsAiModelAuto);
+        app.settings.ai_feature_mode = AiFeatureMode::Light;
+        send_action(&mut app, &ctx, KeyAction::FsAiModelReset);
+        assert_eq!(
+            toast(&app),
+            format!(
+                "白黒漫画モデルの保存済み選択は保持しました。このモードで変更できない通常のモデルも保持します。{suffix}"
+            )
+        );
+    }
+}
+
+#[test]
+fn spread_shortcut_11c_manga_and_ai_reset_handler_toasts_keep_single_page_wording() {
+    let ctx = egui::Context::default();
+    let mut app = spread_app(&ctx);
+    app.spread_mode = SpreadMode::Single;
+    app.mangajanai_addon
+        .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+    send_action(&mut app, &ctx, KeyAction::FsMangaScopeCycle);
+    assert_eq!(toast(&app), "白黒漫画モデルの選択を変更しました");
+    send_action(&mut app, &ctx, KeyAction::FsAiModelReset);
+    assert_eq!(
+        toast(&app),
+        "AI アップスケールと白黒漫画モデルをリセットしました"
+    );
+    send_action(&mut app, &ctx, KeyAction::FsAiModelAuto);
+    app.settings.ai_feature_mode = AiFeatureMode::Light;
+    send_action(&mut app, &ctx, KeyAction::FsAiModelReset);
+    assert_eq!(
+        toast(&app),
+        "白黒漫画モデルの保存済み選択は保持しました。このモードで変更できない通常のモデルも保持します。"
+    );
+}
+
+#[test]
+fn spread_shortcut_11d_manga_handler_toast_identifies_mixed_scopes_and_created_override() {
+    for created in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = spread_app(&ctx);
+        app.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::Snapshot::installed_for_test(1).state);
+        app.set_page_params(if created { 0 } else { 1 }, params(12.0, None));
+        send_action(&mut app, &ctx, KeyAction::FsMangaScopeCycle);
+        let details = if created {
+            "左は個別・右は個別を作成"
+        } else {
+            "左は標準・右は個別"
+        };
+        assert_eq!(
+            toast(&app),
+            format!("白黒漫画モデルの選択を変更しました（見開きの 2 ページ: {details}）")
+        );
+    }
+}
+
+#[test]
 fn spread_shortcut_13_toast_formatter_covers_scopes_creation_and_noop() {
     let pages = [
         ShortcutAdjustPage {
