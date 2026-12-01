@@ -722,6 +722,17 @@ impl AiRuntime {
         }
     }
 
+    /// Attached lifecycle fixture with no ORT environment, GPU, worker process, or model.
+    #[cfg(test)]
+    pub(crate) fn attached_trt_for_test() -> Self {
+        let mut runtime = Self::empty_for_test();
+        runtime.backend.requested = AiBackend::TensorRt;
+        runtime.backend.effective = AiBackend::TensorRt;
+        runtime.trt_worker_lifecycle =
+            super::trt_worker_lifecycle::TrtWorkerLifecycleOwner::attached_for_route_test();
+        runtime
+    }
+
     /// CPU session supplied by an isolated test's directly loaded vendor ORT.
     /// Reuse the production cache entry construction without touching data_dir,
     /// DLL extraction, ORT_INIT, or any GPU provider.
@@ -808,15 +819,17 @@ impl AiRuntime {
     pub fn trt_route_generation(
         &self,
         kind: ModelKind,
+        source: Option<&super::trt_model_source::TrtModelSource>,
     ) -> super::trt_worker_lifecycle::TrtRouteGeneration {
-        self.trt_worker_lifecycle.route_generation(kind)
+        self.trt_worker_lifecycle.route_generation(kind, source)
     }
 
     pub fn trt_route_or_begin(
         &self,
         kind: ModelKind,
+        source: Option<&super::trt_model_source::TrtModelSource>,
     ) -> super::trt_worker_lifecycle::TrtInferenceRoute {
-        self.trt_worker_lifecycle.route_or_begin(kind)
+        self.trt_worker_lifecycle.route_or_begin(kind, source)
     }
 
     /// 指定モデルのセッションがロード済みか確認する。

@@ -829,7 +829,7 @@ impl MaterializeSession {
                 .admit(&params, materials.policy.feature_mode, cancel)
                 .ok_or_else(|| "実体化をキャンセルしました".to_owned())?;
             materials.manga = crate::mangajanai_addon::AdmissionSnapshot::Ready(snapshot.clone());
-            Some(snapshot)
+            Some(snapshot.models)
         } else {
             None
         };
@@ -1988,7 +1988,7 @@ mod tests {
         );
         context.stage = crate::bake_stage::BakeStage::Ai;
         context.ai_materials = Some(crate::books::BookAiMaterials {
-            manga: AdmissionSnapshot::Ready(missing.clone()),
+            manga: AdmissionSnapshot::Ready(missing.clone().into()),
             manager: context.ai_model_manager.clone(),
             policy: crate::books::BookAiPolicy {
                 feature_mode: crate::settings::AiFeatureMode::HighQuality,
@@ -2006,7 +2006,7 @@ mod tests {
             .unwrap();
         let installed = Arc::new(Snapshot::installed_for_test(2));
         let mut next = context.clone();
-        next.ai_materials.as_mut().unwrap().manga = AdmissionSnapshot::Ready(installed);
+        next.ai_materials.as_mut().unwrap().manga = AdmissionSnapshot::Ready(installed.into());
         let new = session.load_page_edits(&next, &cancel, generation).unwrap();
         assert_ne!(old.fingerprint, new.fingerprint);
         let info = (old.snapshot.ai.as_ref().unwrap().run)(

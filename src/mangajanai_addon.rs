@@ -6,6 +6,9 @@ use std::sync::{Arc, mpsc};
 
 use crate::addon::{AddonEvent, AddonKind, AddonOperation, FileKind, InstallProgress, ModelIndex};
 use crate::ai::ModelKind;
+use crate::mangajanai_trt_addon::{
+    self as trt, TrtEngineSnapshot, TrtEngineState, TrtEngineUnavailable,
+};
 
 pub const MODEL_ID: &str = "mangajanai-v1-fp16";
 // License provenance, not a choice between licenses.
@@ -197,26 +200,44 @@ impl Snapshot {
     }
 }
 
-/// A scan demand is not an AI job queue. Consumers await readiness before
-/// admitting a request, then keep exactly one immutable snapshot throughout it.
+/// One atomic capture of independently versioned immutable resources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MangaAdmitted {
+    pub models: Arc<Snapshot>,
+    pub engines: Arc<TrtEngineSnapshot>,
+}
+impl MangaAdmitted {
+    pub fn models_only(models: Arc<Snapshot>) -> Self {
+        Self {
+            models,
+            engines: Arc::new(TrtEngineSnapshot::missing()),
+        }
+    }
+}
+impl From<Arc<Snapshot>> for MangaAdmitted {
+    fn from(models: Arc<Snapshot>) -> Self {
+        Self::models_only(models)
+    }
+}
+/// A scan demand is not an AI job queue. Consumers only wait for model readiness.
 #[derive(Clone)]
 pub struct SnapshotSource {
-    shared: Arc<(std::sync::Mutex<Arc<Snapshot>>, std::sync::Condvar)>,
+    shared: Arc<(std::sync::Mutex<MangaAdmitted>, std::sync::Condvar)>,
     demand: mpsc::SyncSender<()>,
     repaint: Arc<std::sync::Mutex<Option<egui::Context>>>,
 }
 #[derive(Clone)]
 pub enum AdmissionSnapshot {
-    Ready(Arc<Snapshot>),
+    Ready(MangaAdmitted),
     Preparing(SnapshotSource),
 }
 impl AdmissionSnapshot {
     pub fn capture(source: SnapshotSource) -> Self {
-        let snapshot = source.snapshot();
-        if matches!(snapshot.state, InstallationState::Checking) {
+        let admitted = source.admitted();
+        if matches!(admitted.models.state, InstallationState::Checking) {
             Self::Preparing(source)
         } else {
-            Self::Ready(snapshot)
+            Self::Ready(admitted)
         }
     }
     pub fn admit(
@@ -224,15 +245,18 @@ impl AdmissionSnapshot {
         params: &crate::adjustment::AdjustParams,
         mode: crate::settings::AiFeatureMode,
         cancel: &AtomicBool,
-    ) -> Option<Arc<Snapshot>> {
+    ) -> Option<MangaAdmitted> {
         match self {
-            Self::Ready(snapshot) => Some(snapshot.clone()),
+            Self::Ready(admitted) => Some(admitted.clone()),
             Self::Preparing(source) => source.admit(params, mode, cancel),
         }
     }
 }
 impl SnapshotSource {
     pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.admitted().models
+    }
+    pub fn admitted(&self) -> MangaAdmitted {
         self.shared
             .0
             .lock()
@@ -250,24 +274,24 @@ impl SnapshotSource {
             ctx.request_repaint();
         }
     }
-    /// Worker only. Cancellation bounds the condvar wait, without lock polling.
+    /// Worker only. Engine Checking never extends the model readiness wait.
     pub fn admit(
         &self,
         params: &crate::adjustment::AdjustParams,
         mode: crate::settings::AiFeatureMode,
         cancel: &AtomicBool,
-    ) -> Option<Arc<Snapshot>> {
-        let snapshot = self.snapshot();
+    ) -> Option<MangaAdmitted> {
+        let admitted = self.admitted();
         if params.manga_overlay().is_none()
             || mode == crate::settings::AiFeatureMode::Disabled
-            || !matches!(snapshot.state, InstallationState::Checking)
+            || !matches!(admitted.models.state, InstallationState::Checking)
         {
-            return Some(snapshot);
+            return Some(admitted);
         }
         self.request_scan();
         let (lock, changed) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        while matches!(state.state, InstallationState::Checking) {
+        while matches!(state.models.state, InstallationState::Checking) {
             if cancel.load(Ordering::Acquire) {
                 return None;
             }
@@ -280,12 +304,13 @@ impl SnapshotSource {
     }
     #[cfg(test)]
     pub(crate) fn fixed(snapshot: Snapshot) -> Self {
+        Self::fixed_admitted(MangaAdmitted::models_only(Arc::new(snapshot)))
+    }
+    #[cfg(test)]
+    pub(crate) fn fixed_admitted(admitted: MangaAdmitted) -> Self {
         let (demand, _) = mpsc::sync_channel(1);
         Self {
-            shared: Arc::new((
-                std::sync::Mutex::new(Arc::new(snapshot)),
-                std::sync::Condvar::new(),
-            )),
+            shared: Arc::new((std::sync::Mutex::new(admitted), std::sync::Condvar::new())),
             demand,
             repaint: Default::default(),
         }
@@ -377,32 +402,69 @@ fn readd(root: &Path, cancel: &AtomicBool) -> Result<InstallationState, String> 
 enum Task {
     Startup,
     Scan,
+    EngineStartup,
+    EngineScan,
     Install,
     ReserveRemoval,
     Readd,
+    EngineInstall,
+    EngineReadd,
+    EngineReserveRemoval,
+}
+impl Task {
+    fn is_engine(self) -> bool {
+        matches!(
+            self,
+            Self::EngineStartup
+                | Self::EngineScan
+                | Self::EngineInstall
+                | Self::EngineReadd
+                | Self::EngineReserveRemoval
+        )
+    }
+    fn is_install(self) -> bool {
+        matches!(self, Self::Install | Self::EngineInstall)
+    }
+}
+/// Completion target is explicit even when the same worker serves both packs.
+pub enum MangaAddonEvent {
+    Models(AddonEvent),
+    Engines(AddonEvent),
 }
 enum Message {
     Progress(InstallProgress),
+    ModelsReady(InstallationState),
     Complete {
-        state: InstallationState,
-        event: AddonEvent,
+        models: Option<InstallationState>,
+        engines: Option<TrtEngineState>,
+        event: MangaAddonEvent,
     },
 }
 struct Running {
     task: Task,
     rx: mpsc::Receiver<Message>,
     cancel: Arc<AtomicBool>,
+    next: mpsc::Sender<ScheduledTask>,
+}
+struct ScheduledTask {
+    task: Task,
+    cancel: Arc<AtomicBool>,
 }
 enum Worker {
     Unstarted,
     Idle,
     Running(Running),
+    /// One accepted model operation, dispatched only after engine I/O ends.
+    DrainingFor {
+        running: Running,
+        next: ScheduledTask,
+    },
 }
 
-/// App owns exactly one of these. All I/O, including the startup pack check,
-/// runs on its exclusive addon worker. UI methods only publish/capture values.
+/// One GUI owner and one exclusive I/O worker for both independently versioned packs.
 pub struct MangaJaNaiAddon {
     root: PathBuf,
+    engine_root: PathBuf,
     source: SnapshotSource,
     demand_rx: mpsc::Receiver<()>,
     worker: Worker,
@@ -414,13 +476,15 @@ impl Default for MangaJaNaiAddon {
     fn default() -> Self {
         #[cfg(not(test))]
         {
-            Self::new(addon_root())
+            Self::new_with_roots(addon_root(), trt::addon_root())
         }
         #[cfg(test)]
         {
-            // App::default-based headless tests must never consume a real profile's marker.
             let root = tempfile::tempdir().expect("MangaJaNai test profile");
-            let mut owner = Self::new(root.path().to_owned());
+            let mut owner = Self::new_with_roots(
+                root.path().join("mangajanai"),
+                root.path().join("mangajanai-trt"),
+            );
             owner._test_root = Some(root);
             owner
         }
@@ -432,23 +496,35 @@ impl MangaJaNaiAddon {
         self.worker = Worker::Idle;
         self.publish(state);
     }
+    #[cfg(test)]
+    pub(crate) fn set_engine_state_for_test(&mut self, state: TrtEngineState) {
+        self.worker = Worker::Idle;
+        self.publish_pair(None, Some(state));
+    }
     pub fn new(root: PathBuf) -> Self {
-        let snapshot = Arc::new(Snapshot {
-            generation: 0,
-            state: InstallationState::Checking,
-        });
-        let (demand, demand_rx) = mpsc::sync_channel(1);
-        let source = SnapshotSource {
-            shared: Arc::new((
-                std::sync::Mutex::new(snapshot.clone()),
-                std::sync::Condvar::new(),
-            )),
-            demand,
-            repaint: Default::default(),
+        let engine_root = root.with_file_name("mangajanai-trt");
+        Self::new_with_roots(root, engine_root)
+    }
+    pub fn new_with_roots(root: PathBuf, engine_root: PathBuf) -> Self {
+        let admitted = MangaAdmitted {
+            models: Arc::new(Snapshot {
+                generation: 0,
+                state: InstallationState::Checking,
+            }),
+            engines: Arc::new(TrtEngineSnapshot {
+                generation: 0,
+                state: TrtEngineState::Checking,
+            }),
         };
+        let (demand, demand_rx) = mpsc::sync_channel(1);
         Self {
             root,
-            source,
+            engine_root,
+            source: SnapshotSource {
+                shared: Arc::new((std::sync::Mutex::new(admitted), std::sync::Condvar::new())),
+                demand,
+                repaint: Default::default(),
+            },
             demand_rx,
             worker: Worker::Unstarted,
             progress: InstallProgress::Idle,
@@ -459,8 +535,14 @@ impl MangaJaNaiAddon {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    pub fn engine_root(&self) -> &Path {
+        &self.engine_root
+    }
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.source.snapshot()
+    }
+    pub fn engine_snapshot(&self) -> Arc<TrtEngineSnapshot> {
+        self.source.admitted().engines
     }
     pub fn snapshot_source(&self) -> SnapshotSource {
         self.source.clone()
@@ -475,67 +557,122 @@ impl MangaJaNaiAddon {
     pub fn progress(&self) -> &InstallProgress {
         &self.progress
     }
+    pub fn engine_progress(&self) -> &InstallProgress {
+        &self.progress
+    }
     pub fn is_busy(&self) -> bool {
+        match &self.worker {
+            Worker::Idle => false,
+            Worker::Running(running) => !running.task.is_engine(),
+            Worker::Unstarted | Worker::DrainingFor { .. } => true,
+        }
+    }
+    pub fn engine_is_busy(&self) -> bool {
         !matches!(self.worker, Worker::Idle)
     }
     pub fn operation(&self) -> AddonOperation {
-        match &self.worker {
-            Worker::Running(running) => match running.task {
-                Task::Install if running.cancel.load(Ordering::Relaxed) => {
-                    AddonOperation::Cancelling
-                }
-                Task::Install => AddonOperation::Installing,
-                Task::ReserveRemoval => AddonOperation::Removing,
-                _ => AddonOperation::None,
-            },
+        self.operation_for(false)
+    }
+    pub fn engine_operation(&self) -> AddonOperation {
+        self.operation_for(true)
+    }
+    fn operation_for(&self, engines: bool) -> AddonOperation {
+        let (task, cancelling) = match &self.worker {
+            Worker::Running(running) => (running.task, running.cancel.load(Ordering::Relaxed)),
+            Worker::DrainingFor { next, .. } if !engines => {
+                (next.task, next.cancel.load(Ordering::Relaxed))
+            }
+            Worker::DrainingFor { running, .. } => {
+                (running.task, running.cancel.load(Ordering::Relaxed))
+            }
+            _ => return AddonOperation::None,
+        };
+        if task.is_engine() != engines {
+            return AddonOperation::None;
+        }
+        match task {
+            Task::Install | Task::EngineInstall if cancelling => AddonOperation::Cancelling,
+            Task::Install | Task::EngineInstall => AddonOperation::Installing,
+            Task::ReserveRemoval | Task::EngineReserveRemoval => AddonOperation::Removing,
             _ => AddonOperation::None,
         }
     }
     fn publish(&mut self, state: InstallationState) {
+        self.publish_pair(Some(state), None);
+    }
+    fn publish_pair(&mut self, models: Option<InstallationState>, engines: Option<TrtEngineState>) {
         let mut current = self
             .source
             .shared
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if current.state != state {
-            *current = Arc::new(Snapshot {
-                generation: current.generation + 1,
-                state,
-            });
-            self.source.shared.1.notify_all();
+        if let Some(state) = models {
+            if current.models.state != state {
+                current.models = Arc::new(Snapshot {
+                    generation: current.models.generation + 1,
+                    state,
+                });
+            }
         }
+        if let Some(state) = engines {
+            if current.engines.state != state {
+                current.engines = Arc::new(TrtEngineSnapshot {
+                    generation: current.engines.generation + 1,
+                    state,
+                });
+            }
+        }
+        self.source.shared.1.notify_all();
     }
-
-    /// Await startup readiness when requested by first use or the AI settings page.
-    /// A settled state never starts verification here. Explicit rescan uses rescan().
     pub fn request_scan(&mut self) -> Result<(), String> {
+        // A model demand must never rescan a settled model because only its
+        // independent engine resource is Checking (notably during readd confirm).
         if !matches!(self.snapshot().state, InstallationState::Checking) {
             return Ok(());
         }
         let result = match &self.worker {
             Worker::Unstarted => self.start(Task::Startup),
             Worker::Idle => self.start(Task::Scan),
-            // Startup now always settles readiness itself. A demand during it
-            // needs no follow-up scan, including one already queued by a worker.
-            Worker::Running(_) => Ok(()),
+            Worker::Running(_) | Worker::DrainingFor { .. } => Ok(()),
         };
         if result.is_err() {
             self.publish(InstallationState::Missing);
         }
         result
     }
+    pub fn request_engine_scan(&mut self) -> Result<(), String> {
+        if !matches!(self.engine_snapshot().state, TrtEngineState::Checking) {
+            return Ok(());
+        }
+        let result = match &self.worker {
+            Worker::Unstarted => self.start(Task::Startup),
+            Worker::Idle => self.start(Task::EngineScan),
+            Worker::Running(_) | Worker::DrainingFor { .. } => Ok(()),
+        };
+        if let Err(message) = &result {
+            self.publish_pair(
+                None,
+                Some(TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(
+                    message.clone(),
+                ))),
+            );
+        }
+        result
+    }
     pub fn rescan(&mut self) -> Result<(), String> {
-        self.ensure_idle()?;
+        self.ensure_model_available(false)?;
         if matches!(self.snapshot().state, InstallationState::RemovalPending) {
             return Ok(());
         }
         self.start(Task::Scan)?;
-        self.publish(InstallationState::Checking);
+        self.publish_pair(
+            Some(InstallationState::Checking),
+            Some(TrtEngineState::Checking),
+        );
         Ok(())
     }
     pub fn start_install(&mut self) -> Result<(), String> {
-        self.ensure_idle()?;
         let task = match self.snapshot().state {
             InstallationState::RemovalPending => Task::Readd,
             InstallationState::Missing => Task::Install,
@@ -544,6 +681,7 @@ impl MangaJaNaiAddon {
                 return Err("MangaJaNai verification is not complete".into());
             }
         };
+        self.ensure_model_available(false)?;
         self.start(task)?;
         if matches!(task, Task::Readd) {
             self.publish(InstallationState::Checking);
@@ -551,17 +689,74 @@ impl MangaJaNaiAddon {
         Ok(())
     }
     pub fn start_remove(&mut self) -> Result<(), String> {
-        self.ensure_idle()?;
+        self.ensure_model_available(true)?;
         self.start(Task::ReserveRemoval)?;
-        // Old admitted snapshots retain the files; new requests stop using them now.
-        self.publish(InstallationState::RemovalPending);
+        self.publish_pair(
+            Some(InstallationState::RemovalPending),
+            Some(TrtEngineState::Unusable(
+                TrtEngineUnavailable::RemovalPending,
+            )),
+        );
+        Ok(())
+    }
+    pub fn start_engine_install(&mut self) -> Result<(), String> {
+        self.ensure_idle()?;
+        if !matches!(self.snapshot().state, InstallationState::Installed(_)) {
+            return Err("Install MangaJaNai models before its TensorRT engines".into());
+        }
+        let task = match self.engine_snapshot().state {
+            TrtEngineState::Usable(_) => return Ok(()),
+            TrtEngineState::Checking => {
+                return Err("MangaJaNai TensorRT verification is not complete".into());
+            }
+            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending) => Task::EngineReadd,
+            TrtEngineState::Unusable(_) => Task::EngineInstall,
+        };
+        self.start(task)?;
+        if matches!(task, Task::EngineReadd) {
+            self.publish_pair(None, Some(TrtEngineState::Checking));
+        }
+        Ok(())
+    }
+    pub fn start_engine_remove(&mut self) -> Result<(), String> {
+        self.ensure_idle()?;
+        self.start(Task::EngineReserveRemoval)?;
+        self.publish_pair(
+            None,
+            Some(TrtEngineState::Unusable(
+                TrtEngineUnavailable::RemovalPending,
+            )),
+        );
         Ok(())
     }
     pub fn cancel(&mut self) {
-        if let Worker::Running(running) = &self.worker {
-            if matches!(running.task, Task::Install) {
+        match &self.worker {
+            Worker::Running(running) if matches!(running.task, Task::Install) => {
+                running.cancel.store(true, Ordering::Relaxed)
+            }
+            Worker::DrainingFor { next, .. } if matches!(next.task, Task::Install) => {
+                next.cancel.store(true, Ordering::Relaxed)
+            }
+            _ => {}
+        }
+    }
+    pub fn engine_cancel(&mut self) {
+        if let Worker::Running(running) | Worker::DrainingFor { running, .. } = &self.worker {
+            if matches!(running.task, Task::EngineInstall) {
                 running.cancel.store(true, Ordering::Relaxed);
             }
+        }
+    }
+    fn ensure_model_available(&self, removing: bool) -> Result<(), String> {
+        match &self.worker {
+            Worker::Idle => Ok(()),
+            Worker::Running(running)
+                if matches!(running.task, Task::EngineStartup | Task::EngineScan)
+                    || (removing && running.task.is_engine()) =>
+            {
+                Ok(())
+            }
+            _ => Err("MangaJaNai addon worker is busy".into()),
         }
     }
     fn ensure_idle(&self) -> Result<(), String> {
@@ -572,87 +767,345 @@ impl MangaJaNaiAddon {
         }
     }
     fn start(&mut self, task: Task) -> Result<(), String> {
-        let (tx, rx) = mpsc::sync_channel(8);
         let cancel = Arc::new(AtomicBool::new(false));
+        if matches!(&self.worker, Worker::Running(running) if running.task.is_engine()) {
+            if let Worker::Running(running) = &self.worker {
+                // Transfer accepted work now, so closing the UI cannot lose a
+                // removal reservation while engine I/O is still draining.
+                running
+                    .next
+                    .send(ScheduledTask {
+                        task,
+                        cancel: cancel.clone(),
+                    })
+                    .map_err(|_| {
+                        "MangaJaNai addon worker stopped before accepting the model operation"
+                            .to_owned()
+                    })?;
+            }
+            let Worker::Running(running) = std::mem::replace(&mut self.worker, Worker::Idle) else {
+                unreachable!()
+            };
+            // Parent removal supersedes the dependent download. Superseded
+            // verification may stop too; keep still-applicable engine results
+            // when an ordinary model install/readd follows it.
+            if (matches!(running.task, Task::EngineScan)
+                && matches!(task, Task::ReserveRemoval | Task::Scan))
+                || (matches!(task, Task::ReserveRemoval)
+                    && matches!(running.task, Task::EngineInstall))
+            {
+                running.cancel.store(true, Ordering::Relaxed);
+            }
+            self.worker = Worker::DrainingFor {
+                running,
+                next: ScheduledTask { task, cancel },
+            };
+            return Ok(());
+        }
+        self.launch(task, cancel)
+    }
+    fn launch(&mut self, task: Task, cancel: Arc<AtomicBool>) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let (next, requests) = mpsc::channel();
         let worker_cancel = cancel.clone();
         let root = self.root.clone();
+        let engine_root = self.engine_root.clone();
         std::thread::Builder::new()
             .name("mangajanai-addon".into())
             .spawn(move || {
-                let started = std::time::Instant::now();
-                let (state, event) = run_task(task, &root, &worker_cancel, &|progress| {
-                    let _ = tx.try_send(Message::Progress(progress));
-                });
-                crate::perf::event(
-                    "addon",
-                    "mangajanai_operation",
-                    None,
-                    0,
-                    &[(
-                        "ms",
-                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
-                    )],
+                run_worker_tasks(
+                    ScheduledTask {
+                        task,
+                        cancel: worker_cancel,
+                    },
+                    &root,
+                    &engine_root,
+                    tx,
+                    requests,
                 );
-                // Receipt is the completion barrier. No I/O follows publication.
-                let _ = tx.send(Message::Complete { state, event });
             })
             .map_err(|e| format!("Start MangaJaNai worker: {e}"))?;
-        self.worker = Worker::Running(Running { task, rx, cancel });
-        if matches!(task, Task::Install) {
+        self.worker = Worker::Running(Running {
+            task,
+            rx,
+            cancel,
+            next,
+        });
+        if task.is_install() {
             self.progress = InstallProgress::FetchingIndex;
         }
         Ok(())
     }
-    /// Nonblocking GUI poll; startup checks removal, install markers and sizes.
-    pub fn poll(&mut self) -> Option<AddonEvent> {
+    pub fn poll(&mut self) -> Option<MangaAddonEvent> {
         if self.demand_rx.try_recv().is_ok() {
             if let Err(message) = self.request_scan() {
-                self.publish(InstallationState::Missing);
-                return Some(log_error(message));
+                return Some(MangaAddonEvent::Models(log_error(message)));
             }
         }
         if matches!(self.worker, Worker::Unstarted) {
             if let Err(message) = self.start(Task::Startup) {
                 self.worker = Worker::Idle;
-                self.publish(InstallationState::Missing);
-                return Some(log_error(message));
+                self.publish_pair(
+                    Some(InstallationState::Missing),
+                    Some(TrtEngineState::Unusable(TrtEngineUnavailable::Missing)),
+                );
+                return Some(MangaAddonEvent::Models(log_error(message)));
             }
         }
         for _ in 0..16 {
-            let Worker::Running(running) = &self.worker else {
-                return None;
+            let running = match &self.worker {
+                Worker::Running(running) | Worker::DrainingFor { running, .. } => running,
+                _ => return None,
             };
             match running.rx.try_recv() {
                 Ok(Message::Progress(progress)) => self.progress = progress,
-                Ok(Message::Complete { state, event }) => {
+                Ok(Message::ModelsReady(state)) => {
+                    // End the model-owned phase before publishing readiness. The
+                    // remaining work belongs only to engines, even on disconnect.
+                    if let Worker::Running(running) = &mut self.worker {
+                        running.task = match running.task {
+                            Task::Startup => Task::EngineStartup,
+                            Task::Scan => Task::EngineScan,
+                            _ => unreachable!("model readiness belongs to a model scan"),
+                        };
+                    }
                     self.publish(state);
-                    self.worker = Worker::Idle;
-                    self.progress = InstallProgress::Idle;
-                    return Some(event);
+                }
+                Ok(Message::Complete {
+                    models,
+                    engines,
+                    event,
+                }) => {
+                    if let Some(event) = self.finish_running(models, engines, event) {
+                        return Some(event);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let state = if matches!(running.task, Task::Startup | Task::ReserveRemoval) {
-                        InstallationState::RemovalPending
+                    let task = running.task;
+                    let engine_state = TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(
+                        "MangaJaNai worker stopped unexpectedly".into(),
+                    ));
+                    let (models, engines) = if task.is_engine() {
+                        (None, Some(engine_state))
                     } else {
-                        InstallationState::Missing
+                        let state = if matches!(task, Task::Startup | Task::ReserveRemoval) {
+                            InstallationState::RemovalPending
+                        } else {
+                            InstallationState::Missing
+                        };
+                        (
+                            Some(state),
+                            matches!(task, Task::Startup | Task::Scan | Task::ReserveRemoval)
+                                .then_some(engine_state),
+                        )
                     };
-                    self.publish(state);
-                    self.worker = Worker::Idle;
-                    self.progress = InstallProgress::Idle;
-                    return Some(log_error("MangaJaNai worker stopped unexpectedly".into()));
+                    let event = log_error("MangaJaNai worker stopped unexpectedly".into());
+                    let event = if task.is_engine() {
+                        MangaAddonEvent::Engines(event)
+                    } else {
+                        MangaAddonEvent::Models(event)
+                    };
+                    if let Some(event) = self.finish_running(models, engines, event) {
+                        return Some(event);
+                    }
                 }
             }
         }
         None
     }
+    fn finish_running(
+        &mut self,
+        models: Option<InstallationState>,
+        engines: Option<TrtEngineState>,
+        event: MangaAddonEvent,
+    ) -> Option<MangaAddonEvent> {
+        let previous = std::mem::replace(&mut self.worker, Worker::Idle);
+        self.progress = InstallProgress::Idle;
+        if let Worker::DrainingFor { running, next } = previous {
+            // The accepted parent transition already owns these snapshots.
+            // In particular an engine Installed result must not undo removal.
+            if !matches!(next.task, Task::ReserveRemoval | Task::Scan) {
+                self.publish_pair(models, engines);
+            }
+            // The same worker already owns the accepted command. This is only
+            // UI bookkeeping; no new worker or I/O is started by receiving it.
+            self.worker = Worker::Running(Running {
+                task: next.task,
+                cancel: next.cancel,
+                rx: running.rx,
+                next: running.next,
+            });
+            if next.task.is_install() {
+                self.progress = InstallProgress::FetchingIndex;
+            }
+            // The displaced engine completion must not change the parent dialog
+            // or emit a late Installed notification after removal was accepted.
+            None
+        } else {
+            self.publish_pair(models, engines);
+            Some(event)
+        }
+    }
 }
 impl Drop for MangaJaNaiAddon {
     fn drop(&mut self) {
-        if let Worker::Running(running) = &self.worker {
-            running.cancel.store(true, Ordering::Relaxed);
+        match &self.worker {
+            Worker::Running(running) => running.cancel.store(true, Ordering::Relaxed),
+            Worker::DrainingFor { running, next } => {
+                running.cancel.store(true, Ordering::Relaxed);
+                next.cancel.store(true, Ordering::Relaxed);
+            }
+            _ => {}
         }
     }
+}
+
+fn run_worker_tasks(
+    mut request: ScheduledTask,
+    root: &Path,
+    engine_root: &Path,
+    tx: mpsc::SyncSender<Message>,
+    requests: mpsc::Receiver<ScheduledTask>,
+) {
+    loop {
+        let started = std::time::Instant::now();
+        let (models, engines, event) = run_owner_task(
+            request.task,
+            root,
+            engine_root,
+            &request.cancel,
+            &|progress| {
+                let _ = tx.try_send(Message::Progress(progress));
+            },
+            &|state| {
+                let _ = tx.send(Message::ModelsReady(state));
+            },
+        );
+        crate::perf::event(
+            "addon",
+            "mangajanai_operation",
+            None,
+            0,
+            &[(
+                "ms",
+                serde_json::json!(started.elapsed().as_secs_f64() * 1000.0),
+            )],
+        );
+        // A disconnected UI must not discard a command already accepted by this
+        // worker (especially a removal reservation, which ignores cancellation).
+        let _ = tx.send(Message::Complete {
+            models,
+            engines,
+            event,
+        });
+        match requests.recv() {
+            Ok(next) => request = next,
+            Err(_) => break,
+        }
+    }
+}
+
+fn run_owner_task(
+    task: Task,
+    root: &Path,
+    engine_root: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(InstallProgress),
+    models_ready: &dyn Fn(InstallationState),
+) -> (
+    Option<InstallationState>,
+    Option<TrtEngineState>,
+    MangaAddonEvent,
+) {
+    if task.is_engine() {
+        let result = match task {
+            Task::EngineStartup => Ok(trt::startup(engine_root)),
+            Task::EngineScan => Ok(trt::scan(
+                engine_root,
+                cancel,
+                crate::addon::PackVerification::Sha256,
+            )),
+            Task::EngineReserveRemoval => trt::reserve_removal(engine_root)
+                .map(|_| TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)),
+            Task::EngineReadd => trt::readd(engine_root, cancel),
+            Task::EngineInstall => crate::addon::install_with_progress_for_kind(
+                AddonKind::MangaJaNaiTrt,
+                engine_root,
+                &AddonKind::MangaJaNaiTrt.base_url(),
+                cancel,
+                progress,
+            )
+            .and_then(|_| {
+                trt::require_usable(trt::scan(
+                    engine_root,
+                    &AtomicBool::new(false),
+                    crate::addon::PackVerification::Sha256,
+                ))
+            }),
+            _ => unreachable!(),
+        };
+        let (state, event) = match result {
+            Ok(state) => {
+                let event = if matches!(task, Task::EngineStartup | Task::EngineScan) {
+                    AddonEvent::StatusChanged
+                } else if matches!(task, Task::EngineReserveRemoval) {
+                    AddonEvent::Removed
+                } else {
+                    AddonEvent::Installed {
+                        model_id: trt::MODEL_ID.into(),
+                    }
+                };
+                (state, event)
+            }
+            Err(message) => {
+                let cancelled = message == AddonKind::MangaJaNaiTrt.cancelled();
+                let reason = if matches!(task, Task::EngineReserveRemoval) {
+                    TrtEngineUnavailable::RemovalPending
+                } else if cancelled {
+                    TrtEngineUnavailable::Missing
+                } else {
+                    TrtEngineUnavailable::Corrupt(message.clone())
+                };
+                let event = if cancelled {
+                    AddonEvent::Cancelled
+                } else {
+                    log_error(message)
+                };
+                (TrtEngineState::Unusable(reason), event)
+            }
+        };
+        return (None, Some(state), MangaAddonEvent::Engines(event));
+    }
+    // Also link pre-existing parent markers before startup consumes either pack.
+    let linked = if matches!(task, Task::ReserveRemoval)
+        || (matches!(task, Task::Startup)
+            && marker(root)
+                .and_then(|path| path.try_exists().map_err(|e| e.to_string()))
+                .unwrap_or(false))
+    {
+        trt::reserve_removal(engine_root)
+    } else {
+        Ok(())
+    };
+    let (state, mut event) = run_task(task, root, cancel, progress);
+    if let Err(message) = linked {
+        event = log_error(message);
+    }
+    if matches!(task, Task::Startup | Task::Scan) {
+        // Models become admissible before the separate engine check finishes.
+        models_ready(state);
+        let engines = if matches!(task, Task::Startup) {
+            trt::startup(engine_root)
+        } else {
+            trt::scan(engine_root, cancel, crate::addon::PackVerification::Sha256)
+        };
+        return (None, Some(engines), MangaAddonEvent::Models(event));
+    }
+    let engines = matches!(task, Task::ReserveRemoval).then_some(TrtEngineState::Unusable(
+        TrtEngineUnavailable::RemovalPending,
+    ));
+    (Some(state), engines, MangaAddonEvent::Models(event))
 }
 
 fn log_error(message: String) -> AddonEvent {
@@ -671,6 +1124,13 @@ fn run_task(
         Task::Scan => scan(root, cancel),
         Task::ReserveRemoval => reserve_removal(root),
         Task::Readd => readd(root, cancel),
+        Task::EngineStartup
+        | Task::EngineScan
+        | Task::EngineInstall
+        | Task::EngineReadd
+        | Task::EngineReserveRemoval => {
+            unreachable!("Engine task uses run_owner_task")
+        }
         Task::Install => crate::addon::install_with_progress_for_kind(
             AddonKind::MangaJaNai,
             root,

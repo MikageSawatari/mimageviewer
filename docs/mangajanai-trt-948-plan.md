@@ -125,7 +125,9 @@
   NVIDIA の制限の通知 (`NOTICE-NVIDIA.txt`) は入れない (§6.1 の利用者の決定。NOTICE に事実の一文だけを書く)。
 - **名前と種類の対応表はコードに持つ** (本体のアドオンの `MODELS` と同じ)。ORT の付ける名前は版で決まるので、表は S0 の結果から作って
   コミットする。index のエンジンの名前の集合が表と一致しなければ検証で失敗にする。信頼の起点は今のアドオンと同じく index の bytes / sha256。
-- 1 ファイルの上限・合計の上限は S0 の実測から決める (今の MangaJaNai は 64 MB / 512 MB で、エンジンは入らない)。GitHub の 1 ファイル 2 GiB には余裕がある見込み。
+- S0 の実測 (§7.2.1) に合わせ、1 ファイル 128 MiB・合計 1.25 GiB を上限にする。全 31 ファイルの名前と種類を固定し、
+  エンジンは `FileKind::Model`、profile は `FileKind::Profile` とする。profile は ONNX やエンジンとしてロードするファイルではないため、
+  独立した種類で取り違えを検査する。モデルと同じライセンスの来歴を持つ。
 
 ### 3.2 どのモデルをエンジンにするか
 
@@ -397,7 +399,7 @@ license terms.
 §3〜§5 の全部: `AddonKind::MangaJaNaiTrt`、index の検証と対応表、2 つ目の snapshot (§4.1)、§4.2 の経路の契約、worker の `LoadModel` と fp16 の変換、
 削除の連動、アドオン一覧・補正パネルの案内・取得の画面、文書 (本書・[mangajanai-925-plan.md](mangajanai-925-plan.md) §5.5・
 [tensorrt-worker-design.md](tensorrt-worker-design.md)・[preset-and-adjustment.md](preset-and-adjustment.md)・マニュアル・
-[release-checklist.md](release-checklist.md) の追加モデルの公開の節・[tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) の版上げの項目)。
+[tensorrt-pack-distribution.md](tensorrt-pack-distribution.md) の版上げの項目)。release-checklist の追加モデルの公開の節は、段 2 の実装指示に従い段 3 に置く。
 
 ### 7.5 段 3 — 公開の準備
 
@@ -467,3 +469,67 @@ R1 の遅延起動・Remote の比較の分離・S0 の停止条件・公開前�
 ### R3 (2026-12-01、対象 `a6dc69b63`、同じ Codex セッションの継続) — 判定 ACCEPT
 
 指摘なし。R2 の 4 件は解消と評価された。S0 と公開前の関門の実測は引き続き必須。
+
+---
+
+## 11. 段 2 実装の記録
+
+2026-12-01。実装担当は利用者の指定により cargo のビルド・テスト・check・clippy、製品 exe の起動、実プロファイルへのアクセスを行っていない。
+以下はソースの変更内容であり、実行時の確認結果ではない。公開前の worker 経由の関門 (§7.3) は別途必要。
+
+- `mangajanai_trt_addon` に固定の 14 組の対応表・31 ファイルの index 契約・上限・独立した `TrtEngineSnapshot` を置く。
+  `model_id` は `mangajanai-v1-fp16-trtpack3-ampere-plus`、差し替えは `MIV_MANGAJANAI_TRT_MODEL_BASE_URL`。
+  profile は新しい `FileKind::Profile` (`profile`) とし、engine の `Model` と取り違えない。名前の `+` はこのアドオンだけに許可し、固定の全名で再検査する。
+- 既存の MangaJaNai owner の同じ排他的 worker で両方を走査・取得・削除予約・再追加する。モデルの準備完了を先に publish し、
+  エンジンの Checking を待たせない。モデルの Snapshot 自体は変更せず、エンジンの取得・削除でモデルの Arc・比較・generation を更新しない。
+  本体の削除予約でエンジンも予約する。本体の再追加は本体の印だけ、エンジンの再追加はエンジンの印だけを外して照合する。
+- UI と worker の組み合わせを増やさないため、取得等は同じ worker の単一 Task とし、完了通知は `MangaAddonEvent::{Models,Engines}` で対象を表す。
+  専用の再構築経路・別の待機 worker・失敗を覚える表は追加しない。まれな失敗はログと通知で扱う。
+  モデルの走査完了では、残りを `EngineStartup` / `EngineScan` の phase に移してからモデルを publish する。
+  `is_busy` はモデルの実行中・受付済み操作、`engine_is_busy` は共有 I/O worker の占有を表す。本体の確認要求は本体の Checking だけを調べ、
+  エンジンの確認要求は `request_engine_scan` に分ける。エンジンだけの Checking を理由に確定済みの本体を再走査しない。
+  エンジン処理中の本体操作は `Worker::DrainingFor` の 1 件の型付き要求として受け付け、受理した時点で worker のコマンド channel に所有権を渡す。
+  同じ排他 worker がエンジン I/O の完了後に次の処理を実行する。UI の完了受信は状態の切り替えだけで、別 worker の起動はしない。
+  受理直後に UI を閉じても、worker は受理済みの削除予約を捨てず、両方の印を書いてから終了する。
+  本体削除は依存するエンジン取得・読み取り専用走査を既存の取消 token で止める。起動時の削除処理や再追加の照合は安全な完了まで待つが、UI は待機しない。
+  削除受付後は古いエンジン結果・Installed イベントを採用せず、削除予約を Usable に戻さない。通常の本体取得・再追加の後にも有効なエンジン走査結果は保つ。
+  待ち行列の一般化・別 thread の同時 I/O・再試行・途中状態の復旧は追加しない。
+- `MangaAdmitted` を同じロックで一度に取得する。通常表示・先読みの `maybe_start_final_ai` は enqueue 前に `snapshot_source().admitted()` で組を固定し、
+  `FinalAiSelection` と `AiJob` から実行要求へそのまま渡す。本・実体化は `AdmissionSnapshot::capture` / `admit` の完了した組を使い、
+  実体化の fingerprint に含めるのは従来どおりモデル側だけ。Remote は epoch より前に admit し、同じ組を選択・epoch・実行に使う。
+  `RemoteAiNativeCacheKey` / `RemoteAiResultIdentity` の `manga_snapshot` にはモデル側だけを残す。
+- `TrtModelSource` は組から構成し、経路 lease から pool・LoadModel まで保持する。pool は同じ worker lock の中で source identity を検査して推論し、
+  同じ種類の別要求がモデルの読み込みと推論の間にセッションを取り違えない。既存 5 種の表と build_trt_pack の必須の engine は変更しない。
+  worker の protocol に版定数は無く、LoadModel に optional な 2 パスを加えた。MangaJaNai のパスの欠落・片方だけを拒否する。
+- 倍率は種類から 2 / 4 に決める。実出力との一致は既存の fp16 CPU fixture を拡張して検査する。
+  main の DirectML セッションは local route または fallback で初めて読む。worker で失敗した最初のタイルも同じ受付時の ONNX で処理する。
+  worker は本体と同じ `tile_input_tensor` / `tile_output_tensor` を使い、共有メモリは f32 のまま。
+- 経路の入口の列挙 (§4.2):
+  - 共通 final pipeline (`upscale_to_max_dim_with_progress`): 通常表示・先読み・本の書き出し・実体化・Remote が受付時の組を運ぶ。
+  - `bench_ai`: worker の MangaJaNai は `--engine-dir` を必須とし、明示パスを検査する診断関数から source を作り、timings / capped timings の両入口へ渡す。
+    legacy in-process は source を渡さず段 1 の直接セッションを使う。worker 用 MangaJaNai は main のモデルも先に読み込まない。
+  - `upscale` 互換入口: `app.rs` の旧 AI upscale、`video/upscale/job.rs`、`compare_alpha_upscale.rs` は source を渡さない。
+  - `upscale_with_progress` は denoise、`upscale_to_max_dim` は互換入口で source を渡さない。
+    いずれも MangaJaNai が渡された場合は DirectML、組み込み 5 種は従来の経路。
+  - `--tensorrt-build` と既存の CLI smoke の対象は広げない。パス無し MangaJaNai の拒否は残す。
+- アドオンの取得入口は環境設定の同じ一覧だけ。補正パネルは一覧を開く案内だけとし、新しい同期 I/O を追加しない。
+  同じ確認ダイアログの型付き対象で変換物の説明・大きさ・ライセンスを表示し、About に生成の事実を示す。
+  プライバシーの任意コンポーネント取得の記述をモデルとエンジンに広げ、日本語・英語の両方を揃える。
+- detached に及ぶのは共有 final AI の材料と既存のアドオンダイアログだけ。独自の predicate・viewport/focus 処理は変更しない。
+  範囲と理由は [detached リワーク §11](detached-rework-plan.md#11-リワーク外からの変更記録) にも記録する。
+- 未実施の検証: Rust の型・リンク・単体/回帰テスト、UI snapshot PNG、GPU/worker と実機確認。
+  新しい snapshot は `mangajanai_trt_download_small_light` と `mangajanai_trt_preferences_dark`。PNG の作成・更新は設計担当が行う。
+  release-checklist と Release 資産作成の道具は段 3 で扱う。
+
+### 11.1 変更ファイル
+
+| 範囲 | ファイル (リポジトリ相対) |
+| --- | --- |
+| アドオン | `src/addon.rs`、`src/mangajanai_addon.rs`、`src/mangajanai_addon/tests.rs`、`src/mangajanai_trt_addon.rs`、`src/mangajanai_trt_addon/tests.rs`、`src/lib.rs` |
+| AI と worker | `src/ai/mod.rs`、`src/ai/runtime.rs`、`src/ai/trt_model_source.rs`、`src/ai/trt_worker_lifecycle.rs`、`src/ai/trt_worker_pool.rs`、`src/ai/trt_worker_proto.rs`、`src/ai/trt_worker_runtime.rs` |
+| 推論と受付 | `src/ai/final_pipeline.rs`、`src/ai/upscale.rs`、`src/ai/upscale/mangajanai_cpu_tests.rs`、`src/ai/upscale_selection.rs`、`src/ai/upscale_selection/tests.rs`、`src/app.rs`、`src/app/diagnostic_checkpoint.rs`、`src/app/final_ai_status_tests.rs`、`src/books.rs`、`src/materializer.rs`、`src/remote_ipc/container.rs` |
+| 診断 | `src/bin/bench_ai.rs` |
+| UI | `src/ui_adjustment_panel.rs`、`src/ui_mangajanai.rs`、`src/ui_dialogs/about.rs`、`src/ui_dialogs/mangajanai_addon.rs`、`src/ui_dialogs/mangajanai_addon/tests.rs`、`src/ui_dialogs/preferences.rs`、`src/ui_dialogs/preferences/pages.rs`、`src/ui_dialogs/preferences/search_index.rs`、`src/ui_dialogs/trt_worker_notice.rs` |
+| テストグループ | `.config/nextest.toml` (新しい snapshot 2 件の GPU グループ登録) |
+| 内部文書 | 本書、`docs/mangajanai-925-plan.md`、`docs/tensorrt-worker-design.md`、`docs/preset-and-adjustment.md`、`docs/tensorrt-pack-distribution.md`、`docs/detached-rework-plan.md` |
+| 公開文書 | `htdocs/mimageviewer/manual/adjustment.html`、`htdocs/mimageviewer/manual/settings.html`、`htdocs/mimageviewer/privacy.html` |

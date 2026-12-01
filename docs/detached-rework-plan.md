@@ -1458,6 +1458,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-01: MangaJaNai の TensorRT エンジン (§1.948 段 2)
+
+- 共有の final AI の受付・実行材料を、モデルの snapshot から `MangaAdmitted` (モデルと独立したエンジンの snapshot の組) に広げる。
+  変更箇所は `app.rs` の final AI enqueue・`run_final_ai_job`、共通 `ai/final_pipeline.rs`、`ai/upscale.rs`。
+  detached でも同じ材料を使うため影響するが、要求の受付の所有境界で組を固定し、ウィンドウ固有の追加状態や判定は持たない。
+- アドオンの共通ダイアログは既存の表示経路のまま取得対象を型で区別する。detached の述語・viewport の生成・所有・focus の処理は変更しない。
+  既存症状の回避策ではなく、[機能設計 §4・実装記録 §11](mangajanai-trt-948-plan.md) の要求単位のモデル経路を共有パイプラインに通す変更。
+  Rust のビルド・テスト・snapshot PNG・実機の検証は実装担当では未実施 (利用者指定で設計担当へ引き継ぐ)。
+
 ### 2026-11-29: 複数ウィンドウで、直下にページが無い書庫を一覧から開いたときの行き先 (§1.936、ブランチ fix-936-zip-multi-root)
 
 - 正本: [設計 r4 と記録](archive-root-list-fallback-936-plan.md)。5ch >>928 の報告。サブ PC の確認 (観測者: サブ PC の Claude、公開済み v5.9.0) で、複数ウィンドウで一覧から開いた直下にページの無い ZIP は、別窓が作られ約 0.12 秒後に通知なしに閉じ、メインの一覧からは中を見る手段が無かった。

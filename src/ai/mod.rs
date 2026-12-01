@@ -29,6 +29,7 @@ pub mod transcript_audio;
 #[cfg(windows)]
 pub(crate) mod transcript_job_worker;
 pub mod transcript_postprocess;
+pub mod trt_model_source;
 pub mod trt_worker_lifecycle;
 pub mod trt_worker_pool;
 pub mod trt_worker_proto;

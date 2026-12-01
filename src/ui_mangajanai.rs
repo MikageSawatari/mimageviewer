@@ -139,10 +139,18 @@ pub fn draw_result(ui: &mut egui::Ui, info: AiResultInfo) {
 }
 
 pub fn draw_credits(ui: &mut egui::Ui) {
+    draw_license_history(ui);
+    ui.label("元のファイルを変更せずに再配布しています。モデルは現状のまま提供され、作者と mImageViewer は保証しません。");
+    draw_source_links(ui);
+}
+
+fn draw_license_history(ui: &mut egui::Ui) {
     ui.label("MangaJaNai (作者: the-database)");
     ui.label("作者のリポジトリの現在のライセンスは、クリエイティブ・コモンズ 表示 - 非営利 4.0 国際 (CC BY-NC 4.0) です。");
     ui.label("このモデル (V1) の公開時のライセンスは、クリエイティブ・コモンズ 表示 - 非営利 - 継承 4.0 国際 (CC BY-NC-SA 4.0) です。利用の条件はライセンス本文をご確認ください。");
-    ui.label("元のファイルを変更せずに再配布しています。モデルは現状のまま提供され、作者と mImageViewer は保証しません。");
+}
+
+fn draw_source_links(ui: &mut egui::Ui) {
     ui.hyperlink_to(
         "CC BY-NC 4.0 の本文を開く",
         "https://creativecommons.org/licenses/by-nc/4.0/legalcode.ja",
@@ -157,10 +165,88 @@ pub fn draw_credits(ui: &mut egui::Ui) {
     );
 }
 
+pub fn draw_trt_credits(ui: &mut egui::Ui) {
+    draw_license_history(ui);
+    ui.label("作者の ONNX モデルを mImageViewer が TensorRT 用に変換しました (FP16、入力 1 × 3 × 256 × 256、RTX 30 シリーズ以降)。重みの再学習は行っていません。");
+    ui.label("このエンジンは NVIDIA TensorRT 10.16.1.11 で生成しており、実行には NVIDIA のライセンス条件で配布する mImageViewer の TensorRT 高速化パックが必要です。");
+    ui.label("エンジンは現状のまま提供され、作者と mImageViewer は保証しません。");
+    draw_source_links(ui);
+}
+
+/// This hint only opens management; downloading remains an explicit action there.
+pub(crate) fn trt_engine_hint_visible(
+    backend: Option<&str>,
+    models: &crate::mangajanai_addon::InstallationState,
+    engines: &crate::mangajanai_trt_addon::TrtEngineState,
+) -> bool {
+    backend == Some("tensorrt")
+        && matches!(
+            models,
+            crate::mangajanai_addon::InstallationState::Installed(_)
+        )
+        && matches!(
+            engines,
+            crate::mangajanai_trt_addon::TrtEngineState::Unusable(
+                crate::mangajanai_trt_addon::TrtEngineUnavailable::Missing
+            )
+        )
+}
+
+pub(crate) fn draw_trt_engine_hint(ui: &mut egui::Ui, visible: bool) -> bool {
+    if !visible {
+        return false;
+    }
+    ui.label("TensorRT 用のエンジンを追加すると速くなります");
+    ui.button("アドオン一覧を開く").clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mangajanai_addon::{InstallationState, Snapshot};
+
+    #[test]
+    fn mangajanai_trt_hint_only_offers_management_for_missing_engines() {
+        use crate::mangajanai_trt_addon::{
+            TrtEngineSnapshot, TrtEngineState, TrtEngineUnavailable,
+        };
+        for backend in [None, Some("directml"), Some("cpu"), Some("tensorrt")] {
+            for models in [
+                InstallationState::Checking,
+                InstallationState::Missing,
+                InstallationState::RemovalPending,
+                Snapshot::installed_for_test(1).state,
+            ] {
+                for engines in [
+                    TrtEngineState::Checking,
+                    TrtEngineSnapshot::missing().state,
+                    TrtEngineSnapshot::usable_for_test(1).state,
+                    TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending),
+                    TrtEngineState::Unusable(TrtEngineUnavailable::VersionMismatch),
+                ] {
+                    assert_eq!(
+                        trt_engine_hint_visible(backend, &models, &engines),
+                        backend == Some("tensorrt")
+                            && matches!(models, InstallationState::Installed(_))
+                            && matches!(
+                                engines,
+                                TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+                            )
+                    );
+                }
+            }
+        }
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui(|ui| {
+                let _ = draw_trt_engine_hint(ui, true);
+            });
+        harness.run();
+        use egui_kittest::kittest::Queryable;
+        assert!(harness.query_by_label("アドオン一覧を開く").is_some());
+        assert!(harness.query_by_label("ダウンロード").is_none());
+        assert!(harness.query_by_label("エンジンをダウンロード").is_none());
+    }
 
     #[test]
     fn mangajanai_pending_upscale_label_selection_mode_installation_matrix() {

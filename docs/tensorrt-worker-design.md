@@ -152,6 +152,22 @@ src/
 
 ## モデル別ルーティング
 
+§1.948 の MangaJaNai は、通常パックの `TRT_WORKER_MODEL_KINDS` (5 種) には含めない。
+要求の受付で固定した `MangaAdmitted` (モデル・エンジンの 2 snapshot) からだけ `TrtModelSource` を作る。
+モデルが Installed、エンジンが Usable、バックエンドが TensorRT かつパックが Valid の場合が起動対象となる。
+Eligible は起動を開始して当該要求は DirectML、Starting / Failed / Disabled も DirectML、Attached は worker。
+source を渡さない MangaJaNai の入口は DirectML のままで、既存 5 種は従来の判定を維持する。
+
+`LoadModel` は MangaJaNai の場合だけ ONNX とエンジンのフォルダのパスを運ぶ。worker はパスの無い要求を拒否し、
+`ModelManager` を使わず明示フォルダの TensorRT セッションで読む。プロトコルに版番号の定数は無いため、同じ実行ファイルの親子で
+optional なパスを追加する。pool は source identity を worker lock 内で確認し、同じ種類の別 snapshot のセッションを取り違えない。
+共有メモリは従来の f32 と byte 数検査を維持し、worker 内で本体と共通の入出力関数によって fp16 を変換する。
+MangaJaNai の倍率は種類から 2 / 4 に決定し、worker 受付で本体の DirectML セッションを先に読み込まない。
+初回の local route や worker 失敗時だけ、同じ受付時の ONNX を読み込む。worker 失敗は既存の `WorkerNotice` 枠にも通知し、
+失敗を覚える表や追加の再試行は持たない。詳細・入口の列挙・未実施の検証は [§1.948 §11](mangajanai-trt-948-plan.md#11-段-2-実装の記録) を参照。
+
+以下はバックエンド選択の概念図で、実際の対象判定は上記 source と `model_uses_trt_worker` が正本。
+
 ```rust
 fn infer_target(kind: ModelKind, backend: AiBackend) -> InferTarget {
     match (backend, kind) {

@@ -125,6 +125,9 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
                     .map_err(|e| AiError::ort_status(&e, format!("synthetic resize: {e}")))?;
                 let (dims, raw) = tile_output_tensor(&outputs[0])?;
                 assert_eq!(dims, [1, 3, 2 * i64::from(scale), 3 * i64::from(scale)]);
+                if kind.is_mangajanai() {
+                    assert_eq!(mangajanai_scale_factor(kind), Some((dims[2] / 2) as u32));
+                }
                 assert_eq!(
                     matches!(&raw, Cow::Borrowed(_)),
                     expected_type == TensorElementType::Float32
@@ -135,7 +138,7 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
             .unwrap();
 
         // Also cover the production tile entry, which must use the same conversion.
-        let mut route = runtime.trt_route_or_begin(kind);
+        let mut route = runtime.trt_route_or_begin(kind, None);
         assert!(!route.uses_worker());
         // The CPU route never uses the TensorRT worker, so no raw buffer pool is needed.
         let mut buffers = TileBufferPool::Retired;
@@ -148,6 +151,7 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
             2 * scale as usize,
             &mut buffers,
             JobUpdate::default(),
+            None,
         )
         .unwrap();
         let TileMessage::Converted(tile) = message else {
@@ -156,18 +160,24 @@ fn mangajanai_cpu_tensor_io_scale_detection_and_cache() {
         assert_eq!((tile.width, tile.height), (3 * scale, 2 * scale));
         assert_nearest_values(&tile.data, &expected, scale, true);
 
-        // Run the actual scale probe against dynamic fp16/f32 graphs, then prove
-        // that each concrete model has its own real SCALE_CACHE entry.
+        // MangaJaNai derives scale from its contract (already compared with real
+        // output above). Other models retain their runtime probe/cache behavior.
         assert!(!SCALE_CACHE.lock().unwrap().contains_key(&kind));
         assert_eq!(
             detect_scale_factor(&runtime, kind, AiBackend::Cpu).unwrap(),
-            (scale, false)
+            (scale, kind.is_mangajanai())
         );
-        assert_eq!(SCALE_CACHE.lock().unwrap().len(), ordinal + 1);
+        assert_eq!(
+            SCALE_CACHE.lock().unwrap().len(),
+            cases[..=ordinal]
+                .iter()
+                .filter(|(kind, _, _, _)| !kind.is_mangajanai())
+                .count()
+        );
         for &(cached_kind, _, cached_scale, _) in &cases[..=ordinal] {
             assert_eq!(
-                SCALE_CACHE.lock().unwrap().get(&cached_kind),
-                Some(&cached_scale)
+                SCALE_CACHE.lock().unwrap().get(&cached_kind).copied(),
+                (!cached_kind.is_mangajanai()).then_some(cached_scale)
             );
         }
         runtime.unload_model(kind);

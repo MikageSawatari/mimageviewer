@@ -690,7 +690,7 @@ fn mangajanai_live_and_prefetch_jobs_resolve_after_the_same_color_adjustment() {
                 mode: app.settings.ai_feature_mode,
                 upscale_limit: app.settings.ai_upscale_limit(),
                 denoise_limit: app.settings.ai_denoise_limit(),
-                snapshot: app.mangajanai_addon.snapshot(),
+                snapshot: app.mangajanai_addon.snapshot_source().admitted(),
             },
             _local_activity: app.local_ai_activity_lease(),
         };

@@ -1,4 +1,5 @@
 //! AI upscale benchmark: disjoint wall intervals and exact premultiplied output hashes.
+use mimageviewer::ai::trt_model_source::TrtModelSource;
 use mimageviewer::ai::upscale::UpscaleTimings;
 use mimageviewer::ai::{
     AiBackend, ModelKind, model_manager, runtime::AiRuntime, tensorrt_pack, upscale,
@@ -137,7 +138,7 @@ mod mangajanai_tests {
     }
 
     #[test]
-    fn mangajanai_bench_engine_dirs_require_in_process_trt_and_explicit_models() {
+    fn mangajanai_bench_engine_dirs_require_trt_and_explicit_models() {
         let args = parse(&[
             "--engine-dir",
             "mangajanai_2x_1200p=C:\\cache=one",
@@ -212,6 +213,52 @@ mod mangajanai_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn mangajanai_worker_bench_requires_an_engine_dir_for_every_selected_model() {
+        let raw = [
+            "--backend",
+            "tensorrt",
+            "--model-path",
+            "mangajanai_2x_1200p=2x.onnx",
+            "--model-path",
+            "mangajanai_4x_2048p=4x.onnx",
+            "--engine-dir",
+            "mangajanai_2x_1200p=engines",
+        ];
+        assert!(
+            parse(&raw)
+                .unwrap_err()
+                .contains("--engine-dir mangajanai_4x_2048p=DIR")
+        );
+        let mut complete = raw.to_vec();
+        complete.extend(["--engine-dir", "mangajanai_4x_2048p=engines"]);
+        let args = parse(&complete).unwrap();
+        assert!(!args.legacy_direct_trt);
+        assert_eq!(args.engine_dirs.len(), 2);
+        for backend in ["directml", "cpu"] {
+            assert!(
+                parse(&[
+                    "--backend",
+                    backend,
+                    "--model-path",
+                    "mangajanai_2x_1200p=model.onnx"
+                ])
+                .is_ok()
+            );
+            assert!(
+                parse(&[
+                    "--backend",
+                    backend,
+                    "--model-path",
+                    "mangajanai_2x_1200p=model.onnx",
+                    "--engine-dir",
+                    "mangajanai_2x_1200p=engines"
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -392,10 +439,8 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Args, String
     if args.runs == 0 {
         return Err("--runs must be positive".into());
     }
-    if !args.engine_dirs.is_empty()
-        && (!args.legacy_direct_trt || args.backend != AiBackend::TensorRt)
-    {
-        return Err("--engine-dir requires --legacy-direct-trt --backend tensorrt".into());
+    if !args.engine_dirs.is_empty() && args.backend != AiBackend::TensorRt {
+        return Err("--engine-dir requires --backend tensorrt".into());
     }
     if args.images.is_empty() && args.synthetic.is_empty() {
         args.images = DEFAULT_IMAGES.iter().map(PathBuf::from).collect();
@@ -413,6 +458,16 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Args, String
                 kind.as_str()
             ));
         }
+        if kind.is_mangajanai()
+            && args.backend == AiBackend::TensorRt
+            && !args.legacy_direct_trt
+            && !args.engine_dirs.contains_key(kind)
+        {
+            return Err(format!(
+                "MangaJaNai worker benchmark requires --engine-dir {}=DIR",
+                kind.as_str()
+            ));
+        }
     }
     for kind in args.engine_dirs.keys() {
         if !args.models.iter().any(|(_, model)| model == kind) {
@@ -426,7 +481,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Args, String
 }
 fn print_help() {
     println!(
-        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --engine-dir MODEL=DIR   MangaJaNai cache (repeatable; requires --legacy-direct-trt --backend tensorrt)\n  --ort-verbose            In-process ORT verbose diagnostics on stderr\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
+        "bench_ai [OPTIONS]\n\n  --image PATH             Input image (repeatable)\n  --synthetic WxH[:alpha]   Fixed-seed gradient/noise input (repeatable)\n  --models a,b,c           Model names\n  --model-path MODEL=PATH  MangaJaNai concrete model and explicit ONNX path (repeatable)\n  --engine-dir MODEL=DIR   MangaJaNai cache (repeatable; requires --backend tensorrt; mandatory for MangaJaNai worker)\n  --ort-verbose            In-process ORT verbose diagnostics on stderr\n  --backend NAME           directml (default), tensorrt, cpu\n  --data-dir DIR           Models/pack/engines/logs; passed to worker\n  --warmup N               Warmup calls [default: 1]\n  --runs N                 Measured calls [default: 3]\n  --tile-size a,b,c         Positive tile-size sweep\n  --target-max-dim N       Use the capped production output route\n  --save-output DIR        Save final PNG (premultiplied diagnostic only)\n  --json PATH              Environment, per-run timings and hashes\n  --legacy-direct-trt      Diagnostic in-process TRT, no worker\n  --help, -h               Show help"
     );
 }
 struct LoggingShutdown;
@@ -543,17 +598,37 @@ fn call_upscale(
     cancel: &Arc<AtomicBool>,
     tile: Option<u32>,
     max_dim: Option<u32>,
+    source: Option<&TrtModelSource>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), mimageviewer::ai::AiError> {
     match max_dim {
-        Some(max_dim) => {
-            upscale::upscale_with_timings_to_max_dim(runtime, model, image, cancel, tile, max_dim)
-        }
-        None => upscale::upscale_with_timings(runtime, model, image, cancel, tile),
+        Some(max_dim) => upscale::upscale_with_timings_to_max_dim(
+            runtime, model, image, cancel, tile, max_dim, source,
+        ),
+        None => upscale::upscale_with_timings(runtime, model, image, cancel, tile, source),
     }
 }
 fn main() {
     // Publish the resolved directory before logger, model extraction, or runtime access.
     let args = parse_args();
+    // Diagnostic sources use only the explicit files; no GUI add-on state is read.
+    // The legacy route deliberately has no worker source and keeps in-process TRT.
+    let mut trt_sources = HashMap::new();
+    if args.backend == AiBackend::TensorRt && !args.legacy_direct_trt {
+        for (_, kind) in &args.models {
+            if kind.is_mangajanai() {
+                let source = TrtModelSource::for_worker_diagnostic(
+                    *kind,
+                    args.model_paths[kind].clone(),
+                    args.engine_dirs[kind].clone(),
+                )
+                .unwrap_or_else(|error| {
+                    eprintln!("ERROR: {}: {error}", kind.as_str());
+                    std::process::exit(1);
+                });
+                trt_sources.insert(*kind, source);
+            }
+        }
+    }
     if args.ort_verbose {
         mimageviewer::ai::runtime::enable_ort_verbose_logging()
             .expect("enable ORT verbose logging");
@@ -652,21 +727,28 @@ fn main() {
             })
             .unwrap_or_else(|| panic!("model not found: {label}"));
         let t0 = Instant::now();
-        args.engine_dirs
-            .get(model)
-            .map_or_else(
-                || runtime.load_model(*model, &path),
-                |engine_dir| {
-                    // Existing CLI ordering can select a kind twice. Both entries
-                    // use the same immutable model-path/engine-dir mappings.
-                    if runtime.is_loaded(*model) {
-                        Ok(())
-                    } else {
-                        runtime.load_model_with_trt_engine_dir(*model, &path, engine_dir)
-                    }
-                },
-            )
-            .unwrap_or_else(|e| panic!("load_model {label}: {e}"));
+        // MangaJaNai has a fixed scale. Its worker owns the TRT session;
+        // the local DirectML session is loaded lazily only on real fallback.
+        let worker_manga =
+            worker_exe.is_some() && model.is_mangajanai() && trt_sources.contains_key(model);
+        if !worker_manga {
+            args.engine_dirs
+                .get(model)
+                .filter(|_| args.legacy_direct_trt)
+                .map_or_else(
+                    || runtime.load_model(*model, &path),
+                    |engine_dir| {
+                        // Existing CLI ordering can select a kind twice. Both entries
+                        // use the same immutable model-path/engine-dir mappings.
+                        if runtime.is_loaded(*model) {
+                            Ok(())
+                        } else {
+                            runtime.load_model_with_trt_engine_dir(*model, &path, engine_dir)
+                        }
+                    },
+                )
+                .unwrap_or_else(|e| panic!("load_model {label}: {e}"));
+        }
         let parent_load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         model_loads.push((*label, path, parent_load_ms));
     }
@@ -730,8 +812,15 @@ fn main() {
                 let mut failure = None;
                 for warmup in 0..args.warmup {
                     let t0 = Instant::now();
-                    match call_upscale(&runtime, *model, image, &cancel, tile, args.target_max_dim)
-                    {
+                    match call_upscale(
+                        &runtime,
+                        *model,
+                        image,
+                        &cancel,
+                        tile,
+                        args.target_max_dim,
+                        trt_sources.get(model),
+                    ) {
                         Ok((output, timings)) => {
                             let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;
                             warmup_ms.push(caller_ms);
@@ -764,6 +853,7 @@ fn main() {
                             &cancel,
                             tile,
                             args.target_max_dim,
+                            trt_sources.get(model),
                         );
                         // End the caller clock before hashing, serialization, or result destruction.
                         let caller_ms = t0.elapsed().as_secs_f64() * 1000.0;

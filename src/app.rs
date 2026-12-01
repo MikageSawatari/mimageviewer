@@ -95039,7 +95039,7 @@ impl App {
             return true;
         }
 
-        let snapshot = self.mangajanai_addon.snapshot();
+        let snapshot = self.mangajanai_addon.snapshot_source().admitted();
         let selection = crate::ai::upscale_selection::FinalAiSelection {
             params: params.clone(),
             mode: self.settings.ai_feature_mode,

@@ -18,7 +18,7 @@ pub(crate) struct FinalAiExecutionRequest {
     pub(crate) denoise_kind: Option<ModelKind>,
     pub(crate) upscale_kind: Option<ModelKind>,
     pub(crate) background_mode: u8,
-    pub(crate) snapshot: Arc<crate::mangajanai_addon::Snapshot>,
+    pub(crate) snapshot: crate::mangajanai_addon::MangaAdmitted,
     pub(crate) info: AiResultInfo,
 }
 
@@ -112,14 +112,14 @@ pub(crate) fn select_final_ai_models(
     upscale_limit: crate::ai::upscale::AiProcessSizeLimit,
     denoise_limit: crate::ai::upscale::AiProcessSizeLimit,
     category_override: Option<crate::ai::ImageCategory>,
-    snapshot: Arc<crate::mangajanai_addon::Snapshot>,
+    snapshot: impl Into<crate::mangajanai_addon::MangaAdmitted>,
 ) -> Option<SelectedFinalAiModels> {
     let selection = FinalAiSelection {
         params: params.clone(),
         mode,
         upscale_limit,
         denoise_limit,
-        snapshot,
+        snapshot: snapshot.into(),
     };
     assert!(
         !selection.preparing(),
@@ -178,19 +178,24 @@ pub(crate) fn execute_selected_final_ai(
         return Err(FinalAiExecutionError::Cancelled);
     }
     let source_size = request.source.size;
+    let trt_source = request.upscale_kind.and_then(|kind| {
+        super::trt_model_source::TrtModelSource::from_admitted(kind, &request.snapshot)
+    });
     let denoise_load = load_requested_model(
         runtime,
         manager,
         request.denoise_kind,
-        &request.snapshot,
+        &request.snapshot.models,
         progress,
+        None,
     );
     let upscale_load = load_requested_model(
         runtime,
         manager,
         request.upscale_kind,
-        &request.snapshot,
+        &request.snapshot.models,
         progress,
+        trt_source.as_ref(),
     );
     let denoise_model = denoise_load.as_ref().ok().copied().flatten();
     let upscale_model = upscale_load.as_ref().ok().copied().flatten();
@@ -285,6 +290,7 @@ pub(crate) fn execute_selected_final_ai(
         cancel,
         crate::canonical_image_loader::CANONICAL_RASTER_MAX_LONG_EDGE,
         Some(&tile_progress),
+        trt_source.as_ref(),
     ) {
         Ok(result) => Ok(FinalAiExecutionOutput {
             image: crate::app::clamp_color_image_for_gpu(result.image),
@@ -330,11 +336,17 @@ fn load_requested_model(
     kind: Option<ModelKind>,
     snapshot: &crate::mangajanai_addon::Snapshot,
     progress: &dyn FinalAiProgressSink,
+    trt_source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<Option<ModelKind>, super::failure::FinalAiFailure> {
     let Some(kind) = kind else {
         return Ok(None);
     };
     progress.loading_model(kind);
+    if kind.is_mangajanai() && trt_source.is_some() {
+        // Upscale captures the lifecycle route once. Its local/fallback branch
+        // loads the admitted ONNX lazily, avoiding duplicate DirectML VRAM on TRT.
+        return Ok(Some(kind));
+    }
     if runtime.is_loaded(kind) {
         return Ok(Some(kind));
     }

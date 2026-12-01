@@ -34,7 +34,14 @@ use serde::{Deserialize, Serialize};
 pub enum WorkerCmd {
     /// 指定 ModelKind のセッションをワーカー側でロード (TRT engine cache HIT
     /// なら数秒、cold compile なら 30 秒〜数分)。
-    LoadModel { kind: String },
+    LoadModel {
+        kind: String,
+        /// Both paths are required for MangaJaNai, forbidden for builtin pack models.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        onnx_path: Option<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine_dir: Option<std::path::PathBuf>,
+    },
 
     /// 指定モデルで推論を 1 回実行する。実データは共有メモリ経由。
     ///
@@ -199,14 +206,61 @@ mod tests {
     fn cmd_roundtrip_load_model() {
         let c = WorkerCmd::LoadModel {
             kind: "realesrgan_anime6b".to_string(),
+            onnx_path: None,
+            engine_dir: None,
         };
         let s = serde_json::to_string(&c).unwrap();
         assert_eq!(s, r#"{"cmd":"load_model","kind":"realesrgan_anime6b"}"#);
         let back: WorkerCmd = serde_json::from_str(&s).unwrap();
         match back {
-            WorkerCmd::LoadModel { kind } => assert_eq!(kind, "realesrgan_anime6b"),
+            WorkerCmd::LoadModel {
+                kind,
+                onnx_path: None,
+                engine_dir: None,
+            } => assert_eq!(kind, "realesrgan_anime6b"),
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn worker_948_load_model_paths_roundtrip_and_legacy_builtin_remains_pathless() {
+        for model in crate::mangajanai_addon::MODELS {
+            let command = WorkerCmd::LoadModel {
+                kind: model.kind.as_str().to_owned(),
+                onnx_path: Some(std::path::PathBuf::from("verified models").join(model.filename)),
+                engine_dir: Some(std::path::PathBuf::from("verified engines")),
+            };
+            let json = serde_json::to_string(&command).unwrap();
+            let decoded: WorkerCmd = serde_json::from_str(&json).unwrap();
+            match decoded {
+                WorkerCmd::LoadModel {
+                    kind,
+                    onnx_path,
+                    engine_dir,
+                } => {
+                    assert_eq!(kind, model.kind.as_str());
+                    assert_eq!(
+                        onnx_path.unwrap(),
+                        std::path::PathBuf::from("verified models").join(model.filename)
+                    );
+                    assert_eq!(
+                        engine_dir.unwrap(),
+                        std::path::PathBuf::from("verified engines")
+                    );
+                }
+                _ => panic!("expected LoadModel"),
+            }
+        }
+        let legacy: WorkerCmd =
+            serde_json::from_str(r#"{"cmd":"load_model","kind":"realesrgan_anime6b"}"#).unwrap();
+        assert!(matches!(
+            legacy,
+            WorkerCmd::LoadModel {
+                onnx_path: None,
+                engine_dir: None,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub mod detached_window_geometry;
 pub(crate) mod feedback;
 pub(crate) mod main_drop_target;
 pub mod mangajanai_addon;
+pub mod mangajanai_trt_addon;
 pub mod transcript_db;
 pub(crate) mod transcript_display;
 pub(crate) mod transcript_display_cache;
@@ -2499,7 +2500,7 @@ fn run_trt_smoke_test() -> ! {
     ];
     for kind in test_kinds {
         println!("[smoke] LoadModel {:?}", kind);
-        match pool.load_model(kind) {
+        match pool.load_model(&crate::ai::trt_model_source::TrtModelSource::Builtin(kind)) {
             Ok(ms) => println!("[smoke] LoadModel {:?} OK in {ms} ms", kind),
             Err(e) => {
                 eprintln!("[smoke] LoadModel {:?} failed: {e}", kind);
@@ -2515,7 +2516,7 @@ fn run_trt_smoke_test() -> ! {
     let mut out = Vec::new();
     let t_infer = std::time::Instant::now();
     match pool.infer(
-        ai::ModelKind::UpscaleRealEsrganAnime6B,
+        &ai::trt_model_source::TrtModelSource::Builtin(ai::ModelKind::UpscaleRealEsrganAnime6B),
         &dummy_input,
         &mut out,
         true,

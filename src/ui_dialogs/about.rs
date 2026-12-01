@@ -351,6 +351,10 @@ impl App {
                 ui.label(egui::RichText::new("任意で追加できる白黒漫画モデル").strong());
                 crate::ui_mangajanai::draw_credits(ui);
                 ui.label("モデルの LICENSE・LICENSE-1.0.0・NOTICE は、環境設定の「白黒漫画モデル」から保存先フォルダを開いて確認できます。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("白黒漫画モデル用の TensorRT エンジン").strong());
+                crate::ui_mangajanai::draw_trt_credits(ui);
+                ui.label("エンジンの LICENSE・LICENSE-1.0.0・NOTICE も、環境設定の「白黒漫画モデル」から保存先フォルダを開いて確認できます。");
 
                 draw_license_text(
                     ui,

@@ -145,7 +145,7 @@ fn from_fp16(raw: &[half::f16]) -> Vec<f32> {
     raw.iter().map(|value| value.to_f32()).collect()
 }
 
-fn tile_output_tensor(
+pub fn tile_output_tensor(
     value: &ort::value::DynValue,
 ) -> Result<(Vec<i64>, std::borrow::Cow<'_, [f32]>), AiError> {
     use ort::value::{TensorElementType, ValueType};
@@ -388,6 +388,10 @@ fn detect_scale_factor(
     model_kind: ModelKind,
     effective_backend: super::AiBackend,
 ) -> Result<(u32, bool), AiError> {
+    if let Some(scale) = mangajanai_scale_factor(model_kind) {
+        // The fixed model contract supplies scale; no local session or GPU probe.
+        return Ok((scale, true));
+    }
     // キャッシュ済みならそのまま返す
     if let Some(&scale) = SCALE_CACHE.lock().unwrap().get(&model_kind) {
         return Ok((scale, true));
@@ -441,7 +445,7 @@ pub fn upscale(
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
 ) -> Result<egui::ColorImage, AiError> {
-    upscale_with_timings(runtime, model_kind, input, cancel, None).map(|(img, _)| img)
+    upscale_with_timings(runtime, model_kind, input, cancel, None, None).map(|(img, _)| img)
 }
 
 pub(crate) fn upscale_with_progress(
@@ -451,8 +455,10 @@ pub(crate) fn upscale_with_progress(
     cancel: &Arc<AtomicBool>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<egui::ColorImage, AiError> {
-    upscale_with_timings_impl(runtime, model_kind, input, cancel, None, None, progress)
-        .map(|(result, _)| result.image)
+    upscale_with_timings_impl(
+        runtime, model_kind, input, cancel, None, None, progress, None,
+    )
+    .map(|(result, _)| result.image)
 }
 
 /// final pipeline 用: 4x 全面の中間画像を作らず、GPU テクスチャ上限内の
@@ -472,6 +478,7 @@ pub fn upscale_to_max_dim(
         None,
         Some(max_dim),
         None,
+        None,
     )
     .map(|(result, _)| result)
 }
@@ -483,6 +490,7 @@ pub fn upscale_to_max_dim_with_progress(
     cancel: &Arc<AtomicBool>,
     max_dim: u32,
     progress: Option<&dyn Fn(usize, usize)>,
+    source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<UpscaledImage, AiError> {
     upscale_with_timings_impl(
         runtime,
@@ -492,6 +500,7 @@ pub fn upscale_to_max_dim_with_progress(
         None,
         Some(max_dim),
         progress,
+        source,
     )
     .map(|(result, _)| result)
 }
@@ -506,6 +515,7 @@ pub fn upscale_with_timings(
     input: &image::DynamicImage,
     cancel: &Arc<AtomicBool>,
     tile_size_override: Option<u32>,
+    source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), AiError> {
     upscale_with_timings_impl(
         runtime,
@@ -515,6 +525,7 @@ pub fn upscale_with_timings(
         tile_size_override,
         None,
         None,
+        source,
     )
     .map(|(result, timings)| (result.image, timings))
 }
@@ -527,6 +538,7 @@ pub fn upscale_with_timings_to_max_dim(
     cancel: &Arc<AtomicBool>,
     tile_size_override: Option<u32>,
     target_max_dim: u32,
+    source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<(egui::ColorImage, UpscaleTimings), AiError> {
     upscale_with_timings_impl(
         runtime,
@@ -536,6 +548,7 @@ pub fn upscale_with_timings_to_max_dim(
         tile_size_override,
         Some(target_max_dim),
         None,
+        source,
     )
     .map(|(result, timings)| (result.image, timings))
 }
@@ -548,17 +561,23 @@ fn upscale_with_timings_impl(
     tile_size_override: Option<u32>,
     target_max_dim: Option<u32>,
     progress: Option<&dyn Fn(usize, usize)>,
+    source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<(UpscaledImage, UpscaleTimings), AiError> {
     let t_all = std::time::Instant::now();
     let t_prep = t_all;
     // One route lease per request; fallback stays one-way for subsequent tiles.
-    let mut inference_route = runtime.trt_route_or_begin(model_kind);
+    let mut inference_route = runtime.trt_route_or_begin(model_kind, source);
     let route = if inference_route.uses_worker() {
         "trt"
     } else {
         "dml"
     };
     let effective_backend = effective_backend_for_route(runtime, &inference_route);
+    // A worker request need not hold a second DirectML session. If its captured
+    // route is local (including a lifecycle change), resolve the admitted path now.
+    if !inference_route.uses_worker() {
+        ensure_mangajanai_local_session(runtime, model_kind, source)?;
+    }
     let t_detect = std::time::Instant::now();
     let (scale, scale_detect_hit) = detect_scale_factor(runtime, model_kind, effective_backend)?;
     let scale_detect_ms = t_detect.elapsed().as_secs_f64() * 1000.0;
@@ -610,6 +629,7 @@ fn upscale_with_timings_impl(
                     tile_index: u32::try_from(tile_idx + 1).ok(),
                     tile_total: u32::try_from(tiles_len).ok(),
                 },
+                source,
             )
         },
         |last_route, tiles_len| {
@@ -634,6 +654,32 @@ fn upscale_with_timings_impl(
             });
         },
     )
+}
+
+fn ensure_mangajanai_local_session(
+    runtime: &AiRuntime,
+    kind: ModelKind,
+    source: Option<&super::trt_model_source::TrtModelSource>,
+) -> Result<(), AiError> {
+    if let Some(super::trt_model_source::TrtModelSource::MangaJaNai {
+        kind: source_kind,
+        onnx_path,
+        ..
+    }) = source
+    {
+        if *source_kind == kind && !runtime.is_loaded(kind) {
+            runtime.load_model(kind, onnx_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// The fourteen source model contracts have a fixed scale, independent of tile size.
+pub fn mangajanai_scale_factor(kind: ModelKind) -> Option<u32> {
+    crate::mangajanai_addon::MODELS
+        .iter()
+        .position(|entry| entry.kind == kind)
+        .map(|index| if index < 7 { 2 } else { 4 })
 }
 
 struct PipelinePrep {
@@ -1374,6 +1420,7 @@ fn run_tile_inference(
     crop_h: usize,
     buffers: &mut TileBufferPool,
     mut observation: JobUpdate,
+    source: Option<&super::trt_model_source::TrtModelSource>,
 ) -> Result<(TileMessage, InferBreakdown), AiError> {
     let mut breakdown = InferBreakdown {
         route: "dml",
@@ -1421,6 +1468,7 @@ fn run_tile_inference(
     }
     {
         // ローカル DirectML 経路 (既存)
+        ensure_mangajanai_local_session(runtime, model_kind, source)?;
         runtime.with_typed_session(model_kind, |session, element_type| {
             let t0 = std::time::Instant::now();
             let input_tensor = tile_input_tensor(input, element_type)?;
@@ -1495,6 +1543,31 @@ mod mangajanai_cpu_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mangajanai_948_scale_is_fixed_without_a_session_for_every_model() {
+        let runtime = crate::ai::runtime::AiRuntime::empty_for_test();
+        for entry in crate::mangajanai_addon::MODELS {
+            let expected = if entry.kind.as_str().starts_with("mangajanai_2x_") {
+                2
+            } else {
+                4
+            };
+            assert_eq!(super::mangajanai_scale_factor(entry.kind), Some(expected));
+            assert_eq!(
+                super::detect_scale_factor(&runtime, entry.kind, crate::ai::AiBackend::DirectMl)
+                    .unwrap(),
+                (expected, true)
+            );
+            assert_eq!(
+                super::model_tile_size(entry.kind, crate::ai::AiBackend::TensorRt),
+                256
+            );
+        }
+        assert_eq!(
+            super::mangajanai_scale_factor(crate::ai::ModelKind::UpscaleRealEsrganX4Plus),
+            None
+        );
+    }
     #[test]
     fn mangajanai_concrete_models_use_directml_tile_size() {
         for entry in crate::mangajanai_addon::MODELS {

@@ -321,7 +321,7 @@
       拡張機能の通信と取り扱う情報は、下の「<a href="#browser-extension">ブラウザ拡張機能「mIV で見る」</a>」をご覧ください。</p>
     <ul class="pink-list">
       <li><strong>更新確認</strong>: 新しいバージョンの有無を確認するため、配布元（GitHub）の公開リリース情報を取得します。通常の HTTP リクエストのみで、個人を特定する情報は送信しません。</li>
-      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai の追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶとモデルを取得します。AI 説明文・文字起こし・3D 写真のモデルも確認画面から取得します。画像の拡大・説明文の作成・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
+      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai またはその高速化用エンジンの追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶと選んだモデルまたはエンジンを取得します。AI 説明文・文字起こし・3D 写真のモデルも確認画面から取得します。画像の拡大・説明文の作成・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
       <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
       <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
@@ -640,7 +640,7 @@
     <p>Network activity includes the following:</p>
     <ul class="pink-list">
       <li><strong>Update check</strong>: to see whether a newer version exists, the App retrieves the public release information from the distribution source (GitHub). This is an ordinary HTTP request and includes no personally identifying information.</li>
-      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the models. AI caption, transcription and 3D photo models are also downloaded through confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, transcription or depth calculation.</li>
+      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai model or acceleration-engine add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the selected models or engines. AI caption, transcription and 3D photo models are also downloaded through confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, transcription or depth calculation.</li>
       <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
       <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.

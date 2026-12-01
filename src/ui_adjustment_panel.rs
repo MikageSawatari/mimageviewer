@@ -10476,6 +10476,8 @@ fn draw_sliders(
     anime_upscale_disabled_limit: Option<([u32; 2], u32)>,
     manga_request: &mut Option<Option<crate::ai::upscale_selection::MangaOverlay>>,
     manga_result: Option<crate::ai::upscale_selection::AiResultInfo>,
+    manga_engine_hint: bool,
+    manga_engine_preferences_requested: &mut bool,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let mut dragging = false;
@@ -10801,6 +10803,8 @@ fn draw_sliders(
             ai_feature_mode,
             manga_result,
         );
+        *manga_engine_preferences_requested |=
+            crate::ui_mangajanai::draw_trt_engine_hint(ui, manga_engine_hint);
 
         // ── シャープ化 (最終表示段スマートシャープ、サムネ非反映) ──
         ui.add_space(12.0);
@@ -17483,6 +17487,12 @@ impl App {
             self.anime_upscale_limit_warning(fs_idx, body_child.ctx().pixels_per_point());
 
         let mut manga_request = None;
+        let mut manga_engine_preferences_requested = false;
+        let manga_engine_hint = crate::ui_mangajanai::trt_engine_hint_visible(
+            self.settings.ai_backend.as_deref(),
+            &self.mangajanai_addon.snapshot().state,
+            &self.mangajanai_addon.engine_snapshot().state,
+        );
         let manga_result =
             match self.displayed_final_ai_state(fs_idx, self.fs_display_stage(fs_idx, false)) {
                 crate::app::DisplayedFinalAiState::Applied { stages, .. } => Some(stages.info),
@@ -17665,6 +17675,8 @@ impl App {
                             anime_upscale_disabled_limit,
                             &mut manga_request,
                             manga_result,
+                            manga_engine_hint,
+                            &mut manga_engine_preferences_requested,
                         );
 
                         // ── 全タブ共通操作 ──
@@ -17771,6 +17783,9 @@ impl App {
                 edit_params.manga_upscale = value.map(|v| v.as_str().to_owned());
                 changed = true;
             }
+        }
+        if manga_engine_preferences_requested {
+            self.open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::MangaAddon);
         }
         // モアレ抑制の強さ等の settings_changed は drag_stopped の release フレームでだけ立つ。
         // `was_dragging` まで除外するとその最終値を失うため、現在ドラッグ中かだけを見る。

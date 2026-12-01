@@ -225,6 +225,10 @@ $env:MIV_TRT_PACK_BASE_URL = $null
 - [ ] `src/bin/build_trt_pack.rs::PACK_VERSION`
 - [ ] `src/ai/tensorrt_installer.rs::DEFAULT_PACK_BASE_URL` (タグ名 `trt-pack-vN`)
 - [ ] `scripts/setup-tensorrt-pack.ps1` の各 `$*_VERSION` (CUDA / cuDNN / TRT / ORT)
+- [ ] 同スクリプトの `INSTALL_OK` の `version` / `manifest_format` (`EXPECTED_TRT_PACK_VERSION` との同期テストあり)
+- [ ] MangaJaNai の 14 エンジンと profile を同じ ORT / TensorRT / CUDA の組で作り直す。
+  `mangajanai_trt_addon::MODEL_ID`・名前の対応表・既定の取得タグを同時に更新し、新しいタグで配布する
+  (公開済み資産は上書きしない。[§1.948](mangajanai-trt-948-plan.md) §2.2・§7.2 の成立条件と §7.3 の worker の関門を再確認)。
 - [ ] `docs/licensing-tensorrt.md` の対象バージョン記述
 - [ ] 本書 §1〜6 のバージョン番号
 

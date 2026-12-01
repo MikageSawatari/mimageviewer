@@ -25,7 +25,8 @@
 //!   └─ stdin に Shutdown 送信 → 子 exit → child.wait()
 //! ```
 
-use std::collections::HashSet;
+use super::trt_model_source::TrtModelSource;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -470,7 +471,7 @@ pub struct TrtWorkerPool {
     /// The worker also keeps sessions cached, but sending an idempotent
     /// LoadModel command before every tile still costs a JSON IPC round trip.
     /// Cache it here so steady-state inference only sends Infer commands.
-    loaded_models: Mutex<HashSet<super::ModelKind>>,
+    loaded_models: Mutex<HashMap<super::ModelKind, TrtModelSource>>,
     /// 永続入力共有メモリ。pool 起動時に 1 回 create、Drop で破棄。
     in_shm: Mutex<Option<super::trt_worker_shm::SharedMem>>,
     /// 永続出力共有メモリ。同上。
@@ -487,7 +488,7 @@ pub struct TrtWorkerPool {
 #[cfg(not(windows))]
 pub struct TrtWorkerPool {
     worker: Mutex<Option<WorkerHandle>>,
-    loaded_models: Mutex<HashSet<super::ModelKind>>,
+    loaded_models: Mutex<HashMap<super::ModelKind, TrtModelSource>>,
     is_dead: AtomicBool,
 }
 
@@ -548,7 +549,7 @@ impl TrtWorkerPool {
         ));
         Ok(Self {
             worker: Mutex::new(Some(worker)),
-            loaded_models: Mutex::new(HashSet::new()),
+            loaded_models: Mutex::new(HashMap::new()),
             in_shm: Mutex::new(Some(in_shm)),
             out_shm: Mutex::new(Some(out_shm)),
             in_shm_name,
@@ -617,41 +618,62 @@ impl TrtWorkerPool {
     }
 
     /// 指定モデルをワーカー側でロードする (engine cache HIT で速い)。
-    pub fn load_model(&self, kind: super::ModelKind) -> Result<u64, String> {
+    pub fn load_model(&self, source: &TrtModelSource) -> Result<u64, String> {
         if self.is_dead() {
-            return Err("worker is dead (前段で死亡判定済み)".to_string());
-        }
-        if self
-            .loaded_models
-            .lock()
-            .map_err(|_| "loaded_models mutex poisoned".to_string())?
-            .contains(&kind)
-        {
-            return Ok(0);
+            return Err("worker is dead".to_owned());
         }
         let mut guard = self
             .worker
             .lock()
-            .map_err(|_| "worker mutex poisoned".to_string())?;
-        let Some(w) = guard.as_mut() else {
-            return Err("worker is shut down".to_string());
+            .map_err(|_| "worker mutex poisoned".to_owned())?;
+        let worker = guard
+            .as_mut()
+            .ok_or_else(|| "worker is shut down".to_owned())?;
+        self.load_model_locked(worker, source)
+    }
+
+    /// The worker lock owns both its session selection and inference. Checking only before
+    /// acquiring it lets another admitted request replace the same kind's source in between.
+    fn load_model_locked(
+        &self,
+        worker: &mut WorkerHandle,
+        source: &TrtModelSource,
+    ) -> Result<u64, String> {
+        let kind = source.kind();
+        let mut loaded = self
+            .loaded_models
+            .lock()
+            .map_err(|_| "loaded_models mutex poisoned".to_owned())?;
+        if loaded.get(&kind) == Some(source) {
+            return Ok(0);
+        }
+        let (onnx_path, engine_dir) = match source {
+            TrtModelSource::Builtin(_) => (None, None),
+            TrtModelSource::MangaJaNai {
+                onnx_path,
+                engine_dir,
+                ..
+            } => (Some(onnx_path.clone()), Some(engine_dir.clone())),
         };
-        let resp = match w.send_cmd(&WorkerCmd::LoadModel {
-            kind: kind.as_str().to_string(),
+        // A failed replacement can have unloaded the previous session in the worker.
+        loaded.remove(&kind);
+        let resp = match worker.send_cmd(&WorkerCmd::LoadModel {
+            kind: kind.as_str().to_owned(),
+            onnx_path,
+            engine_dir,
         }) {
-            Ok(r) => r,
-            Err(e) => {
-                self.classify_io_error(&e);
-                return Err(e);
+            Ok(response) => response,
+            Err(error) => {
+                self.classify_io_error(&error);
+                return Err(error);
             }
         };
         if !resp.ok {
-            return Err(resp.error.unwrap_or_else(|| "(error 不明)".to_string()));
+            return Err(resp
+                .error
+                .unwrap_or_else(|| "worker model load failed".to_owned()));
         }
-        self.loaded_models
-            .lock()
-            .map_err(|_| "loaded_models mutex poisoned".to_string())?
-            .insert(kind);
+        loaded.insert(kind, source.clone());
         Ok(resp.elapsed_ms.unwrap_or(0))
     }
 
@@ -669,13 +691,13 @@ impl TrtWorkerPool {
     #[cfg(windows)]
     pub fn infer(
         &self,
-        kind: super::ModelKind,
+        source: &TrtModelSource,
         input: &ndarray::Array4<f32>,
         output: &mut Vec<f32>,
         measure_timings: bool,
     ) -> TrtInferenceResult<String> {
         let mut timings = TrtInferenceTimings::default();
-        match self.infer_impl(kind, input, output, measure_timings, &mut timings) {
+        match self.infer_impl(source, input, output, measure_timings, &mut timings) {
             Ok(shape) => Ok((shape, timings)),
             Err(error) => Err((error, timings)),
         }
@@ -686,7 +708,7 @@ impl TrtWorkerPool {
     #[cfg(not(windows))]
     pub fn infer(
         &self,
-        _kind: super::ModelKind,
+        _source: &TrtModelSource,
         _input: &ndarray::Array4<f32>,
         _output: &mut Vec<f32>,
         _measure_timings: bool,
@@ -700,7 +722,7 @@ impl TrtWorkerPool {
     #[cfg(windows)]
     fn infer_impl(
         &self,
-        kind: super::ModelKind,
+        source: &TrtModelSource,
         input: &ndarray::Array4<f32>,
         output: &mut Vec<f32>,
         measure_timings: bool,
@@ -716,6 +738,13 @@ impl TrtWorkerPool {
         let Some(w) = guard.as_mut() else {
             return Err("worker is shut down".to_string());
         };
+
+        let model_load_start = measure_timings.then(std::time::Instant::now);
+        let load_result = self.load_model_locked(w, source);
+        timings.model_load_ms +=
+            model_load_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
+        load_result?;
+        let kind = source.kind();
 
         let input_shape: Vec<i64> = input.shape().iter().map(|&d| d as i64).collect();
         let input_bytes = input.len() * std::mem::size_of::<f32>();

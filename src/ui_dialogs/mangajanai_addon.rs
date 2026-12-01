@@ -2,7 +2,8 @@
 use crate::addon::{AddonEvent, AddonKind, AddonOperation, InstallProgress};
 use crate::ai::upscale_selection::{MangaOverlay, MangaScale, MangaScope, OverlayAdmission};
 use crate::app::{App, ViewerContextId};
-use crate::mangajanai_addon::InstallationState;
+use crate::mangajanai_addon::{InstallationState, MangaAddonEvent};
+use crate::mangajanai_trt_addon::{TrtEngineState, TrtEngineUnavailable};
 use crate::settings::AiFeatureMode;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,7 @@ pub(crate) enum Phase {
 }
 struct Dialog {
     owner: Option<ViewerContextId>,
+    target: AddonKind,
     phase: Phase,
 }
 #[derive(Default)]
@@ -98,6 +100,19 @@ pub(crate) struct PreferencesView {
     pub busy: bool,
     pub installed: bool,
     pub removal_pending: bool,
+    pub can_remove: bool,
+    pub engine: Option<EnginePreferencesView>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct EnginePreferencesView {
+    pub status: String,
+    pub size: Option<u64>,
+    pub path: PathBuf,
+    pub busy: bool,
+    pub installed: bool,
+    pub removal_pending: bool,
+    pub can_download: bool,
     pub can_remove: bool,
 }
 
@@ -174,7 +189,11 @@ impl App {
         } else {
             Phase::Checking
         };
-        self.mangajanai_setup.dialog = Some(Dialog { owner, phase });
+        self.mangajanai_setup.dialog = Some(Dialog {
+            owner,
+            target: AddonKind::MangaJaNai,
+            phase,
+        });
         if let Err(error) = self.mangajanai_addon.request_scan() {
             self.manga_error(error);
         }
@@ -306,7 +325,102 @@ impl App {
             can_remove,
             path: self.mangajanai_addon.root().into(),
             busy: self.mangajanai_addon.is_busy(),
+            engine: self.manga_engine_preferences_view(installed),
         }
+    }
+    fn manga_engine_preferences_view(
+        &self,
+        models_installed: bool,
+    ) -> Option<EnginePreferencesView> {
+        let pack_valid = self
+            .pref_state
+            .as_ref()
+            .is_some_and(|state| state.trt_pack_installed);
+        let snapshot = self.mangajanai_addon.engine_snapshot();
+        let trt_selected = self.settings.ai_backend.as_deref() == Some("tensorrt");
+        let (status, size, installed, removal_pending, can_remove) = match &snapshot.state {
+            TrtEngineState::Checking => ("エンジンを確認中...".into(), None, false, false, false),
+            TrtEngineState::Usable(engines) => (
+                if trt_selected {
+                    "導入済みです"
+                } else {
+                    "導入済み (TensorRT を使っていないので使われません)"
+                }
+                .into(),
+                Some(engines.bytes),
+                true,
+                false,
+                true,
+            ),
+            TrtEngineState::Unusable(TrtEngineUnavailable::Missing) => {
+                ("未導入です".into(), None, false, false, false)
+            }
+            TrtEngineState::Unusable(TrtEngineUnavailable::VersionMismatch) => (
+                "版が合いません (TensorRT パックの更新に合わせて作り直したエンジンが必要です)"
+                    .into(),
+                None,
+                false,
+                false,
+                true,
+            ),
+            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending) => {
+                ("次回起動時に削除します".into(), None, false, true, false)
+            }
+            TrtEngineState::Unusable(TrtEngineUnavailable::Corrupt(error)) => (
+                format!("エンジンを使えません: {error}"),
+                None,
+                false,
+                false,
+                true,
+            ),
+        };
+        let can_download = pack_valid && models_installed;
+        if !can_download
+            && matches!(
+                snapshot.state,
+                TrtEngineState::Checking | TrtEngineState::Unusable(TrtEngineUnavailable::Missing)
+            )
+        {
+            return None;
+        }
+        Some(EnginePreferencesView {
+            status,
+            size,
+            installed,
+            removal_pending,
+            can_remove,
+            can_download,
+            path: self.mangajanai_addon.engine_root().into(),
+            busy: self.mangajanai_addon.engine_is_busy(),
+        })
+    }
+
+    fn request_manga_engine_setup(&mut self, ctx: &egui::Context) {
+        if self.mangajanai_setup.dialog.is_some() {
+            return;
+        }
+        let snapshot = self.mangajanai_addon.engine_snapshot();
+        let phase = if self.mangajanai_addon.engine_is_busy()
+            && self.mangajanai_addon.engine_operation() != AddonOperation::None
+        {
+            Phase::Running
+        } else if matches!(
+            snapshot.state,
+            TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+        ) {
+            Phase::ReaddConfirm
+        } else {
+            Phase::Checking
+        };
+        self.mangajanai_setup.dialog = Some(Dialog {
+            owner: None,
+            target: AddonKind::MangaJaNaiTrt,
+            phase,
+        });
+        if let Err(error) = self.mangajanai_addon.request_engine_scan() {
+            self.manga_error(error);
+        }
+        ctx.request_repaint();
     }
     pub(crate) fn refresh_manga_preferences(&mut self) {
         if self
@@ -330,7 +444,11 @@ impl App {
         let download = std::mem::take(&mut state.manga_download_requested);
         let remove = std::mem::take(&mut state.manga_remove_requested);
         let folder = std::mem::take(&mut state.manga_folder_requested);
+        let engine_download = std::mem::take(&mut state.manga_engine_download_requested);
+        let engine_remove = std::mem::take(&mut state.manga_engine_remove_requested);
+        let engine_folder = std::mem::take(&mut state.manga_engine_folder_requested);
         let view = self.manga_preferences_view();
+        let engine_view = view.engine.clone();
         if download && !view.busy && !view.installed {
             self.pref_state = None;
             self.show_preferences = false;
@@ -339,18 +457,46 @@ impl App {
         if remove && view.can_remove && !view.busy {
             self.mangajanai_setup.dialog = Some(Dialog {
                 owner: None,
+                target: AddonKind::MangaJaNai,
                 phase: Phase::RemoveConfirm,
             });
         }
-        if folder && self.mangajanai_setup.folder_result.is_none() {
+        if let Some(engine) = &engine_view {
+            if engine_download && engine.can_download && !engine.installed && !engine.busy {
+                self.request_manga_engine_setup(ctx);
+                self.pref_state = None;
+                self.show_preferences = false;
+            }
+            if engine_remove
+                && engine.can_remove
+                && !engine.busy
+                && self.mangajanai_setup.dialog.is_none()
+            {
+                self.mangajanai_setup.dialog = Some(Dialog {
+                    owner: None,
+                    target: AddonKind::MangaJaNaiTrt,
+                    phase: Phase::RemoveConfirm,
+                });
+            }
+        }
+        let folder_path = if folder {
+            Some(view.path)
+        } else if engine_folder {
+            engine_view.map(|engine| engine.path)
+        } else {
+            None
+        };
+        if let Some(path) = folder_path
+            && self.mangajanai_setup.folder_result.is_none()
+        {
             let (tx, rx) = mpsc::channel();
             let repaint = ctx.clone();
             match std::thread::Builder::new()
                 .name("mangajanai-open-folder".into())
                 .spawn(move || {
-                    let result = std::fs::create_dir_all(&view.path).and_then(|_| {
+                    let result = std::fs::create_dir_all(&path).and_then(|_| {
                         std::process::Command::new("explorer.exe")
-                            .arg(&view.path)
+                            .arg(&path)
                             .spawn()
                             .map(|_| ())
                     });
@@ -365,37 +511,70 @@ impl App {
     pub(crate) fn poll_manga_setup(&mut self, ctx: &egui::Context) {
         self.mangajanai_addon.set_repaint_context(ctx);
         if let Some(event) = self.mangajanai_addon.poll() {
-            self.manga_setup_event(event);
+            match event {
+                MangaAddonEvent::Models(event) => {
+                    self.manga_setup_event(AddonKind::MangaJaNai, event)
+                }
+                MangaAddonEvent::Engines(event) => {
+                    self.manga_setup_event(AddonKind::MangaJaNaiTrt, event)
+                }
+            }
         }
+        let target = self.mangajanai_setup.dialog.as_ref().map(|d| d.target);
+        let engine_target = target == Some(AddonKind::MangaJaNaiTrt);
+        let checking = if engine_target {
+            matches!(
+                self.mangajanai_addon.engine_snapshot().state,
+                TrtEngineState::Checking
+            )
+        } else {
+            matches!(
+                self.mangajanai_addon.snapshot().state,
+                InstallationState::Checking
+            )
+        };
         if self
             .mangajanai_setup
             .dialog
             .as_ref()
             .is_some_and(|d| matches!(d.phase, Phase::Checking))
-            && !matches!(
-                self.mangajanai_addon.snapshot().state,
-                InstallationState::Checking
-            )
+            && !checking
         {
-            if matches!(
-                self.mangajanai_addon.snapshot().state,
-                InstallationState::Installed(_)
-            ) {
+            let installed = if engine_target {
+                matches!(
+                    self.mangajanai_addon.engine_snapshot().state,
+                    TrtEngineState::Usable(_)
+                )
+            } else {
+                matches!(
+                    self.mangajanai_addon.snapshot().state,
+                    InstallationState::Installed(_)
+                )
+            };
+            let removal_pending = if engine_target {
+                matches!(
+                    self.mangajanai_addon.engine_snapshot().state,
+                    TrtEngineState::Unusable(TrtEngineUnavailable::RemovalPending)
+                )
+            } else {
+                matches!(
+                    self.mangajanai_addon.snapshot().state,
+                    InstallationState::RemovalPending
+                )
+            };
+            if installed {
                 self.mangajanai_setup.phase(Phase::Done);
-            } else if matches!(
-                self.mangajanai_addon.snapshot().state,
-                InstallationState::RemovalPending
-            ) {
+            } else if removal_pending {
                 self.mangajanai_setup.phase(Phase::ReaddConfirm);
             } else {
                 let (tx, rx) = mpsc::channel();
                 let cancel = Arc::new(AtomicBool::new(false));
                 let worker_cancel = cancel.clone();
                 let repaint = ctx.clone();
+                let kind = target.expect("checking dialog has a target");
                 match std::thread::Builder::new()
                     .name("mangajanai-index".into())
                     .spawn(move || {
-                        let kind = AddonKind::MangaJaNai;
                         let result = crate::addon::fetch_validated_index_for_kind(
                             kind,
                             &kind.base_url(),
@@ -441,7 +620,9 @@ impl App {
                 }
             }
         }
-        if self.mangajanai_addon.is_busy()
+        // Poll the shared worker even when only engine I/O remains and model
+        // operations are already available.
+        if self.mangajanai_addon.engine_is_busy()
             || self
                 .mangajanai_setup
                 .dialog
@@ -452,18 +633,48 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
-    fn manga_setup_event(&mut self, event: AddonEvent) {
+    fn manga_setup_event(&mut self, target: AddonKind, event: AddonEvent) {
+        // A completion belongs to its typed owner even if its tool window was closed.
+        let owns_dialog = self
+            .mangajanai_setup
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.target == target);
         match event {
             AddonEvent::Installed { .. } => {
-                self.mangajanai_setup.phase(Phase::Done);
-                self.show_feedback_toast(COMPLETED.into());
+                if owns_dialog {
+                    self.mangajanai_setup.phase(Phase::Done);
+                }
+                self.show_feedback_toast(
+                    if target == AddonKind::MangaJaNaiTrt {
+                        "TensorRT 用のエンジンを追加しました。次の処理から使えます。"
+                    } else {
+                        COMPLETED
+                    }
+                    .into(),
+                );
             }
             AddonEvent::Removed => {
-                self.mangajanai_setup.close();
+                if owns_dialog {
+                    self.mangajanai_setup.close();
+                }
                 self.show_feedback_toast("次回起動時に削除します".into());
             }
-            AddonEvent::Cancelled => self.mangajanai_setup.phase(Phase::Cancelled),
-            AddonEvent::Error { message } => self.manga_error(message),
+            AddonEvent::Cancelled => {
+                if owns_dialog {
+                    self.mangajanai_setup.phase(Phase::Cancelled);
+                }
+            }
+            AddonEvent::Error { message } => {
+                if owns_dialog {
+                    self.manga_error(message);
+                } else {
+                    crate::logger::log(format!("[MangaJaNai addon {target:?}] {message}"));
+                    self.show_feedback_warning(format!(
+                        "白黒漫画モデルの処理に失敗しました: {message}"
+                    ));
+                }
+            }
             AddonEvent::StatusChanged => {}
         }
     }
@@ -471,25 +682,57 @@ impl App {
         let Some(dialog) = &self.mangajanai_setup.dialog else {
             return;
         };
-        let action = draw_dialog(
+        let engine = dialog.target == AddonKind::MangaJaNaiTrt;
+        let action = draw_dialog_for_kind(
             ctx,
             &dialog.phase,
-            self.mangajanai_addon.progress(),
-            self.mangajanai_addon.operation(),
-            self.mangajanai_addon.root(),
+            if engine {
+                self.mangajanai_addon.engine_progress()
+            } else {
+                self.mangajanai_addon.progress()
+            },
+            if engine {
+                self.mangajanai_addon.engine_operation()
+            } else {
+                self.mangajanai_addon.operation()
+            },
+            if engine {
+                self.mangajanai_addon.engine_root()
+            } else {
+                self.mangajanai_addon.root()
+            },
+            dialog.target,
         );
         match action {
-            Action::Download => match self.mangajanai_addon.start_install() {
+            Action::Download => match if engine {
+                self.mangajanai_addon.start_engine_install()
+            } else {
+                self.mangajanai_addon.start_install()
+            } {
                 Ok(()) => self.mangajanai_setup.phase(Phase::Running),
                 Err(e) => self.manga_error(e),
             },
-            Action::Remove => match self.mangajanai_addon.start_remove() {
+            Action::Remove => match if engine {
+                self.mangajanai_addon.start_engine_remove()
+            } else {
+                self.mangajanai_addon.start_remove()
+            } {
                 Ok(()) => self.mangajanai_setup.phase(Phase::Running),
                 Err(e) => self.manga_error(e),
             },
-            Action::Cancel => self.mangajanai_addon.cancel(),
+            Action::Cancel => {
+                if engine {
+                    self.mangajanai_addon.engine_cancel();
+                } else {
+                    self.mangajanai_addon.cancel();
+                }
+            }
             Action::Close => {
-                self.mangajanai_addon.cancel();
+                if engine {
+                    self.mangajanai_addon.engine_cancel();
+                } else {
+                    self.mangajanai_addon.cancel();
+                }
                 self.mangajanai_setup.close();
             }
             Action::None => {}
@@ -514,10 +757,22 @@ pub(crate) fn draw_dialog(
     operation: AddonOperation,
     root: &Path,
 ) -> Action {
+    draw_dialog_for_kind(ctx, phase, progress, operation, root, AddonKind::MangaJaNai)
+}
+
+fn draw_dialog_for_kind(
+    ctx: &egui::Context,
+    phase: &Phase,
+    progress: &InstallProgress,
+    operation: AddonOperation,
+    root: &Path,
+    target: AddonKind,
+) -> Action {
+    let engine = target == AddonKind::MangaJaNaiTrt;
     let mut action = Action::None;
     let mut open = true;
     let screen = ctx.content_rect();
-    egui::Window::new(DIALOG_TITLE)
+    egui::Window::new(if engine { "白黒漫画モデル用の TensorRT エンジン" } else { DIALOG_TITLE })
         .id(egui::Id::new("mangajanai_addon_dialog"))
         .order(egui::Order::Foreground).open(&mut open).collapsible(false).resizable(true)
         .default_pos(screen.min + egui::vec2(16.0, 16.0))
@@ -530,19 +785,19 @@ pub(crate) fn draw_dialog(
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
                 match phase {
-                    Phase::Checking => { ui.label("モデルを確認中..."); },
+                    Phase::Checking => { ui.label(if engine { "エンジンを確認中..." } else { "モデルを確認中..." }); },
                     Phase::Index { .. } => { ui.label("配布一覧を取得中..."); },
                     Phase::Confirm { bytes } => {
-                        ui.label("漫画向けの高画質化モデル MangaJaNai を追加します。");
+                        ui.label(if engine { "白黒漫画モデル用の TensorRT エンジンを追加します。" } else { "漫画向けの高画質化モデル MangaJaNai を追加します。" });
                         ui.label(format!("大きさ: {:.2} GB", *bytes as f64 / 1e9));
                         ui.label("このモデルは mImageViewer とは別のライセンスで提供されています。");
-                        crate::ui_mangajanai::draw_credits(ui);
+                        if engine { crate::ui_mangajanai::draw_trt_credits(ui); } else { crate::ui_mangajanai::draw_credits(ui); }
                         ui.label("取得元: mImageViewer の GitHub Releases");
                     },
-                    Phase::RemoveConfirm => { ui.label("白黒漫画モデルを削除しますか？"); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); },
-                    Phase::ReaddConfirm => { ui.label("削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。"); },
+                    Phase::RemoveConfirm => { ui.label(if engine { "TensorRT 用のエンジンを削除しますか？" } else { "白黒漫画モデルを削除しますか？" }); ui.label("次回起動時に削除します。再起動するまでディスクの空きは戻りません。"); if !engine { ui.label("TensorRT 用のエンジンも次回起動時に削除します。"); } },
+                    Phase::ReaddConfirm => { ui.label(if engine { "削除予約を取り消して、既存のエンジンを確認し直します。再ダウンロードは行いません。" } else { "削除予約を取り消して、既存の白黒漫画モデルを確認し直します。モデルの再ダウンロードは行いません。" }); },
                     Phase::Running => super::model_addon::draw_download_status(ui, progress, operation),
-                    Phase::Done => { ui.label(COMPLETED); },
+                    Phase::Done => { ui.label(if engine { "TensorRT 用のエンジンを追加しました。次の処理から使えます。" } else { COMPLETED }); },
                     Phase::Cancelled => super::model_addon::draw_download_cancelled(ui),
                     Phase::Error(error) => { ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました。もう一度追加してください。"); ui.label(error); },
                 }
@@ -598,6 +853,45 @@ pub(super) fn draw_preferences(ui: &mut egui::Ui, view: &PreferencesView) -> (bo
                 .add_enabled(view.can_remove && !view.busy, egui::Button::new("削除"))
                 .clicked();
             result.2 = ui.button("フォルダを開く").clicked();
+        });
+        result
+    })
+    .inner
+}
+
+pub(super) fn draw_engine_preferences(
+    ui: &mut egui::Ui,
+    view: &EnginePreferencesView,
+) -> (bool, bool, bool) {
+    ui.indent("mangajanai_trt_engines", |ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("TensorRT 用のエンジン").strong());
+        ui.label(&view.status);
+        if let Some(bytes) = view.size {
+            ui.label(format!("エンジンの大きさ: {:.2} GB", bytes as f64 / 1e9));
+        }
+        ui.label(format!("保存先: {}", view.path.display()));
+        let mut result = (false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            if view.can_download && !view.installed {
+                result.0 = ui
+                    .add_enabled(
+                        !view.busy,
+                        egui::Button::new(if view.removal_pending {
+                            "エンジンの削除を取り消す"
+                        } else {
+                            "エンジンをダウンロード"
+                        }),
+                    )
+                    .clicked();
+            }
+            result.1 = ui
+                .add_enabled(
+                    view.can_remove && !view.busy,
+                    egui::Button::new("エンジンを削除"),
+                )
+                .clicked();
+            result.2 = ui.button("エンジンのフォルダを開く").clicked();
         });
         result
     })

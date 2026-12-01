@@ -1501,6 +1501,12 @@ MI-GAN / diffusion に渡す最終マスクと、オーバーレイ描画に使�
 
 ## 7. AI モジュールの構成
 
+MangaJaNai の TensorRT エンジンは別の追加アドオンで管理する (§1.948)。モデルの snapshot の型・比較・generation は維持し、
+エンジンの snapshot と組にした `MangaAdmitted` を通常表示・先読みの enqueue 前、本と実体化の admit 完了、Remote の model epoch 計算前に固定する。
+エンジンが Checking の場合は待たず DirectML。エンジン状態を `hash_adjust_color_ai_params` には含めず、Remote は既存の経路の世代を epoch に反映する。
+倍率は具体モデルの契約から決め、TensorRT のタイルは 256。worker 用の事前の DirectML セッション・倍率検出推論は不要で、
+local/fallback のときだけ同じ受付時の ONNX を読む。詳しくは [§1.948 §4・§11](mangajanai-trt-948-plan.md) を参照。
+
 `ai::upscale_selection` がMangaJaNaiの論理選択・受付・具体モデルの解決を一元化する。
 `mangajanai_addon` のGUI所有workerから受付時Snapshotを取得し、画素が必要な判定は色調補正後のworkerで行う。
 `ui_mangajanai` の選択部品は選択の要求を返し、Appの共通受付が未導入なら取得画面へ渡す。
