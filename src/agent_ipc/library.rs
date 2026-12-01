@@ -234,6 +234,8 @@ impl Handlers {
         for entry in prepared.entries.iter() {
             ctx.checkpoint()?;
             items.push(Item {
+                matched_manual: None,
+                matched_auto: None,
                 path: entry.source_path.to_string_lossy().into_owned(),
                 subresource: None,
                 name: entry.item.name().into_owned(),

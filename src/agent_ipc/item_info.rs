@@ -48,6 +48,15 @@ pub(super) fn read(
     permission: PermissionSnapshot,
     cancel: &AtomicBool,
 ) -> Result<ItemInfo, AgentError> {
+    read_with_auto_tag_context(input, permission, cancel, None)
+}
+
+pub(super) fn read_with_auto_tag_context(
+    input: &ItemRef,
+    permission: PermissionSnapshot,
+    cancel: &AtomicBool,
+    auto_context: Option<&crate::auto_tags::AutoTagReadContext>,
+) -> Result<ItemInfo, AgentError> {
     check_cancel(cancel)?;
     let path = super::input_path::validate(&input.path)?;
     let metadata = std::fs::metadata(path).ok();
@@ -63,6 +72,11 @@ pub(super) fn read(
         super::item_kind_from_extension(&extension)
     };
     let mut output = ItemInfo {
+        auto_tags: if permission.auto_tags {
+            AutoTagsField::None
+        } else {
+            AutoTagsField::NotPermitted
+        },
         item: input.clone(),
         name: path
             .file_name()
@@ -271,10 +285,108 @@ pub(super) fn read(
     check_cancel(cancel)?;
     enrich(&mut output, &grid_item, path, legacy_rating_key.as_deref())?;
     enrich_caption(&mut output, path, metadata.as_ref(), permission.ai_captions)?;
+    enrich_auto_tags(&mut output, path, permission.auto_tags, auto_context)?;
     enrich_transcript(&mut output, path, metadata.as_ref(), permission.transcripts)?;
     trim_descriptions(&mut output)?;
     check_cancel(cancel)?;
     Ok(output)
+}
+
+fn enrich_auto_tags(
+    output: &mut ItemInfo,
+    path: &Path,
+    permitted: bool,
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
+) -> Result<(), AgentError> {
+    // Pages/ZIP members have no automatic layer: it belongs to their book's cover.
+    // Do not read the store or source settings when permission is absent.
+    if !permitted
+        || output.item.subresource.is_some()
+        || !matches!(
+            output.kind,
+            ItemKind::Image | ItemKind::Archive | ItemKind::Pdf | ItemKind::Folder
+        )
+    {
+        return Ok(());
+    }
+    let Some(context) = context else {
+        return Ok(());
+    };
+    let context = context.clone().for_mcp(permitted);
+    let source_settings =
+        crate::settings_db::with_db_result(|db| db.load_caption_source_settings())
+            .map_err(|_| super::internal())?;
+    use crate::auto_tag_display_cache::{AutoTagDisplaySource, read_for_agent};
+    let source = if output.kind == ItemKind::Image {
+        AutoTagDisplaySource::Image {
+            books_root: Some(source_settings.books_root),
+        }
+    } else if matches!(
+        output.kind,
+        ItemKind::Archive | ItemKind::Pdf | ItemKind::Folder
+    ) {
+        AutoTagDisplaySource::Book {
+            kind: crate::app::book_cover::BookKind::for_path(path),
+            env: caption_book_env(source_settings).map_err(|_| super::internal())?,
+        }
+    } else {
+        return Ok(());
+    };
+    let value = read_for_agent(
+        &crate::tags_db::TagsDb::db_path(),
+        &crate::tags_db::item_key_for_path(path),
+        path,
+        &source,
+        &context,
+    )
+    .map_err(|error| {
+        log::error!("agent_ipc: automatic tag read failed: {error}");
+        super::internal()
+    })?;
+    output.auto_tags = project_auto_tags(value, &context);
+    Ok(())
+}
+
+fn project_auto_tags(
+    value: crate::auto_tag_display_cache::AutoTagDisplayValue,
+    context: &crate::auto_tags::AutoTagReadContext,
+) -> AutoTagsField {
+    let stale = value.current.as_ref().map(|_| value.is_stale());
+    let Some(item) = value.item else {
+        return AutoTagsField::None;
+    };
+    let mut info = AutoTagsInfo {
+        general: Vec::new(),
+        character: Vec::new(),
+        copyright: Vec::new(),
+        ratings: AutoTagRatingInfo {
+            general: item.ratings.general,
+            sensitive: item.ratings.sensitive,
+            questionable: item.ratings.questionable,
+            explicit: item.ratings.explicit,
+        },
+        model: item.record.model_id,
+        vocab_version: item.record.vocab_version,
+        created_at: item.record.created_at,
+        stale,
+    };
+    for term in item.tags {
+        let name = context
+            .dictionary
+            .display_name(&term.tag, context.name_mode)
+            .into_owned();
+        let group = match term.category {
+            crate::auto_tags::AutoTagCategory::General => &mut info.general,
+            crate::auto_tags::AutoTagCategory::Character => &mut info.character,
+            crate::auto_tags::AutoTagCategory::Copyright => &mut info.copyright,
+        };
+        group.push(AutoTagTermInfo {
+            tag: term.tag,
+            name,
+            score: term.score,
+        });
+    }
+    AutoTagsField::Present(info)
 }
 
 fn enrich_transcript(
@@ -424,41 +536,8 @@ fn read_caption(
                 ),
             )
         } else {
-            use crate::app::book_cover::{BookCover, BookCoverEnv, BookKind, resolve_book_cover};
-            use std::sync::Arc;
-            let pin_path = crate::folder_thumb_pins::FolderThumbPinDb::db_path();
-            let video_path = crate::video_pins::VideoPinDb::db_path();
-            let mut env = BookCoverEnv {
-                books_root: Some(source_settings.books_root),
-                folder_thumb_sort: source_settings.folder_thumb_sort,
-                folder_thumb_depth: source_settings.folder_thumb_depth,
-                visibility: source_settings.visibility,
-                pdf_passwords: crate::pdf_passwords::PdfPasswordStore::load(),
-                ..Default::default()
-            };
-            if pin_path
-                .try_exists()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?
-            {
-                env.pin_db = Some(Arc::new(
-                    crate::folder_thumb_pins::FolderThumbPinDb::open_readonly(&pin_path)?,
-                ));
-            }
-            if video_path
-                .try_exists()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?
-            {
-                env.video_pins =
-                    crate::video_pins::VideoPinDb::open_readonly(&video_path)?.read_source();
-            }
-            if crate::archive_cache::db_path()
-                .try_exists()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?
-            {
-                env.archive_cache = Some(Arc::new(
-                    crate::archive_cache::ArchiveCacheDb::open_readonly()?,
-                ));
-            }
+            use crate::app::book_cover::{BookCover, BookKind, resolve_book_cover};
+            let env = caption_book_env(source_settings)?;
             match resolve_book_cover(path, BookKind::for_path(path), &env) {
                 BookCover::Readable(cover) => {
                     let key = crate::edit_source::caption_rotation_key(
@@ -501,6 +580,46 @@ fn read_caption(
         log::error!("agent_ipc: caption read failed: {error}");
         super::internal()
     })
+}
+
+fn caption_book_env(
+    source_settings: crate::settings_db::CaptionSourceSettings,
+) -> rusqlite::Result<crate::app::book_cover::BookCoverEnv> {
+    use crate::app::book_cover::BookCoverEnv;
+    use std::sync::Arc;
+    let pin_path = crate::folder_thumb_pins::FolderThumbPinDb::db_path();
+    let video_path = crate::video_pins::VideoPinDb::db_path();
+    let mut env = BookCoverEnv {
+        books_root: Some(source_settings.books_root),
+        folder_thumb_sort: source_settings.folder_thumb_sort,
+        folder_thumb_depth: source_settings.folder_thumb_depth,
+        visibility: source_settings.visibility,
+        pdf_passwords: crate::pdf_passwords::PdfPasswordStore::load(),
+        ..Default::default()
+    };
+    if pin_path
+        .try_exists()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?
+    {
+        env.pin_db = Some(Arc::new(
+            crate::folder_thumb_pins::FolderThumbPinDb::open_readonly(&pin_path)?,
+        ));
+    }
+    if video_path
+        .try_exists()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?
+    {
+        env.video_pins = crate::video_pins::VideoPinDb::open_readonly(&video_path)?.read_source();
+    }
+    if crate::archive_cache::db_path()
+        .try_exists()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?
+    {
+        env.archive_cache = Some(Arc::new(
+            crate::archive_cache::ArchiveCacheDb::open_readonly()?,
+        ));
+    }
+    Ok(env)
 }
 
 fn enrich(

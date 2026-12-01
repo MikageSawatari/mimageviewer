@@ -51,7 +51,11 @@ pub(crate) fn folder_zip_page_backup(
 }
 const FORMAT_NAME: &str = "mimageviewer-portable-metadata";
 const SHARD_FORMAT_NAME: &str = "mimageviewer-portable-metadata-shard";
-const FORMAT_VERSION: u32 = 14;
+const FORMAT_VERSION: u32 = 15;
+const AUTO_TAG_FORMAT_VERSION: u32 = 15;
+
+mod auto_tag_transfer;
+use auto_tag_transfer::PortableAutoTags;
 const TRANSCRIPT_FORMAT_VERSION: u32 = 14;
 const COVER_CROP_FORMAT_VERSION: u32 = 13;
 const COMPOSITION_FORMAT_VERSION: u32 = 11;
@@ -115,6 +119,7 @@ pub struct ExportSummary {
     pub container_states: usize,
     pub spread_shifts: usize,
     pub compositions: usize,
+    pub auto_tags: usize,
     pub ai_captions: usize,
     pub transcripts: usize,
     pub thumbnail_pins: usize,
@@ -170,6 +175,7 @@ pub struct ImportCommittedChanges {
     pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
     pub rotation_keys: BTreeSet<String>,
     /// Physical items whose caption was changed or removed, published after commit.
+    pub auto_tags: usize,
     pub ai_captions: usize,
     pub transcripts: usize,
     pub video_pins: usize,
@@ -204,6 +210,7 @@ pub struct ImportChangedSections {
     pub container_state: bool,
     pub spread_shift: bool,
     pub composition: bool,
+    pub auto_tags: bool,
     pub ai_captions: bool,
     pub transcripts: bool,
     pub thumbnail_pins: bool,
@@ -218,7 +225,9 @@ impl ImportChangedSections {
             let changed = match descriptor.derived_text {
                 Some(crate::derived_text::DerivedTextKind::Caption) => self.ai_captions,
                 Some(crate::derived_text::DerivedTextKind::Transcript) => self.transcripts,
-                None => false,
+                None => {
+                    self.auto_tags && descriptor.display_cache == Some(StoreDisplayCache::AutoTag)
+                }
             };
             if changed {
                 effects.record_rows_changed(descriptor, 1);
@@ -242,6 +251,7 @@ impl ManifestSections {
             container_state: self.container_state,
             spread_shift: self.spread_shift,
             composition: self.composition,
+            auto_tags: self.auto_tags,
             ai_captions: self.ai_captions,
             transcripts: self.transcripts,
             thumbnail_pins: self.thumbnail_pins,
@@ -422,6 +432,8 @@ struct ManifestSections {
     #[serde(default)]
     composition: bool,
     #[serde(default)]
+    auto_tags: bool,
+    #[serde(default)]
     ai_captions: bool,
     #[serde(default)]
     transcripts: bool,
@@ -440,6 +452,7 @@ impl Default for ManifestSections {
             container_state: true,
             spread_shift: true,
             composition: true,
+            auto_tags: true,
             ai_captions: true,
             transcripts: true,
             thumbnail_pins: true,
@@ -512,6 +525,13 @@ struct PortableEntry {
     composition_family: Option<PortableCompositionFamily>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ai_caption: Option<PortableAiCaption>,
+    /// Missing leaves the layer alone; explicit null deletes all three tables.
+    #[serde(
+        default,
+        deserialize_with = "auto_tag_transfer::deserialize_presence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    auto_tags: Option<Option<PortableAutoTags>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript: Option<PortableTranscript>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1046,6 +1066,7 @@ where
     let mut page_edit_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
     let mut rating_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
     let mut tag_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
+    let mut auto_tag_write: Option<crate::page_edit_write_epoch::EditWriteGuard<'static>> = None;
     let conn = open_import_connection(data_dir)?;
     let database_open_ms = database_open_started.elapsed().as_secs_f64() * 1000.0;
     let mut summary = ImportSummary {
@@ -1058,6 +1079,7 @@ where
     let mut batch_applied = 0usize;
     let mut batch_video_pin_changes = 0usize;
     let mut batch_folder_pin_changes = 0usize;
+    let mut batch_auto_tag_changes = 0usize;
     let mut batch_ai_caption_changes = 0usize;
     let mut batch_transcript_changes = 0usize;
     let mut batch_store_mutations = crate::rename_key_migration::StoreMutationEffects::default();
@@ -1097,8 +1119,23 @@ where
                 TargetState::Changed => summary.skipped_changed += 1,
                 TargetState::Ready => {
                     if !batch_active {
-                        page_edit_write =
-                            Some(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
+                        // Preserve the legacy import publication contract, but
+                        // an isolated automatic-layer import owns only its epoch.
+                        if manifest.sections.page_state
+                            || manifest.sections.container_state
+                            || manifest.sections.spread_shift
+                            || manifest.sections.composition
+                            || manifest.sections.thumbnail_pins
+                            || manifest.sections.ratings
+                            || manifest.sections.tags
+                            || manifest.sections.ai_captions
+                            || manifest.sections.transcripts
+                            || manifest.sections.timed_bookmarks
+                            || manifest.sections.book_bookmarks
+                        {
+                            page_edit_write =
+                                Some(crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin());
+                        }
                         if manifest.sections.ratings {
                             rating_write = Some(crate::rating_db::RATING_WRITES.begin());
                         }
@@ -1108,6 +1145,12 @@ where
                         begin_import_batch(&conn)?;
                         batch_active = true;
                         batch_started = batch_now();
+                    }
+                    if manifest.sections.auto_tags
+                        && entry.auto_tags.is_some()
+                        && auto_tag_write.is_none()
+                    {
+                        auto_tag_write = Some(crate::auto_tags::AUTO_TAG_WRITES.begin());
                     }
                     let discovered_sidecar_sync = automatic_sidecar_sync_cached(
                         &mut automatic_sidecar_sync_cache,
@@ -1189,6 +1232,7 @@ where
                                 .saturating_add(usize::from(folder_pin_changed));
                             batch_spread_shift_changes.merge(outcome.spread_shift);
                             batch_composition_changes.merge(outcome.composition);
+                            batch_auto_tag_changes += usize::from(outcome.auto_tags_changed);
                             batch_ai_caption_changes += usize::from(outcome.ai_caption_changed);
                             batch_transcript_changes += usize::from(outcome.transcript_changed);
                             batch_store_mutations.merge(outcome.store_mutations);
@@ -1230,6 +1274,7 @@ where
                 drop(page_edit_write.take());
                 drop(rating_write.take());
                 drop(tag_write.take());
+                drop(auto_tag_write.take());
                 let current_commit_ms = commit_started.elapsed().as_secs_f64() * 1000.0;
                 commit_ms += current_commit_ms;
                 max_commit_ms = max_commit_ms.max(current_commit_ms);
@@ -1250,6 +1295,7 @@ where
                     );
                 }
                 summary.applied_entries = summary.applied_entries.saturating_add(batch_applied);
+                summary.committed.auto_tags += std::mem::take(&mut batch_auto_tag_changes);
                 summary.committed.ai_captions += std::mem::take(&mut batch_ai_caption_changes);
                 summary.committed.transcripts += std::mem::take(&mut batch_transcript_changes);
                 summary
@@ -1305,6 +1351,7 @@ where
         drop(page_edit_write.take());
         drop(rating_write.take());
         drop(tag_write.take());
+        drop(auto_tag_write.take());
         let current_commit_ms = commit_started.elapsed().as_secs_f64() * 1000.0;
         commit_ms += current_commit_ms;
         max_commit_ms = max_commit_ms.max(current_commit_ms);
@@ -1331,6 +1378,7 @@ where
         Ok(())
     };
     if commit_result.is_ok() {
+        summary.committed.auto_tags += batch_auto_tag_changes;
         summary.committed.ai_captions += batch_ai_caption_changes;
         summary.committed.transcripts += batch_transcript_changes;
         summary
@@ -1715,6 +1763,7 @@ fn make_enumerated(
             container_state: PortableContainerState::default(),
             spread_shift_family: None,
             composition_family: None,
+            auto_tags: Some(None),
             ai_caption: None,
             transcript: None,
             nested_containers: Vec::new(),
@@ -2278,6 +2327,14 @@ where
     finalize_export_page_bases(entries, &page_index, &page_origins);
     attach_spread_shift_metadata(data_dir, entries, cancel, &mut metadata_rows, progress)?;
     attach_composition_metadata(data_dir, entries, cancel, &mut metadata_rows, progress)?;
+    auto_tag_transfer::attach_metadata(
+        data_dir,
+        entries,
+        &index,
+        cancel,
+        &mut metadata_rows,
+        progress,
+    )?;
     attach_ai_caption_metadata(
         data_dir,
         entries,
@@ -4106,6 +4163,7 @@ fn summarize_entry(summary: &mut ExportSummary, entry: &PortableEntry) {
         .spread_shift_family
         .as_ref()
         .map_or(0, |family| family.scopes.len());
+    summary.auto_tags += usize::from(matches!(entry.auto_tags, Some(Some(_))));
     summary.ai_captions += usize::from(entry.ai_caption.is_some());
     summary.transcripts += usize::from(entry.transcript.is_some());
     summary.compositions += entry
@@ -4164,6 +4222,9 @@ fn read_bundle_manifest(root: &Path, cancel: &AtomicBool) -> Result<BundleManife
     // producer retained an unknown field while rewriting an older bundle.
     if manifest.version < COMPOSITION_FORMAT_VERSION {
         manifest.sections.composition = false;
+    }
+    if manifest.version < AUTO_TAG_FORMAT_VERSION {
+        manifest.sections.auto_tags = false;
     }
     if manifest.version < TRANSCRIPT_FORMAT_VERSION {
         manifest.sections.transcripts = false;
@@ -4395,12 +4456,13 @@ fn validate_bundle_manifest(manifest: &BundleManifest) -> Result<(), TransferErr
         COMPOSITION_FORMAT_VERSION,
         AI_CAPTION_FORMAT_VERSION,
         COVER_CROP_FORMAT_VERSION,
+        TRANSCRIPT_FORMAT_VERSION,
         FORMAT_VERSION,
     ]
     .contains(&manifest.version)
     {
         return Err(TransferError::Invalid(format!(
-            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
+            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
             manifest.version,
             RELEASED_FORMAT_VERSION,
             PREVIOUS_FORMAT_VERSION,
@@ -4409,6 +4471,7 @@ fn validate_bundle_manifest(manifest: &BundleManifest) -> Result<(), TransferErr
             COMPOSITION_FORMAT_VERSION,
             AI_CAPTION_FORMAT_VERSION,
             COVER_CROP_FORMAT_VERSION,
+            TRANSCRIPT_FORMAT_VERSION,
             FORMAT_VERSION
         )));
     }
@@ -4485,12 +4548,14 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), TransferError> {
         SPREAD_SHIFT_FORMAT_VERSION,
         COMPOSITION_FORMAT_VERSION,
         AI_CAPTION_FORMAT_VERSION,
+        COVER_CROP_FORMAT_VERSION,
+        TRANSCRIPT_FORMAT_VERSION,
         FORMAT_VERSION,
     ]
     .contains(&manifest.version)
     {
         return Err(TransferError::Invalid(format!(
-            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
+            "未対応のバージョンです: {}（v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{} / v{}を受け入れます）",
             manifest.version,
             RELEASED_FORMAT_VERSION,
             PREVIOUS_FORMAT_VERSION,
@@ -4498,6 +4563,8 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), TransferError> {
             SPREAD_SHIFT_FORMAT_VERSION,
             COMPOSITION_FORMAT_VERSION,
             AI_CAPTION_FORMAT_VERSION,
+            COVER_CROP_FORMAT_VERSION,
+            TRANSCRIPT_FORMAT_VERSION,
             FORMAT_VERSION
         )));
     }
@@ -4655,6 +4722,9 @@ fn validate_portable_entry(entry: &PortableEntry) -> Result<(), TransferError> {
     validate_tags(&entry.tags)?;
     if let Some(transcript) = &entry.transcript {
         validate_portable_transcript(transcript)?;
+    }
+    if let Some(Some(auto_tags)) = &entry.auto_tags {
+        auto_tag_transfer::validate(auto_tags)?;
     }
     if let Some(caption) = &entry.ai_caption {
         validate_ai_caption(caption)?;
@@ -5640,6 +5710,7 @@ struct ApplyEntryOutcome {
     folder_pin_changed: bool,
     spread_shift: SpreadShiftFamilyChanges,
     composition: CompositionFamilyChanges,
+    auto_tags_changed: bool,
     ai_caption_changed: bool,
     transcript_changed: bool,
     store_mutations: crate::rename_key_migration::StoreMutationEffects,
@@ -5808,6 +5879,11 @@ fn apply_entry(
             entry.media_kind,
             PortableMediaKind::Zip | PortableMediaKind::Pdf | PortableMediaKind::ConvertibleArchive
         );
+    if sections.auto_tags
+        && let Some(auto_tags) = &entry.auto_tags
+    {
+        outcome.auto_tags_changed = auto_tag_transfer::apply(tx, &base_key, auto_tags.as_ref())?;
+    }
     if sections.ai_captions {
         outcome.ai_caption_changed = apply_ai_caption(tx, &base_key, entry.ai_caption.as_ref())?;
     }
@@ -5821,6 +5897,9 @@ fn apply_entry(
             }
             Some(crate::rename_key_migration::StoreDisplayCache::Transcript) => {
                 outcome.transcript_changed
+            }
+            Some(crate::rename_key_migration::StoreDisplayCache::AutoTag) => {
+                outcome.auto_tags_changed
             }
             None => false,
         };
@@ -8458,7 +8537,7 @@ mod tests {
         );
         let manifest = read_bundle_manifest(&root, &cancel).unwrap();
         assert!(manifest.sections.transcripts);
-        assert_eq!(manifest.version, TRANSCRIPT_FORMAT_VERSION);
+        assert_eq!(manifest.version, FORMAT_VERSION);
         let imported = import_at(&destination, &root, &cancel, no_progress).unwrap();
         assert_eq!(imported.failed_entries, 0);
         assert_eq!(imported.committed.transcripts, 1);
@@ -9830,6 +9909,7 @@ mod tests {
             container_state: PortableContainerState::default(),
             spread_shift_family: None,
             composition_family: None,
+            auto_tags: None,
             ai_caption: None,
             transcript: None,
             nested_containers: Vec::new(),
@@ -10014,6 +10094,7 @@ mod tests {
                 container_state: PortableContainerState::default(),
                 spread_shift_family: None,
                 composition_family: None,
+                auto_tags: None,
                 ai_caption: None,
                 transcript: None,
                 nested_containers: Vec::new(),
@@ -11641,6 +11722,7 @@ mod tests {
                 container_state: PortableContainerState::default(),
                 spread_shift_family: None,
                 composition_family: None,
+                auto_tags: None,
                 ai_caption: None,
                 transcript: None,
                 nested_containers: vec![PortableNestedContainer {
@@ -11799,6 +11881,7 @@ mod tests {
                 container_state: PortableContainerState::default(),
                 spread_shift_family: None,
                 composition_family: None,
+                auto_tags: None,
                 ai_caption: None,
                 transcript: None,
                 nested_containers: Vec::new(),
@@ -12682,7 +12765,7 @@ mod tests {
                 Err(TransferError::Invalid(message))
                     if message.contains("未対応のバージョン")
                         && message.contains(&version.to_string())
-                    && message.contains("v7 / v8 / v9 / v10 / v11 / v12 / v13 / v14を受け入れます")
+                    && message.contains("v7 / v8 / v9 / v10 / v11 / v12 / v13 / v14 / v15を受け入れます")
             ));
         }
     }
@@ -13108,6 +13191,46 @@ mod tests {
         .unwrap();
         assert_eq!(summary.ratings, 1);
         assert_eq!(read_rows, 1);
+
+        // Empty automatic-layer lookups above are not metadata rows. Once
+        // records exist, count their actual rows, still only within this scope.
+        let tags = crate::tags_db::TagsDb::open_at(&data.join("tags.db")).unwrap();
+        for path in [
+            root.join("inside.jpg"),
+            root.join("nested/deep.jpg"),
+            outside.join("other.jpg"),
+        ] {
+            let key = crate::tags_db::item_key_for_path(&path);
+            tags.connection().execute(
+                "INSERT INTO auto_tag_items VALUES (?1,1,'model','vocab',0.2,0,0,'',0,1,0,0,0,1)",
+                [&key],
+            ).unwrap();
+            for tag in ["one", "two"] {
+                tags.connection()
+                    .execute(
+                        "INSERT INTO auto_item_tags VALUES (?1,?2,'general',0.9)",
+                        params![key, tag],
+                    )
+                    .unwrap();
+            }
+            tags.connection()
+                .execute("INSERT INTO auto_tag_hidden VALUES (?1,'hidden',1)", [&key])
+                .unwrap();
+        }
+        drop(tags);
+        let mut read_rows = 0;
+        let summary = export_at(&data, &root, false, &cancel, |progress| {
+            if progress.phase == TransferPhase::ReadingMetadata {
+                read_rows = read_rows.max(progress.processed);
+            }
+        })
+        .unwrap();
+        assert_eq!(summary.ratings, 1);
+        assert_eq!(summary.auto_tags, 1);
+        assert_eq!(
+            read_rows, 5,
+            "one rating + one automatic record + two terms + one hidden term; no nested/outside rows"
+        );
     }
 
     #[test]
@@ -13978,6 +14101,7 @@ mod tests {
                 container_state: PortableContainerState::default(),
                 spread_shift_family: None,
                 composition_family: None,
+                auto_tags: None,
                 ai_caption: None,
                 transcript: None,
                 nested_containers: Vec::new(),
@@ -14211,6 +14335,7 @@ mod tests {
                 container_state: PortableContainerState::default(),
                 spread_shift_family: None,
                 composition_family: None,
+                auto_tags: None,
                 ai_caption: None,
                 transcript: None,
                 nested_containers: Vec::new(),

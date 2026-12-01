@@ -158,6 +158,20 @@ fn capture_smart_folder_filter(
     filter
 }
 
+fn ignored_auto_tag_conditions(
+    facet: &crate::settings::FacetFilter,
+    content_categories: [bool; 5],
+) -> Vec<String> {
+    let mut ignored = Vec::new();
+    if content_categories != [true; 5] {
+        ignored.push("内容の区分".to_string());
+    }
+    if !facet.auto_tags.is_empty() {
+        ignored.push("AI のタグ".to_string());
+    }
+    ignored
+}
+
 fn smart_folder_name_is_duplicate(
     definitions: &[SmartFolderDefinition],
     editing_id: uuid::Uuid,
@@ -351,7 +365,8 @@ impl App {
         let facet = &self.settings.facet_filter;
         let filter = capture_smart_folder_filter(facet, self.effective_rating_filter());
 
-        let mut ignored_conditions = Vec::new();
+        let mut ignored_conditions =
+            ignored_auto_tag_conditions(facet, self.settings.content_category_filter);
         if let Some(preset) = facet.duration_preset.filter(|preset| preset.is_effective()) {
             ignored_conditions.push(format!("長さ: {}", preset.label()));
         }
@@ -1067,6 +1082,29 @@ mod tests {
         let videos = capture_smart_folder_filter(&facet, [true; 6]);
         assert_eq!(videos.kinds, [FacetItemKind::Video].into_iter().collect());
         assert_eq!(videos.extensions, ["mp4".to_string()].into_iter().collect());
+    }
+
+    #[test]
+    fn captured_filter_excludes_ai_tags_and_reports_unsaved_auto_conditions() {
+        let mut facet = crate::settings::FacetFilter::default();
+        facet.tags.insert("hand tag".to_string());
+        facet.auto_tags.insert("long_hair".to_string());
+        facet.tag_mode = crate::settings::FacetTagMode::All;
+        facet.include_untagged = true;
+
+        let captured = capture_smart_folder_filter(&facet, [true; 6]);
+        assert_eq!(
+            captured.tags,
+            ["hand tag".to_string()].into_iter().collect()
+        );
+        assert_eq!(captured.tag_mode, crate::settings::FacetTagMode::All);
+        assert!(captured.include_untagged);
+        assert_eq!(
+            ignored_auto_tag_conditions(&facet, [true, true, true, false, false]),
+            ["内容の区分", "AI のタグ"]
+        );
+        facet.auto_tags.clear();
+        assert!(ignored_auto_tag_conditions(&facet, [true; 5]).is_empty());
     }
 
     #[test]

@@ -2151,7 +2151,12 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe `
 
 ### 13.5 プロトコル版数
 
-2026-11-29 §1.925 段Bの現行 strict IPC は **v75**。
+2026-12-01 §1.946 AT1c の現行 strict IPC は **v76**。
+`RemoteTagChoice` に省略可能な `source` と `query` を加え、AI の印と表示名は検索する英語の語から分ける。
+手のタグは従来の name/count の JSON を保ち、欠落した source/query は手のタグ/name として扱う。
+本体・remote-web・Web定数を同時に更新する。Remote は人の閲覧なので MCP の自動タグ許可では制限しない。
+
+2026-11-29 §1.925 段Bの strict IPC は v75。
 表示専用の `RemoteAdjustmentReadOnlyState.manga_overlay_label` と
 `RemoteAiPageOutcome.model_label` / `note` を追加し、本体・remote-web・Web定数を同時更新する。
 重ね方の編集項目は追加しない。値の編集は保存値を保持し、「標準」は個別設定全体を解除する。

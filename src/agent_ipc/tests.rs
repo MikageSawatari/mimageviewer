@@ -1,6 +1,6 @@
 use super::*;
 
-fn row<T>(value: &PageRow<T>) -> &T {
+pub(super) fn row<T>(value: &PageRow<T>) -> &T {
     match value {
         PageRow::Value(value) => value,
         PageRow::TooLong(_) => panic!("fixture row must fit the item budget"),
@@ -201,6 +201,7 @@ fn permission_is_live_and_handshake_negotiates_before_business_requests() {
     assert_eq!(
         status.permission,
         PermissionSnapshot {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -289,6 +290,8 @@ fn cursor_continuation_and_character_budget() {
     let f = Fixture::new();
     let items: Vec<_> = (0..8)
         .map(|i| Item {
+            matched_manual: None,
+            matched_auto: None,
             path: format!("C:\\data\\{i}.png"),
             subresource: None,
             name: format!("{i}{}", "猫".repeat(5000)),
@@ -1299,6 +1302,7 @@ fn named_pages_use_actual_serialized_character_cap_and_returned_offset() {
     let args = serde_json::json!([TagChoice::All, "tag_menu_order"]);
     let tags = (0..20)
         .map(|i| Tag {
+            source: mimageviewer_agent_ipc::TagSource::Manual,
             name: format!("{i}{}", "猫\\\"".repeat(300)),
             count: 1,
         })
@@ -1350,6 +1354,7 @@ fn named_pages_use_actual_serialized_character_cap_and_returned_offset() {
     );
     let (tags, cursor, _) = bounded_rows(
         vec![Tag {
+            source: mimageviewer_agent_ipc::TagSource::Manual,
             name: "猫".repeat(MAX_PAGE_CHARS),
             count: 1,
         }],

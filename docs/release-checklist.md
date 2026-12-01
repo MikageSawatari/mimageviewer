@@ -908,6 +908,24 @@ GitHub Release 公開後、各配布チャネルへ反映・申請する。**Vec
 - 取得元の正本は `src/addon.rs` の ASR の `default_base_url()` / `index_name()`。
 - モデル・変換条件・index を差し替えるときは **新しいタグ** (例: `asr-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
 
+#### AI タグ付けの追加モデルの公開（初回・モデル更新時）
+
+`tagger-model-v1` も `vlm-model-v1`・`depth-model-v1` と同じく本体と独立した GitHub Release (prerelease、latest にしない)。
+**版ごとの作業ではない。一度公開したモデルは残し、本体のリリースごとには作り直さない。**
+
+- **公開済み (2026-12-02、利用者の了承を得て統括が実施)**: https://github.com/MikageSawatari/mimageviewer/releases/tag/tagger-model-v1
+  (target `079658a16`)。資産 5 点: `haruka-tagger.onnx` (822,251,226 bytes、SHA-256 `b28b2297e3b1…74d2f5`) /
+  `haruka-tagger_metadata.json` (12,733,242 bytes、SHA-256 `2cf9d93efb84…b3fe`) / `LICENSE` (Apache License 2.0、11,051 bytes) /
+  `NOTICE` (1,573 bytes、SHA-256 `f89235ae453f…49abc`) / `tagger-model-index.json` (987 bytes)。GitHub 側の digest が手元
+  (`G:\home\mimageviewer-autotag-assets\release\tagger-model-v1\`) と一致し、`releases/download/tagger-model-v1/` から
+  モデルと index を取得できること (200・大きさの一致) を統括が確認済み。
+- モデルは元のファイルを改変せずに配る (変換・再学習なし)。作り方の正本は `scripts/tagger-model/prepare_model_release.py` の冒頭
+  (元のリポジトリの固定 revision のファイル 2 つ + Apache 2.0 の全文 + `scripts/tagger-model/model-NOTICE.txt`)。
+  同 script が `src/tagger_addon.rs` に固定した大きさ・SHA-256 と照合し、index を書き、空の出力フォルダに添付する 5 ファイルを揃える。
+- 取得元の正本は `src/addon.rs` の Tagger の `default_base_url()` / `index_name()`。
+- モデル・index を差し替えるときは **新しいタグ** (例: `tagger-model-v2`) で別 Release を作り、公開済みのタグ・assets は上書き・削除しない。
+  本体の固定値 (`src/tagger_addon.rs`)・クレジット・公開文書の変更を開発側へ戻す。
+
 ### Phase 6: 公開後の後始末 (毎リリース、2026-10-07 利用者指示)
 
 GitHub Release の公開と Phase 5 の案内が済んだら、同じ作業の中で次を片付ける。放置するとビルドキャッシュは

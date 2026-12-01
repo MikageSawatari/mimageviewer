@@ -689,6 +689,8 @@ mod grid_paint;
 pub(crate) mod thumbnail_standin;
 #[doc(hidden)]
 pub use container_type_icon_fixture::draw_container_type_icon_snapshot_fixture;
+mod auto_tag_display;
+mod auto_tag_listing;
 mod duration_metadata;
 pub(crate) mod listing_sort;
 mod media_metadata_mutation;
@@ -2282,6 +2284,8 @@ pub(crate) enum VisibleSelectionPolicy {
     RatingMembership,
     /// 同じ一覧の再適用では未選択も維持し、先頭への移動・reveal を発行しない。
     RetainCurrentCursor,
+    /// Passive metadata publication reconciles navigation only if its order changes.
+    MetadataPublication,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17486,6 +17490,7 @@ pub struct App {
     pub(crate) show_tag_apply: bool,
     pub(crate) tag_apply_input: String,
     pub(crate) tag_apply_suggestion_key: Option<String>,
+    pub(crate) auto_tag_suggestions: Box<crate::auto_tag_suggestions::AutoTagSuggestionCache>,
     pub(crate) tag_apply_suggestions: Vec<(String, String, usize, bool, i64)>,
     pub(crate) tag_choice_catalog_cache: Option<Vec<(String, String, usize, bool, i64)>>,
     /// 動画 native overlay 向けにタグカタログ / ピン留めタグを `NativeOverlayTagDef` へ
@@ -17968,6 +17973,9 @@ pub struct App {
         std::collections::HashMap<String, Option<crate::external_metadata::SidecarDisplay>>,
     /// All viewer contexts read this one cache; never move it into ViewerContextBundle.
     pub(crate) caption_display: crate::caption_display_cache::CaptionDisplayCache,
+    pub(crate) auto_tag_display: Box<crate::auto_tag_display_cache::AutoTagDisplayCache>,
+    /// Main owns this table even while a sibling viewer payload is mounted.
+    pub(crate) main_auto_tag_listing: Box<auto_tag_listing::MainAutoTagListing>,
     /// 表示値だけを共有し、panel session の scroll/follow はここへ入れない。
     pub(crate) transcript_display: Box<crate::transcript_display_cache::TranscriptDisplayCache>,
     pub(crate) music_transcript_panel: Box<crate::ui_music_panels::MusicTranscriptPanelSession>,
@@ -18050,7 +18058,7 @@ pub struct App {
     /// 完了トーストをどの面に出すかを決める (`poll_tag_write_results` で take)。
     pub(crate) tag_toast_surface: Option<ActionSurface>,
     /// Adopted user-origin writer results, retained until the whole batch is complete.
-    pub(crate) tag_write_completion: crate::tag_ops::TagWriteCompletion,
+    pub(crate) tag_write_completion: Box<crate::tag_ops::TagWriteCompletion>,
     /// ComfyUI Raw Prompt JSON の展開状態
     pub(crate) metadata_show_raw_prompt: bool,
     /// ComfyUI Raw Workflow JSON の展開状態
@@ -19750,6 +19758,12 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) caption_job: Option<crate::ui_dialogs::caption_job::CaptionJob>,
     #[cfg(windows)]
+    pub(crate) auto_tag: Option<Box<crate::auto_tag_job::AutoTagActivity>>,
+    pub(crate) auto_tag_dictionary: Option<Box<crate::auto_tags::AutoTagDisplayStartup>>,
+    pub(crate) tagger_setup: Box<crate::ui_dialogs::tagger_addon::TaggerSetup>,
+    #[cfg(windows)]
+    pub(crate) show_auto_tag_progress: bool,
+    #[cfg(windows)]
     pub(crate) caption_delete: Option<crate::ui_dialogs::caption_delete::CaptionDeleteState>,
     /// Progress-window visibility is independent of the caption worker lifetime.
     #[cfg(windows)]
@@ -20600,6 +20614,9 @@ impl Drop for App {
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
+        #[cfg(windows)]
+        self.stop_auto_tag_job_for_exit();
+        self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
         self.close_local_composition_editor(CompositionEditorCloseReason::Shutdown);
@@ -21740,6 +21757,7 @@ impl App {
             show_tag_apply: false,
             tag_apply_input: String::new(),
             tag_apply_suggestion_key: None,
+            auto_tag_suggestions: Box::default(),
             tag_apply_suggestions: Vec::new(),
             tag_choice_catalog_cache: None,
             #[cfg(windows)]
@@ -21960,6 +21978,8 @@ impl App {
             xmp_panorama_info: std::collections::HashMap::new(),
             sidecar_display_cache: std::collections::HashMap::new(),
             caption_display: crate::caption_display_cache::CaptionDisplayCache::default(),
+            auto_tag_display: Default::default(),
+            main_auto_tag_listing: Box::default(),
             transcript_display: Box::default(),
             music_transcript_panel: Box::default(),
             fs_exclusive_view: crate::fs_exclusive_view::FsExclusiveView::None,
@@ -22602,6 +22622,12 @@ impl App {
             depth_export_workers: None,
             #[cfg(windows)]
             caption_job: None,
+            #[cfg(windows)]
+            auto_tag: None,
+            auto_tag_dictionary: None,
+            tagger_setup: Default::default(),
+            #[cfg(windows)]
+            show_auto_tag_progress: false,
             #[cfg(windows)]
             caption_delete: None,
             #[cfg(windows)]
@@ -24848,6 +24874,13 @@ impl App {
         #[cfg(windows)]
         if self.caption_delete_dialog_visible() {
             return Some("caption_delete");
+        }
+        #[cfg(windows)]
+        if self.auto_tag_removal_dialog_visible() {
+            return Some("auto_tag_remove");
+        }
+        if self.tagger_setup.modal_open() {
+            return Some("auto_tag_model");
         }
         first![
             self.book_order_saving() => "book_order",
@@ -30786,6 +30819,7 @@ impl App {
         self.visible_end_shared.store(0, Ordering::Relaxed);
         self.metadata_cache.clear();
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.exif_cache.clear();
         self.xmp_cache.clear();
         self.xmp_panorama_info.clear();
@@ -36056,6 +36090,7 @@ impl App {
         // Startup's caption normalization completes before this result is sent. An early
         // info-panel read may have cached the old row while that worker was running.
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.indexer_init = match outcome {
             crate::indexer_manager::StartupInitOutcome::Ready(manager) => {
                 // Current SW_HIDE state, not a snapshot taken when the worker began.
@@ -36691,6 +36726,7 @@ impl App {
         self.tag_view.last_executed_kind_filter = self.tag_view.kind_filter;
         self.tag_view.nav_stack.clear();
         self.tag_view.summaries.clear();
+        self.tag_view.auto_summaries.clear();
         self.tag_view.result_count = 0;
         self.tag_view.truncated = false;
         self.tag_view.reject_message = None;
@@ -36852,6 +36888,7 @@ impl App {
             query,
             kind_filter,
             self.settings.thumbnail_source_discovery_snapshot(),
+            self.auto_tag_read_context().map(Arc::new),
         ));
     }
 
@@ -36927,6 +36964,7 @@ impl App {
             && self.settings.details_sort_key == crate::settings::DetailsSortKey::AppliedAt)
             .then_some(self.settings.details_sort_ascending);
         self.tag_view.summaries = result.summaries;
+        self.tag_view.auto_summaries = result.auto_summaries;
         self.tag_view.truncated = result.truncated;
         self.tag_view.result_count = result.rows.items.len();
         self.video_thumb_overrides = result.video_thumb_overrides;
@@ -43499,6 +43537,7 @@ impl App {
         // path-keyed メタキャッシュは新レベルの別 entry 用にリセット。
         self.metadata_cache.clear();
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.exif_cache.clear();
         self.xmp_cache.clear();
         self.clear_tags_cache();
@@ -46995,6 +47034,7 @@ impl App {
         self.details_hover_thumb_idx = None;
         self.metadata_cache.clear();
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.exif_cache.clear();
         self.xmp_cache.clear();
         self.xmp_panorama_info.clear();
@@ -49661,6 +49701,7 @@ impl App {
         pin: crate::folder_thumb_pins::FolderPin,
     ) {
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.invalidate_converted_archive_pin_root_states();
         let key = crate::path_key::normalize_keep_drive(container);
         self.folder_pin_map.insert(key, pin);
@@ -49687,6 +49728,7 @@ impl App {
         match db.remove(container) {
             Ok(()) => {
                 self.caption_display.clear();
+                self.auto_tag_display.clear();
                 self.invalidate_converted_archive_pin_root_states();
                 let key = crate::path_key::normalize_keep_drive(container);
                 self.folder_pin_map.remove(&key);
@@ -52643,6 +52685,8 @@ impl App {
         committed: &crate::metadata_transfer::ImportCommittedChanges,
     ) -> Vec<metadata_import_refresh::ContextRequest> {
         self.caption_display
+            .invalidate_rotation_keys(committed.rotation_keys.iter().map(String::as_str));
+        self.auto_tag_display
             .invalidate_rotation_keys(committed.rotation_keys.iter().map(String::as_str));
         fn take_current(
             index: &mut Option<MetadataImportRefreshState>,
@@ -79218,6 +79262,10 @@ impl App {
         &mut self,
         policy: VisibleSelectionPolicy,
     ) {
+        if policy == VisibleSelectionPolicy::MetadataPublication {
+            self.rebuild_visible_indices_for_metadata_publication(true);
+            return;
+        }
         let reader_open = self
             .sidecar_restore_rating_deferred_target()
             .or(self.fullscreen_idx)
@@ -79256,7 +79304,37 @@ impl App {
                 }
             }
             // Its caller owns the reader/rating reconciliation after visibility publication.
-            VisibleSelectionPolicy::RatingMembership => {}
+            VisibleSelectionPolicy::RatingMembership
+            | VisibleSelectionPolicy::MetadataPublication => {}
+        }
+    }
+
+    /// A passive snapshot may change membership, but an unchanged projection is
+    /// not navigation. Preserve absent cursors and unconsumed scroll requests.
+    /// On an actual order change, reconcile only navigation which already exists.
+    fn rebuild_visible_indices_for_metadata_publication(&mut self, sync_facet_scope: bool) {
+        let has_navigation = self.selected.is_some()
+            || self.fullscreen_idx.is_some()
+            || self.sidecar_restore_rating_deferred_target().is_some();
+        let navigation = has_navigation.then(|| {
+            (
+                self.current_grid_order().to_vec(),
+                self.current_reader_order().to_vec(),
+                self.capture_rating_membership(),
+            )
+        });
+        self.rebuild_visible_indices_impl(
+            sync_facet_scope,
+            false,
+            VisibleSelectionPolicy::RatingMembership,
+        );
+        if let Some((grid, reader, old)) = navigation
+            && (grid != self.current_grid_order() || reader != self.current_reader_order())
+        {
+            self.adopt_rating_membership(
+                old,
+                crate::rating_membership::RatingAdoptionIntent::MetadataPublication,
+            );
         }
     }
 
@@ -79352,6 +79430,7 @@ impl App {
         self.facet_place_counts_cache = None;
         self.facet_ai_model_counts_cache = None;
         self.facet_ai_tool_counts_cache = None;
+        self.invalidate_main_auto_tag_listing_counts();
         if sync_facet_scope {}
         let search_filter = self.search_filter.clone();
         // Codex P1-2 fix: effective_rating_filter() で ★一時解除中は [true;6] が返るので
@@ -79442,6 +79521,9 @@ impl App {
             }
             if !self.bookmark_view_matches_filter(i) || !self.reading_history_view_matches_filter(i)
             {
+                continue;
+            }
+            if !self.passes_content_category_filter(i) {
                 continue;
             }
             if !self.passes_facet_filter(i, None) {
@@ -79632,6 +79714,9 @@ impl App {
             }
             if !self.bookmark_view_matches_filter(i) || !self.reading_history_view_matches_filter(i)
             {
+                continue;
+            }
+            if !self.passes_content_category_filter(i) {
                 continue;
             }
             if self.passes_facet_filter(i, Some(ignore)) {
@@ -80181,7 +80266,7 @@ impl App {
     }
 
     fn passes_facet_filter(&mut self, idx: usize, ignore: Option<FacetField>) -> bool {
-        use crate::settings::{FacetEditFlag, FacetTagMode};
+        use crate::settings::FacetEditFlag;
 
         if !self.facet_filter_effectively_active() {
             return true;
@@ -80251,33 +80336,8 @@ impl App {
             }
         }
 
-        if ignore != Some(FacetField::Tags) {
-            let filter = &self.settings.facet_filter;
-            if (!filter.tags.is_empty() || filter.include_untagged)
-                && facet_tag_filter_applies(&item)
-            {
-                if self.cell_tags_loaded(idx) {
-                    let tags = self.cell_tag_list(idx);
-                    let untagged_match = filter.include_untagged && tags.is_empty();
-                    let selected_match = if filter.tags.is_empty() {
-                        false
-                    } else {
-                        match filter.tag_mode {
-                            FacetTagMode::Any => filter.tags.iter().any(|wanted| {
-                                tags.iter()
-                                    .any(|tag| crate::tags_db::normalize_tag_key(tag) == *wanted)
-                            }),
-                            FacetTagMode::All => filter.tags.iter().all(|wanted| {
-                                tags.iter()
-                                    .any(|tag| crate::tags_db::normalize_tag_key(tag) == *wanted)
-                            }),
-                        }
-                    };
-                    if !untagged_match && !selected_match {
-                        return false;
-                    }
-                }
-            }
+        if ignore != Some(FacetField::Tags) && !self.passes_listing_tag_filter(idx, &item) {
+            return false;
         }
 
         if ignore != Some(FacetField::Date) {
@@ -81767,6 +81827,8 @@ impl App {
             return;
         }
         self.caption_display
+            .invalidate_rotation_keys(changed.iter().map(String::as_str));
+        self.auto_tag_display
             .invalidate_rotation_keys(changed.iter().map(String::as_str));
         self.invalidate_automatic_covers_after_rotation(&changed);
         self.evict_legacy_cover_thumbnails();
@@ -107720,6 +107782,12 @@ impl eframe::App for App {
         self.poll_manga_setup(ctx);
         #[cfg(windows)]
         self.poll_caption_job();
+        self.poll_tagger_setup(ctx);
+        #[cfg(windows)]
+        self.poll_auto_tag_job();
+        self.poll_auto_tag_display_state(ctx);
+        #[cfg(windows)]
+        self.poll_auto_tag_removal();
         #[cfg(windows)]
         self.poll_asr_setup(ctx);
         #[cfg(windows)]
@@ -107797,6 +107865,9 @@ impl eframe::App for App {
         self.retire_depth_export_for_exit();
         #[cfg(windows)]
         self.stop_caption_job_for_exit();
+        #[cfg(windows)]
+        self.stop_auto_tag_job_for_exit();
+        self.stop_tagger_setup_for_exit();
         #[cfg(windows)]
         self.stop_transcript_job_for_exit();
         self.retire_close_return_owners(ViewerCloseCause::AppExit);
@@ -110694,6 +110765,13 @@ pub(crate) use tests::phase_c_support::{
 
 #[cfg(test)]
 pub(crate) use tests::seed_snapshot_context as seed_snapshot_context_for_test;
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn projected_viewer_context_id_for_test(&self) -> ViewerContextId {
+        self.projected_viewer_context_id()
+    }
+}
 
 #[cfg(all(test, windows))]
 mod now_playing_lifecycle_tests {

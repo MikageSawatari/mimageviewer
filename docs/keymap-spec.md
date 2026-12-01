@@ -1,5 +1,12 @@
 # キー / マウス操作仕様 (静止画 vs 動画)
 
+## AI の自動タグ付け (§1.946 AT1b)
+
+`MenuCommandId::ToolsCreateAutoTags` はツールメニューの「AI でタグを付ける」。
+`action: None` とし、KeyAction・既定キーは追加しない。
+一覧の右クリックにも作成と範囲の消去を置く。範囲の消去は確認後の主ボタンクリックだけで確定し、
+Enter では消さない。進捗窓の Escape は窓を閉じるだけで、処理の中止は「中止」で行う。
+
 ## 色覚シミュレーション（§1.931）
 
 `ViewCvdSimToggle` は既定 Ctrl+Alt+V で、最後に選んだ型の表示を ON/OFF する。

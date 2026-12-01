@@ -564,6 +564,7 @@ impl App {
                     // metadata allowlist does not copy captions; refresh the
                     // displayed cover identity without publishing a DB change.
                     self.caption_display.clear();
+                    self.auto_tag_display.clear();
                     let mut requests = if matches!(op.exit, Exit::None) {
                         self.take_metadata_import_refresh_requests(changed, &Default::default())
                     } else {

@@ -260,6 +260,7 @@ impl App {
         if report.captions_changed {
             self.notify_derived_text_changed();
             self.caption_display.clear();
+            self.auto_tag_display.clear();
         }
         // Metadata is initialized on the append worker before the file is visible.
         // This terminal carries changed keys only: a user may already have edited

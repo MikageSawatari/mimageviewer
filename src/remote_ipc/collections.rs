@@ -25,6 +25,8 @@ pub(super) struct CollectionEngine {
     settings: CollectionSettingsSource,
     sort_settings: super::RemoteSortSettingsSource,
     favorites: Arc<super::live_favorites::LiveFavorites>,
+    pub(super) auto_tag_context:
+        Arc<std::sync::RwLock<Option<Arc<crate::auto_tags::AutoTagReadContext>>>>,
 }
 
 enum CollectionSettingsSource {
@@ -74,6 +76,7 @@ impl CollectionEngine {
     pub(super) fn agent_tags(
         &self,
         choice: mimageviewer_agent_ipc::TagChoice,
+        permissions: mimageviewer_agent_ipc::PermissionSnapshot,
     ) -> Result<Vec<mimageviewer_agent_ipc::Tag>, mimageviewer_agent_ipc::AgentError> {
         use mimageviewer_agent_ipc::{AgentError, ErrorCode, Tag, TagChoice};
         let settings = self
@@ -86,12 +89,13 @@ impl CollectionEngine {
             return Ok(vec![]);
         };
         let summaries = db.tag_summaries();
-        let tags: Vec<Tag> = if choice == TagChoice::All {
+        let mut tags: Vec<Tag> = if choice == TagChoice::All {
             summaries
                 .into_iter()
                 .map(|s| Tag {
                     name: s.tag,
                     count: s.count as u64,
+                    source: mimageviewer_agent_ipc::TagSource::Manual,
                 })
                 .collect()
         } else {
@@ -108,9 +112,40 @@ impl CollectionEngine {
                 .map(|s| Tag {
                     name: s.name,
                     count: s.count as u64,
+                    source: mimageviewer_agent_ipc::TagSource::Manual,
                 })
                 .collect()
         };
+        let context = self.auto_tag_context.read().unwrap().clone();
+        if let Some(context) = context {
+            let context = context.for_mcp(permissions.auto_tags);
+            let counts = match choice {
+                TagChoice::Pinned => Vec::new(),
+                TagChoice::Frequent => {
+                    crate::auto_tags::popular_tag_counts(db.connection(), &context, 20).map_err(
+                        |_| AgentError::new(ErrorCode::Internal, "AI タグを読み込めませんでした"),
+                    )?
+                }
+                TagChoice::Recent => {
+                    crate::auto_tags::tag_counts(db.connection(), &context, None, 20).map_err(
+                        |_| AgentError::new(ErrorCode::Internal, "AI タグを読み込めませんでした"),
+                    )?
+                }
+                TagChoice::All => {
+                    crate::auto_tags::tag_counts(db.connection(), &context, None, usize::MAX)
+                        .map_err(|_| {
+                            AgentError::new(ErrorCode::Internal, "AI タグを読み込めませんでした")
+                        })?
+                }
+            };
+            tags.extend(counts.into_iter().map(|row| Tag {
+                // MCP's compact row has one name field. Return the canonical
+                // query, since Japanese labels need not identify a single term.
+                name: row.tag,
+                count: row.count as u64,
+                source: mimageviewer_agent_ipc::TagSource::Ai,
+            }));
+        }
         Ok(tags)
     }
 
@@ -120,6 +155,7 @@ impl CollectionEngine {
         kind: Option<mimageviewer_agent_ipc::ItemKind>,
         wanted: usize,
         cancel: &std::sync::atomic::AtomicBool,
+        permissions: mimageviewer_agent_ipc::PermissionSnapshot,
     ) -> Result<(Vec<mimageviewer_agent_ipc::Item>, bool), mimageviewer_agent_ipc::AgentError> {
         use mimageviewer_agent_ipc::{AgentError, ErrorCode, Item};
         let settings = self
@@ -133,7 +169,15 @@ impl CollectionEngine {
             kind.is_none(),
             &settings.file_type_visibility,
         );
-        let keys = crate::tag_view::select_tag_view_item_keys(&db, tag, scan_limit + 1);
+        let context = self.auto_tag_context.read().unwrap().clone();
+        let context = context.map(|context| context.for_mcp(permissions.auto_tags));
+        let keys = crate::tag_view::select_tag_view_matches_with_context(
+            &db,
+            tag,
+            crate::tag_view::TagViewSort::PathOrder,
+            scan_limit + 1,
+            context.as_ref(),
+        );
         let truncated = keys.len() > scan_limit;
         let mut items = Vec::new();
         let mut path_casing = crate::path_key::ExistingPathCasingCache::default();
@@ -142,7 +186,7 @@ impl CollectionEngine {
                 break;
             }
             let Some(candidate) =
-                candidate_from_tag_item_key(key, TagItemKind::All, &mut path_casing)
+                candidate_from_tag_item_key(key.item_key, TagItemKind::All, &mut path_casing)
             else {
                 continue;
             };
@@ -171,6 +215,8 @@ impl CollectionEngine {
                 tags: Some(Vec::new()),
                 container_tags: None,
                 rating: 0,
+                matched_manual: Some(key.matched_manual),
+                matched_auto: Some(key.matched_auto),
             });
             if items.len() >= wanted.min(MAX_REMOTE_COLLECTION_ENTRIES) {
                 return Ok((items, true));
@@ -194,6 +240,7 @@ impl CollectionEngine {
             sort_settings: super::RemoteSortSettingsSource::Snapshot(settings.sort_order),
             settings: CollectionSettingsSource::Snapshot(settings),
             favorites,
+            auto_tag_context: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -205,7 +252,20 @@ impl CollectionEngine {
             settings: CollectionSettingsSource::Live,
             sort_settings: super::RemoteSortSettingsSource::Live,
             favorites,
+            auto_tag_context: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    fn remote_auto_tag_context(&self) -> Option<crate::auto_tags::AutoTagReadContext> {
+        self.auto_tag_context
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|context| {
+                let mut context = context.as_ref().clone();
+                context.policy.ai_visible = None;
+                context
+            })
     }
 
     pub(super) fn home(&self) -> HomeResponse {
@@ -441,7 +501,8 @@ impl CollectionEngine {
                 return empty_tag_browse_payload(TagIndexState::Unavailable);
             }
         };
-        tag_browse_payload_from_summaries(db.tag_summaries(), &settings.tags)
+        let context = self.remote_auto_tag_context();
+        tag_browse_payload_from_db(&db, &settings.tags, context.as_ref())
     }
 
     pub(super) fn tag_items(&self, request: TagItemsRequest) -> TagItemsResponse {
@@ -480,7 +541,29 @@ impl CollectionEngine {
                 ));
             }
         };
-        match db.has_any_tags() {
+        self.tag_items_from_db(&settings, &db, &request, sort_order)
+    }
+
+    fn tag_items_from_db(
+        &self,
+        settings: &Settings,
+        db: &crate::tags_db::TagsDb,
+        request: &TagItemsRequest,
+        sort_order: crate::settings::SortOrder,
+    ) -> Result<TagItemsPayload, CollectionError> {
+        let key_scan_limit = tag_item_key_scan_limit(request.kind, &settings.file_type_visibility);
+        let context = self.remote_auto_tag_context();
+        let has_automatic = context
+            .as_ref()
+            .map(|context| {
+                crate::auto_tags::tag_counts(db.connection(), context, None, 1)
+                    .map(|counts| !counts.is_empty())
+            })
+            .transpose();
+        let has_any = db
+            .has_any_tags()
+            .and_then(|manual| has_automatic.map(|automatic| manual || automatic.unwrap_or(false)));
+        match has_any {
             Ok(true) => {}
             Ok(false) => {
                 return Ok(self.tag_items_state_payload(
@@ -498,19 +581,12 @@ impl CollectionEngine {
                 ));
             }
         }
-        self.tag_items_from_db(&settings, &db, &request, sort_order)
-    }
-
-    fn tag_items_from_db(
-        &self,
-        settings: &Settings,
-        db: &crate::tags_db::TagsDb,
-        request: &TagItemsRequest,
-        sort_order: crate::settings::SortOrder,
-    ) -> Result<TagItemsPayload, CollectionError> {
-        let key_scan_limit = tag_item_key_scan_limit(request.kind, &settings.file_type_visibility);
-        let item_keys =
-            crate::tag_view::select_tag_view_item_keys(db, request.tag.trim(), key_scan_limit + 1);
+        let item_keys = crate::tag_view::select_tag_view_item_keys(
+            db,
+            request.tag.trim(),
+            key_scan_limit + 1,
+            context.as_ref(),
+        );
         let (entries, truncated) = map_tag_item_keys_with_visibility(
             item_keys,
             request.kind,
@@ -1210,6 +1286,54 @@ fn empty_tag_browse_payload(state: TagIndexState) -> TagBrowsePayload {
     }
 }
 
+fn tag_browse_payload_from_db(
+    db: &crate::tags_db::TagsDb,
+    tag_defs: &[crate::settings::TagDef],
+    context: Option<&crate::auto_tags::AutoTagReadContext>,
+) -> TagBrowsePayload {
+    let mut payload = tag_browse_payload_from_summaries(db.tag_summaries(), tag_defs);
+    let Some(context) = context else {
+        return payload;
+    };
+    let automatic = match crate::auto_tags::tag_counts(db.connection(), context, None, usize::MAX) {
+        Ok(counts) => counts,
+        Err(error) => {
+            crate::logger::log(format!("remote_ipc: automatic tags query failed: {error}"));
+            return empty_tag_browse_payload(TagIndexState::Unavailable);
+        }
+    };
+    if automatic.is_empty() {
+        return payload;
+    }
+    payload.state = TagIndexState::Ready;
+    let mode = context.name_mode;
+    let choices = crate::tag_view::auto_tag_menu_choices(&automatic, Some(context), mode);
+    payload
+        .all
+        .extend(choices.into_iter().map(automatic_remote_tag_choice));
+    payload.all.sort_by_key(|choice| choice.name.to_lowercase());
+    payload.all_truncated |= payload.all.len() > MAX_REMOTE_TAG_CHOICES;
+    payload.all.truncate(MAX_REMOTE_TAG_CHOICES);
+    payload.recent.extend(
+        crate::tag_view::auto_tag_menu_choices(
+            &automatic.iter().take(20).cloned().collect::<Vec<_>>(),
+            Some(context),
+            mode,
+        )
+        .into_iter()
+        .map(automatic_remote_tag_choice),
+    );
+    let mut popular = automatic;
+    popular.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+    popular.truncate(20);
+    payload.popular.extend(
+        crate::tag_view::auto_tag_menu_choices(&popular, Some(context), mode)
+            .into_iter()
+            .map(automatic_remote_tag_choice),
+    );
+    payload
+}
+
 fn tag_browse_payload_from_summaries(
     summaries: Vec<crate::tags_db::TagSummary>,
     tag_defs: &[crate::settings::TagDef],
@@ -1229,6 +1353,8 @@ fn tag_browse_payload_from_summaries(
             .map(|summary| RemoteTagChoice {
                 name: summary.tag,
                 count: summary.count,
+                source: None,
+                query: None,
             })
             .collect(),
         all_truncated,
@@ -1240,6 +1366,17 @@ fn remote_tag_choice(choice: crate::tag_view::TagViewMenuChoice) -> RemoteTagCho
     RemoteTagChoice {
         name: choice.name,
         count: choice.count,
+        source: None,
+        query: None,
+    }
+}
+
+fn automatic_remote_tag_choice(choice: crate::tag_view::TagViewMenuChoice) -> RemoteTagChoice {
+    RemoteTagChoice {
+        name: choice.name,
+        count: choice.count,
+        source: Some(mimageviewer_ipc::RemoteTagSource::Ai),
+        query: Some(choice.tag_key),
     }
 }
 
@@ -3043,6 +3180,109 @@ mod tests {
         }
     }
 
+    #[test]
+    fn automatic_tag_remote_browse_and_search_ignore_mcp_denial() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("automatic.jpg");
+        std::fs::write(&image, b"image").unwrap();
+        let key = crate::tags_db::item_key_for_path(&image);
+        let db = crate::tags_db::TagsDb::open_at(&temp.path().join("tags.db")).unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO auto_tag_items (item_key,run_id,model_id,vocab_version,score_floor,
+             rating_general,rating_sensitive,rating_questionable,rating_explicit,created_at)
+             VALUES (?1,1,'test','test@1',0.2,1,0,0,0,123)",
+                [&key],
+            )
+            .unwrap();
+        db.connection().execute(
+            "INSERT INTO auto_item_tags (item_key,tag,category,score) VALUES (?1,'blue_sky','general',0.9)", [&key],
+        ).unwrap();
+        let dictionary = crate::tag_dictionary::TagDictionary::from_json(
+            r#"{"format":1,"vocab":"test@1","entries":{"blue_sky":{"cat":"general","ja":"青空"}}}"#
+                .as_bytes(),
+            None,
+            7,
+        )
+        .unwrap();
+        let context = crate::auto_tags::AutoTagReadContext::new(
+            crate::auto_tags::AutoTagReadPolicy {
+                settings_version: 7,
+                ..Default::default()
+            },
+            Arc::new(dictionary),
+        );
+        let denied = context.for_mcp(false);
+        assert!(!db.has_any_tags().unwrap(), "manual index is empty");
+        assert!(
+            crate::tag_view::select_tag_view_item_keys(&db, "blue_sky", 10, Some(&denied))
+                .is_empty()
+        );
+        assert!(
+            crate::auto_tags::tag_counts(db.connection(), &denied, None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let settings = Settings::default();
+        let engine = CollectionEngine::new(settings.clone());
+        // A denial is request-local. Even a mistakenly permission-scoped published
+        // context cannot apply an MCP permission to human Remote browsing.
+        *engine.auto_tag_context.write().unwrap() = Some(Arc::new(denied));
+        let remote = engine.remote_auto_tag_context().unwrap();
+        assert_eq!(remote.settings_version, 7);
+        let browse = tag_browse_payload_from_db(&db, &settings.tags, Some(&remote));
+        assert_eq!(browse.state, TagIndexState::Ready);
+        assert_eq!(
+            browse.all,
+            [RemoteTagChoice {
+                name: "青空".into(),
+                count: 1,
+                source: Some(mimageviewer_ipc::RemoteTagSource::Ai),
+                query: Some("blue_sky".into())
+            }]
+        );
+        assert_eq!(browse.popular, browse.all);
+        for query in ["blue_sky", "青空"] {
+            let items = engine
+                .tag_items_from_db(
+                    &settings,
+                    &db,
+                    &tag_request(query),
+                    crate::settings::SortOrder::Numeric,
+                )
+                .unwrap();
+            assert_eq!(items.state, TagIndexState::Ready);
+            assert_eq!(items.listing.entries.len(), 1);
+            assert!(crate::path_key::eq_keep_drive(
+                Path::new(&items.listing.entries[0].path),
+                &image
+            ));
+        }
+        assert_eq!(
+            context.policy.ai_visible, None,
+            "MCP did not mutate the App context"
+        );
+        // Replacing the published policy updates both index-empty and item selection.
+        let mut empty = context.clone();
+        empty.policy.caps.general = 0;
+        *engine.auto_tag_context.write().unwrap() = Some(Arc::new(empty));
+        let items = engine
+            .tag_items_from_db(
+                &settings,
+                &db,
+                &tag_request("blue_sky"),
+                crate::settings::SortOrder::Numeric,
+            )
+            .unwrap();
+        assert_eq!(items.state, TagIndexState::Empty);
+        let browse = tag_browse_payload_from_db(
+            &db,
+            &settings.tags,
+            engine.remote_auto_tag_context().as_ref(),
+        );
+        assert_eq!(browse.state, TagIndexState::Empty);
+    }
+
     fn tag_browse_success(response: TagBrowseResponse) -> TagBrowsePayload {
         match response {
             TagBrowseResponse::Success(payload) => payload,
@@ -3684,6 +3924,7 @@ mod tests {
                 &db,
                 "book",
                 crate::tag_view::TAG_VIEW_FILTERED_KEY_SCAN_LIMIT,
+                None,
             )
             .len(),
             crate::tag_view::TAG_VIEW_RESULT_LIMIT + 2,

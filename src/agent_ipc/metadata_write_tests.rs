@@ -13,6 +13,7 @@ fn context(fixture: &Fixture) -> ReadContext {
         &fixture.handlers,
         (
             PermissionSnapshot {
+                auto_tags: false,
                 current_view: false,
                 settings: false,
 

@@ -11222,6 +11222,62 @@ mod tests {
         keys
     }
 
+    #[test]
+    fn automatic_listing_requeries_smart_rating_entrant_without_advancing_generation() {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().join("auto-tag-smart-entrant");
+        let keys = install_rating_rule_test_root(
+            &mut env.app,
+            root,
+            &[
+                ("a.jpg", SmartFolderEntryKind::Image, 5),
+                ("b.jpg", SmartFolderEntryKind::Image, 4),
+            ],
+            [false, false, false, false, false, true],
+            false,
+        );
+        let app = &mut env.app;
+        app.auto_tag_dictionary = Some(Box::new(crate::auto_tags::AutoTagDisplayStartup::Ready {
+            display: crate::auto_tags::AutoTagDisplaySettings::new(
+                crate::auto_tags::AutoTagReadPolicy::from_settings(&app.settings),
+                Arc::new(crate::tag_dictionary::TagDictionary::bundled(0)),
+                app.settings.auto_tag_name_mode,
+            ),
+            warning: None,
+        }));
+        assert_eq!(app.items.len(), 1);
+        app.seed_confirmed_unclassified_auto_tags_for_test();
+        app.settings.content_category_filter[0] = false;
+        app.rebuild_visible_indices();
+        assert!(app.visible_indices.is_empty());
+        let generation = app.items_generation;
+        app.write_user_ratings_shared(&[(keys[1].clone(), 5, None)])
+            .unwrap();
+        wait_for_smart_rating_membership(app);
+        assert_eq!(app.items.len(), 2);
+        assert_eq!(app.items_generation, generation);
+        assert!(!app.passes_content_category_filter(0));
+        assert!(
+            app.passes_content_category_filter(1),
+            "only the new key is pending"
+        );
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.poll_main_auto_tag_listing(&ctx);
+            if !app.passes_content_category_filter(1) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "automatic listing read did not finish"
+            );
+            std::thread::yield_now();
+        }
+        assert!(app.visible_indices.is_empty());
+        assert_eq!(app.items_generation, generation);
+    }
+
     fn wait_for_smart_rating_membership(app: &mut crate::app::App) {
         let ctx = egui::Context::default();
         let deadline = Instant::now() + Duration::from_secs(10);

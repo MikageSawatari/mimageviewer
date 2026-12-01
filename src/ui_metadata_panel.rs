@@ -1766,6 +1766,12 @@ struct TagPanelRow {
     tags_by_target: Vec<Vec<String>>,
 }
 
+struct AutoTagPanelRow {
+    target: TagTarget,
+    value: crate::auto_tag_display_cache::AutoTagDisplayValue,
+    book: bool,
+}
+
 #[derive(Clone)]
 struct TagPanelChoice {
     name: String,
@@ -2510,6 +2516,8 @@ impl App {
 
         // タグボタンクリックを closure 内で検出し、後段で self の操作に流す。
         let mut clicked_tag: Option<(String, Vec<TagTarget>)> = None;
+        let mut auto_tag_actions: Vec<(TagTarget, crate::auto_tag_panel::AutoTagPanelAction)> =
+            Vec::new();
         let mut set_tag: Option<(String, bool, Vec<TagTarget>)> = None;
         let mut searched_tag: Option<String> = None;
         let mut clicked_palette_rgb: Option<[u8; 3]> = None;
@@ -2756,6 +2764,9 @@ impl App {
                     .and_then(|idx| self.metadata_info_caption_target(idx));
                 let refresh =
                     caption_panel_visit(ctx, caption_target.as_ref().map(|(key, _)| key.as_str()));
+                let auto_image_target = caption_target
+                    .as_ref()
+                    .and_then(|_| self.metadata_info_auto_tag_target(info_idx?));
                 let caption_display = caption_target.and_then(|(key, path)| {
                     if let Err(error) = self.caption_display.request_image(
                         ctx,
@@ -2781,6 +2792,7 @@ impl App {
                     "book",
                     book_target.as_ref().map(|(key, _, _)| key.as_str()),
                 );
+                let auto_book_target = book_target.clone();
                 let book_caption = book_target.and_then(|(key, path, kind)| {
                     // Capturing passwords/settings is only needed for a new demand,
                     // never for every continuous frame of the panel.
@@ -2801,6 +2813,15 @@ impl App {
                     }
                     self.caption_display.get(&key).cloned()
                 });
+                let auto_panels = self.collect_auto_tag_panel_values(
+                    ctx,
+                    auto_image_target,
+                    auto_book_target,
+                    refresh,
+                    book_refresh,
+                );
+                let auto_context = self.auto_tag_read_context();
+                let has_auto_tags = auto_panels.iter().any(|row| row.value.item.is_some());
                 let has_caption_row = caption_row.is_some()
                     || book_caption
                         .as_ref()
@@ -2826,6 +2847,7 @@ impl App {
                         || sidecar_info.is_some()
                         || current_palette.is_some()
                         || has_caption_row
+                        || has_auto_tags
                     {
                         ui.add_space(8.0);
                         ui.separator();
@@ -2854,6 +2876,36 @@ impl App {
                         || sidecar_info.is_some()
                         || current_palette.is_some()
                         || has_caption_row
+                        || has_auto_tags
+                    {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                    }
+                }
+
+                if let Some(context) = &auto_context {
+                    for row in &auto_panels {
+                        if row.value.item.is_none() {
+                            continue;
+                        }
+                        for action in crate::auto_tag_panel::draw_auto_tag_section(
+                            ui,
+                            &row.value,
+                            &context.dictionary,
+                            self.settings.auto_tag_name_mode,
+                            row.book,
+                        ) {
+                            auto_tag_actions.push((row.target.clone(), action));
+                        }
+                    }
+                    if has_auto_tags
+                        && (has_caption_row
+                            || current_palette.is_some()
+                            || tweet_info.is_some()
+                            || ai_metadata.is_some()
+                            || exif_info.is_some()
+                            || sidecar_info.is_some())
                     {
                         ui.add_space(8.0);
                         ui.separator();
@@ -2973,6 +3025,7 @@ impl App {
                     && rating_idx.is_none()
                     && container_rating.is_none()
                     && !has_caption_row
+                    && !has_auto_tags
                 {
                     draw_no_metadata(ui);
                 }
@@ -3043,6 +3096,22 @@ impl App {
                     targets,
                     crate::app::ActionSurface::Viewer,
                 );
+            }
+        }
+        for (target, action) in auto_tag_actions {
+            match action {
+                crate::auto_tag_panel::AutoTagPanelAction::Copy(tags) => {
+                    self.request_copy_auto_tags(target, tags, crate::app::ActionSurface::Viewer)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Hide(tag) => {
+                    self.request_hide_auto_tag(target, tag)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Restore(tag) => {
+                    self.request_restore_auto_tag(target, tag)
+                }
+                crate::auto_tag_panel::AutoTagPanelAction::Search(tag) => {
+                    searched_tag = Some(tag);
+                }
             }
         }
         if let Some(tag_name) = searched_tag {
@@ -3299,6 +3368,78 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    fn metadata_info_auto_tag_target(
+        &self,
+        idx: usize,
+    ) -> Option<(PathBuf, crate::tag_ops::TagTarget)> {
+        let (_, path) = self.metadata_info_caption_target(idx)?;
+        Some((path, self.tag_target_for_index(idx, true)?))
+    }
+
+    fn collect_auto_tag_panel_values(
+        &mut self,
+        ctx: &egui::Context,
+        image: Option<(PathBuf, crate::tag_ops::TagTarget)>,
+        book: Option<(String, PathBuf, crate::app::book_cover::BookKind)>,
+        image_refresh: bool,
+        book_refresh: bool,
+    ) -> Vec<AutoTagPanelRow> {
+        let Some(context) = self.auto_tag_read_context() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if let Some((path, target)) = image {
+            let key = crate::tags_db::item_key_for_path(&path);
+            if let Err(error) = self.auto_tag_display.request_image(
+                ctx,
+                &key,
+                &path,
+                image_refresh,
+                self.settings.book_root.clone(),
+                context.clone(),
+            ) {
+                self.show_feedback_warning(format!("AI のタグを読み込めませんでした: {error}"));
+            }
+            if let Some(value) = self.auto_tag_display.get(&key).cloned() {
+                rows.push(AutoTagPanelRow {
+                    target,
+                    value,
+                    book: false,
+                });
+            }
+        }
+        if let Some((_caption_key, path, kind)) = book {
+            let key = crate::tags_db::item_key_for_path(&path);
+            if self.auto_tag_display.needs_request(&key, book_refresh) {
+                let env = self.book_cover_env();
+                if let Err(error) = self.auto_tag_display.request_book(
+                    ctx,
+                    &key,
+                    &path,
+                    book_refresh,
+                    kind,
+                    env,
+                    context,
+                ) {
+                    self.show_feedback_warning(format!(
+                        "この本の AI のタグを読み込めませんでした: {error}"
+                    ));
+                }
+            }
+            if let Some(value) = self.auto_tag_display.get(&key).cloned() {
+                rows.push(AutoTagPanelRow {
+                    target: self.tag_target_for_path(
+                        path,
+                        kind != crate::app::book_cover::BookKind::Folder,
+                    ),
+                    value,
+                    book: true,
+                });
+            }
+        }
+        rows
     }
 
     /// 現在のフルスクリーン画像の EXIF 情報を取得する。
@@ -10803,6 +10944,26 @@ mod tag_panel_tests {
 #[cfg(test)]
 mod resident_texture_accounting_tests {
     use super::*;
+
+    #[test]
+    fn auto_tag_panel_copy_target_keeps_compiled_book_page_sidecar_suppressed() {
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().join("books");
+        let page = root.join("book").join("page.png");
+        let ordinary = env.tmp.path().join("ordinary.png");
+        env.settings.book_root = Some(root);
+        env.items = vec![
+            crate::grid_item::GridItem::Image(page.clone()),
+            crate::grid_item::GridItem::Image(ordinary.clone()),
+        ];
+        let (read_path, target) = env.metadata_info_auto_tag_target(0).unwrap();
+        assert_eq!(read_path, page);
+        assert_eq!(target.path, page);
+        assert!(target.tag_sidecar.is_none());
+        let (read_path, target) = env.metadata_info_auto_tag_target(1).unwrap();
+        assert_eq!(read_path, ordinary);
+        assert!(target.tag_sidecar.is_some());
+    }
 
     #[test]
     fn resident_thumbnail_accounting_keeps_offscreen_ready_allocations() {

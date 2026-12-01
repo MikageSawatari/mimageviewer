@@ -43,6 +43,10 @@ pub use first_setup::draw_first_setup_dialog;
 #[cfg(windows)]
 pub(crate) mod asr_addon;
 #[cfg(windows)]
+pub(crate) mod auto_tag_delete;
+#[cfg(windows)]
+pub(crate) mod auto_tag_job;
+#[cfg(windows)]
 pub(crate) mod caption_delete;
 #[cfg(windows)]
 pub(crate) mod caption_job;
@@ -52,6 +56,11 @@ pub mod network_data_dir_notice;
 pub(crate) mod new_folder;
 mod omitted_entries;
 mod open_folder;
+#[cfg(windows)]
+pub(crate) mod tagger_addon;
+#[cfg(not(windows))]
+#[path = "tagger_addon_unavailable.rs"]
+pub(crate) mod tagger_addon;
 #[cfg(windows)]
 pub(crate) mod transcript_delete;
 #[cfg(windows)]

@@ -65,6 +65,7 @@ struct PermissionSelection {
     thumbnails: bool,
     gps: bool,
     ai_captions: bool,
+    auto_tags: bool,
     transcripts: bool,
     current_view: bool,
     settings: bool,
@@ -77,6 +78,7 @@ impl From<&Settings> for PermissionSelection {
             thumbnails: s.agent_show_thumbnails,
             gps: s.agent_show_gps,
             ai_captions: s.agent_show_ai_captions,
+            auto_tags: s.agent_show_auto_tags,
             transcripts: s.agent_show_transcripts,
             current_view: s.agent_show_current_view,
             settings: s.agent_allow_settings,
@@ -296,6 +298,7 @@ fn draw_images(ui: &mut egui::Ui, settings: &mut PermissionSelection) {
             )).wrap());
         });
     });
+    ui.checkbox(&mut settings.auto_tags, "AI が付けたタグを AI に見せる");
     ui.checkbox(&mut settings.transcripts, "文字起こしを AI に見せる");
     ui.scope(|ui| {
         ui.spacing_mut().indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
@@ -367,6 +370,13 @@ fn exposure(draft: PermissionSelection) -> Exposure {
         result.shown.push("AI 説明文 (説明文・画像内の文字・検索語。表紙に固定した本文のページや ZIP の中の画像から読み取った文字も含む)");
     } else {
         result.hidden.push("AI 説明文");
+    }
+    if draft.auto_tags {
+        result
+            .shown
+            .push("AI が付けたタグ (区分ごとの語・内容の区分・作成情報)");
+    } else {
+        result.hidden.push("AI が付けたタグ");
     }
     if draft.transcripts {
         result
@@ -758,6 +768,7 @@ impl App {
         candidate.agent_show_thumbnails = permission.thumbnails;
         candidate.agent_show_gps = permission.gps;
         candidate.agent_show_ai_captions = permission.ai_captions;
+        candidate.agent_show_auto_tags = permission.auto_tags;
         candidate.agent_show_transcripts = permission.transcripts;
         candidate.agent_show_current_view = permission.current_view;
         candidate.agent_allow_settings = permission.settings;
@@ -1040,6 +1051,7 @@ pub fn draw_agent_registration_snapshot_fixture(ui: &mut egui::Ui) {
 /// No environment capture, filesystem access, process enumeration, or workers.
 pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     let mut settings = PermissionSelection {
+        auto_tags: false,
         current_view: false,
         settings: false,
 
@@ -1058,6 +1070,7 @@ pub fn draw_agent_integration_snapshot_fixture(ui: &mut egui::Ui, level: u8) {
     settings.thumbnails = level >= 2;
     settings.gps = level >= 2;
     settings.ai_captions = level >= 2;
+    settings.auto_tags = level >= 2;
     settings.transcripts = level >= 2;
     settings.current_view = level >= 2;
     settings.settings = level >= 2;

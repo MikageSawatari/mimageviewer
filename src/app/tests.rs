@@ -3754,6 +3754,40 @@ fn history_transition_storage_keeps_app_stack_footprint_bounded() {
         size_of::<T>()
     }
     println!(
+        "AT1 storage listing={} display={} suggestions={} dictionary={} tag_completion={}; payload TagWriteCompletion={}",
+        storage(|app| &app.main_auto_tag_listing),
+        storage(|app| &app.auto_tag_display),
+        storage(|app| &app.auto_tag_suggestions),
+        storage(|app| &app.auto_tag_dictionary),
+        storage(|app| &app.tag_write_completion),
+        size_of::<crate::tag_ops::TagWriteCompletion>(),
+    );
+    for (name, bytes) in [
+        (
+            "main_auto_tag_listing",
+            storage(|app| &app.main_auto_tag_listing),
+        ),
+        ("auto_tag_display", storage(|app| &app.auto_tag_display)),
+        (
+            "auto_tag_suggestions",
+            storage(|app| &app.auto_tag_suggestions),
+        ),
+        (
+            "auto_tag_dictionary",
+            storage(|app| &app.auto_tag_dictionary),
+        ),
+        (
+            "tag_write_completion",
+            storage(|app| &app.tag_write_completion),
+        ),
+    ] {
+        assert_eq!(
+            bytes,
+            size_of::<usize>(),
+            "{name} must stay off the App stack"
+        );
+    }
+    println!(
         "MangaJaNai storage setup={} addon={}; payload MangaSetup={} MangaJaNaiAddon={}",
         storage(|app| &app.mangajanai_setup),
         storage(|app| &app.mangajanai_addon),
@@ -34106,6 +34140,7 @@ mod phase_c_drill_nav_tests {
         app.tag_view.query = "#猫".to_string();
 
         app.apply_tag_view_result(crate::tag_view::TagViewResult {
+            auto_summaries: Vec::new(),
             query: "#猫".to_string(),
             kind_filter: crate::tag_view::TagViewKindFilter::All,
             summaries: Vec::new(),
@@ -34155,6 +34190,7 @@ mod phase_c_drill_nav_tests {
         app.tag_view.last_executed_kind_filter = crate::tag_view::TagViewKindFilter::All;
 
         app.apply_tag_view_result(crate::tag_view::TagViewResult {
+            auto_summaries: Vec::new(),
             query: "#music".to_string(),
             kind_filter: crate::tag_view::TagViewKindFilter::All,
             summaries: Vec::new(),

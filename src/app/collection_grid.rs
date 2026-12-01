@@ -4006,6 +4006,7 @@ impl App {
         self.reproject_page_edit_owners();
         self.metadata_cache.clear();
         self.caption_display.clear();
+        self.auto_tag_display.clear();
         self.exif_cache.clear();
         self.xmp_cache.clear();
         self.clear_tags_cache();

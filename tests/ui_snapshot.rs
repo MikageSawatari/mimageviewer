@@ -29,6 +29,32 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn auto_tag_panel_colours() {
+    use mimageviewer::os_theme::ResolvedTheme;
+    use mimageviewer::settings::{AutoTagNameMode, TextContrast};
+    let mut snapshots = egui_kittest::SnapshotResults::default();
+    for (name, theme, contrast) in [
+        ("auto_tag_panel_light", ResolvedTheme::Light, TextContrast::Standard),
+        ("auto_tag_panel_dark", ResolvedTheme::Dark, TextContrast::Standard),
+        ("auto_tag_panel_light_strong", ResolvedTheme::Light, TextContrast::Strong),
+        ("auto_tag_panel_dark_strong", ResolvedTheme::Dark, TextContrast::Strong),
+    ] {
+        snapshots.extend(snapshot_with_theme_options_collect(
+            name,
+            theme,
+            contrast,
+            egui::vec2(480.0, 360.0),
+            None,
+            |ui| {
+                mimageviewer::draw_auto_tag_snapshot_fixture(ui, AutoTagNameMode::Both, true);
+            },
+            |_| {},
+        ));
+    }
+    snapshots.unwrap();
+}
+
+#[test]
 fn quick_folder_missing_949_long_path_small_viewport() {
     use mimageviewer::ui_dialogs::{QuickFolderMissingAction as Action, draw_quick_folder_missing_dialog};
     let parent = std::path::PathBuf::from(format!(
@@ -4125,6 +4151,63 @@ fn cut_item_appearance_dark() {
 #[test]
 fn duration_facet_bar_dark() {
     duration_facet_bar_snapshot("duration_facet_bar_dark", 640.0);
+}
+
+#[test]
+fn content_category_filter_toolbar_light() {
+    content_category_filter_toolbar_snapshot(
+        "content_category_filter_toolbar_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        760.0,
+    );
+}
+
+#[test]
+fn content_category_filter_toolbar_dark() {
+    content_category_filter_toolbar_snapshot(
+        "content_category_filter_toolbar_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        760.0,
+    );
+}
+
+#[test]
+fn content_category_filter_toolbar_narrow_light() {
+    content_category_filter_toolbar_snapshot(
+        "content_category_filter_toolbar_narrow_light",
+        mimageviewer::os_theme::ResolvedTheme::Light,
+        320.0,
+    );
+}
+
+#[test]
+fn content_category_filter_toolbar_narrow_dark() {
+    content_category_filter_toolbar_snapshot(
+        "content_category_filter_toolbar_narrow_dark",
+        mimageviewer::os_theme::ResolvedTheme::Dark,
+        320.0,
+    );
+}
+
+fn content_category_filter_toolbar_snapshot(
+    name: &str,
+    theme: mimageviewer::os_theme::ResolvedTheme,
+    width: f32,
+) {
+    snapshot_with_theme_contrast_and_size(
+        name,
+        theme,
+        mimageviewer::settings::TextContrast::Standard,
+        egui::vec2(width, 160.0),
+        |ui| {
+            let buttons = mimageviewer::draw_content_category_filter_snapshot_fixture(ui);
+            assert_eq!(buttons.len(), 5);
+            for (idx, rect) in buttons.iter().enumerate() {
+                assert!(ui.clip_rect().contains_rect(*rect), "category {idx} is clipped: {rect:?}");
+                assert!(buttons[..idx].iter().all(|other| !other.intersects(*rect)));
+            }
+        },
+    );
 }
 
 #[test]

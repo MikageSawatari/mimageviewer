@@ -417,6 +417,7 @@ impl App {
         // Successful restores publish ledger entries incrementally below; they
         // do not require an authoritative ledger reload. Captions are shared
         // across viewer contexts and must still reflect the committed copies.
+        self.apply_auto_tag_store_effects(&report.store_mutations);
         if report.store_mutations.combine_index_stale() {
             self.image_combine.index.mark_stale();
         }
@@ -432,6 +433,7 @@ impl App {
         }
         if report.store_mutations.caption_display_stale() {
             self.caption_display.clear();
+            self.auto_tag_display.clear();
         }
 
         self.advance_collection_thumbnail_source_epoch_for_pin_commit(

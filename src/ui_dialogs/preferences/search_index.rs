@@ -787,6 +787,73 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "ai-tagging/manage",
+        AiTagging,
+        "AI タグ付け",
+        [
+            "haruka-tagger",
+            "自動タグ",
+            "モデル",
+            "ダウンロード",
+            "削除",
+            "フォルダ"
+        ]
+    ),
+    entry!(
+        "ai-tagging/threshold-general",
+        AiTagging,
+        "一般のしきい値",
+        ["general", "確からしさ", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/threshold-character",
+        AiTagging,
+        "キャラクターのしきい値",
+        ["character", "確からしさ", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/threshold-copyright",
+        AiTagging,
+        "作品名のしきい値",
+        ["copyright", "確からしさ", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/cap-general",
+        AiTagging,
+        "一般の上限",
+        ["general", "表示数", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/cap-character",
+        AiTagging,
+        "キャラクターの上限",
+        ["character", "表示数", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/cap-copyright",
+        AiTagging,
+        "作品名の上限",
+        ["copyright", "表示数", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/name-mode",
+        AiTagging,
+        "名前の表示",
+        ["日本語名", "英語", "両方", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/dictionary-reload",
+        AiTagging,
+        "辞書を読み直す",
+        ["日本語名", "再読み込み", "AI タグ"]
+    ),
+    entry!(
+        "ai-tagging/dictionary-folder",
+        AiTagging,
+        "上書きの辞書のフォルダを開く",
+        ["ja-overrides.json", "日本語名", "付けないタグ", "AI タグ"]
+    ),
+    entry!(
         "depth-addon/manage",
         DepthAddon,
         "3D 写真の追加モデル",
@@ -2120,6 +2187,11 @@ mod tests {
                         "super::super::depth_addon::draw_preferences(ui, &state.depth_view)"
                     ));
                     DEPTH_ADDON_SOURCE
+                } else if entry.anchor == "ai-tagging/manage" {
+                    assert!(PAGES_SOURCE.contains(
+                        "super::super::tagger_addon::draw_preferences(ui, &state.tagger_view)"
+                    ));
+                    include_str!("../tagger_addon.rs")
                 } else if entry.anchor == "file-types/categories" {
                     assert_eq!(entry.title, PreferencesPage::FileTypeVisibility.label());
                     assert!(PREFERENCES_SOURCE.contains("ui.heading(state.selected.label())"));
@@ -2714,5 +2786,29 @@ mod tests {
         assert!(
             anchors_in_pages_source(PAGES_SOURCE).contains(&"folder/restore-cursor-on-revisit")
         );
+    }
+
+    #[test]
+    fn auto_tag_preferences_search_finds_model_display_and_dictionary_controls() {
+        for (query, anchor) in [
+            ("haruka-tagger", "ai-tagging/manage"),
+            ("一般 しきい値", "ai-tagging/threshold-general"),
+            ("キャラクター しきい値", "ai-tagging/threshold-character"),
+            ("作品名 しきい値", "ai-tagging/threshold-copyright"),
+            ("general 表示数", "ai-tagging/cap-general"),
+            ("character 上限", "ai-tagging/cap-character"),
+            ("copyright 上限", "ai-tagging/cap-copyright"),
+            ("AI タグ 両方", "ai-tagging/name-mode"),
+            ("辞書 再読み込み", "ai-tagging/dictionary-reload"),
+            ("ja-overrides.json", "ai-tagging/dictionary-folder"),
+        ] {
+            assert!(search_preferences(query, test_tree_position).iter().any(|entry|
+                entry.page == PreferencesPage::AiTagging && entry.anchor == anchor
+            ), "{query}: {anchor}");
+            assert!(
+                anchors_in_pages_source(PAGES_SOURCE).contains(&anchor),
+                "{anchor}"
+            );
+        }
     }
 }

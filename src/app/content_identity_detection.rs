@@ -53,6 +53,7 @@ impl App {
         &mut self,
         effects: crate::rename_key_migration::StoreMutationEffects,
     ) {
+        self.apply_auto_tag_store_effects(&effects);
         if effects.combine_index_stale() {
             self.image_combine.index.mark_stale();
         }
@@ -63,6 +64,7 @@ impl App {
         }
         if effects.caption_display_stale() {
             self.caption_display.clear();
+            self.auto_tag_display.clear();
         }
         if effects.transcript_display_stale() {
             self.transcript_display.clear();

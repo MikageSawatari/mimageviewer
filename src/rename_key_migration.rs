@@ -266,6 +266,7 @@ pub struct StoreMutationEffects {
     book_composition_changed: bool,
     caption_display_stale: bool,
     transcript_display_stale: bool,
+    auto_tag_display_stale: bool,
     combine_index_stale: bool,
     derived_text_changed: bool,
     rotation_keys: BTreeSet<String>,
@@ -288,6 +289,7 @@ impl StoreMutationEffects {
             book_composition_changed: false,
             caption_display_stale: false,
             transcript_display_stale: false,
+            auto_tag_display_stale: false,
             combine_index_stale: false,
             derived_text_changed: false,
             rotation_keys: BTreeSet::new(),
@@ -318,6 +320,7 @@ impl StoreMutationEffects {
         match descriptor.display_cache {
             Some(StoreDisplayCache::Caption) => self.caption_display_stale = true,
             Some(StoreDisplayCache::Transcript) => self.transcript_display_stale = true,
+            Some(StoreDisplayCache::AutoTag) => self.auto_tag_display_stale = true,
             None => {}
         }
     }
@@ -332,6 +335,9 @@ impl StoreMutationEffects {
 
     pub(crate) fn transcript_display_stale(&self) -> bool {
         self.transcript_display_stale
+    }
+    pub(crate) fn auto_tag_display_stale(&self) -> bool {
+        self.auto_tag_display_stale
     }
 
     pub(crate) fn derived_text_changed(&self) -> bool {
@@ -355,6 +361,7 @@ impl StoreMutationEffects {
         self.book_composition_changed |= other.book_composition_changed;
         self.caption_display_stale |= other.caption_display_stale;
         self.transcript_display_stale |= other.transcript_display_stale;
+        self.auto_tag_display_stale |= other.auto_tag_display_stale;
         self.derived_text_changed |= other.derived_text_changed;
         self.combine_index_stale |= other.combine_index_stale;
         self.rotation_keys.extend(other.rotation_keys);
@@ -1107,6 +1114,7 @@ pub(crate) enum BookStorePolicy {
 pub(crate) enum StoreDisplayCache {
     Caption,
     Transcript,
+    AutoTag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1130,6 +1138,25 @@ pub(crate) struct StoreDescriptor {
 }
 
 impl StoreDescriptor {
+    pub(crate) fn tag_write_epoch(
+        self,
+    ) -> Option<&'static crate::page_edit_write_epoch::EditWriteEpoch> {
+        (self.file == "tags.db").then(|| {
+            if matches!(
+                self.table,
+                "auto_tag_items" | "auto_item_tags" | "auto_tag_hidden"
+            ) {
+                &crate::auto_tags::AUTO_TAG_WRITES
+            } else {
+                &crate::tags_db::TAG_WRITES
+            }
+        })
+    }
+
+    fn is_auto_tag_result(self, table: &str) -> bool {
+        self.file == "tags.db" && self.table == table
+    }
+
     fn is_reading_history(self) -> bool {
         self.file == "reading_history.db" && self.table == "reading_history" && self.column == "key"
     }
@@ -1426,6 +1453,37 @@ pub(crate) const STORES: &[StoreDescriptor] = &[
         BookStorePolicy::Follow,
         false,
     ),
+    // An existing tags.db may predate the independent AI tag layer.
+    optional_legacy_store(
+        "tags.db",
+        "auto_tag_items",
+        "item_key",
+        true,
+        StoreKeyNormalization::KeepDrive,
+        BookStorePolicy::Follow,
+        true,
+    )
+    .display_cache(StoreDisplayCache::AutoTag),
+    optional_legacy_store(
+        "tags.db",
+        "auto_item_tags",
+        "item_key",
+        true,
+        StoreKeyNormalization::KeepDrive,
+        BookStorePolicy::Follow,
+        true,
+    )
+    .display_cache(StoreDisplayCache::AutoTag),
+    optional_legacy_store(
+        "tags.db",
+        "auto_tag_hidden",
+        "item_key",
+        true,
+        StoreKeyNormalization::KeepDrive,
+        BookStorePolicy::Follow,
+        true,
+    )
+    .display_cache(StoreDisplayCache::AutoTag),
     store(
         "rotation.db",
         "rotations",
@@ -2720,7 +2778,7 @@ fn migrate_book_store_with_resume(
     let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
     let _rating_write =
         (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
-    let _tag_write = (descriptor.file == "tags.db").then(|| crate::tags_db::TAG_WRITES.begin());
+    let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
@@ -3336,8 +3394,7 @@ fn purge_store_with_before_sql(
             let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
             let _rating_write =
                 (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
-            let _tag_write =
-                (descriptor.file == "tags.db").then(|| crate::tags_db::TAG_WRITES.begin());
+            let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let rotation_snapshot = RotationMutationSnapshot::capture_families(
                 &tx,
@@ -3445,6 +3502,11 @@ fn migrate_store(
     pairs: &[(PathBuf, PathBuf)],
     report: &mut RenameMigrationReport,
 ) {
+    // The record descriptor owns both inference tables in this DestinationWins path.
+    // Book SourceWins and purge keep their existing descriptor-by-descriptor policy.
+    if descriptor.is_auto_tag_result("auto_item_tags") {
+        return;
+    }
     let db_path = data_dir.join(descriptor.file);
     if !db_path.exists() {
         return;
@@ -3456,9 +3518,11 @@ fn migrate_store(
             let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
             let _rating_write =
                 (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
-            let _tag_write =
-                (descriptor.file == "tags.db").then(|| crate::tags_db::TAG_WRITES.begin());
+            let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if descriptor.is_auto_tag_result("auto_tag_items") {
+                auto_tag_result_columns(&tx)?;
+            }
             let columns = table_columns(&tx, descriptor.table)?;
             if columns.is_empty() && descriptor.optional_legacy_table() {
                 return Ok((0, BTreeSet::new(), Vec::new()));
@@ -3490,13 +3554,17 @@ fn migrate_store(
             let mut changed_pairs = Vec::new();
             for (index, old_key, new_key) in active {
                 let before_changes = sqlite_total_changes(&tx)?;
-                let rows = migrate_store_family(
-                    &tx,
-                    descriptor,
-                    &old_key,
-                    &new_key,
-                    PathMigrationCollision::DestinationWins,
-                )?;
+                let rows = if descriptor.is_auto_tag_result("auto_tag_items") {
+                    migrate_auto_tag_result_family(&tx, &old_key, &new_key)?
+                } else {
+                    migrate_store_family(
+                        &tx,
+                        descriptor,
+                        &old_key,
+                        &new_key,
+                        PathMigrationCollision::DestinationWins,
+                    )?
+                };
                 if descriptor.table == "ratings" && rows > 0 {
                     tx.execute(
                         &format!("{RATING_SOURCE_PATH_UPDATE} WHERE path = ?1"),
@@ -3527,6 +3595,130 @@ fn migrate_store(
             "{}: {}.{}: {error}",
             descriptor.file, descriptor.table, descriptor.column
         )),
+    }
+}
+
+const AUTO_TAG_RESULT_TABLES: [&str; 2] = ["auto_tag_items", "auto_item_tags"];
+
+/// The inference record owns its terms. A legacy database may lack both tables,
+/// but a partially present or malformed pair is not an empty inference store.
+fn auto_tag_result_columns(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<[Vec<String>; 2]> {
+    let columns = [
+        table_columns(tx, AUTO_TAG_RESULT_TABLES[0])?,
+        table_columns(tx, AUTO_TAG_RESULT_TABLES[1])?,
+    ];
+    if !columns.iter().all(Vec::is_empty)
+        && columns
+            .iter()
+            .any(|columns| !columns.iter().any(|column| column == "item_key"))
+    {
+        return Err(rusqlite::Error::InvalidColumnName("item_key".into()));
+    }
+    Ok(columns)
+}
+
+fn auto_tag_result_exists(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM auto_tag_items WHERE item_key = ?1)",
+        [key],
+        |row| row.get(0),
+    )
+}
+
+fn auto_tag_result_prefix_keys(
+    tx: &rusqlite::Transaction<'_>,
+    prefix: &str,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let mut keys = BTreeSet::new();
+    for table in AUTO_TAG_RESULT_TABLES {
+        keys.extend(indexed_prefix_keys(tx, table, "item_key", prefix)?);
+    }
+    Ok(keys)
+}
+
+fn migrate_auto_tag_result_exact(
+    tx: &rusqlite::Transaction<'_>,
+    old_key: &str,
+    new_key: &str,
+) -> rusqlite::Result<usize> {
+    if old_key == new_key {
+        return Ok(0);
+    }
+    let destination_wins = auto_tag_result_exists(tx, new_key)?;
+    let mut changed = 0;
+    if !destination_wins && auto_tag_result_exists(tx, old_key)? {
+        // Terms without a destination record do not belong to the adopted inference.
+        changed += tx.execute("DELETE FROM auto_item_tags WHERE item_key = ?1", [new_key])?;
+    }
+    for table in AUTO_TAG_RESULT_TABLES {
+        if destination_wins {
+            changed += tx.execute(
+                &format!("DELETE FROM {table} WHERE item_key = ?1"),
+                [old_key],
+            )?;
+        } else {
+            changed += move_exact(tx, table, "item_key", true, old_key, new_key)?;
+        }
+    }
+    Ok(changed)
+}
+
+fn migrate_auto_tag_result_family(
+    tx: &rusqlite::Transaction<'_>,
+    old_key: &str,
+    new_key: &str,
+) -> rusqlite::Result<usize> {
+    let mut changed = migrate_auto_tag_result_exact(tx, old_key, new_key)?;
+    for delimiter in ["/", "::"] {
+        let old_prefix = format!("{old_key}{delimiter}");
+        let new_prefix = format!("{new_key}{delimiter}");
+        for key in auto_tag_result_prefix_keys(tx, &old_prefix)? {
+            let destination = format!("{new_prefix}{}", &key[old_prefix.len()..]);
+            changed += migrate_auto_tag_result_exact(tx, &key, &destination)?;
+        }
+    }
+    Ok(changed)
+}
+
+fn copy_auto_tag_result_exact(
+    tx: &rusqlite::Transaction<'_>,
+    columns: &[Vec<String>; 2],
+    old_key: &str,
+    new_key: &str,
+) -> rusqlite::Result<usize> {
+    if old_key == new_key || auto_tag_result_exists(tx, new_key)? {
+        return Ok(0);
+    }
+    let mut changed = 0;
+    if auto_tag_result_exists(tx, old_key)? {
+        changed += tx.execute("DELETE FROM auto_item_tags WHERE item_key = ?1", [new_key])?;
+    }
+    for (table, columns) in AUTO_TAG_RESULT_TABLES.into_iter().zip(columns) {
+        changed += copy_exact(tx, table, "item_key", columns, old_key, new_key)?;
+    }
+    Ok(changed)
+}
+
+fn copy_auto_tag_result_mapping(
+    tx: &rusqlite::Transaction<'_>,
+    columns: &[Vec<String>; 2],
+    mapping: &NormalizedStoreCopyMapping,
+) -> rusqlite::Result<usize> {
+    match mapping {
+        NormalizedStoreCopyMapping::Exact {
+            old_key, new_key, ..
+        } => copy_auto_tag_result_exact(tx, columns, old_key, new_key),
+        NormalizedStoreCopyMapping::Prefix {
+            old_prefix,
+            new_prefix,
+        } => {
+            let mut changed = 0;
+            for key in auto_tag_result_prefix_keys(tx, old_prefix)? {
+                let destination = format!("{new_prefix}{}", &key[old_prefix.len()..]);
+                changed += copy_auto_tag_result_exact(tx, columns, &key, &destination)?;
+            }
+            Ok(changed)
+        }
     }
 }
 
@@ -3728,7 +3920,7 @@ fn copy_store(
     report: &mut StoreCopyReport,
     on_mapping: &mut impl FnMut(),
 ) {
-    if !db_path.exists() {
+    if descriptor.is_auto_tag_result("auto_item_tags") || !db_path.exists() {
         for _ in mappings {
             on_mapping();
         }
@@ -3763,6 +3955,10 @@ fn copy_store_transaction(
     mappings: &[NormalizedStoreCopyMapping],
     on_mapping: &mut impl FnMut(),
 ) -> Result<(usize, BTreeSet<String>), String> {
+    // auto_tag_items copies the inference record and its terms atomically.
+    if descriptor.is_auto_tag_result("auto_item_tags") {
+        return Ok((0, BTreeSet::new()));
+    }
     let cache_root = db_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -3773,9 +3969,14 @@ fn copy_store_transaction(
         let _page_edit_write = crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin();
         let _rating_write =
             (descriptor.table == "ratings").then(|| crate::rating_db::RATING_WRITES.begin());
-        let _tag_write = (descriptor.file == "tags.db").then(|| crate::tags_db::TAG_WRITES.begin());
+        let _tag_write = descriptor.tag_write_epoch().map(|epoch| epoch.begin());
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let auto_columns = descriptor
+            .is_auto_tag_result("auto_tag_items")
+            .then(|| auto_tag_result_columns(&tx))
+            .transpose()
             .map_err(|error| error.to_string())?;
         let columns = table_columns(&tx, descriptor.table).map_err(|error| error.to_string())?;
         if columns.is_empty()
@@ -3803,14 +4004,19 @@ fn copy_store_transaction(
         .map_err(|error| error.to_string())?;
         let mut changed = 0usize;
         for mapping in mappings {
-            changed += copy_store_mapping(
-                &tx,
-                descriptor,
-                &columns,
-                mapping,
-                &cache_root,
-                &mut destination_files,
-            )?;
+            changed += if let Some(auto_columns) = &auto_columns {
+                copy_auto_tag_result_mapping(&tx, auto_columns, mapping)
+                    .map_err(|error| error.to_string())?
+            } else {
+                copy_store_mapping(
+                    &tx,
+                    descriptor,
+                    &columns,
+                    mapping,
+                    &cache_root,
+                    &mut destination_files,
+                )?
+            };
             on_mapping();
         }
         let rotation_keys = rotation_snapshot
@@ -5374,6 +5580,360 @@ mod tests {
         }
     }
 
+    fn auto_tag_descriptors() -> impl Iterator<Item = &'static StoreDescriptor> {
+        STORES
+            .iter()
+            .filter(|s| s.file == "tags.db" && s.table.starts_with("auto_"))
+    }
+
+    fn seed_auto_tag_family(conn: &rusqlite::Connection, base: &str, marker: i64, stale: bool) {
+        for suffix in ["", "/child.png", "::page.png"] {
+            let key = format!("{base}{suffix}");
+            conn.execute(
+                "INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor,
+                 rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+                 VALUES (?1, ?2, ?3, 'vocab', 0.2, 0.7, 0.1, 0.1, 0.1, ?2)",
+                rusqlite::params![key, marker, format!("model-{marker}")],
+            ).unwrap();
+            for tag in ["common", "second"]
+                .into_iter()
+                .chain(stale.then_some("stale"))
+            {
+                conn.execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, ?2, 'general', ?3)",
+                    rusqlite::params![key, tag, 0.2 + marker as f64 / 10.0],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO auto_tag_hidden VALUES (?1, ?2, ?3)",
+                    rusqlite::params![key, tag, marker],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    fn auto_tag_family_snapshot(conn: &rusqlite::Connection, base: &str) -> Vec<String> {
+        let mut result = Vec::new();
+        for suffix in ["", "/child.png", "::page.png"] {
+            let key = format!("{base}{suffix}");
+            for (table, payload) in [
+                ("auto_tag_items", "model_id || ':' || run_id"),
+                ("auto_item_tags", "tag || ':' || category || ':' || score"),
+                ("auto_tag_hidden", "tag || ':' || hidden_at"),
+            ] {
+                let mut statement = conn
+                    .prepare(&format!(
+                        "SELECT {payload} FROM {table} WHERE item_key = ?1 ORDER BY 1"
+                    ))
+                    .unwrap();
+                for value in statement
+                    .query_map([&key], |row| row.get::<_, String>(0))
+                    .unwrap()
+                {
+                    result.push(format!("{suffix}:{table}:{}", value.unwrap()));
+                }
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn auto_tag_tables_follow_rename_move_and_copy_with_destination_collisions() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        let old = Path::new("c:/books/old");
+        let new = Path::new("c:/books/new");
+        seed_auto_tag_family(db.connection(), "c:/books/old", 1, false);
+        seed_auto_tag_family(db.connection(), "c:/books/new", 2, true);
+        for suffix in ["", "/child.png", "::page.png"] {
+            db.connection()
+                .execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, 'rename_source_only', 'general', 0.8)",
+                    [format!("c:/books/old{suffix}")],
+                )
+                .unwrap();
+        }
+        let destination = auto_tag_family_snapshot(db.connection(), "c:/books/new");
+        let report = run_at(dir.path(), old, new);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(auto_tag_family_snapshot(db.connection(), "c:/books/old").is_empty());
+        assert_eq!(
+            auto_tag_family_snapshot(db.connection(), "c:/books/new"),
+            destination
+        );
+
+        // A move into an empty destination carries all three key faces.
+        let moved = Path::new("d:/moved/book");
+        let report = run_at(dir.path(), new, moved);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(auto_tag_family_snapshot(db.connection(), "c:/books/new").is_empty());
+        assert_eq!(
+            auto_tag_family_snapshot(db.connection(), "d:/moved/book"),
+            destination
+        );
+        for suffix in ["", "/child.png", "::page.png"] {
+            db.connection()
+                .execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, 'copy_source_only', 'general', 0.8)",
+                    [format!("d:/moved/book{suffix}")],
+                )
+                .unwrap();
+        }
+        let copy_source = auto_tag_family_snapshot(db.connection(), "d:/moved/book");
+        for target in [Path::new("e:/copy/fresh"), Path::new("e:/copy/existing")] {
+            if target.ends_with("existing") {
+                seed_auto_tag_family(db.connection(), "e:/copy/existing", 3, true);
+            }
+            let before = auto_tag_family_snapshot(db.connection(), &target.to_string_lossy());
+            let report = copy_stores_at(
+                dir.path(),
+                &[
+                    StoreCopyPathMapping::exact(moved, target),
+                    StoreCopyPathMapping::exact(moved.join("child.png"), target.join("child.png")),
+                    StoreCopyPathMapping::virtual_prefix(moved, target),
+                ],
+            );
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            assert_eq!(
+                auto_tag_family_snapshot(db.connection(), &target.to_string_lossy()),
+                if before.is_empty() {
+                    copy_source.clone()
+                } else {
+                    before
+                }
+            );
+        }
+        assert_eq!(
+            auto_tag_family_snapshot(db.connection(), "d:/moved/book"),
+            copy_source,
+            "copy must preserve its source"
+        );
+    }
+
+    #[test]
+    fn auto_tag_result_collisions_are_per_item_and_hidden_terms_still_union() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        for copying in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+            let conn = db.connection();
+            seed_auto_tag_family(conn, "c:/old", 1, false);
+            seed_auto_tag_family(conn, "c:/new", 2, true);
+            conn.execute(
+                "DELETE FROM auto_tag_items WHERE item_key = 'c:/new/child.png'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "DELETE FROM auto_item_tags WHERE item_key = 'c:/new::page.png'",
+                [],
+            )
+            .unwrap();
+            for suffix in ["", "/child.png", "::page.png"] {
+                let key = format!("c:/old{suffix}");
+                conn.execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, 'source_only', 'general', 0.8)",
+                    [&key],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO auto_tag_hidden VALUES (?1, 'source_hidden', 1)",
+                    [&key],
+                )
+                .unwrap();
+            }
+            if copying {
+                let report = copy_stores_at(
+                    dir.path(),
+                    &[
+                        StoreCopyPathMapping::exact(Path::new("c:/old"), Path::new("c:/new")),
+                        StoreCopyPathMapping::exact(
+                            Path::new("c:/old/child.png"),
+                            Path::new("c:/new/child.png"),
+                        ),
+                        StoreCopyPathMapping::virtual_prefix(
+                            Path::new("c:/old"),
+                            Path::new("c:/new"),
+                        ),
+                    ],
+                );
+                assert!(report.errors.is_empty(), "{:?}", report.errors);
+            } else {
+                let report = run_at(dir.path(), Path::new("c:/old"), Path::new("c:/new"));
+                assert!(report.errors.is_empty(), "{:?}", report.errors);
+            }
+            for (suffix, marker, source_terms) in [
+                ("", 2, false),
+                ("/child.png", 1, true),
+                ("::page.png", 2, false),
+            ] {
+                let key = format!("c:/new{suffix}");
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT run_id FROM auto_tag_items WHERE item_key = ?1",
+                        [&key],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    marker
+                );
+                assert_eq!(conn.query_row("SELECT EXISTS(SELECT 1 FROM auto_item_tags WHERE item_key = ?1 AND tag = 'source_only')", [&key], |row| row.get::<_, bool>(0)).unwrap(), source_terms);
+                assert!(conn.query_row("SELECT EXISTS(SELECT 1 FROM auto_tag_hidden WHERE item_key = ?1 AND tag = 'source_hidden')", [&key], |row| row.get::<_, bool>(0)).unwrap());
+            }
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM auto_item_tags WHERE item_key = 'c:/new::page.png'",
+                    [],
+                    |row| row.get::<_, usize>(0)
+                )
+                .unwrap(),
+                0,
+                "a destination record with zero terms still owns the inference"
+            );
+            assert_eq!(conn.query_row("SELECT COUNT(*) FROM auto_item_tags WHERE item_key = 'c:/new/child.png' AND tag = 'stale'", [], |row| row.get::<_, usize>(0)).unwrap(), 0, "terms without a destination record are replaced with the source inference");
+            assert_eq!(
+                auto_tag_family_snapshot(conn, "c:/old").is_empty(),
+                !copying
+            );
+        }
+    }
+
+    #[test]
+    fn auto_tag_result_operations_preserve_legacy_database_without_new_tables() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::tags_db::TagsDb::open_at(&dir.path().join("tags.db")).unwrap();
+        db.connection()
+            .execute_batch(
+                "DROP TABLE auto_tag_items; DROP TABLE auto_item_tags; DROP TABLE auto_tag_hidden;
+             INSERT INTO item_tags VALUES ('c:/old', 'manual', 'manual', 1);",
+            )
+            .unwrap();
+        let report = run_at(dir.path(), Path::new("c:/old"), Path::new("c:/new"));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let copied = copy_stores_at(
+            dir.path(),
+            &[StoreCopyPathMapping::exact(
+                Path::new("c:/new"),
+                Path::new("c:/copy"),
+            )],
+        );
+        assert!(copied.errors.is_empty(), "{:?}", copied.errors);
+        assert_eq!(db.connection().query_row("SELECT COUNT(*) FROM item_tags WHERE item_key IN ('c:/new', 'c:/copy') AND tag = 'manual'", [], |row| row.get::<_, usize>(0)).unwrap(), 2);
+        assert_eq!(db.connection().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('auto_tag_items', 'auto_item_tags', 'auto_tag_hidden')", [], |row| row.get::<_, usize>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn descriptor_tag_epochs_keep_automatic_and_manual_layers_separate() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tags.db");
+        let db = crate::tags_db::TagsDb::open_at(&path).unwrap();
+        seed_auto_tag_family(db.connection(), "c:/old", 1, false);
+        db.connection()
+            .execute(
+                "INSERT INTO item_tags VALUES ('c:/old', 'manual', 'manual', 1)",
+                [],
+            )
+            .unwrap();
+        let mappings = [NormalizedStoreCopyMapping::Exact {
+            old_key: "c:/old".into(),
+            new_key: "c:/new".into(),
+            new_path: PathBuf::from("c:/new"),
+        }];
+        let manual_before = crate::tags_db::TAG_WRITES.sample();
+        let auto_before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let automatic = *auto_tag_descriptors()
+            .find(|store| store.table == "auto_tag_items")
+            .unwrap();
+        copy_store_transaction(&path, automatic, &mappings, &mut || {}).unwrap();
+        assert_eq!(crate::tags_db::TAG_WRITES.sample(), manual_before);
+        let auto_after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert!(auto_after.completed_writes > auto_before.completed_writes);
+        let manual = *STORES
+            .iter()
+            .find(|store| store.file == "tags.db" && store.table == "item_tags")
+            .unwrap();
+        copy_store_transaction(&path, manual, &mappings, &mut || {}).unwrap();
+        assert!(
+            crate::tags_db::TAG_WRITES.sample().completed_writes > manual_before.completed_writes
+        );
+        assert_eq!(crate::auto_tags::AUTO_TAG_WRITES.sample(), auto_after);
+    }
+
+    #[test]
+    fn auto_tag_book_swap_replace_and_copy_clear_stale_hidden_terms() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tags.db");
+        let db = crate::tags_db::TagsDb::open_at(&path).unwrap();
+        seed_auto_tag_family(db.connection(), "c:/book/a", 1, false);
+        seed_auto_tag_family(db.connection(), "c:/book/b", 2, true);
+        let a = auto_tag_family_snapshot(db.connection(), "c:/book/a");
+        let b = auto_tag_family_snapshot(db.connection(), "c:/book/b");
+        assert_eq!(auto_tag_descriptors().count(), 3);
+        for descriptor in auto_tag_descriptors() {
+            assert!(descriptor.copies_with_book_page);
+            migrate_book_store(
+                &path,
+                descriptor,
+                &[
+                    ("c:/book/a".into(), "c:/book/b".into()),
+                    ("c:/book/b".into(), "c:/book/a".into()),
+                ],
+                &[],
+                &[],
+            )
+            .unwrap();
+        }
+        assert_eq!(auto_tag_family_snapshot(db.connection(), "c:/book/a"), b);
+        assert_eq!(auto_tag_family_snapshot(db.connection(), "c:/book/b"), a);
+        for descriptor in auto_tag_descriptors() {
+            migrate_book_store(
+                &path,
+                descriptor,
+                &[],
+                &[("c:/book/b".into(), "c:/book/a".into())],
+                &[],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            auto_tag_family_snapshot(db.connection(), "c:/book/a"),
+            a,
+            "copy replaces every destination row, including old hidden terms"
+        );
+        assert_eq!(auto_tag_family_snapshot(db.connection(), "c:/book/b"), a);
+        for descriptor in auto_tag_descriptors() {
+            migrate_book_store(
+                &path,
+                descriptor,
+                &[("c:/book/b".into(), "c:/book/a".into())],
+                &[],
+                &[],
+            )
+            .unwrap();
+        }
+        assert_eq!(auto_tag_family_snapshot(db.connection(), "c:/book/a"), a);
+        assert!(auto_tag_family_snapshot(db.connection(), "c:/book/b").is_empty());
+        for descriptor in auto_tag_descriptors() {
+            migrate_book_store(
+                &path,
+                descriptor,
+                &[("c:/book/missing".into(), "c:/book/a".into())],
+                &[],
+                &[],
+            )
+            .unwrap();
+        }
+        assert!(
+            auto_tag_family_snapshot(db.connection(), "c:/book/a").is_empty(),
+            "replacing with an untagged source clears all three tables"
+        );
+    }
+
     #[test]
     fn book_store_policies_and_copy_kinds_are_explicit() {
         let services = STORES
@@ -5409,7 +5969,10 @@ mod tests {
                 "combine_recipes",
                 "export_crop_pages",
                 "item_tags",
-                "tag_item_state"
+                "tag_item_state",
+                "auto_tag_items",
+                "auto_item_tags",
+                "auto_tag_hidden"
             ])
         );
     }
@@ -6406,10 +6969,10 @@ mod tests {
             .count();
         assert_eq!(
             STORES.len(),
-            34,
-            "folder order、watched、endpoint / page-alone preference、logical shift と文字起こしを含む現行 descriptor 数"
+            37,
+            "folder order、watched、endpoint / page-alone preference、logical shift、文字起こしと自動タグ3表を含む現行 descriptor 数"
         );
-        assert_eq!(covered, 31);
+        assert_eq!(covered, 34);
         assert_eq!(report.rows, covered * 2);
         assert_eq!(report.committed_thumbnail_pins, 4);
         let rotation_store = STORES

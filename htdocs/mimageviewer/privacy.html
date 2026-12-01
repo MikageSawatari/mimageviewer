@@ -120,7 +120,7 @@
       本アプリは利用者の PC 上で動作するデスクトップアプリケーションです。
       <strong>開発者が利用者の個人情報を収集・送信・販売することはありません。</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年11月27日</p>
+    <p style="font-size:0.85rem; color:#888;">最終更新日: 2026年12月2日</p>
   </section>
 
   <section>
@@ -174,7 +174,7 @@
       <li>アプリの設定・表示状態、動画・音声の再生位置とファイルごとに選んだ音声トラック</li>
       <li>一括エクスポートの前回の設定と名前付きプリセット（保存先とロゴ画像の場所、透かしの文字を含みます）。環境設定の書き出し・読み込みには含まれません</li>
       <li>検索欄の入力履歴（既定で保存がオン）。コンテナ検索・現在地の絞り込み・アイテム検索・Everything 検索の種類ごとに、最近の検索語を 20 件まで設定と同じ <code>settings.db</code> に保存します。検索を確定したときと、実行済みの語のまま入力欄から通常に離れたときに記録します。環境設定の「ライブラリ → 履歴と復元 → 検索欄の入力履歴」でオフ・全件消去ができます。オフで「OK」を押すと現在の入力履歴も消去しますが、どちらの消去でも設定の自動バックアップにはしばらく残ります。履歴の内容を診断ログ・リモート閲覧・AI 連携には渡しません。リモート閲覧や AI 連携からの検索は、この入力履歴に記録しません</li>
-      <li>AI 連携の許可の範囲、縮小画像・撮影位置・AI 説明文・文字起こし・今開いている場所を AI に見せるか、設定の確認と変更を AI に任せるかの設定</li>
+      <li>AI 連携の許可の範囲、縮小画像・撮影位置・AI 説明文・AI が付けたタグ・文字起こし・今開いている場所を AI に見せるか、設定の確認と変更を AI に任せるかの設定</li>
       <li>キー・リング・マウスボタン・ジェスチャーなどの操作カスタマイズの割り当て。AI に変更を許可した場合も、既存の設定と同じ場所に保存します</li>
       <li>操作の組み合わせを記したスクリプト（データフォルダ内の <code>operation_scripts.rhai</code>）。AI に変更を許可した場合も、このファイルに保存します。実行の有効・無効と初回説明の確認記録は設定に保存し、利用者だけが変更できます。スクリプト自身は通信できません</li>
       <li>スタック表示の分け方を変更するカスタムスクリプト（データフォルダ内の <code>stack_rules.rhai</code>）。AI に変更を許可した場合も、このファイルに保存します</li>
@@ -190,6 +190,9 @@
 
       <li>画像や本の表紙について作成・取り込み済みの AI 説明文、画像内の文字の書き写し、検索語（<code>ai_caption.db</code>）。写っている氏名や連絡先なども含むことがあります。アイテム索引を有効にしたお気に入りでは、画像・PDF・EPUB と説明文がある書庫・フォルダの本の保存済み説明文を、PC 内の全文索引にも保存します。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。保存済みの説明文は、一覧の右クリックの「AI 説明文を削除」で消せます</li>
       <li>追加取得した AI 説明文のモデル（<code>addons\vlm\</code>）と、通常版で利用時に展開する実行用ファイル（<code>vlm\workers\</code>）。モデルを削除しても保存済みの説明文は残ります</li>
+      <li>画像や本の表紙について AI で付けた・取り込んだタグ、その確からしさ、AI が推定した内容の区分、タグ付けの記録（使ったモデルと語彙の版、作成時の画像の大きさ・更新日時・表紙・回転、作成日時）、外した AI のタグ（手で付けたタグと同じ <code>tags.db</code> の別の表とその世代バックアップ）。画像ファイルやフォルダの <code>mimageviewer.dat</code> には書き込みません。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。一覧の右クリックの「AI が付けたタグを消す」で、範囲の AI のタグ・内容の区分・外した AI のタグの記録を消せます</li>
+      <li>追加取得した AI タグ付けのモデル（haruka-tagger）と、その LICENSE・NOTICE（データフォルダ内の <code>addons\tagger\</code>、ポータブル版では <code>data\addons\tagger\</code>）。タグ付けは PC 内で行い、そのために画像を外部へ送信しません。モデルを削除しても付けたタグは残ります</li>
+      <li>AI のタグの日本語名を直すために利用者が置いた上書きの辞書（データフォルダ内の <code>tagger\ja-overrides.json</code>、ポータブル版では <code>data\tagger\</code>）。mImageViewer は読み込むだけで書き換えません</li>
       <li>動画・音声ファイルについて作成・取り込み済みの文字起こし（<code>transcript.db</code>）。話された言葉をそのまま文字にするため、氏名や私的な会話も含むことがあります。アイテム索引を有効にしたお気に入りでは、保存済みの文字起こしをPC内の全文索引にも保存します。メタ情報の移行で書き出した分は、対象フォルダにも保存されます。保存済みの文字起こしは、一覧の右クリックの「文字起こしを削除」で消せます</li>
       <li>追加取得した文字起こしのモデルと、その LICENSE・NOTICE（データフォルダ内の <code>addons\asr\</code>、ポータブル版では <code>data\addons\asr\</code>）。実行用ファイルは AI 説明文と共通です。文字起こしは PC 内で行い、そのために音声を外部へ送信しません</li>
       <li>追加取得した白黒漫画モデル MangaJaNai と、その LICENSE・LICENSE-1.0.0・NOTICE（データフォルダ内の <code>addons\mangajanai\</code>、ポータブル版では <code>data\addons\mangajanai\</code>）。処理は PC 内で行います。環境設定から削除を選ぶと次回起動時に削除します</li>
@@ -321,7 +324,7 @@
       拡張機能の通信と取り扱う情報は、下の「<a href="#browser-extension">ブラウザ拡張機能「mIV で見る」</a>」をご覧ください。</p>
     <ul class="pink-list">
       <li><strong>更新確認</strong>: 新しいバージョンの有無を確認するため、配布元（GitHub）の公開リリース情報を取得します。通常の HTTP リクエストのみで、個人を特定する情報は送信しません。</li>
-      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai の追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶとモデルを取得します。AI 説明文・文字起こし・3D 写真のモデルも確認画面から取得します。画像の拡大・説明文の作成・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
+      <li><strong>任意コンポーネントのダウンロード</strong>: 利用者が自ら選択した場合に限り、AI 高速化用コンポーネント等を配布元から取得します。白黒漫画モデル MangaJaNai の追加画面を開くと、mImageViewer の GitHub Releases から配布一覧を取得し、「ダウンロード」を選ぶとモデルを取得します。AI 説明文・AI タグ付け・文字起こし・3D 写真のモデルも、利用者が確認画面で「ダウンロード」を選んだときだけ mImageViewer の GitHub Releases から取得します。画像の拡大・説明文の作成・タグ付け・文字起こし・奥行きの計算のために、画像や画像内の文字、動画・音声の音声を送信しません。</li>
       <li><strong>撮影地点を地図で開く</strong>: 情報パネルの GPS 欄で「Google マップで開く」を押したときだけ、既定のブラウザーが開き、撮影位置の緯度・経度が Google に渡ります。写真そのものやファイル名は渡しません。<a href="manual/fullscreen.html#exif">操作方法を見る</a></li>
       <li><strong>利用者が追加したユーザー VST</strong>: プラグイン独自の通信は各プラグインの動作に従います。利用前に提供元の説明をご確認ください。</li>
       <li><strong>Headphone EQ の測定データ取得（使う場合のみ）</strong>: 音響調整 (mIV Sound) の Headphone EQ で検索欄に初めてフォーカスしたときに機種の一覧を取得し、機種を選ぶか AutoEQ のリンクを読み込んだときに測定 CSV を取得します。
@@ -340,10 +343,11 @@
         ファイルの場所（絶対パス）・名前・種類・大きさ・寸法・日時、タグ・★、コレクションと登録内容、本棚・お気に入りと索引の有無・閲覧履歴・ブックマーク・検索結果、
         撮影日時や機種などの EXIF、AI 生成画像のプロンプト・モデル名・生成条件などが対象です。
         状態確認では、連携の許可設定・検索の準備状態・検索の対象の場所（お気に入りのうちアイテム索引を有効にした場所）・リモート閲覧中かどうか・アプリの版も渡します。
-        縮小画像・EXIF の撮影位置（GPS）欄・AI 説明文・文字起こしは、それぞれの設定を有効にした場合に渡します（いずれも既定では無効）。
+        縮小画像・EXIF の撮影位置（GPS）欄・AI 説明文・AI が付けたタグ・文字起こしは、それぞれの設定を有効にした場合に渡します（いずれも既定では無効）。
         縮小画像は長辺 1568 ピクセルまでで、本のページや画像内の小さな文字も読める大きさで渡ることがあります。
         AI 説明文を許可すると、保存済みの説明文・画像内の文字・検索語で検索でき、ファイルや本の情報として内容も AI アプリへ渡ります。表紙に固定した本文のページや ZIP 内の画像から読み取った文字、氏名・連絡先なども含むことがあります。
         許可しない場合はその内容で検索せず、内容も渡しません。ただし、説明文のある書庫・フォルダの本が名前での検索結果に出るため、説明文があることは推測できます。
+        AI が付けたタグを許可すると、AI のタグ（区分ごとの英語のタグ名・表示名・確からしさ）、内容の区分の確からしさ、使ったモデル・作成日時・作成後に画像が変わっているかを渡し、タグの一覧・件数・タグからの検索にも使います。許可しない場合は、これらのどれにも AI のタグを使わず、渡しません。手で付けたタグは上の「タグ・★」として渡ります。
         文字起こしを許可すると、動画・音声の文字起こしの本文を時刻つきで、ファイルの情報としてその作成日などの状態も AI アプリへ渡します。話された氏名や私的な会話もそのまま含むことがあります。許可しない場合は渡しません。
         GPS 欄を無効にしても、ファイル名やプロンプトなどの文章に書かれた場所の情報を取り除くものではありません。
         「今開いている場所を AI に見せる」を有効にすると、開いている場所と表示中の項目の場所を渡します。
@@ -369,6 +373,7 @@
         複数の音声トラックがある動画では、トラックの番号と表示名の一覧、および選んだトラックの音声が端末へ渡ります。
         端末で見た動画のファイル識別情報・再生位置・長さは端末から PC へ送られ、再生位置は PC の設定と閲覧履歴に記録されます。
         端末で選んだ音声トラックも PC に保存されます。
+        タグから探す一覧には、AI アプリとの連携の許可に関係なく、AI が付けたタグも表示します。
         待ち受けは PC の内部に対して行うので、外部から直接つながることはありません。
         外出先からつなぐには、別途インストールする Tailscale を利用者自身が設定します。
         外出先の端末との通信は Tailscale によって暗号化されます。接続状況によっては、
@@ -405,11 +410,12 @@
   <section>
     <h2>AI 機能について</h2>
     <p>
-      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 説明文の作成・3D 写真の奥行き計算などの処理は、
+      mImageViewer 本体の画像 AI によるアップスケール・ノイズ除去・補完・自動判別・AI 説明文の作成・AI タグ付け・3D 写真の奥行き計算などの処理は、
       <strong>すべて利用者の PC 内で実行</strong>されます。
       これらの本体の画像 AI 処理のために、画像を外部のサーバーへアップロードすることはありません。
     </p>
     <p>AI 説明文は画像や本の表紙の内容と写っている文字を AI が文章にしたもので、正確とは限りません。利用者が明示的に作成を始めた対象だけを PC 内で処理し、説明文も PC 内に保存します。作成のために本の表紙を外部へ送信しません。<a href="manual/grid.html#ai-captions">作成方法を見る</a></p>
+    <p>AI のタグと内容の区分は、画像や本の表紙の内容を PC 内の AI が推定したもので、正確とは限りません。利用者が明示的にタグ付けを始めた対象だけを PC 内で処理し、結果も PC 内に保存します。タグ付けのために画像や表紙を外部へ送信しません。<a href="manual/tags.html#ai-tags">使い方を見る</a></p>
     <p>文字起こしは、動画・音声ファイルの話し言葉を PC 内の AI が日本語の文字にしたもので、聞き違いや抜けがあります。利用者が明示的に作成を始めた対象だけを PC 内で処理し、文字起こしも PC 内に保存します。作成のために音声を外部へ送信しません。<a href="manual/grid.html#transcripts">作成方法を見る</a></p>
     <p>AI アプリとの連携は別の機能です。有効にすると、上の「ネットワーク通信」に記載した情報が AI アプリの提供元へ送られます。</p>
   </section>
@@ -462,7 +468,7 @@
       mImageViewer ("the App") respects your privacy. The App is a desktop application that
       runs on your PC. <strong>The developer does not collect, transmit, or sell your personal information.</strong>
     </p>
-    <p style="font-size:0.85rem; color:#888;">Last updated: November 26, 2026</p>
+    <p style="font-size:0.85rem; color:#888;">Last updated: December 2, 2026</p>
   </section>
 
   <section>
@@ -516,7 +522,7 @@
       <li>Application settings and view state, video and audio playback positions, and the audio track selected for each file</li>
       <li>Per-folder manual ordering and the paths of the folders and files it refers to (<code>folder_order.db</code>). The order is saved in the App's data folder, not in the folders being viewed</li>
       <li>Search input history, enabled by default: up to 20 recent queries for each of container search, current-location filtering, item search, and Everything search, saved with settings in <code>settings.db</code>. Queries are recorded when you submit a search, or when you normally leave an input field whose current query has already been run. You can disable or clear this history in Preferences → Library → History and Restore → Search Input History. Turning saving off and selecting OK also clears the current history. After either clearing operation, earlier history may remain in automatic settings backups for a while. History contents are not passed to diagnostic logs, remote viewing, or AI integration. Searches made through remote viewing or AI integration are not recorded in this history</li>
-      <li>The permission level for AI integration; settings for showing reduced images, shooting locations, AI captions, transcripts, and the current location to AI; and permission for AI to inspect and change settings</li>
+      <li>The permission level for AI integration; settings for showing reduced images, shooting locations, AI captions, AI-assigned tags, transcripts, and the current location to AI; and permission for AI to inspect and change settings</li>
       <li>A script for combining viewer operations (<code>operation_scripts.rhai</code> in the data folder). Changes made with AI permission are saved to the same file. Whether scripts are enabled and whether the initial explanation was confirmed are saved in settings and can be changed only by the user. The script itself cannot communicate over a network</li>
       <li>A custom script for grouping images in stack view (<code>stack_rules.rhai</code> in the data folder). Changes made with AI permission are saved to the same file</li>
       <li>Per-book spread-pairing adjustments (saved adjustments remain when remembering is turned off and can be explicitly cleared or moved using metadata transfer)</li>
@@ -528,6 +534,9 @@
       <li>The images pinned as folder or book thumbnails, and manually selected cover regions</li>
       <li>Created or imported AI captions for images and book covers, transcribed visible text, and keywords (<code>ai_caption.db</code>). These may include names and contact details visible in images. For images, PDFs, EPUBs, and archive or folder books with saved captions in favorites with item indexing enabled, this content is also stored in the full-text index on your PC. Metadata exports also save this information in the selected folders</li>
       <li>Downloaded AI caption models (<code>addons\vlm\</code>) and execution files extracted on use in the installer and single-exe editions (<code>vlm\workers\</code>). Removing a model does not delete saved captions</li>
+      <li>Tags assigned or imported by AI tagging for images and book covers, their confidence scores, the AI-estimated content category, tagging records (the model and vocabulary version used, the image size, modification time, cover and rotation at tagging time, and the creation time), and AI tags you hid (in separate tables of <code>tags.db</code>, the same database as manual tags, and its generational backups). They are not written to image files or to the <code>mimageviewer.dat</code> file in folders. Metadata exports also save them in the selected folders. "AI が付けたタグを消す" (Delete AI-assigned tags) in the list's right-click menu deletes the AI tags, content category and hidden-tag records for the selected range</li>
+      <li>The downloaded AI tagging model (haruka-tagger), with its LICENSE and NOTICE (<code>addons\tagger\</code> within the data folder, or <code>data\addons\tagger\</code> in the portable edition). Tagging runs on your PC; images are not sent externally for it. Removing the model does not delete assigned tags</li>
+      <li>A user override dictionary you place to correct the Japanese names of AI tags (<code>tagger\ja-overrides.json</code> within the data folder, or <code>data\tagger\</code> in the portable edition). mIV only reads it and does not modify it</li>
       <li>Created or imported transcripts of video and audio files (<code>transcript.db</code>). Because spoken words are written down as they are, transcripts may include names and private conversations. For favorites with item indexing enabled, saved transcripts are also stored in the full-text index on your PC. Metadata exports also save them in the selected folders. You can delete saved transcripts with "文字起こしを削除" (Delete transcripts) in the list's right-click menu</li>
       <li>The downloaded transcription model, with its LICENSE and NOTICE (<code>addons\asr\</code> within the data folder, or <code>data\addons\asr\</code> in the portable edition). It shares its execution files with AI captions. Transcription runs on your PC; audio is not sent externally for it</li>
       <li>The optional MangaJaNai monochrome manga models, with LICENSE, LICENSE-1.0.0 and NOTICE (<code>addons\mangajanai\</code> within the data folder, or <code>data\addons\mangajanai\</code> in the portable edition). Processing runs on your PC. Removal requested in Preferences takes place on the next start</li>
@@ -640,7 +649,7 @@
     <p>Network activity includes the following:</p>
     <ul class="pink-list">
       <li><strong>Update check</strong>: to see whether a newer version exists, the App retrieves the public release information from the distribution source (GitHub). This is an ordinary HTTP request and includes no personally identifying information.</li>
-      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the models. AI caption, transcription and 3D photo models are also downloaded through confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, transcription or depth calculation.</li>
+      <li><strong>Optional component download</strong>: only when you choose to, the App downloads optional components from the distribution source. Opening the MangaJaNai add-on dialog fetches its file list from mImageViewer's GitHub Releases; choosing Download fetches the models. AI caption, AI tagging, transcription and 3D photo models are also downloaded from mImageViewer's GitHub Releases only when you choose Download in their confirmation dialogs. Images, text within images, and audio are not sent for image upscaling, caption generation, tagging, transcription or depth calculation.</li>
       <li><strong>Opening a shooting location on a map</strong>: only when you press "Google マップで開く" (Open in Google Maps) in the GPS field of the information panel, your default browser opens and the latitude and longitude of the shooting location are passed to Google. The photo itself and its file name are not passed. <a href="manual/fullscreen.html#exif">Read the manual</a></li>
       <li><strong>User VST plug-ins you add</strong>: independent network activity follows each plug-in’s behavior. Check the provider’s documentation before use.</li>
       <li><strong>Headphone EQ measurement downloads (only when used)</strong>: in Headphone EQ in mIV Sound, focusing the search box for the first time retrieves the headphone index. Choosing a headphone or loading an AutoEQ link retrieves its measurement CSV.
@@ -660,9 +669,10 @@
         collections and their contents; bookshelves, favorites and their indexing status, viewing history, bookmarks and search results;
         EXIF such as shooting dates and camera models; and AI image generation information such as prompts, model names and generation settings.
         Status checks also return the integration permissions, search readiness, whether remote viewing is active, and the App version.
-        Reduced images, EXIF shooting-location (GPS) fields, AI captions, and transcripts are passed when you enable their respective settings (all are off by default).
+        Reduced images, EXIF shooting-location (GPS) fields, AI captions, AI-assigned tags, and transcripts are passed when you enable their respective settings (all are off by default).
         Allowing AI captions lets the AI app search saved descriptions, transcribed visible text, and keywords, and receive their contents as file or book information. This may include text from a body page or an image inside a ZIP chosen as the cover, including names and contact details.
         Without this permission, their contents are neither searched nor passed to the AI app. However, archive or folder books with captions can appear in searches by name, so the existence of a caption may be inferred.
+        Allowing AI-assigned tags passes AI tags (English tag names, display names and confidence scores for each category), the content category confidence scores, the model used, the creation time and whether the image has changed since, and lets the AI app use them in tag lists, counts and tag searches. Without this permission, AI tags are not used for any of these and are not passed. Manual tags are passed as the "tags and ratings" above.
         Allowing transcripts passes the text of video and audio transcripts with timestamps, and their status such as the creation date as part of file information. Spoken names and private conversations may be included as they are. Without this permission, transcripts are not passed.
         Turning off GPS fields does not remove location information written in text such as filenames or prompts.
         Enabling permission to show the current location shares the open location and the location of the item being viewed.
@@ -688,7 +698,7 @@
         tablet. For videos with multiple audio tracks, the device receives a list of track numbers and display names,
         plus audio from the selected track. Your device sends the video file identifier, playback position, and duration
         to your PC, where the position is recorded in settings and viewing history. The audio track you choose on the
-        device is also saved on your PC. The App listens on the PC itself, so nothing can reach it directly from outside.
+        device is also saved on your PC. The tag list for searching also shows AI-assigned tags, regardless of the AI app integration permission. The App listens on the PC itself, so nothing can reach it directly from outside.
         To connect while away from home you set up Tailscale yourself, which you install
         separately. Tailscale encrypts that connection; encrypted traffic may pass through a
         Tailscale relay server, which cannot read your images or library content.
@@ -723,11 +733,12 @@
   <section>
     <h2>AI features</h2>
     <p>
-      Image upscaling, denoising, inpainting, automatic classification, AI caption generation, and depth calculation for 3D photos in mImageViewer itself are performed
+      Image upscaling, denoising, inpainting, automatic classification, AI caption generation, AI tagging, and depth calculation for 3D photos in mImageViewer itself are performed
       <strong>entirely on your PC</strong>. The App does not upload images to an external
       server for these built-in image AI operations.
     </p>
     <p>AI captions describe images and book covers and transcribe visible text; they may be inaccurate. The App processes only targets for which you explicitly start caption generation, and saves captions on your PC. Book covers are not sent to external servers to generate captions. <a href="manual/grid.html#ai-captions">How to create captions</a></p>
+    <p>AI tags and content categories are estimates that an AI on your PC makes from images and book covers; they may be inaccurate. The App processes only targets for which you explicitly start tagging, and saves the results on your PC. Images and covers are not sent to external servers for tagging. <a href="manual/tags.html#ai-tags">How to use AI tagging</a></p>
     <p>Transcripts are Japanese text that an AI on your PC produces from the speech in video and audio files; they may contain mishearings and omissions. The App processes only targets for which you explicitly start transcription, and saves transcripts on your PC. Audio is not sent to external servers to create transcripts. <a href="manual/grid.html#transcripts">How to create transcripts</a></p>
     <p>AI app integration is a separate feature. When enabled, the information listed under "Network communication" above is sent to the AI app's provider.</p>
   </section>

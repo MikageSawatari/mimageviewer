@@ -709,12 +709,20 @@ impl App {
                     continue;
                 }
             }
+            if !self.passes_content_category_filter(i) {
+                continue;
+            }
             if !self.items_are_reading_history_view && !self.passes_facet_filter(i, None) {
                 continue;
             }
             out.push(i);
         }
         out
+    }
+
+    #[cfg(test)]
+    pub(super) fn content_category_color_candidates_for_test(&mut self) -> Vec<usize> {
+        self.color_scan_candidate_indices()
     }
 
     fn color_missing_work_items(&mut self) -> Vec<ColorScanWorkItem> {

@@ -102,6 +102,7 @@ fn exposure_descriptions_are_left_aligned_without_justification_and_still_wrap()
             crate::ui_fonts::configure_fonts(&ctx);
             crate::os_theme::apply_resolved(&ctx, theme);
             let settings = PermissionSelection {
+                auto_tags: false,
                 current_view: false,
                 settings: false,
 
@@ -215,6 +216,7 @@ fn caption_and_transcript_descriptions_are_indented_wrapping_paragraphs() {
             draw_images(
                 ui,
                 &mut PermissionSelection {
+                    auto_tags: false,
                     current_view: false,
                     settings: false,
 
@@ -499,6 +501,7 @@ fn agent_exposure_all_sixty_four_permission_combinations() {
                 for ai_captions in [false, true] {
                     for transcripts in [false, true] {
                         let result = exposure(PermissionSelection {
+                            auto_tags: false,
                             current_view: false,
                             settings: false,
 
@@ -2575,6 +2578,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
     let mut previous = read();
     for selection in [
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2585,6 +2589,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2595,6 +2600,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2605,6 +2611,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2615,6 +2622,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2625,6 +2633,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: true,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2635,6 +2644,7 @@ fn agent_integration_immediate_permissions_commit_snapshot_and_epoch() {
             transcripts: false,
         },
         PermissionSelection {
+            auto_tags: false,
             current_view: false,
             settings: false,
 
@@ -2777,4 +2787,77 @@ fn agent_integration_checkbox_commits_without_preferences_or_ok() {
     let revoked = crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
     assert!(!revoked.0.transcripts);
     assert_ne!(revoked.1, saved.1);
+}
+
+#[test]
+fn agent_auto_tag_checkbox_commits_epoch_and_preferences_ok_preserves_revocation() {
+    let mut harness = app_harness_at_size(egui::vec2(1093.0, 1000.0));
+    harness.run_steps(5);
+    let read = || crate::settings_db::with_db_result(|db| db.load_agent_permission()).unwrap();
+    let before = read();
+    harness
+        .get_by_label("AI が付けたタグを AI に見せる")
+        .click();
+    harness.run_steps(3);
+    let allowed = read();
+    assert!(allowed.0.auto_tags && harness.state().settings.agent_show_auto_tags);
+    assert_ne!(before.1, allowed.1);
+
+    harness
+        .state_mut()
+        .open_preferences_page(crate::ui_dialogs::preferences::PreferencesPage::General);
+    harness.state_mut().ensure_preferences_state_for_test();
+    assert!(
+        harness
+            .state()
+            .pref_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .agent_show_auto_tags
+    );
+    harness
+        .get_by_label("AI が付けたタグを AI に見せる")
+        .click();
+    harness.run_steps(3);
+    let revoked = read();
+    assert!(!revoked.0.auto_tags);
+    assert_ne!(allowed.1, revoked.1);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().apply_preferences_dialog(&ctx);
+    assert!(!harness.state().settings.agent_show_auto_tags);
+    assert_eq!(read(), revoked);
+}
+
+#[test]
+fn agent_auto_tag_exposure_follows_permission_and_keeps_modifications_manual() {
+    for level in [
+        AgentLevel::Disabled,
+        AgentLevel::ReadOnly,
+        AgentLevel::ReadAndOpen,
+        AgentLevel::Organize,
+    ] {
+        for allowed in [false, true] {
+            let mut selection = PermissionSelection::from(&Settings::default());
+            selection.level = level;
+            selection.auto_tags = allowed;
+            let summary = exposure(selection);
+            assert_eq!(
+                summary
+                    .shown
+                    .iter()
+                    .any(|line| line.starts_with("AI が付けたタグ")),
+                level != AgentLevel::Disabled && allowed
+            );
+            if level != AgentLevel::Disabled {
+                assert_eq!(summary.hidden.contains(&"AI が付けたタグ"), !allowed);
+            }
+            assert!(
+                summary
+                    .actions
+                    .iter()
+                    .all(|line| !line.contains("AI が付けたタグ"))
+            );
+        }
+    }
 }

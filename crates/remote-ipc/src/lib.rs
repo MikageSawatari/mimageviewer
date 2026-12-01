@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 // client / server の両版を観測可能な形で拒否する。
 pub const PIPE_NAME: &str = r"\\.\pipe\mimageviewer-remote-thumbnail";
 /// 片側だけ変更されたバイナリを接続しないためのプロトコル版数。
-pub const PROTOCOL_VERSION: u32 = 75;
+pub const PROTOCOL_VERSION: u32 = 76;
 pub const MAX_CONTROL_FRAME_BYTES: usize = 128 * 1024;
 pub const MAX_RESPONSE_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// One wall-clock budget for the complete remote video start path, from core IPC queueing
@@ -1880,6 +1880,20 @@ pub struct RemoteTagChoice {
     pub name: String,
     /// mIV 全体でこのタグが付いた項目数。
     pub count: usize,
+    /// Missing on old JSON and manual entries; clients treat this as manual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RemoteTagSource>,
+    /// Automatic entries display the current label but search the English term.
+    /// Missing on old JSON/manual entries; clients search `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTagSource {
+    Manual,
+    Ai,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -3295,7 +3309,7 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(
 mod tests {
     #[test]
     fn mangajanai_result_display_fields_roundtrip_without_becoming_edit_fields() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let outcome = RemoteAiPageOutcome {
             page_index: 0,
             state: RemoteAiPageOutcomeState::Ready,
@@ -3359,7 +3373,7 @@ mod tests {
 
     #[test]
     fn protocol_v67_registered_collection_total_round_trips_and_defaults() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let payload = PersistentCollectionSnapshotPayload {
             registered_total: 12,
             thumbnail_presentation: ThumbnailPresentation::default(),
@@ -3433,7 +3447,7 @@ mod tests {
             serde_json::from_str::<ThumbnailPresentation>("{}").unwrap(),
             ThumbnailPresentation::default()
         );
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
     }
 
     #[test]
@@ -3443,10 +3457,10 @@ mod tests {
 
     #[test]
     fn protocol_v75_rejects_clients_without_mangajanai_result_fields() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let legacy = negotiate(74);
         assert!(!legacy.accepted);
-        assert_eq!(legacy.protocol_version, 75);
+        assert_eq!(legacy.protocol_version, 76);
         assert!(negotiate(ClientHello::current().protocol_version).accepted);
     }
 
@@ -3498,7 +3512,7 @@ mod tests {
 
     #[test]
     fn protocol_v63_audio_track_control_round_trips() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let action = VideoStreamControlAction::AudioTrack {
             stream_index: 3,
             position_secs: 42.5,
@@ -3648,7 +3662,7 @@ mod tests {
 
     #[test]
     fn protocol_v55_connection_info_round_trips_with_tailnet_prerequisites_without_credentials() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let expected = ClientMessage::RemoteWebConnectionInfo {
             id: 10,
             info: RemoteWebConnectionInfo {
@@ -3691,7 +3705,7 @@ mod tests {
 
     #[test]
     fn protocol_v62_raw_error_codes_round_trip() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         for (code, wire) in [
             (MediaErrorCode::RawPrefetchSkipped, "raw_prefetch_skipped"),
             (MediaErrorCode::RawCapacity, "raw_capacity"),
@@ -3713,7 +3727,7 @@ mod tests {
 
     #[test]
     fn protocol_v65_raw_window_request_and_all_ack_outcomes_round_trip() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let expected = ClientMessage::RawPrefetchWindow {
             id: 65,
             owner: test_owner("window-client"),
@@ -3914,7 +3928,7 @@ mod tests {
 
     #[test]
     fn protocol_v55_remote_video_thumbnail_shape_round_trips() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let requests = [
             ClientMessage::VideoStreamStart {
                 id: 50,
@@ -4679,6 +4693,42 @@ mod tests {
     }
 
     #[test]
+    fn tag_choices_preserve_old_json_and_automatic_query_identity() {
+        let manual: RemoteTagChoice =
+            serde_json::from_str(r#"{"name":"blue_sky","count":2}"#).unwrap();
+        assert_eq!(manual.source, None);
+        assert_eq!(manual.query, None);
+        assert_eq!(
+            serde_json::to_value(&manual).unwrap(),
+            serde_json::json!({"name":"blue_sky","count":2})
+        );
+        let automatic = RemoteTagChoice {
+            name: "青空".into(),
+            count: 3,
+            source: Some(RemoteTagSource::Ai),
+            query: Some("blue_sky".into()),
+        };
+        let json = serde_json::to_value(&automatic).unwrap();
+        assert_eq!(json["source"], "ai");
+        assert_eq!(json["query"], "blue_sky");
+        assert_eq!(
+            serde_json::from_value::<RemoteTagChoice>(json.clone()).unwrap(),
+            automatic
+        );
+        // A legacy decoder ignores additions and can still search the display name.
+        #[derive(Deserialize)]
+        struct LegacyChoice {
+            name: String,
+            count: usize,
+        }
+        let legacy: LegacyChoice = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.name, "青空");
+        assert_eq!(legacy.count, 3);
+        assert!(!negotiate(75).accepted);
+        assert!(negotiate(PROTOCOL_VERSION).accepted);
+    }
+
+    #[test]
     fn tag_browse_and_items_messages_round_trip() {
         let browse = ClientMessage::TagBrowse {
             id: 79,
@@ -4699,12 +4749,16 @@ mod tests {
                 pinned: vec![RemoteTagChoice {
                     name: "風景".to_owned(),
                     count: 3,
+                    source: None,
+                    query: None,
                 }],
                 recent: Vec::new(),
                 popular: Vec::new(),
                 all: vec![RemoteTagChoice {
                     name: "風景".to_owned(),
                     count: 3,
+                    source: None,
+                    query: None,
                 }],
                 all_truncated: false,
                 state: TagIndexState::Ready,
@@ -4882,7 +4936,7 @@ mod tests {
         assert_eq!(json["places"][0]["entries"][0]["name"], "保管");
         assert_eq!(json["places"][0]["entries"][1]["path"], "Z:/absent");
         assert_eq!(json["places"][0]["entries"][1]["kind"], "folder");
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
     }
 
     #[test]
@@ -5082,7 +5136,7 @@ mod tests {
 
     #[test]
     fn persistent_collection_shuffle_order_round_trips_on_protocol_59() {
-        assert_eq!(PROTOCOL_VERSION, 75);
+        assert_eq!(PROTOCOL_VERSION, 76);
         let encoded = serde_json::to_value(PersistentCollectionOrderSummary::Shuffle).unwrap();
         assert_eq!(encoded, serde_json::json!({ "kind": "shuffle" }));
         let decoded: PersistentCollectionOrderSummary = serde_json::from_value(encoded).unwrap();

@@ -236,8 +236,48 @@ pub struct ItemInfo {
     pub exif: InfoField<ExifInfo>,
     pub generation: InfoField<GenerationInfo>,
     pub ai_caption: CaptionField,
+    #[serde(default)]
+    pub auto_tags: AutoTagsField,
     pub container_ai_caption: Option<CaptionField>,
     pub transcript: TranscriptField,
+}
+
+/// The automatic layer is read-only, and permission is checked before store access.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", content = "value", rename_all = "snake_case")]
+pub enum AutoTagsField {
+    Present(AutoTagsInfo),
+    #[default]
+    None,
+    NotPermitted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AutoTagTermInfo {
+    pub tag: String,
+    pub name: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AutoTagRatingInfo {
+    pub general: f64,
+    pub sensitive: f64,
+    pub questionable: f64,
+    pub explicit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AutoTagsInfo {
+    pub general: Vec<AutoTagTermInfo>,
+    pub character: Vec<AutoTagTermInfo>,
+    pub copyright: Vec<AutoTagTermInfo>,
+    pub ratings: AutoTagRatingInfo,
+    pub model: String,
+    pub vocab_version: String,
+    pub created_at: i64,
+    /// None when the current image/cover cannot be resolved.
+    pub stale: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

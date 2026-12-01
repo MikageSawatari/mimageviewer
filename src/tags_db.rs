@@ -108,7 +108,8 @@ pub struct TagsDb {
     path: PathBuf,
 }
 
-/// All tags.db writers, including worker and migration connections, publish here.
+/// Hand-tag writers, including worker and migration connections, publish here.
+/// The independent automatic layer publishes through `auto_tags::AUTO_TAG_WRITES`.
 pub(crate) static TAG_WRITES: crate::page_edit_write_epoch::EditWriteEpoch =
     crate::page_edit_write_epoch::EditWriteEpoch::new();
 
@@ -155,6 +156,115 @@ impl TagsDb {
         &self.path
     }
 
+    /// Worker-only access for the independent auto-tag reader and job writer.
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Keep the matching layer's write-epoch guard alive across every mutation transaction.
+    /// This connection must remain owned by the calling worker.
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    /// Pin the pre-write snapshot once before an independent worker starts writing.
+    /// Backup failures are logged and do not prevent the requested mutation.
+    pub(crate) fn begin_worker_writes(&self) {
+        self.rotate_backups_once();
+    }
+
+    /// Worker-only: count inference records, including records with no accepted terms.
+    pub(crate) fn count_auto_tag_items(&self, keys: &[String]) -> rusqlite::Result<usize> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM auto_tag_items WHERE item_key = ?1)")?;
+        let mut count = 0;
+        let mut seen = HashSet::new();
+        for key in keys {
+            if seen.insert(key) && statement.query_row([key], |row| row.get::<_, bool>(0))? {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The interactive writer owns suppression changes; they never touch hand tags.
+    pub(crate) fn set_auto_tag_hidden(
+        &mut self,
+        item_key: &str,
+        tag: &str,
+        hidden: bool,
+    ) -> rusqlite::Result<bool> {
+        self.begin_worker_writes();
+        let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_key(item_key);
+        let changed = if hidden {
+            // A stale panel click after a queued deletion must not recreate a suppression.
+            self.conn.execute(
+                "INSERT OR IGNORE INTO auto_tag_hidden (item_key, tag, hidden_at)
+                 SELECT ?1, ?2, CAST(strftime('%s', 'now') AS INTEGER)
+                 WHERE EXISTS(SELECT 1 FROM auto_item_tags WHERE item_key = ?1 AND tag = ?2)",
+                params![item_key, tag],
+            )?
+        } else {
+            self.conn.execute(
+                "DELETE FROM auto_tag_hidden WHERE item_key = ?1 AND tag = ?2",
+                params![item_key, tag],
+            )?
+        };
+        Ok(changed > 0)
+    }
+
+    /// Resolve exactly the request's names at its FIFO execution position. Display policy
+    /// changes after admission cannot rename a pending copy or add newly visible terms.
+    pub(crate) fn auto_tag_copy_names(
+        &self,
+        item_key: &str,
+        requested: &[(String, String)],
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM auto_item_tags AS tags
+             JOIN auto_tag_items AS item ON item.item_key = tags.item_key
+             WHERE tags.item_key = ?1 AND tags.tag = ?2
+             AND NOT EXISTS(SELECT 1 FROM auto_tag_hidden AS hidden
+                            WHERE hidden.item_key = tags.item_key AND hidden.tag = tags.tag))",
+        )?;
+        let mut names = Vec::new();
+        for (tag, name) in requested {
+            if statement.query_row(params![item_key, tag], |row| row.get::<_, bool>(0))? {
+                names.push(name.clone());
+            }
+        }
+        Ok(names)
+    }
+
+    /// Delete all three automatic tables in one transaction, leaving the hand layer intact.
+    /// Returned keys include suppression-only rows so every changed display is invalidated.
+    pub(crate) fn remove_auto_tag_keys(
+        &mut self,
+        keys: &[String],
+    ) -> rusqlite::Result<Vec<String>> {
+        self.begin_worker_writes();
+        let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_keys(keys);
+        let transaction = self.conn.transaction()?;
+        let mut changed_keys = Vec::new();
+        let mut seen = HashSet::new();
+        for key in keys {
+            if !seen.insert(key) {
+                continue;
+            }
+            let mut changed = 0;
+            for table in ["auto_item_tags", "auto_tag_items", "auto_tag_hidden"] {
+                changed += transaction
+                    .execute(&format!("DELETE FROM {table} WHERE item_key = ?1"), [key])?;
+            }
+            if changed > 0 {
+                changed_keys.push(key.clone());
+            }
+        }
+        transaction.commit()?;
+        Ok(changed_keys)
+    }
+
     fn apply_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.execute_batch(
@@ -191,6 +301,37 @@ impl TagsDb {
              CREATE TABLE IF NOT EXISTS tag_sidecar_sync (
                 folder_key    TEXT PRIMARY KEY,
                 sidecar_mtime INTEGER NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS auto_tag_items (
+                item_key TEXT PRIMARY KEY,
+                run_id INTEGER NOT NULL,
+                model_id TEXT NOT NULL,
+                vocab_version TEXT NOT NULL,
+                score_floor REAL NOT NULL,
+                mtime INTEGER,
+                size INTEGER,
+                cover_ref TEXT,
+                rotation INTEGER,
+                rating_general REAL NOT NULL,
+                rating_sensitive REAL NOT NULL,
+                rating_questionable REAL NOT NULL,
+                rating_explicit REAL NOT NULL,
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS auto_item_tags (
+                item_key TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                category TEXT NOT NULL,
+                score REAL NOT NULL,
+                PRIMARY KEY(item_key, tag)
+             );
+             CREATE INDEX IF NOT EXISTS auto_item_tags_tag ON auto_item_tags(tag);
+             CREATE TABLE IF NOT EXISTS auto_tag_hidden (
+                item_key TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                hidden_at INTEGER NOT NULL,
+                PRIMARY KEY(item_key, tag)
              );",
         )
     }
@@ -1581,6 +1722,206 @@ mod tests {
             conn,
             path: PathBuf::new(),
         }
+    }
+
+    #[test]
+    fn auto_tag_range_counts_rating_only_and_removes_all_automatic_rows_only() {
+        let _epochs = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let mut db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        db.connection()
+            .execute_batch(
+                "INSERT INTO auto_tag_items
+             (item_key, run_id, model_id, vocab_version, score_floor,
+              rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+             VALUES ('rating-only', 2, 'model', 'vocab', 0.2, 0.1, 0.2, 0.3, 0.4, 45);
+             INSERT INTO auto_tag_hidden VALUES ('hidden-only', 'long_hair', 46);",
+            )
+            .unwrap();
+        db.apply_item_tag_delta("item", &["manual".into()], true)
+            .unwrap();
+        let keys = vec![
+            "item".into(),
+            "rating-only".into(),
+            "hidden-only".into(),
+            "item".into(),
+            "missing".into(),
+        ];
+        assert_eq!(db.count_auto_tag_items(&keys).unwrap(), 2);
+        let manual = TAG_WRITES.sample();
+        let automatic = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert_eq!(
+            db.remove_auto_tag_keys(&keys).unwrap(),
+            ["item", "rating-only", "hidden-only"]
+        );
+        assert_eq!(TAG_WRITES.sample(), manual);
+        assert_ne!(crate::auto_tags::AUTO_TAG_WRITES.sample(), automatic);
+        assert_eq!(db.display_tags_for_item("item"), ["#manual"]);
+        for table in ["auto_tag_items", "auto_item_tags", "auto_tag_hidden"] {
+            let count: usize = db
+                .connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        assert!(
+            !db.set_auto_tag_hidden("item", "long_hair", true).unwrap(),
+            "stale hide cannot recreate a removed automatic layer"
+        );
+    }
+
+    #[test]
+    fn auto_tag_range_failure_rolls_back_all_three_tables() {
+        let mut db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        db.connection()
+            .execute_batch(
+                "CREATE TRIGGER reject_auto_delete BEFORE DELETE ON auto_tag_hidden
+             BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+            )
+            .unwrap();
+        assert!(db.remove_auto_tag_keys(&["item".into()]).is_err());
+        assert_eq!(db.count_auto_tag_items(&["item".into()]).unwrap(), 1);
+        for table in ["auto_item_tags", "auto_tag_hidden"] {
+            let count: usize = db
+                .connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1, "{table} survives transaction failure");
+        }
+    }
+
+    fn assert_auto_tag_schema(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT INTO auto_tag_items
+             (item_key, run_id, model_id, vocab_version, score_floor,
+              rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+             VALUES ('item', 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0.0, 0.0, 42);
+             INSERT INTO auto_item_tags VALUES ('item', 'long_hair', 'general', 0.7);
+             INSERT INTO auto_tag_hidden VALUES ('item', 'long_hair', 43);",
+        )
+        .unwrap();
+        for table in ["auto_tag_items", "auto_item_tags", "auto_tag_hidden"] {
+            let count: usize = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1, "{table}");
+        }
+        assert!(
+            conn.execute(
+                "INSERT INTO auto_item_tags VALUES ('item', 'long_hair', 'character', 0.8)",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO auto_tag_hidden VALUES ('item', 'long_hair', 44)",
+                [],
+            )
+            .is_err()
+        );
+        let index: usize = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'auto_item_tags_tag'", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(index, 1);
+        let view: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name = 'all_item_tags'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(view, 0, "the manual tag layer must remain independent");
+    }
+
+    #[test]
+    fn auto_tag_schema_is_created_in_a_new_store() {
+        let db = memory_db();
+        assert_auto_tag_schema(db.connection());
+        assert!(db.get_item_tags("item").is_empty());
+        assert!(!db.has_item_state("item"));
+    }
+
+    #[test]
+    fn auto_tag_schema_is_added_to_a_legacy_store_without_changing_manual_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tags.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE item_tags (item_key TEXT NOT NULL, tag TEXT NOT NULL,
+                    tag_key TEXT NOT NULL, applied_at INTEGER NOT NULL,
+                    PRIMARY KEY(item_key, tag_key));
+                 INSERT INTO item_tags VALUES ('item', 'Manual', 'manual', 12);
+                 CREATE TABLE tag_item_state (item_key TEXT PRIMARY KEY,
+                    decided_at INTEGER NOT NULL, source TEXT NOT NULL);
+                 INSERT INTO tag_item_state VALUES ('item', 13, 'edit');",
+            )
+            .unwrap();
+        }
+        let db = TagsDb::open_at(&path).unwrap();
+        assert_auto_tag_schema(db.connection());
+        assert_eq!(
+            db.get_item_tags("item"),
+            vec![ItemTag {
+                tag: "Manual".into(),
+                tag_key: "manual".into(),
+                applied_at: 12,
+            }]
+        );
+        assert!(db.has_item_state("item"));
+        drop(db);
+        let reopened = TagsDb::open_at(&path).unwrap();
+        let count: usize = reopened
+            .connection()
+            .query_row("SELECT COUNT(*) FROM auto_tag_hidden", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "schema creation must be idempotent");
+    }
+
+    #[test]
+    fn auto_tag_worker_connection_keeps_prewrite_backup_and_write_publication() {
+        let _epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tags.db");
+        let mut db = TagsDb::open_at(&path).unwrap();
+        assert_auto_tag_schema(db.connection());
+        let before = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        let manual_before = TAG_WRITES.sample();
+        db.begin_worker_writes();
+        {
+            let _write = crate::auto_tags::AUTO_TAG_WRITES.begin_for_key("item");
+            let tx = db
+                .connection_mut()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute("DELETE FROM auto_item_tags WHERE item_key = 'item'", [])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let after = crate::auto_tags::AUTO_TAG_WRITES.sample();
+        assert_eq!(TAG_WRITES.sample(), manual_before);
+        assert_eq!(after.active_writers, 0);
+        assert_eq!(after.completed_writes, before.completed_writes + 1);
+        backup_test_support::wait(&path);
+        let backup = TagsDb::open_readonly(&dir.path().join("tags.db.bak1")).unwrap();
+        let count: usize = backup
+            .connection()
+            .query_row("SELECT COUNT(*) FROM auto_item_tags", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "the backup contains the AI rows from before the write"
+        );
+        db.begin_worker_writes();
+        assert!(!dir.path().join("tags.db.bak2").exists());
     }
 
     #[test]

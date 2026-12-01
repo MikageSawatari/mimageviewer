@@ -8120,6 +8120,120 @@ pub(super) fn page_ai_caption(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 
+/// The page only edits a draft or records requests; file/model work belongs to App workers.
+pub(super) fn page_ai_tagging(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    anchored(ui, state, "ai-tagging/manage", |ui, state| {
+        let (download, remove, folder) =
+            super::super::tagger_addon::draw_preferences(ui, &state.tagger_view);
+        state.tagger_download_requested |= download;
+        state.tagger_remove_requested |= remove;
+        state.tagger_folder_requested |= folder;
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("表示するタグ").strong());
+    ui.label("しきい値以上のタグを、確からしさの高い順に上限まで表示します。作成し直す必要はありません。");
+    anchored(ui, state, "ai-tagging/threshold-general", |ui, state| {
+        auto_tag_threshold(
+            ui,
+            "一般のしきい値",
+            &mut state.settings.auto_tag_threshold_general,
+        );
+    });
+    anchored(ui, state, "ai-tagging/threshold-character", |ui, state| {
+        auto_tag_threshold(
+            ui,
+            "キャラクターのしきい値",
+            &mut state.settings.auto_tag_threshold_character,
+        );
+    });
+    anchored(ui, state, "ai-tagging/threshold-copyright", |ui, state| {
+        auto_tag_threshold(
+            ui,
+            "作品名のしきい値",
+            &mut state.settings.auto_tag_threshold_copyright,
+        );
+    });
+    anchored(ui, state, "ai-tagging/cap-general", |ui, state| {
+        auto_tag_cap(ui, "一般の上限", &mut state.settings.auto_tag_cap_general);
+    });
+    anchored(ui, state, "ai-tagging/cap-character", |ui, state| {
+        auto_tag_cap(
+            ui,
+            "キャラクターの上限",
+            &mut state.settings.auto_tag_cap_character,
+        );
+    });
+    anchored(ui, state, "ai-tagging/cap-copyright", |ui, state| {
+        auto_tag_cap(
+            ui,
+            "作品名の上限",
+            &mut state.settings.auto_tag_cap_copyright,
+        );
+    });
+    ui.weak("上限は項目ごとの数です。0 にするとその区分のタグを表示しません。");
+    anchored(ui, state, "ai-tagging/name-mode", |ui, state| {
+        use crate::settings::AutoTagNameMode;
+        ui.label(egui::RichText::new("名前の表示").strong());
+        ui.radio_value(
+            &mut state.settings.auto_tag_name_mode,
+            AutoTagNameMode::Japanese,
+            "日本語名",
+        );
+        ui.radio_value(
+            &mut state.settings.auto_tag_name_mode,
+            AutoTagNameMode::English,
+            "英語",
+        );
+        ui.radio_value(
+            &mut state.settings.auto_tag_name_mode,
+            AutoTagNameMode::Both,
+            "両方 (日本語名と、ツールチップに英語)",
+        );
+        ui.weak("日本語名がないタグは英語で表示します。");
+    });
+    ui.separator();
+    anchored(ui, state, "ai-tagging/dictionary-reload", |ui, state| {
+        if ui
+            .button("辞書を読み直す")
+            .on_hover_text(
+                "上書きの辞書をすぐに読み直します。OK / キャンセルとは無関係に反映されます。",
+            )
+            .clicked()
+        {
+            state.auto_tag_dictionary_reload_requested = true;
+        }
+    });
+    anchored(ui, state, "ai-tagging/dictionary-folder", |ui, state| {
+        if ui.button("上書きの辞書のフォルダを開く").clicked() {
+            state.auto_tag_dictionary_folder_requested = true;
+        }
+        ui.weak("ja-overrides.json を編集すると、日本語名の変更や、付けないタグの指定ができます。");
+    });
+}
+
+fn auto_tag_threshold(ui: &mut egui::Ui, label: &str, value: &mut f32) {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(label);
+        ui.add(
+            egui::Slider::new(
+                value,
+                settings::AUTO_TAG_THRESHOLD_MIN..=settings::AUTO_TAG_THRESHOLD_MAX,
+            )
+            .fixed_decimals(2)
+            .step_by(0.01),
+        )
+        .labelled_by(label.id);
+    });
+}
+
+fn auto_tag_cap(ui: &mut egui::Ui, label: &str, value: &mut usize) {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(label);
+        ui.add(egui::DragValue::new(value).range(0..=usize::MAX).speed(1))
+            .labelled_by(label.id);
+    });
+}
+
 /// Depth addon shares the cached management controls with the VLM page.
 pub(super) fn page_depth_addon(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "depth-addon/manage", |ui, state| {

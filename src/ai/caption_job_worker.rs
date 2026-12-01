@@ -18,8 +18,7 @@ use crate::app::book_cover::{
     BookCover, BookCoverEnv, BookCoverFailure, BookKind, ResolvedBookCover, resolve_book_cover,
 };
 use crate::canonical_image_loader::{
-    AnimationPolicy, CanonicalDecodeOptions, CanonicalImageDecode, CanonicalImageSource,
-    RawDecodeRuntime, RawStage, decode_canonical_image,
+    CanonicalDecodeOptions, CanonicalImageDecode, CanonicalImageSource, decode_canonical_image,
 };
 use crate::rotation_db::{Rotation, RotationDb};
 
@@ -513,34 +512,7 @@ fn render_book_pdf(
     cover: &ResolvedBookCover,
     cancel: &Arc<AtomicBool>,
 ) -> io::Result<image::DynamicImage> {
-    use crate::pdf_loader::{CancelWaitPolicy, JobPriority, PdfRenderValidity};
-    let crate::thumb_loader::ReadLocation::PdfPage { pdf, page } = &cover.location else {
-        unreachable!()
-    };
-    let rendered = match cover.epub_read.as_ref() {
-        Some(read) => crate::pdf_loader::render_page_with_read_target(
-            pdf,
-            read,
-            *page,
-            1024,
-            cover.pdf_password.as_deref(),
-            Some(cancel.clone()),
-            JobPriority::Normal,
-            PdfRenderValidity::Unscoped,
-            CancelWaitPolicy::AbortOnCancel,
-        ),
-        None => crate::pdf_loader::render_page(
-            pdf,
-            *page,
-            1024,
-            cover.pdf_password.as_deref(),
-            Some(cancel.clone()),
-            JobPriority::Normal,
-            PdfRenderValidity::Unscoped,
-            CancelWaitPolicy::AbortOnCancel,
-        ),
-    };
-    rendered.map(|result| result.image)
+    super::image_job_input::render_book_pdf(cover, cancel)
 }
 
 fn pdf_failure_outcome(error: &io::Error) -> CaptionItemOutcome {
@@ -555,18 +527,7 @@ fn decode_options<'a>(
     config: &'a CaptionWorkerConfig,
     cancel: &'a Arc<AtomicBool>,
 ) -> CanonicalDecodeOptions<'a> {
-    CanonicalDecodeOptions::fullscreen_cancellable(
-        AnimationPolicy::FirstFrameOnly,
-        cancel,
-        RawStage::Full,
-    )
-    .with_avif_workload(crate::avif_decoder::Workload::Background)
-    .with_raw_runtime(RawDecodeRuntime {
-        executor: &config.raw.executor,
-        brightness: config.raw.brightness,
-        priority: crate::raw::RawPriority::Background,
-        on_submitted: None,
-    })
+    super::image_job_input::decode_options(&config.raw, cancel)
 }
 
 fn resize_rgb(image: &image::DynamicImage) -> image::RgbImage {
@@ -671,24 +632,10 @@ fn decode_input_at_rotation(
     path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Result<image::RgbImage, String>, String> {
-    let decoded = decode_canonical_image(
-        CanonicalImageSource::File {
-            path,
-            verified_bytes: None,
-        },
-        decode_options(config, cancel),
-    );
-    let image = match decoded {
-        Ok(CanonicalImageDecode::Static(image)) => image.image,
-        Ok(_) => {
-            return Ok(Err(
-                "first-frame decode did not return a static image".into()
-            ));
-        }
-        Err(error) => return Ok(Err(format!("{error:?}"))),
-    };
-    let image = crate::capture::rotate_dynamic_image(image, angle);
-    Ok(Ok(resize_rgb(&image)))
+    Ok(
+        super::image_job_input::decode_image(path, angle, &config.raw, cancel)
+            .map(|image| resize_rgb(&image)),
+    )
 }
 
 fn save_result(

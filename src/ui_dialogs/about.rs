@@ -51,6 +51,13 @@ fn draw_ai_worker_credits(ui: &mut egui::Ui) {
     ui.label(r"追加モデル: Whisper large-v3-turbo (MIT) の派生物。whisper.cpp で ggml 形式へ変換し、Q5_0 に量子化しています。再学習は行っていません。モデルの LICENSE と NOTICE は、データフォルダ内の addons\asr\ に保存されます。");
 }
 
+fn draw_auto_tag_credits(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("AI タグ付け").strong());
+    ui.label("追加モデル: KaraKaraWitch/haruka-tagger (Apache License 2.0)。");
+    ui.label("土台のモデル: timm/eva02_base_patch14_448 (MIT)。");
+    ui.label("モデルの LICENSE と NOTICE は、環境設定の「AI タグ付け」から保存先フォルダを開いて確認できます。");
+}
+
 fn draw_license_text(ui: &mut egui::Ui, title: &str, id: &str, text: &str) {
     egui::CollapsingHeader::new(title)
         .id_salt(id)
@@ -344,6 +351,8 @@ impl App {
                 ui.add_space(8.0);
                 draw_ai_worker_credits(ui);
                 ui.add_space(8.0);
+                draw_auto_tag_credits(ui);
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("3D 写真").strong());
                 ui.label("追加モデル: Depth Anything 3 (DA3 Mono-Large、Apache-2.0) の派生物。重みと内部計算を fp16 化し、入力を 1 枚・504 × 504 px に固定しています。再学習は行っていません。");
                 ui.label("モデルの LICENSE と NOTICE は、環境設定の「3D 写真の追加モデル」から保存先フォルダを開いて確認できます。");
@@ -459,6 +468,41 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    mod gpu_tests {
+        #[test]
+        fn auto_tag_model_credits_snapshot_light_and_dark() {
+            use egui_kittest::kittest::Queryable;
+            let mut snapshots = egui_kittest::SnapshotResults::default();
+            for (name, theme) in [
+                (
+                    "auto_tag_model_credits_light",
+                    crate::os_theme::ResolvedTheme::Light,
+                ),
+                (
+                    "auto_tag_model_credits_dark",
+                    crate::os_theme::ResolvedTheme::Dark,
+                ),
+            ] {
+                let mut harness = crate::test_ui::builder()
+                    .with_context_setup(crate::ui_fonts::configure_fonts)
+                    .with_size(eframe::egui::vec2(436.0, 180.0))
+                    .build_ui(move |ui| {
+                        crate::os_theme::apply_resolved(ui.ctx(), theme);
+                        super::super::draw_auto_tag_credits(ui);
+                    });
+                harness.run();
+                harness.get_by_label("AI タグ付け");
+                harness
+                    .get_by_label("追加モデル: KaraKaraWitch/haruka-tagger (Apache License 2.0)。");
+                harness.get_by_label("土台のモデル: timm/eva02_base_patch14_448 (MIT)。");
+                harness.get_by_label("モデルの LICENSE と NOTICE は、環境設定の「AI タグ付け」から保存先フォルダを開いて確認できます。");
+                harness.snapshot(name);
+                snapshots.extend(harness.take_snapshot_results());
+            }
+            snapshots.unwrap();
+        }
+    }
+
     #[test]
     fn egui037_about_builtin_scrollarea_mouse_drag_changes_offset() {
         use eframe::egui;

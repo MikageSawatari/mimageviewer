@@ -295,7 +295,7 @@ fn collect_folder_caption_targets(
 }
 
 impl App {
-    pub(super) fn caption_targets(&self, background: bool) -> CaptionTargets {
+    pub(crate) fn caption_targets(&self, background: bool) -> CaptionTargets {
         let indices = self.selection_target_indices(ActionSurface::MainWindow);
         if background || indices.is_empty() {
             let Some(folder) = self.current_folder.as_deref() else {

@@ -6618,7 +6618,7 @@ mod tests {
             "context_address":{"path_query_index":1,"subresource":{"kind":"zip_directory","prefix":"A/"}},
             "page_index":1,"page_number":2,"page_count":2,"record_resume":true,"record_history":true}"#;
         let query = [("path".into(), missing.clone()), ("path".into(), missing)];
-        for version in [None, Some("74"), Some("invalid"), Some("75")] {
+        for version in [None, Some("74"), Some("75"), Some("invalid"), Some("76")] {
             let mut request = TestRequest::new().with_method(Method::Post).with_body(body);
             if let Some(version) = version {
                 request = request
@@ -6626,7 +6626,7 @@ mod tests {
             }
             let mut request = request.into();
             let response = api_write(&mut request, &state, &query, &owner);
-            if version == Some("75") {
+            if version == Some("76") {
                 assert_eq!(
                     response.status, 404,
                     "current client reaches ordinary path validation"
@@ -6635,7 +6635,7 @@ mod tests {
                 assert_eq!(response.status, 409);
                 let body: Value = serde_json::from_slice(&response.body).unwrap();
                 assert_eq!(body["error"], "protocol_version_mismatch");
-                assert_eq!(body["server_version"], 75);
+                assert_eq!(body["server_version"], 76);
                 assert!(
                     response
                         .headers

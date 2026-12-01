@@ -43,6 +43,8 @@ mod work;
 use work::*;
 
 #[cfg(test)]
+mod auto_tag_tests;
+#[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]
 mod favorite_tests;
@@ -881,7 +883,7 @@ impl Handlers {
                 let args = serde_json::json!([choice, "tag_menu_order"]);
                 let offset = decode_cursor(cursor.as_deref(), "list_tags", &args, ctx.granted.1)?;
                 let limit = limit_value(limit)?;
-                let tags = self.readers.agent_tags(choice)?;
+                let tags = self.readers.agent_tags(choice, ctx.granted.0)?;
                 let more = tags.len() > offset + limit;
                 let (tags, cursor, truncated) = bounded_rows(
                     tags.into_iter().skip(offset).take(limit).collect(),
@@ -910,9 +912,13 @@ impl Handlers {
                 let offset =
                     decode_cursor(cursor.as_deref(), "items_by_tag", &args, ctx.granted.1)?;
                 let limit = limit_value(limit)?;
-                let (items, truncated) =
-                    self.readers
-                        .agent_tag_items(tag, kind, offset + limit + 1, cancel)?;
+                let (items, truncated) = self.readers.agent_tag_items(
+                    tag,
+                    kind,
+                    offset + limit + 1,
+                    cancel,
+                    ctx.granted.0,
+                )?;
                 page(
                     items,
                     offset,
@@ -1245,9 +1251,15 @@ impl Handlers {
         }
         let limit = limit_value(limit)?;
         let mut rows = Vec::new();
+        let auto_context = self.readers.auto_tag_context();
         for item in items.iter().skip(offset).take(limit) {
             ctx.checkpoint()?;
-            rows.push(item_info::read(item, ctx.granted.0, &ctx.cancel)?);
+            rows.push(item_info::read_with_auto_tag_context(
+                item,
+                ctx.granted.0,
+                &ctx.cancel,
+                auto_context.as_deref(),
+            )?);
             let (page_rows, cursor, truncated) = bounded_rows(
                 rows.clone(),
                 offset,
@@ -1383,6 +1395,8 @@ fn item_from_hit(hit: &crate::global_search::GlobalHit) -> Item {
         K::Folder => ItemKind::Folder,
     };
     Item {
+        matched_manual: None,
+        matched_auto: None,
         path: path.to_owned(),
         subresource: member.map(str::to_owned),
         name: leaf.rsplit(['/', '\\']).next().unwrap_or(leaf).to_owned(),
@@ -1613,6 +1627,7 @@ fn bounded_rows<T: Serialize>(
 
 impl crate::app::App {
     pub(crate) fn install_agent_readers(&mut self, readers: Arc<crate::remote_ipc::SharedReaders>) {
+        readers.install_auto_tag_context(self.auto_tag_read_context().map(Arc::new));
         if let Some(service) = &self.book_composition_service {
             readers.install_book_composition(service.clone());
         }

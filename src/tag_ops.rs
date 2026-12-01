@@ -302,6 +302,20 @@ impl App {
         self.request_tag_set_for_selection(name, false, surface);
     }
 
+    /// Dictionary labels are display text; unlike typed hand tags they may not
+    /// satisfy the hand-tag name constraints. Reject them before ordinary admission.
+    pub(crate) fn request_auto_tag_add_for_selection(
+        &mut self,
+        name: &str,
+        surface: crate::app::ActionSurface,
+    ) {
+        if !crate::tags_db::is_valid_tag_display_name(name) {
+            self.show_feedback_warning_on(format_rejected_auto_tag_names(&[name.into()]), surface);
+            return;
+        }
+        self.request_tag_add_for_selection(name, surface);
+    }
+
     pub(crate) fn request_tag_add_for_targets(
         &mut self,
         name: &str,
@@ -318,6 +332,100 @@ impl App {
         surface: crate::app::ActionSurface,
     ) {
         self.request_tag_set_for_targets(name, targets, false, surface);
+    }
+
+    pub(crate) fn request_copy_auto_tags(
+        &mut self,
+        target: TagTarget,
+        tags: Vec<(String, String)>,
+        surface: crate::app::ActionSurface,
+    ) {
+        let mut valid_tags = Vec::new();
+        let mut rejected_names = Vec::new();
+        for (tag, name) in tags {
+            if tag.is_empty() {
+                continue;
+            }
+            let name = crate::tags_db::normalize_tag_display_name(&name);
+            if crate::tags_db::is_valid_tag_display_name(&name) {
+                valid_tags.push((tag, name));
+            } else {
+                rejected_names.push(name);
+            }
+        }
+        let tags = valid_tags;
+        if tags.is_empty() {
+            if !rejected_names.is_empty() {
+                self.show_feedback_warning_on(
+                    format_rejected_auto_tag_names(&rejected_names),
+                    surface,
+                );
+            }
+            return;
+        }
+        if !self.precheck_tag_write_available("copy-auto") {
+            return;
+        }
+        // Keep the ordinary hand-tag admission/Undo ordering at request time.
+        // The FIFO worker, rather than a preparatory reader, resolves eligibility.
+        self.prepare_page_edit_history_boundary();
+        self.set_tag_toast_surface_for_new_batch(surface);
+        self.tag_write_completion
+            .rejected_auto_names
+            .extend(rejected_names);
+        if tags.len() == 1 {
+            self.tag_write_completion
+                .record_specific(&crate::tags_db::format_display_tag(&tags[0].1), true);
+        } else {
+            self.tag_write_completion
+                .label
+                .merge(TagCompletionLabel::Generic);
+        }
+        let tx_id = self.next_tag_tx_id();
+        self.register_pending_tag_op(tx_id, "AI のタグを手のタグとしてコピー".into(), 1);
+        self.submit_tag_jobs(&[target], "copy-auto", tx_id, |_, _| {
+            TagJobKind::CopyAutoToManual { tags: tags.clone() }
+        });
+    }
+
+    pub(crate) fn request_hide_auto_tag(&mut self, target: TagTarget, tag: String) {
+        self.request_auto_tag_visibility(target, tag, true);
+    }
+
+    pub(crate) fn request_restore_auto_tag(&mut self, target: TagTarget, tag: String) {
+        self.request_auto_tag_visibility(target, tag, false);
+    }
+
+    fn request_auto_tag_visibility(&mut self, target: TagTarget, tag: String, hidden: bool) {
+        if tag.is_empty() || !self.precheck_tag_write_available("auto-visibility") {
+            return;
+        }
+        // No hand-tag completion label, optimistic cache edit, or pending Undo.
+        self.submit_tag_jobs(&[target], "auto-visibility", 0, |_, _| {
+            if hidden {
+                TagJobKind::HideAuto { tag: tag.clone() }
+            } else {
+                TagJobKind::RestoreAuto { tag: tag.clone() }
+            }
+        });
+    }
+
+    /// The confirmation owns target capture; submission uses the same writer and
+    /// admission gate as other interactive mutations, before changing its phase.
+    pub(crate) fn submit_auto_tag_removal(&mut self, keys: Vec<String>) -> bool {
+        if keys.is_empty() || !self.precheck_tag_write_available("remove-auto") {
+            return false;
+        }
+        self.tag_write_handle
+            .as_ref()
+            .expect("prechecked tag writer")
+            .submit(TagWriteJob {
+                path: PathBuf::new(),
+                kind: TagJobKind::RemoveAutoRange { keys },
+                tag_sidecar: None,
+                tx_id: 0,
+            });
+        true
     }
 
     fn request_tag_set_for_selection(
@@ -630,6 +738,25 @@ impl App {
 /// `submit_tag_jobs` の None 経路でトースト表示する。
 const TAG_WRITE_UNAVAILABLE_MSG: &str = "タグ書き込みが初期化されていません";
 
+fn format_rejected_auto_tag_names(names: &[String]) -> String {
+    let preview = names
+        .iter()
+        .take(3)
+        .map(|name| {
+            let mut preview: String = name.chars().take(64).collect();
+            if name.chars().count() > 64 {
+                preview.push_str("...");
+            }
+            format!("{preview:?}")
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    format!(
+        "手のタグに付けられなかった語 {} 件: {preview} (空白なし、64文字以内の名前が必要です)",
+        names.len()
+    )
+}
+
 /// User-origin results belong to the writer batch, rather than a single UI poll.
 /// Publication may be adopted before `done`, or before later agent jobs finish.
 #[derive(Default)]
@@ -641,6 +768,7 @@ pub(crate) struct TagWriteCompletion {
     restored: usize,
     noop: usize,
     errors: Vec<(PathBuf, String)>,
+    rejected_auto_names: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -710,6 +838,23 @@ impl App {
     /// 成功した各 path については worker が書いた mIV タグ一覧をそのまま `tags_cache` に
     /// 反映する。
     pub(crate) fn poll_tag_write_results(&mut self) {
+        // Adopt the distinct automatic-only type outside all hand-tag paths.
+        let auto_results: Vec<_> = self
+            .tag_write_handle
+            .as_ref()
+            .map(|handle| std::iter::from_fn(|| handle.try_recv_auto_result()).collect())
+            .unwrap_or_default();
+        for result in auto_results {
+            for key in &result.changed_keys {
+                self.on_auto_tags_changed(key);
+            }
+            if result.removal {
+                self.finish_auto_tag_removal(result.result);
+            } else if let Err(error) = result.result {
+                crate::logger::log(format!("[AUTO_TAG] visibility write failed: {error}"));
+                self.show_feedback_warning("AI のタグを変更できませんでした".into());
+            }
+        }
         let mut agent_errors: Vec<(PathBuf, String)> = Vec::new();
         let mut just_completed = false;
         let mut user_batch_completed = false;
@@ -851,7 +996,8 @@ impl App {
                 restored,
                 noop,
                 errors,
-            } = std::mem::take(&mut self.tag_write_completion);
+                rejected_auto_names,
+            } = std::mem::take(self.tag_write_completion.as_mut());
             crate::logger::log(format!(
                 "[TAG] batch complete: added={added} removed={removed} cleared={cleared} \
                  restored={restored} noop={noop} errors={}",
@@ -871,8 +1017,23 @@ impl App {
                     })
                     .collect::<Vec<_>>()
                     .join(" / ");
-                let msg = format!("タグ書き込み失敗 {} 件: {}", errors.len(), preview);
+                let mut msg = format!("タグ書き込み失敗 {} 件: {}", errors.len(), preview);
+                if !rejected_auto_names.is_empty() {
+                    msg.push_str(" / ");
+                    msg.push_str(&format_rejected_auto_tag_names(&rejected_auto_names));
+                }
                 // 発火面が分かるバッチはその面に出す (undo 復元など面未記録は従来どおり全面)。
+                match surface {
+                    Some(surface) => self.show_feedback_warning_on(msg, surface),
+                    None => self.show_feedback_warning(msg),
+                }
+            } else if !rejected_auto_names.is_empty() {
+                let completion =
+                    format_completion_toast(&label, added, removed, cleared, restored, noop);
+                let msg = format!(
+                    "{completion} / {}",
+                    format_rejected_auto_tag_names(&rejected_auto_names)
+                );
                 match surface {
                     Some(surface) => self.show_feedback_warning_on(msg, surface),
                     None => self.show_feedback_warning(msg),
@@ -957,13 +1118,16 @@ impl App {
             }
         }
         // 完了した tx_id を集めて remove → push (借用衝突回避のため 2 段階)。
-        let completed: Vec<u64> = self
+        let mut completed: Vec<u64> = self
             .pending_tag_undos
             .iter()
             .filter_map(|(tx, p)| {
                 (p.accumulated.len() + p.failures >= p.expected_total).then_some(*tx)
             })
             .collect();
+        // tx_id is assigned monotonically at admission. HashMap iteration must
+        // not reorder ordinary hand edits and copies that complete in one poll.
+        completed.sort_unstable();
         for tx in completed {
             if let Some(p) = self.pending_tag_undos.remove(&tx) {
                 let crate::app::PendingTagUndo {
@@ -1027,6 +1191,7 @@ fn format_completion_toast(
 #[cfg(test)]
 mod tests {
     use super::{TagCompletionKind, TagCompletionLabel, format_completion_toast};
+    use crate::tag_write_worker::{TagAction, TagJobKind};
     use std::path::PathBuf;
 
     fn specific_label(tag: &str, kind: TagCompletionKind) -> TagCompletionLabel {
@@ -1700,6 +1865,345 @@ mod tests {
         assert!(app.adjustment_dragging);
         assert!(app.pending_tag_undos.is_empty());
         assert!(app.tag_write_handle.is_none());
+    }
+
+    #[test]
+    fn auto_tag_copy_invalid_override_names_warn_and_save_only_valid_names() {
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("override-copy.png");
+        let key = crate::tags_db::item_key_for_path(&path);
+        let db = crate::tags_db::TagsDb::open().unwrap();
+        db.connection().execute(
+            "INSERT INTO auto_tag_items (item_key, run_id, model_id, vocab_version, score_floor,
+             rating_general, rating_sensitive, rating_questionable, rating_explicit, created_at)
+             VALUES (?1, 1, 'model', 'vocab', 0.2, 0.9, 0.1, 0.0, 0.0, 42)", [&key],
+        ).unwrap();
+        let overrides = serde_json::json!({
+            "format": 1,
+            "vocab": "test@1",
+            "entries": {
+                "long_hair": { "ja": "長い髪" },
+                "fashion": { "ja": "1950 年代ファッション" },
+                "too_long": { "ja": "長".repeat(65) }
+            }
+        });
+        let base = br#"{"format":1,"vocab":"test@1","entries":{}}"#;
+        let dictionary = crate::tag_dictionary::TagDictionary::from_json(
+            base,
+            Some(&serde_json::to_vec(&overrides).unwrap()),
+            0,
+        )
+        .unwrap();
+        let mut requested = Vec::new();
+        for tag in ["long_hair", "fashion", "too_long"] {
+            db.connection()
+                .execute(
+                    "INSERT INTO auto_item_tags VALUES (?1, ?2, 'general', 0.8)",
+                    rusqlite::params![&key, tag],
+                )
+                .unwrap();
+            requested.push((
+                tag.into(),
+                dictionary
+                    .display_name(tag, crate::settings::AutoTagNameMode::Japanese)
+                    .into_owned(),
+            ));
+        }
+        drop(db);
+        let notifications = env.feedback_toasts_for_test.len();
+        env.request_copy_auto_tags(
+            super::TagTarget {
+                path,
+                tag_sidecar: None,
+            },
+            requested,
+            crate::app::ActionSurface::MainWindow,
+        );
+        assert_eq!(env.pending_tag_undos.len(), 1);
+        assert_eq!(env.feedback_toasts_for_test.len(), notifications);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            env.poll_tag_write_results();
+            if !env.tag_writer_has_unpublished_jobs() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let db = crate::tags_db::TagsDb::open().unwrap();
+        assert_eq!(db.display_tags_for_item(&key), ["#長い髪"]);
+        assert_eq!(env.tags_cache.get(&key).unwrap(), &["#長い髪"]);
+        assert!(env.pending_tag_undos.is_empty());
+        assert_eq!(env.meta_undo.undo_len(), 1);
+        assert_eq!(env.feedback_toasts_for_test.len(), notifications + 1);
+        assert_eq!(
+            env.feedback_toasts_for_test.last().unwrap().1,
+            crate::feedback::FeedbackKind::Warning
+        );
+        let message = &env.fs_feedback_toast.as_ref().unwrap().0;
+        assert!(message.contains("1 件に #長い髪 を付与"));
+        assert!(message.contains("手のタグに付けられなかった語 2 件"));
+        assert!(message.contains("1950 年代ファッション"));
+        assert!(env.tag_write_completion.rejected_auto_names.is_empty());
+        let Some(crate::undo_stack::UndoEntry::Tag { changes, .. }) = env.meta_undo.pop_undo()
+        else {
+            panic!("valid copy must retain ordinary Undo");
+        };
+        assert!(changes[0].before.is_empty());
+        assert_eq!(changes[0].after, ["#長い髪"]);
+    }
+
+    #[test]
+    fn auto_tag_copy_all_invalid_names_warn_without_admission_or_undo() {
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("invalid-copy.png");
+        let key = crate::tags_db::item_key_for_path(&path);
+        env.adjustment_dragging = true;
+        let (handle, _driver) = crate::tag_write_worker::TagWriteHandle::controlled_for_test();
+        env.tag_write_handle = Some(handle);
+        env.request_copy_auto_tags(
+            super::TagTarget {
+                path,
+                tag_sidecar: None,
+            },
+            vec![
+                ("fashion".into(), "1950 年代ファッション".into()),
+                ("empty".into(), "".into()),
+            ],
+            crate::app::ActionSurface::MainWindow,
+        );
+        assert!(
+            env.adjustment_dragging,
+            "rejected copy must not finalize edits"
+        );
+        assert!(env.pending_tag_undos.is_empty());
+        assert_eq!(env.meta_undo.undo_len(), 0);
+        assert_eq!(
+            env.tag_write_handle
+                .as_ref()
+                .unwrap()
+                .total
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert!(!env.tags_cache.contains_key(&key));
+        assert!(
+            crate::tags_db::TagsDb::open()
+                .unwrap()
+                .display_tags_for_item(&key)
+                .is_empty()
+        );
+        assert_eq!(
+            env.feedback_toasts_for_test.last().unwrap().1,
+            crate::feedback::FeedbackKind::Warning
+        );
+        assert!(
+            env.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("手のタグに付けられなかった語 2 件")
+        );
+    }
+
+    #[test]
+    fn auto_tag_copy_admission_invalidates_append_receipt_and_captures_pending_undo_before_fifo() {
+        use crate::book_append_undo::{AppendReceiptBuilder, BookAppendUndoReceipt};
+        use crate::tag_write_worker::{TagWriteHandle, TagWriteResult};
+        let mut env = crate::app::setup_app_for_test();
+        let root = env.tmp.path().join("books");
+        let folder = root.join("book");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut builder = AppendReceiptBuilder::begin(&root, &folder, "book".into()).unwrap();
+        let path = folder.join("001.png");
+        std::fs::write(&path, b"disposable page").unwrap();
+        builder.record(&path).unwrap();
+        let app: &mut crate::app::App = &mut env;
+        app.book_append_undo_receipt = Some(BookAppendUndoReceipt {
+            files: builder.finish().unwrap(),
+            operation_id: 17,
+            source_context: app.projected_viewer_context_id_for_test(),
+            accepted_revision: app.book_append_undo_revision,
+        });
+        app.push_tag_undo_entry(
+            vec![crate::undo_stack::TagChange {
+                path: path.clone(),
+                tag_sidecar: None,
+                before: vec![],
+                after: vec!["#older".into()],
+            }],
+            "older tag operation".into(),
+        );
+        let (handle, driver) = TagWriteHandle::controlled_for_test();
+        app.tag_write_handle = Some(handle);
+        let sidecar = crate::tag_write_worker::sidecar_target_for_real_file(&path);
+        app.request_copy_auto_tags(
+            super::TagTarget {
+                path: path.clone(),
+                tag_sidecar: sidecar.clone(),
+            },
+            vec![("long_hair".into(), "長い髪".into())],
+            crate::app::ActionSurface::MainWindow,
+        );
+        assert!(
+            app.book_append_undo_receipt.is_none(),
+            "copy enters existing mutation admission immediately"
+        );
+        let job = driver.recv_job();
+        assert!(
+            matches!(&job.kind, TagJobKind::CopyAutoToManual { tags } if tags == &vec![("long_hair".into(), "長い髪".into())])
+        );
+        assert_eq!(job.tag_sidecar, sidecar);
+        assert!(app.pending_tag_undos.contains_key(&job.tx_id));
+        assert_eq!(
+            app.meta_undo.undo_len(),
+            1,
+            "copy Undo waits for durable before/after"
+        );
+        driver.publish_result(TagWriteResult {
+            agent: None,
+            path: path.clone(),
+            tag_sidecar: sidecar.clone(),
+            result: Ok(TagAction::Added),
+            tags_before: vec!["#older".into()],
+            tags_after: vec!["#older".into(), "#長い髪".into()],
+            tx_id: job.tx_id,
+        });
+        driver.finish_job();
+        app.poll_tag_write_results();
+        assert!(app.pending_tag_undos.is_empty());
+        let Some(crate::undo_stack::UndoEntry::Tag { changes, .. }) = app.meta_undo.pop_undo()
+        else {
+            panic!("copy Undo must be first")
+        };
+        assert_eq!(changes[0].before, ["#older"]);
+        assert_eq!(changes[0].after, ["#older", "#長い髪"]);
+        assert_eq!(changes[0].tag_sidecar, sidecar);
+        assert_eq!(
+            app.meta_undo.undo_len(),
+            1,
+            "older hand operation remains below the copy"
+        );
+    }
+
+    #[test]
+    fn auto_tag_only_results_do_not_touch_manual_cache_sidecar_undo_or_completion() {
+        use crate::tag_write_worker::{AutoTagWriteResult, TagWriteHandle};
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("automatic.png");
+        let app: &mut crate::app::App = &mut env;
+        let key = crate::tags_db::item_key_for_path(&path);
+        app.set_tags_cache_entry(key.clone(), vec!["#keep".into()]);
+        let (handle, driver) = TagWriteHandle::controlled_for_test();
+        app.tag_write_handle = Some(handle);
+        let sidecars = app.sidecars.len();
+        let undo = app.meta_undo.undo_len();
+        let notifications = app.feedback_toasts_for_test.len();
+        app.request_hide_auto_tag(
+            super::TagTarget {
+                path: path.clone(),
+                tag_sidecar: crate::tag_write_worker::sidecar_target_for_real_file(&path),
+            },
+            "long_hair".into(),
+        );
+        assert!(
+            app.rename_migration_writers_busy(),
+            "automatic jobs participate in the shared writer fence"
+        );
+        let job = driver.recv_job();
+        assert!(matches!(job.kind, TagJobKind::HideAuto { .. }));
+        assert_eq!(job.tx_id, 0);
+        driver.publish_auto_result(AutoTagWriteResult {
+            changed_keys: vec![key.clone()],
+            removal: false,
+            result: Ok(1),
+        });
+        driver.finish_job();
+        assert!(
+            app.rename_migration_writers_busy(),
+            "published automatic results remain behind the writer fence until adopted"
+        );
+        app.poll_tag_write_results();
+        assert_eq!(app.tags_cache.get(&key).unwrap(), &["#keep"]);
+        assert_eq!(app.sidecars.len(), sidecars);
+        assert_eq!(app.meta_undo.undo_len(), undo);
+        assert!(app.pending_tag_undos.is_empty());
+        assert_eq!(app.feedback_toasts_for_test.len(), notifications);
+        assert_eq!(
+            app.tag_write_completion.label,
+            TagCompletionLabel::Uninitialized
+        );
+        assert_eq!(
+            app.tag_write_completion.added
+                + app.tag_write_completion.removed
+                + app.tag_write_completion.noop,
+            0
+        );
+        assert!(!app.tag_writer_has_unpublished_jobs());
+    }
+
+    #[test]
+    fn auto_tag_copy_and_manual_results_in_one_poll_keep_admission_undo_order() {
+        use crate::tag_write_worker::{TagWriteHandle, TagWriteResult};
+        let mut env = crate::app::setup_app_for_test();
+        let path = env.tmp.path().join("same-poll.png");
+        let app: &mut crate::app::App = &mut env;
+        let (handle, driver) = TagWriteHandle::controlled_for_test();
+        app.tag_write_handle = Some(handle);
+        let surface = crate::app::ActionSurface::MainWindow;
+        // Several hand operations and the later copy all finish before one UI poll.
+        let mut expected = Vec::new();
+        for index in 0..8 {
+            let target = super::TagTarget {
+                path: path.clone(),
+                tag_sidecar: None,
+            };
+            let name = format!("manual-{index}");
+            app.request_tag_add_for_targets(&name, vec![target], surface);
+            expected.push(crate::tags_db::format_display_tag(&name));
+            let job = driver.recv_job();
+            driver.publish_result(TagWriteResult {
+                agent: None,
+                path: path.clone(),
+                tag_sidecar: None,
+                result: Ok(TagAction::Added),
+                tags_before: expected[..expected.len() - 1].to_vec(),
+                tags_after: expected.clone(),
+                tx_id: job.tx_id,
+            });
+            driver.finish_job();
+        }
+        app.request_copy_auto_tags(
+            super::TagTarget {
+                path: path.clone(),
+                tag_sidecar: None,
+            },
+            vec![("long_hair".into(), "長い髪".into())],
+            surface,
+        );
+        let job = driver.recv_job();
+        let before_copy = expected.clone();
+        expected.push("#長い髪".into());
+        driver.publish_result(TagWriteResult {
+            agent: None,
+            path: path.clone(),
+            tag_sidecar: None,
+            result: Ok(TagAction::Added),
+            tags_before: before_copy.clone(),
+            tags_after: expected.clone(),
+            tx_id: job.tx_id,
+        });
+        driver.finish_job();
+        app.poll_tag_write_results();
+        for expected_len in (1..=expected.len()).rev() {
+            let Some(crate::undo_stack::UndoEntry::Tag { changes, .. }) = app.meta_undo.pop_undo()
+            else {
+                panic!("missing ordered tag Undo")
+            };
+            assert_eq!(changes[0].after, expected[..expected_len]);
+            assert_eq!(changes[0].before, expected[..expected_len - 1]);
+        }
+        assert_eq!(app.meta_undo.undo_len(), 0);
     }
 
     #[test]

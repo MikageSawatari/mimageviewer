@@ -55,6 +55,8 @@ pub enum ContextMenuItemId {
     CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
+    CreateAutoTags,
+    DeleteAutoTags,
     CreateTranscripts,
     DeleteTranscripts,
     ConvertImageFolderToZip,
@@ -102,6 +104,8 @@ impl ContextMenuItemId {
         Self::CombineReopen,
         Self::CreateAiCaptions,
         Self::DeleteAiCaptions,
+        Self::CreateAutoTags,
+        Self::DeleteAutoTags,
         Self::CreateTranscripts,
         Self::DeleteTranscripts,
         Self::ConvertImageFolderToZip,
@@ -149,6 +153,8 @@ impl ContextMenuItemId {
             Self::CombineReopen => "CombineReopen",
             Self::CreateAiCaptions => "CreateAiCaptions",
             Self::DeleteAiCaptions => "DeleteAiCaptions",
+            Self::CreateAutoTags => "CreateAutoTags",
+            Self::DeleteAutoTags => "DeleteAutoTags",
             Self::CreateTranscripts => "CreateTranscripts",
             Self::DeleteTranscripts => "DeleteTranscripts",
             Self::ConvertImageFolderToZip => "ConvertImageFolderToZip",
@@ -214,6 +220,8 @@ impl ContextMenuItemId {
             Self::CombineReopen => "結合をやり直す...",
             Self::CreateAiCaptions => "AI 説明文を作る",
             Self::DeleteAiCaptions => "AI 説明文を削除",
+            Self::CreateAutoTags => "AI でタグを付ける",
+            Self::DeleteAutoTags => "AI が付けたタグを消す",
             Self::CreateTranscripts => "文字起こしを作る",
             Self::DeleteTranscripts => "文字起こしを削除",
             Self::ConvertImageFolderToZip => "ZIP に変換…",
@@ -265,6 +273,8 @@ impl ContextMenuItemId {
             MenuCommand::CombineReopen => Self::CombineReopen,
             MenuCommand::CreateAiCaptions => Self::CreateAiCaptions,
             MenuCommand::DeleteAiCaptions => Self::DeleteAiCaptions,
+            MenuCommand::CreateAutoTags => Self::CreateAutoTags,
+            MenuCommand::DeleteAutoTags => Self::DeleteAutoTags,
             MenuCommand::CreateTranscripts => Self::CreateTranscripts,
             MenuCommand::DeleteTranscripts => Self::DeleteTranscripts,
             MenuCommand::ConvertImageFolderToZip => Self::ConvertImageFolderToZip,
@@ -624,6 +634,24 @@ impl ContextMenuPreviewScenario {
                     | ContextMenuItemKind::ConvertibleArchive
             ))
             .then(|| CAPTION_DELETE_NO_TARGET_REASON.into()),
+            auto_tag_creation_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::Folder
+                    | ContextMenuItemKind::ZipFile
+                    | ContextMenuItemKind::PdfFile
+                    | ContextMenuItemKind::ConvertibleArchive
+            ))
+            .then(|| AUTO_TAG_NO_TARGET_REASON.into()),
+            auto_tag_deletion_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::Folder
+                    | ContextMenuItemKind::ZipFile
+                    | ContextMenuItemKind::PdfFile
+                    | ContextMenuItemKind::ConvertibleArchive
+            ))
+            .then(|| AUTO_TAG_DELETE_NO_TARGET_REASON.into()),
             transcript_creation_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Video | ContextMenuItemKind::Audio
@@ -915,6 +943,8 @@ pub enum MenuCommand {
     CombineReopen,
     CreateAiCaptions,
     DeleteAiCaptions,
+    CreateAutoTags,
+    DeleteAutoTags,
     CreateTranscripts,
     DeleteTranscripts,
     ConvertImageFolderToZip,
@@ -1108,6 +1138,8 @@ pub struct ContextMenuInput {
     pub combine_reopen_disabled_reason: Option<String>,
     pub caption_creation_disabled_reason: Option<String>,
     pub caption_deletion_disabled_reason: Option<String>,
+    pub auto_tag_creation_disabled_reason: Option<String>,
+    pub auto_tag_deletion_disabled_reason: Option<String>,
     pub transcript_creation_disabled_reason: Option<String>,
     pub transcript_deletion_disabled_reason: Option<String>,
     pub can_paste_edit_bundle: bool,
@@ -1281,6 +1313,32 @@ pub(crate) fn append_script_slot_menu(
 pub(crate) const CAPTION_NO_TARGET_REASON: &str = "AI 説明文を作れる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
 
 pub(crate) const CAPTION_DELETE_NO_TARGET_REASON: &str = "AI 説明文を削除できる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
+
+pub(crate) const AUTO_TAG_NO_TARGET_REASON: &str = "AI でタグを付けられる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
+pub(crate) const AUTO_TAG_DELETE_NO_TARGET_REASON: &str = "AI が付けたタグを消せる画像ファイルや本がありません。書庫内の画像・フォルダ、本のページ、動画・音声などは対象外です";
+
+fn auto_tag_node(input: &ContextMenuInput, delete: bool) -> MenuNode {
+    let reason = if delete {
+        &input.auto_tag_deletion_disabled_reason
+    } else {
+        &input.auto_tag_creation_disabled_reason
+    };
+    MenuNode::Item {
+        command: if delete {
+            MenuCommand::DeleteAutoTags
+        } else {
+            MenuCommand::CreateAutoTags
+        },
+        label: if delete {
+            "AI が付けたタグを消す"
+        } else {
+            "AI でタグを付ける"
+        }
+        .into(),
+        enabled: reason.is_none(),
+        disabled_reason: reason.clone(),
+    }
+}
 
 fn caption_deletion_node(input: &ContextMenuInput) -> MenuNode {
     MenuNode::Item {
@@ -1721,6 +1779,8 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
                 [
                     caption_creation_node(input, "AI 説明文を作る"),
                     caption_deletion_node(input),
+                    auto_tag_node(input, false),
+                    auto_tag_node(input, true),
                     transcript_node(input, false),
                     transcript_node(input, true),
                 ],
@@ -1859,6 +1919,8 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
             [
                 caption_creation_node(input, "AI 説明文を作る"),
                 caption_deletion_node(input),
+                auto_tag_node(input, false),
+                auto_tag_node(input, true),
                 transcript_node(input, false),
                 transcript_node(input, true),
             ],
@@ -2691,6 +2753,24 @@ mod tests {
                     | ContextMenuItemKind::ConvertibleArchive
             ))
             .then(|| CAPTION_DELETE_NO_TARGET_REASON.into()),
+            auto_tag_creation_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::Folder
+                    | ContextMenuItemKind::ZipFile
+                    | ContextMenuItemKind::PdfFile
+                    | ContextMenuItemKind::ConvertibleArchive
+            ))
+            .then(|| AUTO_TAG_NO_TARGET_REASON.into()),
+            auto_tag_deletion_disabled_reason: (!matches!(
+                kind,
+                ContextMenuItemKind::Image
+                    | ContextMenuItemKind::Folder
+                    | ContextMenuItemKind::ZipFile
+                    | ContextMenuItemKind::PdfFile
+                    | ContextMenuItemKind::ConvertibleArchive
+            ))
+            .then(|| AUTO_TAG_DELETE_NO_TARGET_REASON.into()),
             transcript_creation_disabled_reason: (!matches!(
                 kind,
                 ContextMenuItemKind::Video | ContextMenuItemKind::Audio
@@ -3331,6 +3411,8 @@ mod tests {
                     "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3356,6 +3438,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3376,6 +3460,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3397,6 +3483,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3414,6 +3502,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3434,6 +3524,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3454,6 +3546,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "名前の変更…",
@@ -3473,6 +3567,8 @@ mod tests {
                     "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "パスをコピー",
@@ -3495,6 +3591,8 @@ mod tests {
                     "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "パスをコピー",
@@ -3516,6 +3614,8 @@ mod tests {
                     "画像を結合...",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "代表画像のパスをコピー",
@@ -3529,6 +3629,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "パスをコピー",
@@ -3540,6 +3642,8 @@ mod tests {
                     "ファイル整理先…",
                     "AI 説明文を作る",
                     "AI 説明文を削除",
+                    "AI でタグを付ける",
+                    "AI が付けたタグを消す",
                     "文字起こしを作る",
                     "文字起こしを削除",
                     "パスをコピー",
@@ -3669,6 +3773,8 @@ mod tests {
                 "画像を結合...",
                 "AI 説明文を作る",
                 "AI 説明文を削除",
+                "AI でタグを付ける",
+                "AI が付けたタグを消す",
                 "文字起こしを作る",
                 "文字起こしを削除",
                 "選択項目のパスをコピー [5件]",
@@ -3871,6 +3977,8 @@ mod tests {
             &[
                 "AI 説明文を作る",
                 "AI 説明文を削除",
+                "AI でタグを付ける",
+                "AI が付けたタグを消す",
                 "文字起こしを作る",
                 "文字起こしを削除",
                 "新しいフォルダ…",
@@ -4083,6 +4191,8 @@ mod tests {
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
+                "CreateAutoTags",
+                "DeleteAutoTags",
                 "CreateTranscripts",
                 "DeleteTranscripts",
                 "|",
@@ -4132,6 +4242,8 @@ mod tests {
                 "|",
                 "CreateAiCaptions",
                 "DeleteAiCaptions",
+                "CreateAutoTags",
+                "DeleteAutoTags",
                 "CreateTranscripts",
                 "DeleteTranscripts",
                 "|",
@@ -4431,6 +4543,80 @@ mod tests {
             .filter(|item| *item != ContextMenuItemId::OrganizeFiles)
             .collect();
         assert_eq!(known_without_new, saved);
+    }
+
+    #[test]
+    fn auto_tag_commands_follow_caption_pair_on_grid_and_preserve_disabled_reasons() {
+        for scenario in ContextMenuPreviewScenario::ALL {
+            let mut case = scenario.input(ContextMenuLayoutSettings::default());
+            for reason in [None, Some("処理の終了を待ってください".to_owned())] {
+                case.auto_tag_creation_disabled_reason = reason.clone();
+                case.auto_tag_deletion_disabled_reason = reason.clone();
+                let nodes = build_context_menu(&case);
+                for (command, id) in [
+                    (
+                        MenuCommand::CreateAutoTags,
+                        ContextMenuItemId::CreateAutoTags,
+                    ),
+                    (
+                        MenuCommand::DeleteAutoTags,
+                        ContextMenuItemId::DeleteAutoTags,
+                    ),
+                ] {
+                    let state = command_state(&nodes, command);
+                    assert_eq!(
+                        state.is_some(),
+                        case.surface == ContextMenuSurface::Grid,
+                        "{scenario:?}"
+                    );
+                    if let Some(state) = state {
+                        assert_eq!(state, (id.label().into(), reason.is_none(), reason.clone()));
+                    }
+                    assert_eq!(
+                        ContextMenuItemId::parse_stable_name(id.stable_name()),
+                        Some(id)
+                    );
+                }
+                if case.surface == ContextMenuSurface::Grid {
+                    let shape = menu_shape(&nodes);
+                    let slot = shape
+                        .iter()
+                        .position(|name| name == "DeleteAiCaptions")
+                        .unwrap();
+                    assert_eq!(
+                        &shape[slot + 1..slot + 3],
+                        &["CreateAutoTags", "DeleteAutoTags"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_tag_commands_are_added_to_saved_layout_and_can_be_hidden() {
+        let canonical = ContextMenuLayoutSettings::canonical_order(ContextMenuParentId::Root);
+        let new = [
+            ContextMenuItemId::CreateAutoTags,
+            ContextMenuItemId::DeleteAutoTags,
+        ];
+        let old: Vec<_> = canonical
+            .iter()
+            .copied()
+            .filter(|id| !new.contains(id))
+            .collect();
+        let mut case =
+            ContextMenuPreviewScenario::GridImage.input(ContextMenuLayoutSettings::default());
+        case.layout.set_order(ContextMenuParentId::Root, &old);
+        assert_eq!(
+            case.layout.resolved_order(ContextMenuParentId::Root),
+            canonical
+        );
+        for id in new {
+            case.layout.set_visible(id, false);
+        }
+        let ids = root_layout_ids(&build_context_menu(&case));
+        assert!(!ids.iter().any(|id| new.contains(id)));
+        assert!(ids.contains(&ContextMenuItemId::CreateAiCaptions));
     }
 
     #[test]
