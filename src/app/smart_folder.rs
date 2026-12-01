@@ -11872,7 +11872,7 @@ mod tests {
         );
         app.adjustment_page_params
             .insert(departed, crate::adjustment::AdjustParams::default());
-        assert_eq!(app.remaining_page_override_count(None), 0);
+        assert_eq!(app.remaining_page_override_count(&[]), 0);
         app.checked.insert(departed);
         app.selected = Some(departed);
         assert!(app.grid_selection_indices().is_empty());

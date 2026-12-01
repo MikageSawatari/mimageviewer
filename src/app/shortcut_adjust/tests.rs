@@ -207,6 +207,11 @@ fn spread_shortcut_05_one_undo_redo_restores_both_pages_and_standard() {
 fn spread_shortcut_06_single_cover_landscape_and_final_supplement_keep_single_toast() {
     let ctx = egui::Context::default();
     let mut app = spread_app(&ctx);
+    // 末尾の補助表紙は、実フォルダの全ページを読んでいるときだけ構成される。
+    app.current_folder = Some("c:/page-turn".into());
+    app.top_level_grid_view
+        .replace_surface(crate::app::top_level_grid_view::TopLevelGridSurface::Folder);
+    app.details_order = (0..app.items.len()).collect();
     // 寸法を変えるページは、full-size cache より下位の記録だけで判定させる。
     app.fs_cache.remove(&1);
     for case in 0..5 {
@@ -240,12 +245,38 @@ fn spread_shortcut_06_single_cover_landscape_and_final_supplement_keep_single_to
         app.viewer_navigation_caches.invalidate();
         app.fullscreen_idx = Some(idx);
         app.set_page_params(idx, params(18.0, None));
+        if case == 4 {
+            use crate::ui_fullscreen::SpreadPageOccurrence as Page;
+            assert!(app.spread_complete_book_context_eligible());
+            let composition = app.spread_display_composition_for_anchor(idx);
+            assert_eq!(
+                composition.pages_in_reading_order(),
+                &[
+                    Page::navigation(idx, idx),
+                    Page::final_cover_supplement(0, idx)
+                ]
+            );
+            // 描画前の構成と、描画済みの役割付きページ列の両方で補助表紙を除く。
+            assert_eq!(
+                app.shortcut_adjust_pages(idx),
+                vec![ShortcutAdjustPage::single(idx)]
+            );
+            let screen_pages: [Page; 2] = composition
+                .pages_in_screen_order(app.spread_mode)
+                .try_into()
+                .expect("末尾ページと補助表紙の2件");
+            paint_pair(&mut app, screen_pages);
+            assert_eq!(
+                app.fullscreen_page_layout.spread_occurrences(),
+                Some(screen_pages)
+            );
+            let display = app
+                .resolve_visible_spread_edit_pages(idx)
+                .expect("描画済みの末尾補助表示");
+            assert_eq!(display.pair, (screen_pages[0].idx, screen_pages[1].idx));
+        }
         let pages = app.shortcut_adjust_pages(idx);
         assert_eq!(pages, vec![ShortcutAdjustPage::single(idx)], "case={case}");
-        if case == 4 {
-            let display = app.resolve_visible_spread_edit_pages(idx).unwrap();
-            assert!(display.pair.0 == 0 || display.pair.1 == 0);
-        }
         send_action(&mut app, &ctx, KeyAction::FsAiModelNext);
         assert_eq!(
             toast(&app),
@@ -622,12 +653,32 @@ fn spread_shortcut_17_different_and_nested_favorite_standards_are_not_written_fo
     let mut app = spread_app(&ctx);
     app.items[1] = GridItem::Image("c:/partner/inner/page.png".into());
     let anchor = favorite(&mut app, "基準", "c:/page-turn", params(11.0, None));
-    let partner = favorite(&mut app, "外側", "c:/partner", params(21.0, Some("auto")));
+    // Uの行き先(auto)と違う標準にし、相手への個別書き込みが必要な状態を作る。
+    let partner = favorite(
+        &mut app,
+        "外側",
+        "c:/partner",
+        params(
+            21.0,
+            Some(crate::ai::ModelKind::UpscaleRealEsrganX4Plus.as_str()),
+        ),
+    );
     app.settings.favorites.push(FavoriteEntry::new(
         "内側OFF".into(),
         "c:/partner/inner".into(),
     ));
     let other_standard = app.adjustment_favorite_params[&partner].clone();
+    assert_eq!(
+        app.shortcut_adjust_pages(0)
+            .iter()
+            .map(|page| page.idx)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(app.page_adjustment_target_for_idx(1).is_some());
+    assert_eq!(app.active_favorite_default_id_for_idx(1), Some(partner));
+    assert_eq!(app.effective_params(1), &other_standard);
+    assert_ne!(other_standard.upscale_model.as_deref(), Some(first_model()));
     send_action(&mut app, &ctx, KeyAction::FsAiModelNext);
     assert_eq!(
         app.adjustment_favorite_params[&anchor]
@@ -650,6 +701,11 @@ fn spread_shortcut_17_different_and_nested_favorite_standards_are_not_written_fo
         Some(first_model())
     );
     assert_eq!(app.adjustment_favorite_params[&partner], other_standard);
+    assert_eq!(app.adjustment_page_params[&1].brightness, 21.0);
+    assert_eq!(
+        app.adjustment_page_params[&1].upscale_model.as_deref(),
+        Some(first_model())
+    );
 }
 
 #[test]
@@ -744,13 +800,17 @@ fn spread_shortcut_20_direct_noop_anchor_still_updates_partner_and_light_reset_i
         Some("auto")
     );
     app.settings.ai_feature_mode = AiFeatureMode::Light;
-    let light_model = crate::adjustment::upscale_menu_items_for_mode(AiFeatureMode::Light)
-        .iter()
-        .find_map(|(_, key)| *key)
-        .unwrap();
+    let light_items = crate::adjustment::upscale_menu_items_for_mode(AiFeatureMode::Light);
+    let light_model = light_items.iter().find_map(|(_, key)| *key).unwrap();
     app.adjustment_page_params
         .insert(0, params(12.0, Some(light_model)));
-    let mut partner = params(22.0, Some("realcugan_4x"));
+    let restricted_model = crate::ai::ModelKind::UpscaleRealEsrganX4Plus.as_str();
+    assert!(
+        !light_items
+            .iter()
+            .any(|(_, key)| *key == Some(restricted_model))
+    );
+    let mut partner = params(22.0, Some(restricted_model));
     partner.manga_upscale = Some("all:4x".into());
     app.adjustment_page_params.insert(1, partner.clone());
     send_action(&mut app, &ctx, KeyAction::FsAiModelReset);
